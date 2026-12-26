@@ -69,7 +69,7 @@ PROMPTS_SNAPSHOT = (
 #: The three skills the plugin bundles: the served set, in reading order. The
 #: plugin deliberately does NOT bundle `tortoise-onboarding` — onboarding is a
 #: one-time setup FLOW delivered as instructions, never installed (#4365).
-PLUGIN_SKILLS = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding")
+PLUGIN_SKILLS = ("how-to-use-tortoise", "tortoise-decide")
 #: hook script -> (event, timeout) — the installer's own contract
 #: (`tortoise/hook_install.py::_claude_layout`). Timeouts are load-bearing:
 #: SessionStart's default is 600 s, so an unbounded hung digest would stall a
@@ -242,7 +242,6 @@ def test_bundled_hook_scripts_are_byte_identical_to_their_sources():
 SKILL_FENCE_TAG_SITES = {
     "how-to-use-tortoise": (),
     "tortoise-decide": (),
-    "tortoise-file-finding": (),
 }
 
 

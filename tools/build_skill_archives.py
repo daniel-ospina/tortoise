@@ -3,7 +3,7 @@
 
 Why an archive at all (#9660): the ChatGPT skill uploader accepts ONLY a file
 named `SKILL.md`, a `.zip`, or a `.skill` (verified in the live UI — a file
-named `tortoise-file-finding.md` is refused: "Choose a .zip, .skill, or
+named `tortoise-decide.md` is refused: "Choose a .zip, .skill, or
 SKILL.md file"). Several skills therefore cannot ship as several `SKILL.md`
 downloads: they collide in the user's Downloads folder, and the renamed copies
 are rejected. A `.skill` archive carries the skill folder inside it, so each
@@ -73,7 +73,6 @@ SKILLS_DIR = REPO_ROOT / SKILLS_DIR_REL
 SKILL_NAMES = (
     "how-to-use-tortoise",
     "tortoise-decide",
-    "tortoise-file-finding",
 )
 
 #: The only arguments this tool accepts. Anything else is REJECTED: a tool whose

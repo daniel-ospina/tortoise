@@ -163,7 +163,7 @@ INSTALLER = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
 
 #: The 3 reusable capabilities the installer ships (#4365). Onboarding is
 #: delivered as INSTRUCTIONS, never installed as a skill.
-SKILLS = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding")
+SKILLS = ("how-to-use-tortoise", "tortoise-decide")
 
 START = "<!-- tortoise:start -->"
 END = "<!-- tortoise:end -->"
@@ -185,12 +185,6 @@ LEGACY_BLOCK = f"""{START}
 ALLOWED_TOOLS = {
     "how-to-use-tortoise": "read write edit bash grep find",
     "tortoise-decide": "read write bash grep",
-    "tortoise-file-finding": (
-        "mcp__tortoise__tortoise_create_entity, "
-        "mcp__tortoise__tortoise_register_source, "
-        "mcp__tortoise__tortoise_link_entities, "
-        "mcp__tortoise__tortoise_search_knowledge, "
-        "mcp__tortoise__tortoise_graph_overview"),
 }
 
 
@@ -481,7 +475,7 @@ def test_an_older_installer_says_so_instead_of_calling_it_an_upgrade(tmp_path):
 #: report "refreshed (same version, updated text)" and mean it. So the text is
 #: pinned: edit it → update this pin AND bump AGENTS_BLOCK_VERSION, in one commit.
 #: The version line is excluded so a bump alone does not red this pin.
-BLOCK_PROSE_SHA256 = "d32104d5819bed5a77e6925379d27e05533c952bf0ecde6370fe9730c6067eea"
+BLOCK_PROSE_SHA256 = "4f85903b70dc3e214b26f57ff8203c2019c6d58435d28d12ee1660b0f005e620"
 
 
 def _current_version() -> int:
@@ -865,7 +859,7 @@ def test_a_non_numeric_version_is_reported_as_such(tmp_path):
     assert "updated text" not in report, report
     # The report says so AND the file was really upgraded (not just claimed).
     assert "<!-- tortoise:block v2-rc1 -->" not in agents
-    assert "<!-- tortoise:block v2 -->" in agents
+    assert "<!-- tortoise:block v3 -->" in agents
     assert "integer expression expected" not in (done.stdout + done.stderr), (
         "a shell comparison must not be fed a non-number")
 

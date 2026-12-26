@@ -1041,7 +1041,7 @@ class TestDocsPageAndSkillConfig:
             "Install the Tortoise skills",  # 4 — the hand-over is an INSTALL, not a paste
             "Upload from your computer", # 4 — ChatGPT's own Skills surface is the hand-off
             "Replace existing",          # 4 — the only update path a user-owned snapshot has
-            "select all three files",   # 4 — one pick installs the set (verified: multi-select)
+            "select both files",   # 4 — one pick installs the set (verified: multi-select)
             "verifies the connection",  # 5 — the row names the verification hand-off
             "files your first memory",   # 5 — the journey's outcome
             "plan-dependent",            # 5 — which tools appear is plan-dependent
@@ -1091,7 +1091,7 @@ class TestDocsPageAndSkillConfig:
         # skill". The served document is still linked from this row (it is read,
         # not installed), so the reachability claim is unaffected.
         hrefs = re.findall(r'href="(/skills/[^"]+\.skill)"', steps)
-        assert len(hrefs) == 3, (
+        assert len(hrefs) == 2, (
             f"step 4 must hand over one .skill archive per REUSABLE skill, and no "
             f"archive for the onboarding instructions (got {hrefs})")
         assert "/skills/tortoise-onboarding.skill" not in hrefs, (
@@ -3054,7 +3054,7 @@ def test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier():
          # recipe's Organization-before-Authorize order, and a test that tolerated
          # a missing anchor would silently stop guarding it.
          span(skill, "ChatGPT is a 9th harness",
-              "installing the three reusable skills")),
+              "installing the two reusable skills")),
     ]
     for label, block in blocks:
         _assert_recipe_row_order(label, block)

@@ -2,7 +2,7 @@
 
 The defect this file closes: `daniel-ospina/tortoise-skills-and-integrations`
 (MIT, public) is the authored source of `how-to-use-tortoise`,
-`tortoise-decide` and `tortoise-file-finding`; the dashboard serves a **derived**
+`tortoise-decide`; the dashboard serves a **derived**
 copy at `app.premiselabs.co/skills/<name>/SKILL.md`; and **nothing compared
 them**. Measured 2026-09-21 and again 2026-10-16, the two channels had drifted
 (632 vs 690 lines, 105 vs 148), so the artifact a customer vendors was not the
@@ -495,7 +495,7 @@ def test_4643_a_fabricated_pin_fails_on_the_pinned_bytes(monkeypatch, tmp_path):
     _pin_upstream(monkeypatch, manifest, manifest["upstream"]["commit"], payloads)
 
     problems = sp.check_upstream(manifest, root)
-    assert len(problems) == 3, problems
+    assert len(problems) == 2, problems
     assert all("PIN IS NOT HONEST" in p for p in problems), problems
 
 
@@ -506,12 +506,12 @@ def test_4643_a_mirror_that_differs_from_the_pinned_commit_is_caught(monkeypatch
     payloads = {e["upstream_path"]: (REPO / e["served_path"]).read_bytes()
                 for e in manifest["skills"].values()}
     _pin_upstream(monkeypatch, manifest, manifest["upstream"]["commit"], payloads)
-    victim = manifest["skills"]["tortoise-file-finding"]["served_path"]
+    victim = manifest["skills"]["tortoise-decide"]["served_path"]
     (root / victim).write_bytes(b"# hand-edited in this repo\n")
 
     problems = sp.check_upstream(manifest, root)
     assert len(problems) == 1, problems
-    assert "differs from" in problems[0] and "tortoise-file-finding" in problems[0]
+    assert "differs from" in problems[0] and "tortoise-decide" in problems[0]
 
 
 def test_4643_the_network_arm_is_green_when_everything_agrees(monkeypatch, tmp_path):
@@ -1158,7 +1158,7 @@ def test_4643_a_failing_archive_write_does_not_abort_a_half_done_sync(
         {e["upstream_path"]: b"# fresh upstream\n"
          for e in sp.load_manifest(REPO / sp.MANIFEST_REL)["skills"].values()})
 
-    names = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding")
+    names = ("how-to-use-tortoise", "tortoise-decide")
 
     class _FailingWriter:
         SKILL_NAMES = names
@@ -1369,7 +1369,7 @@ def test_4643_an_upstream_removal_is_reported_as_stale_not_as_a_404(
     manifest = sp.load_manifest(MANIFEST)
     root = _mirror_root(tmp_path, manifest)
     payloads = _payloads(manifest)
-    listing = [n for n in sorted(manifest["skills"]) if n != "tortoise-file-finding"]
+    listing = [n for n in sorted(manifest["skills"]) if n != "tortoise-decide"]
     _pin_upstream(monkeypatch, manifest, "f" * 40, payloads, dict(payloads),
                   head_listing=listing)
 
@@ -1380,7 +1380,7 @@ def test_4643_an_upstream_removal_is_reported_as_stale_not_as_a_404(
     # `tests/test_8066_served_skill_relay_ratchet.py` rejects, because it is
     # indistinguishable from a read through the machine-local relay (#8066).
     removed = Path(
-        manifest["skills"]["tortoise-file-finding"]["upstream_path"]).parent.as_posix()
+        manifest["skills"]["tortoise-decide"]["upstream_path"]).parent.as_posix()
     assert f"upstream removed '{removed}'" in problems[0], problems
     assert "STALE" in problems[0], problems
 
@@ -1413,8 +1413,8 @@ def test_4643_the_scope_arm_binds_by_upstream_path_not_the_pin_key(
     clear it.
     """
     manifest = sp.load_manifest(MANIFEST)
-    entry = manifest["skills"].pop("tortoise-file-finding")
-    manifest["skills"]["file-finding"] = entry  # served name ≠ upstream dir
+    entry = manifest["skills"].pop("tortoise-decide")
+    manifest["skills"]["decide"] = entry  # served name ≠ upstream dir
     root = _mirror_root(tmp_path, manifest)
     payloads = _payloads(manifest)
     _pin_upstream(monkeypatch, manifest, manifest["upstream"]["commit"], payloads)
