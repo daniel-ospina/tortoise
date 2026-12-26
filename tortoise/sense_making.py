@@ -12822,6 +12822,7 @@ def people_goals_projection(
             and filters_meta["owner"].lower()
             not in {canonical_pid.lower(), str(p_node.get("title") or "").lower()}
         )
+        focus_goals_truncated = False
         if owner_filter_conflict:
             owned_goals_raw = []
         else:
@@ -12836,6 +12837,7 @@ def people_goals_projection(
                 limit=200,
                 visibility=visibility,
             )
+            focus_goals_truncated = bool(focus_goal_res.get("truncated"))
             owned_goals_raw = [
                 gi for gi in (focus_goal_res.get("goals") or ())
                 if any(str(ow.get("id")) == canonical_pid for ow in (gi.get("owners") or ()))
@@ -12873,9 +12875,13 @@ def people_goals_projection(
             open_preview_by_goal[gid] = open_sorted[:w_cap]
             goal_work_totals[gid] = (len(open_recs), len(closed_recs))
 
-        # Mirror Overview's uncapped owned-goal work exclusion when a single
-        # person owns more than the 200-goal Focus display limit.
-        if not owner_filter_conflict:
+        # Mirror Overview's uncapped owned-goal work exclusion only when the
+        # Focus list is truncated (>200 goals) or narrowed by non-owner filters.
+        needs_uncapped_exclusions = bool(
+            not owner_filter_conflict
+            and (focus_goals_truncated or product or segment or lifecycle)
+        )
+        if needs_uncapped_exclusions:
             uncapped_by_person, uncapped_meta = _collect_uncapped_owned_goals(
                 [canonical_pid],
                 {canonical_pid: p_pin} if p_pin is not None else None,

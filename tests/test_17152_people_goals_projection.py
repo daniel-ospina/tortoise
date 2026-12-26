@@ -424,8 +424,28 @@ def test_focus_mode_survives_200_earlier_goals_and_overview_handles_id_collision
         assert p_map[zoe]["direct_work_count"] == 1
         assert [a["id"] for a in p_map[zoe]["delegated_agents"]] == [bot]
 
-        # Focus still finds Zebra Goal past the global 200 goal cap AND its operator-mediated sub-goal
-        focus = people_goals_projection(sdk, person_id=zoe, include_drafts=True)
+        # R5 P2: Spy on Focus uncapped ownership helper queries (`ogd_` / `ogo_`).
+        raw_g = sdk._get_proj().g
+        helper_queries: list[str] = []
+
+        class _HelperSpy:
+            def ro_query(self, q, params=None):
+                qs = str(q)
+                if "$ogd_" in qs or "$ogo_" in qs:
+                    helper_queries.append(qs)
+                return raw_g.ro_query(q, params=params)
+
+            def __getattr__(self, name):
+                return getattr(raw_g, name)
+
+        # At 1 owned goal: Focus still finds Zebra Goal past the global 200 goal cap
+        # AND its operator-mediated sub-goal, with ZERO uncapped-helper queries.
+        sdk._get_proj().g = _HelperSpy()
+        try:
+            focus = people_goals_projection(sdk, person_id=zoe, include_drafts=True)
+        finally:
+            sdk._get_proj().g = raw_g
+        assert len(helper_queries) == 0
         assert [g["id"] for g in focus["owned_goals"]] == [zebra]
         assert [sg["id"] for sg in focus["owned_goals"][0]["sub_goals"]] == [sub_zebra]
         assert focus["direct_work_items"]["total"] == 1
@@ -437,20 +457,44 @@ def test_focus_mode_survives_200_earlier_goals_and_overview_handles_id_collision
         )
         assert focus_vis["owned_goals"][0]["sub_goals"] == []
 
-        # R4 P2: Assigning all 205 earlier goals to Zoe means she owns 206 goals
-        # (Zebra falls beyond the 200-goal Focus cap); BOTH Overview and Focus must
-        # still exclude goal_task and report direct_work == 1 ([task]).
+        # At exactly 200 owned goals (aaa_goal_0..198 + zebra = 200): still ZERO helper queries.
         _write_cypher(
             sdk,
-            "MATCH (g:Object), (s:Subject {id:$zoe}) "
-            "WHERE g.id STARTS WITH 'aaa_goal_' "
+            "UNWIND range(0, 198) AS i "
+            "MATCH (g:Object {id: 'aaa_goal_' + toString(i)}), (s:Subject {id:$zoe}) "
+            "MERGE (g)-[:ownedBy]->(s)",
+            params={"zoe": zoe},
+        )
+        helper_queries.clear()
+        sdk._get_proj().g = _HelperSpy()
+        try:
+            focus_200 = people_goals_projection(sdk, person_id=zoe, include_drafts=True)
+        finally:
+            sdk._get_proj().g = raw_g
+        assert len(focus_200["owned_goals"]) == 200
+        assert focus_200["direct_work_items"]["total"] == 1
+        assert len(helper_queries) == 0
+
+        # R4 P2: Assigning the remaining 6 earlier goals to Zoe (206 total;
+        # Zebra falls beyond the 200-goal Focus cap): helper FIRES and BOTH
+        # Overview and Focus still exclude goal_task and report direct_work == 1 ([task]).
+        _write_cypher(
+            sdk,
+            "UNWIND range(199, 204) AS i "
+            "MATCH (g:Object {id: 'aaa_goal_' + toString(i)}), (s:Subject {id:$zoe}) "
             "MERGE (g)-[:ownedBy]->(s)",
             params={"zoe": zoe},
         )
         ov_206 = people_goals_projection(sdk, include_drafts=True)
         p_map_206 = {p["id"]: p for p in ov_206["people"]}
         assert p_map_206[zoe]["direct_work_count"] == 1
-        focus_206 = people_goals_projection(sdk, person_id=zoe, include_drafts=True)
+        helper_queries.clear()
+        sdk._get_proj().g = _HelperSpy()
+        try:
+            focus_206 = people_goals_projection(sdk, person_id=zoe, include_drafts=True)
+        finally:
+            sdk._get_proj().g = raw_g
+        assert len(helper_queries) > 0
         assert len(focus_206["owned_goals"]) == 200
         assert focus_206["direct_work_items"]["total"] == 1
         assert [w["id"] for w in focus_206["direct_work_items"]["items"]] == [task]
