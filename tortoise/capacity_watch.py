@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -121,9 +122,10 @@ def _num(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     try:
-        return float(value)
+        out = float(value)
     except (TypeError, ValueError):
         return None
+    return out if math.isfinite(out) else None
 
 
 # ── Calibrated DEU ──────────────────────────────────────────────────────────
@@ -142,6 +144,9 @@ def org_deu(journal_events_7d: int, stored_bytes: int) -> dict[str, float]:
 # ── Evaluation ──────────────────────────────────────────────────────────────
 
 def _per_org(census: dict) -> list[dict]:
+    if not isinstance(census, dict):
+        raise CapacityWatchError("CENSUS_MALFORMED",
+                                 "census reading is not an object")
     raw = census.get("orgs")
     if not isinstance(raw, list):
         raise CapacityWatchError(
@@ -175,25 +180,49 @@ def evaluate(census: dict, health: dict, falkordb: dict) -> dict:
     org identifiers (the public issue/telegram payload must not publish tenant
     ids), and the verdict is deterministic from the readings.
     """
-    if _num(falkordb.get("used_memory_bytes")) is None or _num(
+    if not isinstance(falkordb, dict) or _num(
+            falkordb.get("used_memory_bytes")) is None or _num(
             falkordb.get("used_memory_rss_bytes")) is None:
         raise CapacityWatchError(
             "FALKORDB_MEMORY_UNREADABLE",
             "used_memory and used_memory_rss are required for the RSS tripwire")
+    if not isinstance(health, dict):
+        raise CapacityWatchError("HEALTH_MALFORMED",
+                                 "/health reading is not an object")
     orgs = _per_org(census)
-    active_orgs = int(_num(census.get("active_orgs_7d"))
-                      if census.get("active_orgs_7d") is not None
-                      else len(orgs))
+    if census.get("active_orgs_7d") is None:
+        active_orgs = len(orgs)
+    else:
+        active_n = _num(census.get("active_orgs_7d"))
+        if active_n is None:
+            raise CapacityWatchError(
+                "CENSUS_MALFORMED",
+                "active_orgs_7d is not a finite number")
+        active_orgs = int(active_n)
     deu_total = round(sum(o["deu"] for o in orgs), 6)
     events_total = sum(o["journal_events_7d"] for o in orgs)
     stored_total = sum(o["stored_bytes"] for o in orgs)
 
-    capacity = (health or {}).get("capacity") or {}
-    load = capacity.get("load") or {}
-    throttle = capacity.get("throttle") or {}
-    pressure = capacity.get("pressure") or {}
+    capacity = health.get("capacity")
+    if not isinstance(capacity, dict):
+        raise CapacityWatchError(
+            "HEALTH_CAPACITY_UNREADABLE", "/health carries no capacity block")
+    if capacity.get("error") is not None:
+        raise CapacityWatchError(
+            "HEALTH_CAPACITY_UNREADABLE",
+            f"capacity block is degraded: {capacity.get('error')}")
+    load = capacity.get("load")
+    throttle = capacity.get("throttle")
+    pressure = capacity.get("pressure")
+    load = load if isinstance(load, dict) else {}
+    throttle = throttle if isinstance(throttle, dict) else {}
+    pressure = pressure if isinstance(pressure, dict) else {}
 
     per_cpu = _num(load.get("per_cpu"))
+    if per_cpu is None:
+        raise CapacityWatchError(
+            "HEALTH_CAPACITY_UNREADABLE",
+            "capacity.load.per_cpu is unreadable — refusing a silent GREEN")
     fly_cpu_load_pct = round(per_cpu * 100.0, 3) if per_cpu is not None else None
     share = _num(throttle.get("window_share"))
     fly_cpu_throttle_pct = round(share * 100.0, 3) if share is not None else None
@@ -397,12 +426,17 @@ def _http_get(url: str, timeout: float = 20.0) -> tuple[int, Any]:
 def collect_census(*, http_post: Callable | None = None,
                    token: str | None = None,
                    project_ref: str | None = None,
-                   api_base: str | None = None) -> dict:
+                   api_base: str | None = None,
+                   sample: bool = True) -> dict:
     """Fetch `public.capacity_census()` through the Supabase Management API.
 
     Uses the EXISTING `SUPABASE_ACCESS_TOKEN` secret (no new credential). A
     missing token or an unapplied RPC fails loudly with a named reason rather
     than returning an empty census that reads as "zero orgs, GREEN".
+
+    `sample=True` first calls `public.capacity_census_sample()` to record each
+    graph's current seq for the exact 7d seq-delta basis; a dry run passes
+    `sample=False` so a drill writes nothing.
     """
     token = token if token is not None else (os.environ.get("SUPABASE_ACCESS_TOKEN") or "").strip()
     if not token:
@@ -417,22 +451,30 @@ def collect_census(*, http_post: Callable | None = None,
                 or DEFAULT_SUPABASE_API).rstrip("/")
     post = http_post or _http_post
     url = f"{api_base}/v1/projects/{project_ref}/database/query"
-    status, payload = post(
-        url,
-        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        {"query": CENSUS_QUERY})
-    if status not in (200, 201):
-        detail = payload if isinstance(payload, str) else json.dumps(payload)[:300]
-        low = detail.lower()
-        if "capacity_census" in low and ("does not exist" in low or "not find" in low
-                                         or "404" in low or "unknown" in low):
+    headers = {"Authorization": f"Bearer {token}",
+               "Content-Type": "application/json"}
+
+    def _query(sql: str, label: str) -> list:
+        status, payload = post(url, headers, {"query": sql})
+        if status not in (200, 201):
+            detail = payload if isinstance(payload, str) else json.dumps(payload)[:300]
+            low = detail.lower()
+            if "capacity_census" in low and (
+                    "does not exist" in low or "not find" in low
+                    or "404" in low or "unknown" in low):
+                raise CapacityWatchError(
+                    "CENSUS_RPC_MISSING",
+                    f"{label} is not applied on this database yet "
+                    f"(HTTP {status}); migration 20261226000000_capacity_census_rpc.sql "
+                    "is owner-gated via supabase-deploy.yml (#2240)")
             raise CapacityWatchError(
-                "CENSUS_RPC_MISSING",
-                "public.capacity_census() is not applied on this database yet "
-                f"(HTTP {status}); migration 20261226000000_capacity_census_rpc.sql "
-                "is owner-gated via supabase-deploy.yml (#2240)")
-        raise CapacityWatchError(
-            "CENSUS_QUERY_FAILED", f"HTTP {status}: {detail}")
+                "CENSUS_QUERY_FAILED", f"{label} HTTP {status}: {detail}")
+        return payload if isinstance(payload, list) else []
+
+    if sample:
+        _query("SELECT public.capacity_census_sample() AS sampled",
+               "public.capacity_census_sample()")
+    payload = _query(CENSUS_QUERY, "public.capacity_census()")
     if not isinstance(payload, list) or not payload:
         raise CapacityWatchError(
             "CENSUS_EMPTY_RESPONSE",
@@ -616,13 +658,17 @@ def run(args: argparse.Namespace) -> int:
                    or (os.environ.get(OUT_DIR_ENV) or "").strip()
                    or ".")
     try:
-        census = collect_census()
+        census = collect_census(sample=not dry_run)
         health = collect_health()
         falkordb = collect_falkordb()
         verdict = evaluate(census, health, falkordb)
     except CapacityWatchError as exc:
         print(json.dumps({"status": "error", "reason": exc.reason,
                           "detail": exc.detail}, sort_keys=True))
+        return 2
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        print(json.dumps({"status": "error", "reason": "EVALUATE_INPUT_INVALID",
+                          "detail": type(exc).__name__, }, sort_keys=True))
         return 2
     print(public_summary(verdict))
     dispatch_failed = False
@@ -647,7 +693,8 @@ def evaluate_file(args: argparse.Namespace) -> int:
         verdict = evaluate(reading.get("census") or {},
                            reading.get("health") or {},
                            reading.get("falkordb") or {})
-    except (OSError, ValueError, CapacityWatchError) as exc:
+    except (OSError, ValueError, CapacityWatchError, AttributeError, KeyError,
+            TypeError, OverflowError) as exc:
         print(json.dumps({"status": "error", "reason": "EVALUATE_INPUT_INVALID",
                           "detail": str(exc)[:300]}, sort_keys=True))
         return 2

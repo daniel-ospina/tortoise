@@ -27,16 +27,19 @@ INSERT INTO public.graphs (id, org_id, name, namespace) VALUES
     ('g_17427_stale',  '17427-stale',  'default', 'org_17427-stale_default')
 ON CONFLICT (id) DO NOTHING;
 
--- heavy: 2 of 4 rows inside the 7d window; cursor + metering touch now();
--- bytes ledger carries exactly 10 GiB -> storage_deu = 1.0.
+-- heavy: cursor + metering touch now(); a snapshot from 8 days ago records
+-- seq=2, so seq_delta = 4 - 2 = 2. The two newer rows carry BACKDATED
+-- recorded_at (the event ts is caller-supplied) to prove the seq-delta basis is
+-- immune to recorded_at: a recorded_at-only census would read 0 here.
 INSERT INTO public.journal_event (org_id, graph_id, seq, event_type, payload, recorded_at) VALUES
     ('17427-heavy', 'g_17427_heavy', 1, 'PointAdded', '{}'::jsonb, now() - interval '10 days'),
     ('17427-heavy', 'g_17427_heavy', 2, 'PointAdded', '{}'::jsonb, now() - interval '9 days'),
-    ('17427-heavy', 'g_17427_heavy', 3, 'PointAdded', '{}'::jsonb, now() - interval '1 day'),
-    ('17427-heavy', 'g_17427_heavy', 4, 'PointAdded', '{}'::jsonb, now() - interval '2 hours');
+    ('17427-heavy', 'g_17427_heavy', 3, 'PointAdded', '{}'::jsonb, now() - interval '30 days'),
+    ('17427-heavy', 'g_17427_heavy', 4, 'PointAdded', '{}'::jsonb, now() - interval '30 days');
 
--- bright: NO record_cursor row (uncut graph), active via metering_records;
--- 4 of 5 rows inside the window; 0 stored bytes.
+-- bright: NO record_cursor row (uncut graph), NO snapshot -> recorded_at
+-- fallback basis (PK binary search + index-only count); 4 of 5 rows inside the
+-- window; 0 stored bytes.
 INSERT INTO public.journal_event (org_id, graph_id, seq, event_type, payload, recorded_at) VALUES
     ('17427-bright', 'g_17427_bright', 1, 'PointAdded', '{}'::jsonb, now() - interval '8 days'),
     ('17427-bright', 'g_17427_bright', 2, 'PointAdded', '{}'::jsonb, now() - interval '6 days'),
@@ -55,6 +58,11 @@ INSERT INTO public.record_cursor (org_id, graph_id, seq, mode, updated_at) VALUE
     ('17427-stale', 'g_17427_stale', 1, 'active', now() - interval '10 days')
 ON CONFLICT (org_id, graph_id) DO UPDATE SET seq = EXCLUDED.seq,
     mode = EXCLUDED.mode, updated_at = EXCLUDED.updated_at;
+
+INSERT INTO public.capacity_census_snapshot (org_id, graph_id, seq, captured_at) VALUES
+    ('17427-heavy', 'g_17427_heavy', 2, now() - interval '8 days'),
+    ('17427-quiet', 'g_17427_quiet', 0, now() - interval '8 days')
+ON CONFLICT (org_id, graph_id, captured_at) DO NOTHING;
 
 INSERT INTO public.metering_records
     (org_id, period, period_start, period_end, write_ops, postgres_bytes_written,
@@ -130,6 +138,20 @@ BEGIN
         RAISE EXCEPTION '#17427: quiet (empty graph) journal_events_7d is % (expected 0)',
             quiet ->> 'journal_events_7d';
     END IF;
+    -- Basis: heavy/quiet used the exact seq-delta snapshot; bright fell back to
+    -- the recorded_at PK probe, so the aggregate basis reports the fallback.
+    IF heavy ->> 'basis' <> 'seq_delta' THEN
+        RAISE EXCEPTION '#17427: heavy basis is % (expected seq_delta)',
+            heavy ->> 'basis';
+    END IF;
+    IF bright ->> 'basis' <> 'recorded_at_probe' THEN
+        RAISE EXCEPTION '#17427: bright basis is % (expected recorded_at_probe)',
+            bright ->> 'basis';
+    END IF;
+    IF r ->> 'journal_events_7d_basis' <> 'recorded_at_probe' THEN
+        RAISE EXCEPTION '#17427: aggregate basis is % (expected recorded_at_probe)',
+            r ->> 'journal_events_7d_basis';
+    END IF;
     IF (heavy ->> 'stored_bytes')::bigint <> 10737418240 THEN
         RAISE EXCEPTION '#17427: heavy stored_bytes is % (expected 10 GiB)',
             heavy ->> 'stored_bytes';
@@ -187,7 +209,7 @@ BEGIN
         RAISE EXCEPTION '#17427: calibration constants drifted: %', r -> 'calibration';
     END IF;
 
-    -- ── 5. service_role only ────────────────────────────────────────────
+    -- ── 5. service_role only (census + sample + snapshot table) ─────────
     IF pg_catalog.has_function_privilege('anon', 'public.capacity_census()', 'EXECUTE')
        OR pg_catalog.has_function_privilege('authenticated',
                                             'public.capacity_census()', 'EXECUTE') THEN
@@ -196,6 +218,33 @@ BEGIN
     IF NOT pg_catalog.has_function_privilege('service_role',
                                              'public.capacity_census()', 'EXECUTE') THEN
         RAISE EXCEPTION '#17427: capacity_census is NOT callable by service_role';
+    END IF;
+    IF pg_catalog.has_function_privilege('anon',
+                                         'public.capacity_census_sample()', 'EXECUTE')
+       OR pg_catalog.has_function_privilege(
+           'authenticated', 'public.capacity_census_sample()', 'EXECUTE') THEN
+        RAISE EXCEPTION '#17427: capacity_census_sample is callable by a customer role';
+    END IF;
+    IF NOT pg_catalog.has_function_privilege(
+           'service_role', 'public.capacity_census_sample()', 'EXECUTE') THEN
+        RAISE EXCEPTION '#17427: capacity_census_sample is NOT callable by service_role';
+    END IF;
+    IF pg_catalog.has_table_privilege('anon', 'public.capacity_census_snapshot', 'SELECT')
+       OR pg_catalog.has_table_privilege(
+           'authenticated', 'public.capacity_census_snapshot', 'SELECT') THEN
+        RAISE EXCEPTION '#17427: capacity_census_snapshot is readable by a customer role';
+    END IF;
+
+    -- ── 5b. The sample RPC records current seqs and prunes old rows ─────
+    r := public.capacity_census_sample();
+    IF r IS NULL OR (r ->> 'graphs')::int < 4 THEN
+        RAISE EXCEPTION '#17427: capacity_census_sample did not sample every graph: %', r;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM public.capacity_census_snapshot s
+         WHERE s.org_id = '17427-heavy' AND s.graph_id = 'g_17427_heavy'
+           AND s.seq = 4 AND s.captured_at > now() - interval '1 hour') THEN
+        RAISE EXCEPTION '#17427: sample did not record the heavy graph current seq';
     END IF;
 
     -- ── 6. No sequential scan on journal_event (planner proof) ──────────
@@ -235,6 +284,8 @@ SET app.record_journal_purge = 'on';
 DELETE FROM public.journal_event
  WHERE org_id IN ('17427-heavy', '17427-bright', '17427-quiet', '17427-stale');
 RESET app.record_journal_purge;
+DELETE FROM public.capacity_census_snapshot
+ WHERE org_id IN ('17427-heavy', '17427-bright', '17427-quiet', '17427-stale');
 DELETE FROM public.record_cursor
  WHERE org_id IN ('17427-heavy', '17427-bright', '17427-quiet', '17427-stale');
 DELETE FROM public.metering_records

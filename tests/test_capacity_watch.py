@@ -275,19 +275,29 @@ def test_collect_census_uses_management_api_and_requires_token():
         cw.collect_census()
     assert exc.value.reason == "SUPABASE_ACCESS_TOKEN_UNSET"
 
-    seen: dict = {}
+    calls: list[dict] = []
 
     def _post(url, headers, body):
-        seen.update(url=url, headers=headers, body=body)
+        calls.append({"url": url, "headers": headers, "body": body})
         return 201, [{"census": {"active_orgs_7d": 0, "orgs": []}}]
 
     census = cw.collect_census(http_post=_post, token="tok",
                                project_ref="ref123",
                                api_base="https://api.supabase.com")
     assert census["active_orgs_7d"] == 0
-    assert seen["url"] == "https://api.supabase.com/v1/projects/ref123/database/query"
-    assert seen["headers"]["Authorization"] == "Bearer tok"
-    assert seen["body"] == {"query": "SELECT public.capacity_census() AS census"}
+    # Sample first (records the daily seq snapshot), then census.
+    assert [c["body"]["query"] for c in calls] == [
+        "SELECT public.capacity_census_sample() AS sampled",
+        "SELECT public.capacity_census() AS census",
+    ]
+    assert calls[0]["url"] == "https://api.supabase.com/v1/projects/ref123/database/query"
+    assert calls[0]["headers"]["Authorization"] == "Bearer tok"
+    # A dry run skips the sample (writes nothing).
+    calls.clear()
+    cw.collect_census(http_post=_post, token="tok", project_ref="ref123",
+                      sample=False)
+    assert [c["body"]["query"] for c in calls] == [
+        "SELECT public.capacity_census() AS census"]
 
 
 def test_collect_census_names_a_missing_rpc_instead_of_returning_green():
@@ -333,11 +343,13 @@ def test_unreadable_falkordb_memory_fails_loud_instead_of_green(monkeypatch):
         cw.evaluate(census, health, {"used_memory_bytes": 1.0})
 
 
-def test_alert_delivery_failure_is_a_nonzero_run(monkeypatch, tmp_path):
+def test_alert_delivery_failure_is_a_nonzero_run(monkeypatch, tmp_path, capsys):
     """A YELLOW page that did not deliver must not end as a green run."""
     census = _census([_org(1) for _ in range(7)])
     health, falkordb = _health(), _falkordb()
-    monkeypatch.setattr(cw, "collect_census", lambda: census)
+    seen_sample: list = []
+    monkeypatch.setattr(cw, "collect_census",
+                        lambda **kw: (seen_sample.append(kw), census)[1])
     monkeypatch.setattr(cw, "collect_health", lambda: health)
     monkeypatch.setattr(cw, "collect_falkordb", lambda: falkordb)
 
@@ -351,6 +363,10 @@ def test_alert_delivery_failure_is_a_nonzero_run(monkeypatch, tmp_path):
     monkeypatch.setattr(cw, "_run_issue_substrate", lambda *a, **k: _P())
     rc = cw.main(["run", "--dispatch", "--out-dir", str(tmp_path)])
     assert rc == 2
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["status"] == "dispatch_failed"
+    assert any("telegram" in f for f in out["failures"])
+    assert seen_sample == [{"sample": True}]
 
     # A failed issue-file call also reds the run.
     class _FailP:
@@ -359,6 +375,9 @@ def test_alert_delivery_failure_is_a_nonzero_run(monkeypatch, tmp_path):
     monkeypatch.setattr(cw, "_send_telegram_live", lambda _text: None)
     monkeypatch.setattr(cw, "_run_issue_substrate", lambda *a, **k: _FailP())
     assert cw.main(["run", "--dispatch", "--out-dir", str(tmp_path)]) == 2
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["status"] == "dispatch_failed"
+    assert any("issue" in f for f in out["failures"])
 
 
 def test_run_cli_evaluate_fixture_and_error_exit_codes(tmp_path):
@@ -381,13 +400,15 @@ def test_run_cli_evaluate_fixture_and_error_exit_codes(tmp_path):
     assert cw.main(["run", "--dry-run"]) == 2
 
 
-def test_evaluate_failures_exit_named_error_in_run(monkeypatch, tmp_path):
+def test_evaluate_failures_exit_named_error_in_run(monkeypatch, tmp_path, capsys):
     """A census shape/schema error inside run() must exit 2, not traceback."""
     monkeypatch.setattr(cw, "collect_census",
-                        lambda: {"active_orgs_7d": 1, "orgs": None})
+                        lambda **_kw: {"active_orgs_7d": 1, "orgs": None})
     monkeypatch.setattr(cw, "collect_health", lambda: _health())
     monkeypatch.setattr(cw, "collect_falkordb", lambda: _falkordb())
     assert cw.main(["run", "--dry-run", "--out-dir", str(tmp_path)]) == 2
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["reason"] == "CENSUS_MISSING_ORGS"
 
     # A per-org row missing a required field must not silently read as 0 DEU.
     with pytest.raises(cw.CapacityWatchError) as exc:
@@ -431,6 +452,36 @@ def test_capacity_watch_workflow_contract():
 
 # ── 8. RPC no-seq-scan + migration/grant contract ───────────────────────────
 
+def test_unreadable_health_capacity_fails_loud():
+    census, _, falkordb = _baseline()
+    degraded = {"status": "degraded",
+                "capacity": {"error": "not sampled yet", "load": {"per_cpu": None},
+                             "throttle": {}, "pressure": {}, "reasons": []}}
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.evaluate(census, degraded, falkordb)
+    assert exc.value.reason == "HEALTH_CAPACITY_UNREADABLE"
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.evaluate(census, {"capacity": {"load": {"per_cpu": None}}}, falkordb)
+    assert exc.value.reason == "HEALTH_CAPACITY_UNREADABLE"
+
+
+def test_malformed_census_inputs_raise_named_errors_not_tracebacks():
+    _, health, falkordb = _baseline()
+    for bad in ({"active_orgs_7d": "x", "orgs": []},
+                {"active_orgs_7d": float("nan"), "orgs": []},
+                {"active_orgs_7d": 1, "orgs": [{"journal_events_7d": "nan",
+                                                "stored_bytes": 0}]},
+                []):
+        with pytest.raises(cw.CapacityWatchError):
+            cw.evaluate(bad, health, falkordb)
+    # evaluate_file on a malformed fixture exits 2 with named JSON, not a crash.
+    import tempfile
+    p = Path(tempfile.mkdtemp(prefix="capacity-watch-bad-")) / "bad.json"
+    p.write_text(json.dumps({"census": [], "health": health,
+                             "falkordb": falkordb}))
+    assert cw.main(["evaluate", "--input", str(p)]) == 2
+
+
 def test_capacity_census_migration_contract():
     sql = MIGRATION.read_text()
     # Prefix strictly after the newest migration on main (20261225090000).
@@ -450,10 +501,18 @@ def test_capacity_census_migration_contract():
     assert "125000::numeric" in sql
     assert "10737418240::numeric" in sql
     assert "1000::numeric" not in sql
-    # Every journal_event access is a PK probe — no count(*) / seq scan.
-    assert "count(*)" not in sql.lower()
+    # Every journal_event access is a PK probe / bounded seq range — no
+    # whole-table count(*) and no newest-row zeroing shortcut.
+    assert "SELECT count(*) FROM public.journal_event" not in sql
     assert "ORDER BY j.seq DESC" in sql
     assert "AND j.seq = v_mid" in sql
+    assert "AND j.seq >= v_lo" in sql
+    assert "v_max_ts < v_cutoff" not in sql
+    # Exact 7d basis: seq snapshot table + sample RPC, with a recorded_at
+    # fallback that is labelled so a reader can see which basis applied.
+    assert "capacity_census_snapshot" in sql
+    assert "CREATE OR REPLACE FUNCTION public.capacity_census_sample()" in sql
+    assert "'seq_delta'" in sql and "'recorded_at_probe'" in sql
     # SQL assertion suite exists and is registered in the PGlite harness.
     assert SQL_SUITE.exists()
     validate = (REPO_ROOT / "supabase" / "tests" / "pglite" / "validate.mjs").read_text()
