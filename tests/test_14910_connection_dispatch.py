@@ -7666,8 +7666,10 @@ class TestRound5ArchitecturalGuards:
             source_turns=["Basic includes SSO.", unrelated],
             escalate=llm_choice.as_escalate(model=m),
         )
-        assert _edges(out) == {("Basic", "SSO")}, (unrelated, out["decisions"])
-        assert self._choice_prompts(m.prompts) == [], m.prompts
+        # Round 64: no unrelated-object guessing exemption; fail closed to Stage-3 review.
+        assert _edges(out) == set(), (unrelated, out["decisions"])
+        prompts = self._choice_prompts(m.prompts)
+        assert len(prompts) == 1 and unrelated in prompts[0], prompts
 
     # ── F3: passive denials, coordinated denials, double-colon Correction ──
 
@@ -13975,15 +13977,19 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_kept(banks_ents, intro, keep_follow, banks_tags)
 
-        # 4. R37 P2 #4: unrelated objects of support / have support for / provide access to / include.
+        # 4. R37 P2 #4 (Round 64 fail-closed): cue-bearing unrelated-object denials route to Stage-3;
+        #    non-cue statements stay kept without `_clause_only_denies_unrelated_objects`.
         for keep_follow in (
             "It does not support backups.",
             "It does not support password resets.",
             "It does not have support for dark mode.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        for follow in (
             "It does not provide access to backups.",
             "It does not include backups.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 5. R37 P2 #5: contrast/separation complements vs positive/negated membership (fail-closed, R42).
         for keep_follow in (
@@ -14115,10 +14121,13 @@ class TestRound5ArchitecturalGuards:
         for keep_follow in (
             "It may not support backups.",
             "It has no support for dark mode.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        for follow in (
             "It does not offer support for dark mode.",
             "It ships without backups.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 2. R38 P1 #2: endpoint-relative denials without allow_bare_neg.
         for follow in (
@@ -14165,21 +14174,18 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 7. R38 P2 #7: partitive / access / direct determiner vs pronoun.
-        for keep_follow in (
+        # 7. R38 P2 #7 (Round 64 fail-closed): unrelated-object denials route to Stage-3.
+        for follow in (
             "It does not include any of the warranty.",
             "It does not include access to the warranty.",
             "It does not include the warranty.",
             "It does not offer support for the warranty.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 8. R38 surviving mutation killers.
-        for keep_follow in (
-            "It does not come to us with it.",
-            "It does not ship backups.",
-        ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        _assert_kept(basic_sso_ents, intro, "It does not come to us with it.", ([], ["Basic"]))
+        _assert_vetoed(basic_sso_ents, intro, "It does not ship backups.", ([], ["Basic"], ["SSO"]))
 
     # ── Round 40 (object as-clauses, modified support/access, transitive verbs, rel modals, unbounded neg, never+adv) ──
 
@@ -14302,14 +14308,14 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It offers no built-in support for dark mode.",
             "It provides no direct access to the warranty.",
             "It lacks support for dark mode.",
             "It lacks access to the warranty.",
             "It lacks the warranty.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         # Round 63 fail-closed boundary: nested `support for it` routes to Stage-3.
         _assert_vetoed(
             basic_sso_ents, intro,
@@ -14494,10 +14500,10 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        _assert_kept(
+        _assert_vetoed(
             basic_sso_ents, intro,
             "It does not include the particular warranty.",
-            ([], ["Basic"]),
+            ([], ["Basic"], ["SSO"]),
         )
         # Round 63 fail-closed boundary: demonstrative + generic part noun routes to Stage-3.
         _assert_vetoed(
@@ -14545,11 +14551,11 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It offers no form of access to the warranty.",
             "It lacks any kind of support for dark mode.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         # Round 63 fail-closed boundary: `access to it` routes to Stage-3.
         _assert_vetoed(
             basic_sso_ents, intro,
@@ -14565,11 +14571,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_kept(banks_payroll_ents, intro, keep_follow, payroll_tags)
 
-        # 6. R40 surviving mutation killers.
-        for keep_follow in (
-            "It removes the warranty.",
-        ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        # 6. R40 surviving mutation killers (Round 64 fail-closed: `removes` routes to Stage-3).
+        _assert_vetoed(basic_sso_ents, intro, "It removes the warranty.", ([], ["Basic"], ["SSO"]))
 
         for keep_follow in (
             "Banks reviewed Basic, and it is not true that it also is slow.",
@@ -14719,13 +14722,13 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It does not include the optional billing agreement.",
             "It does not include the very long optional billing agreement.",
             "It does not include the optional billing agreement in our bundle.",
             "It does not include the quarterly roadmap.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 5. R41 P2 #1 & R43 fail-closed support/access attachment boundary vs non-`of` PP barriers.
         for follow in (
@@ -14861,11 +14864,11 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It does not include the optional billing agreement right now.",
             "It does not include the optional billing agreement any longer.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 2. R42 P1 #2, #3, #4, P2 #5: fail-closed support/access attachment vs non-`of` PP barriers & unrelated objects.
         for follow in (
@@ -14879,11 +14882,11 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It provides no method of access to the warranty.",
             "It offers no amount of support for dark mode.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         # Round 63 fail-closed boundary: `access to it` routes to Stage-3.
         for follow in (
             "It does not offer a guide on access to it.",
@@ -15004,14 +15007,14 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It does not include the more expensive warranty.",
             "It does not include the optional billing agreement any more.",
             "It does not include the optional billing agreement just yet.",
             "It does not include the just cause.",
             "It does not include the even number.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 2. R43 P1 #2: determiners/numerals/coordinators inside object NP before `support for`/`access to`
         #    + coordinated targets vs PP barriers and unrelated objects.
@@ -15165,7 +15168,7 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It does not include the no longer available warranty.",
             "It does not include the no more expensive warranty.",
             "It does not include the no longer readily available warranty.",
@@ -15176,7 +15179,7 @@ class TestRound5ArchitecturalGuards:
             "It does not include the optional billing agreement free any more.",
             "It does not include the free warranty.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         # Round 60 fail-closed demonstrative `one`:
         _assert_vetoed(basic_sso_ents, intro, "It does not include one more.", ([], ["Basic"], ["SSO"]))
 
@@ -15217,8 +15220,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 3. Finding #5 and coordination/prep controls (Round 63 fail-closed boundary).
-        _assert_kept(basic_sso_ents, intro, "It does not include two warranties.", ([], ["Basic"]))
+        # 3. Finding #5 and coordination/prep controls (Round 63/64 fail-closed boundary).
+        _assert_vetoed(basic_sso_ents, intro, "It does not include two warranties.", ([], ["Basic"], ["SSO"]))
         for follow in (
             "It offers no support for customers that already enjoy access to it.",
             "It offers no support for customers who already enjoy access to it.",
@@ -15357,11 +15360,11 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It does not include the optional billing agreement any longer due to licensing.",
             "It does not include the optional billing agreement no longer due to licensing.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 2. R45 P1 #2: `_DET_THAT_PREVS` determiner prefixes vs noun ending in `-ly`.
         for follow in (
@@ -15509,8 +15512,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 2. Non-coordinated controls (Round 60/63 fail-closed boundaries).
-        _assert_kept(basic_sso_ents, intro, "It does not include the warranty.", ([], ["Basic"]))
+        # 2. Non-coordinated controls (Round 60/63/64 fail-closed boundaries).
+        _assert_vetoed(basic_sso_ents, intro, "It does not include the warranty.", ([], ["Basic"], ["SSO"]))
         for follow in (
             "It offers neither the warranty nor backups.",
             "It does not include that warranty.",
@@ -15642,8 +15645,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 2. Unrelated-noun controls (Round 60 fail-closed demonstrative boundary).
-        _assert_kept(basic_sso_ents, intro, "It does not include all the hardware.", ([], ["Basic"]))
+        # 2. Unrelated-noun controls (Round 60/64 fail-closed boundary).
+        _assert_vetoed(basic_sso_ents, intro, "It does not include all the hardware.", ([], ["Basic"], ["SSO"]))
         for follow in (
             "It does not include all that hardware.",
             "It does not include all this hardware.",
@@ -15746,8 +15749,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 2. Unambiguous noun/pronoun relative clauses (Round 63 fail-closed) and `all the <noun>` control.
-        _assert_kept(basic_sso_ents, intro, "It offers no support for all the hardware.", ([], ["Basic"]))
+        # 2. Unambiguous noun/pronoun relative clauses (Round 63/64 fail-closed).
+        _assert_vetoed(basic_sso_ents, intro, "It offers no support for all the hardware.", ([], ["Basic"], ["SSO"]))
         for follow in (
             "It offers no support for anyone that already enjoys access to it.",
             "It offers no support for users that request access to it.",
@@ -15901,8 +15904,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 4. R49 P2 #4 & scope/barrier controls (Round 60/63 fail-closed boundaries).
-        for keep_follow in (
+        # 4. R49 P2 #4 & scope/barrier controls (Round 60/63/64 fail-closed boundaries).
+        for follow in (
             "It offers no support for all the assembly of hardware.",
             "It offers no support for the assembly of hardware.",
             "It offers no support for all the assembly work.",
@@ -15911,7 +15914,7 @@ class TestRound5ArchitecturalGuards:
             "It does not include all the hardware.",
             "It does not include even the warranty.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         for follow in (
             "It does not include the family of products.",
             "It offers no support for backups or even dark mode.",
@@ -16092,13 +16095,13 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 4. R50 P2 #4 (Round 63 fail-closed generic-part-noun / coordination / anaphor boundaries).
-        for keep_follow in (
+        # 4. R50 P2 #4 (Round 63/64 fail-closed boundaries).
+        for follow in (
             "It does not include a single warranty.",
             "It does not include such a warranty.",
             "It does not include any of the legacy plans.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         for follow in (
             "It does not include the warranty during the service period.",
             "It does not include the warranty beyond the service period.",
@@ -16589,12 +16592,12 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 6. Keep controls (Round 63 fail-closed boundary: generic part nouns / coord / subordinators route to Stage-3).
-        for keep_follow in (
+        # 6. Round 63/64 fail-closed boundary: unrelated-object denials route to Stage-3.
+        for follow in (
             "It does not include the long warranty.",
             "It does not include the well of water.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         for follow in (
             "It does not include backups outside the service window.",
             "It does not include backups outside an emergency service window.",
@@ -16744,13 +16747,13 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 4. Keep controls (Round 63 fail-closed boundary: coord/one/generic-part-noun/anaphor route to Stage-3).
-        for keep_follow in (
+        # 4. Round 63/64 fail-closed boundary: unrelated-object denials route to Stage-3.
+        for follow in (
             "It includes no part of the warranty.",
             "It offers no support for all the assembly of hardware.",
             "It does not include the right of way.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         for follow in (
             "It does not include backups during the trial or any one of the warranties.",
             "It does not include backups during the trial or a single one of the legacy plans.",
@@ -16896,8 +16899,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 4. Keep controls (Round 63 fail-closed boundary: coord/one/rel/generic-part-noun/anaphor route to Stage-3).
-        for keep_follow in (
+        # 4. Round 63/64 fail-closed boundary: unrelated-object denials route to Stage-3.
+        for follow in (
             "It includes no meaningful part of the warranty.",
             "It does not include any meaningful part of the legacy plan.",
             "It does not include the core part of the warranty.",
@@ -16906,7 +16909,7 @@ class TestRound5ArchitecturalGuards:
             "It does not include the right of way.",
             "It does not include any of.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         for follow in (
             "It does not include backups or part of the warranty.",
             "It includes neither backups nor part of the warranty.",
@@ -17054,15 +17057,15 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 3. Keep controls (Round 63 fail-closed boundary: generic-part-noun/rel/coord/anaphor route to Stage-3).
-        for keep_follow in (
+        # 3. Round 63/64 fail-closed boundary: unrelated-object denials route to Stage-3.
+        for follow in (
             "It does not include any of the legacy plans.",
             "It does not include the part of the warranty.",
             "It does not include the meaningful part of the warranty.",
             "It does not include any of.",
             "It does not include the.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         for follow in (
             "It does not include enough for this feature.",
             "It does not include much for this feature.",
@@ -17240,7 +17243,7 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It does not include the part of the warranty.",
             "It does not include the meaningful part of the warranty.",
             "It does not include the core part of the warranty.",
@@ -17256,7 +17259,7 @@ class TestRound5ArchitecturalGuards:
             "It does not include the right of way.",
             "It does not include the well of water.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         # Round 63 fail-closed boundary: generic-part-noun/anaphor/subordinator/relative route to Stage-3.
         for follow in (
             "It does not include the family of products.",
@@ -17269,12 +17272,8 @@ class TestRound5ArchitecturalGuards:
     # ── Round 59 (consolidated temporal/partitive adjuncts) ──
 
     def test_round59_consolidated_temporal_adjuncts(self) -> None:
-        import time
-
         from tortoise import llm_choice
         from tortoise.connection_dispatch import (
-            _clause_only_denies_unrelated_objects,
-            _raw_token_seq,
             containment_proposal_grounding,
         )
         from tortoise.extractor_v2 import _ground_model_containment_proposals
@@ -17440,7 +17439,7 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It does not include the part of the warranty.",
             "It does not include the meaningful part of the warranty.",
             "It does not include the core part of the warranty.",
@@ -17453,21 +17452,8 @@ class TestRound5ArchitecturalGuards:
             "It does not include the half day pass.",
             "It does not include the two day warranty.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         _assert_vetoed(basic_sso_ents, intro, "It does not include a guide about this feature.", ([], ["Basic"], ["SSO"]))
-
-        # 5. Linear O(n) scaling guards on repeated temporal/demonstrative patterns.
-        for repeated_clause, expected in (
-            ("It does not include " + "the two days " * 1024 + "warranty.", True),
-            ("It does not include " + "one two days " * 1024 + "warranty.", False),
-            ("It does not include " + "one all new " * 1024 + "warranty.", False),
-            ("It does not include " + "one most popular " * 1024 + "warranty.", False),
-        ):
-            rtoks = _raw_token_seq(repeated_clause)
-            t0 = time.process_time()
-            assert _clause_only_denies_unrelated_objects(rtoks) is expected
-            elapsed = time.process_time() - t0
-            assert elapsed < 0.05, f"expected linear-time adjunct scan, took {elapsed:.4f}s CPU"
 
     # ── Round 60 (fail-closed demonstrative anaphors, full-scan scaling bounds) ──
 
@@ -17601,12 +17587,15 @@ class TestRound5ArchitecturalGuards:
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
         _assert_vetoed(basic_sso_ents, intro, "We confirmed that it is not included.", ([], ["Basic"], ["SSO"]))
 
-        for keep_follow in (
+        for follow in (
             "It does not include the warranty.",
             "It does not include backups.",
             "It does not include any warranty.",
             "It does not include our legacy plan.",
             "It does not include the core part of the warranty.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+        for keep_follow in (
             "Basic is available and it is not that expensive.",
             "Basic is available and it is not one of the legacy plans.",
             "Basic is available and it is not free.",
@@ -17669,12 +17658,8 @@ class TestRound5ArchitecturalGuards:
     # ── Round 61 (multi-verb denials, unrelated-object guards, _is_embedded_subject_pronoun mutants) ──
 
     def test_round61_multi_verb_denials_and_unrelated_object_guards(self) -> None:
-        import time
-
         from tortoise import llm_choice
         from tortoise.connection_dispatch import (
-            _clause_only_denies_unrelated_objects,
-            _raw_token_seq,
             containment_proposal_grounding,
         )
         from tortoise.extractor_v2 import _ground_model_containment_proposals
@@ -17844,12 +17829,19 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        _assert_kept(
-            banks_ents,
-            intro,
-            "Banks confirmed that Basic plan works and it does not include backups.",
-            (["Basic", "Banks"], []),
+        banks_unrelated = "Banks confirmed that Basic plan works and it does not include backups."
+        m_banks_u = self._rec_model()
+        out_banks_u = dispatch_connections(
+            {
+                "entities": banks_ents,
+                "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=[intro, banks_unrelated],
+            escalate=llm_choice.as_escalate(model=m_banks_u),
         )
+        assert _edges(out_banks_u) == set(), out_banks_u["decisions"]
+        assert self._choice_prompts(m_banks_u.prompts) == []
 
         # 3. Codex Round 60 P2 #2 surviving-mutation witnesses for `_is_embedded_subject_pronoun`.
         for follow in (
@@ -17860,40 +17852,11 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 4. Direct `_clause_only_denies_unrelated_objects` checks + O(n) scaling.
-        assert _clause_only_denies_unrelated_objects(()) is False
-        for sample, expected in (
-            ("It does not include this or offer backups.", False),
-            ("It ships without this every time it includes backups.", False),
-            ("It does not include this when it includes backups.", False),
-            ("It does not include backups or offer dark mode.", False),
-            ("Basic does not include backups for one vendor.", False),
-            ("Basic does not have backups for one vendor.", False),
-            ("Basic does not include backups.", True),
-            ("Basic does not have backups.", True),
-        ):
-            assert _clause_only_denies_unrelated_objects(_raw_token_seq(sample)) is expected, sample
-
-        for repeated_clause, expected in (
-            ("It does not " + "include backups or " * 1024 + "offer dark mode.", False),
-            ("It does " + "not have backups or " * 1024 + "not support dark mode.", False),
-            ("It does not include this or " + "offer backups or " * 1024 + "offer dark mode.", False),
-        ):
-            rtoks = _raw_token_seq(repeated_clause)
-            t0 = time.process_time()
-            assert _clause_only_denies_unrelated_objects(rtoks) is expected
-            elapsed = time.process_time() - t0
-            assert elapsed < 0.05, f"expected linear unrelated-object scan, took {elapsed:.4f}s CPU"
-
     # ── Round 62 (subclause-scoped unrelated-object guard, open-class denial preservation) ──
 
     def test_round62_subclause_and_top_level_anaphor_guards(self) -> None:
-        import time
-
         from tortoise import llm_choice
         from tortoise.connection_dispatch import (
-            _clause_only_denies_unrelated_objects,
-            _raw_token_seq,
             containment_proposal_grounding,
         )
         from tortoise.extractor_v2 import _ground_model_containment_proposals
@@ -18082,8 +18045,8 @@ class TestRound5ArchitecturalGuards:
             it_prompts = self._choice_prompts(m_it.prompts)
             assert len(it_prompts) == 1 and d3_sent in it_prompts[0], (d3_sent, it_prompts)
 
-        # 2. Simple unrelated-object keep controls vs Round 63 fail-closed complex vetoes.
-        for keep_follow in (
+        # 2. Round 63/64 fail-closed boundary: unrelated-object denials route to Stage-3.
+        for follow in (
             "It does not include error logs.",
             "It does not include the wrong address.",
             "It does not include deprecated logs.",
@@ -18092,9 +18055,6 @@ class TestRound5ArchitecturalGuards:
             "It does not include false positives.",
             "It does not ship with backups.",
             "It does not include backups since launch.",
-        ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
-        for follow in (
             "It does not include backups or false alarms.",
             "It does not include reports that were removed.",
             "It does not include every time window.",
@@ -18113,114 +18073,6 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 3. Direct `_clause_only_denies_unrelated_objects` checks under Round 63 fail-closed boundary.
-        assert _clause_only_denies_unrelated_objects(()) is False
-        for sample, expected in (
-            # True (simple single-clause unrelated-only)
-            ("It does not include error logs.", True),
-            ("It does not include the wrong address.", True),
-            ("It does not ship with backups.", True),
-            ("It was wrong about our salary.", True),
-            # False (complex / coordinated / subordinated / relative / generic-part / copular / governed)
-            ("It does not include every time window.", False),
-            ("It does not include backups every time.", False),
-            ("It does not include backups even when it excludes dark mode.", False),
-            ("It does not include backups every time it excludes dark mode.", False),
-            ("It is available when it excludes backups.", False),
-            ("Basic is not that expensive or does not include backups.", False),
-            ("It offers no support for backups after customers have dark mode or it.", False),
-            ("It does not include backups or false alarms.", False),
-            ("It does not include reports that were removed.", False),
-            ("It does not include a guide to the one vendor.", False),
-            ("It does not include a guide to this one vendor.", False),
-            ("It does not include the price of the feature.", False),
-            ("It does not include backups as part of this feature.", False),
-            ("It does not include backups outside the service window.", False),
-            ("It does not include backups outside one of the service windows.", False),
-            ("Basic does not include backups when it never loads.", False),
-            ("It does not include backups during the trial or any one of the warranties.", False),
-            ("It offers no support for backups or with it.", False),
-            ("It does not come with the warranty for it.", False),
-            ("It does not include backups when it is wrong about dark mode.", False),
-            ("It was slow or removed backups.", False),
-            ("It was designed to exclude removed entries.", False),
-            ("It was in fact permanently removed from sale.", False),
-            ("It was in fact permanently removed yesterday.", False),
-            ("It does not include backups or is in fact permanently removed from sale.", False),
-            ("It does not include backups or is in fact not included.", False),
-            ("It does not include backups or removed from sale.", False),
-            ("Basic does not include backups if Basic excludes dark mode.", False),
-            ("Basic does not include backups even if Basic excludes dark mode.", False),
-            ("It does not include backups even when it is wrong.", False),
-            ("Basic does not include backups or grant that.", False),
-            ("Basic does not include backups or grant that or offer dark mode.", False),
-            ("Basic does not include backups or grant that feature.", False),
-            ("Basic does not include backups or grant even that warranty.", False),
-            ("Basic does not include backups or confirm that it is not included.", False),
-            ("It does not include backups nor is it available.", False),
-            ("It does not include backups or will not also be available.", False),
-            ("It does not include backups or is not available.", False),
-            ("It does not include backups or is removed from Pro.", False),
-            ("It does not include backups or is withdrawn.", False),
-            ("It does not include backups or is unavailable.", False),
-            ("It only ships with backups.", False),
-            ("It only includes backups.", False),
-            ("It does not include backups or even ship standard with it.", False),
-            ("It does not include backups or even come standard without it.", False),
-            ("Basic excludes backups or is refusing support for it.", False),
-            ("Basic excludes backups or is not granting support for it.", False),
-            ("Basic does not include backups or is not granting access to it.", False),
-            ("Basic does not pay for it or include backups.", False),
-            ("Basic does not include backups or fail to grant it.", False),
-            ("Basic does not include backups or fail to even grant it.", False),
-            ("It does not include backups or fail to come with it.", False),
-            ("Basic does not include backups or fail to access it.", False),
-            ("It does not include backups or grant a single outside service.", False),
-            ("It does not grant the feature or include backups.", False),
-            ("Basic does not include backups or grant it.", False),
-            ("Basic does not grant it or include backups.", False),
-            ("It does not include backups when it is removed.", False),
-            ("Basic does not include backups when it does not grant it.", False),
-            ("Basic does not include backups when it gives nothing to it.", False),
-            ("It does not include backups or one of the warranties.", False),
-            ("Basic is available when it loads.", False),
-        ):
-            assert _clause_only_denies_unrelated_objects(_raw_token_seq(sample)) is expected, sample
-
-        # 4. O(n) linear scaling guards + deterministic token-access bounds.
-        class _CountingSeq(Sequence[str]):
-            def __init__(self, items: Sequence[str], counter: list[int] | None = None) -> None:
-                self._items = tuple(items)
-                self._counter = counter if counter is not None else [0]
-
-            @property
-            def accesses(self) -> int:
-                return self._counter[0]
-
-            def __len__(self) -> int:
-                return len(self._items)
-
-            def __getitem__(self, idx: Any) -> Any:
-                if isinstance(idx, slice):
-                    return _CountingSeq(self._items[idx], self._counter)
-                self._counter[0] += 1
-                return self._items[idx]
-
-        for label, repeated_clause, expected in (
-            ("single-or-unrelated", "It does not " + "include backups or " * 1024 + "offer dark mode.", False),
-            ("single-or-veto", "It does not include backups or " + "offer dark mode or " * 1024 + "grant it.", False),
-            ("multi-when-unrelated", "It does not include backups " + "when it excludes dark mode " * 1024 + ".", False),
-            ("multi-when-veto", "It does not include backups " + "when it excludes dark mode " * 1024 + "when it is removed.", False),
-        ):
-            raw_toks = _raw_token_seq(repeated_clause)
-            t0 = time.process_time()
-            assert _clause_only_denies_unrelated_objects(raw_toks) is expected, label
-            elapsed = time.process_time() - t0
-            assert elapsed < 0.05, f"{label}: expected linear scan, took {elapsed:.4f}s CPU"
-            rtoks = _CountingSeq(raw_toks)
-            assert _clause_only_denies_unrelated_objects(rtoks) is expected, label
-            assert rtoks.accesses <= 4 * len(rtoks), (label, rtoks.accesses, len(rtoks))
-
     # ── Round 63 (lean fail-closed unrelated-object & containment-anaphor boundary) ──
 
     def test_round63_fail_closed_unrelated_object_boundary(self) -> None:
@@ -18228,7 +18080,6 @@ class TestRound5ArchitecturalGuards:
 
         from tortoise import llm_choice
         from tortoise.connection_dispatch import (
-            _clause_only_denies_unrelated_objects,
             _has_negated_containment_obj_anaphor,
             _raw_token_seq,
             containment_proposal_grounding,
@@ -18343,27 +18194,9 @@ class TestRound5ArchitecturalGuards:
             "It does not include backups - wrong.",
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
-        assert _clause_only_denies_unrelated_objects(_raw_token_seq("Basic does not include backups or seems wrong.")) is False
-
-        # 2. D1-masked Banks variant of Codex R62 P1 #1: vetoed with zero Stage-3 prompts.
-        banks_veto = "Banks confirmed that Basic plan works and it does not include reports that were removed or include it."
-        m_banks = self._rec_model()
-        out_banks = dispatch_connections(
-            {
-                "entities": banks_ents,
-                "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
-                "events": [], "operators": [], "relations": [],
-            },
-            source_turns=[intro, banks_veto],
-            escalate=llm_choice.as_escalate(model=m_banks),
-        )
-        assert _edges(out_banks) == set(), out_banks["decisions"]
-        assert self._choice_prompts(m_banks.prompts) == []
-
-        # 3. Simple single-clause unrelated-object and privacy keeps.
-        assert _clause_only_denies_unrelated_objects(_raw_token_seq("They canceled Alice's salary increase of CHF 190000.")) is True
-        assert _clause_only_denies_unrelated_objects(_raw_token_seq("It was wrong about their salary of USD 190k.")) is True
-        for keep_follow in (
+        # 3. Round 64 fail-closed boundary: cue-bearing unrelated-object denials route to Stage-3
+        #    (D1 Banks stays masked); non-cue statements stay kept without the exemption.
+        for follow in (
             "It was wrong about our salary.",
             "It does not include error logs.",
             "It does not include the wrong address.",
@@ -18377,20 +18210,30 @@ class TestRound5ArchitecturalGuards:
             "It excludes dark mode.",
             "It removes the warranty.",
             "It lacks the warranty.",
+            "It does not offer support for dark mode.",
+            "It does not provide access to backups.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+        for keep_follow in (
             "It does not have a daily limit.",
             "It has no issues.",
             "It does not support password resets.",
             "It does not come with a warranty.",
-            "It does not offer support for dark mode.",
-            "It does not provide access to backups.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
-        _assert_kept(
-            banks_ents,
-            intro,
-            "Banks confirmed that Basic plan works and it does not include backups.",
-            (["Basic", "Banks"], []),
+        banks_unrelated = "Banks confirmed that Basic plan works and it does not include backups."
+        m_banks_u = self._rec_model()
+        out_banks_u = dispatch_connections(
+            {
+                "entities": banks_ents,
+                "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=[intro, banks_unrelated],
+            escalate=llm_choice.as_escalate(model=m_banks_u),
         )
+        assert _edges(out_banks_u) == set(), out_banks_u["decisions"]
+        assert self._choice_prompts(m_banks_u.prompts) == []
 
         # 4. D3 regression guard: exact sentences route to Stage-3 in both source and item-only modes.
         for d3_sent in (
@@ -18441,51 +18284,7 @@ class TestRound5ArchitecturalGuards:
         ):
             assert _has_negated_containment_obj_anaphor(_raw_token_seq(sample)) is expected, label
 
-        assert _clause_only_denies_unrelated_objects(()) is False
-        assert _clause_only_denies_unrelated_objects(("basic",)) is False
-        for label, sample, expected in (
-            ("blocked-or", "It does not include backups or dark mode.", False),
-            ("every-time", "Basic excludes backups every time.", False),
-            ("each-time", "Basic excludes backups each time.", False),
-            ("any-time", "Basic excludes backups any time.", False),
-            ("obj-anaphor", "Basic excludes it.", False),
-            ("wrong-about-ok", "It was wrong about our salary.", True),
-            ("incorrect-about-ok", "It was incorrect about our salary.", True),
-            ("mistaken-about-ok", "It was mistaken about our salary.", True),
-            ("wrong-about-prep", "It was wrong about in theory.", False),
-            ("wrong-about-passive-only", "It was included wrong about our salary.", False),
-            ("wrong-about-retract-only", "It was withdrawn wrong about our salary.", False),
-            ("wrong-about-trans-ed-only", "It was removed wrong about our salary.", False),
-            ("wrong-about-trans-base", "It excludes backups wrong about our salary.", False),
-            ("trailing-removed", "It does not include backups - removed.", False),
-            ("trailing-removed-prep", "It does not include backups - removed from Pro.", False),
-            ("trailing-trans-removed", "It excludes backups - removed.", False),
-            ("trailing-not-included", "It does not include backups / not included.", False),
-            ("trailing-wrong", "It does not include backups - wrong.", False),
-            ("trailing-wrong-prep", "It does not include backups - wrong in theory.", False),
-            ("retraction-no-match", "Basic wrong address.", False),
-            ("copula-reject", "It was in fact permanently removed yesterday.", False),
-            ("fast-without-ok", "It ships without backups.", True),
-            ("fast-without-prep", "It ships without in theory.", False),
-            ("fast-neg-ship-with-ok", "It does not ship with backups.", True),
-            ("fast-neg-ship-with-prep", "It does not ship with in theory.", False),
-            ("fast-neg-direct-ok", "It does not include backups.", True),
-            ("fast-neg-direct-prep", "It does not include in theory.", False),
-            ("trans-ok", "It excludes dark mode.", True),
-            ("trans-prep", "It excludes in theory.", False),
-            ("neg-have-ok", "It does not have a daily limit.", True),
-            ("neg-have-to", "We do not have to configure backups.", False),
-            ("neg-support-ok", "It does not support password resets.", True),
-            ("neg-support-prep", "It does not support in theory.", False),
-            ("neg-come-with-ok", "It does not come with a warranty.", True),
-            ("neg-come-without-ok", "It does not come without a warranty.", True),
-            ("neg-come-prep", "It does not come with in theory.", False),
-            ("positive-only", "It includes backups.", False),
-            ("no-predicate", "Basic dark mode.", False),
-        ):
-            assert _clause_only_denies_unrelated_objects(_raw_token_seq(sample)) is expected, label
-
-        # 6. Strict O(n) scaling checks for BOTH lean functions (2,048 repetitions, <= 4 accesses/tok, < 0.02s CPU).
+        # 6. Strict O(n) scaling check for `_has_negated_containment_obj_anaphor`.
         class _LinearCountingSeq(Sequence[str]):
             def __init__(self, items: Sequence[str]) -> None:
                 self._items = tuple(items)
@@ -18507,11 +18306,286 @@ class TestRound5ArchitecturalGuards:
         elapsed = time.process_time() - t0
         assert elapsed < 0.02, f"expected strict O(n) containment scan, took {elapsed:.4f}s CPU"
 
-        unrelated_raw = tuple(["it", "does", "not", "include"] + ["backup", "logs"] * 2048)
-        unrelated_seq = _LinearCountingSeq(unrelated_raw)
-        assert _clause_only_denies_unrelated_objects(unrelated_seq) is True
-        assert unrelated_seq.accesses <= 4 * len(unrelated_seq), (unrelated_seq.accesses, len(unrelated_seq))
+    # ── Round 64 (no unrelated-object exemption, bare-retraction punctuation parity, currency isolation) ──
+
+    def test_round64_no_unrelated_object_exemption_and_bare_retraction_parity(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _has_negated_containment_obj_anaphor,
+            _sentences_match_candidate_clause,
+            _split_sentences,
+            _starts_with_bare_retraction,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", "SSO"]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", "SSO"]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", "SSO")}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", "SSO")}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. All 3 Codex Round 63 P1 groups + bare-retraction punctuation variants across all modes.
+        for follow in (
+            "It no longer ships with Basic.",
+            "It doesn't come with Basic.",
+            "It doesn't ship with the Basic plan.",
+            "It does not ship anymore.",
+            "It was wrong about its inclusion in Basic.",
+            "It was wrong about being available.",
+            "It does not include backups - removed.",
+            "It does not include backups - removed yesterday.",
+            "It does not include backups / wrong again.",
+            "It does not include backups - no longer available.",
+            "It does not include backups \u2014 removed.",
+            "It is fast \u2014 removed.",
+            "It is fast; removed.",
+            "It is fast: removed.",
+            "It is fast \u2014 wrong.",
+            "It is fast; unavailable.",
+            "It is fast \u2014 permanently removed.",
+            "It is fast; completely wrong.",
+            "It is fast \u2014 never included.",
+            "It is fast (removed).",
+            "Basic works \u2014 removed.",
+            "Basic works; wrong again.",
+            "Basic works: unavailable.",
+            "Basic works (removed).",
+            "Basic works. Removed.",
+            "Basic works \u2014 permanently removed.",
+            "Basic works \u2014 never included.",
+            "Basic works; however, not included.",
+            "Basic works; however, removed.",
+            "Basic works. Unless you upgrade.",
+            "Basic does not include backups \u2014 removed from the Basic plan yesterday.",
+            "Removed from the Basic plan yesterday.",
+            "Excluded from Basic.",
+            "Unavailable in Basic.",
+            "Removed.",
+            "Withdrawn.",
+            "Unavailable.",
+            "Wrong.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. D1-masked Banks variants (0 edges, 0 prompts) + third-party Banks isolation keeps.
+        for banks_veto in (
+            "Banks confirmed that Basic plan works and it does not include backups - removed yesterday.",
+            "Banks confirmed that Basic plan works and it does not include backups \u2014 removed.",
+            "Banks confirmed that Basic plan works and it is fast \u2014 removed.",
+            "Banks confirmed that Basic plan works and it was wrong about its inclusion in Basic.",
+        ):
+            m_bv = self._rec_model()
+            out_bv = dispatch_connections(
+                {
+                    "entities": banks_ents,
+                    "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                source_turns=[intro, banks_veto],
+                escalate=llm_choice.as_escalate(model=m_bv),
+            )
+            assert _edges(out_bv) == set(), (banks_veto, out_bv["decisions"])
+            assert self._choice_prompts(m_bv.prompts) == [], (banks_veto, m_bv.prompts)
+
+        for banks_keep in (
+            "Banks is fast, removed.",
+            "Basic works. Banks is fast, removed.",
+            "Basic works, Banks is fast, removed.",
+        ):
+            _assert_kept(banks_ents, intro, banks_keep, (["Basic", "Banks"], []))
+
+        # 3. Currency non-disclosure (pf & seg batches, source & untagged item-only) + entitlement/non-currency controls.
+        for private_turn in (
+            "They canceled Alice's salary increase of CHF 190000.",
+            "It was wrong about their salary of USD 190k.",
+        ):
+            for batch in (self._pf_batch(intro), self._seg_batch(intro)):
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    batch,
+                    source_turns=[intro, private_turn],
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (private_turn, out_src["decisions"])
+                assert self._choice_prompts(m_src.prompts) == [], (private_turn, m_src.prompts)
+
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "points": [
+                        *batch["points"],
+                        {"content": private_turn, "quote": private_turn, "about_entities": []},
+                    ],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (private_turn, out_it["decisions"])
+                assert self._choice_prompts(m_it.prompts) == [], (private_turn, m_it.prompts)
+
+        for disclose_turn in (
+            "It costs $10.",
+            "It requires $10.",
+            "Only if they pay \u20ac20.",
+            "It is not included.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, disclose_turn, ([], ["Basic"], ["SSO"]))
+
+        # 4. Direct unit mutation killers for `_starts_with_bare_retraction` and `_sentences_match_candidate_clause`.
+        for toks, expected in (
+            ((), False),
+            (("removed",), True),
+            (("now", "removed"), True),
+            (("permanently", "removed"), True),
+            (("now", "permanently", "removed"), True),
+            (("now",), False),
+            (("permanently",), False),
+            (("backups", "removed"), False),
+            (("no", "removed"), False),
+        ):
+            assert _starts_with_bare_retraction(toks) is expected, toks
+
+        for text, expected in (
+            ("Basic works. Banks is fast. Removed.", False),
+            ("Basic works, Banks is fast. Removed.", False),
+            ("Basic works. Removed.", True),
+            ("Basic works \u2014 removed.", True),
+            ("Basic works. It is the only thing on the price list.", False),
+            ("Basic works. Maybe.", False),
+            ("Basic works. We do not include it.", False),
+            ("Basic works. Costs $10.", False),
+            ("Basic: it is not included.", True),
+            ("Basic works; however, not included.", True),
+            ("Basic works. Unless you upgrade.", True),
+        ):
+            assert _sentences_match_candidate_clause(_split_sentences(text), ("basic",), ("banks",)) is expected, text
+
+        # 5. Worst-case O(n) scaling guards (`<= 8 * len(seq)` for anaphor scan, `<= 4 * len(seq)` for bare retraction).
+        class _LinearCountingSeq(Sequence[str]):
+            def __init__(self, items: Sequence[str]) -> None:
+                self._items = tuple(items)
+                self.accesses = 0
+
+            def __len__(self) -> int:
+                return len(self._items)
+
+            def __getitem__(self, idx: Any) -> Any:
+                self.accesses += 1
+                return self._items[idx]
+
+        come_raw = tuple(["come"] * 2048 + ["it"])
+        come_seq = _LinearCountingSeq(come_raw)
+        assert _has_negated_containment_obj_anaphor(come_seq) is False
+        assert come_seq.accesses <= 8 * len(come_seq), (come_seq.accesses, len(come_seq))
         t0 = time.process_time()
-        assert _clause_only_denies_unrelated_objects(unrelated_raw) is True
+        assert _has_negated_containment_obj_anaphor(come_raw) is False
         elapsed = time.process_time() - t0
-        assert elapsed < 0.02, f"expected strict O(n) unrelated scan, took {elapsed:.4f}s CPU"
+        assert elapsed < 0.02, f"expected linear containment scan, took {elapsed:.4f}s CPU"
+
+        retract_raw = tuple(["now", "permanently"] * 2048 + ["removed"])
+        retract_seq = _LinearCountingSeq(retract_raw)
+        assert _starts_with_bare_retraction(retract_seq) is True
+        assert retract_seq.accesses <= 4 * len(retract_seq), (retract_seq.accesses, len(retract_seq))
+        t0 = time.process_time()
+        assert _starts_with_bare_retraction(retract_raw) is True
+        elapsed = time.process_time() - t0
+        assert elapsed < 0.02, f"expected linear bare-retraction scan, took {elapsed:.4f}s CPU"
+
+        # 6. D3 regression guard (source and item-only modes).
+        for d3_sent in (
+            "Basic actually includes SSO.",
+            "Basic includes SSO fully.",
+            "In Basic, SSO is fully included.",
+        ):
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": basic_sso_ents, "points": [], "events": [], "operators": [], "relations": []},
+                source_turns=[d3_sent],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (d3_sent, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and d3_sent in src_prompts[0], (d3_sent, src_prompts)
+
+            m_it = self._rec_model()
+            out_it = dispatch_connections(
+                {
+                    "entities": basic_sso_ents,
+                    "points": [{"content": d3_sent, "quote": d3_sent, "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                escalate=llm_choice.as_escalate(model=m_it),
+            )
+            assert _edges(out_it) == set(), (d3_sent, out_it["decisions"])
+            it_prompts = self._choice_prompts(m_it.prompts)
+            assert len(it_prompts) == 1 and d3_sent in it_prompts[0], (d3_sent, it_prompts)

@@ -1922,11 +1922,14 @@ _DISCOURSE_STRIP_RE = re.compile(
 _CONTINUATION_OPENERS: tuple[str, ...] = (
     _ELLIPTICAL_CONTINUATION_OPENERS + _DISCOURSE_OPENERS
 )
+_BARE_NEG_OPENERS: tuple[str, ...] = (
+    "not", "never", "no longer", "does not", "do not",
+)
 _BARE_ANAPHOR_OPENERS: tuple[str, ...] = (
     "it", "it's", "its", "that", "that's", "this is", "they", "they're",
     "no, it", "no, that", "no, it's", "no, that's",
     "is it", "does it", "was it",
-    "not", "no longer", "does not", "do not",
+    *_BARE_NEG_OPENERS,
 )
 _SPEAKER_ANAPHOR_OPENERS: tuple[str, ...] = ("we", "i")
 _BARE_FRAGMENT_PHRASES: frozenset[str] = frozenset({
@@ -2834,107 +2837,12 @@ def _has_unrelated_proper_noun(
     return False
 
 
-_UNRELATED_OBJ_BLOCKED_TOKENS: frozenset[str] = (
-    _CLAUSE_INTRO_WORDS
-    | _GENERIC_PART_NOUNS
-    | _NOTHING_PASSIVE_PARTICIPLES
-    | frozenset({
-        "who", "whom", "whose", "which", "anytime",
-        "instead", "rather", "only", "exclusively", "solely", "except", "unlike",
-    })
-)
-_UNRELATED_WRONG_ABOUT_STOPS: frozenset[str] = (
-    _FOLLOWUP_RETRACTION_WORDS | _TRANSITIVE_CONTEST_VERBS
-)
-_UNRELATED_OBJ_COPULA_AUX: frozenset[str] = _PASSIVE_AUX | frozenset({
-    "remains", "remain", "stays", "stay",
-})
-_UNRELATED_OBJ_PREPS: frozenset[str] = _ENDPOINT_COMPLEMENT_PREPS | frozenset({
-    "without", "about",
-})
 _FOLLOWUP_REMOVAL_STOPS: frozenset[str] = (
     _FAST_STOP_WORDS
     - _FOLLOWUP_NEGATIONS
     - _FOLLOWUP_MODAL_HEDGES
     - _FOLLOWUP_RETRACTION_WORDS
 )
-
-
-def _clause_only_denies_unrelated_objects(toks: Sequence[str]) -> bool:
-    """True only for a simple single-predicate clause denying a concrete unrelated object.
-
-    Fail-closed structural boundary (Round 63): any clause containing
-    subordinators, coordinators (``or``/``nor``), relative pronouns
-    (``who``/``whom``/``whose``/``which``/``that``), frequency subordinators
-    (``every/each/any time``), exclusivity/replacement modifiers
-    (``only``/``exclusively``/``solely``/``instead``/``rather``/``except``/
-    ``unlike``), generic part nouns (``_GENERIC_PART_NOUNS``), passive
-    containment participles (``_NOTHING_PASSIVE_PARTICIPLES``), non-subject
-    object anaphors (``_OBJECT_ANAPHORS`` at ``idx > 0``), or copular/passive
-    auxiliaries (except bare ``wrong/incorrect/mistaken about <unrelated>``)
-    conservatively returns ``False`` and routes to Stage-3 semantic review
-    rather than attempting brittle constituent attachment without a parser.
-    """
-    n = len(toks)
-    has_neg = False
-    has_copula = False
-    for idx, tok in enumerate(toks):
-        if tok in _UNRELATED_OBJ_BLOCKED_TOKENS:
-            return False
-        if tok in ("every", "each", "any") and idx + 1 < n and toks[idx + 1] == "time":
-            return False
-        if idx > 0 and tok in _OBJECT_ANAPHORS:
-            return False
-        if tok in _FOLLOWUP_NEGATIONS:
-            has_neg = True
-        if tok in _UNRELATED_OBJ_COPULA_AUX:
-            has_copula = True
-    for idx, tok in enumerate(toks):
-        if tok in ("wrong", "incorrect", "mistaken") and idx + 2 < n and toks[idx + 1] == "about":
-            if toks[idx + 2] in _UNRELATED_OBJ_PREPS:
-                return False
-            for j, other in enumerate(toks):
-                if j != idx and other in _UNRELATED_WRONG_ABOUT_STOPS:
-                    return False
-            return True
-    if has_copula:
-        return False
-    matched = False
-    for idx, tok in enumerate(toks):
-        if tok in _TRANSITIVE_CONTEST_VERBS:
-            if idx + 1 >= n or toks[idx + 1] in _UNRELATED_OBJ_PREPS:
-                return False
-            matched = True
-            continue
-        if tok in _FOLLOWUP_RETRACTION_WORDS:
-            if idx + 1 >= n or toks[idx + 1] in _UNRELATED_OBJ_PREPS:
-                return False
-            continue
-        if idx + 1 >= n:
-            continue
-        if tok in _FAST_VERB_CUES:
-            nxt = toks[idx + 1]
-            if nxt == "without":
-                if idx + 2 < n and toks[idx + 2] not in _UNRELATED_OBJ_PREPS:
-                    matched = True
-            elif has_neg:
-                if tok in ("ship", "ships") and nxt in ("with", "in", "inside"):
-                    if idx + 2 < n and toks[idx + 2] not in _UNRELATED_OBJ_PREPS:
-                        matched = True
-                elif nxt not in _UNRELATED_OBJ_PREPS:
-                    matched = True
-        elif has_neg:
-            if tok in ("have", "has", "had", "support", "supports"):
-                if toks[idx + 1] not in _UNRELATED_OBJ_PREPS:
-                    matched = True
-            elif (
-                tok in ("come", "comes")
-                and idx + 2 < n
-                and toks[idx + 1] in ("with", "in", "inside", "without")
-                and toks[idx + 2] not in _UNRELATED_OBJ_PREPS
-            ):
-                matched = True
-    return matched
 
 
 def _clause_has_contest_signal(
@@ -2949,8 +2857,6 @@ def _clause_has_contest_signal(
         return True
     if _has_entitlement_restriction(toks, clause):
         return True
-    if _clause_only_denies_unrelated_objects(toks):
-        return False
     has_question = _is_question_text(delim) or _is_question_text(clause)
     has_removal = any(t in _FOLLOWUP_REMOVAL_STOPS for t in toks)
     retraction_idxs = [i for i, t in enumerate(toks) if t in _FOLLOWUP_RETRACTION_WORDS]
@@ -3017,12 +2923,36 @@ def _followup_has_contest_signal(
     return any(_clause_has_contest_signal(cl, delim, extra_cues) for cl in clauses)
 
 
+_BARE_RETRACTION_OPENERS: frozenset[str] = frozenset({
+    "removed", "excluded", "discontinued", "deprecated", "disabled",
+    "retired", "deleted", "canceled", "cancelled", "dropped", "omitted",
+    "withdrawn", "retracted", "rejected", "denied", "refuted", "disputed",
+    "forbidden", "prohibited", "restricted",
+    "unavailable", "unsupported", "absent", "missing",
+    "wrong", "false", "incorrect", "untrue",
+})
+_BARE_RETRACTION_PREFIX_ADVS: frozenset[str] = frozenset({
+    "now", "still", "already", "also", "just", "even", "almost",
+    "very", "quite", "rather",
+})
+
+
+def _starts_with_bare_retraction(toks: Sequence[str]) -> bool:
+    """True when a clause opens with a removal/retraction/absence head after optional adverbs."""
+    i = 0
+    n = len(toks)
+    while i < n and (toks[i] in _BARE_RETRACTION_PREFIX_ADVS or toks[i].endswith("ly")):
+        i += 1
+    return i < n and toks[i] in _BARE_RETRACTION_OPENERS
+
+
 def _sentence_qualifies_followup(
     chunk: str,
     delim: str,
     extra_cues: Sequence[str] | frozenset[str] = (),
     *,
     allow_bare_fragment: bool = True,
+    allow_subject_anaphor: bool = True,
 ) -> bool:
     clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
     if not clow:
@@ -3036,17 +2966,23 @@ def _sentence_qualifies_followup(
         return False
     if _starts_with_opener(clow_body, _ELLIPTICAL_CONTINUATION_OPENERS):
         return True
-    if (_starts_with_opener(clow_body, _BARE_ANAPHOR_OPENERS)
+    cl_toks = _raw_token_seq(clow_body)
+    if _starts_with_bare_retraction(cl_toks):
+        return True
+    openers = _BARE_ANAPHOR_OPENERS if allow_subject_anaphor else _BARE_NEG_OPENERS
+    if (_starts_with_opener(clow_body, openers)
             and _followup_has_contest_signal(clow_body, delim, extra_cues)):
         return True
     if (
-        _starts_with_opener(clow_body, _SPEAKER_ANAPHOR_OPENERS)
-        and bool(set(_raw_token_seq(clow_body)) & _OBJECT_ANAPHORS)
+        allow_subject_anaphor
+        and _starts_with_opener(clow_body, _SPEAKER_ANAPHOR_OPENERS)
+        and bool(set(cl_toks) & _OBJECT_ANAPHORS)
         and _followup_has_contest_signal(clow_body, delim, extra_cues)
     ):
         return True
     if (
-        _has_entitlement_restriction(_raw_token_seq(clow_body), clow_body)
+        allow_subject_anaphor
+        and _has_entitlement_restriction(cl_toks, clow_body)
         and not _has_unrelated_proper_noun(
             chunk,
             _ENTITLEMENT_OBJECT_NOUNS | _ENTITLEMENT_STANDALONE_WORDS
@@ -3487,8 +3423,7 @@ def _analyze_followup_clauses(
                     has_subjless_present_vp = True
                 continue
             if (
-                not _clause_only_denies_unrelated_objects(nxt_toks)
-                and _has_object_anaphor(nxt_toks)
+                _has_object_anaphor(nxt_toks)
                 and (
                     _followup_has_contest_signal(nxt_cl)
                     or bool(frozenset(nxt_toks) & _FOLLOWUP_NEGATIONS)
@@ -3883,7 +3818,13 @@ def _is_followup_continuation(
     """True when a contesting follow-up turn names no unrelated entity (message-level isolation)."""
     if not _followup_vetoes_fast_path(turn, other_entities, extra_cues, endpoint_norms=endpoint_norms):
         return False
-    return not any(name and _contains_anchor(turn, name) for name in other_entities)
+    if any(name and _contains_anchor(turn, name) for name in other_entities):
+        return False
+    if _has_currency(turn) and not _has_entitlement_restriction(_raw_token_seq(turn), turn):
+        tlow = _normalize_width_and_fold(turn).replace("\u2019", "'").strip()
+        if not _starts_with_opener(tlow, _ELLIPTICAL_CONTINUATION_OPENERS):
+            return False
+    return True
 
 
 def _item_is_contested(
@@ -3980,9 +3921,11 @@ def _sentences_match_candidate_clause(
     extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
     cand_norm_set = frozenset(cand_norms)
+    saw_prev_cand_sent = False
     for sc, sd in sentences:
         analyzed, total = _analyze_followup_clauses(sc, other_norms, endpoint_norms=cand_norms)
         if not analyzed:
+            saw_prev_cand_sent = False
             continue
         saw_cand_header = False
         saw_cand_clause = False
@@ -4017,7 +3960,6 @@ def _sentences_match_candidate_clause(
                     )
                     or (
                         (bool(cl_tok_set & _FOLLOWUP_NEGATIONS) or _has_negative_nothing(cl_tok_seq))
-                        and not _clause_only_denies_unrelated_objects(cl_tok_seq)
                         and _has_object_anaphor(cl_tok_seq)
                     )
                 )
@@ -4026,8 +3968,15 @@ def _sentences_match_candidate_clause(
                 and _sentence_qualifies_followup(
                     cl, eff_sd, extra_cues, allow_bare_fragment=False,
                 )
+            ) or (
+                (saw_cand_clause or saw_prev_cand_sent)
+                and _sentence_qualifies_followup(
+                    cl, eff_sd, extra_cues,
+                    allow_bare_fragment=False, allow_subject_anaphor=False,
+                )
             ):
                 return True
+        saw_prev_cand_sent = saw_cand_clause and (analyzed[-1][0] == total - 1)
     return False
 
 
@@ -4043,12 +3992,12 @@ def _cand_sentence_relates_to_part(
     seq = stoks_seq if stoks_seq is not None else _raw_token_seq(sc)
     if _has_negative_nothing(seq):
         return True
+    if _starts_with_bare_retraction(seq):
+        return True
     if not (stoks & _PART_REF_ANAPHORA) and not _has_object_anaphor(seq):
         return False
     if _followup_has_contest_signal(sc, sd, extra_cues):
         return True
-    if _clause_only_denies_unrelated_objects(seq):
-        return False
     return bool(stoks & (_FOLLOWUP_CONTEST_CUES | _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS))
 
 
