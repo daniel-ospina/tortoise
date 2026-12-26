@@ -140,9 +140,12 @@ class _FakePgCur:
             self.description = [("current_setting",), ("rolbypassrls",)]
             return
         if "set_config('statement_timeout'" in sql:
+            stmt_val = ""
             if params:
-                store.statement_timeouts.append(str(params[0]))
-            self._rows = [(params[0] if params else "",)]
+                stmt_idx = sql.split("set_config('statement_timeout', %s", 1)[0].count("%s")
+                stmt_val = str(params[stmt_idx])
+                store.statement_timeouts.append(stmt_val)
+            self._rows = [(stmt_val,)]
             self.description = [("set_config",)]
             return
 

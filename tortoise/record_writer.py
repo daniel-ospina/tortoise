@@ -287,6 +287,7 @@ __all__ = [
     "armed_but_uncut_reasons",
     "clear_uncut_graph",
     "current_record_tenant",
+    "discard_connection",
     "dsn_fingerprint",
     "dsn_idle_in_transaction_timeout",
     "dsn_sets_idle_in_transaction_timeout",
@@ -1775,6 +1776,19 @@ def _take_idle_connection(dsn: str) -> Any | None:
             candidate.close()
 
 
+def discard_connection(conn: Any) -> None:
+    """Close and discard ``conn`` without returning it to the idle pool (#17069).
+
+    For a :class:`_PooledConnection`, closes the underlying driver handle and
+    releases its concurrency slot without parking it. Non-pooled handles (and
+    test doubles/mocks) fall back to ``conn.close()``.
+    """
+    if isinstance(conn, _PooledConnection):
+        conn.discard()
+    else:
+        conn.close()
+
+
 def _pooled_connection(raw: Any, dsn: str, *,
                        holds_slot: bool = False) -> _PooledConnection:
     """Wrap `raw` so its `close()` RETURNS it to the pool instead of closing it."""
@@ -1878,6 +1892,25 @@ class _PooledConnection:
 
     def rollback(self) -> None:
         self._live().rollback()
+
+    def discard(self) -> None:
+        """Close the underlying handle and drop it instead of parking it (#17069).
+
+        Used when session initialization fails before a safety bound (such as
+        ``idle_in_transaction_session_timeout``) is committed, so an aborted,
+        unbounded backend is never parked in the idle pool for reuse.
+        Idempotent, and never raises.
+        """
+        if self._returned:
+            return
+        object.__setattr__(self, "_returned", True)
+        self._close_issued_cursors()
+        try:
+            record_projection.invalidate_role_posture(self._raw)
+            with contextlib.suppress(Exception):
+                self._raw.close()
+        finally:
+            self._release_slot()
 
     def close(self) -> None:
         """Return the handle to the pool. Idempotent, and never raises.

@@ -1647,3 +1647,106 @@ def test_17069_live_startup_options_parity_with_postgres(monkeypatch):
                 conn.close()
     finally:
         rw._release_pooled_connections()
+
+
+def test_17069_failed_open_record_init_discards_pooled_handle(monkeypatch):
+    """If `open_record`'s timeout prologue raises, the borrowed pooled handle
+    must be DISCARDED (raw handle closed, never parked in `_IDLE_CONNECTIONS`,
+    concurrency slot released) rather than parked in an aborted/unbounded state
+    (#17069 review round 5).
+    """
+    from tortoise import record_serve as rs
+
+    class _FailingInitRaw(ScriptedConnection):
+        def cursor(self, *args, **kwargs):
+            cur = super().cursor(*args, **kwargs)
+            cur.execute = lambda *_a, **_kw: (_ for _ in ()).throw(
+                RuntimeError("invalid value for parameter")
+            )
+            return cur
+
+    rw._release_pooled_connections()
+    raw = _FailingInitRaw()
+    rw._acquire_record_connection_slot()
+    pooled = rw._pooled_connection(raw, _DSN, holds_slot=True)
+    monkeypatch.setattr(rw, "_default_connect", lambda _dsn: pooled)
+
+    with pytest.raises(rs.RecordUnavailable):
+        rs.open_record(_DSN, statement_timeout_ms=500)
+
+    assert raw.closed == 1, "failed init did not close the underlying handle"
+    assert rw._take_idle_connection(_DSN) is None, (
+        "failed init parked an aborted/unbounded handle back in the idle pool"
+    )
+    assert object.__getattribute__(pooled, "_holds_slot") is False, (
+        "failed init leaked a pool concurrency slot"
+    )
+
+
+def test_17069_live_failed_init_does_not_park_unbounded_aborted_backend(monkeypatch):
+    """Live PostgreSQL proof (#17069 round 5): with startup `options` stripped
+    and an invalid operator timeout (`1m`, whereas PG requires `min`),
+    `open_record` raises `RecordUnavailable` in both read modes and DISCARDS
+    the connection so zero `idle in transaction (aborted)` backends remain and
+    zero unbounded handles sit in `_IDLE_CONNECTIONS`.
+    """
+    from tortoise import record_serve as rs
+
+    dsn = os.environ.get("TEST_RECORD_DB_URI", "").strip()
+    if not dsn:
+        pytest.skip("TEST_RECORD_DB_URI is unset — armed in test-record-postgres")
+    psycopg2 = pytest.importorskip("psycopg2")
+
+    real_connect = psycopg2.connect
+    opened_pids: list[int] = []
+
+    def _pooler_stripping_connect(conn_dsn, *args, **kwargs):
+        merged = psycopg2.extensions.parse_dsn(
+            psycopg2.extensions.make_dsn(conn_dsn, **kwargs)
+        )
+        merged.pop("options", None)
+        clean_dsn = psycopg2.extensions.make_dsn(**merged)
+        raw = real_connect(clean_dsn, *args)
+        opened_pids.append(raw.get_backend_pid())
+        return raw
+
+    monkeypatch.setattr(psycopg2, "connect", _pooler_stripping_connect)
+    sep = "&" if "?" in dsn else "?"
+    bad_dsn = f"{dsn}{sep}options=-c%20idle_in_transaction_session_timeout%3D1m"
+
+    try:
+        for consistent_read in (False, True):
+            rw._release_pooled_connections()
+            with pytest.raises(rs.RecordUnavailable):
+                rs.open_record(
+                    bad_dsn, statement_timeout_ms=5000,
+                    consistent_read=consistent_read,
+                )
+            assert rw._take_idle_connection(bad_dsn) is None, (
+                f"aborted/unbounded handle parked in pool (consistent_read={consistent_read})"
+            )
+
+        assert opened_pids, "expected live connections to be opened"
+        probe = real_connect(dsn)
+        try:
+            probe.autocommit = True
+            # Give PostgreSQL a brief beat to reap the terminated TCP sockets.
+            deadline = time.monotonic() + 2.0
+            stray = []
+            while True:
+                with probe.cursor() as cur:
+                    cur.execute(
+                        "SELECT pid, state FROM pg_stat_activity WHERE pid = ANY(%s)",
+                        (opened_pids,),
+                    )
+                    stray = cur.fetchall()
+                if not stray or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+            assert stray == [], (
+                f"failed open_record left live/aborted backends behind: {stray!r}"
+            )
+        finally:
+            probe.close()
+    finally:
+        rw._release_pooled_connections()

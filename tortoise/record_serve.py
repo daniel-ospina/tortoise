@@ -1078,6 +1078,7 @@ def open_record(record_dsn: str | None = None,
         RecordConnectionBusyError,
         RecordWriteError,
         _default_connect,
+        discard_connection,
         dsn_idle_in_transaction_timeout,
     )
     from .record_writer import record_dsn as _resolve_record_dsn
@@ -1194,12 +1195,13 @@ def open_record(record_dsn: str | None = None,
         cur.close()
         return conn
     except Exception as e:
-        # The connection EXISTS at this point, so it must be closed before the
-        # read is abandoned: `serve_point` only closes a connection the opener
-        # RETURNED, so leaking here would leak a live socket per failed armed
-        # request — on the path that is already degraded.
+        # The connection EXISTS at this point, so it must be discarded (not
+        # parked back in the idle pool in an aborted/unbounded state) before
+        # the read is abandoned: `serve_point` only closes a connection the
+        # opener RETURNED, so parking here would leave an aborted backend with
+        # idle timeout 0 in the pool (#17069 review round 5).
         with contextlib.suppress(Exception):
-            conn.close()
+            discard_connection(conn)
         raise RecordUnavailable(
             f"the record could not be opened ({type(e).__name__}) — an absence "
             f"is NOT established") from e
