@@ -3758,12 +3758,163 @@ def _split_unescaped_slash(body: str) -> tuple[str, str]:
     return body, ""
 
 
+_POSIX_CHAR_CLASSES: dict[str, str] = {
+    "alnum": "A-Za-z0-9",
+    "alpha": "A-Za-z",
+    "blank": " \t",
+    "cntrl": r"\x00-\x1f\x7f",
+    "digit": "0-9",
+    "graph": r"\x21-\x7e",
+    "lower": "a-z",
+    "print": r"\x20-\x7e",
+    "punct": r"""!"#$%&'()*+,\-./:;<=>?@\[\\\]\^_`{|}~""",
+    "space": r" \t\n\r\f\v",
+    "upper": "A-Z",
+    "xdigit": "0-9A-Fa-f",
+}
+
+
+def _escape_re_char_class_literal(ch: str) -> str:
+    """Escape a single character for safe literal placement inside Python ``[...]``."""
+    if ch in r"\[]-^&~|":
+        return "\\" + ch
+    return ch
+
+
+def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, int]:
+    """Parse a POSIX shell bracket expression starting at ``raw[start] == '['``.
+
+    Honors single quotes, double quotes, and backslash escapes inside ``[...]``,
+    so quoted ``]``, ``-``, ``^``, ``!``, and ``\\`` are treated as literals
+    rather than closing the class, forming a range, or negating the class.
+
+    Returns ``(status, regex_frag, next_index)`` where ``status`` is:
+    - ``"ok"``: compiled regex fragment and index immediately after closing ``]``.
+    - ``"unclosed"``: no unquoted closing ``]``; caller should treat ``[`` literally.
+    - ``"invalid"``: unclosed quote or unsupported POSIX sub-expression.
+    """
+    n = len(raw)
+    j = start + 1
+    negated = False
+    items: list[tuple[str, str]] = []
+    in_single = False
+    in_double = False
+    closed = False
+
+    while j < n:
+        ch = raw[j]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                items.append(("lit", ch))
+            j += 1
+            continue
+        if in_double:
+            if ch == "\\" and j + 1 < n and raw[j + 1] in '$`"\\\n':
+                if raw[j + 1] != "\n":
+                    items.append(("lit", raw[j + 1]))
+                j += 2
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                items.append(("lit", ch))
+            j += 1
+            continue
+        if ch == "\\":
+            if j + 1 >= n:
+                break
+            if raw[j + 1] != "\n":
+                items.append(("lit", raw[j + 1]))
+            j += 2
+            continue
+        if ch == "'":
+            in_single = True
+            j += 1
+            continue
+        if ch == '"':
+            in_double = True
+            j += 1
+            continue
+        if ch in "!^" and not negated and not items:
+            negated = True
+            j += 1
+            continue
+        if ch == "]":
+            if not items:
+                items.append(("lit", "]"))
+                j += 1
+                continue
+            closed = True
+            j += 1
+            break
+        if ch == "[" and j + 1 < n and raw[j + 1] in ":=.":
+            delim = raw[j + 1]
+            end = raw.find(delim + "]", j + 2)
+            if end != -1:
+                inner = raw[j + 2:end]
+                if delim == ":" and inner.isascii() and inner.isalpha():
+                    cls = _POSIX_CHAR_CLASSES.get(inner)
+                    if cls is None:
+                        return "invalid", None, j
+                    items.append(("class", cls))
+                    j = end + 2
+                    continue
+                if delim in ("=", ".") and inner and not any(q in inner for q in "'\"\\"):
+                    return "invalid", None, j
+        if ch == "-":
+            items.append(("dash", "-"))
+            j += 1
+            continue
+        items.append(("lit", ch))
+        j += 1
+
+    if in_single or in_double:
+        return "invalid", None, j
+    if not closed:
+        return "unclosed", None, start + 1
+
+    class_parts: list[str] = []
+    k = 0
+    m = len(items)
+    while k < m:
+        kind, val = items[k]
+        if kind == "class":
+            if k + 1 < m and items[k + 1][0] == "dash" and k + 2 < m:
+                return "invalid", None, j
+            class_parts.append(val)
+            k += 1
+            continue
+        if k + 2 < m and items[k + 1][0] == "dash":
+            if items[k + 2][0] == "class":
+                return "invalid", None, j
+            lo = val
+            hi = items[k + 2][1]
+            if ord(lo) <= ord(hi):
+                class_parts.append(
+                    f"{_escape_re_char_class_literal(lo)}-{_escape_re_char_class_literal(hi)}"
+                )
+            k += 3
+            continue
+        class_parts.append(_escape_re_char_class_literal(val))
+        k += 1
+
+    if not class_parts:
+        return "ok", ("." if negated else "(?!)"), j
+    prefix = "^" if negated else ""
+    return "ok", f"[{prefix}{''.join(class_parts)}]", j
+
+
 def _shell_modifier_pattern_regex(raw: str, *, anchored: bool = True) -> tuple[re.Pattern[str] | None, bool]:
     """Compile a POSIX parameter-expansion pattern, honoring shell quoting.
 
-    A quoted or backslash-escaped metacharacter is LITERAL: ``${HOOK%%"*"}``
-    strips one trailing ``*`` — it does not match every suffix. Returns
-    ``(compiled, has_glob)``; ``compiled`` is ``None`` for a pattern this
+    Covers prefix/suffix stripping (``%``, ``%%``, ``#``, ``##``) and pattern
+    substitution (``/``, ``//``, ``/#``, ``/%``). A quoted or backslash-escaped
+    metacharacter is LITERAL both outside and inside bracket expressions:
+    ``${HOOK%%"*"}`` strips one trailing ``*`` rather than matching every suffix,
+    and ``${HOOK%["-"]}`` strips a trailing ``-`` rather than forming a range.
+    Returns ``(compiled, has_glob)``; ``compiled`` is ``None`` for a pattern this
     compiler cannot model, so the caller can fall back.
     """
     out: list[str] = ["^" if anchored else ""]
@@ -3817,27 +3968,16 @@ def _shell_modifier_pattern_regex(raw: str, *, anchored: bool = True) -> tuple[r
             i += 1
             continue
         if ch == "[":
-            j = i + 1
-            if j < n and raw[j] in "!^":
-                j += 1
-            if j < n and raw[j] == "]":
-                j += 1
-            while j < n and raw[j] != "]":
-                j += 1
-            if j >= n:
-                out.append(re.escape(ch))
-                i += 1
+            status, frag, nxt = _compile_shell_bracket_expr(raw, i)
+            if status == "invalid":
+                return None, True
+            if status == "ok" and frag is not None:
+                has_glob = True
+                out.append(frag)
+                i = nxt
                 continue
-            body = raw[i + 1:j]
-            if body.startswith("!"):
-                body = "^" + body[1:]
-            if not body:
-                out.append(re.escape(ch))
-                i += 1
-                continue
-            has_glob = True
-            out.append("[" + body.replace("\\", "\\\\") + "]")
-            i = j + 1
+            out.append(re.escape(ch))
+            i += 1
             continue
         out.append(re.escape(ch))
         i += 1
