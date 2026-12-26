@@ -50,12 +50,14 @@ jobs:
             exit 1
           fi
           out="$(mktemp)"
-          redact_stream() {
+          redact_once() {
             sed -E \
               -e 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<id>/g' \
+              -e 's/[0-9a-f]{10,13}-[0-9a-f]{12}/<id>/g' \
               -e 's/(^|[^0-9A-Za-z])[0-9a-f]{26}([^0-9A-Za-z]|$)/\1<org-id>\2/g' \
               -e 's/(^|[^0-9A-Za-z])g_[0-9a-f]{8,}([^0-9A-Za-z]|$)/\1<graph-id>\2/g'
           }
+          redact_stream() { redact_once | redact_once; }
           rc=0
           status="$(curl -sS -m 600 -o "$out" -w '%{http_code}' \
             -X POST "${INTERNAL_API_URL%/}/v1/internal/memory-feedback/sweep?since_days=${SINCE_DAYS}&run_tier2=${RUN_TIER2}" \

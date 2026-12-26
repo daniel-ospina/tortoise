@@ -183,13 +183,19 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     from tortoise import hosted_api
 
     class _FakeCP:
-        def query_all(self, table, *, select=None, filters=None):
+        def query_all(self, table, *, select=None, filters=None, cursor="id", **kw):
             assert table == "graphs"
-            return [
-                {"org_id": "org_1", "graph_id": "g_1", "recording": True},
-                {"org_id": "org_2", "graph_id": "g_2", "recording": True},
-                {"org_id": "org_3", "graph_id": "g_3", "recording": True},
-            ]
+            assert select is not None and cursor in select, (
+                f"SupabaseControlPlane.query_all requires cursor {cursor!r} in select={select!r}"
+            )
+            return (
+                [
+                    {"id": "g_1", "org_id": "org_1", "recording": True},
+                    {"id": "g_2", "org_id": "org_2", "recording": True},
+                    {"id": "g_3", "org_id": "org_3", "recording": True},
+                ],
+                True,
+            )
 
     opened: list[_FakeConn] = []
 
@@ -202,10 +208,10 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     monkeypatch.setattr("tortoise.supabase_control.get_control_plane", lambda: _FakeCP())
     monkeypatch.setattr("tortoise.record_serve.open_record", _fake_open)
 
-    calls: list[tuple[str, bool, int]] = []
+    calls: list[tuple[str, str, bool, int]] = []
 
     def _fake_sweep(conn, *, org_id, graph_id, run_tier2=True, max_judge_calls=40, **kw):
-        calls.append((org_id, run_tier2, max_judge_calls))
+        calls.append((org_id, graph_id, run_tier2, max_judge_calls))
         if org_id == "org_1":
             return {
                 "tier1": {"sessions_scanned": 2, "written": 3},
@@ -230,6 +236,7 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     )
 
     assert summary["graphs_scanned"] == 3
+    assert summary["graphs_complete"] is True
     assert summary["tier1_sessions_scanned"] == 3
     assert summary["tier1_signals_written"] == 4
     assert summary["tier2_judged"] == 2
@@ -237,8 +244,12 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     assert summary["verdict_counts"] == {"silently_useful": 2}
     assert len(summary["failed"]) == 1
     assert summary["budget_exhausted"] is True
-    # After org_1 consumed 2/2 judge calls, org_3 receives run_tier2=False
-    assert calls == [("org_1", True, 2), ("org_2", False, 0), ("org_3", False, 0)]
+    # After org_1 consumed 2/2 judge calls, org_2/org_3 receive run_tier2=False
+    assert calls == [
+        ("org_1", "g_1", True, 2),
+        ("org_2", "g_2", False, 0),
+        ("org_3", "g_3", False, 0),
+    ]
     assert all(c.closed for c in opened)
     assert opened[0].committed == 1 and opened[1].rolled_back == 1 and opened[2].committed == 1
 
@@ -250,22 +261,92 @@ async def test_internal_memory_feedback_endpoints_enforce_auth_and_single_flight
 
     from tortoise import hosted_api
 
-    def _req() -> Request:
-        return Request({"type": "http", "headers": [], "method": "POST", "path": "/v1/internal/memory-feedback/sweep"})
+    def _req(path: str = "/v1/internal/memory-feedback/sweep") -> Request:
+        return Request({"type": "http", "headers": [], "method": "POST", "path": path})
 
     # 1. Missing internal key must fail closed (401/403/503)
     with pytest.raises(HTTPException):
         await hosted_api.internal_memory_feedback_sweep(_req())
     with pytest.raises(HTTPException):
-        await hosted_api.internal_memory_feedback_metrics(_req(), org_id="o", graph_id="g")
+        await hosted_api.internal_memory_feedback_metrics(
+            _req("/v1/internal/memory-feedback/metrics"), org_id="o", graph_id="g",
+        )
 
-    # 2. Single-flight lock returns 202 already_running while held
+    # 2. Single-flight lock returns 202 already_running while held & fresh
     monkeypatch.setattr(hosted_api, "_check_internal", lambda req: None)
     await hosted_api._FEEDBACK_SWEEP_INFLIGHT.acquire()
     hosted_api._FEEDBACK_SWEEP_STARTED_AT = 1e12  # recent
     try:
         resp = await hosted_api.internal_memory_feedback_sweep(_req())
         assert resp.status_code == 202
+        # 3. Stale single-flight lock past _FEEDBACK_SWEEP_STALE_S returns 503 sweep_stuck
+        hosted_api._FEEDBACK_SWEEP_STARTED_AT = 0.0
+        resp_stuck = await hosted_api.internal_memory_feedback_sweep(_req())
+        assert resp_stuck.status_code == 503
     finally:
         hosted_api._FEEDBACK_SWEEP_STARTED_AT = None
         hosted_api._FEEDBACK_SWEEP_INFLIGHT.release()
+
+    # 4. Happy-path 200 sweep runs via to_thread, returns summary, and releases lock
+    monkeypatch.setattr(
+        hosted_api,
+        "_run_fleet_memory_feedback_sweep",
+        lambda **kw: {"graphs_scanned": 1, "failed": []},
+    )
+    ok_resp = await hosted_api.internal_memory_feedback_sweep(_req(), since_days=3)
+    assert ok_resp == {"graphs_scanned": 1, "failed": []}
+    assert not hosted_api._FEEDBACK_SWEEP_INFLIGHT.locked()
+    assert hosted_api._FEEDBACK_SWEEP_STARTED_AT is None
+
+    # 5. Internal metrics happy paths (raw + anonymized) close DB connections
+    opened: list[_FakeConn] = []
+
+    def _fake_open(**kw):
+        c = _FakeConn(_FakeFeedbackCursor())
+        opened.append(c)
+        return c
+
+    monkeypatch.setattr("tortoise.record_serve.open_record", _fake_open)
+    monkeypatch.setattr(mf, "compute_metrics", lambda conn, **kw: {"mode": "raw", "events_total": 7})
+    monkeypatch.setattr(
+        mf, "export_anonymized_summary", lambda conn, **kw: {"mode": "anon", "events_total": 7},
+    )
+    raw_m = await hosted_api.internal_memory_feedback_metrics(
+        _req("/v1/internal/memory-feedback/metrics"), org_id="org_1", graph_id="g_1", anonymized=False,
+    )
+    anon_m = await hosted_api.internal_memory_feedback_metrics(
+        _req("/v1/internal/memory-feedback/metrics"), org_id="org_1", graph_id="g_1", anonymized=True,
+    )
+    assert raw_m == {"mode": "raw", "events_total": 7}
+    assert anon_m == {"mode": "anon", "events_total": 7}
+    assert len(opened) == 2 and all(c.closed for c in opened)
+
+
+def test_cli_sweep_subcommand_invokes_run_feedback_sweep_and_commits(monkeypatch, capsys):
+    import json
+
+    from tools import memory_feedback as cli_mf
+
+    conn = _FakeConn(_FakeFeedbackCursor())
+    captured: dict = {}
+
+    def _fake_sweep(c, **kw):
+        captured.update(kw)
+        return {"gated": False, "tier1": {"written": 1}, "tier2": {"judged": 1}}
+
+    monkeypatch.setattr(cli_mf, "_open_record", lambda: conn)
+    monkeypatch.setattr(mf, "run_feedback_sweep", _fake_sweep)
+
+    rc = cli_mf.main([
+        "sweep", "--org", "org_cli_1", "--graph", "g_cli_1",
+        "--since-days", "5", "--max-sessions", "10", "--max-judge-calls", "7",
+    ])
+    assert rc == 0
+    assert conn.committed == 1 and conn.closed is True
+    assert captured["org_id"] == "org_cli_1"
+    assert captured["graph_id"] == "g_cli_1"
+    assert captured["since_days"] == 5
+    assert captured["max_sessions"] == 10
+    assert captured["max_judge_calls"] == 7
+    out = json.loads(capsys.readouterr().out)
+    assert out["gated"] is False

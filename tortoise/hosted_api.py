@@ -68404,6 +68404,7 @@ def _run_fleet_memory_feedback_sweep(
     from tortoise.supabase_control import get_control_plane, is_supabase_enabled
 
     targets: list[tuple[str, str, object]] = []
+    graphs_complete = True
     cp_client = get_control_plane() if is_supabase_enabled() else None
     if org_id and graph_id:
         targets.append((org_id, graph_id, mf._UNSET))
@@ -68411,14 +68412,17 @@ def _run_fleet_memory_feedback_sweep(
         filters: list[tuple[str, str, object]] = [("status", "eq", "active")]
         if org_id:
             filters.append(("org_id", "eq", org_id))
-        rows = cp_client.query_all(
+        if graph_id:
+            filters.append(("id", "eq", graph_id))
+        rows, graphs_complete = cp_client.query_all(
             "graphs",
-            select=["org_id", "graph_id", "recording"],
+            select=["id", "org_id", "recording"],
             filters=filters,
+            cursor="id",
         )
         for row in rows or []:
             oid = row.get("org_id")
-            gid = row.get("graph_id")
+            gid = row.get("id")
             if isinstance(oid, str) and oid and isinstance(gid, str) and gid:
                 targets.append((oid, gid, row.get("recording", mf._UNSET)))
                 if len(targets) >= max_graphs:
@@ -68427,6 +68431,7 @@ def _run_fleet_memory_feedback_sweep(
     remaining_calls = max(0, int(max_judge_calls))
     summary: dict = {
         "graphs_scanned": 0,
+        "graphs_complete": bool(graphs_complete),
         "tier1_sessions_scanned": 0,
         "tier1_signals_written": 0,
         "tier2_judged": 0,
