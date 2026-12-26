@@ -93,12 +93,14 @@ import json
 import logging
 import os
 import threading
+from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Callable  # noqa: UP035
 
 from .backup_config import BackupConfig
+from .backup_ledger import BACKUP_OBJECT_SUFFIXES, LEDGER_SUFFIX
 from .graph_storage import (
     _failed_reading,
     _is_missing_graph_reading,
@@ -112,6 +114,7 @@ from .hosted_backup import (
     _CONTENT_NODE_PREDICATE,
     _delete_backup_objects,
     _is_supabase_source,
+    count_data_nodes,
     create_backup,
     mirror_backup,
     prune_backups,
@@ -1777,7 +1780,115 @@ def read_graph_state(storage, org_id: str, graph_id: str) -> dict[str, Any]:
     return _read_json(storage, f"{_TEAM_STATE_PREFIX}{org_id}/state.json")
 
 
-def _delete_uploaded(storage, org_id: str, backup_id: str) -> None:
+def _pins_key(org_id: str, graph_id: str) -> str:
+    """Per-graph retention-pin state object (same tree as state.json)."""
+    return f"{_TEAM_STATE_PREFIX}{org_id}/graphs/{graph_id}/pins.json"
+
+
+def read_pinned_backup_ids(storage, org_id: str, graph_id: str) -> frozenset[str]:
+    """Read the graph's pinned backup ids — fail-soft to an empty frozenset.
+
+    A missing ``pins.json`` is the normal state (no pins). Corrupt JSON is
+    logged and treated as no pins (retention pruning stays recovery-window
+    bounded; the incident that wrote the pin is its own durable record).
+    """
+    key = _pins_key(org_id, graph_id)
+    try:
+        raw = storage.download(key)
+    except KeyError:
+        return frozenset()
+    except Exception as e:
+        logger.warning("pins read failed for %s/%s: %s", org_id, graph_id, e)
+        return frozenset()
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, UnicodeDecodeError) as e:
+        logger.warning("pins state %s is corrupt (%s) — treating as no pins",
+                       key, e)
+        return frozenset()
+    if not isinstance(parsed, dict):
+        logger.warning("pins state %s is not a JSON object — treating as no pins",
+                       key)
+        return frozenset()
+    ids: set[str] = set()
+    pinned_ids = parsed.get("pinned_ids")
+    if isinstance(pinned_ids, list):
+        ids.update(x for x in pinned_ids if isinstance(x, str) and x)
+    pins = parsed.get("pins")
+    if isinstance(pins, dict):
+        ids.update(k for k in pins if isinstance(k, str) and k)
+    return frozenset(ids)
+
+
+def pin_backup_id(storage, org_id: str, graph_id: str, backup_id: str, *,
+                  reason: str, now: datetime) -> None:
+    """Idempotently pin one backup_id against retention pruning.
+
+    Best-effort: a pin write failure never raises (it must never hide the
+    incident that triggered the pin). Metadata records the first reason/time.
+    """
+    if not backup_id:
+        return
+    key = _pins_key(org_id, graph_id)
+    data: dict[str, Any] = {}
+    try:
+        raw = storage.download(key)
+    except KeyError:
+        raw = None
+    except Exception as e:
+        logger.warning("pin_backup_id could not read %s: %s", key, e)
+        return
+    if raw is not None:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                data = parsed
+            else:
+                logger.warning(
+                    "pins state %s is not a JSON object — replacing with a "
+                    "clean pin set", key)
+        except (ValueError, UnicodeDecodeError) as e:
+            logger.warning(
+                "pins state %s is corrupt (%s) — replacing with a clean pin set",
+                key, e)
+    pinned_ids = data.get("pinned_ids")
+    if not isinstance(pinned_ids, list):
+        pinned_ids = []
+    pins = data.get("pins")
+    if not isinstance(pins, dict):
+        pins = {}
+    # Preserve ids present only in the metadata map (defensive merge).
+    for existing in list(pins):
+        if isinstance(existing, str) and existing and existing not in pinned_ids:
+            pinned_ids.append(existing)
+    if backup_id in pinned_ids and backup_id in pins:
+        return
+    if backup_id not in pinned_ids:
+        pinned_ids.append(backup_id)
+    if backup_id not in pins:
+        pins[backup_id] = {"reason": reason, "pinned_at": now.isoformat()}
+    try:
+        _write_json(storage, key,
+                    {"pinned_ids": pinned_ids, "pins": pins})
+    except Exception as e:
+        logger.warning(
+            "pin_backup_id failed for %s/%s %s: %s — the incident still stands",
+            org_id, graph_id, backup_id, e)
+
+
+def _backup_id_from_object_key(latest_object_key: str | None) -> str:
+    """Extract the backup_id from ``backups/{backup_id}/dump.enc``."""
+    if not isinstance(latest_object_key, str):
+        return ""
+    key = latest_object_key.strip()
+    if not key.startswith("backups/") or not key.endswith("/dump.enc"):
+        return ""
+    backup_id = key[len("backups/"):-len("/dump.enc")]
+    return backup_id
+
+
+def _delete_uploaded(storage, org_id: str, backup_id: str, *,
+                     prefix: str = "backups") -> None:
     """Best-effort removal of a just-uploaded (guard-rejected) backup.
 
     Delegates to :func:`hosted_backup._delete_backup_objects` — the ONE delete
@@ -1785,8 +1896,122 @@ def _delete_uploaded(storage, org_id: str, backup_id: str) -> None:
     shared order (manifest last, #5062 review F3) and a guard-rejected backup
     can never leave an orphan ``ledger.json`` behind.
     """
-    _delete_backup_objects(storage, backup_id)
+    _delete_backup_objects(storage, backup_id, prefix=prefix)
 
+
+def _prune_quarantine(storage, org_id: str, graph_id: str,
+                      config: BackupConfig) -> None:
+    """Bound the quarantine pool to the same retention shape (best-effort)."""
+    try:
+        prune_backups(
+            storage, org_id,
+            keep_daily=config.retention_daily,
+            keep_weekly=0,
+            keep_hourly=config.retention_hourly,
+            graph_id=graph_id,
+            prefix="quarantine",
+        )
+    except Exception as e:
+        logger.warning("quarantine prune failed for %s/%s: %s",
+                       org_id, graph_id, e)
+
+
+def _rewrite_ledger_prefix(data: bytes, backup_id: str,
+                           *, src_prefix: str, dst_prefix: str) -> bytes:
+    """Rewrite ledger key prefixes when moving an archive between pools."""
+    parsed = json.loads(data.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        return data
+    old_root = f"{src_prefix}/{backup_id}/"
+    new_root = f"{dst_prefix}/{backup_id}/"
+    self_key = parsed.get("self_key")
+    if isinstance(self_key, str) and self_key.startswith(old_root):
+        parsed["self_key"] = new_root + self_key[len(old_root):]
+    objs = parsed.get("objects")
+    if isinstance(objs, list):
+        for entry in objs:
+            if isinstance(entry, dict):
+                k = entry.get("key")
+                if isinstance(k, str) and k.startswith(old_root):
+                    entry["key"] = new_root + k[len(old_root):]
+    return json.dumps(parsed, indent=2, sort_keys=True).encode("utf-8")
+
+
+def _move_backup_prefix(storage, backup_id: str, *,
+                        src_prefix: str, dst_prefix: str) -> bool:
+    """Copy-verify every archive object from ``src_prefix`` to ``dst_prefix``.
+
+    Rewrites ``ledger.json`` key prefixes so destination read-back verification
+    stays truthful, reads back every destination object before deleting the
+    source, and cleans up partial destination uploads on copy failure.
+    Returns True iff the copy verified AND the source objects were deleted.
+    """
+    if not backup_id:
+        return False
+    copied: list[tuple[str, bytes, str | None]] = []
+    try:
+        for suffix in BACKUP_OBJECT_SUFFIXES:
+            src = f"{src_prefix}/{backup_id}/{suffix}"
+            try:
+                data = storage.download(src)
+            except KeyError:
+                if suffix == LEDGER_SUFFIX:
+                    continue
+                logger.warning(
+                    "archive move %s->%s: required object %s is missing — "
+                    "leaving %s in %s/", src_prefix, dst_prefix, src,
+                    backup_id, src_prefix)
+                return False
+            if suffix == LEDGER_SUFFIX:
+                data = _rewrite_ledger_prefix(
+                    data, backup_id,
+                    src_prefix=src_prefix, dst_prefix=dst_prefix)
+            content_type = (
+                None if suffix == BACKUP_OBJECT_SUFFIXES[0]
+                else "application/json")
+            copied.append((suffix, data, content_type))
+        uploaded: list[str] = []
+        try:
+            for suffix, data, content_type in copied:
+                dst = f"{dst_prefix}/{backup_id}/{suffix}"
+                storage.upload(dst, data, content_type=content_type)
+                uploaded.append(dst)
+            for suffix, data, _content_type in copied:
+                dst = f"{dst_prefix}/{backup_id}/{suffix}"
+                if storage.download(dst) != data:
+                    raise ValueError(f"move read-back mismatch for {dst}")
+        except Exception as e:
+            logger.warning(
+                "archive move %s->%s failed for %s: %s — removing partial "
+                "copy and leaving %s/ intact",
+                src_prefix, dst_prefix, backup_id, e, src_prefix)
+            for dst in uploaded:
+                try:  # noqa: SIM105
+                    storage.delete(dst)
+                except Exception:
+                    pass
+            return False
+    except Exception as e:
+        logger.warning("archive move %s->%s failed for %s: %s",
+                       src_prefix, dst_prefix, backup_id, e)
+        return False
+    moved = _delete_backup_objects(storage, backup_id, prefix=src_prefix)
+    if not moved:
+        logger.warning(
+            "moved %s %s->%s but the %s/ copy could not be fully deleted "
+            "(lock/transient) — it remains listed until the retry",
+            backup_id, src_prefix, dst_prefix, src_prefix)
+    return moved
+
+
+def _quarantine_uploaded(storage, org_id: str, graph_id: str, backup_id: str,
+                         config: BackupConfig) -> bool:
+    """Move one fresh non-empty suspect archive into the quarantine prefix."""
+    moved = _move_backup_prefix(
+        storage, backup_id, src_prefix="backups", dst_prefix="quarantine")
+    if moved:
+        _prune_quarantine(storage, org_id, graph_id, config)
+    return moved
 
 def _sweep_graph_list(source, org_id: str, *,
                       active_rows: list[dict] | None = None) -> list[dict[str, Any]]:
@@ -2129,6 +2354,198 @@ def _probe_graph(db, graph_name: str):
     )
 
 
+def _evaluate_nonempty_data_loss_guard(
+    *,
+    node_count: int,
+    label_counts: dict[str, int],
+    prev_node_count: int,
+    prev_label_counts: dict[str, int],
+    label_census_ok: bool,
+    definition_changed: bool,
+    definition_change_detail: dict[str, Any] | None,
+    repairs_since_baseline: int,
+    node_count_usable: bool,
+    prior_total_unknown: bool,
+) -> dict[str, Any]:
+    """ONE shared non-empty loss-guard decision (pre-dump and post-dump).
+
+    Returns the overall ``>50%`` decision and the #661 per-label decision
+    (including structural migration, definition-change skip and repair
+    attribution) so the pre-dump branch and the post-dump guard can never
+    disagree about whether a snapshot breaches.
+    """
+    retired = _graph_events_retired_by_cutover(
+        prev_label_counts, label_counts, census_ok=label_census_ok)
+    effective_prev = prev_node_count - retired
+    out: dict[str, Any] = {
+        "retired_graph_events": retired,
+        "effective_prev_count": effective_prev,
+        "overall_fire": False,
+        "overall_detail": None,
+        "label_fire": False,
+        "label_detail": None,
+        "graph_event_breach_removed": False,
+        "structural_breaches": {},
+        "explained_breaches": {},
+        "unexplained_breaches": {},
+        "definition_skipped": {},
+    }
+    if effective_prev > 0 and node_count < effective_prev * 0.5:
+        detail: dict[str, Any] = {
+            "previous": effective_prev,
+            "now": node_count,
+            "drop_pct": round(
+                (1 - node_count / effective_prev) * 100, 1),
+        }
+        if definition_change_detail is not None:
+            detail["definition_changed"] = definition_change_detail
+        out["overall_fire"] = True
+        out["overall_detail"] = detail
+        return out
+    if not (prev_label_counts and label_counts):
+        return out
+    breaches = _check_per_label_drift(
+        prev_counts=prev_label_counts, current_counts=label_counts,
+    ) or {}
+    if retired and breaches:
+        breaches.pop(_GRAPH_EVENT_LABEL, None)
+        out["graph_event_breach_removed"] = True
+    if not breaches:
+        return out
+    if definition_changed:
+        out["definition_skipped"] = breaches
+        return out
+    structural, content = _split_structural_label_breaches(breaches)
+    out["structural_breaches"] = structural
+    if not content:
+        return out
+    explained = _explain_repair_stamped_breaches(
+        content, repairs_since_baseline=repairs_since_baseline)
+    unexplained = {
+        label: breach for label, breach in content.items()
+        if label not in explained
+    }
+    out["explained_breaches"] = explained
+    out["unexplained_breaches"] = unexplained
+    if unexplained:
+        label_detail: dict[str, Any] = {
+            "previous": (
+                prev_node_count
+                if (node_count_usable and not prior_total_unknown) else None),
+            "now": node_count,
+            "overall_drop_pct": (
+                round((1 - node_count / prev_node_count) * 100, 1)
+                if prev_node_count > 0 else None
+            ),
+            "label_breaches": unexplained,
+        }
+        if prior_total_unknown:
+            label_detail["previous_unreadable"] = True
+        if explained:
+            label_detail["label_breaches_explained"] = explained
+        if structural:
+            label_detail["label_breaches_structural"] = structural
+        out["label_fire"] = True
+        out["label_detail"] = label_detail
+    return out
+
+
+def _is_legacy_default_rename(org_id: str, prior_name: str,
+                              new_name: str) -> bool:
+    """True for the legacy team_{org} -> org_{org}[_*] default rename."""
+    if prior_name != f"team_{org_id}":
+        return False
+    return (new_name == f"org_{org_id}"
+            or new_name.startswith(f"org_{org_id}_"))
+
+
+def _prior_graph_confirmed_inactive(registry, org_id: str,
+                                    prior_graph_name: str) -> bool:
+    """Confirm prior graph_name is not an ACTIVE graph of this org.
+
+    Fail-closed: any query/enumeration error returns False (do not migrate).
+    For the Supabase lane this queries the ``graphs`` table DIRECTLY rather
+    than through ``graph_metadata`` — that seam deliberately degrades to a
+    default-only list on a graphs-table read error, which would make an
+    unreadable registry look like "the prior graph is absent".
+    """
+    if _is_supabase_source(registry):
+        rows = None
+        try:
+            rows = registry.query(
+                "graphs",
+                select=["id", "namespace", "status"],
+                filters=[("org_id", "eq", org_id)],
+            )
+        except Exception as e:
+            from tortoise.supabase_control import _is_schema_drift_error
+
+            if _is_schema_drift_error(e):
+                try:
+                    rows = registry.query(
+                        "graphs",
+                        select=["id", "namespace"],
+                        filters=[("org_id", "eq", org_id)],
+                    )
+                except Exception as e2:
+                    logger.warning(
+                        "default_graph baseline check failed for %s/%s: "
+                        "cannot confirm prior graph %r is inactive (%s) — "
+                        "NOT migrating the baseline (fail-closed)",
+                        org_id, "default", prior_graph_name, e2)
+                    return False
+            else:
+                logger.warning(
+                    "default_graph baseline check failed for %s/%s: cannot "
+                    "confirm prior graph %r is inactive (%s) — NOT migrating "
+                    "the baseline (fail-closed)",
+                    org_id, "default", prior_graph_name, e)
+                return False
+        for row in rows or ():
+            if not isinstance(row, dict):
+                continue
+            if (str(row.get("namespace") or "") == prior_graph_name
+                    and (row.get("status") or "active") == "active"):
+                return False
+        return True
+    try:
+        rows = enumerate_org_graphs(registry, org_id)
+    except Exception as e:
+        logger.warning(
+            "default_graph baseline check failed for %s/%s: cannot confirm "
+            "prior graph %r is inactive (%s) — NOT migrating the baseline "
+            "(fail-closed)", org_id, "default", prior_graph_name, e)
+        return False
+    return all(
+        str(row.get("namespace") or "") != prior_graph_name
+        for row in rows
+    )
+
+
+def _pin_prior_healthy_backup(storage, org_id: str, graph_id: str,
+                              prior: dict[str, Any], *, now: datetime) -> None:
+    """Pin the prior baseline's last archive so retention cannot prune it."""
+    prior_backup_id = _backup_id_from_object_key(prior.get("latest_object_key"))
+    if not prior_backup_id:
+        return
+    pin_backup_id(storage, org_id, graph_id, prior_backup_id,
+                  reason="data_loss_candidate_pre_drop", now=now)
+
+
+def _quarantine_snapshot(storage, org_id: str, graph_id: str, backup_id: str,
+                         config: BackupConfig, upload_prefix: str) -> None:
+    """Complete the quarantine step for a fired non-empty candidate.
+
+    A pre-dump-detected breach was written directly to ``quarantine/`` (no
+    backups/ churn under bucket lock) and only needs bounded pruning; a
+    post-dump catch copies-and-verifies the snapshot out of ``backups/``.
+    """
+    if upload_prefix == "quarantine":
+        _prune_quarantine(storage, org_id, graph_id, config)
+    else:
+        _quarantine_uploaded(storage, org_id, graph_id, backup_id, config)
+
+
 def _backup_graph(
     *,
     db,
@@ -2140,6 +2557,7 @@ def _backup_graph(
     now: datetime,
     incidents: list[dict[str, Any]],
     mirror=None,
+    alias_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Back up ONE graph (default or custom) of an org (#2313).
 
@@ -2189,7 +2607,98 @@ def _backup_graph(
         return {"status": "aborted_size_guard", "org_id": org_id,
                 "graph_id": graph_id, "count": count}
 
+    # Content-node count (excludes export-skipped bookkeeping markers like
+    # Meta{point_fts_v2}): the same node set the dump manifest and the loss
+    # guard use, so a bookkeeping-only graph is correctly EMPTY for carry-
+    # forward and pre-dump breach decisions.
+    content_count = count
+    content_count_known = True
+    if count > 0:
+        try:
+            content_count = count_data_nodes(db, graph_name)
+        except Exception as e:
+            content_count_known = False
+            logger.warning(
+                "content-node count failed for %s/%s: %s — using raw probe "
+                "count %d (carry-forward fails closed)",
+                org_id, graph_name, e, count)
+
     prior = read_graph_state(storage, org_id, graph_id)
+    # Seamless default-graph promotion / rename baseline carry-forward.
+    # A promoted custom graph aliases the default pointer while the old
+    # default baseline still names a deleted/replaced graph; carrying the
+    # matching alias baseline forward (or starting fresh on a confirmed
+    # replacement) keeps every downstream guard consistent with the graph it
+    # is actually comparing. Fail-closed on an EMPTY replacement (the loss
+    # guard must still fire) and on an unconfirmed registry lookup.
+    if (graph_id == "default"
+            and isinstance(prior.get("graph_name"), str)
+            and prior.get("graph_name")
+            and prior.get("graph_name") != graph_name):
+        prior_graph_name = prior["graph_name"]
+        old_backup_id = _backup_id_from_object_key(prior.get("latest_object_key"))
+        migrated = False
+        for alias_id in alias_ids:
+            alias_state = read_graph_state(storage, org_id, alias_id)
+            if alias_state and alias_state.get("graph_name") == graph_name:
+                if old_backup_id:
+                    pin_backup_id(
+                        storage, org_id, graph_id, old_backup_id,
+                        reason="default_graph_baseline_migrated_from_alias",
+                        now=now)
+                logger.warning(
+                    "default_graph_baseline_migrated_from_alias: %s/%s default "
+                    "graph is now %r (was %r) — adopted the baseline from "
+                    "promoted graph %s and pinned the old default archive %s",
+                    org_id, graph_id, graph_name, prior_graph_name,
+                    alias_id, old_backup_id or "<none>")
+                prior = alias_state
+                migrated = True
+                break
+        if not migrated:
+            legacy_rename = _is_legacy_default_rename(
+                org_id, prior_graph_name, graph_name)
+            inactive = False
+            if content_count_known and content_count > 0 and not legacy_rename:
+                inactive = _prior_graph_confirmed_inactive(
+                    registry, org_id, prior_graph_name)
+            if (content_count_known and content_count > 0
+                    and (legacy_rename or inactive)):
+                if old_backup_id:
+                    pin_backup_id(
+                        storage, org_id, graph_id, old_backup_id,
+                        reason="default_graph_pointer_changed", now=now)
+                logger.warning(
+                    "default_graph_pointer_changed: %s/%s default graph is "
+                    "now %r (was %r; %s) — pinned the old default archive %s "
+                    "and starting a fresh baseline on the non-empty "
+                    "replacement graph",
+                    org_id, graph_id, graph_name, prior_graph_name,
+                    "legacy team_* rename" if legacy_rename
+                    else "prior graph confirmed inactive",
+                    old_backup_id or "<none>")
+                prior = {}
+            elif not content_count_known:
+                logger.warning(
+                    "default_graph_baseline_not_migrated_content_count_"
+                    "unavailable: %s/%s default graph is now %r (was %r) but "
+                    "the content-node count could not be read — NOT migrating "
+                    "the baseline (fail-closed)",
+                    org_id, graph_id, graph_name, prior_graph_name)
+            elif content_count == 0:
+                logger.warning(
+                    "default_graph_baseline_not_migrated_empty: %s/%s default "
+                    "graph is now %r (was %r) but the replacement graph is "
+                    "EMPTY — no baseline migration (fail-closed: "
+                    "DATA_LOSS_CANDIDATE still fires)",
+                    org_id, graph_id, graph_name, prior_graph_name)
+            else:
+                logger.warning(
+                    "default_graph_baseline_not_migrated_unconfirmed: %s/%s "
+                    "default graph is now %r (was %r) but the prior graph is "
+                    "not a legacy rename and the registry did not confirm it "
+                    "inactive — NOT migrating the baseline (fail-closed)",
+                    org_id, graph_id, graph_name, prior_graph_name)
     prev_node_count, node_count_usable = _coerce_state_count(
         prior.get("node_count"))
     # `state.json` is operator-writable and `read_graph_state` does not type-check,
@@ -2483,6 +2992,27 @@ def _backup_graph(
 
     completed_repairs, repairs_since_baseline = _repair_count_and_window(g, prior)
 
+    # Pre-dump breach decision: the SAME helper the post-dump guard uses. When
+    # a non-empty breach is already certain before the dump, upload straight to
+    # ``quarantine/`` — avoiding an upload+delete churn into the locked
+    # ``backups/`` pool under R2 Object Lock (a post-dump catch still copies
+    # and verifies out of ``backups/`` via ``_quarantine_uploaded``).
+    predump_decision = _evaluate_nonempty_data_loss_guard(
+        node_count=content_count,
+        label_counts=label_counts,
+        prev_node_count=prev_node_count,
+        prev_label_counts=prev_label_counts,
+        label_census_ok=label_census_ok,
+        definition_changed=definition_changed,
+        definition_change_detail=definition_change_detail,
+        repairs_since_baseline=repairs_since_baseline,
+        node_count_usable=node_count_usable,
+        prior_total_unknown=prior_total_unknown,
+    )
+    predump_breach = content_count > 0 and (
+        predump_decision["overall_fire"] or predump_decision["label_fire"])
+    upload_prefix = "quarantine" if predump_breach else "backups"
+
     # ── Dump via the shipped pipeline (registry-stream-key, not GH-key, #661). ──
     proj = SimpleNamespace(g=g)
     if not config.registry_stream_key or len(config.registry_stream_key) != 32:
@@ -2492,7 +3022,7 @@ def _backup_graph(
         manifest = create_backup(
             proj, registry, storage,
             org_id=org_id, graph_name=graph_name, graph_id=graph_id,
-            key=config.registry_stream_key,
+            key=config.registry_stream_key, prefix=upload_prefix,
         )
     except Exception as e:
         # #6977: the dump is the sweep's LONGEST read, so a teardown is likelier
@@ -2510,7 +3040,7 @@ def _backup_graph(
     if manifest.get("graph_name") != graph_name:
         backup_id = manifest.get("backup_id", "")
         if backup_id:
-            _delete_uploaded(storage, org_id, backup_id)
+            _delete_uploaded(storage, org_id, backup_id, prefix=upload_prefix)
         incidents.append(
             {
                 "kind": KIND_P0_GUARD_FAIL,
@@ -2533,19 +3063,31 @@ def _backup_graph(
     node_count = int(manifest["node_count"])
 
     # #13094 P0 hazard 2: in ``record_only`` the strip's removal of the change
-    # feed is PLANNED. Computed HERE, before the empty-content arm — not beside
-    # the >50% arm as the first cut had it — because a graph whose remaining
-    # content WAS the change feed reaches `node_count == 0` and would file a
-    # false `KIND_DATA_LOSS_CANDIDATE` at `drop_pct: 100` for the exact
-    # transition this guard exists to accept (review P2).
-    retired_graph_events = _graph_events_retired_by_cutover(
-        prev_label_counts, label_counts, census_ok=label_census_ok)
-    effective_prev_count = prev_node_count - retired_graph_events
+    # feed is PLANNED. The shared guard decision carries the retired-feed count
+    # and the explained previous total, computed before the empty-content arm so
+    # a graph whose remaining content WAS the change feed reaches
+    # `node_count == 0` and would NOT file a false `KIND_DATA_LOSS_CANDIDATE`.
+    decision = _evaluate_nonempty_data_loss_guard(
+        node_count=node_count,
+        label_counts=label_counts,
+        prev_node_count=prev_node_count,
+        prev_label_counts=prev_label_counts,
+        label_census_ok=label_census_ok,
+        definition_changed=definition_changed,
+        definition_change_detail=definition_change_detail,
+        repairs_since_baseline=repairs_since_baseline,
+        node_count_usable=node_count_usable,
+        prior_total_unknown=prior_total_unknown,
+    )
+    retired_graph_events = decision["retired_graph_events"]
+    effective_prev_count = decision["effective_prev_count"]
 
     # ── Empty-content transition guard (no state.json write on fire). ──
     if node_count == 0:
-        # An empty archive is never a usable backup — remove it either way.
-        _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
+        # An empty archive is never a usable backup — remove it either way,
+        # from whichever prefix this run uploaded it to (never quarantine).
+        _delete_uploaded(storage, org_id, manifest.get("backup_id", ""),
+                         prefix=upload_prefix)
         # ⛔ THE TRANSITION TEST IS `> 0`, SO A COERCED COUNT MUST BE ITS OWN ARM
         # (#12136 review round 2). `_coerce_state_count` reads a present-but-
         # unreadable prior count as 0, and this branch returns BEFORE the state
@@ -2620,18 +3162,13 @@ def _backup_graph(
             "box is on the record_only cutover rung — excluded from the total-drop "
             "guard (the baseline's other %d node(s) are still guarded) #13094",
             org_id, graph_id, retired_graph_events, effective_prev_count)
-    if effective_prev_count > 0 and node_count < effective_prev_count * 0.5:
-        _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
-        overall_detail: dict[str, Any] = {
-            "previous": effective_prev_count,
-            "now": node_count,
-            "drop_pct": round(
-                (1 - node_count / effective_prev_count) * 100, 1),
-        }
+    if decision["overall_fire"]:
+        backup_id = manifest.get("backup_id", "")
+        overall_detail = dict(decision["overall_detail"])
+        overall_detail["quarantined_backup_id"] = backup_id
         if definition_change_detail is not None:
             # #14951: keep the fire (total-wipe line) but make the definition
             # change distinguishable from a real loss.
-            overall_detail["definition_changed"] = definition_change_detail
             logger.warning(
                 "overall loss guard on %s/%s (>50%% drop) fired across a "
                 "content definition change (baseline %s, now %s) — the "
@@ -2639,6 +3176,7 @@ def _backup_graph(
                 "the definition change itself rather than a loss #14951",
                 org_id, graph_id, definition_change_detail["baseline"],
                 definition_change_detail["now"])
+        _pin_prior_healthy_backup(storage, org_id, graph_id, prior, now=now)
         incidents.append(
             {
                 "kind": KIND_DATA_LOSS_CANDIDATE,
@@ -2647,173 +3185,81 @@ def _backup_graph(
                 "detail": overall_detail,
             }
         )
+        _quarantine_snapshot(storage, org_id, graph_id, backup_id, config,
+                             upload_prefix)
         return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
                 "graph_id": graph_id, "node_count": node_count,
+                "quarantined_backup_id": backup_id,
                 **({"definition_changed": definition_change_detail}
                    if definition_change_detail is not None else {})}
 
     # ── Per-label drift guard (#661): fires when the overall >50% ratio is
-    # quiet but a low-count label took a hit (e.g. invitations). ──
-    explained_breaches: dict[str, dict[str, Any]] = {}
-    structural_breaches: dict[str, dict[str, Any]] = {}
-    definition_skipped: dict[str, dict[str, Any]] = {}
-    # Explained-repair breache(s) accepted by this sweep, recorded here so the
-    # "baseline advances" claim can be logged AFTER the state write (#12136
-    # review P2): everything between this block and that write can abandon the
-    # sweep without persisting anything.
+    # quiet but a low-count label took a hit (e.g. invitations). The decision
+    # comes from the SAME shared helper the pre-dump branch used. ──
+    explained_breaches = decision["explained_breaches"]
+    structural_breaches = decision["structural_breaches"]
+    definition_skipped = decision["definition_skipped"]
     explained_accepted: dict[str, dict[str, Any]] = {}
-    if prev_label_counts and label_counts:
-        breaches = _check_per_label_drift(
-            prev_counts=prev_label_counts, current_counts=label_counts,
-        )
-        # #13094 P0 hazard 2 (the per-label half). The cutover's planned
-        # `:GraphEvent` collapse is exempted here, and ONLY it: every other label
-        # keeps the guard. Removed before `if breaches:` so a sweep whose ONLY
-        # breach was the retired label does not delete its archive.
-        if retired_graph_events and breaches:
-            breaches.pop(_GRAPH_EVENT_LABEL, None)
-            logger.warning(
-                "backup sweep %s/%s: per-label drift on `%s` NOT accused — the "
-                "label was retired by the record_only cutover (%d node(s) in the "
-                "baseline, 0 now); every other label is still evaluated #13094",
-                org_id, graph_id, _GRAPH_EVENT_LABEL, retired_graph_events)
-        if breaches:
-            # #12136 (2) FIRST, because it OWNS the whole breach set: the baseline
-            # was stamped with a DIFFERENT content definition than this sweep's,
-            # so the two censuses are not comparable — a drop across definitions
-            # cannot distinguish a real loss from the definition change itself.
-            # Re-establish the baseline (keep the archive, advance) rather than
-            # accuse the graph, and say so. Only possible when the baseline is
-            # stamped, so a legacy baseline is never migrated by this route.
-            #
-            # ⛔ ORDER IS LOAD-BEARING (review P1): the structural split below
-            # infers "this entry is pre-#8595 bookkeeping" from the CURRENT
-            # skip set, which is trivially true for any label a LATER definition
-            # change moved into it — so splitting first would swallow the
-            # definition-change case (emptying `breaches` before this test could
-            # see it) and record a real predicate change as a legacy-baseline
-            # migration. The stamp exists precisely to win that ambiguity, so it
-            # must be consulted before the inference that duplicates it.
-            if definition_changed:
-                definition_skipped = breaches
-                logger.warning(
-                    "per-label drift on %s/%s NOT evaluated: the baseline's "
-                    "content definition (%s) is not this sweep's (%s) — a "
-                    "cross-definition comparison cannot tell a real drop from "
-                    "the definition change, so the baseline is to be "
-                    "re-established (the accept path logs it, and only a sweep "
-                    "that WRITES state does); breaches not accused: %s",
-                    org_id, graph_id, baseline_provenance.get("digest"),
-                    provenance["digest"],
-                    ", ".join(sorted(definition_skipped)))
-                breaches = {}
-            else:
-                # #12136 (1): a label INSIDE `_EXPORT_SKIP_LABELS` is outside the
-                # counting predicate, so `now == 0` for it is structural — a
-                # baseline written by the pre-#8595 bare `MATCH (n)` counter, not
-                # a loss. Migrate it: the archive is kept and the baseline
-                # advances (fall through to the state write) instead of firing
-                # forever. Reached only when the definition is UNCHANGED (or the
-                # baseline is unstamped), so "pre-#8595" is the right diagnosis.
-                structural_breaches, breaches = _split_structural_label_breaches(
-                    breaches)
-                if structural_breaches:
-                    # ⛔ DETECTION only. This line runs BEFORE `if breaches:`
-                    # decides the outcome, so it must not claim the migration
-                    # happened: on a MIXED breach a content label fires, the
-                    # archive is deleted and the baseline does NOT advance —
-                    # claiming "archive kept, baseline advances" there would
-                    # invert the operator's signal in exactly the sweep where
-                    # the archive is destroyed (review P2). The accept path
-                    # logs the migration below.
-                    logger.warning(
-                        "per-label drift on %s/%s names labels the CURRENT "
-                        "content predicate excludes (%s) — pre-#8595 baseline, "
-                        "NOT accused this sweep (they leave the baseline only "
-                        "if this sweep is accepted)",
-                        org_id, graph_id,
-                        ", ".join(sorted(structural_breaches)))
-        if breaches:
-            # #8660: an AUDITED onboarding repair (PR #4152) deletes an
-            # unearned `decide-completed` OnboardingStep node and stamps the
-            # removal on the OnboardingState node. Without reading that stamp
-            # this guard cannot tell the repair from data loss, so it fires,
-            # deletes the just-uploaded archive, and — because a fire returns
-            # BEFORE the baseline write — re-fires on EVERY sweep. Attribute
-            # the drop to the repairs that landed SINCE the baseline; only the
-            # residual is data loss.
-            explained_breaches = _explain_repair_stamped_breaches(
-                breaches, repairs_since_baseline=repairs_since_baseline)
-            unexplained = {
-                label: breach for label, breach in breaches.items()
-                if label not in explained_breaches
+    if decision["graph_event_breach_removed"]:
+        logger.warning(
+            "backup sweep %s/%s: per-label drift on `%s` NOT accused — the "
+            "label was retired by the record_only cutover (%d node(s) in the "
+            "baseline, 0 now); every other label is still evaluated #13094",
+            org_id, graph_id, _GRAPH_EVENT_LABEL, retired_graph_events)
+    if definition_skipped:
+        logger.warning(
+            "per-label drift on %s/%s NOT evaluated: the baseline's "
+            "content definition (%s) is not this sweep's (%s) — a "
+            "cross-definition comparison cannot tell a real drop from "
+            "the definition change, so the baseline is to be "
+            "re-established (the accept path logs it, and only a sweep "
+            "that WRITES state does); breaches not accused: %s",
+            org_id, graph_id, baseline_provenance.get("digest"),
+            provenance["digest"],
+            ", ".join(sorted(definition_skipped)))
+    elif structural_breaches:
+        logger.warning(
+            "per-label drift on %s/%s names labels the CURRENT "
+            "content predicate excludes (%s) — pre-#8595 baseline, "
+            "NOT accused this sweep (they leave the baseline only "
+            "if this sweep is accepted)",
+            org_id, graph_id,
+            ", ".join(sorted(structural_breaches)))
+    if decision["label_fire"]:
+        backup_id = manifest.get("backup_id", "")
+        detail = dict(decision["label_detail"])
+        detail["quarantined_backup_id"] = backup_id
+        _pin_prior_healthy_backup(storage, org_id, graph_id, prior, now=now)
+        incidents.append(
+            {
+                "kind": KIND_DATA_LOSS_CANDIDATE,
+                "org_id": org_id,
+                "graph_id": graph_id,
+                "detail": detail,
             }
-            if unexplained:
-                # ⛔ THE ARCHIVE IS DELETED LAST, AFTER THE DETAIL IS BUILT (#12136
-                # review P2). A raise between the two — and `prev_node_count` can
-                # be 0 on a baseline whose COUNT was unreadable while its CENSUS
-                # was not, so the division below must be total — would destroy
-                # this run's archive AND swallow the finding, on every sweep,
-                # forever. Building the detail first means the ARCHIVE survives a
-                # failure here. ⛔ It does NOT preserve the incident:
-                # `incidents.append` is below, so a raise in this dict propagates
-                # to the per-graph isolation as `status: error` with the finding
-                # lost — which is why every expression here must stay non-raising.
-                detail: dict[str, Any] = {
-                    # ⛔ The prior TOTAL is UNKNOWN when the baseline's count
-                    # could not be read, so it must not be reported as the
-                    # coerced `0` (#12136 review round 3) — `previous: 0` beside
-                    # `now: 1` reads as GROWTH FROM EMPTY, the opposite of the
-                    # finding, and the sibling empty-branch arm already reports
-                    # `null` for the identical input. The per-label breach is
-                    # still the finding; only the total is unknown.
-                    "previous": (
-                    prev_node_count
-                    if (node_count_usable and not prior_total_unknown) else None),
-                    "now": node_count,
-                    # `None`, not a raise, when the prior count is unusable: the
-                    # per-label finding is still a finding (#12136 review P2).
-                    "overall_drop_pct": (
-                        round((1 - node_count / prev_node_count) * 100, 1)
-                        if prev_node_count > 0 else None
-                    ),
-                    "label_breaches": unexplained,
-                }
-                if prior_total_unknown:
-                    detail["previous_unreadable"] = True
-                if explained_breaches:
-                    # Additive attribution only: part of the drop WAS a stamped
-                    # repair, so the triager does not re-derive it as loss. The
-                    # FIRING set is `label_breaches`, never this field.
-                    detail["label_breaches_explained"] = explained_breaches
-                if structural_breaches:
-                    # #12136 (1), additive like the field above: part of the raw
-                    # breach set was pre-#8595 bookkeeping, so an operator does
-                    # NOT read it as loss. It is evidence FOR the re-baseline
-                    # decision (the legacy entries leave with the baseline), and
-                    # again the FIRING set stays `label_breaches` — a fire does
-                    # not write state, so those entries survive on the baseline
-                    # until an accepted sweep migrates them.
-                    detail["label_breaches_structural"] = structural_breaches
-                incidents.append(
-                    {
-                        "kind": KIND_DATA_LOSS_CANDIDATE,
-                        "org_id": org_id,
-                        "graph_id": graph_id,
-                        "detail": detail,
-                    }
-                )
-                # Last, once the incident is safely built (see above).
-                _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
-                return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
-                        "graph_id": graph_id, "node_count": node_count}
-            # Every breach is an audited repair's own removal. The archive is
-            # good — do NOT delete it — and FALL THROUGH to the state write so
-            # the baseline ADVANCES. Skipping the write is what makes an
-            # explained drop re-fire forever, deleting each sweep's archive
-            # (#8660); advancing it also means a genuine wipe of the same label
-            # LATER is measured from the repaired count and still fires.
-            explained_accepted = explained_breaches
+        )
+        _quarantine_snapshot(storage, org_id, graph_id, backup_id, config,
+                             upload_prefix)
+        return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
+                "graph_id": graph_id, "node_count": node_count,
+                "quarantined_backup_id": backup_id}
+    # Every breach was an audited repair's own removal (or none). If a pre-dump
+    # check uploaded this snapshot to ``quarantine/`` and the graph recovered
+    # mid-dump so post-dump accepted it, promote it to ``backups/`` BEFORE
+    # mirroring or writing ``state.json`` (never leave latest_object_key
+    # pointing at a non-existent ``backups/`` object).
+    if upload_prefix == "quarantine":
+        backup_id = manifest.get("backup_id", "")
+        promoted = _move_backup_prefix(
+            storage, backup_id, src_prefix="quarantine", dst_prefix="backups")
+        if not promoted:
+            err = RuntimeError(
+                f"mid-dump recovery archive {backup_id} could not be promoted "
+                "from quarantine/ to backups/")
+            result = _graph_read_error(org_id, graph_id, err)
+            result["p0_checked"] = p0_checked
+            return result
+    explained_accepted = explained_breaches
 
     # ── #2319 geo-mirror (env-guarded second-store copy): an ACCEPTED
     # archive (every guard passed) is copied to the mirror store and
@@ -2917,6 +3363,7 @@ def _backup_graph(
             keep_weekly=config.retention_weekly,
             keep_hourly=config.retention_hourly,
             graph_id=graph_id,
+            pinned_ids=read_pinned_backup_ids(storage, org_id, graph_id),
         )
     except Exception as e:
         logger.warning("prune failed for %s: %s", graph_name, e)
@@ -3005,6 +3452,7 @@ def _sweep_org(
                 db=db, registry=registry, storage=storage, config=config,
                 org_id=org_id, graph=graph, now=now, incidents=incidents,
                 mirror=mirror,
+                alias_ids=tuple(graph.get("alias_ids") or ()),
             )
         except Exception as e:  # per-graph isolation: one bad graph never
             # aborts the org's other graphs (review P3-2)
@@ -3058,6 +3506,7 @@ def _sweep_org(
                 keep_daily=config.retention_daily,
                 keep_weekly=config.retention_weekly,
                 keep_hourly=config.retention_hourly,
+                pinned_ids=read_pinned_backup_ids(storage, org_id, "default"),
             )
         except Exception as e:
             logger.warning("legacy team-level prune failed for %s: %s",
@@ -3074,6 +3523,8 @@ def _sweep_org(
             gid = meta.get("graph_id") or ""
             if (gid and gid != "default"
                     and graph_results.get(gid, {}).get("status") == "backed_up"):
+                if bid in read_pinned_backup_ids(storage, org_id, gid):
+                    continue
                 # ONE delete implementation and ONE object set (#5062 review
                 # F4): the flat pool's objects are the same suffixes as a
                 # nested archive's, so this must not carry its own hardcoded

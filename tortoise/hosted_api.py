@@ -66561,6 +66561,11 @@ async def backups_rebaseline(request: Request):
         # the undiagnosable shape the stamp exists to end. A sweep-written stamp
         # survives the merge either way; this closes the legacy case.
         _LABEL_COUNTS_PROVENANCE_KEY: _label_counts_provenance(),
+        # A re-baseline must retarget the persisted state at the RESOLVED
+        # graph: merging the old dict without these left a promoted/renamed
+        # default carrying the deleted graph's old name forever.
+        "graph_name": graph_name,
+        "graph_id": canonical_id,
         "updated_at": datetime.now(UTC).isoformat(),
     }
     _write_json(storage, _graph_state_key(org_id, canonical_id), state)
