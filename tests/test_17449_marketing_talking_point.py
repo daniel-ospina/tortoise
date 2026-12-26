@@ -66,7 +66,9 @@ def _valid_outcome_payload() -> dict:
         "removed_tps": ["tp-category-02"],
         "retained_tps": ["tp-category-01"],
         "edit_classification": "polish",
-        "edit_distance": 0.25,
+        # A non-roundtrip double: graph property storage rounds it, so exact
+        # replay must tolerate the stored representation (idempotency).
+        "edit_distance": 1 / 3,
         "tier": "own_follower",
         "published_at": "2026-12-26T12:00:00Z",
         "metrics_snapshot": {
@@ -365,6 +367,27 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
         sdk_a.close()
         sdk_b.close()
 
+    # A namespace SDK resolves to the canonical graph it actually opens.
+    ns_sdk = _sdk(tmp_path, "ns-scope", namespace="acme")
+    try:
+        canonical = ns_sdk._get_proj().graph_name
+        assert canonical != "acme"
+        assert resolve_graph_scope(ns_sdk) == canonical
+        ns_sdk.create_entity(
+            "point", "Scoped claim", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-scoped", confidence=0.6,
+            posterior_alpha=3.0, posterior_beta=2.0,
+            updatedAt="2026-12-26T07:00:00Z", updated_at="2026-12-26T07:00:00Z",
+        )
+        assert [
+            i["talking_point_id"]
+            for i in read_talking_points(ns_sdk, graph_id=canonical)
+        ] == ["tp-scoped"]
+        with pytest.raises(TalkingPointScopeError):
+            read_talking_points(ns_sdk, graph_id="acme")
+    finally:
+        ns_sdk.close()
+
 
 def test_talking_point_lifecycle_visibility_and_robustness(tmp_path):
     sdk = _sdk(tmp_path, "lifecycle")
@@ -439,6 +462,39 @@ def test_talking_point_lifecycle_visibility_and_robustness(tmp_path):
         )
         ids = {i["talking_point_id"] for i in read_talking_points(sdk)}
         assert "tp-corrupt" not in ids and "tp-bare" in ids
+
+        # Duplicate talkingPointId rows keep per-node visibility: an earlier
+        # visible node with a hidden incident edge keeps its variance suppressed
+        # even when a later visible node shares the same talkingPointId.
+        dup_a = sdk.create_entity(
+            "point", "Dup A", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-dup", confidence=0.7,
+            posterior_alpha=7.0, posterior_beta=3.0,
+            updatedAt="2026-12-26T05:00:00Z", updated_at="2026-12-26T05:00:00Z",
+        )["node"]["id"]
+        dup_hidden = sdk.create_entity(
+            "point", "Dup hidden peer", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-hidden-peer", confidence=0.5,
+            posterior_alpha=1.0, posterior_beta=1.0,
+            updatedAt="2026-12-26T05:00:00Z", updated_at="2026-12-26T05:00:00Z",
+        )["node"]["id"]
+        # Hidden peer supports the visible node (visible node receives flow).
+        sdk.link_entities("supports", dup_hidden, dup_a)
+        dup_d = sdk.create_entity(
+            "point", "Dup D", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-dup", confidence=0.6,
+            posterior_alpha=6.0, posterior_beta=4.0,
+            updatedAt="2026-12-26T06:00:00Z", updated_at="2026-12-26T06:00:00Z",
+        )["node"]["id"]
+        with ep_visibility_scope(frozenset({dup_a, dup_d})):
+            dup_rows = [
+                i for i in read_talking_points(sdk)
+                if i["talking_point_id"] == "tp-dup"
+            ]
+        by_stamp = {i["updated_at"]: i for i in dup_rows}
+        assert len(dup_rows) == 2
+        assert by_stamp["2026-12-26T05:00:00Z"]["ep_variance"] is None
+        assert by_stamp["2026-12-26T06:00:00Z"]["ep_variance"] is not None
     finally:
         sdk.close()
 

@@ -377,16 +377,19 @@ def talking_point_from_node(props: Mapping[str, Any]) -> TalkingPoint:
 
 
 def _graph_scope_id(sdk: object) -> str | None:
-    for attr in ("_graph_name", "_namespace", "graph_name", "graph_id", "namespace"):
-        value = getattr(sdk, attr, None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+    # The projection's graph_name is the canonical DB graph the SDK actually
+    # opens (namespace="acme" opens "org_acme"); prefer it over the raw
+    # namespace input so reads and writes share one graph identity.
     if hasattr(sdk, "_get_proj"):
         try:
             proj = sdk._get_proj()
         except Exception:
             proj = None
         value = getattr(proj, "graph_name", None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    for attr in ("_graph_name", "_namespace", "graph_name", "graph_id", "namespace"):
+        value = getattr(sdk, attr, None)
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
@@ -522,8 +525,7 @@ def read_talking_points(
     )
     rows = _run_read_query(graph, query, {"kind": MARKETING_TALKING_POINT_KIND})
 
-    items: list[tuple[datetime, str, dict[str, Any]]] = []
-    node_id_by_tp: dict[str, str] = {}
+    items: list[tuple[datetime, str, dict[str, Any], str | None]] = []
     for row in rows:
         props = row[0] if isinstance(row, (list, tuple)) and row else row
         if not isinstance(props, Mapping) or not _match_kind(props):
@@ -552,22 +554,22 @@ def read_talking_points(
             item_tags = set(item["tags"])
             if not all(tag in item_tags for tag in tag_filter):
                 continue
-        items.append((item_dt, item["talking_point_id"], item))
-        if node_id is not None:
-            node_id_by_tp[item["talking_point_id"]] = node_id
+        items.append((item_dt, item["talking_point_id"], item, node_id))
 
     if visible_ids is not None and items:
+        node_ids = sorted({node_id for *_, node_id in items if node_id})
         try:
             hidden = claims_with_hidden_incident_edges(
-                graph, list(node_id_by_tp.values()), visible_ids,
+                graph, node_ids, visible_ids,
             )
         except Exception:
-            hidden = set(node_id_by_tp.values())
-        if hidden:
-            for _dt, tp_id, item in items:
-                if node_id_by_tp.get(tp_id) in hidden:
-                    # Variance would let a hidden incident edge be inverted (#16596).
-                    item["ep_variance"] = None
+            hidden = set(node_ids)
+        for _dt, _tp_id, item, node_id in items:
+            # Keep the mapping per row: duplicate talkingPointId values must
+            # not let a later visible node mask an earlier node's hidden edge.
+            if node_id is None or node_id in hidden:
+                # Variance would let a hidden incident edge be inverted (#16596).
+                item["ep_variance"] = None
 
     items.sort(key=lambda row: (row[0], row[1]))
     return [row[2] for row in items]

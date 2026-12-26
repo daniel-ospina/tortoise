@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import threading
 from collections.abc import Mapping
@@ -625,7 +626,9 @@ class OutcomeSink:
         """Return ``(found, event_id, stored_payload)``; raise on payload conflict."""
         event_id, graph_payload, graph_found = self._existing_graph_receipt(key_text)
         if graph_found:
-            if graph_payload is not None and graph_payload != normalized:
+            if graph_payload is None or not _payloads_equal(
+                graph_payload, normalized,
+            ):
                 raise OutcomeSinkConflictError(
                     f"receipt {key_text!r} was already ingested with a different "
                     "payload — refusing to overwrite the recorded outcome",
@@ -649,7 +652,7 @@ class OutcomeSink:
             if row is not None:
                 stored = json.loads(row[0])
         if stored is not None:
-            if stored != normalized:
+            if not _payloads_equal(stored, normalized):
                 raise OutcomeSinkConflictError(
                     f"receipt {key_text!r} was already ingested with a different "
                     "payload — refusing to overwrite the recorded outcome",
@@ -695,7 +698,7 @@ class OutcomeSink:
                         key,
                     ).fetchone()
                     if row is not None:
-                        if json.loads(row[0]) != normalized:
+                        if not _payloads_equal(json.loads(row[0]), normalized):
                             raise OutcomeSinkConflictError(
                                 f"receipt {key_text!r} was already ingested with a "
                                 "different payload — refusing to overwrite the "
@@ -746,6 +749,33 @@ class OutcomeSink:
                 "key": key_text,
                 "event_id": event_id,
             }
+
+
+def _payloads_equal(left: object, right: object) -> bool:
+    """Structural payload equality with tolerant float comparison.
+
+    Graph property storage rounds doubles to ~15 significant digits, so a
+    strict ``!=`` rejects an exact replay of a payload whose ``edit_distance``
+    does not round-trip byte-for-byte.
+    """
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _payloads_equal(left[k], right[k]) for k in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _payloads_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if (
+        isinstance(left, bool)
+        or isinstance(right, bool)
+        or not isinstance(left, (int, float))
+        or not isinstance(right, (int, float))
+    ):
+        return left == right
+    if isinstance(left, int) and isinstance(right, int):
+        return left == right
+    return math.isclose(float(left), float(right), rel_tol=1e-12, abs_tol=1e-12)
 
 
 def _json_list(value: object) -> list[str] | None:
