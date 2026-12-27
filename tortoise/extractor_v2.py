@@ -9524,6 +9524,11 @@ def _find_existing_entity(
     def _kind_bare(e: dict) -> bool:
         return _norm_kind(e.get("kind", "")) == bare or _kind_accepted(e)
 
+    def _accepted_preference(cands: list[dict]) -> dict | None:
+        """Unique entity carrying the reviewer's accepted spelling+kind."""
+        preferred = [e for e in cands if _kind_accepted(e)]
+        return preferred[0] if len(preferred) == 1 else None
+
     # ⛔ NAME BEFORE ALIAS, and an alias tie is AMBIGUOUS — and the name rungs
     # come first ACROSS kind levels, not only within one. `_mention_hit` used to
     # return one undifferentiated True for both, and the caller took `[0]` — so the
@@ -9537,22 +9542,25 @@ def _find_existing_entity(
     # unique.
     named_exact = [e for e in entities if _kind_exact(e) and _name_hit(e)]
     if named_exact:
-        return named_exact[0], "exact"
+        return _accepted_preference(named_exact) or named_exact[0], "exact"
     named_bare = [e for e in entities if _kind_bare(e) and _name_hit(e)]
     if len(named_bare) == 1:
         return named_bare[0], "bare"
     if len(named_bare) > 1:
-        return None, "ambiguous"
+        pref = _accepted_preference(named_bare)
+        return (pref, "bare") if pref else (None, "ambiguous")
     aliased_exact = [e for e in entities if _kind_exact(e) and _alias_hit(e)]
     if len(aliased_exact) == 1:
         return aliased_exact[0], "alias"
     if len(aliased_exact) > 1:
-        return None, "ambiguous"
+        pref = _accepted_preference(aliased_exact)
+        return (pref, "alias") if pref else (None, "ambiguous")
     aliased_bare = [e for e in entities if _kind_bare(e) and _alias_hit(e)]
     if len(aliased_bare) == 1:
         return aliased_bare[0], "alias"
     if len(aliased_bare) > 1:
-        return None, "ambiguous"
+        pref = _accepted_preference(aliased_bare)
+        return (pref, "alias") if pref else (None, "ambiguous")
     # ⛔ The LAST rung is kind-AGNOSTIC, and it is load-bearing. An alias is the
     # MERGE's own record that this spelling names that entity; the kind spelled on
     # the retired variant need not match the survivor's (`approve_merge` merges a
@@ -9570,7 +9578,8 @@ def _find_existing_entity(
     if len(aliased_any) == 1:
         return aliased_any[0], "alias"
     if len(aliased_any) > 1:
-        return None, "ambiguous"
+        pref = _accepted_preference(aliased_any)
+        return (pref, "alias") if pref else (None, "ambiguous")
     _accepted_ids = {
         str(e.get("id") or "") for e in entities if _kind_accepted(e)
     }

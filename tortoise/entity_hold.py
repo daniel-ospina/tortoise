@@ -541,11 +541,17 @@ def resolve_entity_hold_merge(
     # every later ingest. Record the reviewer's kind acceptance explicitly.
     accepted_kind = None
     accepted_to_write: list[str] | None = None
-    if mention_kind and _norm_mention(mention) == _norm_mention(row.get("name")):
+    effective_kind = mention_kind or str(
+        row.get("objectKind") or row.get("subjectKind") or "").strip()
+    record_preference = (
+        _norm_mention(mention) == _norm_mention(row.get("name"))
+        or len(candidate_ids) > 1
+    )
+    if effective_kind and record_preference:
         from .entity_verdict import accepted_kind_key
 
         accepted_keys = _as_id_list(row.get("acceptedMentionKinds"))
-        key = accepted_kind_key(mention, mention_kind)
+        key = accepted_kind_key(mention, effective_kind)
         if key not in accepted_keys:
             accepted_keys.append(key)
             accepted_to_write = accepted_keys

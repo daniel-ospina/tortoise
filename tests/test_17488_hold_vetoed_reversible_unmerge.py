@@ -1733,3 +1733,63 @@ def test_merge_provenance_props_are_server_managed(rest_env):
             )
     finally:
         sdk.close()
+
+
+def test_ambiguous_alias_hold_merge_resolves_future_ingest(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    alpha = sdk.create_entity(
+        "object", "Ledger Alpha", objectKind="core:plan", aliases=["ledger"]
+    )["node"]["id"]
+    beta = sdk.create_entity(
+        "object", "Ledger Beta", objectKind="core:plan", aliases=["ledger"]
+    )["node"]["id"]
+    item_id = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Ledger",
+            "kind": "core:plan",
+            "reason": "ambiguous",
+            "candidates": [
+                {"id": alpha, "name": "Ledger Alpha", "kind": "core:plan"},
+                {"id": beta, "name": "Ledger Beta", "kind": "core:plan"},
+            ],
+        }],
+        session_id="s-amb-alias",
+    )["items"][0]["id"]
+    sdk.close()
+
+    r = client.post(
+        f"/v1/sense-making/entity-holds/{item_id}/merge",
+        json={"target_id": alpha},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["target_id"] == alpha
+    assert r.json()["accepted_kind"] == "ledger|plan"
+
+    sdk2 = seed_sdk()
+    try:
+        accepted = sdk2._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.acceptedMentionKinds",
+            params={"id": alpha},
+        ).result_set[0][0]
+        assert "ledger|plan" in (accepted or [])
+    finally:
+        sdk2.close()
+
+    res = v2.resolve_entities(
+        [{"name": "Ledger", "kind": "core:plan"}],
+        {"entities": [
+            {"id": alpha, "name": "Ledger Alpha", "kind": "core:plan",
+             "aliases": ["ledger"]},
+            {"id": beta, "name": "Ledger Beta", "kind": "core:plan",
+             "aliases": ["ledger"]},
+        ]},
+        model=None,
+        facts={
+            alpha: {"accepted_mention_kinds": ["ledger|plan"]},
+            beta: {"accepted_mention_kinds": []},
+        },
+    )
+    assert res["held"] == []
+    assert res["records"][0]["resolves_to"] == alpha
