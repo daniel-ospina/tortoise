@@ -16929,8 +16929,81 @@ def _policy_data_target_id(org: dict) -> str | None:
     return None
 
 
+def _emit_agent_call_audit_fields(*, org_id: str, agent_id: str,
+                                  acting_for_user_id: str | None,
+                                  surface: str, outcome: str,
+                                  action: str | None = None,
+                                  tool: str | None = None,
+                                  reason: str | None = None) -> None:
+    """Dual-identity audit stamp for an agent call (#17583 indicator 5).
+
+    Every authorized or denied call made by a connected-agent credential
+    records BOTH identities — the agent credential and the human it acts for.
+    Best-effort and off the request thread; never raises.
+    """
+    detail: dict = {"agent_id": agent_id,
+                    "acting_for_user_id": acting_for_user_id,
+                    "surface": surface, "outcome": outcome}
+    if action:
+        detail["action"] = action
+    if tool:
+        detail["tool"] = tool
+    if reason:
+        detail["reason"] = reason
+    fields = {
+        "org_id": org_id or "",
+        "actor_user_id": (acting_for_user_id
+                          if isinstance(acting_for_user_id, str) else None),
+        "operation": ("agent_call_authorized" if outcome == "authorized"
+                      else "agent_call_denied"),
+        "resource_type": "agent",
+        "resource_id": agent_id,
+        "detail": detail,
+    }
+    try:
+        def _drain(fut) -> None:
+            if not fut.cancelled():
+                fut.exception()
+        fut = _AUDIT_EXECUTOR.submit(_audit_logger.append, **fields)
+        fut.add_done_callback(_drain)
+    except Exception:
+        _logger.debug("agent audit emit failed", exc_info=True)
+
+
+def _emit_agent_call_audit(org: dict, *, surface: str, outcome: str,
+                           action: str | None = None,
+                           reason: str | None = None) -> None:
+    if not org.get("agent_scoped"):
+        return
+    agent_id = org.get("agent_id")
+    if not isinstance(agent_id, str) or not agent_id:
+        return
+    acting = org.get("acting_for_user_id")
+    _emit_agent_call_audit_fields(
+        org_id=org.get("org_id") or "", agent_id=agent_id,
+        acting_for_user_id=acting if isinstance(acting, str) else None,
+        surface=surface, outcome=outcome, action=action, reason=reason)
+
+
 def _require_scope(org: dict, scope: str, surface: str, *,
                    skip_policy_target: bool = False) -> None:
+    """Scope gate + dual-identity agent audit (see `_require_scope_checked`)."""
+    try:
+        _require_scope_checked(org, scope, surface,
+                               skip_policy_target=skip_policy_target)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        _emit_agent_call_audit(
+            org, surface=surface, outcome="denied", action=scope,
+            reason=str(detail.get("message") or detail.get("error_code") or "")[:160]
+            or None)
+        raise
+    _emit_agent_call_audit(org, surface=surface, outcome="authorized",
+                           action=scope)
+
+
+def _require_scope_checked(org: dict, scope: str, surface: str, *,
+                           skip_policy_target: bool = False) -> None:
     """C5 #2114 (D-C5-3): pre-filter scope enforcement (write implies read).
 
     - legacy_full_access (deleg NULL + scopes==[] — tt_/tkm_ class) or
@@ -17030,7 +17103,14 @@ def _check_policy_scope_target(org: dict, scope: str, surface: str, *,
                                raw_scope: str | None = None) -> None:
     """#17317 target-level policy check used by `_require_scope`."""
     from tortoise.key_permissions import can_read_graph, can_write_graph
-    if scope == "graphs:delete_content":
+    if (raw_scope == "graphs:delete_content" or scope == "graphs:delete_content"):
+        # The consent matrix's Delete column is independent of Write, so an
+        # agent holding `delete` without `write` must still pass the delete
+        # gate: the agent-scoped branch of `_require_scope_checked` already
+        # validated the action capability and the per-graph delete grant.
+        if (org.get("agent_scoped")
+                and "delete" in set(org.get("agent_capabilities") or ())):
+            return
         scope = "graphs:write"
     policy = _effective_policy_for_org(org)
     if scope == "graphs:write" and getattr(policy, "write_mode", "") == "all":
@@ -17068,7 +17148,8 @@ def _require_action(org: dict, action: str, surface: str, *,
 
     Enforces the Agent's User ∩ Agent capability ceiling (and the per-graph
     matrix) while preserving legacy session/API-key behaviour via the mapped
-    `_require_scope` call.
+    `_require_scope` call. An explicit `graph_id` is validated against the
+    effective policy on BOTH the agent and the non-agent branches.
     """
     scope = {
         "read": "graphs:read",
@@ -17081,7 +17162,9 @@ def _require_action(org: dict, action: str, surface: str, *,
         raise HTTPException(status_code=400, detail=f"Unknown action: {action}")
     _require_scope(org, scope, surface,
                    skip_policy_target=graph_id is not None)
-    if graph_id is not None and org.get("agent_scoped"):
+    if graph_id is None:
+        return
+    if org.get("agent_scoped"):
         from tortoise.agent_permissions import graph_scope_allows
         if not graph_scope_allows(
                 org.get("agent_graph_scope"),
@@ -17089,6 +17172,15 @@ def _require_action(org: dict, action: str, surface: str, *,
             raise _scope_denied(
                 surface, scope,
                 f"This agent credential cannot {action} the graph targeted by {surface}.")
+        return
+    from tortoise.key_permissions import can_read_graph, can_write_graph
+    policy = _effective_policy_for_org(org)
+    allowed = (can_read_graph(policy, graph_id) if action == "read"
+               else can_write_graph(policy, graph_id))
+    if not allowed:
+        raise _scope_denied(
+            surface, scope,
+            f"This credential cannot {action} the graph targeted by {surface}.")
 
 
 def _reject_graph_bound_org_surface(org: dict, surface: str) -> None:
@@ -70709,7 +70801,7 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                     and any(a in new_caps for a in ap.ACTIONS)
                 },
             }
-        else:
+        if new_scope["mode"] == "selected":
             for gid, acts in new_scope["graphs"].items():
                 if gid not in org_graphs:
                     return "bad_request", "Unknown graph in graph_scope."
@@ -70728,6 +70820,13 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                     return "forbidden", (
                         "Requested graph exceeds this API key's graph "
                         "binding.")
+        if (bound_gid is None and new_scope["mode"] == "selected"
+                and ap.scope_equivalent_to_all(
+                    new_scope, new_caps, allowed_graph_ids=allowed_ids,
+                    org_graphs=list(org_graphs.values()))):
+            # A matrix covering every accessible graph IS the "all graphs"
+            # scope; store it as mode "all" so org-level surfaces stay open.
+            new_scope = {"mode": "all"}
     else:
         new_scope = ap.normalize_graph_scope(agent.get("graph_scope"))
     if new_scope["mode"] == "selected":

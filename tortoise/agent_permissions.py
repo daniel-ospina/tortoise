@@ -341,6 +341,39 @@ def graph_scope_policy_fields(graph_scope: Any) -> dict[str, Any]:
     }
 
 
+def scope_equivalent_to_all(
+    scope: Any,
+    caps: Iterable[str],
+    *,
+    allowed_graph_ids: Iterable[str] | None,
+    org_graphs: list[dict],
+) -> bool:
+    """True iff a graph matrix grants the same ceiling as ``{"mode": "all"}``.
+
+    The consent page always posts an explicit matrix — including for its
+    "all graphs" default — so a selection that covers every accessible active
+    graph at the full granted action set must be stored as ``mode: all``
+    instead: an explicit ``read_graph_ids`` matrix is what the org-level
+    surface gates read as a narrowed credential and refuse.
+    """
+    normalized = normalize_graph_scope(scope)
+    if normalized["mode"] == "all":
+        return True
+    if any(g.get("restricted") for g in org_graphs):
+        # A restricted graph is never grantable, so an explicit matrix in an
+        # org that has one is a real narrowing — never equivalent to "all",
+        # which would put the restricted graph back in reach at resolve time.
+        return False
+    graphs = normalized["graphs"]
+    accessible = {g["graph_id"] for g in org_graphs}
+    if allowed_graph_ids is not None:
+        accessible &= set(allowed_graph_ids)
+    if set(graphs) != accessible:
+        return False
+    want = set(caps)
+    return all(set(acts) == want for acts in graphs.values())
+
+
 def default_consent_actions(*, restricted: bool = False) -> dict[str, bool]:
     """The consent matrix's safe default for one graph (D16-A).
 

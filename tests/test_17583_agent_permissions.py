@@ -758,12 +758,42 @@ def test_mcp_delete_gates_per_target_graph(env):
 # ── Multi-org isolation ────────────────────────────────────────────────────
 
 def test_multi_org_isolation_token_and_graph_refusal(env):
+    """One client, two orgs: grants and tokens stay strictly org-scoped."""
     api_tc, _, cp, _ = env
-    token = "oat_orgA_" + "d" * 40
-    _seed_oauth_token(cp, user_id=ADMIN_A, token=token, scope="mcp",
-                      org_id=ORG_A)
-    org = oauth.resolve_oauth_access_token(cp, token)
-    assert org["org_id"] == ORG_A
+    grant_a = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=OWNER_A, client_id=CLIENT_ID,
+        capabilities=["read"], graph_scope={"mode": "all"})
+    grant_b = _seed_grant(
+        cp, kind="oauth", org_id=ORG_B, user_id=OWNER_B, client_id=CLIENT_ID,
+        capabilities=["read", "write"], graph_scope={"mode": "all"})
+    assert grant_a != grant_b
+    token_a = "oat_orgA_" + "d" * 40
+    token_b = "oat_orgB_" + "c" * 40
+    _seed_oauth_token(cp, user_id=OWNER_A, token=token_a,
+                      scope="mcp:read", org_id=ORG_A)
+    _seed_oauth_token(cp, user_id=OWNER_B, token=token_b,
+                      scope="mcp:read mcp:write", org_id=ORG_B)
+    org_a = oauth.resolve_oauth_access_token(cp, token_a)
+    org_b = oauth.resolve_oauth_access_token(cp, token_b)
+    assert org_a["org_id"] == ORG_A and org_b["org_id"] == ORG_B
+    # Each token resolves ITS OWN org's grant — no cross-org reuse.
+    assert org_a["agent_id"] == grant_a
+    assert org_b["agent_id"] == grant_b
+    assert org_a["agent_capabilities"] == ["read"]
+    assert org_b["agent_capabilities"] == ["read", "write"]
+    # Pausing the org-A grant leaves the org-B connection untouched.
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=OWNER_A,
+                client_id=CLIENT_ID, capabilities=["read"],
+                graph_scope={"mode": "all"}, status="paused")
+    assert oauth.resolve_oauth_access_token(cp, token_a)[
+        "agent_capabilities"] == []
+    assert oauth.resolve_oauth_access_token(cp, token_b)[
+        "agent_capabilities"] == ["read", "write"]
+    # A token naming an org its user is not a member of fails closed.
+    outsider = "oat_orgX_" + "b" * 40
+    _seed_oauth_token(cp, user_id=OWNER_A, token=outsider,
+                      scope="mcp", org_id=ORG_B)
+    assert oauth.resolve_oauth_access_token(cp, outsider) is None
     # The org-A credential can never resolve an org-B graph row.
     rows_a = [{"graph_id": "default", "stable_id": GA_DEFAULT,
                "kind": "default", "namespace": f"org_{ORG_A}"}]
@@ -870,9 +900,7 @@ def test_connected_agents_crud_revocation_and_live_patch(env):
     krow = next(r for r in cp.tables["api_keys"] if r["id"] == "key-me")
     assert krow["scopes"] == ["graphs:read"]
     r = api_tc.get("/v1/team", headers={"Authorization": f"Bearer {key_plain}"})
-    assert r.status_code in (200, 403)
-    # Escalation beyond the user's current rights is refused (share_external
-    # is not a member capability).
+    assert r.status_code in (200, 403), r.text
     from tortoise.supabase_control import resolve_api_key
     assert resolve_api_key(cp, key_plain)["agent_capabilities"] == ["read"]
 
@@ -1179,8 +1207,11 @@ def test_consent_mode_all_validates_user_actions(env):
     grant = ap.get_agent_grant(
         cp, org_id=ORG_A, user_id=ADMIN_A, credential_kind="oauth",
         client_id=CLIENT_ID)
-    assert grant["graph_scope"]["mode"] == "selected"
-    assert "share_external" in grant["graph_scope"]["graphs"][GA_DEFAULT]
+    # Every accessible graph was selected at the full granted action set, so
+    # the grant stays mode "all" (an explicit matrix would block org-level
+    # surfaces) and carries the validated share_external capability.
+    assert grant["graph_scope"] == {"mode": "all"}
+    assert "share_external" in grant["capabilities"]
     assert code
 
 
@@ -1255,3 +1286,181 @@ def test_patch_noop_preserves_asymmetric_read_scope_matrix(env):
     assert "write" in scope["graphs"][GA_CUSTOM]
     assert "read" in scope["graphs"][GA_DEFAULT]
     assert "read" not in scope["graphs"].get(GA_CUSTOM, [])
+
+
+# ── Review cycle 2 regressions ─────────────────────────────────────────────
+
+def test_consent_default_all_graphs_is_org_wide(env):
+    """The consent page always posts an explicit matrix; its "all graphs"
+    default must be stored as mode=all so org-level surfaces stay reachable,
+    while a genuinely narrowed matrix still refuses them."""
+    _, _, cp, _ = env
+    _, challenge = _pkce()
+    oauth.issue_auth_code(
+        cp, client_id=CLIENT_ID, user_id=ADMIN_A, base=TEST_BASE,
+        redirect_uri=REDIRECT, code_challenge=challenge, state="st",
+        scope="mcp:read mcp:write mcp:delete", resource=None,
+        graph_scope={"mode": "selected", "graphs": {
+            GA_DEFAULT: ["read", "write", "delete"],
+            GA_CUSTOM: ["read", "write", "delete"]}})
+    grant = ap.get_agent_grant(
+        cp, org_id=ORG_A, user_id=ADMIN_A, credential_kind="oauth",
+        client_id=CLIENT_ID)
+    assert grant is not None and grant["graph_scope"] == {"mode": "all"}
+    token = "oat_orgwide_" + "c" * 40
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=token,
+                      scope="mcp:read mcp:write mcp:delete")
+    org = oauth.resolve_oauth_access_token(cp, token)
+    assert org["read_scope_mode"] == "legacy"
+    assert org["agent_graph_scope"] == {"mode": "all"}
+    # Org-level surfaces (packs/onboarding/overview) stay reachable.
+    ha._reject_graph_bound_org_surface(org, "packs")
+
+    # A narrowed matrix (one graph only) still refuses org-level surfaces.
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                client_id=CLIENT_ID, capabilities=["read", "write", "delete"],
+                graph_scope={"mode": "selected", "graphs": {
+                    GA_CUSTOM: ["read", "write", "delete"]}})
+    narrowed = oauth.resolve_oauth_access_token(cp, token)
+    assert narrowed["read_scope_mode"] == "selected"
+    with pytest.raises(HTTPException):
+        ha._reject_graph_bound_org_surface(narrowed, "packs")
+
+
+def test_consent_rejects_ungrantable_actions_on_all_graphs(env):
+    """`mode: all` must still validate the granted scope against the human's
+    current role — a member cannot store share_external for later promotion."""
+    _, _, cp, _ = env
+    _, challenge = _pkce()
+    with pytest.raises(oauth.OAuthError) as exc:
+        oauth.issue_auth_code(
+            cp, client_id=CLIENT_ID, user_id=MEMBER_A, base=TEST_BASE,
+            redirect_uri=REDIRECT, code_challenge=challenge, state="st",
+            scope="mcp:read mcp:share_external", resource=None,
+            graph_scope={"mode": "all"})
+    assert exc.value.status == 403
+    assert ap.get_agent_grant(
+        cp, org_id=ORG_A, user_id=MEMBER_A, credential_kind="oauth",
+        client_id=CLIENT_ID) is None
+
+
+def test_patch_all_graph_scope_narrows_restricted_graphs(env):
+    api_tc, _, cp, _ = env
+    for row in cp.tables["graphs"]:
+        if row["id"] == GA_CUSTOM:
+            row["restricted"] = True
+    _seed_oauth_token(cp, user_id=ADMIN_A, token="oat_restr_" + "a" * 40,
+                      scope="mcp:read mcp:write")
+    aid = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A, client_id=CLIENT_ID,
+        capabilities=["read", "write"], graph_scope={"mode": "all"})
+    res = api_tc.patch(f"/v1/me/agents/{aid}",
+                       json={"graph_scope": {"mode": "all"}})
+    assert res.status_code == 200, res.text
+    grant = ap.get_agent_grant(
+        cp, org_id=ORG_A, user_id=ADMIN_A, credential_kind="oauth",
+        client_id=CLIENT_ID)
+    assert grant["graph_scope"]["mode"] == "selected"
+    assert set(grant["graph_scope"]["graphs"]) == {GA_DEFAULT}
+    assert GA_CUSTOM not in grant["graph_scope"]["graphs"]
+
+
+def test_exhausted_selected_grant_does_not_display_or_patch_as_all(env):
+    """A key narrowed to selected with zero granted graphs must not widen to
+    mode=all on a status-only PATCH."""
+    api_tc, _, cp, _ = env
+    key_plain = "tt_16583exhausted" + "4" * 22
+    _seed_key(cp, key_id="key-exh", plaintext=key_plain,
+              owner_user_id=ADMIN_A, scopes=["graphs:read"])
+    krow = next(r for r in cp.tables["api_keys"] if r["id"] == "key-exh")
+    krow["read_scope_mode"] = "selected"
+    krow["read_graph_ids"] = []
+    aid = _seed_grant(
+        cp, kind="api_key", org_id=ORG_A, user_id=ADMIN_A, key_id="key-exh",
+        capabilities=["read"], graph_scope={"mode": "selected", "graphs": {}})
+    res = api_tc.patch(f"/v1/me/agents/{aid}", json={"status": "paused"})
+    assert res.status_code == 200, res.text
+    grant = ap.get_agent_grant(
+        cp, org_id=ORG_A, user_id=ADMIN_A, credential_kind="api_key",
+        key_id="key-exh")
+    assert grant["graph_scope"] == {"mode": "selected", "graphs": {}}
+
+
+def test_delete_without_write_capability_still_deletes(env):
+    """The consent matrix's Delete column is independent of Write, so a
+    read+delete agent must pass the delete gates on both surfaces."""
+    _, mcp_tc, cp, _ = env
+    token = "oat_delonly_" + "9" * 38
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=token,
+                      scope="mcp:read mcp:delete")
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                client_id=CLIENT_ID, capabilities=["read", "delete"],
+                graph_scope={"mode": "all"})
+    org = oauth.resolve_oauth_access_token(cp, token)
+    assert org["agent_capabilities"] == ["delete", "read"]
+    ha._require_scope(org, "graphs:delete_content", "delete_session")
+    mcp_tc.headers.update(_mcp_headers(token))
+    rr = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "tortoise_delete_point",
+                   "arguments": {"id": "pt_nope"}}})
+    assert "lacks the" not in rr.text.lower(), rr.text
+    assert "write scope" not in rr.text.lower(), rr.text
+    assert "writes are disabled" not in rr.text.lower(), rr.text
+
+
+def test_dual_identity_audit_stamping_on_agent_calls(env, monkeypatch):
+    """Every authorized or denied agent call records BOTH the agent id and
+    the human it acts for."""
+    import time as _time
+    _, mcp_tc, cp, _ = env
+    captured: list[dict] = []
+
+    def _capture(*args, **kwargs):
+        _POSITIONAL = ("org_id", "actor_user_id", "operation")
+        for i, a in enumerate(args):
+            if i < len(_POSITIONAL):
+                kwargs[_POSITIONAL[i]] = a
+        captured.append(kwargs)
+
+    monkeypatch.setattr(ha._audit_logger, "append", _capture)
+    token = "oat_audit_" + "5" * 40
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=token, scope="mcp:read")
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                client_id=CLIENT_ID, capabilities=["read"],
+                graph_scope={"mode": "all"})
+    org = oauth.resolve_oauth_access_token(cp, token)
+    ha._require_scope(org, "graphs:read", "list_graphs")
+    with pytest.raises(HTTPException):
+        ha._require_scope(org, "graphs:write", "create_point")
+    mcp_tc.headers.update(_mcp_headers(token))
+    mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "tortoise_list_graphs", "arguments": {}}})
+
+    def _agent_rows() -> list[dict]:
+        return [c for c in captured
+                if str(c.get("operation", "")).startswith("agent_call")]
+
+    deadline = _time.time() + 5
+    while _time.time() < deadline and len(
+            {r["detail"]["outcome"] for r in _agent_rows()}) < 2:
+        _time.sleep(0.02)
+    rows = _agent_rows()
+    rest = [r for r in rows if r["detail"]["surface"] != "mcp"]
+    assert {r["detail"]["outcome"] for r in rest} >= {"authorized", "denied"}
+    for row in rest:
+        assert row["detail"]["agent_id"] == org["agent_id"]
+        assert row["detail"]["acting_for_user_id"] == ADMIN_A
+        assert row["actor_user_id"] == ADMIN_A
+        assert row["org_id"] == ORG_A
+    deadline = _time.time() + 5
+    while _time.time() < deadline and not any(
+            r["detail"]["surface"] == "mcp" for r in rows):
+        _time.sleep(0.02)
+        rows = _agent_rows()
+    mcp_rows = [r for r in rows if r["detail"]["surface"] == "mcp"]
+    assert mcp_rows, rows
+    assert mcp_rows[0]["detail"]["agent_id"] == org["agent_id"]
+    assert mcp_rows[0]["detail"]["acting_for_user_id"] == ADMIN_A
+    assert mcp_rows[0]["detail"]["tool"] == "tortoise_list_graphs"

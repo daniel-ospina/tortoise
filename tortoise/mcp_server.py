@@ -2311,7 +2311,36 @@ def _enforce_agent_graph_action(name: str) -> None:
             f"(delete on the targeted graph).")
 
 
+def _emit_mcp_agent_call_audit(*, tool: str, outcome: str,
+                               action: str | None = None,
+                               reason: str | None = None) -> None:
+    """Dual-identity audit stamp for an agent MCP tool call (#17583)."""
+    agent_id = _mcp_auth._current_agent_id.get()
+    if not isinstance(agent_id, str) or not agent_id:
+        return
+    try:
+        from tortoise.hosted_api import _emit_agent_call_audit_fields
+        _emit_agent_call_audit_fields(
+            org_id=_current_org_id.get() or "", agent_id=agent_id,
+            acting_for_user_id=_mcp_auth._current_acting_for_user_id.get(),
+            surface="mcp", outcome=outcome, tool=tool, action=action,
+            reason=reason)
+    except Exception:
+        _log.debug("mcp agent audit emit failed", exc_info=True)
+
+
 def _enforce_mcp_tool_scope(name: str) -> None:
+    """Scope gate + dual-identity agent audit (see `_enforce_mcp_tool_scope_checked`)."""
+    try:
+        _enforce_mcp_tool_scope_checked(name)
+    except AuthorizationError as exc:
+        _emit_mcp_agent_call_audit(tool=name, outcome="denied",
+                                   reason=str(exc)[:160] or None)
+        raise
+    _emit_mcp_agent_call_audit(tool=name, outcome="authorized")
+
+
+def _enforce_mcp_tool_scope_checked(name: str) -> None:
     """C5 #2114 (D-C5-3, MCP half): pre-filter scope gate at the tool-call
     boundary — the single dispatch point every tenant tool call crosses.
 
@@ -2396,10 +2425,15 @@ def _enforce_mcp_tool_scope(name: str) -> None:
             f"{_mcp_auth._REFUSAL_AUTHZ_UNKNOWN_TOOL_LEAD}{name} — denied "
             "(not present in the registry).")
     if entry.writes:
-        if "graphs:write" not in have:
+        _agent_delete_ok = (
+            _agent_caps is not None
+            and name in _DELETE_CAPABILITY_TOOLS
+            and "delete" in set(_agent_caps)
+        )
+        if "graphs:write" not in have and not _agent_delete_ok:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD}{name}.")
-        if policy.write_mode == "none":
+        if policy.write_mode == "none" and not _agent_delete_ok:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
         if (_mcp_auth._current_cred_bound_graph_id.get() is None

@@ -1372,10 +1372,9 @@ def _consent_graph_entries(
             continue
         restricted = bool(graph.get("restricted"))
         defaults = _agent_perm.default_consent_actions(restricted=restricted)
-        if requested_actions is not None:
-            for action in _agent_perm.ACTIONS:
-                if action not in requested_actions:
-                    defaults[action] = False
+        for action in _agent_perm.ACTIONS:
+            if action not in allowed_actions:
+                defaults[action] = False
         out.append({
             "graph_id": graph["graph_id"],
             "name": graph["name"],
@@ -1487,41 +1486,45 @@ def _validate_consent_graph_selection(
     except ValueError as exc:
         raise OAuthError(400, "invalid_request",
                          f"Invalid graph selection: {exc}") from None
+    user_caps = _agent_perm.user_capabilities(cp, user_id, org_id)
+    if user_caps is None:
+        raise OAuthError(403, "invalid_grant", "No active membership in team.")
+    user_actions = set(user_caps.get("actions") or ())
+    if caps - user_actions:
+        raise OAuthError(403, "invalid_grant",
+                         "The granted actions exceed your current access.")
+    org_graphs = _agent_perm.list_org_graphs(cp, org_id)
+    allowed_graphs = user_caps.get("graph_ids")
     if normalized["mode"] == "all":
         # Validate against the granting human's live rights and snapshot to
         # their accessible non-restricted graphs (restricted graphs are never
-        # implicitly granted to agents).
-        user_caps = _agent_perm.user_capabilities(cp, user_id, org_id)
-        if user_caps is None:
-            raise OAuthError(403, "invalid_grant",
-                             "No active membership in team.")
-        if caps - set(user_caps.get("actions") or ()):
-            raise OAuthError(403, "invalid_grant",
-                             "The selected actions exceed your current access.")
-        all_graphs = _agent_perm.list_org_graphs(cp, org_id)
-        allowed_ids = user_caps.get("graph_ids")
-        graphs = {}
-        for g in all_graphs:
+        # implicitly granted to agents). A snapshot that covers every
+        # accessible graph at the full granted action set IS the "all graphs"
+        # default, so it is stored as mode "all" — an explicit matrix is what
+        # the org-level surface gates read as a narrowed credential.
+        graphs: dict[str, list[str]] = {}
+        for g in org_graphs:
             if g.get("restricted"):
                 continue
-            if allowed_ids is not None and g["graph_id"] not in allowed_ids:
+            if allowed_graphs is not None and g["graph_id"] not in allowed_graphs:
                 continue
             acts = [a for a in _agent_perm.ACTIONS if a in caps]
             if acts:
                 graphs[g["graph_id"]] = acts
-        return frozenset(caps), {"mode": "selected", "graphs": graphs}
-    user_caps = _agent_perm.user_capabilities(cp, user_id, org_id)
-    if user_caps is None:
-        raise OAuthError(403, "invalid_grant", "No active membership in team.")
-    org_graphs = {g["graph_id"]: g
-                  for g in _agent_perm.list_org_graphs(cp, org_id)}
-    allowed_graphs = user_caps.get("graph_ids")
+        snapshot = {"mode": "selected", "graphs": graphs}
+        if _agent_perm.scope_equivalent_to_all(
+                snapshot, caps, allowed_graph_ids=allowed_graphs,
+                org_graphs=org_graphs):
+            return frozenset(caps), {"mode": "all"}
+        return frozenset(caps), snapshot
+    org_graphs_by_id = {g["graph_id"]: g for g in org_graphs}
     union: set[str] = set()
     for gid in normalized["graphs"]:
-        if gid not in org_graphs:
+        graph = org_graphs_by_id.get(gid)
+        if graph is None:
             raise OAuthError(400, "invalid_request",
                              "Unknown graph in the consent selection.")
-        if org_graphs[gid].get("restricted"):
+        if graph.get("restricted"):
             raise OAuthError(403, "invalid_grant",
                              "Restricted graphs cannot be granted to agents.")
         if allowed_graphs is not None and gid not in allowed_graphs:
@@ -1531,10 +1534,14 @@ def _validate_consent_graph_selection(
         if actions - caps:
             raise OAuthError(400, "invalid_scope",
                              "The selected graph actions exceed the granted scope.")
-        if actions - set(user_caps.get("actions") or ()):
+        if actions - user_actions:
             raise OAuthError(403, "invalid_grant",
                              "The selected actions exceed your current access.")
         union |= actions
+    if _agent_perm.scope_equivalent_to_all(
+            normalized, caps, allowed_graph_ids=allowed_graphs,
+            org_graphs=org_graphs):
+        return frozenset(caps), {"mode": "all"}
     effective = _agent_perm.normalize_actions(caps & union)
     return frozenset(effective), normalized
 
