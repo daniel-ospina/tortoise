@@ -25,6 +25,7 @@ from tortoise.canonical_drift import (
 )
 from tortoise.commit_ops import apply_supersessions
 from tortoise.commit_schema import point_content_id
+from tortoise.ep_visibility import ep_visibility_scope
 from tortoise.sdk import TortoiseSDK
 
 _EVENTS = {
@@ -80,6 +81,7 @@ def _ingest_claim(sdk: TortoiseSDK, key: str, *, dated: bool = True) -> str:
     sdk.register_source(
         ev["url"],
         ev["kind"],
+        tier="T4",
         contentHash=f"hash-{key}",
         sourceDate=ev["date"],
         title=ev["quote"],
@@ -284,6 +286,104 @@ def test_undated_claims_keep_the_explicit_direction_precision_honestly(sdk):
     assert new_props.get("status") == "live"
     assert old_props["validTo"] == new_props["createdAt"]
     assert _corrects_edges(sdk, [old, new]) == {(new, old)}
+
+
+def test_same_payload_out_of_order_pt_records_converge(sdk):
+    """#17493 review P1: same-payload pt_ records are ordered by evidence time."""
+    proj = sdk._get_proj()
+    ids = {}
+    for key in ("jan", "feb", "mar"):
+        ids[key] = _ingest_claim(sdk, key)
+    a, b, c = ids["jan"], ids["feb"], ids["mar"]
+    warnings: list[str] = []
+    applied = apply_supersessions(
+        proj,
+        sdk,
+        [
+            {"superseded": b, "supersedes_by": c},
+            {"superseded": a, "supersedes_by": b},
+        ],
+        session_id="session-batch",
+        warn=warnings.append,
+    )
+    assert applied == 2, warnings
+    assert _props(sdk, c).get("status") == "live"
+    for pid in (a, b):
+        assert _props(sdk, pid).get("status") == "superseded"
+    assert _corrects_edges(sdk, [a, b, c]) == {(c, b), (b, a)}
+
+
+def test_forward_source_date_window_is_not_created_at(sdk):
+    """A forward sourceDate-only supersession bounds validTo by the evidence
+    clock, never by the successor's createdAt/ingestedAt."""
+    proj = sdk._get_proj()
+    jan = _ingest_claim(sdk, "jan", dated=False)
+    jun = _ingest_claim(sdk, "jun", dated=False)
+    applied = apply_supersessions(
+        proj,
+        sdk,
+        [{"superseded": jan, "supersedes_by": jun}],
+        session_id="session-sd",
+    )
+    assert applied == 1
+    assert _props(sdk, jan)["validTo"] == _EVENTS["jun"]["date"]
+    assert _props(sdk, jun).get("status") == "live"
+
+
+def test_probabilistic_gate_still_guards_a_grounded_target(sdk):
+    """#16672 coordination: a single low-authority dated challenge must not
+    terminalize a grounded target through apply_supersessions."""
+    proj = sdk._get_proj()
+    old_url = "https://strong.example.test/grounded"
+    sdk.register_source(
+        old_url, "document", tier="T1", contentHash="strong-hash",
+        sourceDate="2026-01-01", title="grounded claim",
+        raw_state="present",
+    )
+    old = sdk._create_point(
+        "statement", "Grounded price is $900/mo",
+        id=point_content_id("Grounded price is $900/mo"),
+        quote="Grounded price is $900/mo", span_start=0,
+        span_end=len("Grounded price is $900/mo"),
+        extractedFrom=[old_url], validFrom="2026-01-01",
+    )["id"]
+    chal_url = "https://weak.example.test/challenge"
+    sdk.register_source(
+        chal_url, "agentSession", tier="T4", contentHash="weak-hash",
+        sourceDate="2026-02-01", title="weak claim",
+    )
+    new = sdk._create_point(
+        "statement", "Grounded price is $1200/mo",
+        id=point_content_id("Grounded price is $1200/mo"),
+        extractedFrom=[chal_url], validFrom="2026-02-01",
+    )["id"]
+    apply_supersessions(
+        proj,
+        sdk,
+        [{"superseded": old, "supersedes_by": new}],
+        session_id="session-band1",
+    )
+    assert _props(sdk, old).get("status") == "live"
+    assert _props(sdk, new).get("status") == "live"
+    assert _props(sdk, old).get("supersessionBand") in (
+        "unverified_challenge", "likely_superseded",
+    )
+
+
+def test_historical_document_entry_respects_caller_visibility(sdk):
+    """The recovered historical source pointer must honour ep visibility."""
+    old = _ingest_claim(sdk, "jan")
+    new = _ingest_claim(sdk, "feb")
+    apply_supersessions(
+        sdk._get_proj(),
+        sdk,
+        [{"superseded": old, "supersedes_by": new}],
+        session_id="session-vis",
+    )
+    # Sanity: without a scope, the historical pointer resolves to its source.
+    assert sdk._raw_entry_for_point(old)["source_id"] == _EVENTS["jan"]["url"]
+    with ep_visibility_scope(frozenset({old})):
+        assert sdk._raw_entry_for_point(old) is None
 
 
 def test_equal_evidence_instants_tie_break_deterministically():

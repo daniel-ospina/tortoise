@@ -55350,7 +55350,7 @@ class TortoiseSDK:
             # recorded read-versions match the source's current content hash
             # (never a changed version, never a mixup with the successor).
             own_doc = self._verified_own_document(
-                self._get_proj(), refs, versions or ())
+                self._get_proj(), refs, versions or (), _vis)
             if own_doc is not None:
                 return raw_entry(own_doc)
         if not has_capture:
@@ -55405,7 +55405,7 @@ class TortoiseSDK:
         return raw_entry(source)
 
     @staticmethod
-    def _verified_own_document(proj, refs, versions) -> dict | None:
+    def _verified_own_document(proj, refs, versions, visibility=None) -> dict | None:
         """Resolve the point's OWN document source from its retained refs+versions.
 
         Used only for a historical (outdated/corrected) point whose live
@@ -55418,6 +55418,7 @@ class TortoiseSDK:
         from collections import defaultdict
 
         from .cache_projection import is_episodic_source_node
+        from .ep_visibility import is_id_visible
         from .source_identity import normalize_source_url
 
         if not refs or not versions:
@@ -55448,6 +55449,10 @@ class TortoiseSDK:
             key = props.get("id")
             if isinstance(key, str) and key:
                 names.add(key)
+            if visibility is not None and not (
+                is_id_visible(key, visibility) or is_id_visible(url, visibility)
+            ):
+                continue
             if not names & declared:
                 continue
             digest = props.get("contentHash")

@@ -783,6 +783,40 @@ def apply_payload_conflicts(
 # and the hosted commit endpoint (_execute_commit_writes §6b, migrated in
 # #2193) share ONE consumer-side discipline.
 
+def _order_pt_records_by_evidence(proj, records, order):
+    """#17493: order same-payload pt_ supersession records by evidence time.
+
+    Oldest evidence first, matching chronological ingestion, so an
+    out-of-order payload converges with sequential arrival. Records with no
+    orderable evidence time keep their payload positions; an all-undated wave
+    preserves payload order.
+    """
+    from .temporal_reconciliation import evidence_instant
+
+    n = len(order)
+    pt_positions = [
+        pos for pos in range(n)
+        if str(_sr_attr(records[order[pos]], "superseded") or "").strip()
+        .startswith("pt_")]
+    if len(pt_positions) < 2:
+        return order
+
+    def _pt_key(rec_idx: int) -> tuple[int, float, int]:
+        sb = str(_sr_attr(records[rec_idx], "supersedes_by") or "").strip()
+        ev = evidence_instant(proj, sb) if sb else None
+        if ev is None:
+            return (1, 0.0, rec_idx)
+        return (0, float(ev["epoch"]), rec_idx)
+
+    pt_record_indices = [order[pos] for pos in pt_positions]
+    if not any(_pt_key(idx)[0] == 0 for idx in pt_record_indices):
+        return order
+    pt_record_indices.sort(key=_pt_key)
+    for slot, rec_idx in zip(pt_positions, pt_record_indices, strict=True):
+        order[slot] = rec_idx
+    return order
+
+
 def _supersession_fold_order(proj, records):
     """#2249: stable fold order for same-payload supersession chains.
 
@@ -843,7 +877,7 @@ def _supersession_fold_order(proj, records):
             continue
         entity.append((idx, ref, supersedes_by))
     if len(entity) < 2:
-        return list(range(n))
+        return _order_pt_records_by_evidence(proj, records, list(range(n)))
     # Batch probe 1 — successor-name candidates (id-carrying rows only: an
     # id-less carrier can never be a VISIBLE successor — the loop's
     # has_visible_distinct requires an id).
@@ -949,32 +983,7 @@ def _supersession_fold_order(proj, records):
     if len(order) < n:  # cycle block — append leftovers in payload order
         remaining = sorted(set(range(n)) - set(order))
         order.extend(remaining)
-    # #17493: order same-payload pt_ supersession records by evidence time
-    # (oldest evidence first, matching chronological ingestion) so an
-    # out-of-order payload converges with the sequential arrival. Records with
-    # no orderable evidence time keep their payload positions.
-    pt_positions = [
-        pos for pos in range(n)
-        if str(_sr_attr(records[order[pos]], "superseded") or "").strip()
-        .startswith("pt_")]
-    if len(pt_positions) >= 2:
-        from .temporal_reconciliation import evidence_instant
-
-        def _pt_key(rec_idx: int) -> tuple[int, float, int]:
-            sb = str(_sr_attr(records[rec_idx], "supersedes_by") or "").strip()
-            ev = evidence_instant(proj, sb) if sb else None
-            if ev is None:
-                return (1, 0.0, rec_idx)
-            return (0, float(ev["epoch"]), rec_idx)
-
-        pt_record_indices = [order[pos] for pos in pt_positions]
-        # Only reorder when at least one record carries an evidence instant;
-        # an all-undated wave keeps its payload order untouched.
-        if any(_pt_key(idx)[0] == 0 for idx in pt_record_indices):
-            pt_record_indices.sort(key=_pt_key)
-            for slot, rec_idx in zip(pt_positions, pt_record_indices, strict=True):
-                order[slot] = rec_idx
-    return order
+    return _order_pt_records_by_evidence(proj, records, order)
 
 
 #: #5654: cap on the per-record WARN emission from ``apply_supersessions``.

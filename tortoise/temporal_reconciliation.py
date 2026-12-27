@@ -285,112 +285,119 @@ def reconcile_point_supersession(
     if _is_terminal(props_old) or _is_terminal(props_new):
         return None
 
-    # Fast forward-append path: the arriving claim is already the newest in
-    # this lineage and `old_id` is its live predecessor. Use the canonical
-    # supersede write (it settles by evidence order even when a transferred
-    # provenance edge would make the probabilistic challenge band guarded) so
-    # edge transfer and journal semantics stay the ones every reader knows.
-    _new_key = (float(ev_new["epoch"]), str(new_id))
-    _old_key = (float(ev_old["epoch"]), str(old_id))
-    lineage_probe = sorted(
-        set(existing_lineage) | {new_id},
-        key=lambda pid: _chain_order_key(
-            proj,
-            pid,
-            props_old if pid == old_id else props_new
-            if pid == new_id else _node_props(proj, pid),
-        ),
-    )
-    if (
-        _new_key > _old_key
-        and lineage_probe[-1] == new_id
-        and lineage_probe[-2] == old_id
-        and not _is_terminal(props_old)
-    ):
-        sdk._supersede_point(
-            old_id, new_id, _bypass_probabilistic_gate=True)
-        return {
-            "handled": True,
-            "applied": True,
-            "inserted_historical": None,
-            "live": new_id,
-            "chain": lineage_probe,
-        }
-
+    # Build the lineage's props once and enforce precision/semantics gates
+    # before any write: every member must carry an orderable evidence instant
+    # (undated claims keep the caller's explicit direction), and an already
+    # terminal member must be a plain SUPERSEDEd one (never re-status an
+    # invalidated/retracted/deprecated/deprecated-by-flag member as superseded).
     lineage = sorted(set(existing_lineage) | {new_id})
     props_by_id: dict[str, dict[str, Any]] = {}
     for pid in lineage:
-        p = props_old if pid == old_id else props_new if pid == new_id else _node_props(proj, pid)
+        p = (props_old if pid == old_id else props_new if pid == new_id
+             else _node_props(proj, pid))
         if p is not None:
             props_by_id[pid] = p
     lineage = [pid for pid in lineage if pid in props_by_id]
     if new_id not in lineage or old_id not in lineage:
         return None
+    for pid in lineage:
+        p = props_by_id[pid]
+        if evidence_instant(proj, pid, p) is None:
+            return None
+        if _is_terminal(p) and str(p.get("status") or "").strip().lower() != "superseded":
+            return None
 
+    _new_key = (float(ev_new["epoch"]), str(new_id))
+    _old_key = (float(ev_old["epoch"]), str(old_id))
     order = sorted(
         lineage, key=lambda pid: _chain_order_key(proj, pid, props_by_id[pid])
     )
+    # Fast forward-append path: the arriving claim is already the newest in
+    # this lineage and `old_id` is its live predecessor. Use the canonical
+    # supersede write (including the #16672 probabilistic gate and edge
+    # transfer); pass the evidence boundary only when it came from `when` or
+    # `:Source.sourceDate` (a stored `validFrom` is read directly by the door).
+    if (
+        _new_key > _old_key
+        and order[-1] == new_id
+        and order[-2] == old_id
+        and not _is_terminal(props_old)
+    ):
+        vf_kwarg = None
+        if ev_new["field"] != "validFrom":
+            raw_bound = ev_new["value"]
+            if isinstance(raw_bound, str) and raw_bound.strip():
+                vf_kwarg = raw_bound
+        sdk._supersede_point(old_id, new_id, valid_from=vf_kwarg)
+        return {
+            "handled": True,
+            "applied": True,
+            "inserted_historical": None,
+            "live": new_id,
+            "chain": order,
+        }
+
     existing_edges = _intra_corrects_edges(proj, lineage)
 
     from datetime import datetime, timezone
 
+    from .projection import _live_write_scope
+
     now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
     changed: list[str] = []
-    for idx, older in enumerate(order):
-        if idx == len(order) - 1:
-            continue
-        newer = order[idx + 1]
-        ev_newer = evidence_instant(proj, newer, props_by_id[newer])
-        if ev_newer is None:
-            # A mixed undated newer neighbour cannot supply a contiguous end;
-            # fall back to the existing claim's own start/createdAt semantics
-            # by skipping the interval bound (never fabricating a date).
-            bound = props_by_id[newer].get("validFrom") or props_by_id[newer].get("when")
-            precision = props_by_id[newer].get("validFromPrecision")
-        else:
+    with _live_write_scope("temporal_reconciliation"):
+        for idx, older in enumerate(order):
+            if idx == len(order) - 1:
+                continue
+            newer = order[idx + 1]
+            ev_newer = evidence_instant(proj, newer, props_by_id[newer])
+            # Eligibility checked every member above, so a bound always exists.
+            if ev_newer is None:
+                return None
             bound = ev_newer["value"]
             precision = (
-                ev_newer["precision"] if ev_newer["field"] == "validFrom" else None
+                ev_newer["precision"] if ev_newer["field"] == "validFrom"
+                else None
             )
-        older_props = props_by_id[older]
-        already_terminal = _is_terminal(older_props)
-        edge_ok = (newer, older) in existing_edges and not any(
-            src != newer and tgt == older for src, tgt in existing_edges
-        )
-        value_ok = (
-            str(older_props.get("validTo")) == str(bound)
-            and older_props.get("validToPrecision") == precision
-        )
-        if already_terminal and older != new_id and edge_ok and value_ok:
-            continue
-        _terminalize_claim(
-            sdk,
-            proj,
-            older,
-            newer,
-            bound=bound,
-            precision=precision,
-            existing_props=older_props,
-            already_terminal=already_terminal and older != new_id,
-            now=now,
-        )
-        changed.append(older)
+            older_props = props_by_id[older]
+            already_terminal = _is_terminal(older_props)
+            edge_ok = (newer, older) in existing_edges and not any(
+                src != newer and tgt == older for src, tgt in existing_edges
+            )
+            value_ok = (
+                str(older_props.get("validTo")) == str(bound)
+                and older_props.get("validToPrecision") == precision
+            )
+            if already_terminal and older != new_id and edge_ok and value_ok:
+                continue
+            _terminalize_claim(
+                sdk,
+                proj,
+                older,
+                newer,
+                bound=bound,
+                precision=precision,
+                existing_props=older_props,
+                already_terminal=already_terminal and older != new_id,
+                now=now,
+            )
+            changed.append(older)
 
-    # Canonicalize the intra-lineage CORRECTS chain: exactly one edge from each
-    # newer claim to its immediate chronological predecessor.
-    if len(lineage) >= 2:
-        proj.g.query(
-            "MATCH (a:Point)-[r:CORRECTS]->(b:Point) "
-            "WHERE a.id IN $ids AND b.id IN $ids DELETE r",
-            params={"ids": sorted(lineage)},
-        )
-        for idx in range(len(order) - 1):
-            older, newer = order[idx], order[idx + 1]
+        # Canonicalize the intra-lineage CORRECTS chain: exactly one edge from
+        # each newer claim to its immediate chronological predecessor.
+        if len(lineage) >= 2:
             proj.g.query(
-                "MATCH (a:Point {id:$newer}), (b:Point {id:$older}) "
-                "MERGE (a)-[:CORRECTS]->(b)",
-                params={"newer": newer, "older": older},
+                "MATCH (a:Point)-[r:CORRECTS]->(b:Point) "
+                "WHERE a.id IN $ids AND b.id IN $ids DELETE r",
+                params={"ids": sorted(lineage)},
             )
+            for idx in range(len(order) - 1):
+                older, newer = order[idx], order[idx + 1]
+                proj.g.query(
+                    "MATCH (a:Point {id:$newer}), (b:Point {id:$older}) "
+                    "MERGE (a)-[:CORRECTS]->(b)",
+                    params={"newer": newer, "older": older},
+                )
 
     if changed:
         try:
