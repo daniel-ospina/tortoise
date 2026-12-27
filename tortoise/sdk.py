@@ -15273,6 +15273,12 @@ def _clear_cache_fold_skipped() -> None:
     clear_cache_fold_skipped()
 
 
+#: The keys `_cache_fold_disclosure_payload` emits; popped out of a point
+#: `node` so `node` stays shape-consistent with `_get_point` (#17485).
+_CACHE_FOLD_DISCLOSURE_KEYS = ("residency", "cache_fold_denied", "used_mb",
+                               "limit_mb", "cache_fold")
+
+
 def _cache_fold_disclosure_payload() -> dict:
     """#17485 — LOUD residency disclosure for a write whose cache fold was SKIPPED.
 
@@ -27538,8 +27544,11 @@ class TortoiseSDK:
                 _extra["source_change_notices"] = _source_change_notices
             if _repaired_from_record:
                 _extra["folded_into"] = pid
-            return _with_end_receipt({**_snapshot, **_extra}, _end_receipt)
-        return _with_end_receipt(_snapshot, _end_receipt)
+            _pt_disclosure = _cache_fold_disclosure_payload()
+            return _with_end_receipt(
+                {**_snapshot, **_extra, **_pt_disclosure}, _end_receipt)
+        return _with_end_receipt(
+            {**_snapshot, **_cache_fold_disclosure_payload()}, _end_receipt)
     # ── Resolution helper (Issue #52) ──
 
     def _resolve_id(self, id_str: str) -> dict | None:
@@ -84747,6 +84756,11 @@ class TortoiseSDK:
         node.pop("folded_into", None)
         node.pop("dedup_outcome", None)
         node.pop("dedup_match", None)
+        # #17485 — `_create_point` may have attached the fold-skip disclosure;
+        # it is transient, so it moves out of `node` to the container's top level.
+        _point_disclosure = {
+            _key: node.pop(_key) for _key in _CACHE_FOLD_DISCLOSURE_KEYS
+            if _key in node}
         _conn = self._connection_report({"written": text},
                                         exclude_ids=[node.get("id")])
         return {
@@ -84763,6 +84777,7 @@ class TortoiseSDK:
             "connections": _conn,
             "nudges": self._nudges_from(_conn),
             # #17485 — loud residency disclosure when the fold was skipped.
+            **_point_disclosure,
             **_cache_fold_disclosure_payload(),
             # #15700: `folded_into` is the AX contract the owner ruling names for
             # an authored fold — a caller must be able to read WHICH claim now
@@ -84801,8 +84816,7 @@ class TortoiseSDK:
         # #17485: the flat aliases (create_object/subject/event and the MCP
         # doors behind them) must disclose a record-only write too — the alias
         # unwraps `result["node"]` and would otherwise drop it.
-        for _key in ("residency", "cache_fold_denied", "used_mb", "limit_mb",
-                     "cache_fold"):
+        for _key in _CACHE_FOLD_DISCLOSURE_KEYS:
             if _key in result:
                 node[_key] = result[_key]
         return node
@@ -89453,6 +89467,9 @@ class TortoiseSDK:
             # reaches only one of two doors cannot change behaviour.
             result.update(self._provenance_advisory(result, props,
                                                     entity_type="document"))
+            _doc_disclosure = _cache_fold_disclosure_payload()
+            if _doc_disclosure:
+                result = {**result, **_doc_disclosure}
             return result
 
     def _resolve_source_url(self, url: str) -> str:
@@ -90362,7 +90379,7 @@ class TortoiseSDK:
             out.setdefault("id", source_id)
             out.setdefault("url", (_stored_before or {}).get("url") or url)
             out["version"] = _out_version
-            return out
+            return {**out, **_cache_fold_disclosure_payload()}
         prior_id = _resolved_src.id
         _resolved_src, _, _, _, previous_record = self._source_write_state(_resolved_src)
         if url == prior_id and prior_id != _resolved_src.id:
@@ -92551,6 +92568,9 @@ class TortoiseSDK:
             result["relation_declaration"] = _declaration_notes[0]
             result["warnings"] = [warning_shape(note)
                                  for note in _declaration_notes]
+        _edge_disclosure = _cache_fold_disclosure_payload()
+        if _edge_disclosure:
+            return {**result, **_edge_disclosure}
         return result
 
     # ── Query Helpers ─────────────────────────────────────────────

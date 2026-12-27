@@ -4765,6 +4765,17 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
                                 monitoring.record_write_stage(
                                     "abuse", _time.perf_counter() - _a0,
                                     op=_op_name)
+            # #17485 — EVERY MCP write door discloses a skipped cache fold here,
+            # once, instead of per tool: the reply says record-only with the
+            # figures the gate compared rather than looking like a folded write.
+            try:
+                from tortoise.sdk import _cache_fold_disclosure_payload
+            except Exception:  # noqa: BLE001, RUF100 — never fail a committed write
+                _disclosure = {}
+            else:
+                _disclosure = _cache_fold_disclosure_payload()
+            if _disclosure and isinstance(result, dict):
+                return {**result, **_disclosure}
             return result
     return _gated
 

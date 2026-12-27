@@ -486,3 +486,42 @@ def test_the_rest_point_response_carries_the_disclosure():
         "createdAt": "2026-12-26T00:00:00+00:00",
     })
     assert set(folded) == {"id", "content", "kind", "created_at"}
+
+
+def test_the_point_door_discloses_a_denied_fold_without_polluting_the_node(
+        embedded_sdk):
+    """`tortoise_create_point` returns the SDK point result; it must disclose
+    too — and the `node` inside `create_entity` must stay clean."""
+    sdk = embedded_sdk
+    _publish_denial()
+    point = sdk._create_point("statement", "Denied fold point 17485")
+    assert point.get("cache_fold_denied") is True, point
+    assert point.get("residency") == "record-only"
+
+    _publish_denial()
+    reply = sdk.create_entity("point", "Denied fold point via container 17485")
+    assert reply.get("cache_fold_denied") is True, reply
+    assert "cache_fold_denied" not in (reply.get("node") or {})
+    assert "residency" not in (reply.get("node") or {})
+
+
+def test_a_consumed_denial_is_attributed_once_not_reused():
+    """A skip is attributed to the verdict the fold consumed, once."""
+    from tortoise.allowance_gate import (
+        cache_fold_skipped_denial,
+        clear_cache_fold_skipped,
+        note_cache_fold_skipped,
+    )
+
+    clear_cache_fold_skipped()
+    _publish_denial()
+    # Simulate the fold consuming the verdict and skipping.
+    from tortoise.allowance_gate import cache_fold_denial
+
+    assert cache_fold_denial() is not None
+    note_cache_fold_skipped()
+    assert cache_fold_skipped_denial() is not None
+    clear_cache_fold_skipped()
+    # No new verdict: a second skip note attributes nothing (consume-once).
+    note_cache_fold_skipped()
+    assert cache_fold_skipped_denial() is None

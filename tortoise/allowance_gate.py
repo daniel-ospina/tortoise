@@ -2091,8 +2091,9 @@ def cache_fold_denial() -> CacheFoldDenial | None:
         return scoped
     denial = _CACHE_FOLD_DENIED.get()
     _CACHE_FOLD_DENIED.set(None)
-    if denial is not None:
-        _LAST_DENIAL_CONSUMED.set(denial)
+    # Always written — a `None` consume must clear any earlier marker, or a
+    # later non-denial skip would be attributed to a stale verdict.
+    _LAST_DENIAL_CONSUMED.set(denial)
     return denial
 
 
@@ -2170,6 +2171,7 @@ def cache_fold_skipped_denial() -> CacheFoldDenial | None:
 def clear_cache_fold_skipped() -> None:
     """Forget the fold-skip disclosure (door entry / after the reply is built)."""
     _FOLD_SKIPPED_FOR_WRITE.set(None)
+    _LAST_DENIAL_CONSUMED.set(None)
 
 
 def discard_published_cache_fold_denial() -> None:
@@ -2181,6 +2183,8 @@ def discard_published_cache_fold_denial() -> None:
     intact (its own ``finally`` handles cleanup when the outer door exits).
     """
     _CACHE_FOLD_DENIED.set(None)
+    _LAST_DENIAL_CONSUMED.set(None)
+    _FOLD_SKIPPED_FOR_WRITE.set(None)
 
 
 def clear_cache_fold_denial() -> None:

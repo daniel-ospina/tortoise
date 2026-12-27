@@ -21304,12 +21304,19 @@ def _idempotent_point_result(result: dict) -> dict:
     while keeping every field the response projection and pending-edge
     completion need.
     """
-    return {
+    stored = {
         "id": result["id"],
         "content": result.get("content", ""),
         "pointKind": result.get("pointKind", result.get("kind", "")),
         "createdAt": result.get("createdAt", result.get("created_at", "")),
     }
+    # #17485 — keep the record-only disclosure so a keyed write and its replay
+    # answer the same body the unkeyed path does.
+    for _key in ("residency", "cache_fold_denied", "used_mb", "limit_mb",
+                 "cache_fold"):
+        if _key in result:
+            stored[_key] = result[_key]
+    return stored
 
 
 @app.post("/v1/points", response_model=PointResponse, response_model_exclude_none=True)
