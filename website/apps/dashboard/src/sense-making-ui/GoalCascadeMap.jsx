@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { SpatialCanvas } from './SpatialCanvas.jsx'
 import { isMitigableEdge } from './SpatialEdges.jsx'
 import {
@@ -133,7 +133,12 @@ export function GoalCascadeMap({
   const isOverview = Boolean(overview && (!cascade || !root))
   const overviewKey = isOverview ? 'overview' : rootId
 
+  const prevOverviewKeyRef = useRef(overviewKey)
   useEffect(() => {
+    // Skip the initial run: state already starts at these values, and a late-flushed
+    // mount effect would otherwise reset an inspector opened by an early click.
+    if (prevOverviewKeyRef.current === overviewKey) return
+    prevOverviewKeyRef.current = overviewKey
     setInspectorTarget(null)
     setEditingId(null)
     setTargetFormOpen(false)
