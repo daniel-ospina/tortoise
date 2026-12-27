@@ -373,6 +373,25 @@ def test_cold_provenance_references_records_direct_edge(
     ).result_set
     assert rows and rows[0][0] == "h-cold-17511", rows
 
+    # An edge already journaled bare must stay unanchored after the cold
+    # derivation re-link replays (ON CREATE semantics on both routes).
+    bare_evt = sdk._create_event("bare referenced event", "meeting")["id"]
+    sdk.link_entities("references", src_url, bare_evt)
+    pg_nodes[("Event", bare_evt)] = {
+        "id": bare_evt, "eventId": bare_evt, "eventKind": "meeting",
+        "name": "bare referenced event",
+    }
+    _evict_from_falkor(sdk, [bare_evt])
+    sdk.link_entities("references", src_url, bare_evt, entity_label="Event")
+    sdk._get_proj().rebuild_all(
+        os.path.dirname(sdk._event_log_path), confirm_destructive=True)
+    bare_rows = sdk._get_proj().g.query(
+        "MATCH (s:Source)-[r:references]->(e:Event {id:$id}) "
+        "RETURN r.sourceVersion",
+        params={"id": bare_evt},
+    ).result_set
+    assert bare_rows and bare_rows[0][0] is None, bare_rows
+
 
 # ── 3. Choice sets on cold endpoints via the record fallback ───────────────
 

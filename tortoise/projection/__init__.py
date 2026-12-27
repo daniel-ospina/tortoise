@@ -22365,10 +22365,19 @@ class FalkorProjection(
                         return
                 # Two-step MERGE anchored on resolved internal IDs so cross-label
                 # ID collisions can never attach a typed edge to the wrong node.
+                # #17511: a cold provenance carrier's `source_version` rides the
+                # ON CREATE clause so replay matches the live/record rule (an
+                # existing unanchored edge is never retroactively anchored).
+                _sv = ev.get("source_version")
+                _sv_clause = ""
+                _merge_params = {"aid": gids["src"], "bid": gids["tgt"]}
+                if isinstance(_sv, str) and _sv.strip():
+                    _sv_clause = " ON CREATE SET r.sourceVersion = $sv"
+                    _merge_params["sv"] = _sv
                 self.g.query(
                     f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
-                    f"MERGE (a)-[:{etype}]->(b)",
-                    params={"aid": gids["src"], "bid": gids["tgt"]},
+                    f"MERGE (a)-[r:{etype}]->(b)" + _sv_clause,
+                    params=_merge_params,
                 )
                 if src in succ:
                     replayed_at_terminal.add((src, etype, gids["tgt"]))
@@ -22379,19 +22388,6 @@ class FalkorProjection(
                         f"MATCH (a)-[r:{etype}]->(b) "
                         f"WHERE ID(a) = $aid AND ID(b) = $bid SET r += $attrs",
                         params={"aid": gids["src"], "bid": gids["tgt"], "attrs": attrs},
-                    )
-                _sv = ev.get("source_version")
-                if isinstance(_sv, str) and _sv.strip():
-                    # #17511: the cold provenance carrier carries the record
-                    # column `source_version`; reapply it as the graph's
-                    # `sourceVersion` anchor (coalesce keeps an existing anchor,
-                    # matching the record route's ON CREATE rule).
-                    self.g.query(
-                        f"MATCH (a)-[r:{etype}]->(b) "
-                        "WHERE ID(a) = $aid AND ID(b) = $bid "
-                        "SET r.sourceVersion = coalesce(r.sourceVersion, $sv)",
-                        params={"aid": gids["src"], "bid": gids["tgt"],
-                                "sv": _sv},
                     )
             if supersede_last:
                 def _op_would_collapse(
