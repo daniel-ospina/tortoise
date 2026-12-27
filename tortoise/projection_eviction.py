@@ -604,11 +604,19 @@ def note_recent_write(label: Any, key: Any) -> None:
         if (family, key) in _ADMISSION_RECENT:
             return
         if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
-            cutoff = now - max(DEFAULT_WRITE_GRACE_S, 60.0) * 2
-            for stale in [k for k, t in _ADMISSION_RECENT.items() if t < cutoff]:
+            # Drop entries that are already outside the configured window, then
+            # the OLDEST down to 90% — never `clear()`, which under a write burst
+            # would wipe keys admitted milliseconds ago and make the active
+            # session evictable (the #17485 defect the window exists to stop).
+            cutoff = now - max(write_grace_seconds(), 1.0)
+            for stale in [k for k, t in _ADMISSION_RECENT.items()
+                          if t < cutoff]:
                 _ADMISSION_RECENT.pop(stale, None)
             if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
-                _ADMISSION_RECENT.clear()
+                target = int(ADMISSION_MAX_KEYS * 0.9) or 1
+                oldest = sorted(_ADMISSION_RECENT, key=_ADMISSION_RECENT.get)
+                for stale in oldest[:len(_ADMISSION_RECENT) - target]:
+                    _ADMISSION_RECENT.pop(stale, None)
         _ADMISSION_RECENT[(family, key)] = now
 
 

@@ -737,3 +737,16 @@ def test_a_retouch_does_not_extend_the_admission_window(embedded_sdk):
     sdk.register_source("https://example.invalid/retouch-17485", "web")
     assert ("object", obj) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
     assert ("source", src) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+
+
+def test_the_admission_window_capacity_keeps_the_newest(monkeypatch):
+    """Hitting the key bound must never drop keys still inside the window."""
+    pe.reset_write_admission_for_tests()
+    monkeypatch.setattr(pe, "ADMISSION_MAX_KEYS", 3)
+    for i in range(3):
+        pe.note_recent_write("Point", f"k{i}")
+    assert len(pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)) == 3
+    pe.note_recent_write("Point", "k3")
+    live = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    assert ("point", "k3") in live, live
+    assert len(live) >= 2, "a burst must not wipe the window to one key"
