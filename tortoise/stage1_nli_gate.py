@@ -505,7 +505,21 @@ class Stage1BackendUnavailable(RuntimeError):
     """The optional backend cannot be constructed (runtime or artifact absent)."""
 
 
+_NLI_LABEL_ALIASES = {
+    "contradiction": "contradiction",
+    "contradicts": "contradiction",
+    "entailment": "entailment",
+    "entails": "entailment",
+    "neutral": "neutral",
+}
+
+
 def _model_label_map(raw_labels: object) -> dict[int, str] | None:
+    """Validate an id2label mapping as a complete 3-class NLI map.
+
+    Partial or ambiguous maps (e.g. ``not_entailment``, duplicate classes) are
+    rejected so a degenerate map cannot collapse every logit onto one label.
+    """
     if not isinstance(raw_labels, Mapping):
         return None
     out: dict[int, str] = {}
@@ -513,16 +527,23 @@ def _model_label_map(raw_labels: object) -> dict[int, str] | None:
         try:
             idx = int(key)
         except (TypeError, ValueError):
-            continue
+            return None
         label = str(value or "").strip().casefold()
-        if "contradict" in label:
-            out[idx] = "contradiction"
-        elif "entail" in label:
-            out[idx] = "entailment"
-        elif "neutral" in label:
-            out[idx] = "neutral"
-    return out or None
+        mapped = _NLI_LABEL_ALIASES.get(label)
+        if mapped is None or idx in out or mapped in out.values():
+            return None
+        out[idx] = mapped
+    if (set(out.values()) != {"contradiction", "entailment", "neutral"}
+            or set(out) != set(range(len(out)))):
+        return None
+    return out
 
+
+def _cross_encoder_label_map(cross_encoder: object) -> dict[int, str] | None:
+    config = getattr(getattr(cross_encoder, "model", None), "config", None)
+    if config is None:
+        config = getattr(cross_encoder, "config", None)
+    return _model_label_map(getattr(config, "id2label", None))
 
 class LocalNliScorer:
     """Lazy optional local NLI scorer (ONNX Runtime preferred, cross-encoder next).
@@ -586,11 +607,17 @@ class LocalNliScorer:
         if config_file.is_file():
             try:
                 cfg = json.loads(config_file.read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001, RUF100
+                raise Stage1BackendUnavailable(
+                    f"ONNX config.json could not be read "
+                    f"({type(exc).__name__}: {exc})") from exc
+            if isinstance(cfg, Mapping) and "id2label" in cfg:
                 labels = _model_label_map(cfg.get("id2label"))
-                if labels:
-                    self._labels = labels
-            except Exception:
-                pass
+                if labels is None:
+                    raise Stage1BackendUnavailable(
+                        "ONNX config.json id2label is not a complete 3-class "
+                        "contradiction/entailment/neutral mapping")
+                self._labels = labels
         try:
             self._tokenizer = Tokenizer.from_file(str(tokenizer_file))
             if hasattr(self._tokenizer, "enable_truncation"):
@@ -605,7 +632,7 @@ class LocalNliScorer:
 
     def _load_cross_encoder(self) -> None:
         name = self.model
-        if not name or not os.environ.get(STAGE1_MODEL_ENV, "").strip():
+        if not name:
             raise Stage1BackendUnavailable(
                 "no Stage-1 NLI model configured "
                 f"({STAGE1_ONNX_PATH_ENV} / {STAGE1_MODEL_ENV} unset)")
@@ -622,6 +649,12 @@ class LocalNliScorer:
             raise Stage1BackendUnavailable(
                 f"cross-encoder {name!r} could not be loaded "
                 f"({type(exc).__name__}: {exc})") from exc
+        labels = _cross_encoder_label_map(self._cross_encoder)
+        if labels is None:
+            raise Stage1BackendUnavailable(
+                f"cross-encoder {name!r} does not expose a complete 3-class "
+                "contradiction/entailment/neutral id2label mapping")
+        self._labels = labels
         self._kind = "cross-encoder"
 
     def _pair_text(self, inp: Stage1Input) -> tuple[str, str]:
@@ -659,6 +692,10 @@ class LocalNliScorer:
                 row = [float(x) for x in values]
             else:
                 row = [float(values)]
+            if len(row) != len(self._labels):
+                raise Stage1BackendUnavailable(
+                    f"ONNX model returned {len(row)} logits; expected "
+                    f"{len(self._labels)} NLI classes")
             m = max(row)
             exps = [math.exp(x - m) for x in row]
             total = sum(exps) or 1.0
@@ -956,7 +993,7 @@ class Stage1NliGate:
                     degraded_reason=model_degraded_reason)
             else:
                 any_unscored = True
-                probs, signals, features = _deterministic_probabilities(inp)
+                probs, signals, _features = _deterministic_probabilities(inp)
                 _fallback_degraded = (bool(scored) or model_degraded
                                       or self.degraded)
                 _fallback_reason = (model_degraded_reason or
@@ -1004,8 +1041,6 @@ class Stage1NliGate:
                             f"deterministic fallback auto-passed {dec.label} "
                             f"(confidence {dec.confidence:.3f}) — no LLM call")
                     dec.signals = ()
-                if features:
-                    dec.probabilities = {**dec.probabilities}
             # A deterministic fallback must never propose a mutating write.
             if dec.route == "propose" and dec.backend.startswith("deterministic"):
                 dec.route = "escalate"

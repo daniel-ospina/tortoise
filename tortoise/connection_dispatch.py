@@ -6875,8 +6875,10 @@ def triage_pairs(
                 # gate: auto-pass is NON-WRITE only, and a mutating label may
                 # never write without Stage-2 confirmation.
                 if route == "auto_pass" and label and non_write:
+                    as_record = getattr(dec, "as_record", None)
                     choice_stats = {
-                        "stage1": dec.as_record(), "calls": 0, "cost_usd": 0.0,
+                        "stage1": (as_record() if callable(as_record) else {}),
+                        "calls": 0, "cost_usd": 0.0,
                     }
                     order[pos] = _triage_one(
                         d_scope, d_a, d_b, decider=decider, escalate=escalate,
@@ -6886,7 +6888,9 @@ def triage_pairs(
                 elif route in ("auto_pass", "propose") and label and mutating:
                     stats["stage1_proposed"] += 1
                     q["staged_proposal"] = label
-                    q["staged_proposal_meta"] = dec.as_record()
+                    as_record = getattr(dec, "as_record", None)
+                    q["staged_proposal_meta"] = (
+                        as_record() if callable(as_record) else {})
                     remaining_deferred.append(entry)
                     remaining_questions.append(q)
                 else:

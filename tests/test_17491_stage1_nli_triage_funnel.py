@@ -452,6 +452,76 @@ class TestStage1CalibratedRouting:
         assert probs["p1"]["neutral"] == pytest.approx(0.46396, abs=0.01)
         assert sum(probs["p1"].values()) == pytest.approx(1.0)
 
+    def test_backend_label_map_must_be_complete_three_class(self):
+        from tortoise.stage1_nli_gate import (
+            LocalNliScorer,
+            _cross_encoder_label_map,
+            _model_label_map,
+        )
+
+        assert _model_label_map(
+            {0: "entailment", 1: "neutral", 2: "contradiction"}
+        ) == {0: "entailment", 1: "neutral", 2: "contradiction"}
+        assert _model_label_map({0: "entailment", 1: "not_entailment"}) is None
+        assert _model_label_map({0: "entailment", 1: "entailment"}) is None
+        assert _model_label_map({0: "contradiction", 1: "entailment"}) is None
+        assert _model_label_map(
+            {0: "positive", 1: "neutral", 2: "entailment"}
+        ) is None
+        assert _model_label_map(
+            {0: "contradiction", 1: "entailment", 3: "neutral"}
+        ) is None
+
+        class _Cfg:
+            def __init__(self):
+                self.id2label = {
+                    0: "neutral", 1: "contradiction", 2: "entailment"
+                }
+
+        class _Model:
+            def __init__(self):
+                self.config = _Cfg()
+
+        class _CE:
+            def __init__(self):
+                self.model = _Model()
+
+        assert _cross_encoder_label_map(_CE()) == {
+            0: "neutral", 1: "contradiction", 2: "entailment"
+        }
+        assert _cross_encoder_label_map(object()) is None
+
+        class _Tokenized:
+            def __init__(self):
+                self.ids = [1]
+                self.attention_mask = [1]
+                self.type_ids = [0]
+
+        class _Tokenizer:
+            def encode(self, a, b):
+                return _Tokenized()
+
+        class _Input:
+            name = "input_ids"
+
+        class _Session:
+            def get_inputs(self):
+                return [_Input()]
+
+            def run(self, _outputs, _feed):
+                return [[[0.1, 0.9]]]
+
+        scorer = object.__new__(LocalNliScorer)
+        scorer._kind = "onnx"
+        scorer._labels = {0: "contradiction", 1: "entailment", 2: "neutral"}
+        scorer._tokenizer = _Tokenizer()
+        scorer._session = _Session()
+        scorer.model = "fake-onnx"
+        inp = Stage1Input(item_id="p1", text="A: x\nB: y", offered=LABELS,
+                          a_text="x", b_text="y")
+        with pytest.raises(Stage1BackendUnavailable):
+            scorer.score([inp])
+
     def test_partial_model_scores_preserve_other_items_model_state(self):
         def scorer(inputs):
             # Score only p1; p2 (placed FIRST) falls back deterministically, so a

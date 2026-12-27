@@ -706,8 +706,8 @@ batched verification (`#16069`, `#16034`, `#4010`).
 
 **Flags and thresholds.** `TORTOISE_S3_DISPATCH_STAGE1` (default ON;
 explicit falsy restores the pre-`#17491` shape),
-`TORTOISE_S3_DISPATCH_STAGE1_BACKEND` (`auto` | `onnx` | `seam` |
-`deterministic`), `TORTOISE_S3_DISPATCH_STAGE1_ONNX_PATH` (directory containing
+`TORTOISE_S3_DISPATCH_STAGE1_BACKEND` (`auto` | `onnx` | `cross-encoder` |
+`seam` | `deterministic`), `TORTOISE_S3_DISPATCH_STAGE1_ONNX_PATH` (directory containing
 `model.onnx` or `onnx/model_quantized.onnx` + `tokenizer.json`), and
 `TORTOISE_S3_DISPATCH_STAGE1_MODEL` (optional sentence-transformers
 cross-encoder id). The local backend is lazy — no model is downloaded at
@@ -716,8 +716,8 @@ classifier with `degraded: true` + `degraded_reason` in the dispatch receipt.
 Thresholds are caller-owned (`Stage1Bands`: `auto_pass_min` 0.86, `propose_min`
 0.80, `min_margin` 0.15; overridable via
 `TORTOISE_S3_DISPATCH_STAGE1_AUTO_PASS_MIN` / `_PROPOSE_MIN` / `_MARGIN`) and
-must be calibrated on a held-out labelled set before raising `propose_min`
-downward.
+must be calibrated on a held-out labelled set before lowering `propose_min`
+toward the uncertain band.
 
 **Spend attribution.** A paid Stage-1 backend (the optional `seam` classifier)
 reports its calls, tokens, cache split, provider and charge in
