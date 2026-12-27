@@ -728,7 +728,11 @@ BEGIN
          ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
           'acct:item:1e+20', '2026-01-06T00:00:00Z'::timestamptz),
          ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
-          'acct:item:0.0000005', '2026-01-06T00:00:00Z'::timestamptz)
+          'acct:item:0.0000005', '2026-01-06T00:00:00Z'::timestamptz),
+         ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
+          'acct:item:100000000000000000000', '2026-01-06T00:00:00Z'::timestamptz),
+         ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
+          'acct:item:1e999999', '2026-01-06T00:00:00Z'::timestamptz)
   ON CONFLICT DO NOTHING;
   r := public.enqueue_connector_sync_job(
     'org-d-2639', v_conn, 'manual', NULL, 5, '2026-01-06T00:00:00Z'::timestamptz);
@@ -780,6 +784,18 @@ BEGIN
     '2639: scientific cursor matches decimal tombstone');
   r := public.complete_connector_sync_job(
     'org-d-2639', v_conn, v_job, v_token,
+    '{"since_id":"100000000000000000000"}'::jsonb, '{"ok":true}'::jsonb,
+    '2026-01-06T00:00:07Z'::timestamptz);
+  PERFORM tests.assert((r->>'reason') = 'erased_cursor_tombstoned',
+    '2639: numeric string cursor matches scientific tombstone');
+  r := public.complete_connector_sync_job(
+    'org-d-2639', v_conn, v_job, v_token,
+    '{"since_id":"1e+20"}'::jsonb, '{"ok":true}'::jsonb,
+    '2026-01-06T00:00:07Z'::timestamptz);
+  PERFORM tests.assert((r->>'reason') = 'erased_cursor_tombstoned',
+    '2639: scientific string cursor matches decimal tombstone');
+  r := public.complete_connector_sync_job(
+    'org-d-2639', v_conn, v_job, v_token,
     '{"last":"doc:12345"}'::jsonb, '{"ok":true}'::jsonb,
     '2026-01-06T00:00:08Z'::timestamptz);
   PERFORM tests.assert((r->>'completed')::boolean = true,
@@ -801,7 +817,7 @@ BEGIN
   PERFORM tests.assert(
     (SELECT sync_cursor FROM public.connectors WHERE id = v_conn)
       = '{"since_id":100000000000000000001}'::jsonb,
-    '2639: boundary-negative numeric cursor advanced');
+    '2639: huge-exponent tombstone did not overflow numeric fence');
 END $$;
 
 -- ── Cleanup ─────────────────────────────────────────────────────────────────

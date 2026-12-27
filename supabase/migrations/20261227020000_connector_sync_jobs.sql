@@ -655,23 +655,23 @@ BEGIN
                         WHERE x.txt <> ''
                           AND (
                               x.txt ~ (
-                                  '(^|[^A-Za-z0-9_])'
+                                  '(^|[^A-Za-z0-9_-])'
                                   || regexp_replace(
                                       t.external_coordinate,
                                       '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
                                   )
-                                  || '($|[^A-Za-z0-9_])'
+                                  || '($|[^A-Za-z0-9_-])'
                               )
                               OR (
                                   position(':' in t.external_coordinate) > 0
                                   AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) >= 4
                                   AND x.txt ~ (
-                                      '(^|[^A-Za-z0-9_])'
+                                      '(^|[^A-Za-z0-9_-])'
                                       || regexp_replace(
                                           reverse(split_part(reverse(t.external_coordinate), ':', 1)),
                                           '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
                                       )
-                                      || '($|[^A-Za-z0-9_])'
+                                      || '($|[^A-Za-z0-9_-])'
                                   )
                               )
                           )
@@ -679,18 +679,37 @@ BEGIN
                    OR EXISTS (
                        SELECT 1
                          FROM nodes n
-                        WHERE jsonb_typeof(n.val) = 'number'
+                         CROSS JOIN LATERAL (
+                             SELECT CASE
+                                 WHEN jsonb_typeof(n.val) IN ('number', 'string')
+                                     THEN n.val #>> '{}'
+                                 ELSE NULL END AS txt
+                         ) nv
+                        WHERE nv.txt IS NOT NULL
+                          AND length(nv.txt) <= 200
                           AND (
-                              (t.external_coordinate ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$'
-                               AND t.external_coordinate::numeric
-                                   = (n.val #>> '{}')::numeric)
+                              CASE
+                                  WHEN t.external_coordinate ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'
+                                   AND length(t.external_coordinate) <= 200
+                                      THEN t.external_coordinate::numeric
+                                  ELSE NULL END
+                              = CASE
+                                  WHEN nv.txt ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'
+                                      THEN nv.txt::numeric
+                                  ELSE NULL END
                               OR (
                                   position(':' in t.external_coordinate) > 0
                                   AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) >= 4
-                                  AND reverse(split_part(reverse(t.external_coordinate), ':', 1))
-                                      ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$'
-                                  AND reverse(split_part(reverse(t.external_coordinate), ':', 1))::numeric
-                                      = (n.val #>> '{}')::numeric
+                                  AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) <= 200
+                                  AND CASE
+                                      WHEN reverse(split_part(reverse(t.external_coordinate), ':', 1))
+                                           ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'
+                                          THEN reverse(split_part(reverse(t.external_coordinate), ':', 1))::numeric
+                                      ELSE NULL END
+                                      = CASE
+                                          WHEN nv.txt ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'
+                                              THEN nv.txt::numeric
+                                          ELSE NULL END
                               )
                           )
                    )

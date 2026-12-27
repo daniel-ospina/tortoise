@@ -3300,9 +3300,25 @@ def _erase_tokens(external_coordinate: str,
 def _token_boundary_patterns(tokens: set[str]) -> list[re.Pattern[str]]:
     ordered = sorted((t for t in tokens if t), key=len, reverse=True)
     return [
+        re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(tok)}(?![A-Za-z0-9_-])")
+        for tok in ordered
+    ]
+
+
+def _key_scrub_patterns(tokens: set[str]) -> list[re.Pattern[str]]:
+    """Hyphen-separated delivery keys treat '-' as a token boundary."""
+    ordered = sorted((t for t in tokens if t), key=len, reverse=True)
+    return [
         re.compile(rf"(?<![A-Za-z0-9_]){re.escape(tok)}(?![A-Za-z0-9_])")
         for tok in ordered
     ]
+
+
+def _key_scrub(value: str, tokens: set[str]) -> str:
+    out = value
+    for pat in _key_scrub_patterns(tokens):
+        out = pat.sub(ERASED_MARKER, out)
+    return out
 
 
 def _scrub(value: Any, tokens: set[str]) -> Any:
@@ -3663,10 +3679,10 @@ def erase_customer_pii(
                 f"failed to scrub connector {connector_id!r} buffers after CAS retries")
         sc.connector_sync_jobs_scrub(
             cp, org_id=org_id, scrub=lambda value: _scrub(value, tokens),
-            key_scrub=lambda value: _scrub(value, tokens),
+            key_scrub=lambda value: _key_scrub(value, tokens),
             connector_id=connector_id)
         sc.connector_sync_idempotency_keys_scrub(
-            cp, org_id=org_id, scrub=lambda value: _scrub(value, tokens),
+            cp, org_id=org_id, scrub=lambda value: _key_scrub(value, tokens),
             connector_id=connector_id)
 
     # ── surface 5: dead-letter buffer + vector index ──────────────────────

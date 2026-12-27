@@ -1059,6 +1059,12 @@ class ConnectorSyncWorker:
                     value = Decimal(str(node))
                     if value.is_finite():
                         yield value
+            elif isinstance(node, str):
+                if numeric_re.fullmatch(node) and len(node) <= 200:
+                    with contextlib.suppress(InvalidOperation, ValueError):
+                        value = Decimal(node)
+                        if value.is_finite():
+                            yield value
             elif isinstance(node, Mapping):
                 for value in node.values():
                     yield from _numeric_values(value)
@@ -1067,7 +1073,7 @@ class ConnectorSyncWorker:
                     yield from _numeric_values(value)
 
         numeric_re = re.compile(
-            r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
+            r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$")
 
         try:
             rows = sc.erasure_tombstones_for_connector(
@@ -1089,7 +1095,7 @@ class ConnectorSyncWorker:
             if any(_contains_any(text, tokens) for text in texts):
                 return True
             for token in tokens:
-                if not numeric_re.fullmatch(token):
+                if len(token) > 200 or not numeric_re.fullmatch(token):
                     continue
                 try:
                     token_number = Decimal(token)

@@ -1769,6 +1769,8 @@ def test_cursor_tombstone_precheck_handles_scientific_and_decimal_numbers() -> N
         (10**20, "acct:item:1e+20"),
         (1e15, "acct:item:1e+15"),
         (5e-7, "acct:item:0.0000005"),
+        ("1e+20", "acct:item:100000000000000000000"),
+        ("1e+15", "acct:item:1000000000000000"),
     ]
     for number, coord in cases:
         cp = _cp()
