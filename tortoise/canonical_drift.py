@@ -736,25 +736,19 @@ def _negated_status_word(text: str, match: Any, word: str) -> bool:
 
 
 def _is_renewal_date_postponement(text: str, match: Any) -> bool:
-    """postponed/deferred in a renewal-date clause is a date shift, not churn."""
+    """postponed/deferred in a renewal-date clause is a date shift, not churn.
+
+    Uses the shared clause-break separators (comma, semicolon, period, and
+    conjunctions) so a comma/`and` clause carrying a real deal postponement is
+    not masked by a separate renewal-date clause in the same sentence.
+    """
     if not re.search(r"\b(?:deferred|postponed)\b", match.group(0), re.IGNORECASE):
         return False
-    # Scope to the clause holding the pause match so an unrelated clause's
-    # date cannot mask a real postponement.
-    boundaries = "\n;"
-    start = max(text.rfind(ch, 0, match.start()) for ch in boundaries)
-    period_start = text.rfind(". ", 0, match.start())
-    start = max(start, period_start)
-    ends = [
-        pos for pos in (
-            text.find(ch, match.end()) for ch in boundaries
-        ) if pos != -1
-    ]
-    period_end = text.find(". ", match.end())
-    if period_end != -1:
-        ends.append(period_end)
-    end = min(ends) if ends else len(text)
-    clause = text[start + 1:end] if start >= 0 else text[:end]
+    before = list(_CLAUSE_BREAK_RE.finditer(text, 0, match.start()))
+    start = before[-1].end() if before else 0
+    after = _CLAUSE_BREAK_RE.search(text, match.end())
+    end = after.start() if after else len(text)
+    clause = text[start:end]
     for cue in _RENEWAL_CUE_RE.finditer(clause):
         window = clause[cue.end(): cue.end() + 70]
         if normalize_period_hint(window) or re.search(r"\b[Qq][1-4]\b", window):
@@ -1289,7 +1283,11 @@ def classify_signal_against_official(
                     )
 
         # 3. Money prose vs official monetary values (unit/period/currency).
-        prose_amounts = extract_money_mentions(text)
+        # Negated mentions ("not $40k", "did not agree to $40k") are not claims.
+        prose_amounts = [
+            m for m in extract_money_mentions(text)
+            if not _match_is_negated(text, m.start)
+        ]
         if prose_amounts:
             targets = _official_money_targets(official_state)
             normalization["prose_amounts"] = [m.to_dict() for m in prose_amounts]
@@ -1347,11 +1345,12 @@ def classify_signal_against_official(
                 if _cue_is_proximity_phrase(text, match):
                     continue
                 cue_text = match.group(0).lower()
-                cue_kind = (
-                    "close"
-                    if "close" in cue_text or cue_text.startswith("clos")
-                    else "renewal"
-                )
+                if "close" in cue_text or cue_text.startswith("clos"):
+                    cue_kind = "close"
+                elif "renew" in cue_text:
+                    cue_kind = "renewal"
+                else:
+                    cue_kind = "expiry"
                 next_start = (
                     date_cues[idx + 1].start()
                     if idx + 1 < len(date_cues) else len(text)
@@ -1375,13 +1374,21 @@ def classify_signal_against_official(
                     matched_any = False
                     contradicted_any = False
                     contradiction_evidence: dict[str, Any] | None = None
+                    def _date_field_kind(key: str) -> str:
+                        low = key.lower()
+                        if "close" in low:
+                            return "close"
+                        if "renew" in low:
+                            return "renewal"
+                        return "expiry"
+
                     for cue_kind, hint in cue_hints:
-                        # Never compare a renewal cue against a closeDate (or
-                        # vice versa): only the same kind is a contradiction.
+                        # Scope to the SAME field kind: renewal vs expiry/
+                        # contract-end vs closeDate never contradict each other.
                         scoped_targets = [
                             (key, official_hint)
                             for key, official_hint in official_dates
-                            if ("close" in key.lower()) == (cue_kind == "close")
+                            if _date_field_kind(key) == cue_kind
                         ]
                         for key, official_hint in scoped_targets:
                             compatible = period_hints_compatible(hint, official_hint)

@@ -804,6 +804,55 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             binding, deal_id,
         )
         assert yyyy_mm["verdict"] == "contradicts"
+
+        # Negated stage cues and negated money mentions are not claims.
+        for phrase in ("We have not moved to Closed Lost", "Not moved to Closed Lost"):
+            neg_stage = classify_signal_against_official(
+                {"content": phrase},
+                {"status": "Negotiation", "stage": "Negotiation"},
+                binding, deal_id,
+            )
+            assert neg_stage["verdict"] != "contradicts", (phrase, neg_stage)
+        neg_money = classify_signal_against_official(
+            {"content": "We did not agree to $40k/yr"}, official, binding, deal_id
+        )
+        assert neg_money["verdict"] != "contradicts", neg_money
+        for phrase in (
+            "The price is not $40,000/yr, it is $50,000/yr",
+            "Contract value is $50,000/yr, not $40,000/yr",
+        ):
+            money_ok = classify_signal_against_official(
+                {"content": phrase}, official, binding, deal_id
+            )
+            assert money_ok["verdict"] == "confirms", (phrase, money_ok)
+
+        # Date cues compare only their own field kind (renewal vs expiry vs close).
+        renewal_only = classify_signal_against_official(
+            {"content": "Renewal is 2026-12-01"},
+            {"status": "Negotiation", "renewalDate": "2026-12-01",
+             "contractEnd": "2027-06-30"},
+            binding, deal_id,
+        )
+        assert renewal_only["verdict"] == "confirms", renewal_only
+        expiry_only = classify_signal_against_official(
+            {"content": "Contract expires 2026-09-30"},
+            {"status": "Negotiation", "renewalDate": "2026-12-01",
+             "expiresAt": "2026-09-30"},
+            binding, deal_id,
+        )
+        assert expiry_only["verdict"] == "confirms", expiry_only
+
+        # Real deal postponement in comma/and clauses still contradicts.
+        for phrase in (
+            "Renewal is 2026-09-30, the deal was postponed to Q4 2026",
+            "The deal was postponed to Q4 2026 and renewal is 2026-09-30",
+        ):
+            comma_postponed = classify_signal_against_official(
+                {"content": phrase}, official, binding, deal_id
+            )
+            assert comma_postponed["verdict"] == "contradicts", (
+                phrase, comma_postponed
+            )
     finally:
         sdk.close()
 
