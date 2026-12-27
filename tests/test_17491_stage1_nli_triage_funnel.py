@@ -247,10 +247,10 @@ class TestStage1BandsAndFallback:
         inp = Stage1Input(
             item_id="p1",
             text=("A: Customers churn because onboarding is slow.\n"
-                  "B: The reason customers churn is that onboarding is slow."),
+                  "B: The reason customers churn is onboarding is slow."),
             offered=LABELS,
             a_text="Customers churn because onboarding is slow.",
-            b_text="The reason customers churn is that onboarding is slow.",
+            b_text="The reason customers churn is onboarding is slow.",
             a_tokens=frozenset({"customers", "churn", "onboarding", "slow"}),
             b_tokens=frozenset({"customers", "churn", "onboarding", "slow"}),
             cosine=1.0)
@@ -354,7 +354,7 @@ class TestStage1CalibratedRouting:
         dec = gate.decide(Stage1Input(
             item_id="p1", text="", offered=LABELS,
             a_text="Customers churn because onboarding is slow.",
-            b_text="The reason customers churn is that onboarding is slow.",
+            b_text="The reason customers churn is onboarding is slow.",
             cosine=0.95))
         assert dec.route == "auto_pass"
         assert dec.label == "entailment"
@@ -373,13 +373,95 @@ class TestStage1CalibratedRouting:
             ("Vendor A is cheaper than vendor B.",
              "Vendor B is cheaper than vendor A."),
             ("Red is nicer than blue.", "Blue is nicer than red."),
+            ("This approach is faster than that approach.",
+             "That approach is faster than this approach."),
             ("We could go with vendor A.", "We could go with vendor B."),
+            ("The limit is 15.", "The limit is -15."),
+            ("The limit is 15%.", "The limit is -15%."),
+            ("The limit is $5.", "The limit is -$5."),
         ):
             dec = gate.decide(Stage1Input(
                 item_id="p1", text="", offered=LABELS,
                 a_text=a, b_text=b, cosine=0.99))
             assert dec.route == "escalate", (a, b, dec)
             assert dec.label is None
+
+    def test_deterministic_fallback_escalates_signed_limit_at_dispatch_seam(self):
+        batch = _nand_batch([("The limit is 15.", "The limit is -15.")])
+        out = dispatch_connections(
+            batch, stage1=build_stage1_gate(backend="deterministic"))
+        verdict = out["nand"][0]
+        assert verdict["verdict"] != NLI_ENTAILMENT
+        assert verdict["rung"] != "stage1"
+        assert out["operators"] == []
+
+    def test_onnx_backend_handles_numpy_shaped_logits(self):
+        from tortoise.stage1_nli_gate import LocalNliScorer
+
+        class _Array:
+            def __init__(self, data):
+                self._data = data
+
+            def tolist(self):
+                return self._data
+
+        class _Tokenized:
+            def __init__(self):
+                self.ids = [1, 2]
+                self.attention_mask = [1, 1]
+                self.type_ids = [0, 0]
+
+        class _Tokenizer:
+            def encode(self, a, b):
+                return _Tokenized()
+
+        class _Input:
+            name = "input_ids"
+
+        class _Session:
+            def get_inputs(self):
+                return [_Input()]
+
+            def run(self, _outputs, _feed):
+                return [_Array([[0.1, 0.2, 0.7]])]
+
+        scorer = object.__new__(LocalNliScorer)
+        scorer._kind = "onnx"
+        scorer._labels = {0: "contradiction", 1: "entailment", 2: "neutral"}
+        scorer._tokenizer = _Tokenizer()
+        scorer._session = _Session()
+        scorer.model = "fake-onnx"
+        inp = Stage1Input(item_id="p1", text="A: x\nB: y", offered=LABELS,
+                          a_text="x", b_text="y")
+        probs, stats_out = scorer.score([inp])
+        assert stats_out["backend"] == "onnx"
+        assert probs["p1"]["neutral"] == pytest.approx(0.46396, abs=0.01)
+        assert sum(probs["p1"].values()) == pytest.approx(1.0)
+
+    def test_partial_model_scores_preserve_other_items_model_state(self):
+        def scorer(inputs):
+            # Score only the first item; the second falls back deterministically.
+            first = inputs[0]
+            return ({first.item_id: {"contradiction": 0.95, "replacement": 0.01,
+                                     "entailment": 0.02, "neutral": 0.02}},
+                    {"calls": 1, "cost_usd": 0.01, "cost_reported": True,
+                     "local": False, "backend": "onnx", "model": "fake",
+                     "provider": "local"})
+
+        gate = Stage1NliGate(scorer=scorer, backend="onnx")
+        decisions, stats = gate.decide_many([
+            Stage1Input(item_id="p1", text="A: a\nB: b", offered=LABELS,
+                        a_text="the metric is 1", b_text="the metric is 2"),
+            Stage1Input(item_id="p2", text="A: c\nB: d", offered=LABELS,
+                        a_text="the metric is 3", b_text="the metric is 4"),
+        ])
+        assert decisions[0].route == "propose"
+        assert decisions[0].backend == "onnx"
+        assert decisions[0].degraded is False
+        assert decisions[1].backend == "deterministic_fallback"
+        assert decisions[1].degraded is True
+        assert stats["degraded"] is True
+        assert stats["degraded_reason"]
 
 
 # ── integration with the batched Stage-2 path ─────────────────────────────
@@ -392,7 +474,7 @@ class TestStage1IntegrationWithBatchedStage2:
             "points": [
                 {"content": "Customers churn because onboarding is slow.",
                  "about_entities": ["policy"], "source_ref": "doc-a"},
-                {"content": "The reason customers churn is that onboarding is slow.",
+                {"content": "The reason customers churn is onboarding is slow.",
                  "about_entities": ["policy"], "source_ref": "doc-a"},
             ],
             "events": [], "operators": [], "relations": [],
@@ -470,6 +552,37 @@ class TestStage1IntegrationWithBatchedStage2:
         assert "BATCH" in model.calls[0]["system"]
         assert "Proposed label:" in model.calls[0]["user"]
         assert "contradiction" in model.calls[0]["user"]
+
+    def test_staged_proposal_budget_stop_fails_closed_without_writes(self):
+        from tortoise.document_budget import DocumentBudget
+
+        def scorer(inputs):
+            return ({i.item_id: {"contradiction": 0.95, "replacement": 0.01,
+                                 "entailment": 0.02, "neutral": 0.02}
+                     for i in inputs},
+                    {"calls": 0, "cost_usd": 0.0, "local": True,
+                     "backend": "onnx", "model": "fake-nli"})
+
+        model = _ScriptedBatchModel()
+        budget = DocumentBudget(model, token_budget=1)
+        batch = {
+            "entities": [{"name": "metric", "kind": ""}],
+            "points": [
+                {"content": f"The metric is {i}.",
+                 "about_entities": ["metric"], "source_ref": "doc-a"}
+                for i in range(5)
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch, escalate=llm_choice.as_escalate(model=budget),
+            stage1=Stage1NliGate(scorer=scorer, backend="onnx"))
+        assert len(out["nand"]) == 10
+        assert all(v["verdict"] == "held" for v in out["nand"])
+        assert all(v.get("budget_exhausted") is True for v in out["nand"])
+        assert out["operators"] == []
+        assert out["stats"]["escalate_budget_exhausted"] is True
+        assert model.calls == []
 
     def test_staged_proposal_without_confirm_fails_closed_to_held(self):
         def scorer(inputs):
@@ -595,7 +708,7 @@ class TestStage1SpendAttribution:
 
     def test_local_stage1_is_free_and_not_counted_as_unpriced_api_call(self):
         batch = _nand_batch([("Customers churn because onboarding is slow.",
-                              "The reason customers churn is that onboarding is slow.")])
+                              "The reason customers churn is onboarding is slow.")])
         out = dispatch_connections(
             batch, stage1=build_stage1_gate(backend="deterministic"))
         llm = _empty_llm_stats()

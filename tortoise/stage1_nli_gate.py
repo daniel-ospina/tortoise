@@ -259,7 +259,7 @@ _UPDATE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 )
 
 _NUMERIC_RE = re.compile(
-    r"(?:\$\s*)?\d+(?:[.,]\d+)?\s*%?"
+    r"(?<![A-Za-z0-9])(?:[-+−]\s*)?(?:\$\s*)?(?:[-+−]\s*)?\d+(?:[.,]\d+)?\s*%?"
     r"|\b(?:19|20)\d{2}\b"
     r"|\bq[1-4]\b"
     r"|\b(?:january|february|march|april|may|june|july|august|september|"
@@ -311,6 +311,17 @@ def _content_words(text: str) -> frozenset[str]:
                      if w not in _STOPWORDS and len(w) > 1)
 
 
+#: Only true filler words are dropped from the ordered comparison; referentials
+#: (this/that/these/those), comparatives (than/more/most), modals and negation
+#: stay — dropping them made a swapped comparison or a changed referent look
+#: like a restatement.
+_SEQUENCE_FILLER: frozenset[str] = frozenset({
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "because", "reason", "reasons", "so", "therefore", "thus", "hence",
+    "since", "which", "caused", "causes", "due",
+})
+
+
 def _content_sequence(text: str) -> list[str]:
     """Ordered non-filler words, keeping one-character values (A vs B).
 
@@ -318,7 +329,7 @@ def _content_sequence(text: str) -> list[str]:
     reversed comparison (``Vendor A is cheaper than B`` vs ``B is cheaper than
     A``) or a swapped option is never folded into an entailment by bag overlap.
     """
-    return [w for w in _words(text) if w not in _STOPWORDS]
+    return [w for w in _words(text) if w not in _SEQUENCE_FILLER]
 
 
 def _negation_flags(text: str, tokens: frozenset[str]) -> bool:
@@ -333,8 +344,9 @@ def _has_update_marker(text: str) -> bool:
 
 
 def _value_tokens(text: str) -> frozenset[str]:
-    return frozenset(m.group(0).strip().casefold()
-                     for m in _NUMERIC_RE.finditer(str(text or "")))
+    return frozenset(
+        m.group(0).strip().casefold().replace("\u2212", "-").replace(" ", "")
+        for m in _NUMERIC_RE.finditer(str(text or "")))
 
 
 def _meaning_symbols(text: str) -> frozenset[str]:
@@ -426,7 +438,7 @@ def _deterministic_probabilities(inp: Stage1Input) -> tuple[dict[str, float],
     if _has_update_marker(a_text) or _has_update_marker(b_text):
         signals.append("update_marker")
     val_a, val_b = _value_tokens(a_text), _value_tokens(b_text)
-    if val_a and val_b and val_a != val_b:
+    if val_a != val_b:
         signals.append("numeric_or_date_mismatch")
     if _meaning_symbols(a_text) != _meaning_symbols(b_text):
         signals.append("symbol_mismatch")
@@ -638,8 +650,14 @@ class LocalNliScorer:
             input_names = {i.name for i in self._session.get_inputs()}
             kwargs = {k: v for k, v in feed.items() if k in input_names}
             logits = self._session.run(None, kwargs)[0]
-            row = list(logits[0]) if isinstance(logits[0], (list, tuple)) else list(logits)
-            row = [float(x) for x in row]
+            values = logits.tolist() if hasattr(logits, "tolist") else logits
+            if (isinstance(values, (list, tuple)) and values
+                    and isinstance(values[0], (list, tuple))):
+                row = [float(x) for x in values[0]]
+            elif isinstance(values, (list, tuple)):
+                row = [float(x) for x in values]
+            else:
+                row = [float(values)]
             m = max(row)
             exps = [math.exp(x - m) for x in row]
             total = sum(exps) or 1.0
@@ -920,17 +938,27 @@ class Stage1NliGate:
                 stats["degraded"] = degraded
                 stats["degraded_reason"] = degraded_reason
 
+        # Keep the model-scoring state immutable across the loop: a partial
+        # batch (one missing score) must not relabel later model-scored pairs
+        # as deterministic/degraded or downgrade their valid proposals.
+        model_backend = backend
+        model_name = model
+        model_degraded = degraded
+        model_degraded_reason = degraded_reason
+        any_unscored = False
         for inp in inputs:
             raw = scored.get(inp.item_id) if isinstance(scored, Mapping) else None
             if raw is not None:
                 dec = self._decide_from_probs(
-                    inp, raw, backend=backend, model=model,
-                    degraded=degraded,
-                    degraded_reason=degraded_reason)
+                    inp, raw, backend=model_backend, model=model_name,
+                    degraded=model_degraded,
+                    degraded_reason=model_degraded_reason)
             else:
+                any_unscored = True
                 probs, signals, features = _deterministic_probabilities(inp)
-                _fallback_degraded = bool(scored) or degraded or self.degraded
-                _fallback_reason = (degraded_reason or
+                _fallback_degraded = (bool(scored) or model_degraded
+                                      or self.degraded)
+                _fallback_reason = (model_degraded_reason or
                                     self.degraded_reason or
                                     ("some pairs lacked a Stage-1 model score — "
                                      "fell back to the deterministic classifier"
@@ -977,14 +1005,6 @@ class Stage1NliGate:
                     dec.signals = ()
                 if features:
                     dec.probabilities = {**dec.probabilities}
-                if scored:
-                    degraded = True
-                    backend = "deterministic"
-                    model = None
-                    stats["backend"] = backend
-                    stats["model"] = model
-                    stats["degraded"] = degraded
-                    stats["degraded_reason"] = degraded_reason
             # A deterministic fallback must never propose a mutating write.
             if dec.route == "propose" and dec.backend.startswith("deterministic"):
                 dec.route = "escalate"
@@ -999,8 +1019,14 @@ class Stage1NliGate:
                 stats["propose"] += 1
             else:
                 stats["escalate"] += 1
-        if stats["degraded"] and stats["degraded_reason"] is None:
-            stats["degraded_reason"] = degraded_reason
+        if any_unscored and scored:
+            stats["degraded"] = True
+            stats["degraded_reason"] = (
+                model_degraded_reason or
+                "some pairs lacked a Stage-1 model score — fell back to the "
+                "deterministic classifier")
+        elif stats["degraded"] and stats["degraded_reason"] is None:
+            stats["degraded_reason"] = model_degraded_reason
         return decisions, stats
 
 
