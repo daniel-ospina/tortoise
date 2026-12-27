@@ -4463,6 +4463,9 @@ surfaces:
   # ep_visibility) are `core`-selecting; also in `carve_out:` because it builds
   # per-test embedded stores (a file legitimately sits in both).
   - test_16682_canonical_drift.py
+  # #17489: live canonical drift writers + normalization/schema contracts;
+  # also in `carve_out:` because it builds per-test embedded stores.
+  - test_17489_canonical_drift_live.py
   - test_16971_fts_bloat_compaction.py
   - test_16987_spine_kind_hygiene.py
   - test_16988_sense_making_projection_status.py
@@ -15442,6 +15445,10 @@ carve_out:
 # (the pin is `test_ci_selection.py::test_carve_out_mirrors_test_no_redirect_stems`)
 # and DECLARED in `tests/test_markers.py::test_no_redirect_stems_registry_exact`.
 - test_16682_canonical_drift.py
+# #17489: the canonical drift live-writer/normalization suite builds
+# per-test embedded `TortoiseSDK(db_path=…)` stores; mirror the carve-out
+# stem in tests/_embedded.TEST_NO_REDIRECT_STEMS and test_markers expected set.
+- test_17489_canonical_drift_live.py
 # #16978: per-test embedded `TortoiseSDK(db_path=…)` stores under a fixed
 # `team-16978` namespace, so a URI-set lane would redirect those constructions
 # onto the shared server graph (#5084 class). Routed here so the URI-unset

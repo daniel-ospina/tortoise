@@ -148,6 +148,140 @@ _REQUEST_METADATA_KEYS: frozenset[str] = frozenset({
     "key_id",
 })
 
+DEFAULT_ACTION_GATES: tuple[str, ...] = (
+    "can_read",
+    "can_write",
+    "can_delete",
+    "can_share_internal",
+    "can_share_external",
+)
+
+#: Raw verbatim text fields stripped from caller-facing payloads whenever the
+#: active visibility frame denies raw-source access for an item's Space.
+RAW_SOURCE_FIELDS: frozenset[str] = frozenset({
+    "raw_content",
+    "rawContent",
+    "transcript",
+    "raw_quote",
+    "rawQuote",
+    "excerpt",
+    "verbatim_text",
+    "verbatimText",
+    "quote",
+    "turns",
+})
+
+
+class _InvalidVisibilityValue(ValueError):
+    """The registered resolver returned a malformed visibility frame."""
+
+
+@dataclass(frozen=True)
+class VisibilityExtras:
+    """Structured caller-policy fields bound independently of ``visible_ids``.
+
+    ``None`` on a set field means "not restricted"; an explicit empty set is an
+    active deny-all for that dimension. ``action_gates=None`` preserves the
+    pre-#17582 contract where only node IDs were filtered.
+    """
+
+    allowed_space_ids: frozenset[str] | None = None
+    all_spaces: bool = False
+    allow_raw_sources: bool = False
+    raw_source_allowed_spaces: frozenset[str] | None = None
+    action_gates: Mapping[str, bool] | None = None
+
+    def raw_allowed(self, space_id: str | None = None) -> bool:
+        if self.allow_raw_sources:
+            return True
+        spaces = self.raw_source_allowed_spaces
+        if not spaces:
+            return False
+        return space_id is not None and space_id in spaces
+
+    def action_allowed(self, action: str) -> bool:
+        if self.action_gates is None:
+            return True
+        return bool(self.action_gates.get(action, False))
+
+
+@dataclass(frozen=True)
+class VisibilityFrame:
+    """Opaque caller visibility policy resolved once per request.
+
+    Public core holds zero authorization policy: the host's registered
+    :data:`VisibilityResolver` returns this frame (or an iterable of visible IDs,
+    which is normalized to the legacy ID-only frame). A resolver returning a
+    mapping may supply ``visible_ids``, ``allowed_space_ids``, ``all_spaces``,
+    ``raw_source_allowed_spaces`` / ``raw_read_space_ids``, ``allow_raw_sources``
+    and ``action_gates`` / ``action_capabilities``.
+    """
+
+    visible_ids: frozenset[str] | None = None
+    allowed_space_ids: frozenset[str] | None = None
+    all_spaces: bool = True
+    allow_raw_sources: bool = False
+    raw_source_allowed_spaces: frozenset[str] | None = None
+    action_gates: Mapping[str, bool] | None = None
+
+    def raw_allowed(self, space_id: str | None = None) -> bool:
+        if self.allow_raw_sources:
+            return True
+        spaces = self.raw_source_allowed_spaces
+        if not spaces:
+            return False
+        return space_id is not None and space_id in spaces
+
+    def action_allowed(self, action: str) -> bool:
+        if self.action_gates is None:
+            return True
+        return bool(self.action_gates.get(action, False))
+
+
+class ActionDeniedError(PermissionError):
+    """An active visibility frame denied a requested action (fail closed)."""
+
+    def __init__(self, action: str, detail: str | None = None):
+        raw = action[4:] if action.startswith("can_") else action
+        self.action = action if action.startswith("can_") else f"can_{action}"
+        self.code = f"{raw}_denied"
+        self.detail = detail or f"Action denied by policy: {action}"
+        super().__init__(self.detail)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "error_code": self.code,
+            "code": self.code,
+            "action": self.action,
+            "detail": self.detail,
+        }
+
+
+_CURRENT_VISIBILITY_EXTRAS: ContextVar[VisibilityExtras | None] = ContextVar(
+    "tortoise_ep_visibility_extras",
+    default=None,
+)
+_CURRENT_GRAPH_NAMESPACE: ContextVar[str | None] = ContextVar(
+    "tortoise_ep_graph_namespace",
+    default=None,
+)
+_CURRENT_TARGET_SCOPE: ContextVar[str | None] = ContextVar(
+    "tortoise_ep_target_scope",
+    default=None,
+)
+
+
+def _extract_target_scope(context: Mapping[str, Any] | None) -> str | None:
+    if not context:
+        return None
+    headers = context.get("headers")
+    if isinstance(headers, Mapping):
+        for key, val in headers.items():
+            if str(key).lower() == "x-tortoise-scope" and isinstance(val, str) and val:
+                return val
+    scope = context.get("target_scope_id")
+    return scope if isinstance(scope, str) and scope else None
+
 
 @dataclass(frozen=True)
 class _RequestVisibilityFrame:
@@ -171,6 +305,9 @@ class _RequestVisibilityFrame:
     request_context: Mapping[str, Any]
     authenticated_bound: bool = False
     authenticated_visible_ids: frozenset[str] | None = None
+    outer_visibility_extras: VisibilityExtras | None = None
+    pre_auth_visibility_extras: VisibilityExtras | None = None
+    authenticated_visibility_extras: VisibilityExtras | None = None
 
 
 _REQUEST_VISIBILITY_FRAME: ContextVar[_RequestVisibilityFrame | None] = ContextVar(
@@ -364,18 +501,228 @@ def current_ep_visibility_scope() -> frozenset[str] | None:
     return _CURRENT_VISIBLE_IDS.get()
 
 
-def resolve_request_visible_ids(
-    context: Mapping[str, Any],
-) -> frozenset[str] | None:
-    """Invoke the registered visibility resolver for a request *context*.
+def current_visibility_frame() -> VisibilityFrame | None:
+    """Return the active structured visibility frame, or ``None`` when unfiltered."""
+    vis = _CURRENT_VISIBLE_IDS.get()
+    extras = _CURRENT_VISIBILITY_EXTRAS.get()
+    if vis is None and extras is None:
+        return None
+    if extras is None:
+        return VisibilityFrame(
+            visible_ids=vis, all_spaces=True, allow_raw_sources=True)
+    return VisibilityFrame(
+        visible_ids=vis,
+        allowed_space_ids=extras.allowed_space_ids,
+        all_spaces=extras.all_spaces,
+        allow_raw_sources=extras.allow_raw_sources,
+        raw_source_allowed_spaces=extras.raw_source_allowed_spaces,
+        action_gates=extras.action_gates,
+    )
 
-    - Returns ``None`` when no resolver is registered (default single-tenant
-      unfiltered mode) or when the resolver explicitly returns ``None``.
-    - Returns a ``frozenset[str]`` when the resolver returns an ID set/iterable.
-    - **Fail-closed:** if the resolver raises any exception or returns an
-      invalid non-collection value (including a bare ``str``/``bytes``), logs a
-      warning and returns ``frozenset()`` (empty visible set — never fails open
-      to ``None``).
+
+def current_allowed_space_ids() -> frozenset[str] | None:
+    """SQL pre-filter Spaces for the active frame, or ``None`` when unrestricted."""
+    extras = _CURRENT_VISIBILITY_EXTRAS.get()
+    if extras is None or extras.all_spaces:
+        return None
+    return extras.allowed_space_ids if extras.allowed_space_ids is not None else frozenset()
+
+
+def current_graph_namespace() -> str | None:
+    """Graph namespace bound to the active request, for SQL Space scoping."""
+    return _CURRENT_GRAPH_NAMESPACE.get()
+
+
+def action_allowed(action: str) -> bool:
+    """Return True unless an active action policy denies *action*."""
+    key = action if action.startswith("can_") else f"can_{action}"
+    frame = current_visibility_frame()
+    if frame is None:
+        return True
+    return frame.action_allowed(key)
+
+
+def require_action(action: str) -> None:
+    """Raise :class:`ActionDeniedError` when the active frame denies *action*."""
+    if not action_allowed(action):
+        raise ActionDeniedError(action)
+
+
+def is_raw_source_allowed(space_id: str | None = None) -> bool:
+    """Whether verbatim raw sources are readable for *space_id* (fail closed)."""
+    frame = current_visibility_frame()
+    if frame is None:
+        return True
+    if space_id is None:
+        space_id = _CURRENT_TARGET_SCOPE.get()
+    return frame.raw_allowed(space_id)
+
+
+def raw_source_fields_to_strip(space_id: str | None = None) -> frozenset[str]:
+    """Raw verbatim field names stripped for the active frame (empty = allow)."""
+    return frozenset() if is_raw_source_allowed(space_id) else RAW_SOURCE_FIELDS
+
+
+def strip_raw_source_fields(
+    payload: Any,
+    *,
+    space_id: str | None = None,
+) -> Any:
+    """Recursively remove raw verbatim text while keeping distilled payloads."""
+    if isinstance(payload, Mapping) and space_id is None:
+        for key in ("scope_id", "space_id", "scopeId", "spaceId"):
+            cand = payload.get(key)
+            if isinstance(cand, str) and cand:
+                space_id = cand
+                break
+    if payload is None or is_raw_source_allowed(space_id):
+        return payload
+    if isinstance(payload, Mapping):
+        out: dict[Any, Any] = {}
+        changed = False
+        for key, value in payload.items():
+            if isinstance(key, str) and key in RAW_SOURCE_FIELDS and not (
+                    key == "turns" and isinstance(value, int)
+                    and not isinstance(value, bool)):
+                changed = True
+                continue
+            child = strip_raw_source_fields(value, space_id=space_id)
+            if child is not value:
+                changed = True
+            out[key] = child
+        return out if changed else payload
+    if isinstance(payload, list):
+        items = [strip_raw_source_fields(v, space_id=space_id) for v in payload]
+        return items if any(a is not b for a, b in zip(items, payload, strict=True)) else payload
+    if isinstance(payload, tuple):
+        items = tuple(strip_raw_source_fields(v, space_id=space_id) for v in payload)
+        return items if any(a is not b for a, b in zip(items, payload, strict=True)) else payload
+    return payload
+
+
+def _normalize_id_set(value: object, field: str) -> frozenset[str] | None:
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes, bytearray, Mapping)):
+        raise _InvalidVisibilityValue(f"{field} must be a collection of strings")
+    try:
+        items = list(value)  # type: ignore[arg-type]
+    except TypeError as exc:
+        raise _InvalidVisibilityValue(
+            f"{field} must be a collection of strings") from exc
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise _InvalidVisibilityValue(f"{field} entries must be strings")
+        out.append(item)
+    return frozenset(out)
+
+
+def _normalize_action_gates(value: object) -> Mapping[str, bool] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise _InvalidVisibilityValue("action_gates must be a mapping")
+    for key, val in value.items():
+        if not isinstance(key, str) or not isinstance(val, bool):
+            raise _InvalidVisibilityValue(
+                "action_gates entries must be string -> boolean")
+    return {action: bool(value.get(action, False)) for action in DEFAULT_ACTION_GATES}
+
+
+def _fail_closed_visibility() -> VisibilityFrame:
+    """The frame bound when a resolver raises or returns invalid data."""
+    return VisibilityFrame(
+        visible_ids=frozenset(),
+        allowed_space_ids=frozenset(),
+        all_spaces=False,
+        allow_raw_sources=False,
+        raw_source_allowed_spaces=frozenset(),
+        action_gates={action: False for action in DEFAULT_ACTION_GATES},
+    )
+
+
+def _visibility_frame_from_resolved(resolved: object) -> VisibilityFrame | None:
+    if resolved is None:
+        return None
+    if isinstance(resolved, VisibilityFrame):
+        if not isinstance(resolved.all_spaces, bool):
+            raise _InvalidVisibilityValue("all_spaces must be a boolean")
+        if not isinstance(resolved.allow_raw_sources, bool):
+            raise _InvalidVisibilityValue("allow_raw_sources must be a boolean")
+        all_spaces = resolved.all_spaces
+        visible_ids = _normalize_id_set(resolved.visible_ids, "visible_ids")
+        if visible_ids is None and not all_spaces:
+            # A space-scoped frame without an ID set cannot prove any graph
+            # node visible — fail closed rather than behave as unfiltered.
+            visible_ids = frozenset()
+        allowed = _normalize_id_set(
+            resolved.allowed_space_ids, "allowed_space_ids")
+        if all_spaces:
+            allowed = None
+        elif allowed is None:
+            allowed = frozenset()
+        return VisibilityFrame(
+            visible_ids=visible_ids,
+            allowed_space_ids=allowed,
+            all_spaces=all_spaces,
+            allow_raw_sources=resolved.allow_raw_sources,
+            raw_source_allowed_spaces=_normalize_id_set(
+                resolved.raw_source_allowed_spaces,
+                "raw_source_allowed_spaces"),
+            action_gates=_normalize_action_gates(resolved.action_gates),
+        )
+    if isinstance(resolved, Mapping):
+        all_spaces = resolved.get("all_spaces", False)
+        if not isinstance(all_spaces, bool):
+            raise _InvalidVisibilityValue("all_spaces must be a boolean")
+        allow_raw = resolved.get("allow_raw_sources", False)
+        if not isinstance(allow_raw, bool):
+            raise _InvalidVisibilityValue("allow_raw_sources must be a boolean")
+        raw_spaces_raw = resolved.get(
+            "raw_source_allowed_spaces",
+            resolved.get("raw_read_space_ids"),
+        )
+        action_raw = resolved.get(
+            "action_gates", resolved.get("action_capabilities"))
+        if "visible_ids" in resolved:
+            visible_ids = _normalize_id_set(
+                resolved.get("visible_ids"), "visible_ids")
+        elif all_spaces:
+            visible_ids = None
+        else:
+            visible_ids = frozenset()
+        if visible_ids is None and not all_spaces:
+            visible_ids = frozenset()
+        allowed = None if all_spaces else _normalize_id_set(
+            resolved.get("allowed_space_ids"), "allowed_space_ids")
+        if not all_spaces and allowed is None:
+            allowed = frozenset()
+        return VisibilityFrame(
+            visible_ids=visible_ids,
+            allowed_space_ids=allowed,
+            all_spaces=all_spaces,
+            allow_raw_sources=allow_raw,
+            raw_source_allowed_spaces=_normalize_id_set(
+                raw_spaces_raw, "raw_source_allowed_spaces"),
+            action_gates=_normalize_action_gates(action_raw),
+        )
+    # Legacy resolver contract: an iterable of visible node IDs.
+    return VisibilityFrame(
+        visible_ids=_normalize_id_set(resolved, "visible_ids"),
+        all_spaces=True,
+        allow_raw_sources=True,
+    )
+
+
+def resolve_request_visibility(
+    context: Mapping[str, Any],
+) -> VisibilityFrame | None:
+    """Invoke the registered resolver and normalize its result to a frame.
+
+    ``None`` (no resolver or explicit ``None``) means unfiltered single-tenant
+    mode. Any exception or malformed value fails closed to an empty-visibility,
+    deny-raw, deny-all-actions frame — never open to ``None``.
     """
     resolver = _VISIBILITY_RESOLVER
     if resolver is None:
@@ -387,47 +734,39 @@ def resolve_request_visible_ids(
             "ep_visibility resolver raised; failing closed to empty visible set",
             exc_info=True,
         )
-        return frozenset()
-    if resolved is None:
-        return None
-    if isinstance(resolved, (str, bytes)):
-        logger.warning(
-            "ep_visibility resolver returned bare %s; failing closed to empty visible set",
-            type(resolved).__name__,
-        )
-        return frozenset()
+        return _fail_closed_visibility()
     try:
-        return frozenset(str(x) for x in resolved)
-    except TypeError:
+        return _visibility_frame_from_resolved(resolved)
+    except _InvalidVisibilityValue as exc:
         logger.warning(
-            "ep_visibility resolver returned non-iterable %s; failing closed to empty visible set",
-            type(resolved).__name__,
+            "ep_visibility resolver returned invalid data (%s); failing closed",
+            exc,
         )
-        return frozenset()
+        return _fail_closed_visibility()
 
 
-async def _resolve_request_visible_ids_offload(
+def resolve_request_visible_ids(
+    context: Mapping[str, Any],
+) -> frozenset[str] | None:
+    """Visible node IDs for *context* (backward-compatible arm of the resolver)."""
+    frame = resolve_request_visibility(context)
+    return None if frame is None else frame.visible_ids
+
+
+async def _resolve_request_visibility_offload(
     context: Mapping[str, Any],
     offload,
-) -> frozenset[str] | None:
-    """Resolve *context*'s visible IDs through *offload* with fail-closed errors.
-
-    ``_merge_request_context`` and the resolver run inside a COPY of the
-    submitting context on the caller's bounded worker pool; the returned value
-    is bound onto the request task's ContextVars by the caller after the await
-    (#17013 — ContextVar writes in a worker never reach the request task).
-    Any offload failure (saturation, timeout, context-copy failure) fails
-    closed to ``frozenset()`` — never open to ``None`` and never a raise.
-    """
+) -> VisibilityFrame | None:
+    """Resolve *context*'s visibility frame through *offload*, failing closed."""
     if _VISIBILITY_RESOLVER is None:
         return None
     from tortoise.monitoring import confine_context
 
     frame = _REQUEST_VISIBILITY_FRAME.get()
 
-    def _compute() -> tuple[frozenset[str] | None]:
+    def _compute() -> tuple[VisibilityFrame | None]:
         effective_context = _merge_request_context(frame, context)
-        return (resolve_request_visible_ids(effective_context),)
+        return (resolve_request_visibility(effective_context),)
 
     try:
         outcome = await offload(confine_context(_compute))
@@ -436,16 +775,25 @@ async def _resolve_request_visible_ids_offload(
             "ep_visibility resolver offload failed; failing closed to empty visible set",
             exc_info=True,
         )
-        return frozenset()
+        return _fail_closed_visibility()
     if isinstance(outcome, tuple) and len(outcome) == 1:
         resolved = outcome[0]
-        if resolved is None or isinstance(resolved, frozenset):
+        if resolved is None or isinstance(resolved, VisibilityFrame):
             return resolved
     logger.warning(
         "ep_visibility offload returned no result (%s); failing closed to empty visible set",
         type(outcome).__name__,
     )
-    return frozenset()
+    return _fail_closed_visibility()
+
+
+async def _resolve_request_visible_ids_offload(
+    context: Mapping[str, Any],
+    offload,
+) -> frozenset[str] | None:
+    """Resolve *context*'s visible IDs through *offload* (legacy arm)."""
+    frame = await _resolve_request_visibility_offload(context, offload)
+    return None if frame is None else frame.visible_ids
 
 
 def _narrow_visibility(
@@ -458,6 +806,95 @@ def _narrow_visibility(
     if ceiling is not None:
         return ceiling
     return resolved
+
+
+def _extras_from_frame(frame: VisibilityFrame | None) -> VisibilityExtras | None:
+    """Structured restrictions carried by *frame* (None = legacy/unrestricted)."""
+    if frame is None:
+        return None
+    if (frame.allowed_space_ids is None and frame.all_spaces
+            and frame.allow_raw_sources
+            and frame.raw_source_allowed_spaces is None
+            and frame.action_gates is None):
+        return None
+    allowed = frame.allowed_space_ids
+    if not frame.all_spaces and allowed is None:
+        allowed = frozenset()
+    return VisibilityExtras(
+        allowed_space_ids=allowed,
+        all_spaces=frame.all_spaces,
+        allow_raw_sources=frame.allow_raw_sources,
+        raw_source_allowed_spaces=frame.raw_source_allowed_spaces,
+        action_gates=frame.action_gates,
+    )
+
+
+def _narrow_space_sets(
+    outer: frozenset[str] | None,
+    new: frozenset[str] | None,
+) -> frozenset[str] | None:
+    if outer is None:
+        return new
+    if new is None:
+        return outer
+    return outer & new
+
+
+def _narrow_extras(
+    outer: VisibilityExtras | None,
+    new: VisibilityExtras | None,
+) -> VisibilityExtras | None:
+    """Intersect two structured policies; ``None`` means unrestricted."""
+    if outer is None:
+        return new
+    if new is None:
+        return outer
+    all_spaces = outer.all_spaces and new.all_spaces
+    outer_allowed = (None if outer.all_spaces else
+                     (outer.allowed_space_ids if outer.allowed_space_ids is not None
+                      else frozenset()))
+    new_allowed = (None if new.all_spaces else
+                   (new.allowed_space_ids if new.allowed_space_ids is not None
+                    else frozenset()))
+    allowed = None if all_spaces else _narrow_space_sets(
+        outer_allowed, new_allowed)
+    raw_all = outer.allow_raw_sources and new.allow_raw_sources
+    # `None` with allow_raw_sources=False means DENY-ALL, never unrestricted.
+    outer_raw = (None if outer.allow_raw_sources else (
+        outer.raw_source_allowed_spaces
+        if outer.raw_source_allowed_spaces is not None else frozenset()))
+    new_raw = (None if new.allow_raw_sources else (
+        new.raw_source_allowed_spaces
+        if new.raw_source_allowed_spaces is not None else frozenset()))
+    raw_spaces = (None if raw_all
+                  else _narrow_space_sets(outer_raw, new_raw) or frozenset())
+    if outer.action_gates is None:
+        gates = new.action_gates
+    elif new.action_gates is None:
+        gates = outer.action_gates
+    else:
+        gates = {
+            action: bool(outer.action_gates.get(action, False))
+            and bool(new.action_gates.get(action, False))
+            for action in DEFAULT_ACTION_GATES
+        }
+    return VisibilityExtras(
+        allowed_space_ids=allowed,
+        all_spaces=all_spaces,
+        allow_raw_sources=raw_all,
+        raw_source_allowed_spaces=raw_spaces,
+        action_gates=gates,
+    )
+
+
+def _coerce_visibility_pre_resolved(value: object) -> VisibilityFrame | None:
+    """Accept a frame, an explicit ``None``, or a legacy ID collection."""
+    if value is None:
+        return None
+    try:
+        return _visibility_frame_from_resolved(value)
+    except _InvalidVisibilityValue:
+        return _fail_closed_visibility()
 
 
 def _extract_request_metadata(
@@ -513,7 +950,7 @@ def bind_request_ep_visibility(
     Never widens an already-active ambient :func:`ep_visibility_scope`:
     - ambient active + resolver returns a set → binds ``ambient & resolved``
     - ambient active + resolver returns ``None`` → keeps ``ambient``
-    - no ambient scope → binds ``resolve_request_visible_ids(context)``
+    - no ambient scope → binds ``resolve_request_visibility(context)``
 
     Pass ``pre_resolved`` (including an explicit ``None``) to bind a value
     already computed off the event loop without invoking the resolver here.
@@ -522,14 +959,28 @@ def bind_request_ep_visibility(
     if pre_resolved is _UNSET:
         frame = _REQUEST_VISIBILITY_FRAME.get()
         effective_context = _merge_request_context(frame, context)
-        resolved = resolve_request_visible_ids(effective_context)
+        resolved_frame = resolve_request_visibility(effective_context)
     else:
-        resolved = pre_resolved
+        resolved_frame = _coerce_visibility_pre_resolved(pre_resolved)
+    resolved = None if resolved_frame is None else resolved_frame.visible_ids
     bound = _narrow_visibility(ambient, resolved)
-    with ep_visibility_scope(resolved), _ep_write_scope(
-        _merge_request_context(_REQUEST_VISIBILITY_FRAME.get(), context) if _WRITE_HOOK else None
-    ):
-        yield bound
+    _ns = context.get("graph_namespace")
+    ns_token = (
+        _CURRENT_GRAPH_NAMESPACE.set(_ns)
+        if isinstance(_ns, str) and _ns else None
+    )
+    _target = _extract_target_scope(
+        _merge_request_context(_REQUEST_VISIBILITY_FRAME.get(), context))
+    scope_token = _CURRENT_TARGET_SCOPE.set(_target)
+    try:
+        with ep_visibility_scope(resolved_frame), _ep_write_scope(
+            _merge_request_context(_REQUEST_VISIBILITY_FRAME.get(), context) if _WRITE_HOOK else None
+        ):
+            yield bound
+    finally:
+        _CURRENT_TARGET_SCOPE.reset(scope_token)
+        if ns_token is not None:
+            _CURRENT_GRAPH_NAMESPACE.reset(ns_token)
 
 
 @contextmanager
@@ -548,22 +999,35 @@ def _request_ep_visibility_frame(
     boundary for downstream post-auth binding.
     """
     outer = current_ep_visibility_scope()
+    outer_extras = _CURRENT_VISIBILITY_EXTRAS.get()
+    outer_ns = _CURRENT_GRAPH_NAMESPACE.get()
     outer_frame = _REQUEST_VISIBILITY_FRAME.get()
     base_meta = _extract_request_metadata(initial_context)
     initial_authed = bool(initial_context and initial_context.get("authenticated"))
     if initial_context is not None:
         if pre_resolved is _UNSET:
             effective_context = _merge_request_context(outer_frame, initial_context)
-            resolved = resolve_request_visible_ids(effective_context)
+            resolved_frame = resolve_request_visibility(effective_context)
         else:
-            resolved = pre_resolved
+            resolved_frame = _coerce_visibility_pre_resolved(pre_resolved)
+        resolved = None if resolved_frame is None else resolved_frame.visible_ids
         bound = _narrow_visibility(outer, resolved)
+        bound_extras = _narrow_extras(
+            outer_extras, _extras_from_frame(resolved_frame))
         write_ctx = (
             _merge_request_context(outer_frame, initial_context)
             if _WRITE_HOOK
             else None
         )
         vis_token = _CURRENT_VISIBLE_IDS.set(bound)
+        extras_token = _CURRENT_VISIBILITY_EXTRAS.set(bound_extras)
+        _initial_ns = initial_context.get("graph_namespace")
+        ns_token = _CURRENT_GRAPH_NAMESPACE.set(
+            _initial_ns if isinstance(_initial_ns, str) and _initial_ns
+            else outer_ns)
+        _outer_target = _CURRENT_TARGET_SCOPE.get()
+        scope_token = _CURRENT_TARGET_SCOPE.set(
+            _extract_target_scope(initial_context) or _outer_target)
         try:
             with _ep_write_scope(write_ctx):
                 frame_token = _REQUEST_VISIBILITY_FRAME.set(
@@ -573,6 +1037,10 @@ def _request_ep_visibility_frame(
                         request_context=base_meta,
                         authenticated_bound=initial_authed,
                         authenticated_visible_ids=bound if initial_authed else None,
+                        outer_visibility_extras=outer_extras,
+                        pre_auth_visibility_extras=bound_extras,
+                        authenticated_visibility_extras=(
+                            bound_extras if initial_authed else None),
                     )
                 )
                 try:
@@ -580,9 +1048,15 @@ def _request_ep_visibility_frame(
                 finally:
                     _REQUEST_VISIBILITY_FRAME.reset(frame_token)
         finally:
+            _CURRENT_TARGET_SCOPE.reset(scope_token)
+            _CURRENT_GRAPH_NAMESPACE.reset(ns_token)
+            _CURRENT_VISIBILITY_EXTRAS.reset(extras_token)
             _CURRENT_VISIBLE_IDS.reset(vis_token)
     else:
         vis_token = _CURRENT_VISIBLE_IDS.set(outer)
+        extras_token = _CURRENT_VISIBILITY_EXTRAS.set(outer_extras)
+        ns_token = _CURRENT_GRAPH_NAMESPACE.set(outer_ns)
+        scope_token = _CURRENT_TARGET_SCOPE.set(_CURRENT_TARGET_SCOPE.get())
         try:
             with _ep_write_scope(None):
                 frame_token = _REQUEST_VISIBILITY_FRAME.set(
@@ -591,6 +1065,8 @@ def _request_ep_visibility_frame(
                         pre_auth_visible_ids=outer,
                         request_context=base_meta,
                         authenticated_bound=False,
+                        outer_visibility_extras=outer_extras,
+                        pre_auth_visibility_extras=outer_extras,
                     )
                 )
                 try:
@@ -598,6 +1074,9 @@ def _request_ep_visibility_frame(
                 finally:
                     _REQUEST_VISIBILITY_FRAME.reset(frame_token)
         finally:
+            _CURRENT_TARGET_SCOPE.reset(scope_token)
+            _CURRENT_GRAPH_NAMESPACE.reset(ns_token)
+            _CURRENT_VISIBILITY_EXTRAS.reset(extras_token)
             _CURRENT_VISIBLE_IDS.reset(vis_token)
 
 
@@ -630,9 +1109,10 @@ def _resolve_authenticated_ep_visibility(
     frame = _REQUEST_VISIBILITY_FRAME.get()
     if pre_resolved is _UNSET:
         effective_context = _merge_request_context(frame, context)
-        resolved = resolve_request_visible_ids(effective_context)
+        resolved_frame = resolve_request_visibility(effective_context)
     else:
-        resolved = pre_resolved
+        resolved_frame = _coerce_visibility_pre_resolved(pre_resolved)
+    resolved = None if resolved_frame is None else resolved_frame.visible_ids
     if frame is not None and not frame.authenticated_bound:
         explicit_ceiling = _EXPLICIT_SCOPE_CEILING.get()
         ceiling = _narrow_visibility(frame.outer_visible_ids, explicit_ceiling)
@@ -676,22 +1156,43 @@ def _rebind_authenticated_ep_visibility(
     if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None and _WRITE_HOOK is None:
         return current_ep_visibility_scope()
     current = current_ep_visibility_scope()
+    current_extras = _CURRENT_VISIBILITY_EXTRAS.get()
     no_resolver_only_write_hook = (
         pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None
     )
     if no_resolver_only_write_hook:
         resolved_val = None
+        resolved_extras = None
         bound = current
+        next_extras = current_extras
     else:
         if pre_resolved is _UNSET:
             effective_context = _merge_request_context(frame, context)
-            resolved_val = resolve_request_visible_ids(effective_context)
+            resolved_frame = resolve_request_visibility(effective_context)
         else:
-            resolved_val = pre_resolved
+            resolved_frame = _coerce_visibility_pre_resolved(pre_resolved)
+        resolved_val = None if resolved_frame is None else resolved_frame.visible_ids
+        resolved_extras = _extras_from_frame(resolved_frame)
         bound = _resolve_authenticated_ep_visibility(
-            context, pre_resolved=resolved_val
+            context, pre_resolved=resolved_frame
         )
+        if frame is not None and not frame.authenticated_bound:
+            if current_extras == frame.pre_auth_visibility_extras:
+                base_extras = frame.outer_visibility_extras
+            else:
+                base_extras = _narrow_extras(
+                    frame.outer_visibility_extras, current_extras)
+            next_extras = _narrow_extras(base_extras, resolved_extras)
+        else:
+            next_extras = _narrow_extras(current_extras, resolved_extras)
     _CURRENT_VISIBLE_IDS.set(bound)
+    _CURRENT_VISIBILITY_EXTRAS.set(next_extras)
+    _ns = context.get("graph_namespace")
+    if isinstance(_ns, str) and _ns:
+        _CURRENT_GRAPH_NAMESPACE.set(_ns)
+    _target = _extract_target_scope(context)
+    if _target is not None:
+        _CURRENT_TARGET_SCOPE.set(_target)
     if frame is not None:
         updated_meta = {
             **frame.request_context,
@@ -726,6 +1227,9 @@ def _rebind_authenticated_ep_visibility(
                 request_context=updated_meta,
                 authenticated_bound=True,
                 authenticated_visible_ids=next_auth_visible,
+                outer_visibility_extras=frame.outer_visibility_extras,
+                pre_auth_visibility_extras=frame.pre_auth_visibility_extras,
+                authenticated_visibility_extras=next_extras,
             )
         )
     return bound
@@ -750,8 +1254,8 @@ def _switch_graph_ep_visibility(
        ``method``, ``headers``, ``state``, ``key_id``) with *context* so the
        new authorized graph identity overrides the old graph while preserving
        request metadata.
-    2. Resolves ``resolved = resolve_request_visible_ids(effective_context)``
-       (failing closed to ``frozenset()`` on resolver error).
+    2. Resolves ``resolved = resolve_request_visibility(effective_context)``
+       (failing closed to an empty frame on resolver error).
     3. Narrows against the pre-request outer ceiling
        (``frame.outer_visible_ids`` when a request frame is active, or
        ``current_ep_visibility_scope()`` otherwise) — never widening past any
@@ -771,9 +1275,11 @@ def _switch_graph_ep_visibility(
     frame = _REQUEST_VISIBILITY_FRAME.get()
     if pre_resolved is _UNSET:
         effective_context = _merge_request_context(frame, context)
-        resolved = resolve_request_visible_ids(effective_context)
+        resolved_frame = resolve_request_visibility(effective_context)
     else:
-        resolved = pre_resolved
+        resolved_frame = _coerce_visibility_pre_resolved(pre_resolved)
+    resolved = None if resolved_frame is None else resolved_frame.visible_ids
+    resolved_extras = _extras_from_frame(resolved_frame)
     if frame is not None:
         ceiling = _narrow_visibility(
             frame.outer_visible_ids, _EXPLICIT_SCOPE_CEILING.get()
@@ -782,11 +1288,21 @@ def _switch_graph_ep_visibility(
             **frame.request_context,
             **_extract_request_metadata(context),
         }
+        extras_ceiling = frame.outer_visibility_extras
     else:
         ceiling = current_ep_visibility_scope()
         updated_meta = _extract_request_metadata(context)
+        extras_ceiling = _CURRENT_VISIBILITY_EXTRAS.get()
     effective = _narrow_visibility(ceiling, resolved)
+    effective_extras = _narrow_extras(extras_ceiling, resolved_extras)
     vis_token = _CURRENT_VISIBLE_IDS.set(effective)
+    extras_token = _CURRENT_VISIBILITY_EXTRAS.set(effective_extras)
+    _switch_ns = context.get("graph_namespace")
+    ns_token = _CURRENT_GRAPH_NAMESPACE.set(
+        _switch_ns if isinstance(_switch_ns, str) and _switch_ns
+        else _CURRENT_GRAPH_NAMESPACE.get())
+    scope_token = _CURRENT_TARGET_SCOPE.set(
+        _extract_target_scope(context) or _CURRENT_TARGET_SCOPE.get())
     frame_token = _REQUEST_VISIBILITY_FRAME.set(
         _RequestVisibilityFrame(
             outer_visible_ids=ceiling,
@@ -794,6 +1310,9 @@ def _switch_graph_ep_visibility(
             request_context=updated_meta,
             authenticated_bound=True,
             authenticated_visible_ids=effective,
+            outer_visibility_extras=extras_ceiling,
+            pre_auth_visibility_extras=effective_extras,
+            authenticated_visibility_extras=effective_extras,
         )
     )
     try:
@@ -801,6 +1320,9 @@ def _switch_graph_ep_visibility(
             yield effective
     finally:
         _REQUEST_VISIBILITY_FRAME.reset(frame_token)
+        _CURRENT_TARGET_SCOPE.reset(scope_token)
+        _CURRENT_GRAPH_NAMESPACE.reset(ns_token)
+        _CURRENT_VISIBILITY_EXTRAS.reset(extras_token)
         _CURRENT_VISIBLE_IDS.reset(vis_token)
 
 
@@ -827,13 +1349,14 @@ def strip_internal_ep_props(
     *,
     visible_ids: Collection[str] | None = None,
 ) -> dict:
-    """Return *row* without the internal EP properties for this caller scope."""
+    """Return *row* without internal EP properties or denied raw source text."""
     if not isinstance(row, dict):
         return row
     drop = internal_ep_props_to_strip(visible_ids)
-    if not any(k in row for k in drop):
-        return row
-    return {k: v for k, v in row.items() if k not in drop}
+    stripped = row
+    if any(k in stripped for k in drop):
+        stripped = {k: v for k, v in stripped.items() if k not in drop}
+    return strip_raw_source_fields(stripped)
 
 
 def strip_internal_ep_pressure_props(
@@ -846,23 +1369,40 @@ def strip_internal_ep_pressure_props(
 
 
 @contextmanager
-def ep_visibility_scope(visible_ids: Collection[str] | None):
-    """Bind caller-visible node IDs for nested EP reads (including MCP tools).
+def ep_visibility_scope(
+    visible_ids: Collection[str] | VisibilityFrame | None,
+):
+    """Bind caller-visible node IDs (and optional structured policy) for reads.
 
     Strictly monotonic: nested scopes intersect any active outer scope and can
     never widen or clear it (passing ``None`` inside an active outer scope
-    preserves the outer scope).
+    preserves the outer scope). A :class:`VisibilityFrame` also binds its
+    space pre-filter, raw-source altitude and action gates, narrowed against the
+    outer frame.
     """
     outer = _CURRENT_VISIBLE_IDS.get()
     outer_explicit = _EXPLICIT_SCOPE_CEILING.get()
-    bound = None if visible_ids is None else frozenset(visible_ids)
+    outer_extras = _CURRENT_VISIBILITY_EXTRAS.get()
+    if isinstance(visible_ids, VisibilityFrame):
+        try:
+            normalized = _visibility_frame_from_resolved(visible_ids)
+        except _InvalidVisibilityValue:
+            normalized = _fail_closed_visibility()
+        bound = normalized.visible_ids if normalized is not None else None
+        resolved_extras = _extras_from_frame(normalized)
+        effective_extras = _narrow_extras(outer_extras, resolved_extras)
+    else:
+        bound = None if visible_ids is None else frozenset(visible_ids)
+        effective_extras = outer_extras
     effective = _narrow_visibility(outer, bound)
     effective_explicit = _narrow_visibility(outer_explicit, bound)
     token = _CURRENT_VISIBLE_IDS.set(effective)
     explicit_token = _EXPLICIT_SCOPE_CEILING.set(effective_explicit)
+    extras_token = _CURRENT_VISIBILITY_EXTRAS.set(effective_extras)
     try:
         yield
     finally:
+        _CURRENT_VISIBILITY_EXTRAS.reset(extras_token)
         _EXPLICIT_SCOPE_CEILING.reset(explicit_token)
         _CURRENT_VISIBLE_IDS.reset(token)
         frame = _REQUEST_VISIBILITY_FRAME.get()
