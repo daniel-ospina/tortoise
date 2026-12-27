@@ -15634,6 +15634,11 @@ durations:
   test_16656_lifecycle_events_rls_rpc.py: 2.0  # new in #16656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17300_entity_name_lookup_indexes.py: 2.0  # new in #17300, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17318_wave3_oauth_cli_bridge.py: 12.6  # new in #17318 (measured ~12.6s locally on the embedded carve-out lane, includes one wheel build+import)
+  test_17485_write_grace_and_fold_disclosure.py: 2.0  # new in #17485, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_11713_phase2_kind_check.py: 2.0  # new in #11713, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_journal_fold.py: 2.0  # new in #17538, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_16006_producer_source_identity.py: 2.0  # new in #17552, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_record_point_dedup_indexes.py: 2.0  # new in #17371, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16698_cache_rehydrate.py: 2.0  # new in #16698, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_14186_embedding_coalescer.py: 2.0  # new in #14186 delta; flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
