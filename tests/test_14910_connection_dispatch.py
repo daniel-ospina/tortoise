@@ -1227,6 +1227,7 @@ class TestImpl:
                              if d["family"] == "impl")
         assert impl_decision["rung"] == "escalated"
         assert impl_decision.get("truncated") is not True
+        assert out["stats"]["impl_pairs_truncated"] == 0
 
     def test_impl_pair_budget_lends_slack_from_the_shorter_side(self) -> None:
         from tortoise.connection_dispatch import _impl_pair_text

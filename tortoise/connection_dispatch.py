@@ -5750,10 +5750,6 @@ def _dispatch_impl(
             pair_text, pair_truncated = _impl_pair_text(
                 a.get("content"), b.get("content"))
             impl_extra: dict = {"similarity": round(sim, 3)}
-            trunc_note = ""
-            if pair_truncated:
-                stats["impl_pairs_truncated"] = (
-                    int(stats.get("impl_pairs_truncated") or 0) + 1)
             answer, rung, choice = _ask(
                 # ⛔ The id must identify the QUESTION: `b` is `points[j]`, not
                 # `points[i+1]` (the inner loop skips), so the old
@@ -5763,10 +5759,14 @@ def _dispatch_impl(
                 offered, decider=decider, escalate=escalate,
                 escalate_text=_impl_pair_full(
                     a.get("content"), b.get("content")))
-            # The escalate rung reads the unbudgeted pair, so a `supports` it
-            # answered was not derived from a cut prompt.
-            if pair_truncated and rung != "escalated":
+            # Disclose truncation only when the seam actually read the cut pair:
+            # the escalate rung is handed the unbudgeted pair, so a verdict from
+            # it (or a held decision where no decider ran) was never cut.
+            trunc_note = ""
+            if pair_truncated and decider is not None and rung != "escalated":
                 impl_extra["truncated"] = True
+                stats["impl_pairs_truncated"] = (
+                    int(stats.get("impl_pairs_truncated") or 0) + 1)
                 trunc_note = "; pair truncated to fit the choice budget"
             if answer != "supports":
                 stats["held"] += 1
