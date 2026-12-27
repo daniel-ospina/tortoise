@@ -4598,6 +4598,77 @@ class TestClassifyStage:
         ], "events": [], "points": []}
         assert v2._minted_kind_report(clean) == []
 
+    def test_5202_entity_kind_normalizes_to_the_declared_spelling(self):
+        """#5202: a case-fold hit in the entity gate resolves to the DECLARED
+        spelling instead of storing the model's own text — `core:workItem` was
+        accepted un-repaired and written verbatim beside its canonical twin in
+        the production census — and a kind whose namespace does not declare it
+        (`dev:tool`, `acme:team`) falls back to the family fallback instead of
+        being re-namespaced (promoting a foreign kind into a core Subject kind
+        is the #1370 bypass)."""
+        embed = {"entities": [
+            {"name": "the retry fix", "kind": "core:workItem"},
+            {"name": "the tool", "kind": "dev:tool"},
+            {"name": "the foreign team", "kind": "acme:team"},
+        ], "events": [], "points": [], "operators": [],
+            "chain_notes": [], "link_before_create": []}
+        res = v2.execute_embed(embed, {}, session_id="s1")
+        kinds = {e["name"]: e["kind"] for e in res["payload"]["entities"]}
+        assert kinds["the retry fix"] == "core:WorkItem"
+        assert kinds["the tool"] == "core:other"
+        assert kinds["the foreign team"] == "core:other"
+        assert not any("core:workItem" in m for m in res["minted_kinds"])
+        # the slot lane agrees: a case variant in a slot resolves the same way
+        slots = v2._clean_slots(
+            {"subject": [{"name": "the retry fix", "kind": "core:workitem",
+                           "confidence": 0.9}]},
+            [], "ctx", master=v2.build_master_list())
+        assert slots["subject"][0]["kind"] == "core:WorkItem"
+
+    def test_5202_every_declared_entity_kind_is_admitted_by_the_door(self):
+        """#5202 alignment: the extractor's declared spellings and the
+        Layer-1 object-kind vocabulary are compiled from the same sources, so
+        the producer can never emit a kind the door refuses (a narrower door
+        would 422 our own captures) — on the ungated union, on graph-gated
+        vocabularies, and with a tenant-manifest overlay."""
+        from tortoise.commit_schema import compile_vocab
+        from tortoise.value_extractor import compile_value_brief
+        tenant_hr = (
+            "namespace: tenant-hr\nname: Tenant HR\nversion: 0.1.0\n"
+            "tier: free\nontology:\n  extends: core\n"
+            "  objectKinds:\n  - jobOpening\n"
+            "  eventKinds:\n  - onboardingDone\n")
+        gates = (None, frozenset({"dev"}), frozenset({"finance"}))
+        for gate in gates:
+            if gate is None:
+                master = v2.build_master_list()
+            else:
+                master = v2._build_master_from_brief(
+                    compile_value_brief(installed_namespaces=gate),
+                    installed_namespaces=gate)
+            vocab = compile_vocab(installed_namespaces=gate)
+            declared = set(
+                v2._object_kind_canonical(master).exact.values())
+            assert declared <= set(vocab.object_kinds), \
+                sorted(declared - set(vocab.object_kinds))[:10]
+        tenant_gate = frozenset({"tenant-hr"})
+        tenant_manifests = {"tenant-hr": tenant_hr}
+        tenant_brief = compile_value_brief(
+            tenant_manifests=tenant_manifests,
+            installed_namespaces=tenant_gate)
+        tenant_master = v2._build_master_from_brief(
+            tenant_brief, installed_namespaces=tenant_gate)
+        tenant_vocab = compile_vocab(
+            installed_namespaces=tenant_gate,
+            tenant_manifests=tenant_manifests)
+        tenant_declared = set(
+            v2._object_kind_canonical(tenant_master).exact.values())
+        assert "tenant-hr:jobOpening" in tenant_declared
+        assert tenant_declared <= set(tenant_vocab.object_kinds), \
+            sorted(tenant_declared - set(tenant_vocab.object_kinds))[:10]
+        assert "onboardingDone" in tenant_vocab.event_kinds
+        assert "tenant-hr:onboardingDone" in tenant_vocab.event_kinds
+
     def test_point_item_never_assigned_pack_point_kind(self, monkeypatch):
         """FIX A: a point item is never assigned a pack point kind — the
         index's "points" section contains ONLY "statement", so the point

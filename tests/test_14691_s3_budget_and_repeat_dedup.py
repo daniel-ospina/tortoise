@@ -292,7 +292,10 @@ def test_goal_value_rung_matches_restatements_and_refuses_differences():
     assert ex_at is not None and ex_at["id"] == "at1" and mode_at == "goal_value"
 
     # Exact folded kind outranks bare kind instead of collapsing to ambiguous
-    ops_goal = {"id": "g_ops", "name": "reach 40 restaurant accounts by December", "kind": "ops:goal"}
+    # (the second goal kind is `core:target`, a DECLARED goal-value kind — the
+    # fixture used an undeclared `ops:goal` while the entity gate admitted any
+    # bare-name hit; #5202 repairs an undeclared namespace to `core:other`)
+    ops_goal = {"id": "g_ops", "name": "reach 40 restaurant accounts by December", "kind": "core:target"}
     ex_prio, mode_prio = v2._find_existing_entity(
         [ops_goal, dec], "forty accounts by the end of December", "core:goal",
     )
@@ -546,15 +549,20 @@ def test_write_path_goal_dedup_renames_refs_preserves_supersedes_and_mints_new(m
     assert hom_slots["object"][0]["name"] == existing["name"]
     assert homonym_out["relations"][0]["dst"] == "forty accounts by December"
 
-    # Dual goal-value homonym (core:goal + ops:goal) where all homonym kinds rename leaves zero dangling about_entities (out_gt)
+    # Goal-value homonym across TWO declared goal-value kinds (core:goal +
+    # core:target): the goal entity renames onto the existing one, the target
+    # does not (the value rung never folds across kinds), and about_entities
+    # still resolves to a surviving entity — zero dangling refs. (The fixture
+    # named `ops:goal`, an undeclared namespace the loose bare-name gate used
+    # to admit; #5202 repairs that to core:other.)
     dual_goal_out = v2.execute_embed(
         {
             "entities": [
                 {"name": "forty accounts by December", "kind": "core:goal"},
-                {"name": "forty accounts by December", "kind": "ops:goal"},
+                {"name": "forty accounts by December", "kind": "core:target"},
             ],
             "points": [{
-                "content": "Goal and ops goal restated.",
+                "content": "Goal and target restated.",
                 "kind": "core:claim",
                 "about_entities": ["forty accounts by December"],
                 "quote": "forty accounts",
@@ -565,7 +573,13 @@ def test_write_path_goal_dedup_renames_refs_preserves_supersedes_and_mints_new(m
         session_id="s-dual-gt",
     )
     _assert_l1_ok(dual_goal_out["payload"])
-    assert dual_goal_out["payload"]["points"][0]["about_entities"] == [existing["name"]]
+    assert {(e["name"], e["kind"]) for e in dual_goal_out["payload"]["entities"]} == {
+        (existing["name"], "core:goal"),
+        ("forty accounts by December", "core:target"),
+    }
+    assert dual_goal_out["payload"]["points"][0]["about_entities"] == [
+        "forty accounts by December"
+    ]
 
     # Explicit supersedes must NOT collapse via _find_by_goal_value — both direct AND end-to-end in extract_session_v2
     sup_ref = [{"name": "forty accounts by the end of December", "kind": "core:goal",
@@ -749,11 +763,11 @@ def test_write_path_goal_dedup_renames_refs_preserves_supersedes_and_mints_new(m
     assert {(e["name"], e["kind"]) for e in ws_e2e["payload"]["entities"]} == {("Acme Corp", "core:organization")}
     assert ws_e2e["payload"]["points"][0]["about_entities"] == ["Acme Corp"]
 
-    # Cross-namespace goals (core:goal + ops:goal) sharing identical name resolve to distinct targets
+    # Cross-namespace goals (core:goal + core:target) sharing identical name resolve to distinct targets
     ns_search = {
         "entities": [
             {"id": "g_core", "name": "reach 40 restaurant accounts by December", "kind": "core:goal"},
-            {"id": "g_ops", "name": "onboard 40 accounts before December ends", "kind": "ops:goal"},
+            {"id": "g_ops", "name": "onboard 40 accounts before December ends", "kind": "core:target"},
         ],
         "points": [],
         "events": [],
@@ -762,7 +776,7 @@ def test_write_path_goal_dedup_renames_refs_preserves_supersedes_and_mints_new(m
         {
             "entities": [
                 {"name": "forty accounts by the end of December", "kind": "core:goal"},
-                {"name": "forty accounts by the end of December", "kind": "ops:goal"},
+                {"name": "forty accounts by the end of December", "kind": "core:target"},
             ],
             "points": [{
                 "content": "Both core and ops goals align.",
@@ -776,7 +790,7 @@ def test_write_path_goal_dedup_renames_refs_preserves_supersedes_and_mints_new(m
     _assert_l1_ok(ns_out["payload"])
     assert {(e["name"], e["kind"]) for e in ns_out["payload"]["entities"]} == {
         ("reach 40 restaurant accounts by December", "core:goal"),
-        ("onboard 40 accounts before December ends", "ops:goal"),
+        ("onboard 40 accounts before December ends", "core:target"),
     }
     assert set(ns_out["payload"]["points"][0]["about_entities"]) == {
         "reach 40 restaurant accounts by December",
@@ -1119,18 +1133,18 @@ def test_write_path_goal_dedup_renames_refs_preserves_supersedes_and_mints_new(m
     assert p1a_out["relations"][0]["dst"] == "reach 40 restaurant accounts by December"
     assert p1a_out["stats"]["held_entity_refs_stripped"] == 1
 
-    # Part B: held core:goal beside surviving ops:goal preserves bare kind="goal" slot
+    # Part B: held core:goal beside surviving core:target preserves bare kind="target" slot
     p1b_out = v2.execute_embed(
         {
             "entities": [
                 {"name": "Launch", "kind": "core:goal"},
-                {"name": "Launch", "kind": "ops:goal"},
+                {"name": "Launch", "kind": "core:target"},
             ],
             "points": [{
-                "content": "Ops launch goal survives.",
+                "content": "Target launch goal survives.",
                 "pointKind": "statement",
                 "about_entities": ["Launch"],
-                "slots": {"object": [{"name": "Launch", "kind": "goal"}]},
+                "slots": {"object": [{"name": "Launch", "kind": "target"}]},
             }],
         },
         {"entities": [], "points": [], "events": []},
@@ -1138,10 +1152,10 @@ def test_write_path_goal_dedup_renames_refs_preserves_supersedes_and_mints_new(m
         session_id="s-r6-p1b",
     )
     _assert_l1_ok(p1b_out["payload"])
-    assert {(e["name"], e["kind"]) for e in p1b_out["payload"]["entities"]} == {("Launch", "ops:goal")}
+    assert {(e["name"], e["kind"]) for e in p1b_out["payload"]["entities"]} == {("Launch", "core:target")}
     _p1b_slots = p1b_out["payload"]["points"][0]["slots"]
     assert list(_p1b_slots) == ["object"]
-    assert [(s["name"], s["kind"]) for s in _p1b_slots["object"]] == [("Launch", "goal")]
+    assert [(s["name"], s["kind"]) for s in _p1b_slots["object"]] == [("Launch", "target")]
     assert p1b_out["stats"]["held_entity_refs_stripped"] == 0
 
     # P2: collapsing case/whitespace about_entities variants onto surviving homonym deduplicates cleanly

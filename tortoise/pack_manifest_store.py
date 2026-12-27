@@ -46,13 +46,13 @@ from typing import Any
 
 import yaml
 
+from tortoise import pack_state as _pack_state
 from tortoise.pack_state import (
     _CONFIGURABLE_STATUSES,
     PACK_INSTALL_LABEL,
     _pack_install_lock,
     _resolved_graph_name,
     _target_graph,
-    graph_installed_namespaces,
 )
 
 log = logging.getLogger(__name__)
@@ -829,7 +829,7 @@ def tenant_view(sdk) -> dict:
     # by construction. Cost: the union runs one whole-graph kind scan
     # (measured ~6 ms at 300 nodes); an index on the kind properties, or a
     # cheap data-version signal, is the optimization — correctness first.
-    installed = graph_installed_namespaces(sdk)
+    installed = _pack_state.graph_installed_namespaces(sdk)
     # repr(sorted(...)) is INJECTIVE over the namespace set; a comma-joined
     # string is not (a namespace may contain ',', and the data leg derives
     # namespaces without charset-validating them), and "value is a function

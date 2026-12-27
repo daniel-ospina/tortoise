@@ -37110,11 +37110,11 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # the gate removal; the off-switch lives in _capture_session_impl only).
     from tortoise.commit_idempotency import CommitRecordStore
     from tortoise.commit_schema import (
+        MAX_ENTITIES,
         compile_vocab,
         plan_commit,
         validate_payload_dict,
     )
-    from tortoise.pack_state import graph_installed_namespaces
 
     # [1] Layer-1 (400 class = missing required fields; 422 class = shape +
     # semantic violations with field reasons). The derived payload has NO
@@ -37159,8 +37159,11 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         with the SAME set Layer-1 used — a second ``graph_installed_namespaces``
         call would be a second whole-graph scan AND a second answer.
         """
-        installed = graph_installed_namespaces(sdk)
-        return installed, compile_vocab(installed_namespaces=installed)
+        from tortoise.pack_manifest_store import tenant_view
+        view = tenant_view(sdk)
+        installed = view["installed_namespaces"]
+        return installed, compile_vocab(
+            installed_namespaces=installed, tenant_manifests=view["yaml"])
 
     _gate_ns, _gate_vocab = await _graph_offload(
         _resolve_gate, op="commit_gate_vocab")
@@ -37169,27 +37172,34 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         raise HTTPException(
             status_code=400,
             detail="; ".join(reasons for reasons in result.errors.get("required", [])))
-    if not result.ok or payload is None:
-        detail: dict = {k: list(v) for k, v in result.errors.items()}
-        if result.code:
-            detail["code"] = result.code
-        raise HTTPException(status_code=422, detail=detail)
 
     # ── #5475: the entity-kind refusal, decided BEFORE the write phase ────
-    # Layer-1 does not gate ``entities[].kind`` (#5202), and this door persists
-    # it through the now-gated ``sdk.create_entity``. Refusing there — step 6 of
-    # ``_execute_commit_writes`` — would land the 422 ON TOP OF a half-written
-    # commit (session, sources, points and earlier entities already stored, the
-    # :CommitRecord left `partial`), which is a different promise from every
-    # other 422 on this route (a pre-write Layer-1 rejection). So the same
-    # decision is taken here, on the same approval set, before the first write;
-    # the boundary clause below stays as the last resort for any kind leg this
+    # A kind naming a pack this graph has NOT approved is refused here, on the
+    # same approval set Layer-1 used and BEFORE the Layer-1 vocab 422 — so the
+    # client keeps the actionable Option-A message (which pack, how to install
+    # it) rather than the generic vocab-mismatch one. An APPROVED namespace
+    # whose spelling is off-vocabulary (``core:workItem``, #5202) falls through
+    # to Layer-1's ``entities[].kind`` gate instead. Refusing at the write phase
+    # — step 6 of ``_execute_commit_writes`` — would land the 422 ON TOP OF a
+    # half-written commit (session, sources, points and earlier entities
+    # already stored, the :CommitRecord left `partial`), which is a different
+    # promise from every other 422 on this route (a pre-write rejection). The
+    # boundary clause below stays as the last resort for any kind leg this
     # pre-check does not enumerate.
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
-    for _entity in payload.entities:
-        _prop = ("subjectKind" if _is_subject_kind(_entity.kind)
-                 else "objectKind")
-        _refusal = sdk._unapproved_kind_refusal(_prop, _entity.kind, _gate_ns)
+    _raw_entities = raw.get("entities") if isinstance(raw, dict) else None
+    # Bounded by MAX_ENTITIES: this scan runs BEFORE Layer-1's rejection, so an
+    # over-cap list — already invalid, and refused by Layer-1's own cap 422 —
+    # must not be walked, and each distinct kind is tested once.
+    _bounded = (isinstance(_raw_entities, list)
+                and len(_raw_entities) <= MAX_ENTITIES)
+    _unique_kinds = dict.fromkeys(
+        _kind for _e in (_raw_entities if _bounded else [])
+        if isinstance(_e, dict)
+        and isinstance((_kind := _e.get("kind")), str) and _kind)
+    for _kind in _unique_kinds:
+        _prop = "subjectKind" if _is_subject_kind(_kind) else "objectKind"
+        _refusal = sdk._unapproved_kind_refusal(_prop, _kind, _gate_ns)
         if _refusal is not None:
             raise HTTPException(
                 status_code=422,
@@ -37202,6 +37212,12 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
                     "installed_namespaces": sorted(_refusal.installed or ()),
                 },
             )
+
+    if not result.ok or payload is None:
+        detail: dict = {k: list(v) for k, v in result.errors.items()}
+        if result.code:
+            detail["code"] = result.code
+        raise HTTPException(status_code=422, detail=detail)
 
     # #405 Phase A/B: additive warnings[] ride the 200 (warn-first — the
     # write proceeds). Phase B (wired-but-inactive in prod — no production
