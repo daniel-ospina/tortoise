@@ -400,5 +400,51 @@ def test_nli_confirm_enforces_time_update_veto_and_syncs_neutral_criteria():
     assert q_criteria["contradiction"] and q_criteria["neutral"]
 
 
+class _TwoStepNliModel:
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = list(replies)
+        self.systems: list[str] = []
+
+    def complete(self, system: str, user: str, **kwargs) -> str:
+        self.systems.append(system)
+        return self.replies.pop(0)
+
+
+def test_rule1_keeps_separate_periods_neutral_but_dated_records_contradict():
+    """#17026: Rule 1 keeps independent period-scoped facts neutral (#16427) while
+    differently dated editions of a standing record stay `contradiction`.
+    """
+    for prompt in (llm_choice._SYSTEM_NLI_FAST, llm_choice._SYSTEM_NLI_CONFIRM_REASONED):
+        low = prompt.lower()
+        assert "period-scoped facts from separate time periods" in low
+        assert "fy2024 vs fy2025 revenue" in low and "q1 vs q2 churn" in low
+        assert "dated editions of the same standing record" in low
+        assert "not separate time periods" in low
+
+    cases = [
+        ("The 2024 lease says the licence limit is 20.",
+         "The 2026 lease says the licence limit is 25."),
+        ("The 2024 lease says the office is in Lisbon.",
+         "The 2026 lease now says the office is in Porto."),
+    ]
+    for statement_a, statement_b in cases:
+        model = _TwoStepNliModel([
+            "contradiction",
+            "REASON: Two impersonal lease records disagree on one ongoing slot.\n"
+            "NEWER: NONE\nKIND: implicit_contradiction\nLABEL: contradiction",
+        ])
+        got = llm_choice.ask(
+            f"A: {statement_a}\nB: {statement_b}",
+            list(llm_choice.NLI_OFFERED),
+            model=model,
+            item_id="nli:0",
+        )
+        assert got == "contradiction"
+        assert model.systems == [
+            llm_choice._SYSTEM_NLI_FAST,
+            llm_choice._SYSTEM_NLI_CONFIRM_REASONED,
+        ]
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-v"]))
