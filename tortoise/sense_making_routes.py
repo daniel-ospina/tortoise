@@ -4985,15 +4985,17 @@ async def post_unmerge_entity(
         # Unmerge rewrites the SURVIVOR's aliases/externalIds/merge_history and
         # writes the guard on it too — admit and authorize the survivor BEFORE
         # mutating anything.
-        pre_receipt = get_merge_receipt(
-            g, merged_id=canonical, merge_id=merge_id
+        pre_receipt = (
+            get_merge_receipt(g, merge_id=merge_id)
+            if merge_id is not None
+            else get_merge_receipt(g, merged_id=canonical)
         )
         reverse_target = canonical
         if pre_receipt is not None:
             survivor_pre = str(pre_receipt.get("survivor_id") or "")
             merged_pre = str(pre_receipt.get("merged_id") or "")
             if merged_pre:
-                if merged_pre != canonical and canonical != survivor_pre:
+                if canonical not in (merged_pre, survivor_pre):
                     raise HTTPException(
                         status_code=409,
                         detail=(
