@@ -3662,6 +3662,10 @@ def erase_customer_pii(
         else:
             raise RuntimeError(
                 f"failed to scrub connector {connector_id!r} buffers after CAS retries")
+        sc.connector_sync_admitted_points_delete_by_coordinate(
+            cp, org_id=org_id, external_coordinate=external_coordinate)
+        sc.connector_sync_jobs_scrub(
+            cp, org_id=org_id, scrub=lambda value: _scrub(value, tokens))
 
     # ── surface 5: dead-letter buffer + vector index ──────────────────────
     if dead_letter_buffer is not None:

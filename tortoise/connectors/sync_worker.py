@@ -267,7 +267,7 @@ def build_admission_bundle(
             continue
         seen.add(coordinate)
         if not item.content or not str(item.content).strip():
-            raise SyncPermanentError(f"item_missing_content: {coordinate}")
+            raise SyncPermanentError("item_missing_content")
         idx = len(points)
         src_ref = f"csrc-{idx}"
         pt_ref = f"cpt-{idx}"
@@ -454,6 +454,8 @@ class ConnectorSyncWorker:
             raise ValueError("max_tenant_running must be an int in 1..100")
         if backoff_base_seconds <= 0 or backoff_cap_seconds <= 0:
             raise ValueError("backoff base/cap must be positive")
+        if backoff_cap_seconds > 86400:
+            raise ValueError("backoff_cap_seconds must not exceed 86400")
         if not 0.0 <= backoff_jitter <= 1.0:
             raise ValueError("backoff_jitter must be in 0..1")
         self.worker_id = worker_id or (
@@ -1036,6 +1038,7 @@ class ConnectorSyncWorker:
             coordinate = (item.external_coordinate or "").strip()
             if coordinate in seen:
                 continue
+            seen.add(coordinate)
             if not self._coordinate_admitted(
                 job=job, connector=connector,
                 coordinate=coordinate, logical_key=logical_key,
@@ -1047,7 +1050,6 @@ class ConnectorSyncWorker:
                     coordinate=coordinate)
                 withheld += 1
                 continue
-            seen.add(coordinate)
             kept.append(item)
         if not kept:
             return AdmissionReport(withheld=withheld)
@@ -1104,7 +1106,24 @@ class ConnectorSyncWorker:
         try:
             report = sdk.write_knowledge_batch(
                 bundle, granularity="granular", promotion_policy="gated")
-        except Exception:
+        except Exception as exc:
+            from tortoise.exceptions import BundleValidationError
+
+            if isinstance(exc, BundleValidationError):
+                # Phase-1 validation aborted before any graph write: drop the
+                # pre-recorded ledger rows and dead-letter permanently.
+                for entry in pre_entries:
+                    try:
+                        sc.connector_sync_delete_admitted_point(
+                            self.cp, org_id=org_id,
+                            connector_id=connector_id,
+                            coordinate=entry["coordinate"],
+                            point_id=entry["point_id"])
+                    except Exception:
+                        _logger.warning(
+                            "admission ledger validation cleanup failed "
+                            "job=%s", job.job_id, exc_info=True)
+                raise SyncPermanentError("admission_bundle_invalid") from None
             # KEEP the pre-recorded ledger rows: the write is non-transactional
             # and may have created some pre-minted ids before raising. A never-
             # created id is harmless (delete_knowledge returns False and the row

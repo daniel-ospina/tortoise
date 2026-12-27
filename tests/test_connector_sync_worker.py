@@ -52,6 +52,7 @@ from tortoise.connectors.sync_worker import (
     build_admission_bundle,
     compute_backoff_seconds,
 )
+from tortoise.exceptions import BundleValidationError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 T0 = datetime(2026, 1, 5, 12, 0, 0, tzinfo=UTC)
@@ -1435,6 +1436,7 @@ def test_worker_rejects_invalid_configuration() -> None:
         {"max_tenant_running": 101},
         {"backoff_base_seconds": 0},
         {"backoff_cap_seconds": -1},
+        {"backoff_cap_seconds": 86401},
         {"backoff_jitter": 1.5},
     ]
     for kwargs in bad:
@@ -1490,6 +1492,105 @@ def test_health_reports_latest_dead_letter_error() -> None:
         clock=lambda: T0 + timedelta(seconds=20))
     health = worker.health(org_id=ORG_A, now=T0 + timedelta(seconds=20))
     assert health["by_org"][0]["last_dead_letter_error"] == "aaa newer error"
+
+
+def test_webhook_while_job_running_queues_follow_up_and_keeps_key() -> None:
+    cp = _cp()
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=(), cursor={"page": 1})},
+        clock=lambda: T0,
+    )
+    first = worker.enqueue(ORG_A, CONN_A, trigger="schedule", now=T0)
+    assert first["enqueued"] is True
+    claimed = sc.connector_sync_job_claim(
+        cp, worker_id="other", lease_seconds=60, now=T0.isoformat())
+    assert claimed["claimed"] is True
+    webhook = worker.enqueue(
+        ORG_A, CONN_A, trigger="webhook", idempotency_key="delivery-run",
+        now=T0 + timedelta(seconds=1))
+    assert webhook["enqueued"] is True
+    assert webhook["job_id"] != first["job_id"]
+    dup = worker.enqueue(
+        ORG_A, CONN_A, trigger="webhook", idempotency_key="delivery-run",
+        now=T0 + timedelta(seconds=2))
+    assert dup["enqueued"] is False
+    assert dup["reason"] == "duplicate_idempotency_key"
+    assert dup["job_id"] == webhook["job_id"]
+
+
+def test_validation_failure_dead_letters_without_retry_and_clears_ledger() -> None:
+    cp = _cp()
+
+    class _ValidationFailSDK(_RecordingSDK):
+        def write_knowledge_batch(self, bundle, *, granularity="bulk",
+                                  promotion_policy="gated"):
+            raise BundleValidationError([
+                {"section": "points", "index": 0, "message": "bad item"}
+            ])
+
+    adapter = _StaticAdapter(items=[_item("coord-1")], cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=_ValidationFailSDK(), worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        max_attempts=3,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "dead_letter"
+    assert outcome.error == "SyncPermanentError: admission_bundle_invalid"
+    assert len(adapter.calls) == 1
+    assert cp.tables["connector_sync_admitted_points"] == []
+
+
+def test_duplicate_tombstoned_coordinate_counts_withheld_once() -> None:
+    cp = _cp()
+    canonical = f"synthetic_feed:{CONN_A}"
+    cp.tables.setdefault("connector_erasure_tombstones", []).append({
+        "id": "tomb-dup", "org_id": ORG_A, "connector_id": CONN_A,
+        "logical_source_key": canonical, "external_coordinate": "coord-1",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    })
+    adapter = _StaticAdapter(
+        items=[_item("coord-1"), _item("coord-1")], cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.items_withheld == 1
+    assert outcome.items_admitted == 0
+
+
+def test_erasure_scrubs_queue_ledger_and_job_payloads() -> None:
+    from tortoise.connectors.analytic_base import erase_customer_pii
+
+    cp = _cp()
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=(), cursor={"page": 1})},
+        clock=lambda: T0,
+    )
+    enq = worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    job = _job_rows(cp)[0]
+    job["status"] = "dead_letter"
+    job["last_error"] = "SyncPermanentError: bad coordinate coord-pii"
+    job["result"] = {"note": "coord-pii"}
+    cp.tables.setdefault("connector_sync_admitted_points", []).append({
+        "id": "ledger-1", "job_id": enq["job_id"], "org_id": ORG_A,
+        "connector_id": CONN_A, "external_coordinate": "coord-pii",
+        "point_id": "pt-1", "created_at": T0.isoformat(),
+    })
+    erase_customer_pii(
+        cp, org_id=ORG_A, connector_id=CONN_A,
+        external_coordinate="coord-pii")
+    assert cp.tables["connector_sync_admitted_points"] == []
+    assert "coord-pii" not in (job.get("last_error") or "")
+    assert "coord-pii" not in json.dumps(job.get("result"))
 
 
 def test_coalesced_webhook_key_is_retained_after_active_job_completes() -> None:

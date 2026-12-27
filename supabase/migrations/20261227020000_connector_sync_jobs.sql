@@ -60,11 +60,13 @@ CREATE TABLE IF NOT EXISTS public.connector_sync_jobs (
     CHECK (idempotency_key IS NULL OR idempotency_key <> '')
 );
 
--- One active (queued or running) job per connector: syncs are serialized per
--- connector and a duplicate enqueue coalesces onto the active job.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_connector_sync_jobs_active_connector
+-- Queued-job coalescing scan. Enqueue serializes on the connector row (FOR
+-- UPDATE) and coalesces onto the oldest queued job; a running job may have
+-- already polled, so a new enqueue may queue a follow-up behind it and the
+-- claim query serializes per connector.
+CREATE INDEX IF NOT EXISTS idx_connector_sync_jobs_active_connector
     ON public.connector_sync_jobs(connector_id)
-    WHERE status IN ('queued', 'running');
+    WHERE status = 'queued';
 
 -- Webhook delivery identity: the same delivery never mints a second job.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_connector_sync_jobs_connector_idem
@@ -157,7 +159,7 @@ BEGIN
       FROM public.connectors
      WHERE id = p_connector_id
        AND org_id = p_org_id
-       FOR SHARE;
+       FOR UPDATE;
     IF NOT FOUND THEN
         RETURN jsonb_build_object('enqueued', false, 'reason', 'connector_not_found');
     END IF;
@@ -224,7 +226,9 @@ BEGIN
       FROM public.connector_sync_jobs
      WHERE connector_id = p_connector_id
        AND org_id = p_org_id
-       AND status IN ('queued', 'running');
+       AND status = 'queued'
+     ORDER BY created_at ASC, job_id ASC
+     LIMIT 1;
     IF FOUND THEN
         IF v_key IS NOT NULL THEN
             INSERT INTO public.connector_sync_idempotency_keys (
@@ -420,6 +424,15 @@ BEGIN
                   AND c.config_generation = j.config_generation
                   AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
            )
+           AND j.status = 'queued'
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM public.connector_sync_jobs r
+                WHERE r.connector_id = j.connector_id
+                  AND r.org_id = j.org_id
+                  AND r.status = 'running'
+                  AND (r.locked_until IS NULL OR r.locked_until > p_at)
+           )
            AND (
                SELECT count(*)
                  FROM public.connector_sync_jobs r
@@ -457,6 +470,14 @@ BEGIN
            AND j.available_at <= p_at
            AND c.config_generation = j.config_generation
            AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM public.connector_sync_jobs r
+                WHERE r.connector_id = j.connector_id
+                  AND r.org_id = j.org_id
+                  AND r.status = 'running'
+                  AND (r.locked_until IS NULL OR r.locked_until > p_at)
+           )
          ORDER BY j.available_at ASC, j.created_at ASC, j.job_id ASC
            FOR UPDATE OF j SKIP LOCKED
          LIMIT 1;

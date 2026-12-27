@@ -4010,6 +4010,55 @@ def connector_sync_clear_job_admissions(cp, *, job_id: str) -> dict:
         cp, "clear_connector_sync_job_admissions", {"p_job_id": job_id})
 
 
+def connector_sync_admitted_points_delete_by_coordinate(
+    cp, *, org_id: str, external_coordinate: str,
+) -> int:
+    """Erase admission-ledger rows carrying an erased coordinate."""
+    filters: list[tuple[str, str, object]] = [
+        ("org_id", "eq", org_id),
+        ("external_coordinate", "eq", external_coordinate),
+    ]
+    rows = _cp_rows(cp, "connector_sync_admitted_points",
+                    select=["point_id"], filters=filters)
+    if not rows:
+        return 0
+    _cp_rows(cp, "connector_sync_admitted_points", method="DELETE",
+             filters=filters)
+    return len(rows)
+
+
+def connector_sync_jobs_scrub(cp, *, org_id: str, scrub) -> int:
+    """Scrub erased tokens from queue-job error/result payloads for an org."""
+    rows = _cp_rows(
+        cp, "connector_sync_jobs",
+        select=["job_id", "last_error", "result"],
+        filters=[("org_id", "eq", org_id)],
+    )
+    changed = 0
+    for row in rows:
+        patch: dict[str, object] = {}
+        last_error = row.get("last_error")
+        if isinstance(last_error, str):
+            scrubbed = scrub(last_error)
+            if scrubbed != last_error:
+                patch["last_error"] = scrubbed
+        result = row.get("result")
+        if result is not None:
+            scrubbed = scrub(result)
+            if scrubbed != result:
+                patch["result"] = scrubbed
+        if not patch:
+            continue
+        _cp_rows(
+            cp, "connector_sync_jobs", method="PATCH",
+            filters=[("org_id", "eq", org_id),
+                     ("job_id", "eq", row.get("job_id"))],
+            json_body=patch,
+        )
+        changed += 1
+    return changed
+
+
 def connector_sync_queue_health(cp, *, org_id: str | None = None,
                                 now: str | None = None) -> dict:
     body: dict = {"p_org_id": org_id}

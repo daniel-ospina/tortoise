@@ -30,7 +30,11 @@ SELECT tests.assert(
         'idx_connector_sync_jobs_active_connector',
         'idx_connector_sync_jobs_connector_idem'
       )) = 2,
-  '2639: behavioral unique indexes exist');
+  '2639: behavioral queue indexes exist');
+SELECT tests.assert(
+  EXISTS (SELECT 1 FROM information_schema.tables
+          WHERE table_schema='public' AND table_name='connector_sync_idempotency_keys'),
+  '2639: connector_sync_idempotency_keys table exists');
 
 SELECT tests.assert(
   (SELECT relrowsecurity FROM pg_class WHERE relname='connector_sync_jobs') = true,
@@ -592,15 +596,98 @@ BEGIN
     '2639: ledger empty after clear');
 END $$;
 
+-- ── 11. Running job webhook follow-up, retry, and lease serialization ──
+DO $$
+DECLARE
+  r JSONB;
+  j JSONB;
+  v_conn UUID := 'cc000000-0000-0000-0000-000000000001'::uuid;
+  v_first UUID;
+  v_second UUID;
+  v_token UUID;
+BEGIN
+  INSERT INTO public.organizations (id, name, graph_name)
+  VALUES ('org-c-2639', 'Queue Org C', 'org_c_2639')
+  ON CONFLICT (id) DO NOTHING;
+  INSERT INTO public.connectors (id, org_id, source_type, config, graph_id, config_generation)
+  VALUES (v_conn, 'org-c-2639', 'webhook_follow_up_test', '{}'::jsonb,
+          'graph-c-2639', 1)
+  ON CONFLICT (id) DO NOTHING;
+
+  r := public.enqueue_connector_sync_job(
+    'org-c-2639', v_conn, 'schedule', NULL, 3, '2026-01-05T00:00:00Z'::timestamptz);
+  v_first := (r->>'job_id')::uuid;
+  r := public.claim_connector_sync_job(
+    'worker-c', 60, '2026-01-05T00:00:01Z'::timestamptz, 2,
+    ARRAY['webhook_follow_up_test']);
+  j := r->'job';
+  PERFORM tests.assert((r->>'claimed')::boolean = true, '2639: org-c first job claimed');
+  PERFORM tests.assert((j->>'job_id')::uuid = v_first, '2639: claimed the org-c job');
+  v_token := (j->>'lock_token')::uuid;
+
+  -- A webhook while the job is running creates a queued follow-up (not a
+  -- coalesce onto the already-polled running job) and keeps its delivery key.
+  r := public.enqueue_connector_sync_job(
+    'org-c-2639', v_conn, 'webhook', 'delivery-c', 3,
+    '2026-01-05T00:00:02Z'::timestamptz);
+  PERFORM tests.assert((r->>'enqueued')::boolean = true,
+    '2639: webhook during running enqueues follow-up');
+  v_second := (r->>'job_id')::uuid;
+  PERFORM tests.assert(v_second <> v_first, '2639: follow-up has a new job_id');
+  r := public.enqueue_connector_sync_job(
+    'org-c-2639', v_conn, 'webhook', 'delivery-c', 3,
+    '2026-01-05T00:00:03Z'::timestamptz);
+  PERFORM tests.assert((r->>'reason') = 'duplicate_idempotency_key',
+    '2639: follow-up delivery key deduplicates');
+  PERFORM tests.assert((r->>'job_id')::uuid = v_second,
+    '2639: delivery key resolves to follow-up');
+
+  -- Claim serializes per connector even when tenant cap allows another slot.
+  r := public.claim_connector_sync_job(
+    'worker-c2', 60, '2026-01-05T00:00:04Z'::timestamptz, 2,
+    ARRAY['webhook_follow_up_test']);
+  PERFORM tests.assert((r->>'claimed')::boolean = false,
+    '2639: queued follow-up not claimed while connector running');
+
+  -- Retryable failure requeues even while the follow-up is already queued.
+  r := public.fail_connector_sync_job(
+    'org-c-2639', v_conn, v_first, v_token, 'upstream 503', true, 0,
+    '2026-01-05T00:00:05Z'::timestamptz);
+  PERFORM tests.assert((r->>'failed')::boolean = true,
+    '2639: retryable fail with queued follow-up succeeds');
+  PERFORM tests.assert((r->>'status') = 'queued',
+    '2639: failed running job requeues beside follow-up');
+
+  r := public.claim_connector_sync_job(
+    'worker-c3', 60, '2026-01-05T00:00:06Z'::timestamptz, 2,
+    ARRAY['webhook_follow_up_test']);
+  PERFORM tests.assert((r->>'claimed')::boolean = true,
+    '2639: one of the two queued jobs claimed');
+  r := public.claim_connector_sync_job(
+    'worker-c4', 60, '2026-01-05T00:00:07Z'::timestamptz, 2,
+    ARRAY['webhook_follow_up_test']);
+  PERFORM tests.assert((r->>'claimed')::boolean = false,
+    '2639: second queued job not claimed while first running');
+
+  -- Lease expiry requeues the running job beside the other queued job.
+  r := public.claim_connector_sync_job(
+    'worker-c5', 60, '2026-01-05T00:01:10Z'::timestamptz, 2,
+    ARRAY['webhook_follow_up_test']);
+  PERFORM tests.assert((r->>'claimed')::boolean = true,
+    '2639: expired lease requeued beside queued follow-up and reclaimed');
+END $$;
+
 -- ── Cleanup ─────────────────────────────────────────────────────────────────
 DELETE FROM public.connector_sync_jobs
- WHERE org_id IN ('org-a-2639', 'org-b-2639');
+ WHERE org_id IN ('org-a-2639', 'org-b-2639', 'org-c-2639');
 DELETE FROM public.connectors
  WHERE id IN (
    'aa000000-0000-0000-0000-000000000001'::uuid,
    'aa000000-0000-0000-0000-000000000002'::uuid,
    'aa000000-0000-0000-0000-000000000003'::uuid,
    'aa000000-0000-0000-0000-000000000004'::uuid,
-   'bb000000-0000-0000-0000-000000000001'::uuid
+   'bb000000-0000-0000-0000-000000000001'::uuid,
+   'cc000000-0000-0000-0000-000000000001'::uuid
  );
-DELETE FROM public.organizations WHERE id IN ('org-a-2639', 'org-b-2639');
+DELETE FROM public.organizations
+ WHERE id IN ('org-a-2639', 'org-b-2639', 'org-c-2639');

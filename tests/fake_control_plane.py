@@ -864,7 +864,7 @@ class FakeControlPlane:
                 (j for j in jobs
                  if j.get("org_id") == org_id
                  and str(j.get("connector_id")) == str(connector_id)
-                 and j.get("status") in ("queued", "running")),
+                 and j.get("status") == "queued"),
                 None,
             )
             if active is not None:
@@ -1026,6 +1026,16 @@ class FakeControlPlane:
                 )
                 picked = None
                 for j in candidates:
+                    has_running = any(
+                        r.get("org_id") == org_id
+                        and str(r.get("connector_id")) == str(j.get("connector_id"))
+                        and r.get("status") == "running"
+                        and (r.get("locked_until") is None
+                             or _as_dt(r.get("locked_until")) > now)
+                        for r in jobs
+                    )
+                    if has_running:
+                        continue
                     c = find_conn(org_id, j.get("connector_id"))
                     if c is not None and gen_of(c) == int(j.get("config_generation") or 0):
                         picked = j
