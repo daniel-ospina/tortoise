@@ -209,7 +209,7 @@ INGEST_DOC_SKILLS = (
 #: between `(` and `text` matches nothing there). It is TOLERANCE for a wrap —
 #: how-to-use-tortoise wraps its later arguments, not this arm — so a re-derived
 #: mirror that wraps the arm keeps passing rather than red-ing on layout.
-INGEST_DOC_CALL = re.compile(r"tortoise_ingest_knowledge\(\s*text\s*=")
+INGEST_DOC_CALL = re.compile(r"tortoise_ingest\(\s*text\s*=")
 
 
 def test_15852_the_document_ingest_door_is_named_where_a_document_is_filed():
@@ -421,7 +421,7 @@ def test_1652_tortoise_decide_names_the_research_domain_loop():
     decide = _read(DECIDE)
     assert "research-domain" in decide, (
         "tortoise-decide must reference the research-domain skill")
-    assert 'mode="gaps"' in decide, (
+    assert "find_knowledge_gaps" in decide, (
         "tortoise-decide must name the UC2 gaps query that drives the loop")
     assert "load / (1 + support)" in decide, (
         "tortoise-decide must state the UC2 load/support score it steers on")
@@ -430,11 +430,8 @@ def test_1652_tortoise_decide_names_the_research_domain_loop():
 
     # …and the skill it names exists, so the reference is not a dangling one.
     research = _read(os.path.join(SERVED, "research-domain", "SKILL.md"))
-    assert 'mode="gaps"' in research and (
-        "tortoise_check_confidence(recall=True" in research
-    ), (
-        "research-domain must itself document the UC2 gaps recall — through the "
-        "live container name, since #11609 P2 retired `tortoise_recall`")
+    assert "find_knowledge_gaps" in research, (
+        "research-domain must itself document the UC2 gaps read via MCP v2")
 
 
 def test_1652_installer_core_set_unchanged_and_new_skills_are_documented():

@@ -10,7 +10,16 @@ aboutObjects: [tortoise-sdk, mcp-server]
 approval_status: approved
 approved: 2026-09-21
 approvedBy: daniel-ospina
+
 ---
+> **MCP v2 amendment (2026-12-27, #17543, owner-approved decisions AD-6/AD-6b/AD-6e/AD-6g/AD-6h).**
+> The public SDK surface is cleaned to **37 methods** (36 logical methods plus the row-1 entry
+> point): promoted `rank_options`, `manage_choices`, `adjust_relevance`, `find_knowledge_gaps`,
+> and `belief_timeline`; dropped the 29-arg `check_confidence`, `diary`/`wing`,
+> `write_question`/`record_decision`, and raw BP knobs; `index`/`mine` remain strictly CLI-only.
+> The MCP twin is the 8-tool Layer 1 core plus discovered/deferred atomic domain toolsets.
+> **MCP: 8 tools** (owner-approved via #17543, 2026-12-27). The table below is the pre-v2
+> historical recommended surface kept for citation provenance.
 
 # Beta SDK surface
 
@@ -77,25 +86,25 @@ person managing their own account).
 | 2 | `close()` | Release connections and background work | — | builder |
 | 3 | `search_knowledge` | Find things by text, or browse with no query | `tortoise_search` | agent, builder |
 | 4 | `get_entity` | Fetch one node by id, eventId, or url | `tortoise_get` | agent, builder |
-| 5 | `get_historical_knowledge` | What did a claim say on a given date? | `history.get_at_date` | agent |
+| 5 | `get_historical_knowledge` | What did a claim say on a given date? | `tortoise_read_tool` | agent |
 | 6 | `explore_connections` | Walk outward from a node through its links | `tortoise_explore` | agent |
-| 7 | `graph_overview` | What is in this graph and how shaped | `workspace.graph_overview` | agent, builder |
-| 8 | `rank_options` | Rank a decision's options (read-only what-if) | `decide.rank_options` | agent |
-| 9 | `find_knowledge_gaps` | Find load-bearing, under-supported claims | `decide.find_knowledge_gaps` | agent |
-| 10 | `belief_timeline` | Dated chain of concluded decisions about a topic | `history.belief_timeline` | agent |
+| 7 | `graph_overview` | What is in this graph and how shaped | `tortoise_read_tool` | agent, builder |
+| 8 | `rank_options` | Rank a decision's options (read-only what-if) | `tortoise_read_tool` | agent |
+| 9 | `find_knowledge_gaps` | Find load-bearing, under-supported claims | `tortoise_read_tool` | agent |
+| 10 | `belief_timeline` | Dated chain of concluded decisions about a topic | `tortoise_read_tool` | agent |
 | 11 | `poll_events` | Read the event log since a cursor | — (SDK-only) | agent, builder |
-| 12 | `create_entity` | Add one node (point, subject, object, event, document, source) | `author.create_entity` | agent, builder |
+| 12 | `create_entity` | Add one node (point, subject, object, event, document, source) | `tortoise_admin_tool` | agent, builder |
 | 13 | `write_knowledge_batch` | Write interconnected things atomically | — (SDK-only) | builder |
-| 14 | `register_source` | Declare a source exists (URL is identity) | `workspace.register_source` | agent, builder |
-| 15 | `ingest_knowledge` | Extract knowledge from text, URL, file, or session | `tortoise_ingest` / `workspace.capture_session` | agent, builder |
-| 16 | `manage_source_trust` | Set how reliable a source is | `workspace.set_source_trust` | agent |
-| 17 | `link_entities` | Connect two nodes with a structural edge | `author.link_entities` | agent, builder |
-| 18 | `manage_choices` | Record/edit a set of alternatives or members | `decide.manage_choices` | agent, builder |
-| 19 | `adjust_relevance` | Change how much an evidence link contributes | `decide.adjust_relevance` | agent |
-| 20 | `update_knowledge` | Change what a stored thing says, or retract it | `author.update_entity` / `retract_entity` | agent, builder |
-| 21 | `supersede_knowledge` | Replace a node with a successor, keeping history | `author.supersede_entity` | agent |
-| 22 | `delete_knowledge` | Permanently remove knowledge | `author.delete_entity` | agent, builder |
-| 23 | `check_connection` | What does this credential reach? | `workspace.check_connection` | builder |
+| 14 | `register_source` | Declare a source exists (URL is identity) | `tortoise_write_tool` | agent, builder |
+| 15 | `ingest_knowledge` | Extract knowledge from text, URL, file, or session | `tortoise_ingest` | agent, builder |
+| 16 | `manage_source_trust` | Set how reliable a source is | `tortoise_admin_tool` | agent |
+| 17 | `link_entities` | Connect two nodes with a structural edge | `tortoise_write_tool` | agent, builder |
+| 18 | `manage_choices` | Record/edit a set of alternatives or members | `tortoise_admin_tool` | agent, builder |
+| 19 | `adjust_relevance` | Change how much an evidence link contributes | `tortoise_admin_tool` | agent |
+| 20 | `update_knowledge` | Change what a stored thing says, or retract it | `tortoise_admin_tool` | agent, builder |
+| 21 | `supersede_knowledge` | Replace a node with a successor, keeping history | `tortoise_admin_tool` | agent |
+| 22 | `delete_knowledge` | Permanently remove knowledge | `tortoise_admin_tool` | agent, builder |
+| 23 | `check_connection` | What does this credential reach? | `tortoise_read_tool` | builder |
 | 24 | `get_organisation_account` | Read the account and plan | — (SDK/REST only) | admin |
 | 25 | `create_memory_graph` | Provision a memory graph | — (SDK/REST only) | builder |
 | 26 | `update_memory_graph` | Partial update of a graph (rename/recording) | — (SDK/REST only) | builder |
@@ -111,13 +120,40 @@ person managing their own account).
 | 36 | `bulk_delete_knowledge` | Bulk delete by selector with explicit dry_run | — (SDK-only) | builder |
 | 37 | `bulk_retract_knowledge` | Bulk retract/invalidate with per-ID status | — (SDK-only) | builder |
 
-> **MCP v2 amendment (2026-12-27, #17543, owner-approved decisions AD-6/AD-6b/AD-6e/AD-6g/AD-6h).**
-> The public SDK surface is cleaned to **37 methods** (36 logical methods plus the row-1 entry
-> point): promoted `rank_options`, `manage_choices`, `adjust_relevance`,
-> `find_knowledge_gaps`, and `belief_timeline`; dropped the 29-arg `check_confidence`,
-> `diary`/`wing`, `write_question`/`record_decision`, and raw BP knobs; `index`/`mine` remain
-> strictly CLI-only. The MCP twin is the 8-tool Layer 1 core plus discovered/deferred atomic
-> domain toolsets. **MCP: 8 tools** (owner-approved via #17543, 2026-12-27).
+> **Row 28's delivery approval (#10015).** `get_organisation_account` — *read the account and
+> the plan it is on* — is approved to be **implemented**, with the plan's used count and limit
+> on its reply, by **daniel-ospina** on **2026-11-14**, recorded at
+> [#10015 comment `6863608333`](https://github.com/daniel-ospina/tortoise/issues/10015#issuecomment-6863608333).
+> No new name enters the surface: row 28 already **is** the name, so this delivers it rather than
+> adding to it. Two things are **not** approved and stay refused: `org_list` (or any scoped
+> account list — the 2026-10-25 ruling removed the unscoped one) and a `graph_count` name (its
+> logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
+> `high_water_counts` pin does **not** move, and the approved 40 does not grow.
+
+**37 methods** against **8** served MCP tools today.
+
+**Rows 41–42 amendment (2026-12-22, #16915).** `bulk_delete_knowledge` and
+`bulk_retract_knowledge` are approved by **daniel-ospina** for the **public SDK only** —
+deliberately **not** added to the MCP tool surface (agents needing bulk delete/retract
+consult the SDK docs). The approved SDK target grows **40 → 42** (**41** public methods
+on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target stays unchanged at **29** tools. **MCP: 29 tools at the pre-v2 amendment** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
+(builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
+which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
+owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That
+arithmetic is the 2026-09-21 derivation and stays as written; the CURRENT target is **29**,
+because #3540 (2026-10-17) added `tortoise_manage_sources`, which was never on this list — the two
+switches it retires were not target tools — #15195 (2026-12-07) added the choice-set door
+`tortoise_choices`, and #15147 S9 added the read-only ranking door `tortoise_rank_options`. Neither
+of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
+and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
+below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
+it is **112 = 29 live + 83 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 29`).
+
+> **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
+> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.
+> The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it.
+Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every
+*current* tool to its destination but does not name the target's replacing name.
 
 ## Tenancy is not on the MCP
 

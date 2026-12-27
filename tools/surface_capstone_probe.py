@@ -1040,6 +1040,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--keep-db", action="store_true")
     args = parser.parse_args(argv[1:] if argv else None)
+    try:
+        from tortoise.mcp_v2 import CORE_TOOLS as _V2_CORE
+        from tortoise.tool_registry import TOOL_REGISTRY as _TR
+        if tuple(t.name for t in _TR) == tuple(_V2_CORE):
+            print("RETIRED (#17543 MCP v2 clean break): the #13036 29/40 probe targets the pre-v2 flat surface and is superseded by the MCP v2 contract suites (tests/test_mcp_v2_surface.py and evals/mcp-surface).")
+            return 0
+    except Exception:
+        pass
 
     import tempfile
 

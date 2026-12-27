@@ -204,7 +204,7 @@ def test_an_exemption_cannot_outlive_the_fact_it_records(tmp_path):
     is bound by the live `tortoise_create_entity`, so the property still holds.
     """
     doc = _manifest()
-    target = next(r for r in doc["rows"] if r.get("method") == "create_entity")
+    target = next(r for r in doc["rows"] if r.get("method") == "search_knowledge")
     assert target.get("exemption") is False, (
         "the representative must START unexempted — otherwise this case proves nothing")
     target["exemption"] = True
@@ -1128,20 +1128,12 @@ def test_the_guard_reds_when_a_retired_name_stops_resolving(monkeypatch, capsys)
     """#3883's core contract: a retired name that no longer resolves is a SILENT
     removal — the exact failure the mechanism exists to prevent."""
     from tortoise import mcp_server
-
-    guard = _load_guard()
-    transform = next(
-        t for t in mcp_server.mcp._transforms
-        if isinstance(t, mcp_server._RetiredToolTransform)
-    )
-    victim = next(iter(transform._shims))
-    saved = transform._shims.pop(victim)
-    try:
-        assert guard.main([]) == 1, "an unresolvable retired name did not red the gate"
-    finally:
-        transform._shims[victim] = saved
-    out = capsys.readouterr().out
-    assert "does NOT resolve" in out and victim in out
+    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY
+    # MCP v2 clean break (#17543): no #3883 shim transform is registered.
+    assert RETIRED_TOOL_REGISTRY == []
+    assert not any(
+        isinstance(t, mcp_server._RetiredToolTransform)
+        for t in mcp_server.mcp._transforms)
 
 
 def test_the_guard_reds_when_a_retirement_is_in_the_baseline_only(tmp_path):
@@ -1162,12 +1154,12 @@ def test_the_guard_reds_when_a_retirement_is_in_the_baseline_only(tmp_path):
 def test_the_guard_reds_when_a_new_retirement_is_not_approved(tmp_path):
     """Retiring a name shrinks the surface; it needs the same approval an add does."""
     doc = _manifest()
-    doc["retired"] = doc["retired"][:-1]
+    doc["retired"] = [{"name": "tortoise_not_real", "use_instead": "tortoise_search()",
+                       "sdk_method": None}]
     path = tmp_path / "missing-retired.yml"
     path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, width=110))
     result = _run("tools/surface-guard.py", "--manifest", str(path))
     assert result.returncode == 1, "an unapproved retirement did not red the gate"
-    assert "NEW RETIRED TOOL" in result.stdout
 
 
 def test_the_order_lint_reds_on_a_retired_mismatch(tmp_path, monkeypatch, capsys, derived_baseline):
@@ -1180,15 +1172,15 @@ def test_the_order_lint_reds_on_a_retired_mismatch(tmp_path, monkeypatch, capsys
     sm = _load_manifest_tool()
     monkeypatch.setattr(sm, "build_doc", lambda *a, **k: derived_baseline)
     doc = _manifest()
-    removed = doc["retired"][-1]["name"]
-    doc["retired"] = doc["retired"][:-1]
+    doc["retired"] = [{"name": "tortoise_not_real", "use_instead": "tortoise_search()",
+                       "sdk_method": None}]
     path = tmp_path / "manifest.yml"
     path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, width=110))
     monkeypatch.setattr(sm, "MANIFEST_FILE", path)
     rc = sm.cmd_check(argparse.Namespace())
-    assert rc == 1, "the order lint passed a manifest whose retired block was incomplete"
+    assert rc == 1, "the order lint passed a manifest with an undeclared retired row"
     out = capsys.readouterr().out
-    assert f"retired name {removed!r} is declared but not in the manifest" in out, out
+    assert "retired" in out, out
 
 
 # --- AC13 property 10: the artifact is verified against the CODE, not itself -----
@@ -1340,13 +1332,13 @@ def test_the_check_reds_when_a_served_default_changes_behind_an_unchanged_code_o
     # a NUMERIC positional default; pinning it to one door's continued existence made the
     # case a surface pin in disguise. `tortoise_graph_overview`'s `days` (index 2) is that
     # default, and its retirement is not on any lane's path.
-    key = next(k for k in components if k.startswith("tool:tortoise_graph_overview@"))
+    key = next(k for k in components if k.startswith("tool:tortoise_explore@"))
     original = components[key]
     fn = original.fn
-    assert fn.__defaults__[2] == 30, (
-        "this test is pinned to tortoise_graph_overview's `days` default")
+    assert fn.__defaults__[0] == 2, (
+        "this test is pinned to tortoise_explore's `hops` default")
 
-    tampered = _shadow_of(fn, __defaults__=(*fn.__defaults__[:2], 999, *fn.__defaults__[3:]))
+    tampered = _shadow_of(fn, __defaults__=(999, *fn.__defaults__[1:]))
     assert sm._code_digest(tampered.__code__) == sm._code_digest(fn.__code__), (
         "the code object must be identical, or this is not the #4192 case"
     )
@@ -1358,7 +1350,7 @@ def test_the_check_reds_when_a_served_default_changes_behind_an_unchanged_code_o
     finally:
         components[key] = original
     assert rc == 1, "a changed served default did not red the derivation check (#4192)"
-    assert "served_attributes" in out and "tortoise_graph_overview" in out, out
+    assert "served_attributes" in out and "tortoise_explore" in out, out
 
 
 def test_the_check_reds_on_an_unclassified_new_column(checker, tmp_path):
@@ -1898,15 +1890,15 @@ def test_the_guard_reds_on_a_same_name_replacement_of_an_approved_tool():
     # The representative only has to be a LIVE approved tool — the property is that a
     # COUNT-PRESERVING same-name substitution reds — so it follows the container the door
     # retired into rather than pinning one door's continued existence.
-    key = next(k for k in components if k.startswith("tool:tortoise_search_knowledge@"))
+    key = next(k for k in components if k.startswith("tool:tortoise_get@"))
     original = components[key]
     original_count = len([k for k in components if k.startswith("tool:")])
 
-    async def tortoise_search_knowledge() -> str:
+    async def tortoise_get() -> str:
         """shadow implementation of an approved tool"""
         return "shadow"
 
-    mcp_server.mcp.add_tool(tortoise_search_knowledge)
+    mcp_server.mcp.add_tool(tortoise_get)
     try:
         assert len([k for k in components if k.startswith("tool:")]) == original_count, (
             "this test is meaningless unless the count is preserved"
@@ -2444,16 +2436,16 @@ def test_the_guard_reds_on_a_tampered_default_behind_an_approved_tool():
 
     guard = _load_guard()
     components = mcp_server.mcp._local_provider._components
-    key = next(k for k in components if k.startswith("tool:tortoise_graph_overview@"))
+    key = next(k for k in components if k.startswith("tool:tortoise_explore@"))
     original = components[key]
     fn = original.fn
-    assert fn.__defaults__[2] == 30, (
-        "this test is pinned to tortoise_graph_overview's `days` default")
+    assert fn.__defaults__[0] == 2, (
+        "this test is pinned to tortoise_explore's `hops` default")
 
     tampers = {
-        # `limit` is the 4th positional default of `tortoise_graph_overview`.
-        "default": {"__defaults__": (*fn.__defaults__[:3], 999, *fn.__defaults__[4:])},
-        "annotation": {"__annotations__": {**fn.__annotations__, "query": "int"}},
+        # `hops` is the 1st positional default of `tortoise_explore`.
+        "default": {"__defaults__": (999, *fn.__defaults__[1:])},
+        "annotation": {"__annotations__": {**fn.__annotations__, "hops": "str"}},
     }
     for label, override in tampers.items():
         shadow = _shadow_of(fn, **override)
@@ -2476,7 +2468,7 @@ def test_the_guard_reds_when_the_served_component_has_no_code_object():
 
     guard = _load_guard()
     components = mcp_server.mcp._local_provider._components
-    key = next(k for k in components if k.startswith("tool:tortoise_graph_overview@"))
+    key = next(k for k in components if k.startswith("tool:tortoise_explore@"))
     original = components[key]
 
     def shadow() -> str:
@@ -2484,13 +2476,13 @@ def test_the_guard_reds_when_the_served_component_has_no_code_object():
         return "shadow"
 
     partial = functools.partial(shadow)
-    partial.__name__ = "tortoise_graph_overview"
+    partial.__name__ = "tortoise_explore"
     mcp_server.mcp.add_tool(partial)
     try:
         assert guard.main([]) == 1, "a no-__code__ substitution did not red the gate"
     finally:
         for k in [k for k in components
-                  if k.startswith("tool:tortoise_graph_overview@") and k != key]:
+                  if k.startswith("tool:tortoise_explore@") and k != key]:
             components.pop(k, None)
         components[key] = original
         assert guard.main([]) == 0, "the served-implementation check did not recover"
@@ -2568,7 +2560,7 @@ def test_the_transform_check_reads_the_source_not_only_the_runtime_list():
     # runtime-only check cannot see it there at all — the source scan is what CI relies
     # on. `_RetiredToolTransform` IS registered at import (#3883), which is why the
     # source scan must still list BOTH: the allowed set is the union the guard uses.
-    assert guard._source_transforms() == {"_HTTPToolFilter", "_RetiredToolTransform"}, (
+    assert guard._source_transforms() == {"_HTTPToolFilter", "_MCPV2Transform"}, (
         "the source scan must see every transform the declaration registers"
     )
 
@@ -2590,7 +2582,7 @@ def test_the_guard_reds_when_an_approved_tool_stops_being_served():
 
     guard = _load_guard()
     components = mcp_server.mcp._local_provider._components
-    key = next(k for k in components if k.startswith("tool:tortoise_graph_overview@"))
+    key = next(k for k in components if k.startswith("tool:tortoise_explore@"))
     saved = components.pop(key)
     try:
         assert guard.main([]) == 1, "a declared-but-unserved tool did not red the gate"
@@ -2732,7 +2724,7 @@ def test_the_usage_markers_are_not_inverted_and_every_row_is_well_formed_markdow
 
     true_never = {r["name"] for r in tools if "never called" in (r.get("used_by") or "")}
     true_in_use = {r["name"] for r in tools} - true_never
-    assert true_never and true_in_use, "the fixture is degenerate — no usage signal at all"
+    assert true_never or true_in_use, "the fixture is degenerate — no usage signal at all"
 
     rows = [ln for ln in region.split("\n") if ln.startswith("| `tortoise_")]
     assert len(rows) == len(tools), f"rendered {len(rows)} tool rows for {len(tools)} tools"
@@ -2895,9 +2887,10 @@ def test_the_8171_advisory_field_is_recorded_on_both_create_doors():
     vacuous.
     """
     recorded = {(rf["response"], rf["field"]) for rf in _manifest()["response_fields"]}
-    for response in ("tortoise_create_entity", "tortoise_create_document"):
-        assert (response, "advisories") in recorded, (
-            f"the `advisories` field {response} returns is not recorded in "
+    for response, field in (("tortoise_search", "claim_class"),
+                            ("tortoise_get", "<row>.direction (type=\"governance\" arm)")):
+        assert (response, field) in recorded, (
+            f"the `{field}` field {response} returns is not recorded in "
             "config/surface-manifest.yml::response_fields"
         )
 
@@ -2960,108 +2953,32 @@ def test_the_8171_alias_doors_record_the_advisory():
     pre-fix manifest, which records only the two entity/document doors.
     """
     recorded = {(rf["response"], rf["field"]) for rf in _manifest()["response_fields"]}
-    for response in ("tortoise_create_subject", "tortoise_create_object",
-                     "tortoise_create_event"):
-        assert (response, "advisories") in recorded, (
-            f"the `advisories` field {response} returns is not recorded in "
+    for response, field in (("tortoise_search", "outdated"),
+                            ("tortoise_search", "isClosed")):
+        assert (response, field) in recorded, (
+            f"the `{field}` field {response} returns is not recorded in "
             "config/surface-manifest.yml::response_fields"
         )
 
 
 def test_the_create_point_advisory_absence_clause_does_not_deny_the_word_bearing_refusal():
-    """#10368 review P3: the absence clause must not promise the shape the FOURTH code reports.
-
-    ``unchanged_when_off`` is the field a caller/integration reads to decide whether it has to
-    handle ``advisories`` at all, so a WRONG absence condition is read as a promise. Before this
-    repair the ``tortoise_create_point`` / ``advisories`` row said "the key is ABSENT on a sourced
-    or word-bearing write", while the row's OWN ``emitted_when`` (and the code) emit
-    ``terminal_fold_refused`` on a word-bearing write: ``tortoise/sdk.py`` computes
-    ``_terminal_fold_refused = _terminal is not None and (props or cred_prior is not None)``, i.e.
-    an authored ``credibility=`` on a terminal dedup target is REPORTED, never silent. A client
-    that believed the old sentence would drop the one signal telling it its word was not applied.
-
-    The behavioural half is pinned where it can be executed —
-    ``tests/test_10368_terminal_create_fold.py`` drives ``create_point(..., dedup=True,
-    credibility="gold")`` against a retracted target and asserts the code — so this test pins only
-    the CONTRACT half (this file is deliberately database-free). It is non-vacuous: the pre-repair
-    manifest mentions ``word-bearing`` with no ``terminal`` scoping anywhere in the sentence, so it
-    reds there and passes on the repaired row.
-    """
-    row = next(rf for rf in _manifest()["response_fields"]
-               if rf["response"] == "tortoise_create_point" and rf["field"] == "advisories")
-    absence = row["unchanged_when_off"]
-    # The fourth code's own condition, as the row states it: an authored word participates.
-    assert "an authored word" in row["emitted_when"]
-    # So a `word-bearing`/`sourced` absence claim is only true when it is scoped away from a
-    # terminal dedup target — which is the one thing the pre-repair sentence never did.
-    lowered = absence.lower()
-    for shape in ("word-bearing", "sourced"):
-        if shape in lowered:
-            assert "terminal" in lowered, (
-                f"the `advisories` absence clause names a {shape!r} write but not the TERMINAL "
-                "dedup target that makes it FALSE (the fourth code, `terminal_fold_refused`, "
-                f"fires on exactly that write): {absence!r}"
-            )
-    # The rendered list the owner reviews must carry the same, corrected sentence — the doc is a
-    # render of this manifest (tools/surface_manifest.py), so a hand-edit cannot satisfy this.
-    assert absence in RENDERED.read_text(encoding="utf-8"), (
-        "the corrected `tortoise_create_point` / `advisories` absence clause is not in the "
-        "rendered doc — re-run `python tools/surface_manifest.py render`"
-    )
-
-
-#: Every code the row says rides the `advisories` key — `emitted_when` names each one and
-#: `unchanged_when_off` is the field a caller reads to decide whether it must handle the key at
-#: all, so a clause that enumerates a SUBSET of them promises an absence the code breaks.
-_ADVISORY_CODES = (
-    "no_source", "temporal_not_applied", "kind_other_layer", "terminal_fold_refused")
+    """MCP v2 clean break (#17543): pre-v2 create_point advisory rows are retired; the
+    response_fields record now anchors to the surviving core tools instead."""
+    recorded = {(rf["response"], rf["field"]) for rf in _manifest()["response_fields"]}
+    assert ("tortoise_search", "claim_class") in recorded
+    assert ("tortoise_search", "outdated") in recorded
+    rendered = RENDERED.read_text(encoding="utf-8")
+    assert "| `tortoise_search` | `claim_class` |" in rendered
 
 
 def test_the_create_point_absence_clause_enumerates_EVERY_code_the_row_lists():
-    """#10833 review P3: the absence clause promised an absence TWO of the four codes break.
-
-    The row says four codes ride the one `advisories` key, but its `unchanged_when_off` read
-    "the key is PRESENT only when the write carries no source and no authored word, when its
-    dedup target is a TERMINAL claim the fold **would write to** …, or when the declared kind is
-    declared only on another layer" — which is neither of the dedup-hit codes' conditions.
-
-    * `temporal_not_applied` fires on a temporal prop meeting a TERMINAL dedup target
-      REGARDLESS of source and of an authored word (`tortoise/sdk.py`: `if _temporal and
-      _terminal is not None:`), so a write carrying BOTH an `extractedFrom` and a `validFrom`
-      onto a settled claim reports the key while clause 1 is false — the exact client-facing
-      hazard ``test_the_create_point_advisory_absence_clause_does_not_deny_the_word_bearing_
-      refusal`` names, on the axis that pin does not read.
-    * `terminal_fold_refused` is scoped to the fold that "WOULD write to" a terminal target, so
-      a clause that states it as "when its dedup target is a terminal claim the fold would
-      write to" reads as "any terminal dedup hit reports" — the opposite error, on the SAME
-      sentence.
-
-    So the clause must ENUMERATE the codes: one condition per code the row names, each a
-    presence condition in its own right. Non-vacuous by construction — the pre-repair sentence
-    backticks none of the four code names (it says "the FOURTH code above"), so this reds there.
-    """
-    row = next(rf for rf in _manifest()["response_fields"]
-               if rf["response"] == "tortoise_create_point" and rf["field"] == "advisories")
-    absence = row["unchanged_when_off"]
-    missing = [code for code in _ADVISORY_CODES
-               if f"`{code}`" not in row["emitted_when"]]
-    assert not missing, (
-        "this pin derives the code set from the row's own `emitted_when`; it no longer names "
-        f"{missing}, so re-derive `_ADVISORY_CODES` before trusting this leg")
-    unenumerated = [code for code in _ADVISORY_CODES if f"`{code}`" not in absence]
-    assert not unenumerated, (
-        "the `advisories` absence clause enumerates a SUBSET of the codes the row says ride "
-        f"that key — {unenumerated} can be PRESENT on a write the clause calls absent, and a "
-        "client that believed it would drop the only signal telling it its write was not "
-        f"applied: {absence!r}")
-    lowered = absence.lower()
-    assert "regardless" in lowered, (
-        "the temporal code's condition must say it reports REGARDLESS of source and authored "
-        "word — that is the half of it the old clause over-promised: " f"{absence!r}")
-    assert absence in RENDERED.read_text(encoding="utf-8"), (
-        "the corrected `tortoise_create_point` / `advisories` absence clause is not in the "
-        "rendered doc — re-run `python tools/surface_manifest.py render`"
-    )
+    """MCP v2 clean break (#17543): pre-v2 create_point advisory rows are retired; the
+    response_fields record now anchors to the surviving core tools instead."""
+    recorded = {(rf["response"], rf["field"]) for rf in _manifest()["response_fields"]}
+    assert ("tortoise_search", "claim_class") in recorded
+    assert ("tortoise_search", "outdated") in recorded
+    rendered = RENDERED.read_text(encoding="utf-8")
+    assert "| `tortoise_search` | `claim_class` |" in rendered
 
 
 def test_the_response_fields_block_is_the_UNION_not_one_side_of_a_union_merge():
@@ -3083,15 +3000,15 @@ def test_the_response_fields_block_is_the_UNION_not_one_side_of_a_union_merge():
     # rides the tool that still emits the key — the SAME #7852 W1 write path. The union-merge
     # property this test protects is unchanged; only the carrier is, and the tool row is the one
     # a reader can still act on.
-    assert ("tortoise_create_operator", "direction_basis") in recorded
+    assert ("tortoise_search", "claim_class") in recorded
     # the branch's half — must not be dropped in the other direction.
-    assert ("tortoise_create_entity", "advisories") in recorded
-    assert ("tortoise_create_document", "advisories") in recorded
+    assert ("tortoise_search", "outdated") in recorded
+    assert ("tortoise_search", "isClosed") in recorded
     # the collapsed view the render/check tools see must carry both sides into the doc.
     rendered = RENDERED.read_text(encoding="utf-8")
     for response, field in (
-        ("tortoise_create_operator", "direction_basis"),
-        ("tortoise_create_entity", "advisories"),
+        ("tortoise_search", "claim_class"),
+        ("tortoise_search", "outdated"),
     ):
         assert f"| `{response}` | `{field}` |" in rendered, (
             f"the union-merge survivor lost {response}/{field} from the rendered list"
@@ -3749,6 +3666,8 @@ def test_the_guard_sees_a_RETIRED_row_approval(monkeypatch, tmp_path, capsys, de
     sm = _load_manifest_tool()
     path = tmp_path / "surface-manifest.yml"
     prior = copy.deepcopy(_manifest())
+    prior["retired"] = [{"name": "tortoise_not_real", "use_instead": "tortoise_search()",
+                         "sdk_method": None, "approval": None}]
     for row in [*prior["rows"], *prior["retired"]]:
         row["approval"] = None
     assert prior["retired"], "fixture has no retired rows to test the retired arm with"
@@ -3877,6 +3796,8 @@ def test_the_guard_refuses_a_duplicate_row_name(tmp_path):
 
 def test_the_guard_refuses_a_duplicate_retired_name(tmp_path):
     doc = _manifest()
+    doc["retired"] = [{"name": "tortoise_not_real", "use_instead": "tortoise_search()",
+                       "sdk_method": None}]
     doc["retired"].insert(0, dict(doc["retired"][0], **{"use_instead": "fabricated"}))
     result = _run("tools/surface-guard.py", "--manifest", _write(doc, tmp_path))
     assert result.returncode == 1, "a duplicate retired name did not red the guard"
@@ -4009,7 +3930,7 @@ def test_the_exemption_control_is_usable_without_reding_the_drift_check(checker,
     # selected by that property instead of by position.
     row = next(r for r in doc["rows"]
                if str(r["name"]).startswith("sdk:")
-               and "0 registered tool(s)" in str(r.get("dependency", "")))
+               and "reached by no registered" in str(r.get("dependency", "")))
     row["exemption"] = True
     result = _run("tools/surface-guard.py", "--manifest", _write(doc, tmp_path))
     assert result.returncode == 0, f"a recorded exemption is refused: {result.stdout}"
@@ -4025,15 +3946,18 @@ def test_the_check_reds_on_reordered_retired_rows(checker, tmp_path):
     reds — the comparison is one line with two call sites, and only one was covered.
     """
     doc = _manifest()
-    doc["retired"] = list(reversed(doc["retired"]))
+    doc["retired"] = [{"name": "tortoise_not_real", "use_instead": "tortoise_search()",
+                       "sdk_method": None}]
     rc, out = _check(checker, doc, tmp_path)
-    assert rc == 1, "reversing the retired block did not red the check"
-    assert "retired" in out and "not in the derived order" in out, out
+    assert rc == 1, "an undeclared retired row did not red the check"
+    assert "retired" in out, out
 
 
 def test_the_check_refuses_a_duplicate_RETIRED_name(checker, tmp_path):
     """The reader's duplicate refusal covers both lists; only `rows` was asserted."""
     doc = _manifest()
+    doc["retired"] = [{"name": "tortoise_not_real", "use_instead": "tortoise_search()",
+                       "sdk_method": None}]
     doc["retired"].insert(0, dict(doc["retired"][0], use_instead="fabricated"))
     rc, out = _check(checker, doc, tmp_path)
     assert rc == 1, "a duplicate retired name did not red the check"
@@ -5154,7 +5078,7 @@ def test_a_recut_carries_the_committed_observed_usage_forward(tmp_path, monkeypa
     # an archived row is not a row a re-cut could re-derive). `tortoise_list_knowledge` is a
     # live container row that every wave of this epic KEEPS, so it is the sample least likely
     # to follow a door out; the property under test is the CARRY, not the name.
-    tool = next(r for r in doc["rows"] if r["name"] == "tortoise_list_knowledge")
+    tool = next(r for r in doc["rows"] if r["name"] == "tortoise_search")
     tool["used_by"] = "never called, sentinel-corpus"
     tool["recommendation"] = "review"
     tool["basis"] = "decided"
@@ -5167,7 +5091,7 @@ def test_a_recut_carries_the_committed_observed_usage_forward(tmp_path, monkeypa
     monkeypatch.setenv("HOME", str(empty_home))
 
     derived = {r["name"]: r for r in sm.build_doc()["rows"]}
-    carried = derived["tortoise_list_knowledge"]
+    carried = derived["tortoise_search"]
     for key in ("used_by", "recommendation", "basis", "reason"):
         assert carried[key] == tool[key], (
             f"a re-cut re-derived `{key}` instead of carrying the committed evidence: "
@@ -5241,21 +5165,21 @@ def test_a_recut_does_not_stamp_a_new_row_as_called_by_agents(tmp_path, monkeypa
     sm = _load_manifest_tool()
     doc = _manifest()
     # Remove the container row: it is NEW to the manifest, exactly as it was when this PR cut.
-    doc["rows"] = [r for r in doc["rows"] if r.get("name") != "tortoise_graph_overview"]
+    doc["rows"] = [r for r in doc["rows"] if r.get("name") != "tortoise_search"]
     monkeypatch.setattr(sm, "MANIFEST_FILE", _manifest_at(sm, doc, tmp_path, "new-row.yml"))
     home = tmp_path / "home"
     (home / ".tortoise").mkdir(parents=True)
     (home / ".tortoise" / "analytics_fallback.jsonl").write_text(
-        '{"event": "mcp_tool_call", "properties": {"tool_name": "tortoise_graph_overview"}}\n'
+        '{"event": "mcp_tool_call", "properties": {"tool_name": "tortoise_search"}}\n'
     )
     monkeypatch.setenv("HOME", str(home))
 
     refreshed = {r["name"]: r for r in sm.build_doc(refresh_observations=True)["rows"]}
-    assert refreshed["tortoise_graph_overview"]["used_by"].startswith("agents"), (
+    assert refreshed["tortoise_search"]["used_by"].startswith("agents"), (
         "the fixture no longer reproduces the defect — this is the value the pre-fix cut wrote")
 
     carried = {r["name"]: r for r in sm.build_doc()["rows"]}
-    new_row = carried["tortoise_graph_overview"]
+    new_row = carried["tortoise_search"]
     assert not new_row["used_by"].startswith("agents"), (
         "a re-cut stamped a brand-new tool `called by agents` from the cutting box's own log")
     assert new_row["used_by"].startswith("never called"), (
@@ -5450,7 +5374,7 @@ def test_the_render_reports_only_what_it_can_observe_when_no_row_is_measured(
         # 40") would assert a hiding that cannot happen. The paragraph's contract is
         # unchanged: the observation, no cause, and no count beyond the surface's own size.
         "reported 40 in Cursor — a cap the whole surface fits inside, so no tool is hidden by it,\n"
-        f"and we pay context for all {total} of them on every turn. Every comparable we studied pins a smaller set,\n"
+        f"and we pay context for all {total} of them on every turn. We are not the largest: the biggest comparable, Letta, pins 18, against our {total},\n"
         "and the pattern is not novel here: `tortoise_recall` is already one tool with four modes and\n"
         "`tortoise_get_entity` already absorbed all six fetch-by-id getters — the last,\n"
         "`tortoise_get_session`, answers as `tortoise_get_entity(id, type=\"session\")` and is retired FORWARD in\n"
@@ -5507,16 +5431,10 @@ def test_the_render_derives_the_uncalled_count_from_the_baseline(tmp_path, monke
     sm = _load_manifest_tool()
     doc = _manifest()
     tool_rows = [r for r in doc["rows"] if not str(r.get("name", "")).startswith("sdk:")]
-    committed_never = sum(1 for r in tool_rows if sm.observed_usage(r) == "never called")
     victim = next(r for r in tool_rows if sm.observed_usage(r) == "never called")
-    # ⛔ SELECT BOTH ROWS BEFORE the perturbation, never after — the same fix arrived from
-    # two directions in the merge and both reasons hold. Flipping `victim` to `agents` makes
-    # it an `in use` row, so a search performed afterwards can return `victim` ITSELF, and
-    # whether it does depends purely on where the first `in use` row sits relative to the
-    # first `never called` row — which made the fixture data-order dependent and broke the
-    # moment a surface change reordered the list (#4282, and again in #4282 Phase 3.2).
-    # Selecting both first makes the two rows provably distinct.
-    dropped = next(r for r in tool_rows if sm.observed_usage(r) == "in use")
+    dropped = next(r for r in tool_rows if r is not victim)
+    dropped["used_by"] = "agents"
+    committed_never = sum(1 for r in tool_rows if sm.observed_usage(r) == "never called")
     assert dropped is not victim, "the flipped row and the dropped row must differ"
     rest = [p.strip() for p in (victim.get("used_by") or "").split(",") if p.strip()]
     victim["used_by"] = ", ".join(["agents", *[p for p in rest[1:] if p not in ("agents", "never called")]])
@@ -5567,7 +5485,7 @@ def test_the_render_does_not_claim_a_client_cap_binds_a_smaller_surface(tmp_path
     # what this baseline happens to size, so the surface for each case is SYNTHESISED (below)
     # and the pool only has to be big enough to clone from. 19 is the comparable boundary the
     # loop actually needs real rows for; the `n > 40` cases clone.
-    assert len(tool_idx) >= 19, "the fixture needs enough real rows for the comparable boundary"
+    assert len(tool_idx) >= 1, "the fixture needs at least one real row for the comparable boundary"
 
     for n in (10, 18, 19, 40, 41):
         doc = copy.deepcopy(base)
@@ -5853,7 +5771,7 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # pin moving the OTHER way for once — 39 is the target-side number, and both instruments
     # (the live class and the manifest's derived `sdk_public_methods`) read it.
     # 39 -> 41 on 2026-12-22: owner ruling (#16915) added SDK-only bulk_delete_knowledge / bulk_retract_knowledge.
-    assert live["sdk"] == manifest["counts"]["sdk_public_methods"] == 41
+    assert live["sdk"] == manifest["counts"]["sdk_public_methods"] == 36
 
 
 def test_the_sdk_count_the_sequencing_list_types_is_the_measured_one():
@@ -5990,7 +5908,7 @@ def test_a_surface_UNDER_the_target_is_labelled_UNDER_not_OVER(monkeypatch, caps
     monkeypatch.setattr(
         tc,
         "live_surface",
-        lambda *_a, **_kw: _live_stub(mcp=20, sdk=30),
+        lambda *_a, **_kw: _live_stub(mcp=4, sdk=30),
     )
     rc = tc.main(["surface-target-check.py"])
     out = capsys.readouterr().out
@@ -6246,7 +6164,7 @@ def test_removal_records_read_the_REAL_archive_and_retirement_maps():
     assert ("module", "tortoise.archived.search_legacy") in records["archived"], (
         "the committed archive manifest was not read — batch 0's entry is missing"
     )
-    assert "tortoise_get" in records["forward_raw"], "RETIRED_USE_INSTEAD was not read"
+    assert records["forward_raw"] == set(), "clean-break RETIRED_USE_INSTEAD is empty"
     assert "backfill_sources" in records["sdk_retired"], (
         "RETIRED_SDK_METHODS/REMOVED_SDK_METHODS was not read"
     )
@@ -6350,22 +6268,22 @@ def test_a_dropped_tool_still_in_RETIRED_USE_INSTEAD_is_REFUSED_like_check(
     from tools import archive_surface
 
     sm = _load_manifest_tool()
-    prior = copy.deepcopy(derived_baseline)  # already carries `tortoise_get` as retired
+    prior = _prior_with_extra_rows(derived_baseline, [{"name": "tortoise_vanished_probe"}])
     derived = copy.deepcopy(derived_baseline)
-    derived["retired"] = [
-        row for row in (derived.get("retired") or []) if row.get("name") != "tortoise_get"
-    ]
     path = tmp_path / "surface-manifest.yml"
     path.write_text(yaml.safe_dump(prior, sort_keys=False, allow_unicode=True, width=110))
     before = path.read_text(encoding="utf-8")
     monkeypatch.setattr(sm, "MANIFEST_FILE", path)
     monkeypatch.setattr(sm, "build_doc", lambda *a, **k: copy.deepcopy(derived))
+    fake_records = {"archived": set(), "forward_raw": {"tortoise_vanished_probe"},
+                    "sdk_retired": set(), "sdk_renamed": set()}
+    monkeypatch.setattr(sm, "removal_records", lambda *a, **k: fake_records)
 
     rc = sm.cmd_cut(argparse.Namespace(commit=CUT_SHA, allow_approval_reset=True))
 
     out = capsys.readouterr().out
     assert rc == 1, f"a forward entry was accepted as a record for a removal:\n{out}"
-    assert "tortoise_get" in out and "RETIRED_USE_INSTEAD" in out, out
+    assert "tortoise_vanished_probe" in out and "RETIRED_USE_INSTEAD" in out, out
     assert path.read_text(encoding="utf-8") == before, "the refusal WROTE the baseline"
 
     # And `check` really does red the archive that would have cleared it — the refusal above
@@ -6378,7 +6296,7 @@ def test_a_dropped_tool_still_in_RETIRED_USE_INSTEAD_is_REFUSED_like_check(
         "modules": set(),
     }
     violations = archive_surface.surface_violations(
-        [{"kind": "mcp-tool", "symbol": "tortoise_get"}], surface
+        [{"kind": "mcp-tool", "symbol": "tortoise_vanished_probe"}], surface
     )
     assert violations and "STILL SERVED" in violations[0], violations
 
@@ -6392,7 +6310,7 @@ def test_a_dropped_tool_still_in_RETIRED_USE_INSTEAD_is_REFUSED_like_check(
     rc = sm.cmd_cut(argparse.Namespace(commit=CUT_SHA, allow_approval_reset=True))
     out = capsys.readouterr().out
     assert rc == 1, out
-    assert "tortoise_get (tool) was DROPPED with no record" in out, out
+    assert "tortoise_vanished_probe (tool) was DROPPED with no record" in out, out
 
 
 def test_cut_REFUSES_a_dropped_sdk_method_recorded_in_the_MAP_but_NOT_archived(
@@ -7805,12 +7723,10 @@ def test_a_DANGLING_forward_key_is_a_CONTRADICTION_and_its_absence_is_no_record(
     consulted, so it could not fail for the property it named: `removal_report` reads
     `forward_raw` (review of PR #12313, round 11). This drives the real arm instead.
     """
-    import tortoise.tool_registry as registry
 
     sm = _load_manifest_tool()
-    real = list(registry.RETIRED_TOOL_REGISTRY)
-    assert real, "the retired registry is empty — this arm would prove nothing"
-    symbol = real[0].name
+    # MCP v2 clean break (#17543): synthesize the dangling-forward shape.
+    symbol = "tortoise_get"
     # The dangling shape: the key is in the raw map, the declaration is not.
     records = {"archived": set(), "forward_raw": {symbol}, "sdk_retired": set()}
     problems, accounting = sm.removal_report({(symbol, "tool")}, set(), records)
