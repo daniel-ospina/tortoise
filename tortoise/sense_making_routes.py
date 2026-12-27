@@ -5011,15 +5011,31 @@ async def post_unmerge_entity(
                     scoped_org, capabilities, dep_s
                 )
             for edge in pre_receipt.get("repointed_edges") or ():
-                if isinstance(edge, Mapping):
-                    peer_id = edge.get("peer_id")
-                    if isinstance(peer_id, str) and peer_id:
-                        if not _admit_node(visibility, peer_id):
-                            raise SenseMakingNotFoundError(
-                                f"Entity not found: {entity_id!r}")
-                        _require_promote_capability(
-                            scoped_org, capabilities, peer_id
-                        )
+                if not isinstance(edge, Mapping):
+                    continue
+                peer_id = str(edge.get("peer_id") or "")
+                if not peer_id:
+                    continue
+                # An Event/Source peer may be keyed only by eventId/url —
+                # resolve its canonical identity before admit/authorize.
+                peer_prop = str(edge.get("peer_id_prop") or "")
+                peer_label = str(edge.get("peer_label") or "")
+                if (peer_prop and peer_prop != "id"
+                        and peer_prop.isidentifier()
+                        and peer_label.isidentifier()):
+                    _prows = g.ro_query(
+                        f"MATCH (n:{peer_label} {{{peer_prop}: $v}}) "
+                        "RETURN coalesce(n.id, n.eventId, n.url) LIMIT 1",
+                        params={"v": peer_id},
+                    ).result_set
+                    if _prows and _prows[0] and _prows[0][0]:
+                        peer_id = str(_prows[0][0])
+                if not _admit_node(visibility, peer_id):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+                _require_promote_capability(
+                    scoped_org, capabilities, peer_id
+                )
         try:
             rev = sdk._reverse_entity_merge(
                 merged_id=canonical, merge_id=merge_id

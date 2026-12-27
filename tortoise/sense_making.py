@@ -5402,11 +5402,12 @@ def entity_history_and_sources(
             ) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", label):
                 return False
             rows = proj.g.ro_query(
-                f"MATCH (n:{label} {{{prop}: $v}}) RETURN n.id LIMIT 1",
+                f"MATCH (n:{label} {{{prop}: $v}}) "
+                "RETURN coalesce(n.id, n.eventId, n.url) LIMIT 1",
                 params={"v": peer_id},
             ).result_set
             if not (rows and rows[0] and
-                    _is_id_admitted(str(rows[0][0]), visibility=visibility)):
+                    _is_id_admitted(str(rows[0][0] or ""), visibility=visibility)):
                 return False
         for dep_id in rec.get("repointed_dependents") or ():
             if not _is_id_admitted(str(dep_id or ""), visibility=visibility):

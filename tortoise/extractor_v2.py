@@ -10174,7 +10174,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     f"refused ({', '.join(refusal)}) — HELD, not bound (#12296)")
                 continue
             _res_entry = {"id": str(ex.get("id") or ""),
-                          "name": str(ex.get("name") or name)}
+                          "name": str(ex.get("name") or name),
+                          "kind": str(ex.get("kind") or "")}
             if _name_norm in _homonym_norms:
                 resolved_by_kind[(name, _kind_key)] = _res_entry
             else:
@@ -10284,7 +10285,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                         _mu, _mv = _merged_us[0]
                         _mk = _full_kind(_mu["kind"])
                         _entry = {"id": str(hit.get("id") or ""),
-                                  "name": str(hit.get("name") or _mu["name"])}
+                                  "name": str(hit.get("name") or _mu["name"]),
+                                  "kind": str(hit.get("kind") or "")}
                         resolved_by_kind[(_mu["name"], _mk)] = _entry
                         records.append({"name": _mu["name"],
                                         "resolves_to": _entry["id"],
@@ -10323,7 +10325,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                         "never asserted new (#12296)")
                     continue
                 resolved[cand] = {"id": str(hit.get("id") or ""),
-                                  "name": str(hit.get("name") or cand)}
+                                  "name": str(hit.get("name") or cand),
+                                  "kind": str(hit.get("kind") or "")}
                 records.append({"name": cand,
                                 "resolves_to": resolved[cand]["id"],
                                 "mode": "llm",
@@ -10669,10 +10672,26 @@ def _apply_entity_resolution(
         k.strip(): v for k, v in name_map.items()
         if isinstance(k, str) and k.strip()
     }
+    # #17488: a resolved entity's OWN kind must travel with the rename — a
+    # same-spelling accepted-kind merge ("Acme" plan vs project) would otherwise
+    # leave the mention kind in the embed list and let S5/commit overwrite the
+    # candidate's stored kind.
+    name_kind_map = {
+        k: str(v.get("kind") or "") for k, v in (resolution_map or {}).items()
+        if isinstance(k, str) and v.get("kind")
+    }
+    _stripped_kind_map = {
+        k.strip(): v for k, v in name_kind_map.items() if k.strip()
+    }
     kind_name_map = {
         (k.strip(), _full_kind(kd)): v.get("name", k)
         for (k, kd), v in (kind_map or {}).items()
         if isinstance(k, str) and k.strip()
+    }
+    kind_target_map = {
+        (k.strip(), _full_kind(kd)): str(v.get("kind") or "")
+        for (k, kd), v in (kind_map or {}).items()
+        if isinstance(k, str) and k.strip() and v.get("kind")
     }
     _kind_norm_map = {
         (_norm(k), _full_kind(kd)): v.get("name", k)
@@ -10732,13 +10751,21 @@ def _apply_entity_resolution(
         _en = e.get("name")
         if not isinstance(_en, str):
             continue
+        _mine_kind = e.get("kind")
         _nm = _lookup_name_rename(_en)
         if _nm is not None:
             e["name"] = _nm
+            _resolved_kind = name_kind_map.get(_en) or _stripped_kind_map.get(_en.strip())
+            if _resolved_kind:
+                e["kind"] = _resolved_kind
         elif kind_name_map:
-            _km = _lookup_kind_rename(_en, e.get("kind"))
+            _km = _lookup_kind_rename(_en, _mine_kind)
             if _km is not None:
                 e["name"] = _km
+                _rk = kind_target_map.get(
+                    (_en.strip(), _full_kind(_mine_kind)))
+                if _rk:
+                    e["kind"] = _rk
     _surviving_stripped = {
         str(e.get("name") or "").strip()
         for e in out.get("entities") or []
@@ -10766,10 +10793,17 @@ def _apply_entity_resolution(
                         _nm = _lookup_name_rename(_sn)
                         if _nm is not None:
                             s["name"] = _nm
+                            _sk = name_kind_map.get(_sn) or _stripped_kind_map.get(_sn.strip())
+                            if _sk:
+                                s["kind"] = _sk
                         elif kind_name_map:
                             _km = _lookup_kind_rename(_sn, s.get("kind"))
                             if _km is not None:
                                 s["name"] = _km
+                                _sk = kind_target_map.get(
+                                    (_sn.strip(), _full_kind(s.get("kind"))))
+                                if _sk:
+                                    s["kind"] = _sk
                             _sn_s = str(s["name"]).strip()
                             if _sn_s and _sn_s not in _item_slot_names:
                                 _item_slot_names.append(_sn_s)
