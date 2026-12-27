@@ -61,6 +61,28 @@ test('layoutPeopleGoalsGraph arranges 3 L->R lanes, anchors Unowned gap node, si
     unownedGoalIds: [],
   })
   assert.equal(noGap.nodes.some((n) => n.id === '__unowned__'), false)
+
+  // P2-6: 3-goal hasPart chain stays clamped to 3 lanes with routed intra-lane edges and unclipped width
+  const deep = layoutPeopleGoalsGraph({
+    people: [{ id: 'p1', title: 'Alice' }],
+    goals: [
+      { id: 'd1', title: 'Top Goal' },
+      { id: 'd2', title: 'Mid Goal' },
+      { id: 'd3', title: 'Leaf Goal' },
+    ],
+    ownershipEdges: [{ id: 'oe1', from_id: 'p1', to_id: 'd1', predicate: 'ownedBy' }],
+    goalEdges: [
+      { id: 'de1', from_id: 'd1', to_id: 'd2', predicate: 'hasPart' },
+      { id: 'de2', from_id: 'd2', to_id: 'd3', predicate: 'hasPart' },
+    ],
+  })
+  assert.deepEqual(deep.lanes.map((l) => l.label), ['People & Teams', 'Primary Goals', 'Sub-Goals'])
+  const deepById = new Map(deep.nodes.map((n) => [n.id, n]))
+  assert.equal(deepById.get('d2').lane, 2)
+  assert.equal(deepById.get('d3').lane, 2)
+  assert.ok(deepById.get('d2').y < deepById.get('d3').y, 'Shallower sub-goal sorts above deeper sub-goal')
+  const intra = deep.edges.find((e) => e.from_id === 'd2' && e.to_id === 'd3')
+  assert.ok(intra && intra.d.includes(' C ') && deep.width >= intra.pillX + 16)
 })
 
 test('layoutGoalMindMapOrg creates top-down tidy org-chart, preserves multi-parent edges, handles cycles, and places standalone row', () => {

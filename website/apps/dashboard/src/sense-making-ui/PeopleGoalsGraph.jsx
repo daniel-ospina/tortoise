@@ -310,6 +310,9 @@ export function PeopleGoalsGraph({
   function renderFocusNode(node) {
     const isDimmed = hasFocusDimming && !focusLineage.nodeIds.has(node.id)
     const isSelected = Boolean(selectedGoal && selectedGoal.id === node.id)
+    const pickActive = Boolean(pickMode?.active)
+    const pickDisabled = Boolean(pickActive && pickMode.disabledIds?.has(node.id))
+    const pickEligible = Boolean(pickActive && !pickDisabled)
     const st = statusBadgeForNode(node)
     const isGoal = node.nodeKind === 'goal'
     const isRoot = Boolean(node.isPersonRoot)
@@ -319,7 +322,7 @@ export function PeopleGoalsGraph({
     return (
       <article
         key={node.id}
-        className={`sm-node ${toneClass} ${isSelected ? 'selected' : ''} ${isDimmed ? 'sm-dimmed' : ''}`}
+        className={`sm-node ${toneClass} ${isSelected ? 'selected' : ''} ${isDimmed ? 'sm-dimmed' : ''} ${pickDisabled ? 'sm-pick-off' : ''} ${pickEligible ? 'sm-pick-target' : ''}`}
         aria-label={isRoot ? 'Focused person' : sanitizeDisplayText(node.title, 'Item')}
         style={{
           left: `${node.x}px`,
@@ -327,10 +330,14 @@ export function PeopleGoalsGraph({
           width: `${node.w}px`,
           minHeight: `${node.h}px`,
         }}
-        onMouseEnter={() => setHoveredNodeId(node.id)}
+        onMouseEnter={() => !pickActive && setHoveredNodeId(node.id)}
         onMouseLeave={() => setHoveredNodeId((cur) => (cur === node.id ? null : cur))}
         onClick={(ev) => {
           ev.stopPropagation()
+          if (pickActive) {
+            if (!pickDisabled) pickMode.onPick?.(node)
+            return
+          }
           if (isGoal) {
             setSelectedGoal((prev) => (prev?.id === node.id ? null : node))
           } else if (isAgent) {
@@ -554,6 +561,7 @@ export function PeopleGoalsGraph({
           <aside className="sm-inspector" aria-label="Inspector panel">
             {externalInspector || (selectedGoal ? (
               <GoalWorkBranchPanel
+                key={selectedGoal.id}
                 goal={selectedGoal}
                 canWrite={canWrite}
                 availablePeople={availablePeople}

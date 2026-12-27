@@ -37,19 +37,35 @@ export function InlineTitleEditor({
   const HeadingTag = headingTag
 
   useEffect(() => {
+    setEditing(false)
+    setDraft(title || '')
+    setBusy(false)
+    setErrorMsg('')
+  }, [entityId])
+
+  useEffect(() => {
     if (!editing) setDraft(title || '')
   }, [title, editing])
 
   useEffect(() => {
-    if (editing && inputRef.current) {
+    if (!canEdit && editing) {
+      setEditing(false)
+      setDraft(title || '')
+      setErrorMsg('')
+    }
+  }, [canEdit, editing, title])
+
+  useEffect(() => {
+    if (editing && canEdit && inputRef.current) {
       inputRef.current.focus()
       inputRef.current.select?.()
     }
-  }, [editing])
+  }, [editing, canEdit])
 
   async function save(ev) {
     if (ev?.preventDefault) ev.preventDefault()
     if (ev?.stopPropagation) ev.stopPropagation()
+    if (!canEdit) return
     const clean = draft.trim()
     if (!clean) {
       setErrorMsg('Title cannot be empty.')
@@ -72,7 +88,7 @@ export function InlineTitleEditor({
     }
   }
 
-  if (editing) {
+  if (editing && canEdit) {
     return (
       <form
         className="sm-inline-edit-form"
@@ -177,7 +193,28 @@ export function InlineOwnerEditor({
   const ownerIds = useMemo(() => new Set(ownerList.map((o) => String(o.id))), [ownerList])
 
   useEffect(() => {
-    if (!open || typeof onSearch !== 'function') return undefined
+    searchSeqRef.current += 1
+    setOpen(false)
+    setQuery('')
+    setSearchHits([])
+    setSearchBusy(false)
+    setDraftOpen(false)
+    setDraftTitle('')
+    setDraftKind('naturalPerson')
+    setBusy(false)
+    setErrorMsg('')
+  }, [entityId])
+
+  useEffect(() => {
+    if (!canEdit && open) {
+      setOpen(false)
+      setDraftOpen(false)
+      setErrorMsg('')
+    }
+  }, [canEdit, open])
+
+  useEffect(() => {
+    if (!open || !canEdit || typeof onSearch !== 'function') return undefined
     const q = query.trim()
     if (!q) {
       setSearchHits([])
@@ -215,7 +252,7 @@ export function InlineOwnerEditor({
 
   async function handleRemoveOwner(ow, ev) {
     ev.stopPropagation()
-    if (typeof onUnlinkRelation !== 'function') return
+    if (!canEdit || typeof onUnlinkRelation !== 'function') return
     setBusy(true)
     setErrorMsg('')
     try {
@@ -234,7 +271,7 @@ export function InlineOwnerEditor({
 
   async function handleAssignExisting(item, ev) {
     ev.stopPropagation()
-    if (typeof onLinkRelation !== 'function' || !item?.id) return
+    if (!canEdit || typeof onLinkRelation !== 'function' || !item?.id) return
     setBusy(true)
     setErrorMsg('')
     try {
@@ -256,6 +293,7 @@ export function InlineOwnerEditor({
   async function handleCreateDraftOwner(ev) {
     ev.preventDefault()
     ev.stopPropagation()
+    if (!canEdit) return
     const cleanTitle = draftTitle.trim()
     if (!cleanTitle) {
       setErrorMsg('Name is required.')
@@ -494,6 +532,8 @@ export function GoalWorkBranchPanel({
   const closedCountRef = useRef(5)
   const lastGoalIdRef = useRef('')
 
+  const MAX_WORK_PAGE = 100
+
   useEffect(() => {
     openCountRef.current = Math.max(5, openItems.length)
   }, [openItems.length])
@@ -503,13 +543,19 @@ export function GoalWorkBranchPanel({
   }, [closedItems.length])
 
   useEffect(() => {
+    if (!canWrite && confirmRetract) setConfirmRetract(false)
+  }, [canWrite, confirmRetract])
+
+  useEffect(() => {
     if (!goalId || typeof onGetGoalWorkItems !== 'function') return undefined
     const goalChanged = lastGoalIdRef.current !== goalId
     lastGoalIdRef.current = goalId
-    const openLimit = goalChanged ? 5 : openCountRef.current
-    const closedLimit = goalChanged ? 5 : closedCountRef.current
+    const targetOpen = goalChanged ? 5 : Math.max(5, openCountRef.current)
+    const targetClosed = goalChanged ? 5 : Math.max(5, closedCountRef.current)
     const seq = ++reqSeqRef.current
     setLoading(true)
+    setLoadingMoreOpen(false)
+    setLoadingMoreClosed(false)
     setErrorMsg('')
     if (goalChanged) {
       setPayload(null)
@@ -517,35 +563,72 @@ export function GoalWorkBranchPanel({
       setClosedItems([])
       setConfirmRetract(false)
     }
-    Promise.resolve(
-      onGetGoalWorkItems(goalId, {
-        openLimit,
-        openOffset: 0,
-        closedLimit,
-        closedOffset: 0,
-        includeDrafts,
-      }),
-    )
-      .then((res) => {
+
+    async function loadBounded() {
+      try {
+        let firstRes = null
+        let accOpen = []
+        let accClosed = []
+        let nextOpenTotal = 0
+        let nextClosedTotal = 0
+        let nextOpenHasMore = false
+        let nextClosedHasMore = false
+        let openOffset = 0
+        let closedOffset = 0
+        let needOpen = true
+        let needClosed = true
+
+        while ((needOpen || needClosed) && reqSeqRef.current === seq) {
+          const openLimit = needOpen ? Math.min(MAX_WORK_PAGE, targetOpen - openOffset) : 1
+          const closedLimit = needClosed ? Math.min(MAX_WORK_PAGE, targetClosed - closedOffset) : 1
+          const res = await onGetGoalWorkItems(goalId, {
+            openLimit: Math.max(1, openLimit),
+            openOffset,
+            closedLimit: Math.max(1, closedLimit),
+            closedOffset,
+            includeDrafts,
+          })
+          if (reqSeqRef.current !== seq) return
+          if (!firstRes) firstRes = res || null
+          if (needOpen) {
+            const batch = Array.isArray(res?.open?.items) ? res.open.items : []
+            accOpen = mergeUniqueById(accOpen, batch)
+            nextOpenTotal = Number(res?.open?.total ?? accOpen.length)
+            nextOpenHasMore = Boolean(res?.open?.has_more)
+            openOffset += batch.length
+            if (!nextOpenHasMore || batch.length === 0 || openOffset >= targetOpen) needOpen = false
+          }
+          if (needClosed) {
+            const batch = Array.isArray(res?.closed?.items) ? res.closed.items : []
+            accClosed = mergeUniqueById(accClosed, batch)
+            nextClosedTotal = Number(res?.closed?.total ?? accClosed.length)
+            nextClosedHasMore = Boolean(res?.closed?.has_more)
+            closedOffset += batch.length
+            if (!nextClosedHasMore || batch.length === 0 || closedOffset >= targetClosed) needClosed = false
+          }
+        }
         if (reqSeqRef.current !== seq) return
-        setPayload(res || null)
-        const nextOpen = Array.isArray(res?.open?.items) ? res.open.items : []
-        const nextClosed = Array.isArray(res?.closed?.items) ? res.closed.items : []
-        setOpenItems(nextOpen)
-        setClosedItems(nextClosed)
-        setOpenTotal(Number(res?.open?.total ?? nextOpen.length))
-        setClosedTotal(Number(res?.closed?.total ?? nextClosed.length))
-        setOpenHasMore(Boolean(res?.open?.has_more))
-        setClosedHasMore(Boolean(res?.closed?.has_more))
-      })
-      .catch((err) => {
+        setPayload(firstRes)
+        setOpenItems(accOpen)
+        setClosedItems(accClosed)
+        setOpenTotal(nextOpenTotal)
+        setClosedTotal(nextClosedTotal)
+        setOpenHasMore(nextOpenHasMore)
+        setClosedHasMore(nextClosedHasMore)
+      } catch (err) {
         if (reqSeqRef.current !== seq) return
         setErrorMsg(err?.message || 'Could not load linked work items.')
-      })
-      .finally(() => {
+      } finally {
         if (reqSeqRef.current === seq) setLoading(false)
-      })
-    return () => { reqSeqRef.current += 1 }
+      }
+    }
+
+    loadBounded()
+    return () => {
+      reqSeqRef.current += 1
+      setLoadingMoreOpen(false)
+      setLoadingMoreClosed(false)
+    }
   }, [goalId, includeDrafts, mutationRev, onGetGoalWorkItems])
 
   async function handleShowMore(bucket) {
@@ -722,6 +805,7 @@ export function GoalWorkBranchPanel({
                 className="sm-btn danger sm-btn-xs"
                 disabled={retractBusy}
                 onClick={async () => {
+                  if (!canWrite) return
                   setRetractBusy(true)
                   setErrorMsg('')
                   try {

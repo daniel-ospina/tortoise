@@ -1256,6 +1256,7 @@ export function MapView({
   // previous graph's goals/decisions so its options are not selectable while
   // the new graph is loading (picking one would request a foreign id under
   // the new graph and 404), and drop graph-scoped errors from the old one.
+  const prevPeopleScopeRef = useRef(`${orgId || ''}|${resolvedGraphId || ''}`)
   useEffect(() => {
     setGoals([])
     setGoalsTruncated(false)
@@ -1265,7 +1266,11 @@ export function MapView({
     lastFetchedFocusKeyRef.current = null
     setWorkData(null)
     setPeopleData(null)
-    setSelectedPersonId(null)
+    const scopeKey = `${orgId || ''}|${resolvedGraphId || ''}`
+    if (prevPeopleScopeRef.current !== scopeKey) {
+      prevPeopleScopeRef.current = scopeKey
+      setSelectedPersonId(null)
+    }
     setSpineData(null)
     setDriftQueue(null)
     driftQueueFetchKeyRef.current = null

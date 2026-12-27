@@ -2452,8 +2452,9 @@ export function layoutPeopleGoalsGraph({
     })
   }
   for (const g of validGoals) {
-    const laneIdx = 1 + (goalDepth.get(g.id) ?? 0)
-    addToLane(laneIdx, { ...g, nodeKind: 'goal', lane: laneIdx, ...goalMindMapNodeSize(g, 'Balanced') })
+    const rawDepth = goalDepth.get(g.id) ?? 0
+    const laneIdx = Math.min(2, 1 + rawDepth)
+    addToLane(laneIdx, { ...g, nodeKind: 'goal', lane: laneIdx, goalDepth: rawDepth, ...goalMindMapNodeSize(g, 'Balanced') })
   }
 
   const activeLaneIndices = [...lanesMap.keys()].sort((a, b) => a - b)
@@ -2530,6 +2531,7 @@ export function layoutPeopleGoalsGraph({
         const avgA = nbA.length ? nbA.reduce((s, v) => s + v, 0) / nbA.length : pos.get(a.id) ?? 0
         const avgB = nbB.length ? nbB.reduce((s, v) => s + v, 0) / nbB.length : pos.get(b.id) ?? 0
         if (avgA !== avgB) return avgA - avgB
+        if ((a.goalDepth ?? 0) !== (b.goalDepth ?? 0)) return (a.goalDepth ?? 0) - (b.goalDepth ?? 0)
         return String(a.title || a.id).localeCompare(String(b.title || b.id))
       })
     }
@@ -2551,7 +2553,7 @@ export function layoutPeopleGoalsGraph({
     maxColH = Math.max(maxColH, colH)
     lanes.push({
       index: lIdx,
-      label: lIdx === 0 ? 'People & Teams' : lIdx === 1 ? 'Primary Goals' : lIdx === 2 ? 'Sub-Goals' : `Goals (Tier ${lIdx})`,
+      label: lIdx === 0 ? 'People & Teams' : lIdx === 1 ? 'Primary Goals' : 'Sub-Goals',
       x: Math.round(xCursor),
       width: colW,
     })
@@ -2573,6 +2575,7 @@ export function layoutPeopleGoalsGraph({
   }
 
   const routedEdges = []
+  let maxArcX = 0
   for (const e of allEdgesRaw) {
     const src = placedMap.get(e.from_id)
     const tgt = placedMap.get(e.to_id)
@@ -2585,6 +2588,7 @@ export function layoutPeopleGoalsGraph({
     let geom
     if (sameOrBack) {
       const arcX = Math.max(src.x + src.w, tgt.x + tgt.w) + 46
+      maxArcX = Math.max(maxArcX, arcX)
       const d = `M ${x1} ${y1} C ${arcX} ${y1}, ${arcX} ${y2}, ${x2} ${y2}`
       geom = { d, segs: [[{ x: x1, y: y1 }, { x: arcX, y: Math.round((y1 + y2) / 2) }, { x: x2, y: y2 }]], pillX: arcX, pillY: Math.round((y1 + y2) / 2) }
     } else {
@@ -2597,7 +2601,7 @@ export function layoutPeopleGoalsGraph({
     })
   }
 
-  const width = Math.ceil(Math.max(xCursor - LANE_GAP + PAD, 360))
+  const width = Math.ceil(Math.max(xCursor - LANE_GAP + PAD, maxArcX + PAD, 360))
   const height = Math.ceil(Math.max(TOP_PAD + maxColH + PAD, 260))
   return {
     nodes: outNodes,

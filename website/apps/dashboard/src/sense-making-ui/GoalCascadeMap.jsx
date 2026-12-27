@@ -649,7 +649,7 @@ export function GoalCascadeMap({
             ) : (
               <span className="sm-pill dim">Related</span>
             )}
-            {isOverview && (Number(node.open_work_count || 0) > 0 || Number(node.closed_work_count || 0) > 0) && (
+            {isOverview && (node.open_work_count != null || node.closed_work_count != null) && (
               <span className="sm-pill sm-work-count-pill">
                 {Number(node.open_work_count || 0)} open · {Number(node.closed_work_count || 0)} done
               </span>
@@ -1263,6 +1263,7 @@ export function GoalCascadeMap({
             {externalInspector || (
               isOverview && inspectedNode && typeof onGetGoalWorkItems === 'function' ? (
                 <GoalWorkBranchPanel
+                  key={inspectedNode.id}
                   goal={inspectedNode}
                   canWrite={canWrite}
                   availablePeople={availablePeople}
@@ -1428,12 +1429,45 @@ export function GoalCascadeMap({
                         )}
                       </div>
 
-                      <h3 className="sm-node-title">{goal.title}</h3>
+                      {isOverview && canWrite && typeof onPatchEntity === 'function' ? (
+                        <InlineTitleEditor
+                          entityId={goal.id}
+                          title={goal.title}
+                          canWrite={canWrite}
+                          onPatchEntity={onPatchEntity}
+                          headingTag="h3"
+                          className="sm-node-title"
+                        />
+                      ) : (
+                        <h3 className="sm-node-title">{goal.title}</h3>
+                      )}
+
+                      {isOverview && (
+                        (Array.isArray(goal.owners) && goal.owners.length > 0)
+                        || (canWrite && (typeof onLinkRelation === 'function' || typeof onUnlinkRelation === 'function'))
+                      ) && (
+                        <InlineOwnerEditor
+                          entityId={goal.id}
+                          owners={goal.owners || []}
+                          canWrite={canWrite}
+                          availablePeople={availablePeople}
+                          onOpenPerson={onOpenPerson}
+                          onSearch={onSearch}
+                          onLinkRelation={onLinkRelation}
+                          onUnlinkRelation={onUnlinkRelation}
+                          compact
+                        />
+                      )}
 
                       <div className="sm-node-foot">
                         <div className="sm-pill-group">
                           <span className={`sm-pill ${st.tone}`}>{st.label}</span>
                           <span className={`sm-pill ${cf.tone}`}>{cf.label}</span>
+                          {isOverview && (goal.open_work_count != null || goal.closed_work_count != null) && (
+                            <span className="sm-pill sm-work-count-pill">
+                              {Number(goal.open_work_count || 0)} open · {Number(goal.closed_work_count || 0)} done
+                            </span>
+                          )}
                         </div>
                         {canWrite && goal.is_draft && typeof onPromoteEntity === 'function' && (
                           <button

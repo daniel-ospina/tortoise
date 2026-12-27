@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MapView } from './MapView.jsx'
+import { GoalCascadeMap } from './sense-making-ui/GoalCascadeMap.jsx'
+import { GoalWorkBranchPanel, InlineTitleEditor } from './sense-making-ui/GraphInlineEditors.jsx'
+import { PeopleGoalsGraph } from './sense-making-ui/PeopleGoalsGraph.jsx'
 import { clearWorkspaceApiCache } from './workspaceApi.js'
 
 afterEach(() => {
@@ -347,5 +350,241 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     expect(screen.queryByRole('button', { name: /Edit owners/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /Connect from/i })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Assign' })).toBeNull()
+  })
+
+  test('P1-1: unsaved title on Goal A never overwrites Goal B after switching goals', async () => {
+    const patches = []
+    const onPatchEntity = vi.fn(async (id, body) => {
+      patches.push({ id, body })
+      return { ok: true }
+    })
+    const onGetGoalWorkItems = vi.fn(async (gid) => ({
+      goal_id: gid,
+      goal: { id: gid, title: gid === 'g-1' ? 'Goal A' : 'Goal B' },
+      owners: [],
+      open: { items: [], total: 0, has_more: false },
+      closed: { items: [], total: 0, has_more: false },
+    }))
+    const { rerender } = render(
+      <GoalWorkBranchPanel
+        key="g-1"
+        goal={{ id: 'g-1', title: 'Goal A' }}
+        canWrite
+        onGetGoalWorkItems={onGetGoalWorkItems}
+        onPatchEntity={onPatchEntity}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit title for Goal A' }))
+    fireEvent.change(screen.getByLabelText('Edit entity title'), { target: { value: 'New title for A' } })
+    rerender(
+      <GoalWorkBranchPanel
+        key="g-2"
+        goal={{ id: 'g-2', title: 'Goal B' }}
+        canWrite
+        onGetGoalWorkItems={onGetGoalWorkItems}
+        onPatchEntity={onPatchEntity}
+      />,
+    )
+    expect(screen.queryByLabelText('Edit entity title')).toBeNull()
+    expect(screen.getByText('Goal B')).toBeTruthy()
+    expect(patches).toEqual([])
+
+    // Also test InlineTitleEditor directly without changing its React key
+    const { rerender: rerenderTitle } = render(
+      <InlineTitleEditor entityId="e-1" title="Title 1" canWrite onPatchEntity={onPatchEntity} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit title for Title 1' }))
+    fireEvent.change(screen.getByLabelText('Edit entity title'), { target: { value: 'Draft 1' } })
+    rerenderTitle(
+      <InlineTitleEditor entityId="e-2" title="Title 2" canWrite onPatchEntity={onPatchEntity} />,
+    )
+    expect(screen.queryByLabelText('Edit entity title')).toBeNull()
+    expect(screen.getByText('Title 2')).toBeTruthy()
+    expect(patches).toEqual([])
+  })
+
+  test('P1-2: direct mount on #/map/people/p-alice preserves person_id and renders Person Focus Mind Map', async () => {
+    const requestedUrls = []
+    const { fetchMock } = makeBaseFetch()
+    const spyFetch = vi.fn(async (url, init) => {
+      requestedUrls.push(String(url))
+      return fetchMock(url, init)
+    })
+    render(
+      <MapView
+        orgId="org-17152-deep"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={spyFetch}
+        initialRoute={{ kind: 'people', id: 'p-alice', graphId: 'default' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+    expect(requestedUrls.some((u) => u.includes('/sense-making/people?') && u.includes('person_id=p-alice'))).toBe(true)
+    expect(screen.getByRole('button', { name: '← Full graph' })).toBeTruthy()
+  })
+
+  test('P2-1: switching goals while Show more is pending on A leaves B pagination enabled', async () => {
+    let resolveAMore
+    const onGetGoalWorkItems = vi.fn((gid, opts) => {
+      if (gid === 'g-1' && opts.openOffset > 0) {
+        return new Promise((resolve) => { resolveAMore = resolve })
+      }
+      return Promise.resolve({
+        goal_id: gid,
+        goal: { id: gid, title: gid === 'g-1' ? 'Goal A' : 'Goal B' },
+        owners: [],
+        open: makeWorkBatch('open', 7, opts.openOffset, opts.openLimit, 'in_progress'),
+        closed: { items: [], total: 0, has_more: false },
+      })
+    })
+    const { rerender } = render(
+      <GoalWorkBranchPanel goal={{ id: 'g-1', title: 'Goal A' }} canWrite onGetGoalWorkItems={onGetGoalWorkItems} />,
+    )
+    const moreA = await screen.findByRole('button', { name: '+ 2 more open · Show more' })
+    fireEvent.click(moreA)
+    await waitFor(() => expect(resolveAMore).toBeTruthy())
+
+    rerender(
+      <GoalWorkBranchPanel goal={{ id: 'g-2', title: 'Goal B' }} canWrite onGetGoalWorkItems={onGetGoalWorkItems} />,
+    )
+    const moreB = await screen.findByRole('button', { name: '+ 2 more open · Show more' })
+    expect(moreB.disabled).toBe(false)
+    resolveAMore({
+      goal_id: 'g-1',
+      goal: { id: 'g-1', title: 'Goal A' },
+      owners: [],
+      open: makeWorkBatch('open', 7, 5, 5, 'in_progress'),
+      closed: { items: [], total: 0, has_more: false },
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(moreB.disabled).toBe(false)
+  })
+
+  test('P2-2: mutation refresh after loading 105 items requests bounded pages <= 100', async () => {
+    const calls = []
+    const onGetGoalWorkItems = vi.fn(async (gid, opts) => {
+      calls.push(opts)
+      return {
+        goal_id: gid,
+        goal: { id: gid, title: 'Big Goal' },
+        owners: [],
+        open: makeWorkBatch('open', 105, opts.openOffset, opts.openLimit, 'in_progress'),
+        closed: { items: [], total: 0, has_more: false },
+      }
+    })
+    const { rerender } = render(
+      <GoalWorkBranchPanel
+        goal={{ id: 'g-big', title: 'Big Goal' }}
+        canWrite
+        mutationRev={0}
+        onGetGoalWorkItems={onGetGoalWorkItems}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Open task 5')).toBeTruthy())
+    for (let step = 0; step < 20; step += 1) {
+      const btn = screen.queryByRole('button', { name: /more open · Show more/i })
+      if (!btn) break
+      fireEvent.click(btn)
+      const expected = Math.min(105, (step + 2) * 5)
+      // eslint-disable-next-line no-await-in-loop
+      await waitFor(() => expect(screen.getByText(`Open task ${expected}`)).toBeTruthy())
+    }
+    await waitFor(() => expect(screen.getByText('Open task 105')).toBeTruthy())
+    calls.length = 0
+    rerender(
+      <GoalWorkBranchPanel
+        goal={{ id: 'g-big', title: 'Big Goal' }}
+        canWrite
+        mutationRev={1}
+        onGetGoalWorkItems={onGetGoalWorkItems}
+      />,
+    )
+    await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(2))
+    expect(calls.every((c) => c.openLimit <= 100 && c.closedLimit <= 100)).toBe(true)
+    expect(calls.some((c) => c.openOffset === 100)).toBe(true)
+  })
+
+  test('P2-3: revoking canWrite mid-edit closes edit form and prevents patch calls', async () => {
+    const onPatchEntity = vi.fn(async () => ({ ok: true }))
+    const { rerender } = render(
+      <InlineTitleEditor entityId="g-1" title="Original" canWrite onPatchEntity={onPatchEntity} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit title for Original' }))
+    fireEvent.change(screen.getByLabelText('Edit entity title'), { target: { value: 'Unauthorized edit' } })
+    rerender(
+      <InlineTitleEditor entityId="g-1" title="Original" canWrite={false} onPatchEntity={onPatchEntity} />,
+    )
+    expect(screen.queryByLabelText('Edit entity title')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(onPatchEntity).not.toHaveBeenCalled()
+  })
+
+  test('P2-4: Person Focus pickMode invokes onPick for eligible goals and skips disabled IDs', async () => {
+    const onPick = vi.fn()
+    const onZoomGoal = vi.fn()
+    render(
+      <PeopleGoalsGraph
+        peopleData={makePeopleFocusPayload({ canWrite: true })}
+        canWrite
+        pickMode={{
+          active: true,
+          sourceId: 'p-alice',
+          sourceTitle: 'Alice',
+          disabledIds: new Set(['p-alice']),
+          onPick,
+          onCancel: vi.fn(),
+        }}
+        onZoomGoal={onZoomGoal}
+      />,
+    )
+    fireEvent.click(screen.getByRole('article', { name: 'Focused person' }))
+    expect(onPick).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('article', { name: 'Reliability 2027' }))
+    expect(onPick).toHaveBeenCalledTimes(1)
+    expect(onPick.mock.calls[0][0].id).toBe('g-1')
+  })
+
+  test('P2-7 & two-step Retract: standalone goal cards show owner pills and 0 open · 0 done, and GoalWorkBranchPanel confirms retract', async () => {
+    const onOpenPerson = vi.fn()
+    const onRetractEntity = vi.fn(async () => ({ ok: true }))
+    render(
+      <GoalCascadeMap
+        overview={{
+          goals: [
+            {
+              id: 'solo-1',
+              title: 'Standalone Goal',
+              status: 'active',
+              owners: [{ id: 'p-alice', title: 'Alice', predicate: 'ownedBy' }],
+              open_work_count: 0,
+              closed_work_count: 0,
+            },
+          ],
+          edges: [],
+        }}
+        canWrite
+        onOpenPerson={onOpenPerson}
+        onGetGoalWorkItems={async () => ({
+          goal_id: 'solo-1',
+          goal: { id: 'solo-1', title: 'Standalone Goal', status: 'active' },
+          owners: [{ id: 'p-alice', title: 'Alice', predicate: 'ownedBy' }],
+          open: { items: [], total: 0, has_more: false },
+          closed: { items: [], total: 0, has_more: false },
+        })}
+        onRetractEntity={onRetractEntity}
+      />,
+    )
+    const soloCard = screen.getByRole('article', { name: 'Standalone Goal' })
+    expect(within(soloCard).getByText('0 open · 0 done')).toBeTruthy()
+    fireEvent.click(within(soloCard).getByRole('button', { name: 'Alice' }))
+    expect(onOpenPerson).toHaveBeenCalledWith('p-alice')
+
+    fireEvent.click(soloCard)
+    const panel = await screen.findByRole('region', { name: 'Goal work items drill-down' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Retract' }))
+    expect(onRetractEntity).not.toHaveBeenCalled()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Confirm retract' }))
+    await waitFor(() => expect(onRetractEntity).toHaveBeenCalledTimes(1))
+    expect(onRetractEntity).toHaveBeenCalledWith('solo-1')
   })
 })
