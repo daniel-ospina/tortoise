@@ -1407,9 +1407,16 @@ class GitHubIndexer:
         """
         stats = {"points_created": 0, "statements_superseded": 0,
                  "events_minted": 0, "object_id": None}
+        from tortoise.canonical_schema import read_entity_props
         from tortoise.ids import now_iso as _now_iso
 
-        obj = github_map.issue_to_object(issue, repo, synced_at=_now_iso())
+        _prev_issue = github_map._norm_issue(issue)
+        _prev_props = read_entity_props(
+            proj, f"github-issue-{repo}-{_prev_issue['number']}"
+        ) if _prev_issue.get("number") else {}
+        obj = github_map.issue_to_object(
+            issue, repo, synced_at=_now_iso(), previous_props=_prev_props
+        )
         if obj is None:
             return stats
         # P1-5 (PR #1792): the indexer is a ROUTING PASS-THROUGH — it never

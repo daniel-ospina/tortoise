@@ -30,6 +30,7 @@ __all__ = [
     "decode_json_prop",
     "merge_property_authority",
     "normalize_field",
+    "read_entity_props",
     "reconcile_canonical_sync",
     "unresolved_authority_properties",
 ]
@@ -175,8 +176,11 @@ def merge_property_authority(
             # Distinct providers (or distinct immutable fields) both claim the
             # property: keep the prior owner entry but mark unresolved with
             # every candidate, never silently overwritten by arrival order.
-            candidates = list(prior.get("candidates") or [prior])
-            candidates.append(entry)
+            prior_snapshot = {
+                k: v for k, v in prior.items() if k != "candidates"
+            }
+            candidates = list(prior.get("candidates") or [prior_snapshot])
+            candidates.append(dict(entry))
             prior["conflict"] = True
             prior["unresolved"] = True
             prior["candidates"] = candidates
@@ -228,7 +232,9 @@ def reconcile_canonical_sync(
         else None
     )
     if not isinstance(previous_official, Mapping):
-        previous_official = dict(official_state or {})
+        # Never seed from the incoming official_state: a type-changed field's
+        # violating value must be discarded even when there was no prior state.
+        previous_official = {}
 
     incoming: dict[str, CanonicalField] = {}
     for raw in fields:
@@ -439,6 +445,16 @@ def build_canonical_props(
     }
 
 
+def read_entity_props(proj: Any, entity_id: str) -> dict[str, Any]:
+    """Read an entity's stored properties (fail-empty on absence) for sync reconciliation."""
+    rows = proj.g.ro_query(
+        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $eid "
+        "RETURN properties(n) LIMIT 1",
+        params={"eid": entity_id},
+    ).result_set
+    return dict(rows[0][0] or {}) if rows else {}
+
+
 def apply_canonical_sync(
     sdk: Any,
     entity_id: str,
@@ -458,12 +474,7 @@ def apply_canonical_sync(
     from .projection_eviction import _graph_query
 
     proj = sdk._get_proj()
-    rows = proj.g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $eid "
-        "RETURN properties(n) LIMIT 1",
-        params={"eid": entity_id},
-    ).result_set
-    previous = dict(rows[0][0] or {}) if rows else {}
+    previous = read_entity_props(proj, entity_id)
     reconciled = reconcile_canonical_sync(
         previous,
         fields,

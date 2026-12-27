@@ -267,10 +267,54 @@ def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env):
         assert "github.issue.state" in schema
         assert schema["github.issue.state"]["canonicalProperty"] == "status"
 
-        # Simulate the sync having happened 2 days ago (the indexer stamps its
-        # real sync instant), so a later prose observation is genuinely fresher.
         from tortoise.projection_eviction import _graph_query
 
+        # Re-poll reconciles against the STORED schema/authority: a label drift
+        # emits a health card and another provider's authority conflict is
+        # preserved (not clobbered by arrival order).
+        stored_schema = json.loads(props["canonicalFieldSchema"])
+        stored_schema["github.issue.state"]["label"] = "Old State Label"
+        stored_authority = json.loads(props["propertyAuthority"])
+        stored_authority["status"] = {
+            "authority": "OtherSystem",
+            "system": "OtherSystem",
+            "fieldId": "other.status",
+            "label": "Status",
+        }
+        _graph_query(
+            sdk._get_proj().g,
+            "MATCH (n:Object {id:$id}) SET n.canonicalFieldSchema = $schema, "
+            "n.propertyAuthority = $authority, n.driftHealthCards = $cards",
+            {
+                "id": entity_id,
+                "schema": json.dumps(stored_schema),
+                "authority": json.dumps(stored_authority),
+                "cards": "[]",
+            },
+        )
+        transport2 = MockGitHubTransport(issues=[gh_issue(42)])
+        indexer2 = GitHubIndexer(
+            "fake-token", httpx_client=httpx.AsyncClient(transport=transport2)
+        )
+        loop = asyncio.new_event_loop()
+        try:
+            stats2 = loop.run_until_complete(indexer2.index_repo(sdk, "acme/repo1"))
+        finally:
+            loop.close()
+        assert stats2["processed"] == 1, stats2
+        props2 = _raw_props(sdk, entity_id)
+        cards2 = json.loads(props2["driftHealthCards"])
+        assert any(
+            c["kind"] == "field_renamed"
+            and c["field_id"] == "github.issue.state"
+            for c in cards2
+        )
+        auth2 = json.loads(props2["propertyAuthority"])
+        assert auth2["status"].get("unresolved") is True
+        assert len(auth2["status"].get("candidates") or []) == 2
+
+        # Simulate the sync having happened 2 days ago (the indexer stamps its
+        # real sync instant), so a later prose observation is genuinely fresher.
         _graph_query(
             sdk._get_proj().g,
             "MATCH (n:Object {id:$id}) SET n.lastSyncedAt = $ts",
@@ -468,6 +512,33 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
         )
         assert incomparable["verdict"] == "neutral"
         assert "currency_not_comparable" in incomparable["reasons"]
+
+        # Stage phrasing with trailing time words stays a confirming match,
+        # and a reopened note agrees with an official open status.
+        won_official = {"status": "open", "stage": "Closed Won"}
+        for phrase in (
+            "Deal stage is now Closed Won",
+            "Stage is now Negotiation for Acme",
+            "Deal moved to Closed Won last week",
+        ):
+            target_official = (
+                {"status": "open", "stage": "Negotiation"}
+                if "Negotiation" in phrase else won_official
+            )
+            verdict = classify_signal_against_official(
+                {"content": phrase}, target_official, binding, deal_id
+            )
+            assert verdict["verdict"] == "confirms", (phrase, verdict)
+        reopened = classify_signal_against_official(
+            {"content": "The issue was reopened after QA"},
+            {"status": "open"}, binding, deal_id,
+        )
+        assert reopened["verdict"] == "confirms"
+        churn_metric = classify_signal_against_official(
+            {"content": "Investigate churn rate metric definition"},
+            {"status": "open"}, binding, deal_id,
+        )
+        assert churn_metric["verdict"] == "neutral"
     finally:
         sdk.close()
 
@@ -679,6 +750,33 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
         assert typed["official_state"]["note"] == "n2"
         assert "amount" not in typed["synced_properties"]
         assert typed["synced_properties"]["note"] == "n2"
+
+        # Even with NO prior officialState, the violating type-changed value
+        # must not be seeded from the incoming official_state.
+        typed_no_prev = canonical_schema.reconcile_canonical_sync(
+            {
+                "canonicalFieldSchema": json.dumps({
+                    "fld_amt": {
+                        "label": "Amount",
+                        "type": "string",
+                        "canonicalProperty": "amount",
+                        "status": "active",
+                    },
+                }),
+            },
+            [{
+                "field_id": "fld_amt",
+                "label": "Amount",
+                "value": 999,
+                "value_type": "number",
+                "canonical_property": "amount",
+            }],
+            system="CRM",
+            external_id="SCHEMA-3",
+            synced_at=_days_ago(0.4),
+            official_state={"amount": 999},
+        )
+        assert "amount" not in typed_no_prev["official_state"]
 
         # Drift Health Cards surface on the drift read route.
         route = client.get("/v1/sense-making/drift")

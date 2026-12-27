@@ -261,7 +261,8 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
                     routed_role: str = "product-implementer",
                     routed_product: str = "", complexity: str = "standard",
                     ux_rating: str = "",
-                    synced_at: str | None = None) -> dict | None:
+                    synced_at: str | None = None,
+                    previous_props: dict | None = None) -> dict | None:
     """Map a GitHub issue → pm:issue WorkItem Object (ObjectRegistered).
 
     Stamps the provider-agnostic canonical drift binding (``canonicalSystem``,
@@ -337,7 +338,7 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
         "ux_rating": ux_rating,
     }
     out.update(build_canonical_props(
-        None,
+        previous_props,
         fields,
         system="github",
         external_id=ext_id,

@@ -443,10 +443,17 @@ _OFFICIAL_DATE_KEYS = (
     "end_date", "renewal",
 )
 
-_CHURN_RE = re.compile(
-    r"\b(churn(?:ed|ing|s)?|no longer a customer|won'?t renew|will not renew|"
-    r"not renewing|walked away|walking away|deal fell through|deal died|"
+_CHURN_EVENT_RE = re.compile(
+    r"\b(churned|churning|they churn|is churning|has churned|"
+    r"no longer a customer|won'?t renew|will not renew|not renewing|"
+    r"walked away|walking away|deal fell through|deal died|"
     r"deal is dead|deal lost)\b",
+    re.IGNORECASE,
+)
+_CHURN_NOUN_RE = re.compile(r"\bchurn\b", re.IGNORECASE)
+_CHURN_METRIC_RE = re.compile(
+    r"\bchurn\s+(?:rate|metric|analysis|report|benchmark|ratio|number|"
+    r"definition|coefficient)s?\b",
     re.IGNORECASE,
 )
 _PAUSE_RE = re.compile(
@@ -470,7 +477,8 @@ _WON_STAGE_RE = re.compile(
 )
 _CLOSED_PROSE_RE = re.compile(
     r"(?:\b(?:issue|ticket|bug|pull request|pr|task|item|record|account|"
-    r"deal|contract|status|upstream)\b[^.\n]{0,40}\bclosed\b|"
+    r"deal|contract|status|upstream)\b[^.\n]{0,40}"
+    r"\bclosed(?![\s_-]*(?:won|lost))\b|"
     r"\bclosed upstream\b|\bmarked (?:as )?closed\b)",
     re.IGNORECASE,
 )
@@ -478,11 +486,44 @@ _REOPENED_PROSE_RE = re.compile(
     r"\b(?:was |is |now |got |been )?reopened\b", re.IGNORECASE
 )
 _STAGE_CUE_RE = re.compile(
-    r"\b(?:stage\s+(?:is|now|moved to|changed to|set to)|moved to|"
-    r"advanced to|pushed to|now in|now at|deal stage\s*[:\-]?)\s*[:\-]?\s*"
-    r"['\"]?([a-z][a-z _-]{1,30})",
+    r"\b(?:(?:deal\s+)?stage\s+(?:is\s+now|is|now|was|moved\s+to|"
+    r"changed\s+to|set\s+to|advanced\s+to|pushed\s+to)|"
+    r"moved\s+to|advanced\s+to|pushed\s+to|now\s+in|now\s+at)"
+    r"\b[\s:\-]*",
     re.IGNORECASE,
 )
+_STAGE_REMAINDER_RE = re.compile(r"([A-Za-z][A-Za-z _-]{0,60})")
+_KNOWN_STAGE_PHRASES = (
+    "closed won", "closed lost", "contract sent", "on hold",
+    "in negotiation", "legal review", "contract review", "verbal commit",
+)
+
+
+def _match_stage_mention(remainder: str, stage_values: list[str]) -> str | None:
+    """Match a bounded known/official stage phrase at the start of remainder."""
+    raw = remainder.strip().lower()
+    raw = re.sub(r"^(?:the|a|an)\s+", "", raw)
+    norm = " ".join(raw.replace("_", " ").replace("-", " ").split())
+    pairs: set[tuple[str, str]] = set()
+    for phrase in _KNOWN_STAGE_PHRASES:
+        pairs.add((phrase, _norm_stage(phrase)))
+    for word in _KNOWN_STAGE_WORDS:
+        pairs.add((word, _norm_stage(word)))
+    for official in stage_values:
+        pairs.add((official, official))
+        if official == "won":
+            pairs.add(("closed won", "won"))
+        if official == "lost":
+            pairs.add(("closed lost", "lost"))
+    for phrase_norm, stage_value in sorted(
+        pairs, key=lambda pair: len(pair[0]), reverse=True
+    ):
+        if phrase_norm and (
+            norm == phrase_norm
+            or re.match(rf"{re.escape(phrase_norm)}(?:\s|$)", norm)
+        ):
+            return stage_value
+    return None
 _RENEWAL_CUE_RE = re.compile(
     r"\b(?:renewal(?:\s+date)?|renews?|contract\s+(?:end|expires?|expiration)|"
     r"expires?|close\s+date|closes)\b",
@@ -718,10 +759,21 @@ def classify_signal_against_official(
             v in _NEGATIVE_OFFICIAL_STAGES for v in stage_values
         )
 
-        # 1. Churn / pause / cancel prose.
-        churn_match = _CHURN_RE.search(text)
-        pause_match = _PAUSE_RE.search(text)
-        if churn_match or (pause_match and _DEAL_CONTEXT_RE.search(text)):
+        # 1. Churn / pause / cancel prose. Bare "churn" (a metric noun) needs
+        # deal context and is not a churn-rate/report mention; churn-event
+        # phrasing ("churned", "won't renew") is itself an event.
+        deal_context = bool(_DEAL_CONTEXT_RE.search(text))
+        churn_event = _CHURN_EVENT_RE.search(text)
+        churn_noun_match = None
+        if (
+            not churn_event
+            and deal_context
+            and not _CHURN_METRIC_RE.search(text)
+        ):
+            churn_noun_match = _CHURN_NOUN_RE.search(text)
+        churn_match = churn_event or churn_noun_match
+        pause_match = _PAUSE_RE.search(text) if deal_context else None
+        if churn_match or pause_match:
             matched = (churn_match or pause_match).group(0)
             if active_like or not stage_values:
                 _record(
@@ -741,32 +793,51 @@ def classify_signal_against_official(
         reopened_prose = _REOPENED_PROSE_RE.search(text)
         if closed_prose or reopened_prose:
             says_closed = bool(closed_prose) and not reopened_prose
-            if official_status in ("open", "active", "in_progress", "in progress", "pending"):
-                _record(
-                    "contradicts",
-                    "prose_status_contradiction",
-                    {
-                        "matched": (closed_prose or reopened_prose).group(0),
-                        "official_status": official_status,
-                        "observed": "closed" if says_closed else "reopened",
-                    },
-                )
-            elif official_status == "closed" and says_closed:
-                _record(
-                    "confirms",
-                    "prose_status_match",
-                    {"matched": closed_prose.group(0), "official_status": official_status},
-                )
-            elif official_status == "closed" and reopened_prose:
-                _record(
-                    "contradicts",
-                    "prose_status_contradiction",
-                    {
-                        "matched": reopened_prose.group(0),
-                        "official_status": official_status,
-                        "observed": "reopened",
-                    },
-                )
+            says_reopened = bool(reopened_prose) and not closed_prose
+            open_like = (
+                "open", "active", "in_progress", "in progress", "pending"
+            )
+            if official_status in open_like:
+                if says_closed:
+                    _record(
+                        "contradicts",
+                        "prose_status_contradiction",
+                        {
+                            "matched": closed_prose.group(0),
+                            "official_status": official_status,
+                            "observed": "closed",
+                        },
+                    )
+                elif says_reopened:
+                    _record(
+                        "confirms",
+                        "prose_status_match",
+                        {
+                            "matched": reopened_prose.group(0),
+                            "official_status": official_status,
+                            "observed": "reopened",
+                        },
+                    )
+            elif official_status == "closed":
+                if says_closed:
+                    _record(
+                        "confirms",
+                        "prose_status_match",
+                        {
+                            "matched": closed_prose.group(0),
+                            "official_status": official_status,
+                        },
+                    )
+                elif says_reopened:
+                    _record(
+                        "contradicts",
+                        "prose_status_contradiction",
+                        {
+                            "matched": reopened_prose.group(0),
+                            "official_status": official_status,
+                            "observed": "reopened",
+                        },
+                    )
 
         # 2. Explicit closed-lost / closed-won stage prose.
         lost_match = _LOST_STAGE_RE.search(text)
@@ -789,20 +860,23 @@ def classify_signal_against_official(
 
         stage_cue = _STAGE_CUE_RE.search(text)
         if stage_cue:
-            mentioned_raw = stage_cue.group(1).strip(" .'\"")
-            mentioned = _norm_stage(mentioned_raw)
+            remainder_match = _STAGE_REMAINDER_RE.match(
+                text[stage_cue.end(): stage_cue.end() + 61]
+            )
+            mentioned_raw = (
+                remainder_match.group(1).strip(" .'\"")
+                if remainder_match else ""
+            )
             looks_like_date = bool(
                 normalize_period_hint(mentioned_raw)
                 or _DATE_LIKE_STAGE_RE.match(mentioned_raw.strip())
                 or re.search(r"\d", mentioned_raw)
             )
-            recognised_stage = bool(mentioned) and (
-                any(
-                    word in mentioned
-                    for word in (*_KNOWN_STAGE_WORDS, *stage_values)
-                )
+            mentioned = (
+                None if looks_like_date
+                else _match_stage_mention(mentioned_raw, stage_values)
             )
-            if mentioned and stage_values and not looks_like_date and recognised_stage:
+            if mentioned and stage_values:
                 if any(
                     mentioned == official or mentioned.startswith(official)
                     or official.startswith(mentioned)
@@ -811,13 +885,15 @@ def classify_signal_against_official(
                     _record(
                         "confirms",
                         "prose_stage_match",
-                        {"matched": mentioned_raw, "official_stages": stage_values},
+                        {"matched": mentioned_raw, "stage": mentioned,
+                         "official_stages": stage_values},
                     )
                 else:
                     _record(
                         "contradicts",
                         "prose_stage_contradiction",
-                        {"matched": mentioned_raw, "official_stages": stage_values},
+                        {"matched": mentioned_raw, "stage": mentioned,
+                         "official_stages": stage_values},
                     )
 
         # 3. Money prose vs official monetary values (unit/period/currency).
