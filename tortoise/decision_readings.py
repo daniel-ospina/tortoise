@@ -357,6 +357,37 @@ def _recorded_readings(sdk, decision_id: str) -> dict[str, str]:
         option_id = row[0]
         if isinstance(option_id, str) and option_id:
             out[option_id] = row[1] if isinstance(row[1], str) else ""
+    pg_scope = sdk._pg_record_scope()
+    if pg_scope is not None:
+        org_id, graph_id = pg_scope
+        with sdk._scoped_pg_record(org_id) as (_conn, cur):
+            cur.execute(
+                "SELECT node_key, event_id, id, props FROM public.event "
+                "WHERE org_id = %s AND graph_id = %s AND event_kind = %s "
+                "AND props->>'decisionId' = %s",
+                (org_id, graph_id, READING_EVENT_KIND, decision_id),
+            )
+            for _key, _eid, _id, _props in cur.fetchall() or ():
+                props = _props if isinstance(_props, dict) else {}
+                option_id = props.get("optionId")
+                rid = _id or _eid or _key
+                if isinstance(option_id, str) and option_id and rid:
+                    out.setdefault(option_id, str(rid))
+    elif getattr(sdk, "_event_log_path", None):
+        lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
+        if callable(lookup):
+            try:
+                hits = lookup(None, labels=("Event",))
+            except Exception:  # noqa: BLE001, RUF100 — record read is best-effort
+                hits = {}
+            for (_lbl, rid), props in (hits or {}).items():
+                if not isinstance(props, dict):
+                    continue
+                if (props.get("eventKind") == READING_EVENT_KIND
+                        and props.get("decisionId") == decision_id):
+                    option_id = props.get("optionId")
+                    if isinstance(option_id, str) and option_id and rid:
+                        out.setdefault(option_id, str(rid))
     return out
 
 
@@ -408,6 +439,48 @@ def _provenance_linked_many(sdk, reading_ids: list[str],
         for value in tuple(row)[:2]:
             if isinstance(value, str) and value:
                 found.add(value)
+    missing = [rid for rid in ids if rid not in found]
+    if missing:
+        proj = sdk._get_proj()
+        cold_missing = [
+            rid for rid in missing
+            if not any(
+                h.get("label") in _EPISTEMIC_LABELS
+                for h in proj._resolve_entity(
+                    rid, by_id=True, by_eventId=True, by_url=True)
+            )
+        ]
+        if cold_missing:
+            lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
+            if callable(lookup):
+                try:
+                    hits = lookup(cold_missing, labels=("Event",))
+                except Exception:  # noqa: BLE001, RUF100 — best-effort record read
+                    hits = {}
+                for (_lbl, rid), props in (hits or {}).items():
+                    if not isinstance(props, dict):
+                        continue
+                    if source_url in (
+                        props.get("sourceUrl"),
+                        props.get("provenance_source_url"),
+                    ):
+                        found.add(rid)
+                        if isinstance(props.get("id"), str):
+                            found.add(props["id"])
+                        if isinstance(props.get("eventId"), str):
+                            found.add(props["eventId"])
+            cold_missing = [rid for rid in cold_missing if rid not in found]
+            if cold_missing:
+                has_edge = getattr(sdk, "_has_edge_in_record", None)
+                look_src = getattr(sdk, "_lookup_source_by_url_in_record", None)
+                src_props = look_src(source_url) if callable(look_src) else None
+                src_id = None
+                if isinstance(src_props, dict) and src_props:
+                    src_id = src_props.get("id") or src_props.get("url")
+                if callable(has_edge) and isinstance(src_id, str) and src_id:
+                    for rid in cold_missing:
+                        if has_edge(src_id, rid, "references", force=True):
+                            found.add(rid)
     return found
 
 
@@ -472,15 +545,28 @@ def _about_linked(sdk, reading_id: str, option_id: str) -> bool:
         for h in proj._resolve_entity(
             option_id, by_id=True, by_eventId=True, by_url=True)
     )
-    if not option_resident:
+    reading_resident = any(
+        h.get("label") in _EPISTEMIC_LABELS
+        for h in proj._resolve_entity(
+            reading_id, by_id=True, by_eventId=True, by_url=True)
+    )
+    if not option_resident or not reading_resident:
         lookup = getattr(sdk, "_lookup_nodes_in_record", None)
-        cold = (
-            callable(lookup)
-            and lookup([option_id], labels=_EPISTEMIC_LABELS).get(option_id)
-            is not None
+        option_in_record = (
+            option_resident
+            or (callable(lookup)
+                and lookup([option_id], labels=_EPISTEMIC_LABELS).get(option_id)
+                is not None)
+        )
+        reading_in_record = (
+            reading_resident
+            or (callable(lookup)
+                and lookup([reading_id], labels=_EPISTEMIC_LABELS).get(reading_id)
+                is not None)
         )
         has_edge = getattr(sdk, "_has_edge_in_record", None)
-        if cold and callable(has_edge):
+        if (option_in_record and reading_in_record
+                and callable(has_edge)):
             for _label, rel in _ABOUT_REL_BY_LABEL:
                 if has_edge(reading_id, option_id, rel, force=True):
                     return True

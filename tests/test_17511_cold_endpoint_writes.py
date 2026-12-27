@@ -363,6 +363,104 @@ def test_cold_event_references_carries_source_version_anchor(journal_sdk):
     assert rows and rows[0][0] == "h-cold-anchor", rows
 
 
+def test_cold_source_hot_target_provenance_references_recorded(journal_sdk):
+    import os
+
+    sdk = journal_sdk
+    source = sdk.register_source(
+        "https://17511.test/cold-source-src", sourceKind="document")
+    src_url = source["url"]
+    src_id = sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$url}) RETURN s.id LIMIT 1", params={"url": src_url},
+    ).result_set[0][0]
+    sdk._update_entity(src_id, contentHash="h-hot-target")
+    obj = sdk.create_entity(
+        "object", "Hot provenance target", objectKind="core:concept",
+        status="live")["node"]["id"]
+    _evict_from_falkor(sdk, [src_url, src_id])
+
+    assert sdk.link_entities(
+        "references", src_url, obj, entity_label="Object") is None
+    assert sdk._has_edge_in_record(src_id, obj, "references") is True
+    assert any(
+        e.get("type") == "DirectEdgeCreated"
+        and e.get("edge_type") == "references"
+        and e.get("src") == src_id and e.get("tgt") == obj
+        for e in _journal_events(sdk)
+    )
+    sdk._get_proj().rebuild_all(
+        os.path.dirname(sdk._event_log_path), confirm_destructive=True)
+    rows = sdk._get_proj().g.query(
+        "MATCH (s:Source {id:$sid})-[:references]->(o:Object {id:$oid}) "
+        "RETURN s.contentHash",
+        params={"sid": src_id, "oid": obj},
+    ).result_set
+    assert rows and rows[0][0] == "h-hot-target", rows
+
+
+def test_cold_identity_and_padded_kind_guards_still_refuse(journal_sdk):
+    sdk = journal_sdk
+    ev = sdk._create_event("Cold identity event", "Observation")["id"]
+    pt = sdk._create_point("statement", "cold padded kind point")["id"]
+    _evict_from_falkor(sdk, [ev, pt])
+    with pytest.raises(ValueError, match="eventId"):
+        sdk._update_entity(ev, eventId="ev_new_identity")
+    with pytest.raises(ValueError):
+        sdk._update_entity(pt, pointKind="\u2003observation\u2003")
+
+
+def test_close_readings_idempotent_with_evicted_readings(journal_sdk):
+    from tortoise import decision_readings
+
+    sdk = journal_sdk
+    dec = sdk._create_event("Evicted readings decision", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "Reading option A", objectKind="core:concept", status="live"
+    )["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "Reading option B", objectKind="core:concept", status="live"
+    )["node"]["id"]
+    assert sdk.link_entities("consideredIn", opt_a, dec)["created"] is True
+    assert sdk.link_entities("consideredIn", opt_b, dec)["created"] is True
+    sel = sdk.link_entities("selectedIn", opt_a, dec)
+    assert sel["close_readings"]["written"] == 2, sel["close_readings"]
+    reading_ids = [
+        ((e.get("event") or e).get("eventId") or (e.get("event") or e).get("id"))
+        for e in _journal_events(sdk)
+        if e.get("type") == "EventRecorded"
+        and (e.get("event") or e).get("eventKind") == "decisionReading"
+    ]
+    assert len(reading_ids) == 2
+    _evict_from_falkor(sdk, reading_ids)
+
+    again = decision_readings.close_readings(sdk, dec, if_absent=True)
+    assert again["reason"] == "already recorded", again
+    assert again["written"] == [], again
+    assert again["unlinked"] == [], again
+    assert again["provenance_unlinked"] == [], again
+    readings_after = [
+        e for e in _journal_events(sdk)
+        if e.get("type") == "EventRecorded"
+        and (e.get("event") or e).get("eventKind") == "decisionReading"
+    ]
+    assert len(readings_after) == 2
+
+
+def test_durable_considered_in_delete_not_resurrected_by_participation(journal_sdk):
+    from tortoise.decide_wiring import participation_roles
+
+    sdk = journal_sdk
+    dec = sdk._create_event("Deleted menu decision", "decision")["id"]
+    opt = sdk.create_entity(
+        "object", "Deleted menu option", objectKind="core:concept", status="live"
+    )["node"]["id"]
+    assert sdk.link_entities("consideredIn", opt, dec)["created"] is True
+    assert sdk._delete_structural_edge(opt, dec, "consideredIn") >= 1
+    sdk._mark_cache_skipped_write()
+    roles = participation_roles(sdk, dec)
+    assert opt not in roles["roles"], roles
+
+
 def test_postgres_record_cold_endpoint_parity(tmp_path, monkeypatch):
     """The same four cold-endpoint paths against a real Postgres truth store."""
     dsn = os.environ.get(RECORD_DB_ENV)

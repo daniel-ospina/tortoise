@@ -337,9 +337,7 @@ def test_a_reissued_selection_writes_nothing_and_a_partial_one_completes(sdk):
     # completes it, writing exactly the missing option and nothing else.
     lost = after[0]["optionId"]
     kept = after[1]["optionId"]
-    _graph(sdk).query(
-        "MATCH (e:Event {eventId: $i}) DETACH DELETE e",
-        params={"i": after[0]["eventId"]})
+    assert sdk._delete_entity(after[0]["eventId"]) is True
     completed = decision_readings.close_readings(sdk, decision_id,
                                                  if_absent=True)
     assert [row["option_id"] for row in completed["written"]] == [lost]
@@ -367,8 +365,7 @@ def test_a_reading_whose_source_link_never_landed_is_reported_every_time(sdk):
     kept, lost = rows[0], rows[1]
 
     # A HALF-written record, plus a provenance gap on the row that survived.
-    _graph(sdk).query("MATCH (e:Event {eventId: $i}) DETACH DELETE e",
-                      params={"i": lost["eventId"]})
+    assert sdk._delete_entity(lost["eventId"]) is True
     _graph(sdk).query(
         "MATCH (s:Source)-[r:references]->(e:Event {eventId: $i}) DELETE r",
         params={"i": kept["eventId"]})
@@ -605,8 +602,7 @@ def test_a_reading_whose_about_link_never_landed_is_reported_every_time(sdk):
     kept, lost = rows[option_id], rows[other["id"]]
 
     # A HALF-written record, plus an `about*` gap on the row that survived.
-    _graph(sdk).query("MATCH (e:Event {eventId: $i}) DETACH DELETE e",
-                      params={"i": lost["eventId"]})
+    assert sdk._delete_entity(lost["eventId"]) is True
     _drop_about_edges(sdk, "e.eventId = $i", {"i": kept["eventId"]})
 
     completed = decision_readings.close_readings(sdk, decision_id)

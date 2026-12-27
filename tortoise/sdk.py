@@ -21487,11 +21487,12 @@ class TortoiseSDK:
         # Without Postgres, consult the configured JSONL journal when the graph
         # holds no row for the target (a cold/evicted node) or when unprojected
         # writes / a pending CacheFoldDenial make the graph stale (#17511).
-        if (self._pg_record_scope() is None
-                and not has_unprojected
-                and not graph_rows_empty
-                and not bool(getattr(self, "_event_log_path", None))):
-            return {}
+        _has_journal = bool(getattr(self, "_event_log_path", None))
+        if self._pg_record_scope() is None:
+            if not has_unprojected and not _has_journal:
+                return {}
+            if not has_unprojected and not graph_rows_empty:
+                return {}
         found_by_label = self._lookup_nodes_by_label_in_record(
             [nid], labels=labels)
         if "Source" in labels and not any(
@@ -21878,6 +21879,16 @@ class TortoiseSDK:
                         "label": ev.get("label"),
                         "confidence": ev.get("confidence"),
                     }
+            elif etype == "DirectEdgeDeleted":
+                rel = ev.get("edge_type") or ev.get("rel_type")
+                src = ev.get("src")
+                tgt = ev.get("tgt")
+                if rel and isinstance(src, str) and isinstance(tgt, str):
+                    for ek, ed in list(edges.items()):
+                        if (ed.get("rel") == rel
+                                and ed.get("src") == src
+                                and ed.get("tgt") == tgt):
+                            edges.pop(ek, None)
             elif etype == "DirectEdgeRepoint":
                 rel = ev.get("edge_type")
                 if not rel:
@@ -78854,6 +78865,12 @@ class TortoiseSDK:
                 "RETURN count(e)",
                 params={"id": id_val},
             ).result_set[0][0]
+            if not ev_hits and (
+                    self._pg_record_scope() is not None
+                    or self._has_unprojected_jsonl_writes()
+                    or bool(getattr(self, "_event_log_path", None))):
+                ev_hits = 1 if self._lookup_nodes_in_record(
+                    [id_val], labels=("Event",)).get(id_val) is not None else 0
             if ev_hits:
                 raise ValueError(
                     "'eventId' is server-managed (Event identity) and cannot "
@@ -78904,7 +78921,14 @@ class TortoiseSDK:
                     "MATCH (n:Point) WHERE n.id = $id OR n.eventId = $id "
                     "OR n.url = $id RETURN count(n)",
                     params={"id": id_val}).result_set
-                if _pt_hits and _pt_hits[0][0]:
+                _pt_present = bool(_pt_hits and _pt_hits[0][0])
+                if (not _pt_present
+                        and (self._pg_record_scope() is not None
+                             or self._has_unprojected_jsonl_writes()
+                             or bool(getattr(self, "_event_log_path", None)))):
+                    _pt_present = self._lookup_nodes_in_record(
+                        [id_val], labels=("Point",)).get(id_val) is not None
+                if _pt_present:
                     self._refuse_invisible_point_kinds(
                         props, door="update_entity")
         # #2350 / #17153: refuse inconsistent validity precision or inverted
@@ -93033,13 +93057,54 @@ class TortoiseSDK:
         # read-then-write decision here would be a race, and the value is only
         # honoured ON CREATE, so existence is not ours to predict.
         self._refuse_unapproved_kind("sourceKind", source_kind)
+        _has_truth = (
+            self._pg_record_scope() is not None
+            or bool(getattr(self, "_event_log_path", None))
+        )
+        _cold_source_props = None
+        if _has_truth:
+            _src_hit = (
+                self._lookup_nodes_in_record(
+                    [source_url], labels=("Source",)).get(source_url)
+                or ((None, self._lookup_source_by_url_in_record(source_url))
+                    if self._lookup_source_by_url_in_record(source_url)
+                    is not None else None)
+            )
+            _src_props = (
+                _src_hit[1] if isinstance(_src_hit, tuple) else _src_hit
+            )
+            _src_resident = any(
+                h.get("label") == "Source"
+                for h in proj._resolve_entity(
+                    source_url, by_id=True, by_eventId=True, by_url=True)
+            )
+            if isinstance(_src_props, dict) and _src_props and not _src_resident:
+                _cold_source_props = _src_props
         _created = proj.link_source_to_entity(
             source_url, entity_id, entity_label, source_kind)
-        if _created:
+        if _created and _cold_source_props is None:
             return
-        if (self._pg_record_scope() is None
-                and not getattr(self, "_event_log_path", None)):
+        if not _has_truth:
             return
+        if _cold_source_props is not None:
+            _src_id = (_cold_source_props.get("id")
+                       or _cold_source_props.get("url") or source_url)
+            _src_hash = _cold_source_props.get("contentHash")
+            if isinstance(_src_hash, str) and _src_hash.strip():
+                proj.g.query(
+                    "MATCH (s:Source {id:$sid}) SET s.contentHash = $h",
+                    params={"sid": str(_src_id), "h": _src_hash},
+                )
+                if _created and entity_label in ("Event", "Document"):
+                    _tgt_lbl = ("Source" if entity_label == "Document"
+                                else entity_label)
+                    proj.g.query(
+                        f"MATCH (s:Source {{id:$sid}})-[r:references]->"
+                        f"(e:{_tgt_lbl} {{id:$eid}}) "
+                        "WHERE r.sourceVersion IS NULL SET r.sourceVersion = $h",
+                        params={"sid": str(_src_id), "eid": entity_id,
+                                "h": _src_hash},
+                    )
         self._carry_provenance_references_record(
             proj, source_url, entity_id, entity_label)
 
