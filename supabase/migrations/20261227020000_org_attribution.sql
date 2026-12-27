@@ -171,8 +171,14 @@ BEGIN
           JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
          WHERE nsp.nspname = 'public' AND rel.relname = 'org_attribution'
            AND con.contype = 'c'
-           AND pg_get_constraintdef(con.oid)
-               ~ 'answered_at IS NOT NULL.*skipped_at IS NOT NULL'
+           AND (
+               regexp_replace(lower(pg_get_constraintdef(con.oid)),
+                              '[[:space:]]+', '', 'g')
+                   ~ '^check\(+\(answered_atisnotnull\)<>\(skipped_atisnotnull\)\)+$'
+               OR regexp_replace(lower(pg_get_constraintdef(con.oid)),
+                                 '[[:space:]]+', '', 'g')
+                   ~ '^check\(+\(skipped_atisnotnull\)<>\(answered_atisnotnull\)\)+$'
+           )
     ) THEN
         RAISE EXCEPTION 'org_attribution migration drift: answer-or-skip XOR CHECK missing';
     END IF;

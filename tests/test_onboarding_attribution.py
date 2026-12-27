@@ -726,17 +726,30 @@ class TestAttributionShown:
 
 class TestSignupFormUnchanged:
     def test_signup_html_has_no_attribution_field(self):
-        import re
+        from html.parser import HTMLParser
+
+        class _FieldParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.fields = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag in ("input", "select", "textarea"):
+                    attr_map = dict(attrs)
+                    self.fields.append((tag, attr_map.get("id"), attr_map.get("name")))
+
         html = SIGNUP_HTML.read_text(encoding="utf-8")
+        parser = _FieldParser()
+        parser.feed(html)
+        fields = parser.fields
         # The signup form keeps ONLY its existing fields (email + password + api key).
-        inputs = re.findall(r"<input\b[^>]*>", html)
-        names = []
-        for tag in inputs:
-            m = re.search(r'\b(?:name|id)="([^"]+)"', tag)
-            if m:
-                names.append(m.group(1))
-        assert names == ["email", "password", "apikey-input"], names
-        assert len(inputs) == 3, f"signup form field count changed: {names}"
+        assert fields == [
+            ("input", "email", "email"),
+            ("input", "password", "password"),
+            ("input", "apikey-input", None),
+        ], fields
+        names = [part for _tag, field_id, name in fields
+                 for part in (field_id, name) if part]
         for forbidden in ("attribution", "attribution_source", "how_heard", "referral"):
             assert not any(forbidden in n.lower() for n in names), (
                 f"attribution field leaked into the signup form: {names}")
@@ -748,6 +761,67 @@ class TestSignupFormUnchanged:
         signup = SIGNUP_HTML.read_text(encoding="utf-8")
         assert signup.count("id=\"email-form\"") == 1
         assert "start_free_trial" not in signup
+
+
+class TestAttributionPostgrestClientContract:
+    def test_production_client_sends_ignore_duplicates_prefer_for_both_inserts(self):
+        from tortoise.supabase_control import SupabaseControlPlane
+
+        class _Resp:
+            status_code = 200
+
+            def __init__(self, payload):
+                self._payload = payload
+                self.headers = {}
+                self.content = b"[]"
+
+            def json(self):
+                return self._payload
+
+        class _Http:
+            def __init__(self, payload):
+                self.payload = payload
+                self.requests = []
+
+            def post(self, url, *, params=None, headers=None, json=None, **_kwargs):
+                self.requests.append({
+                    "url": url,
+                    "params": dict(params or {}),
+                    "headers": dict(headers or {}),
+                    "json": json,
+                })
+                return _Resp(self.payload)
+
+        def _plane(payload):
+            cp = SupabaseControlPlane(url="https://proj.supabase.co", service_key="svc")
+            http = _Http(payload)
+            cp._http = http
+            return cp, http
+
+        cp, http = _plane([{"org_id": "org-1", "question_version": _Q}])
+        assert ha_mod._attribution_insert(cp, {
+            "org_id": "org-1",
+            "question_version": _Q,
+            "attribution_source": "x",
+            "answered_at": "2026-12-27T00:00:00+00:00",
+        }) is True
+        req = http.requests[0]
+        assert req["url"].endswith("/rest/v1/org_attribution")
+        assert req["params"]["on_conflict"] == "org_id,question_version"
+        assert req["params"]["select"] == "org_id,question_version"
+        assert set(req["headers"]["Prefer"].split(",")) == {
+            "return=representation", "resolution=ignore-duplicates"}
+
+        cp2, http2 = _plane([{"org_id": "org-1"}])
+        assert ha_mod._attribution_shown_insert(
+            cp2, org_id="org-1", session_hash="abc") is True
+        req2 = http2.requests[0]
+        assert req2["url"].endswith("/rest/v1/org_attribution_shown")
+        assert req2["params"]["on_conflict"] == (
+            "org_id,question_version,session_hash")
+        assert req2["params"]["select"] == "org_id"
+        assert set(req2["headers"]["Prefer"].split(",")) == {
+            "return=representation", "resolution=ignore-duplicates"}
 
 
 # ── Migration (static + PGlite) ─────────────────────────────────────────────
@@ -936,9 +1010,26 @@ async function preAppliedRun() {
   return true;
 }
 
+async function weakenedDriftRun() {
+  const weakened = reference.replace('<>', ' OR ');
+  if (!weakened.includes(' OR ') || weakened === reference)
+    throw new Error('fixture did not weaken the XOR constraint');
+  const db = new PGlite();
+  await db.exec(bootstrap);
+  await db.exec(weakened);
+  let err = null;
+  try { await db.exec(migration); } catch (e) { err = String(e?.message ?? e); }
+  if (!err) throw new Error('weakened OR CHECK was accepted silently');
+  if (!err.includes('org_attribution migration drift'))
+    throw new Error('unexpected error for weakened OR CHECK: ' + err);
+  await db.close();
+  return true;
+}
+
 const fresh = await freshRun();
 const pre = await preAppliedRun();
-console.log(JSON.stringify({ fresh, preApplied: pre }));
+const weakenedRejected = await weakenedDriftRun();
+console.log(JSON.stringify({ fresh, preApplied: pre, weakenedRejected }));
 """
 
 _REFERENCE_DDL = r"""
@@ -1001,4 +1092,4 @@ def test_migration_fresh_db_and_twice_over_preapplied_ddl_rls_and_cascade(tmp_pa
     assert proc.returncode == 0, (
         f"PGlite migration drill failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
     out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert out == {"fresh": True, "preApplied": True}
+    assert out == {"fresh": True, "preApplied": True, "weakenedRejected": True}
