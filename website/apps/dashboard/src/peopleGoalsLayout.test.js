@@ -86,6 +86,7 @@ test('layoutPeopleGoalsGraph arranges 3 L->R lanes, anchors Unowned gap node, si
   const intra = deep.edges.find((e) => e.from_id === 'd2' && e.to_id === 'd3')
   assert.ok(intra && typeof intra.d === 'string' && intra.d.length > 0, 'Intra-lane link must render')
   assert.ok(deep.nodes.every((n) => n.x + n.w <= deep.width), 'No node may overflow the layout width')
+  assert.ok(deep.edges.every((e) => typeof e.pillX !== 'number' || e.pillX + 16 <= deep.width), 'Edge labels must fit inside the layout width')
 
   // P2-5: <720px mobile override for .sm-branch-columns must follow its base two-column declaration
   const tokensCss = readFileSync(new URL('./sense-making-ui/tokens.css', import.meta.url), 'utf8')
