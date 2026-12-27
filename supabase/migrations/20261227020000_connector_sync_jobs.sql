@@ -341,6 +341,7 @@ DECLARE
     v_job_id UUID;
     v_conn_id UUID;
     v_job public.connector_sync_jobs%ROWTYPE;
+    v_conn public.connectors%ROWTYPE;
 BEGIN
     IF p_worker_id IS NULL OR btrim(p_worker_id) = '' THEN
         RETURN jsonb_build_object('claimed', false, 'reason', 'missing_worker_id');
@@ -369,7 +370,7 @@ BEGIN
             AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
      )
      ORDER BY c.id
-       FOR UPDATE;
+       FOR UPDATE SKIP LOCKED;
     WITH expired AS (
         UPDATE public.connector_sync_jobs j
            SET status = CASE WHEN j.attempt >= j.max_attempts THEN 'dead_letter' ELSE 'queued' END,
@@ -532,13 +533,38 @@ BEGIN
         IF NOT FOUND THEN
             CONTINUE;
         END IF;
-        SELECT j.job_id INTO v_job_id
+        SELECT * INTO v_conn
+          FROM public.connectors c
+         WHERE c.id = v_conn_id
+           AND c.org_id = v_org.org_id;
+        IF NOT FOUND THEN
+            CONTINUE;
+        END IF;
+        IF (p_graph_id IS NOT NULL AND v_conn.graph_id::text <> p_graph_id)
+           OR (p_source_types IS NOT NULL
+               AND NOT (v_conn.source_type = ANY(p_source_types))) THEN
+            CONTINUE;
+        END IF;
+        SELECT * INTO v_job
           FROM public.connector_sync_jobs j
          WHERE j.job_id = v_job_id
            AND j.status = 'queued'
            AND j.available_at <= p_at
            FOR UPDATE SKIP LOCKED;
         IF NOT FOUND THEN
+            CONTINUE;
+        END IF;
+        IF v_job.config_generation IS DISTINCT FROM v_conn.config_generation THEN
+            UPDATE public.connector_sync_jobs
+               SET status = 'cancelled',
+                   finished_at = p_at,
+                   last_error = 'stale_config_generation',
+                   locked_by = NULL,
+                   lock_token = NULL,
+                   locked_until = NULL,
+                   updated_at = p_at
+             WHERE job_id = v_job.job_id;
+            v_cancelled := v_cancelled + 1;
             CONTINUE;
         END IF;
 
