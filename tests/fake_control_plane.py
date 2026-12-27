@@ -1563,6 +1563,26 @@ class FakeControlPlane:
             if before is None:
                 before = now
             org_filter = p.get("p_org_id")
+            # Discharge dead-letter parking once a newer done proof exists.
+            remaining_jobs = []
+            for j in jobs:
+                if (j.get("status") == "dead_letter"
+                        and (org_filter is None or j.get("org_id") == org_filter)):
+                    dead_at = j.get("finished_at") or j.get("updated_at") or ""
+                    later_done = any(
+                        d.get("org_id") == j.get("org_id")
+                        and str(d.get("connector_id")) == str(j.get("connector_id"))
+                        and int(d.get("config_generation") or 0)
+                            == int(j.get("config_generation") or 0)
+                        and d.get("status") == "done"
+                        and (d.get("finished_at") or d.get("updated_at") or "")
+                            > dead_at
+                        for d in jobs
+                    )
+                    if later_done:
+                        continue
+                remaining_jobs.append(j)
+            jobs = remaining_jobs
             kept = []
             deleted = 0
             for j in jobs:

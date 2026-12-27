@@ -342,6 +342,7 @@ DECLARE
     v_conn_id UUID;
     v_job public.connector_sync_jobs%ROWTYPE;
     v_conn public.connectors%ROWTYPE;
+    v_locked_connectors UUID[];
 BEGIN
     IF p_worker_id IS NULL OR btrim(p_worker_id) = '' THEN
         RETURN jsonb_build_object('claimed', false, 'reason', 'missing_worker_id');
@@ -355,22 +356,26 @@ BEGIN
 
     -- Reap expired leases (worker crash recovery). Lock connectors first
     -- (connector->job order shared with complete/fail/erasure scrub).
-    PERFORM 1
-      FROM public.connectors c
-     WHERE EXISTS (
-         SELECT 1
-           FROM public.connector_sync_jobs j
-          WHERE j.org_id = c.org_id
-            AND j.connector_id = c.id
-            AND j.status = 'running'
-            AND j.locked_until IS NOT NULL
-            AND j.locked_until <= p_at
-            AND (p_org_id IS NULL OR j.org_id = p_org_id)
-            AND (p_graph_id IS NULL OR c.graph_id::text = p_graph_id)
-            AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
-     )
-     ORDER BY c.id
-       FOR UPDATE SKIP LOCKED;
+    SELECT array_agg(locked.id)
+      INTO v_locked_connectors
+      FROM (
+          SELECT c.id
+            FROM public.connectors c
+           WHERE EXISTS (
+               SELECT 1
+                 FROM public.connector_sync_jobs j
+                WHERE j.org_id = c.org_id
+                  AND j.connector_id = c.id
+                  AND j.status = 'running'
+                  AND j.locked_until IS NOT NULL
+                  AND j.locked_until <= p_at
+                  AND (p_org_id IS NULL OR j.org_id = p_org_id)
+                  AND (p_graph_id IS NULL OR c.graph_id::text = p_graph_id)
+                  AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
+           )
+           ORDER BY c.id
+             FOR UPDATE SKIP LOCKED
+      ) locked;
     WITH expired AS (
         UPDATE public.connector_sync_jobs j
            SET status = CASE WHEN j.attempt >= j.max_attempts THEN 'dead_letter' ELSE 'queued' END,
@@ -389,6 +394,7 @@ BEGIN
            AND j.locked_until <= p_at
            AND c.id = j.connector_id
            AND c.org_id = j.org_id
+           AND c.id = ANY(COALESCE(v_locked_connectors, ARRAY[]::UUID[]))
            AND (p_org_id IS NULL OR j.org_id = p_org_id)
            AND (p_graph_id IS NULL OR c.graph_id::text = p_graph_id)
            AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
@@ -1402,6 +1408,19 @@ AS $$
 DECLARE
     v_deleted INTEGER := 0;
 BEGIN
+    DELETE FROM public.connector_sync_jobs d
+     WHERE d.status = 'dead_letter'
+       AND (p_org_id IS NULL OR d.org_id = p_org_id)
+       AND EXISTS (
+           SELECT 1
+             FROM public.connector_sync_jobs w
+            WHERE w.org_id = d.org_id
+              AND w.connector_id = d.connector_id
+              AND w.config_generation = d.config_generation
+              AND w.status = 'done'
+              AND COALESCE(w.finished_at, w.updated_at)
+                  > COALESCE(d.finished_at, d.updated_at)
+       );
     DELETE FROM public.connector_sync_jobs
      WHERE status IN ('done', 'cancelled')
        AND COALESCE(finished_at, updated_at) < p_before
