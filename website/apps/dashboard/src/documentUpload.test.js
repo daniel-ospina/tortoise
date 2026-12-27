@@ -98,3 +98,40 @@ test('#17486: uploadDocument posts base64 JSON and reports progress', async () =
   assert.deepEqual(summary.pointIds, ['p1', 'p2'])
   assert.equal(summary.format, 'vtt')
 })
+
+test('#17486: uploadDocument polls a 202 job until completed', async () => {
+  class JobXhr {
+    constructor() { this.headers = {}; this.upload = {} }
+    open(method, url) { this.method = method; this.url = url }
+    setRequestHeader(k, v) { this.headers[k] = v }
+    send() {
+      this.status = 202
+      this.responseText = JSON.stringify({
+        job_id: 'job-1', status: 'started',
+        status_url: '/v1/graphs/g1/documents/uploads/job-1?org_id=org1',
+      })
+      this.onload()
+    }
+  }
+  let polls = 0
+  const fetchImpl = async (url) => {
+    polls += 1
+    assert.match(url, /\/api\/v1\/graphs\/g1\/documents\/uploads\/job-1/)
+    return {
+      ok: true,
+      status: 200,
+      json: async () => (polls === 1
+        ? { job_id: 'job-1', status: 'started' }
+        : { job_id: 'job-1', status: 'completed',
+            result: { status: 'extracted', points: 1, point_ids: ['p1'] } }),
+    }
+  }
+  const file = new File(['WEBVTT\n'], 'standup.vtt')
+  Object.defineProperty(file, 'size', { value: 12 })
+  const result = await uploadDocument({
+    file, orgId: 'org1', graphId: 'g1', xhrImpl: JobXhr,
+    fetchImpl, pollIntervalMs: 0,
+  })
+  assert.equal(result.points, 1)
+  assert.equal(polls, 2)
+})

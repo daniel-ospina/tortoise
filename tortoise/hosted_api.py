@@ -44738,6 +44738,102 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
             "target_namespace": namespace}
 
 
+#: #17486: document upload ingestion can outlast the 10 s transport wait bound
+#: (LLM extraction / multi-page OCR). The route waits briefly for the common
+#: fast case and then hands back a polling job id; the background task keeps
+#: running on the dedicated executor (no abandoned write / duplicate retry).
+_DOCUMENT_UPLOAD_SYNC_WAIT_S = 8.0
+_DOCUMENT_UPLOAD_JOB_TTL_S = 600.0
+_DOCUMENT_UPLOAD_JOB_POLL_MS = 500.0
+_DOCUMENT_UPLOAD_MAX_JOBS = 64
+_DOCUMENT_UPLOAD_JOBS: dict[str, dict] = {}
+
+
+def _prune_document_upload_jobs() -> None:
+    """Drop finished upload jobs past TTL (and bound the completed backlog)."""
+    now = time.monotonic()
+    for jid, job in list(_DOCUMENT_UPLOAD_JOBS.items()):
+        if (job.get("status") != "started"
+                and now - float(job.get("finished_at") or now) > _DOCUMENT_UPLOAD_JOB_TTL_S):
+            _DOCUMENT_UPLOAD_JOBS.pop(jid, None)
+    completed = [
+        (jid, job) for jid, job in _DOCUMENT_UPLOAD_JOBS.items()
+        if job.get("status") != "started"
+    ]
+    overflow = len(_DOCUMENT_UPLOAD_JOBS) - _DOCUMENT_UPLOAD_MAX_JOBS
+    if overflow > 0:
+        completed.sort(key=lambda kv: float(kv[1].get("finished_at") or 0))
+        for jid, _job in completed[:overflow]:
+            _DOCUMENT_UPLOAD_JOBS.pop(jid, None)
+
+
+def _document_ingest_error(exc: BaseException) -> tuple[int, dict]:
+    quota = getattr(exc, "code", None) == "ERR_QUOTA"
+    detail: dict = {
+        "error_code": ("DOCUMENT_INGEST_QUOTA" if quota
+                       else "DOCUMENT_INGEST_REFUSED"),
+        "message": str(exc)[:600],
+        "fix": ("split the file or use a smaller export" if quota else
+                "fix the file named in the message and re-upload — nothing "
+                "was filed"),
+    }
+    reason = getattr(exc, "reason", None)
+    if reason:
+        detail["reason"] = reason
+    return (413 if quota else 422), detail
+
+
+async def _meter_document_upload(
+    request: Request, org: dict, org_id: str, real_id: str,
+    filename: str, result: dict,
+) -> None:
+    created_points = int((result or {}).get("points") or 0)
+    try:
+        await _async_record_write_op(org, nodes_written=created_points)
+    except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
+        _alert_unmetered("document_ingest_op", org_id, e)
+    await _abuse_record_points(request, org, created_points)
+    await _async_audit(
+        request, org_id, "document_ingest",
+        resource_type="graph", resource_id=real_id,
+        detail={"source_url": (result or {}).get("source_url"),
+                "filename": filename,
+                "status": (result or {}).get("status"),
+                "points": created_points},
+    )
+
+
+async def _run_document_upload_job(
+    job_id: str, request: Request, org: dict, org_id: str, real_id: str,
+    filename: str, write,
+) -> dict | None:
+    from tortoise.document_ingest import DocumentIngestError
+    from tortoise.tabular_ingest import TabularIngestError
+
+    job = _DOCUMENT_UPLOAD_JOBS.get(job_id)
+    try:
+        result = await _run_off_loop(_DOCUMENT_INGEST_EXECUTOR, write)
+    except (DocumentIngestError, TabularIngestError, ValueError) as exc:
+        http_status, detail = _document_ingest_error(exc)
+        if job is not None:
+            job.update(status="failed", http_status=http_status, detail=detail,
+                       finished_at=time.monotonic())
+        return None
+    except Exception as exc:
+        if job is not None:
+            job.update(
+                status="failed", http_status=500,
+                detail={"error_code": "DOCUMENT_INGEST_FAILED",
+                        "message": str(exc)[:600]},
+                finished_at=time.monotonic(),
+            )
+        return None
+    await _meter_document_upload(request, org, org_id, real_id, filename, result)
+    if job is not None:
+        job.update(status="completed", result=result, finished_at=time.monotonic())
+    return result
+
+
 @app.post("/v1/graphs/{graph_id}/documents")
 async def ingest_document_upload(
     graph_id: str,
@@ -44753,10 +44849,14 @@ async def ingest_document_upload(
     pipeline. Writes are tenant-bound through `_resolve_ingest_target` exactly
     like `POST /v1/graphs/{graph_id}/ingest`.
 
-    Response: the SDK receipt (`source_url`, `title`, `status`, `points`,
-    `point_ids`, `document`/`tabular_metadata`, `capture_redactions`, …) plus
-    `target_graph_id`/`target_namespace`. A named parser refusal keeps its
-    `reason` (`scanned_pdf_no_text`, `pdf_ocr_page_limit`, …) and files NOTHING.
+    A fast upload returns the SDK receipt (`source_url`, `title`, `status`,
+    `points`, `point_ids`, `document`/`tabular_metadata`, `capture_redactions`,
+    …) plus `target_graph_id`/`target_namespace`. An extraction that outlasts
+    the transport wait returns **202** `{job_id, status: "started",
+    status_url}` and the client polls `GET …/documents/uploads/{job_id}` —
+    the write continues on the dedicated executor rather than being abandoned.
+    A named parser refusal keeps its `reason` (`scanned_pdf_no_text`,
+    `pdf_ocr_page_limit`, …) and files NOTHING.
     """
     _require_scope(org, "graphs:write", "document ingest", skip_policy_target=True)
     org_id = org.get("org_id")
@@ -44795,9 +44895,6 @@ async def ingest_document_upload(
     sdk = await _data_sdk_offloaded(target_org)
     await _check_org_limit_off_loop(org, "points", sdk=sdk)
 
-    from tortoise.document_ingest import DocumentIngestError
-    from tortoise.tabular_ingest import TabularIngestError
-
     def _write() -> dict:
         return sdk.ingest_knowledge(
             content_base64=body.content_base64,
@@ -44809,49 +44906,88 @@ async def ingest_document_upload(
             domain=body.domain,
         )
 
-    try:
-        result = await _run_off_loop(_DOCUMENT_INGEST_EXECUTOR, _write)
-    except (DocumentIngestError, TabularIngestError) as exc:
-        quota = getattr(exc, "code", None) == "ERR_QUOTA"
-        detail: dict = {
-            "error_code": ("DOCUMENT_INGEST_QUOTA" if quota
-                           else "DOCUMENT_INGEST_REFUSED"),
-            "message": str(exc)[:600],
-            "fix": ("split the file or use a smaller export" if quota else
-                    "fix the file named in the message and re-upload — nothing "
-                    "was filed"),
-        }
-        reason = getattr(exc, "reason", None)
-        if reason:
-            detail["reason"] = reason
-        raise HTTPException(status_code=413 if quota else 422,
-                            detail=detail) from None
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error_code": "DOCUMENT_INGEST_REFUSED",
-                "message": str(exc)[:600],
-                "fix": ("fix the file named in the message and re-upload — "
-                        "nothing was filed"),
-            }) from None
+    import secrets as _secrets
+    from urllib.parse import quote as _quote
+    _prune_document_upload_jobs()
+    job_id = _secrets.token_hex(16)
+    job = {
+        "job_id": job_id,
+        "org_id": org_id,
+        "graph_id": real_id,
+        "namespace": namespace,
+        "status": "started",
+        "created_at": time.monotonic(),
+    }
+    _DOCUMENT_UPLOAD_JOBS[job_id] = job
+    task = asyncio.ensure_future(_run_document_upload_job(
+        job_id, request, org, org_id, real_id, body.filename, _write))
+    job["task"] = task
+    done, _pending = await asyncio.wait(
+        {task}, timeout=_DOCUMENT_UPLOAD_SYNC_WAIT_S)
+    if not done:
+        # The background task owns the write now; the handler returns a job
+        # handle well inside the transport wait bound and the client polls.
+        return JSONResponse(status_code=202, content={
+            "job_id": job_id,
+            "status": "started",
+            "status_url": (
+                f"/v1/graphs/{graph_id}/documents/uploads/{job_id}"
+                f"?org_id={_quote(org_id, safe='')}"
+            ),
+        })
 
-    created_points = int((result or {}).get("points") or 0)
-    try:
-        await _async_record_write_op(org, nodes_written=created_points)
-    except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
-        _alert_unmetered("document_ingest_op", org_id, e)
-    await _abuse_record_points(request, org, created_points)
-    await _async_audit(
-        request, org_id, "document_ingest",
-        resource_type="graph", resource_id=real_id,
-        detail={"source_url": (result or {}).get("source_url"),
-                "filename": body.filename,
-                "status": (result or {}).get("status"),
-                "points": created_points},
-    )
-    return {**(result or {}), "target_graph_id": real_id,
+    if job.get("status") == "failed":
+        status = int(job.get("http_status") or 422)
+        detail = job.get("detail") or {
+            "error_code": "DOCUMENT_INGEST_REFUSED",
+            "message": "document ingestion failed",
+        }
+        _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+        raise HTTPException(status_code=status, detail=detail)
+    result = job.get("result") or {}
+    _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+    return {**result, "target_graph_id": real_id,
             "target_namespace": namespace}
+
+
+@app.get("/v1/graphs/{graph_id}/documents/uploads/{job_id}")
+async def get_document_upload_job(
+    graph_id: str,
+    job_id: str,
+    org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
+):
+    """#17486: poll a long-running document upload job (see POST above)."""
+    _require_scope(org, "graphs:read", "document upload status",
+                   skip_policy_target=True)
+    org_id = org.get("org_id")
+    if not org_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    real_id, _namespace = await _resolve_ingest_target(
+        org_id, graph_id, org, require_write=False)
+    _prune_document_upload_jobs()
+    job = _DOCUMENT_UPLOAD_JOBS.get(job_id)
+    if (job is None or job.get("org_id") != org_id
+            or job.get("graph_id") != real_id):
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "DOCUMENT_UPLOAD_NOT_FOUND",
+                    "message": "that upload job no longer exists — refresh the Sources list"})
+    if job.get("status") == "failed":
+        raise HTTPException(status_code=int(job.get("http_status") or 422),
+                            detail=job.get("detail") or {
+                                "error_code": "DOCUMENT_INGEST_REFUSED",
+                                "message": "document ingestion failed"})
+    if job.get("status") != "completed":
+        return {"job_id": job_id, "status": "started"}
+    return {
+        "job_id": job_id,
+        "status": "completed",
+        "result": {
+            **(job.get("result") or {}),
+            "target_graph_id": job.get("graph_id"),
+            "target_namespace": job.get("namespace"),
+        },
+    }
 
 
 @app.get("/v1/graphs/{graph_id}/documents")

@@ -247,11 +247,17 @@ class TabularParseResult:
         with the Assumptions tab"), which is the whole point of registering it
         rather than only extracting claims from it.
         """
+        if self.formulas_unmeasured:
+            formula_phrase = "formula cells not read for this format"
+        else:
+            formula_phrase = (
+                f"{self.formula_count} formula cell"
+                f"{'s' if self.formula_count != 1 else ''}"
+            )
         parts = [
             f"Spreadsheet source ({self.kind}) with {len(self.sheets)} "
             f"sheet{'s' if len(self.sheets) != 1 else ''}, "
-            f"{self.total_rows} data rows, {self.formula_count} formula "
-            f"cell{'s' if self.formula_count != 1 else ''}; "
+            f"{self.total_rows} data rows, {formula_phrase}; "
             f"classified {self.classification}."
         ]
         for sheet in self.sheets:
@@ -259,9 +265,11 @@ class TabularParseResult:
                 f"; columns: {', '.join(sheet.headers[:12])}"
                 if sheet.headers else ""
             )
+            sheet_formulas = ("formulas not read" if self.formulas_unmeasured
+                              else f"{sheet.formula_count} formulas")
             parts.append(
                 f"[{sheet.name}] {sheet.rows}x{sheet.cols}, "
-                f"{sheet.classification}, {sheet.formula_count} formulas"
+                f"{sheet.classification}, {sheet_formulas}"
                 f"{header_note}"
             )
         return " ".join(parts)
@@ -659,10 +667,15 @@ def _parse_calamine(raw: bytes, filename: str, ext: str) -> TabularParseResult:
     mapped to the module's named refusals — never a silent empty workbook.
     """
     kind = ext.lstrip(".")
-    if kind in ("xlsb", "ods"):
-        # Trust `zipfile.is_zipfile`, not the magic prefix: it tolerates a
-        # prepended stub (self-extracting/junk prefix) that a startswith check
-        # would let bypass the decompression bounds.
+    # Trust `zipfile.is_zipfile`, not the extension or magic prefix: calamine
+    # sniffs content, so an OOXML/ODS ZIP renamed `.xls` would otherwise reach
+    # the Rust reader with no decompression bounds; and `is_zipfile` tolerates a
+    # prepended stub that a startswith check would let bypass them.
+    is_zip = zipfile.is_zipfile(io.BytesIO(raw))
+    if kind in ("xlsb", "ods") and not is_zip:
+        raise TabularIngestError(
+            f"{filename!r} is not a readable .{kind} zip container")
+    if is_zip:
         try:
             zf = zipfile.ZipFile(io.BytesIO(raw))
         except (zipfile.BadZipFile, OSError, ValueError) as exc:
@@ -670,7 +683,7 @@ def _parse_calamine(raw: bytes, filename: str, ext: str) -> TabularParseResult:
                 f"{filename!r} is not a readable .{kind} zip container: {exc}") from exc
         with zf:
             required = {"xlsb": "xl/workbook.bin",
-                        "ods": "content.xml"}[kind]
+                        "ods": "content.xml"}.get(kind)
             _measure_archive(zf, filename, required_part=required, kind=kind)
 
     try:

@@ -25,6 +25,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -198,14 +199,15 @@ def test_corrupt_transcript_bytes_are_a_named_refusal_not_a_codec_error():
     assert corrupt.value.reason == doc_parser.REASON_CORRUPT
 
 
-def test_calamine_zip_bounds_reject_a_prefixed_bomb_container():
+def test_calamine_zip_bounds_reject_prefixed_and_renamed_bomb_containers():
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("content.xml", b"x" * 60_000_000)
     prefixed = b"STUB" + buf.getvalue()
-    with pytest.raises(Exception) as bomb:
-        parse_tabular_payload(prefixed, "bomb.ods")
-    assert "decompression bound" in str(bomb.value)
+    for name in ("bomb.ods", "bomb.xls"):
+        with pytest.raises(Exception) as bomb:
+            parse_tabular_payload(prefixed, name)
+        assert "decompression bound" in str(bomb.value)
 
 
 def test_scanned_pdf_ocr_ingests_as_a_source_with_provenance(monkeypatch, tmp_path):
@@ -303,8 +305,9 @@ def test_legacy_and_opendocument_spreadsheets_ingest_end_to_end(monkeypatch, tmp
                 assert res["tabular_metadata"]["formula_count"] >= 1
             # The brief keeps business assumptions, not raw numeric rows.
             if filename == "assumptions.xls":
-                brief = parse_tabular_payload(payload, filename).brief_markdown
-                assert "Assumption: net revenue growth" in brief
+                parsed_xls = parse_tabular_payload(payload, filename)
+                assert "Assumption: net revenue growth" in parsed_xls.brief_markdown
+                assert "formula cells not read" in parsed_xls.summary_text()
             if filename == "model.ods":
                 brief = parse_tabular_payload(payload, filename).brief_markdown
                 assert "Total annual recurring revenue" in brief
@@ -450,3 +453,41 @@ def test_rest_upload_door_files_the_document_and_returns_named_refusals(rest_cli
     )
     assert smuggled.status_code == 422, smuggled.text
     assert smuggled.json()["detail"]["error_code"] == "INVALID_DOCUMENT_BODY"
+
+
+def test_rest_slow_upload_returns_a_pollable_job_and_completes(rest_client, monkeypatch):
+    import tortoise.sdk as sdk_mod
+
+    tc = rest_client
+    original = sdk_mod.TortoiseSDK.ingest_knowledge
+
+    def slow(self, **kwargs):
+        time.sleep(0.2)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(sdk_mod.TortoiseSDK, "ingest_knowledge", slow)
+    monkeypatch.setattr(ha, "_DOCUMENT_UPLOAD_SYNC_WAIT_S", 0.01)
+    res = tc.post(
+        f"/v1/graphs/{GRAPH_ID}/documents",
+        json={"filename": "meeting.vtt", "content_base64": _b64(VTT)},
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()
+    assert job["status"] == "started" and job["job_id"], job
+    assert job["status_url"].startswith(
+        f"/v1/graphs/{GRAPH_ID}/documents/uploads/"), job
+    poll_url = job["status_url"]
+    final = None
+    for _ in range(60):
+        poll = tc.get(poll_url)
+        assert poll.status_code == 200, poll.text
+        body = poll.json()
+        if body.get("status") == "completed":
+            final = body["result"]
+            break
+        assert body.get("status") == "started", body
+        time.sleep(0.05)
+    assert final is not None, "upload job did not complete"
+    assert final["status"] == "extracted", final
+    assert final["points"] > 0, final
+    assert final["target_graph_id"] == GRAPH_ID

@@ -124,9 +124,13 @@ export function uploadErrorMessage(data, status) {
   const reason = detailObject ? detailObject.reason : null
   // Prefer the server's own customer-facing sentence (e.g. "OCR is not enabled
   // on this server — install the ocr extra") over a generic reason label.
+  const detailText = typeof detail === 'string' ? detail.trim() : ''
+  // The BFF puts an upstream 5xx/429 body (often raw JSON/HTML) in `detail`;
+  // never render that payload to the customer.
+  const rawPayloadDetail = /^[\[{<]/.test(detailText)
   const serverMessage =
     (detailObject && (detailObject.message || detailObject.error)) ||
-    (typeof detail === 'string' ? detail : '') ||
+    (!rawPayloadDetail ? detailText : '') ||
     (data && typeof data === 'object' && typeof data.message === 'string' && data.message) ||
     ''
   if (serverMessage && typeof serverMessage === 'string' && serverMessage.trim()) {
@@ -188,6 +192,44 @@ export function uploadOutcome(summary) {
   }
 }
 
+async function pollUploadJob({
+  statusUrl,
+  baseUrl = '/api',
+  fetchImpl = null,
+  onProgress = null,
+  pollIntervalMs = 500,
+  pollTimeoutMs = 180_000,
+} = {}) {
+  const doFetch = fetchImpl || (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
+  if (typeof doFetch !== 'function') throw new Error('Upload status polling is not supported in this browser.')
+  const raw = String(statusUrl || '')
+  const url = /^https?:\/\//.test(raw) ? raw : (/^\/api\//.test(raw) ? raw : `${baseUrl}${raw}`)
+  const started = Date.now()
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  while (Date.now() - started <= pollTimeoutMs) {
+    const res = await doFetch(url, { credentials: 'same-origin' })
+    const data = await res.json().catch(() => null)
+    if (!res.ok) {
+      const err = new Error(uploadErrorMessage(data, res.status))
+      err.status = res.status
+      err.reason = data?.detail?.reason || null
+      throw err
+    }
+    if (data?.status === 'completed') {
+      if (typeof onProgress === 'function') onProgress(100)
+      return data.result || {}
+    }
+    if (data?.status === 'failed') {
+      const err = new Error(uploadErrorMessage({ detail: data.detail || null }, 422))
+      err.reason = data?.detail?.reason || null
+      throw err
+    }
+    if (typeof onProgress === 'function') onProgress(95)
+    await sleep(pollIntervalMs)
+  }
+  throw new Error('Ingestion is still running — refresh the Sources list in a moment.')
+}
+
 export function uploadDocument({
   file,
   filename = undefined,
@@ -198,7 +240,10 @@ export function uploadDocument({
   graphId = 'default',
   baseUrl = '/api',
   xhrImpl = null,
+  fetchImpl = null,
   onProgress = null,
+  pollIntervalMs = 500,
+  pollTimeoutMs = 180_000,
 } = {}) {
   const name = filename || file?.name || ''
   const validation = validateUploadFile({ name, size: file?.size ?? 0 })
@@ -223,6 +268,18 @@ export function uploadDocument({
     xhr.onload = () => {
       const data = parseJsonSafe(xhr.responseText)
       if (xhr.status >= 200 && xhr.status < 300) {
+        if (data && data.status === 'started' && data.job_id && data.status_url) {
+          if (typeof onProgress === 'function') onProgress(95)
+          pollUploadJob({
+            statusUrl: data.status_url,
+            baseUrl,
+            fetchImpl,
+            onProgress,
+            pollIntervalMs,
+            pollTimeoutMs,
+          }).then(resolve, reject)
+          return
+        }
         if (typeof onProgress === 'function') onProgress(100)
         resolve(data || {})
         return

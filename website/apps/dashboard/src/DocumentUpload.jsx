@@ -35,6 +35,7 @@ export function DocumentUpload({
   const inputRef = useRef(null)
   const nextIdRef = useRef(1)
   const busyRef = useRef(false)
+  const sourcesSeqRef = useRef(0)
   const [items, setItems] = useState([])
   const [dragActive, setDragActive] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -55,17 +56,20 @@ export function DocumentUpload({
   async function refreshSources() {
     const doFetch = fetchImpl || (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
     if (!orgId || typeof doFetch !== 'function') return
+    const seq = ++sourcesSeqRef.current
     setSourcesLoading(true)
     setSourcesError('')
     try {
       const res = await doFetch(sourcesEndpoint({ orgId, graphId: targetGraphId }), { credentials: 'same-origin' })
       const data = await res.json().catch(() => null)
+      if (seq !== sourcesSeqRef.current) return
       if (!res.ok) throw new Error(data?.detail?.message || data?.error || 'Could not load uploaded sources.')
       setSources(Array.isArray(data?.documents) ? data.documents : [])
     } catch (err) {
+      if (seq !== sourcesSeqRef.current) return
       setSourcesError(err?.message || 'Could not load uploaded sources.')
     } finally {
-      setSourcesLoading(false)
+      if (seq === sourcesSeqRef.current) setSourcesLoading(false)
     }
   }
 
@@ -74,16 +78,26 @@ export function DocumentUpload({
     if (!orgId) return undefined
     const doFetch = fetchImpl || (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
     if (typeof doFetch !== 'function') return undefined
+    const seq = ++sourcesSeqRef.current
+    setSources([])
     setSourcesLoading(true)
     setSourcesError('')
     doFetch(sourcesEndpoint({ orgId, graphId: targetGraphId }), { credentials: 'same-origin' })
       .then(async (res) => {
         const data = await res.json().catch(() => null)
         if (!res.ok) throw new Error(data?.detail?.message || data?.error || 'Could not load uploaded sources.')
-        if (!cancelled) setSources(Array.isArray(data?.documents) ? data.documents : [])
+        if (!cancelled && seq === sourcesSeqRef.current) {
+          setSources(Array.isArray(data?.documents) ? data.documents : [])
+        }
       })
-      .catch((err) => { if (!cancelled) setSourcesError(err?.message || 'Could not load uploaded sources.') })
-      .finally(() => { if (!cancelled) setSourcesLoading(false) })
+      .catch((err) => {
+        if (!cancelled && seq === sourcesSeqRef.current) {
+          setSourcesError(err?.message || 'Could not load uploaded sources.')
+        }
+      })
+      .finally(() => {
+        if (!cancelled && seq === sourcesSeqRef.current) setSourcesLoading(false)
+      })
     return () => { cancelled = true }
   }, [orgId, fetchImpl, targetGraphId])
 
@@ -129,6 +143,7 @@ export function DocumentUpload({
         sourceDate: item.sourceDate,
         orgId,
         graphId: targetGraphId,
+        fetchImpl,
         onProgress: (pct) => updateItem(item.id, { progress: Math.max(0, Math.min(100, Number(pct) || 0)) }),
       })
       const summary = summarizeUploadResult(rawResult)
