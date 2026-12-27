@@ -32909,6 +32909,7 @@ class TortoiseSDK:
         # derivation these three facts feed.
         _selection_echo: dict = {}
         _sel_ended = None
+        _ev_resident = True
         if rel == "selectedIn":
             # Read-only target validation runs BEFORE the write. The secondary
             # writes (`endedAt` conclusion, menu self-heal, close readings) run
@@ -32919,6 +32920,7 @@ class TortoiseSDK:
                 "RETURN d.eventKind, d.status, d.endedAt LIMIT 1",
                 params={"did": to_id},
             ).result_set
+            _ev_resident = bool(_found)
             if not _found:
                 _rec_ev = self._lookup_nodes_in_record(
                     [to_id], labels=("Event",)).get(to_id)
@@ -33021,7 +33023,7 @@ class TortoiseSDK:
                 # was truncated to match, would have collapsed two same-second
                 # decisions onto one ordering key (`decision_lifecycle`).
                 _stamp = _now_iso()
-                if _cache_denial is not None:
+                if _cache_denial is not None or not _ev_resident:
                     _sel_committed = self._journal_entity_mutation(
                         "Event", to_id, "revise",
                         state={"endedAt": _stamp, "status": "live"})
@@ -33031,7 +33033,13 @@ class TortoiseSDK:
                             to_id, getattr(_proj_sel, "graph_name", None), [],
                             operation="link_entities(selectedIn)")
                     if _sel_committed is not True:
-                        _raise_cache_fold_quota_exceeded(_cache_denial)
+                        if _cache_denial is not None:
+                            _raise_cache_fold_quota_exceeded(_cache_denial)
+                        from .live_write import raise_write_not_landed
+                        raise_write_not_landed(
+                            to_id, getattr(_proj_sel, "graph_name", None), [],
+                            operation="link_entities(selectedIn)")
+                    self._mark_cache_skipped_write()
                 else:
                     self.update_knowledge(to_id, endedAt=_stamp, status="live")
                 _selection_echo["concluded"] = {
@@ -33047,7 +33055,7 @@ class TortoiseSDK:
                 "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
                 params={"sid": from_id, "did": to_id},
             ).result_set
-            if not _in_menu and _cache_denial is not None:
+            if not _in_menu:
                 _in_menu = self._has_edge_in_record(from_id, to_id, "consideredIn")
             if not _in_menu:
                 # ⛔ ECHO ONLY WHAT WAS WRITTEN. `create_edge` returns
@@ -33069,6 +33077,15 @@ class TortoiseSDK:
                     "skipped": [],
                     "as_of": None,
                     "reason": "cache_fold_declined",
+                    "unlinked": [],
+                    "provenance_unlinked": [],
+                }
+            elif not _ev_resident:
+                _selection_echo["close_readings"] = {
+                    "written": 0,
+                    "skipped": [],
+                    "as_of": None,
+                    "reason": "decision_not_resident",
                     "unlinked": [],
                     "provenance_unlinked": [],
                 }
@@ -92332,6 +92349,9 @@ class TortoiseSDK:
         _cache_denial = _published_cache_fold_denial()
         verify_record = relation == "tests" and (
             self._has_unprojected_jsonl_writes() or self._pg_record_scope() is not None)
+        _has_truth_store = (
+            self._pg_record_scope() is not None or bool(self._event_log_path)
+        )
         if _cache_denial is None and not verify_record:
             if (relation == "ownedBy"
                     and from_id != to_id
@@ -92339,7 +92359,7 @@ class TortoiseSDK:
                 raise ValueError(
                     f"Circular ownership: {to_id} already owned by {from_id}")
             try:
-                return proj.create_edge(from_id, to_id, relation)
+                _created = proj.create_edge(from_id, to_id, relation)
             except ValueError as _exc:
                 if asked_relation and asked_relation != relation:
                     _prefix = f"Unknown predicate: {relation}"
@@ -92349,6 +92369,13 @@ class TortoiseSDK:
                             f"Unknown predicate: {asked_relation}"
                             + _text[len(_prefix):]) from None
                 raise
+            # #17480: if either endpoint was evicted from the derived cache or
+            # written under an earlier CacheFoldDenial, proj.create_edge misses
+            # in FalkorDB even when _cache_denial is None on this call. Fall
+            # through to the record-first validation + DirectEdgeCreated commit
+            # path whenever a truth store is configured.
+            if _created or not _has_truth_store:
+                return _created
         from .projection.edges import (
             _VALID_EDGE_PREDICATES,
             _record_addressable,
@@ -92441,7 +92468,10 @@ class TortoiseSDK:
                 surface="create_edge",
             )
         if _cache_denial is None:
-            return proj.create_edge(from_id, to_id, relation)
+            if verify_record and proj.create_edge(from_id, to_id, relation):
+                return True
+            if not _has_truth_store:
+                return False
         for s, t in pairs:
             _rc = self._emit_event(
                 "DirectEdgeCreated",
@@ -92460,13 +92490,21 @@ class TortoiseSDK:
                     getattr(proj, "graph_name", None), _ws,
                     operation="create_edge")
             if _rc is not True:
-                _raise_cache_fold_quota_exceeded(_cache_denial)
+                if _cache_denial is not None:
+                    _raise_cache_fold_quota_exceeded(_cache_denial)
+                return False
         self._mark_cache_skipped_write()
-        _logger.warning(
-            "create_edge: the DERIVED cache DECLINED %s->%s:%s (#16385) — %s. "
-            "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
-            from_id, to_id, relation,
-            getattr(_cache_denial, "detail", _cache_denial))
+        if _cache_denial is not None:
+            _logger.warning(
+                "create_edge: the DERIVED cache DECLINED %s->%s:%s (#16385) — %s. "
+                "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
+                from_id, to_id, relation,
+                getattr(_cache_denial, "detail", _cache_denial))
+        else:
+            _logger.warning(
+                "create_edge: endpoint absent from derived cache for %s->%s:%s (#17480). "
+                "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
+                from_id, to_id, relation)
         return True
 
     def _create_edge(self, relation: str, from_id: str, to_id: str) -> dict:
