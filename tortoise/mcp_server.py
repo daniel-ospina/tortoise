@@ -7377,7 +7377,7 @@ def tortoise_file_decision(options: Any, evidence: Any,
     # saw — 500 ids paid one quota unit and cleared a batch cap the description
     # path respects. It is in the weight too, because the cap bounds ONE call and
     # the weight is what the abuse engine sees.
-    result = _safe(_quota_gated(_get_org_sdk().write_question, "points",
+    result = _safe(_quota_gated(_get_org_sdk()._write_question, "points",
                           abuse_weight=lambda r, a, k: (
                               1
                               + max(len(a[0] or []),
@@ -7415,7 +7415,7 @@ def tortoise_file_human_approval(approver_id: str, artifact_id: str,
     Returns {event_id, decision_point_id, impl_operator_ids, confidence_delta}.
     """
     point_ids = _parse(point_ids)
-    return _safe(_quota_gated(_get_org_sdk().record_decision, "points",
+    return _safe(_quota_gated(_get_org_sdk()._record_decision, "points",
                               abuse_weight=1, truth_carried=True),
                  approver_id, artifact_id, point_ids, decision_content)
 
@@ -7745,7 +7745,7 @@ def tortoise_diary_read(agent_name: str, last_n: int = 10,
     """Read recent diary entries for an agent, newest first.
 
     Alias → list_knowledge(kind='diary', agent=...) (#4282 row 4)."""
-    return _safe(_get_org_sdk().list_knowledge, "diary", agent=agent_name,
+    return _safe(_get_org_sdk()._list_knowledge, "diary", agent=agent_name,
                  limit=last_n, wing=wing)
 
 
@@ -8360,7 +8360,7 @@ def _check_confidence_provenance(point_id: str) -> dict:
     review, found by the test sweep). The gate still governs every caller that
     serves the posterior, because the default posture is unchanged.
     """
-    payload = _safe(_get_org_sdk().check_confidence, point_id,
+    payload = _safe(_get_org_sdk()._check_confidence, point_id,
                     include_provenance=True, require_calibration=False)
     if isinstance(payload, _SafeError):
         return payload
@@ -9022,7 +9022,7 @@ def tortoise_index_sources_from_directory(directory: str,
     extra: dict[str, Any] = {}
     if llm_model is not None or metadata_arm:
         extra["llm_model"] = llm_model
-    return _safe(_quota_gated(_get_org_sdk().index_sources_from_directory, "points"),
+    return _safe(_quota_gated(_get_org_sdk()._index_sources_from_directory, "points"),
                  directory, file_type=file_type, corpus_name=corpus_name,
                  extract_metadata=extract_metadata, progress_file=progress_file,
                  **extra)
@@ -9392,7 +9392,7 @@ def tortoise_mine_knowledge_from_directory(directory: str,
     if not os.path.isdir(directory):
         return _SafeError({"error": f"Directory not found: {directory!r}. Provide a valid "
                                     f"path to a directory of conversation files."})
-    return _safe(_quota_gated(_get_org_sdk().mine_knowledge_from_directory, "points"),
+    return _safe(_quota_gated(_get_org_sdk()._mine_knowledge_from_directory, "points"),
                  directory, extract_entities=extract_entities)
 
 
@@ -10693,7 +10693,7 @@ def tortoise_list_knowledge(kind: str = "claim",
     # returned untouched — the default arm's `{results,total,hasMore}` keeps its
     # shape, which is the change the union annotation would have made.
     return _row_section_envelope(_safe(
-        _get_org_sdk().list_knowledge, kind, point_kind=point_kind, id=id,
+        _get_org_sdk()._list_knowledge, kind, point_kind=point_kind, id=id,
         url=url, entity_id=entity_id, agent=agent, wing=wing, limit=limit,
         offset=offset, include_retracted=include_retracted))
 
@@ -10888,7 +10888,7 @@ def tortoise_check_confidence(claim_id: str | None = None,
     # `tortoise_belief_timeline` shipped `{"result": [...]}` and the container now
     # agrees with it instead of dropping the envelope.
     return _row_section_envelope(_safe(
-        _get_org_sdk().check_confidence, claim_id, topic=topic, session=session,
+        _get_org_sdk()._check_confidence, claim_id, topic=topic, session=session,
         calibrate=calibrate, include_provenance=include_provenance,
         limit=limit, require_calibration=require_calibration))
 
@@ -10929,7 +10929,7 @@ def tortoise_review_link_candidates(kind: str = "connections",
     which is what the SDK container documents at `review_link_candidates`.
     """
     return _safe(
-        _get_org_sdk().review_link_candidates, kind, mode=mode, scope=scope,
+        _get_org_sdk()._review_link_candidates, kind, mode=mode, scope=scope,
         candidate_type=candidate_type, limit=limit, threshold=threshold)
 
 # ── The WRITE/MUTATE containers (#4282 Phase 2, #11609 lane B) ─────────────
@@ -11964,7 +11964,7 @@ def tortoise_list_dedup_candidates(candidate_type: str = "content",
     and not data-dependent. Enveloping the rows keeps the served declaration
     byte-identical (no owner approval owed) and gives the client one shape.
     """
-    rows = _safe(_get_org_sdk().review_link_candidates, "dedup",
+    rows = _safe(_get_org_sdk()._review_link_candidates, "dedup",
                  candidate_type=candidate_type, limit=limit)
     if isinstance(rows, _SafeError):
         return rows  # the failure channel stays _safe's, never an envelope
@@ -11992,7 +11992,7 @@ def tortoise_approve_merge(candidate_id: str,
     twice to poll_events.
     """
 
-    return _safe(_get_org_sdk().approve_merge, candidate_id, action=action,
+    return _safe(_get_org_sdk()._approve_merge, candidate_id, action=action,
                  target_id=target_id)
 
 

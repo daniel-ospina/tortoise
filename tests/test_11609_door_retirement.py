@@ -837,7 +837,7 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
             return _fn
 
         monkeypatch.setattr(TortoiseSDK, door, record(door), raising=True)
-        sdk.list_knowledge(kind, id="batch-1")
+        sdk._list_knowledge(kind, id="batch-1")
         assert [r[0] for r in reached] == [door], reached
 
     def test_review_link_candidates_cross_lens_reaches_its_door(self, monkeypatch):
@@ -857,7 +857,7 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
             record("get_cross_lens_candidates"),
             raising=True,
         )
-        sdk.review_link_candidates("cross_lens", limit=3)
+        sdk._review_link_candidates("cross_lens", limit=3)
         assert [r[0] for r in reached] == ["get_cross_lens_candidates"], reached
 
     @pytest.mark.parametrize(
@@ -1351,7 +1351,7 @@ class TestProtectedDoorsStayLive:
             f"`tortoise_check_confidence` no longer accepts {missing} — the {arm} arm "
             f"cannot carry the arguments {name} took, so a migrating caller loses them"
         )
-        SDK_PARAMS = set(inspect.signature(TortoiseSDK.check_confidence).parameters)
+        SDK_PARAMS = set(inspect.signature(TortoiseSDK._check_confidence).parameters)
         assert {arm, *selector} <= SDK_PARAMS, (
             f"the SDK container does not carry {{{', '.join(sorted({arm, *selector} - SDK_PARAMS))}}} "
             f"— {name}'s absorption stopped at the MCP door, so the two layers disagree"

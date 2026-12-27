@@ -307,7 +307,7 @@ class TestIndexSourcesDispatch:
     @pytest.mark.parametrize("file_type", ["auto", "agent_session", "meeting", "doc"])
     def test_each_file_type_reaches_the_unified_door(self, sdk, monkeypatch, file_type):
         calls = _spy(monkeypatch, "_index_directory")
-        sdk.index_sources_from_directory("/tmp/corpus", file_type=file_type,
+        sdk._index_sources_from_directory("/tmp/corpus", file_type=file_type,
                                          corpus_name="c", extract_metadata=False,
                                          progress_file="/tmp/p.json")
         assert calls == [(("/tmp/corpus",), {
@@ -317,7 +317,7 @@ class TestIndexSourcesDispatch:
 
     def test_the_default_is_auto_not_a_silent_session_walk(self, sdk, monkeypatch):
         calls = _spy(monkeypatch, "_index_directory")
-        sdk.index_sources_from_directory("/tmp/corpus")
+        sdk._index_sources_from_directory("/tmp/corpus")
         assert calls[0][1]["file_type"] == "auto", calls
 
 
@@ -368,7 +368,7 @@ class TestMineKnowledgeFromDirectoryDispatch:
 
     def test_every_argument_reaches_the_door(self, sdk, monkeypatch):
         calls = _spy(monkeypatch, "_mine_corpus")
-        sdk.mine_knowledge_from_directory("/tmp/c", extract_entities=False,
+        sdk._mine_knowledge_from_directory("/tmp/c", extract_entities=False,
                                          progress_file="/tmp/p", model="m",
                                          event_log_path="/tmp/e")
         assert calls == [(("/tmp/c",), {

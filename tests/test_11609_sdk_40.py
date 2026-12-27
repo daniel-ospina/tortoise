@@ -175,7 +175,7 @@ def test_adjust_relationship_delegates_to_annotate_operator():
     seen = {}
     sdk._annotate_operator = lambda pid, **kw: seen.update(id=pid, **kw) or {"annotated": True}
 
-    out = sdk.adjust_relationship("op_1", consistency=0.9)
+    out = sdk._adjust_relationship("op_1", consistency=0.9)
 
     assert out == {"annotated": True}
     # Only `consistency` was stated; every other term is the CURRENT value, never a reset.
@@ -192,7 +192,7 @@ def test_adjust_relationship_refuses_when_the_current_annotation_is_unreadable()
     sdk._annotate_operator = lambda *a, **kw: pytest.fail("must not write over an unknown")
 
     with pytest.raises(ValueError, match="could not be read back"):
-        sdk.adjust_relationship("op_1", bias=0.1)
+        sdk._adjust_relationship("op_1", bias=0.1)
 
 
 def test_refresh_confidence_scope_changed_is_the_dirty_root_path():
@@ -200,7 +200,7 @@ def test_refresh_confidence_scope_changed_is_the_dirty_root_path():
     seen = {}
     sdk._compute_confidence = lambda **kw: seen.update(kw) or {"converged": True}
 
-    sdk.refresh_confidence()
+    sdk._refresh_confidence()
 
     assert seen == {}, "the changed-nodes scope is compute_confidence's no-arg path"
 
@@ -218,10 +218,10 @@ def test_refresh_confidence_scope_graph_passes_every_claim_as_an_anchor():
         return pages[len(offsets) - 1]
 
     seen = {}
-    sdk.list_knowledge = fake_list
+    sdk._list_knowledge = fake_list
     sdk._compute_confidence = lambda **kw: seen.update(kw) or {"converged": True}
 
-    sdk.refresh_confidence("graph")
+    sdk._refresh_confidence("graph")
 
     assert seen == {"anchors": ["c1", "c2", "c3"]}
     assert offsets == [0, 2], "the walk must page, not read one window and call it the graph"
@@ -232,7 +232,7 @@ def test_refresh_confidence_refuses_an_unknown_scope():
     sdk._compute_confidence = lambda **kw: pytest.fail("must not choose a scope for the caller")
 
     with pytest.raises(ValueError, match="Unknown confidence scope"):
-        sdk.refresh_confidence("everything")
+        sdk._refresh_confidence("everything")
 
 
 def test_create_memory_graph_delegates_to_graph_create():
@@ -309,10 +309,10 @@ def test_refresh_confidence_scope_graph_walks_the_CLAIM_population_not_every_poi
         seen.append((kind, point_kind))
         return {"results": [{"id": "c1"}], "hasMore": False}
 
-    sdk.list_knowledge = fake_list
+    sdk._list_knowledge = fake_list
     sdk._compute_confidence = lambda **kw: {"converged": True}
 
-    sdk.refresh_confidence("graph")
+    sdk._refresh_confidence("graph")
 
     assert seen == [("claim", "claim")], (
         "the anchor walk must select claims: an unset point_kind walks every Point"
@@ -328,11 +328,11 @@ def test_refresh_confidence_scope_graph_answers_an_empty_graph_instead_of_re_sco
     page-shape change all produce it, and all come back looking like a whole-graph pass.
     """
     sdk = _sdk()
-    sdk.list_knowledge = lambda **kw: {"results": [], "hasMore": False}
+    sdk._list_knowledge = lambda **kw: {"results": [], "hasMore": False}
     seen = {}
     sdk._compute_confidence = lambda **kw: seen.update(kw) or {"converged": True}
 
-    sdk.refresh_confidence("graph")
+    sdk._refresh_confidence("graph")
 
     assert seen == {"anchors": []}, (
         "an empty whole-graph walk must not re-scope to the dirty-roots path"

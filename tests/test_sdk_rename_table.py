@@ -2720,7 +2720,7 @@ _CITATION_ANCHORS: tuple[tuple[str, str], ...] = (
     ("tortoise/sdk.py", "TortoiseSDK._ingest"),                  # test_ingest_mode.py
     ("tortoise/sdk.py", "TortoiseSDK._extract_session_v2"),      # test_no_tests_imports…
     ("tortoise/sdk.py", "TortoiseSDK._tortoise_fts_query"),      # eval/retrieval/run.py
-    ("tortoise/sdk.py", "TortoiseSDK.record_decision"),          # test_ranking.py
+    ("tortoise/sdk.py", "TortoiseSDK._record_decision"),          # test_ranking.py
     ("tortoise/hosted_api.py", "_capture_session_impl"),         # test_ingest_v2_parallel.py
     ("tortoise/projection/entities.py", "_EntityHandlers._event_plain_merge"),
     ("tortoise/ranking.py", "GraphRanker._fetch_event_signals"),

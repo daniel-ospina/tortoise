@@ -1545,7 +1545,7 @@ def test_write_question_batches_operator_subwrites_and_preserves_rebuild_parity(
 
         journal_before = len(journal.read_text().splitlines())
         evidence_texts = ["evidence one", "evidence two", "evidence three"]
-        result = sdk.write_question(
+        result = sdk._write_question(
             ["Alpha", "Beta", "Gamma"],
             [{"option_index": 0, "text": evidence_texts[0]},
              {"option_index": 1, "text": evidence_texts[1]},

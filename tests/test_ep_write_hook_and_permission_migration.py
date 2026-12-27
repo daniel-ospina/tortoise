@@ -769,7 +769,7 @@ def test_record_decision_edge_failure_still_reports_committed_event(tmp_path, mo
         ep.set_ep_write_hook(events.append)
         with pytest.raises(RuntimeError, match="edge boom"):
             mcp._governed_mcp_write(
-                sdk.record_decision, "record_decision",
+                sdk._record_decision, "record_decision",
                 (subj["id"], art["id"], [pt["id"]], "Approved"), {},
             )
         written = [e["item_id"] for e in events if e["event"] == "item_written"]

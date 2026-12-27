@@ -3104,7 +3104,7 @@ def test_an_explicit_current_is_served_on_every_arm(monkeypatch):
     # Every arm's TERMINAL call, stubbed: what this test measures is the GUARD, so
     # nothing may fail below it (a missing `_proj` would prove only that the read
     # has no graph, not that the value was accepted).
-    sdk.list_knowledge = lambda *a, **kw: []
+    sdk._list_knowledge = lambda *a, **kw: []
     sdk._search_sessions = lambda *a, **kw: []
     sdk._suggest_entry_points = lambda *a, **kw: []
     sdk._issue_insight = lambda *a, **kw: []
@@ -3284,7 +3284,7 @@ def test_the_uncertainty_line_appears_only_where_its_remedy_works(monkeypatch):
         # forwards `scope` and the ARM refuses it, so the stub (which never raises)
         # would read as "served" and silently retire this half.
         real = TortoiseSDK.__new__(TortoiseSDK)
-        real.list_knowledge = lambda *a, **kw: []
+        real._list_knowledge = lambda *a, **kw: []
         real._search_sessions = lambda *a, **kw: []
         real._suggest_entry_points = lambda *a, **kw: []
         real._issue_insight = lambda *a, **kw: []

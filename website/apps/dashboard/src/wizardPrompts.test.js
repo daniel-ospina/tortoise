@@ -441,7 +441,7 @@ test('#16778/#16779/#16780: every OAuth-FIRST leaf is key-free in Tier 1, verifi
     assert.ok(!/[–—]/.test(inc), `${leaf}: Tier 1 prompt contains no em/en dashes`)
     // Step 2: verifies exact Organization before health check / first memory.
     const verify = wizardPromptText(leaf, 2, KEY, 'included', org)
-    assert.match(verify, /tortoise_graph_overview\(section="graphs"\)/, `${leaf}: Step 2 confirms org`)
+    assert.match(verify, /tortoise_read_tool\(name="graph_overview", arguments=\{"section": "graphs"\}\)/, `${leaf}: Step 2 confirms org`)
     assert.match(verify, new RegExp(`org_${org}`), `${leaf}: Step 2 checks exact orgId`)
     // Tier 2: optional local capture honors separate-key mode & carries no em/en dashes.
     const localInc = localCaptureSetupText(leaf, KEY, 'included')

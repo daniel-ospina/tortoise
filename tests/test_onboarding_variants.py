@@ -501,13 +501,13 @@ def test_9660_chatgpt_first_job_names_only_ADVERTISED_tools():
         f"{sorted(mentioned - advertised)}")
     # The substance, so a rewrite cannot satisfy the rule with a tool that is
     # advertised but does nothing for onboarding.
-    assert 'tortoise_graph_overview(section="health")' in body, (
+    assert 'tortoise_read_tool(name="graph_overview"' in body, (
         "the ChatGPT first job must verify through the advertised health section")
     # ⛔ BOTH HALVES, for the reason this test exists (#11609 lane P1): the file
     # half used to be satisfied by naming `tortoise_create_point`, which was itself
     # retired forward into `create_entity`'s `type="point"` arm — so a body that
     # kept it would satisfy this assertion while failing the retirement rule above.
-    assert 'tortoise_create_entity(type="point"' in body, (
+    assert 'tortoise_admin_tool(name="create_entity"' in body, (
         "…and must still file the first memory through an ADVERTISED door, which is "
         "what marks it connected")
     # #5439 / #15764: EVERY harness now verifies and files through advertised
@@ -516,9 +516,9 @@ def test_9660_chatgpt_first_job_names_only_ADVERTISED_tools():
     for harness in ("pi", "cursor", "claude", "codex", "hermes",
                     "claude-desktop", "claude-web", "grokbot"):
         step2 = snap["prompts"][f"{harness}/2"]
-        assert 'tortoise_graph_overview(section="health")' in step2, (
+        assert 'tortoise_read_tool(name="graph_overview"' in step2, (
             f"{harness}: step 2 must verify through the advertised health section (#5439)")
-        assert 'tortoise_create_entity(type="point"' in step2, (
+        assert 'tortoise_admin_tool(name="create_entity"' in step2, (
             f"{harness}: step 2 must file through the advertised entity door (#5439)")
         assert "tortoise_health" not in step2, (
             f"{harness}: step 2 must not name retired tortoise_health (#5439)")
@@ -528,8 +528,8 @@ def test_9660_chatgpt_first_job_names_only_ADVERTISED_tools():
     grokbot_mentioned = set(re.findall(r"tortoise_[a-z_]+", grokbot_body))
     assert grokbot_mentioned and grokbot_mentioned <= advertised
     assert not (grokbot_mentioned & set(RETIRED_USE_INSTEAD))
-    assert 'tortoise_graph_overview(section="health")' in grokbot_body
-    assert 'tortoise_create_entity(type="point"' in grokbot_body
+    assert 'tortoise_read_tool(name="graph_overview"' in grokbot_body
+    assert 'tortoise_admin_tool(name="create_entity"' in grokbot_body
 
 
 def test_parity_gate_fails_closed_on_a_missing_or_unreadable_copy(tmp_path):

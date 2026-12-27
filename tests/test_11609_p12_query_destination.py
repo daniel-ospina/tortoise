@@ -106,7 +106,7 @@ class TestTheExactReadIsBounded:
 
             def search_knowledge(self, query=None, mode="hybrid", **kw):
                 if mode == "full_text":
-                    return self.list_knowledge(
+                    return self._list_knowledge(
                         "claim", point_kind=kw.get("kind"),
                         limit=kw.get("limit") or 20, offset=kw.get("offset", 0),
                         include_retracted=kw.get("include_retracted", False))
@@ -256,7 +256,7 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
 
         probe = object.__new__(sdk_module.TortoiseSDK)  # no graph: the guard is pure state
         reads: list = []
-        probe.list_knowledge = lambda *a, **kw: (  # type: ignore[method-assign]
+        probe._list_knowledge = lambda *a, **kw: (  # type: ignore[method-assign]
             reads.append(("list_knowledge", kw))
             or {"results": [], "total": 0, "hasMore": False})
         probe._query_points_by_tag = lambda *a, **kw: (  # type: ignore[method-assign]

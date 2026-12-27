@@ -441,12 +441,12 @@ test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause i
     'no harness should rely on retired verify/file names once migrated (#5439 / #15764)')
   for (const h of rendered) {
     const step2 = wizardPromptText(h, 2, KEY, 'included') || ''
-    assert.match(step2, /tortoise_create_entity\(type="point"/,
+    assert.match(step2, /tortoise_admin_tool\(name="create_entity", arguments=\{"type": "point"/,
       `${h}: rendered step 2 must file the first memory through the ADVERTISED `
       + 'door, not the retired `tortoise_create_point`')
     assert.ok(!step2.includes('tortoise_create_point'),
       `${h}: never the retired point door — it is absent from tools/list (#11609 / #5439)`)
-    assert.match(step2, /tortoise_graph_overview\(section="health"\)/,
+    assert.match(step2, /tortoise_read_tool\(name="graph_overview", arguments=\{"section": "(summary|health)"\}\)/,
       `${h}: the verify call is the ADVERTISED tool (tools/list), not the retired alias`)
     assert.ok(!step2.includes('tortoise_health'),
       `${h}: never the retired tortoise_health — it is absent from tools/list (#3883 / #5439)`)
@@ -462,7 +462,7 @@ test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause i
       + 'not the retired one — the default is the safe side')
   }
   // …and the connector leaves' other delivery surface: the workflows prompt.
-  assert.match(wizardWorkflowsText(KEY, 'included'), /tortoise_graph_overview\(section="health"\)/,
+  assert.match(wizardWorkflowsText(KEY, 'included'), /tortoise_read_tool\(name="graph_overview", arguments=\{"section": "(summary|health)"\}\)/,
     'the workflows prompt (the connector leaves\' delivery surface) names the advertised verify tool')
   assert.ok(!wizardWorkflowsText(KEY, 'included').includes('tortoise_health'),
     'the workflows prompt must not name retired tortoise_health')

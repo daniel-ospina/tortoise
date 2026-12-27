@@ -97,7 +97,7 @@ class TestListSources:
 
     def test_sources_shape(self, sdk):
         """list_sources returns a list of {url, sourceKind, points} dicts."""
-        result = sdk.list_knowledge("source")
+        result = sdk._list_knowledge("source")
         assert isinstance(result, list)
         for entry in result:
             assert set(entry.keys()) == {"url", "sourceKind", "points"}

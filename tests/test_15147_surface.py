@@ -134,7 +134,7 @@ class TestWriteQuestionWritesEntities:
         option and one `evidence` Point per statement — three kinds #14910 keeps
         out of the vocabulary, taught by the tool an agent is told to use.
         """
-        out = sdk.write_question(["JSON", "YAML"], ["JSON is simpler"], 0)
+        out = sdk._write_question(["JSON", "YAML"], ["JSON is simpler"], 0)
 
         assert set(out) >= {"decision_id", "outcome", "option_ids",
                             "evidence_ids"}, out
@@ -191,7 +191,7 @@ class TestWriteQuestionWritesEntities:
         pointing at the decision would answer "why was this decided?" with a
         claim the model forbids.
         """
-        out = sdk.write_question(["JSON", "YAML"], ["JSON is simpler"], 0)
+        out = sdk._write_question(["JSON", "YAML"], ["JSON is simpler"], 0)
         rows = _graph(sdk).ro_query(
             "MATCH (e:Event)-[:IMPL|NAND]-(c) WHERE e.id = $d OR e.eventId = $d "
             "RETURN count(c)",
@@ -210,7 +210,7 @@ class TestWriteQuestionWritesEntities:
         before = _graph(sdk).ro_query(
             "MATCH (o:Object) RETURN count(o)").result_set[0][0]
 
-        out = sdk.write_question(["A", "B"], ["A ships first"], 1,
+        out = sdk._write_question(["A", "B"], ["A ships first"], 1,
                                  option_entities=[a["id"], b["id"]])
 
         after = _graph(sdk).ro_query(
@@ -232,7 +232,7 @@ class TestWriteQuestionWritesEntities:
         still look successful.
         """
         with pytest.raises(ValueError) as err:
-            sdk.write_question(["A"], [], 0,
+            sdk._write_question(["A"], [], 0,
                                option_entities=["no-such-entity"])
         assert "do not exist" in str(err.value), str(err.value)
 
@@ -242,7 +242,7 @@ class TestWriteQuestionWritesEntities:
         Asserted rather than assumed — if the table refused the create, the whole
         shape collapses back into a Point.
         """
-        out = sdk.write_question(["JSON"], [], 0)
+        out = sdk._write_question(["JSON"], [], 0)
         from tortoise.lifecycle_vocabulary import (
             decision_state_violation,
             names_a_decision,
@@ -548,7 +548,7 @@ class TestRecordDecisionWritesNoDecisionPoint:
                                      documentKind="plan", objectKind="document")
         claims = [sdk._create_point("statement", f"claim {i}", status="live")
                   for i in (1, 2)]
-        out = sdk.record_decision(
+        out = sdk._record_decision(
             approver_id=approver["id"],
             artifact_id=artifact["node"]["id"],
             point_ids=[c["id"] for c in claims],
@@ -732,7 +732,7 @@ def _snapshot(sdk) -> str:
 class TestRankOptions:
     def _world(self, sdk):
         """A decision with two draft options, one evidence claim, one weaker twin."""
-        out = sdk.write_question(["connect API A", "build API B"],
+        out = sdk._write_question(["connect API A", "build API B"],
                                  ["A is already scoped"], 0)
         return out
 

@@ -127,7 +127,7 @@ class TestRetiredDocumentLabelClaims:
         """
         from tortoise.sdk import TortoiseSDK
 
-        doc = inspect.getdoc(TortoiseSDK.record_decision) or ""
+        doc = inspect.getdoc(TortoiseSDK._record_decision) or ""
         assert doc, "record_decision carries no docstring — the pin is vacuous"
         assert "Object/Document id" not in doc, doc
         # Positive half: the MCP handler's copy of this parameter was already

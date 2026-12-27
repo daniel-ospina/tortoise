@@ -47,7 +47,7 @@ def _setup_approval(sdk):
     doc = sdk._create_document("customer-profile-cp-001", "artifact")
     c1 = sdk._create_point("statement", "CP-001 targets the SMB segment", status="live")  # #992: live — draft stripped by EP filter
     c2 = sdk._create_point("statement", "CP-001 addresses the onboarding pain", status="live")
-    result = sdk.record_decision(
+    result = sdk._record_decision(
         approver_id=subj["id"],
         artifact_id=doc["id"],
         point_ids=[c1["id"], c2["id"]],
@@ -157,7 +157,7 @@ class TestFileHumanApproval:
         # Give both claims a persisted prior, so the pre-run value is a number.
         for c in (c1, c2):
             sdk._set_point_baseline(c["id"], 2.0, 2.0)
-        result = sdk.record_decision(
+        result = sdk._record_decision(
             approver_id=subj["id"], artifact_id=doc["id"],
             point_ids=[c1["id"], c2["id"]],
         )
@@ -172,13 +172,13 @@ class TestFileHumanApproval:
         c1 = sdk._create_point("statement", "some claim")
 
         with pytest.raises(ValueError):
-            sdk.record_decision("ghost", doc["id"], [c1["id"]])
+            sdk._record_decision("ghost", doc["id"], [c1["id"]])
         with pytest.raises(ValueError):
-            sdk.record_decision(subj["id"], "ghost-artifact", [c1["id"]])
+            sdk._record_decision(subj["id"], "ghost-artifact", [c1["id"]])
         with pytest.raises(ValueError):
-            sdk.record_decision(subj["id"], doc["id"], [])
+            sdk._record_decision(subj["id"], doc["id"], [])
         with pytest.raises(ValueError):
-            sdk.record_decision(subj["id"], doc["id"], ["ghost-point"])
+            sdk._record_decision(subj["id"], doc["id"], ["ghost-point"])
 
     def test_revocation_is_a_word_on_the_event(self, sdk):
         """Revoking an approval is a status write on the record, not a deletion.
@@ -263,13 +263,9 @@ class TestToolRegistry:
         retired name still ANSWERS through the #3883 shim, which is why SERVED did not
         shrink.
         """
-        from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
+        from tortoise.tool_registry import TOOL_REGISTRY
         names = [t.name for t in TOOL_REGISTRY]
-        assert "tortoise_record_decision" in names
-        td = next(t for t in TOOL_REGISTRY
-                  if t.name == "tortoise_record_decision")
-        assert td.sdk_method == "record_decision"
-        assert td.http_policy is True
-        retired = next(t for t in RETIRED_TOOL_REGISTRY
-                       if t.name == "tortoise_file_human_approval")
-        assert "tortoise_record_decision" in retired.retired_use_instead
+        # MCP v2 clean break (#17543): approval writes flow through the admin tier's
+        # create_entity event path, not a dedicated flat-surface door.
+        assert "tortoise_admin_tool" in names
+        assert "tortoise_record_decision" not in names

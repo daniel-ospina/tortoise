@@ -617,7 +617,7 @@ class TestSourceTierAPI:
         with fresh_sdk() as sdk:
             sdk.register_source("https://list.example", "T1", tier="T1")
             sdk.register_source("https://list2.example", "github_issue", tier="T2")
-            sources = sdk.list_knowledge("source")
+            sources = sdk._list_knowledge("source")
             by_url = {s["url"]: s for s in sources}
             assert by_url["https://list.example"]["sourceKind"] == "T1"
             assert by_url["https://list2.example"]["sourceKind"] == "github_issue"

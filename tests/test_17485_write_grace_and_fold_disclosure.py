@@ -715,12 +715,12 @@ def test_every_nested_write_of_a_composite_door_is_denied(embedded_sdk):
     assert statuses == ["live"] * 3, statuses
 
     # 3. Decision selection: the option stays draft and no selection edge lands.
-    question = sdk.write_question(options=["Opt A", "Opt B"], evidence=[],
+    question = sdk._write_question(options=["Opt A", "Opt B"], evidence=[],
                                   choice=None)
     dec = question["decision_id"]
     opt = question["option_ids"][0]
     _publish_denial()
-    decision = sdk.record_decision(decision_id=dec, selected_option_id=opt)
+    decision = sdk._record_decision(decision_id=dec, selected_option_id=opt)
     assert decision.get("cache_fold_denied") is True, decision
     opt_status = g.query(
         "MATCH (n) WHERE n.id = $id RETURN properties(n).status",
@@ -763,12 +763,12 @@ def test_a_composite_door_discloses_a_nested_skipped_fold(embedded_sdk):
     """
     sdk = embedded_sdk
     _publish_denial()
-    result = sdk.write_question(options=["Option A 17485"],
+    result = sdk._write_question(options=["Option A 17485"],
                                 evidence=["Evidence for the question 17485"])
     assert result.get("cache_fold_denied") is True, result
     assert result.get("residency") == "record-only", result
 
-    clean = sdk.write_question(options=["Option C 17485"],
+    clean = sdk._write_question(options=["Option C 17485"],
                                evidence=["Evidence for the second question 17485"])
     assert "cache_fold_denied" not in clean, clean
 
@@ -1124,7 +1124,7 @@ def test_checkpoint_and_human_approval_disclose_a_denied_fold(embedded_sdk):
     assert checkpoint.get("residency") == "record-only", checkpoint
 
     _publish_denial()
-    approval = sdk.record_decision(
+    approval = sdk._record_decision(
         approver_id=subj, artifact_id=obj, point_ids=[pt])
     assert approval.get("cache_fold_denied") is True, approval
     assert approval.get("residency") == "record-only", approval
@@ -1371,13 +1371,13 @@ def test_a_stale_skip_marker_never_leaks_onto_other_write_doors(embedded_sdk):
     _seed()
     _assert_clean(sdk._create_edge("related", o1, o2), "_create_edge")
     _seed()
-    _assert_clean(sdk.write_question(options=["A", "B"], evidence=[],
+    _assert_clean(sdk._write_question(options=["A", "B"], evidence=[],
                                      choice=None), "write_question")
     _seed()
     _assert_clean(sdk._checkpoint([{"content": "Stale checkpoint 17485"}]),
                   "_checkpoint")
     _seed()
-    _assert_clean(sdk.record_decision(
+    _assert_clean(sdk._record_decision(
         approver_id=subj, artifact_id=art, point_ids=[pt]), "human_approval")
 
 

@@ -214,7 +214,7 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         claim = sdk.create_entity("point", "Multi-region eliminates single-region outage", status="live")["node"]["id"]
         sdk._set_point_baseline(claim, 9.0, 1.0, source="set-by-author")
         sdk.link_entities("IMPL", claim, opt_a, operator=False, direction="->")
-        sdk.check_confidence(recompute=True)
+        sdk._check_confidence(recompute=True)
     finally:
         sdk.close()
 
