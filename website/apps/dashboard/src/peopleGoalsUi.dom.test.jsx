@@ -195,6 +195,7 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     fireEvent.click(screen.getByRole('button', { name: 'People & Roles' }))
 
     await waitFor(() => expect(screen.getByText('People → Goals Graph')).toBeTruthy())
+    expect(onNavigateHash).toHaveBeenCalledWith('#/map/people')
     expect(screen.getByText('🤖 Triage Bot')).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Unowned goals gap' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Unattached AI agents' })).toBeTruthy()
@@ -203,6 +204,7 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     // Click Alice card -> enters Person Focus Mind Map with ← Full graph button
     fireEvent.click(screen.getByRole('article', { name: 'Alice' }))
     await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+    expect(onNavigateHash).toHaveBeenCalledWith('#/map/people/p-alice')
     expect(screen.getByRole('button', { name: '← Full graph' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Audit SLOs' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Triage Bot' })).toBeTruthy()
@@ -210,6 +212,31 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     // Return to full overview graph
     fireEvent.click(screen.getByRole('button', { name: '← Full graph' }))
     await waitFor(() => expect(screen.getByText('People → Goals Graph')).toBeTruthy())
+    expect(onNavigateHash).toHaveBeenLastCalledWith('#/map/people')
+  })
+
+  test('People & Roles lens wires + Connect and unattached-agent Assign into the connect composer', async () => {
+    const { fetchMock } = makeBaseFetch()
+    render(
+      <MapView
+        orgId="org-17152-connect"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: 'People & Roles' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'People & Roles' }))
+    await waitFor(() => expect(screen.getByText('People → Goals Graph')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect from Alice' }))
+    const composer = await screen.findByRole('region', { name: 'Connect knowledge' })
+    expect(within(composer).getByText('Connect from Alice')).toBeTruthy()
+    fireEvent.click(within(composer).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Connect knowledge' })).toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Assign' }))
+    const agentComposer = await screen.findByRole('region', { name: 'Connect knowledge' })
+    expect(within(agentComposer).getByText('Connect from Orphan Bot')).toBeTruthy()
   })
 
   test('Goal click opens tethered drill-down with 5+Show more open/closed pagination, inline title & owner edits, and clickable Goal Mind Map owner pills', async () => {
