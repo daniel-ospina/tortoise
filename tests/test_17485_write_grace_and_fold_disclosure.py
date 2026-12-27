@@ -502,6 +502,16 @@ def test_the_rest_point_response_carries_the_disclosure():
     })
     assert set(folded) == {"id", "content", "kind", "created_at"}
 
+    # A tenant property named like a disclosure key is neither reported as the
+    # cache verdict nor able to break the response model.
+    tenant = _point_response_payload({
+        "id": "pt-3", "content": "c", "pointKind": "statement",
+        "createdAt": "2026-12-26T00:00:00+00:00",
+        "residency": "tenant-value", "used_mb": "not-a-number",
+    })
+    assert set(tenant) == {"id", "content", "kind", "created_at"}
+    PointResponse(**tenant)
+
 
 def test_the_point_door_discloses_a_denied_fold_without_polluting_the_node(
         embedded_sdk):

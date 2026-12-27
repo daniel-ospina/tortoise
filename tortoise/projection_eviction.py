@@ -1985,10 +1985,12 @@ def _scan_label(
             f"n.kindConceptId, coalesce(n.objectKind, n.subjectKind, n.pointKind, "
             f"n.eventKind, n.sourceKind), "
             # #17485 — the node's own create stamp: Points/Objects/Subjects carry
-            # `createdAt`, a document Source carries `ingestedAt`, an Event (a
-            # decision) carries `startedAt`. Absent everywhere -> no stamp -> the
-            # bounded admission window does not hold it (fail-safe).
-            f"coalesce(n.createdAt, n.ingestedAt, n.startedAt)])",
+            # `createdAt`, a document Source carries `ingestedAt` (its WRITE
+            # instant, which must win: an ingested document can carry its
+            # publication date in `createdAt`), an Event (a decision) carries
+            # `startedAt`. Absent everywhere -> no stamp -> the bounded admission
+            # window does not hold it (fail-safe).
+            f"coalesce(n.ingestedAt, n.createdAt, n.startedAt)])",
             {"start": cursor, "limit": step},
         )
         rows = getattr(result, "result_set", None) or []

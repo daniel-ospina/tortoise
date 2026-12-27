@@ -21310,10 +21310,20 @@ def _point_response_payload(result: dict) -> dict:
         "created_at": result.get("createdAt", result.get("created_at", "")),
     }
     # #17485 — carry the record-only disclosure through the response projection.
-    for _key in ("residency", "cache_fold_denied", "used_mb", "limit_mb",
-                 "cache_fold"):
-        if _key in result:
-            payload[_key] = result[_key]
+    # Only a COMPLETE, typed disclosure is copied: a tenant property that happens
+    # to be named `residency` / `used_mb` … (a point's own props reach `result`
+    # on a dedup hit) must neither be reported as the cache verdict nor fail
+    # `PointResponse` validation.
+    if (result.get("cache_fold_denied") is True
+            and result.get("residency") == "record-only"
+            and isinstance(result.get("cache_fold"), dict)):
+        payload["cache_fold_denied"] = True
+        payload["residency"] = "record-only"
+        payload["cache_fold"] = result["cache_fold"]
+        for _key in ("used_mb", "limit_mb"):
+            _val = result.get(_key)
+            if isinstance(_val, (int, float)) and not isinstance(_val, bool):
+                payload[_key] = _val
     return payload
 
 
@@ -21331,11 +21341,18 @@ def _idempotent_point_result(result: dict) -> dict:
         "createdAt": result.get("createdAt", result.get("created_at", "")),
     }
     # #17485 — keep the record-only disclosure so a keyed write and its replay
-    # answer the same body the unkeyed path does.
-    for _key in ("residency", "cache_fold_denied", "used_mb", "limit_mb",
-                 "cache_fold"):
-        if _key in result:
-            stored[_key] = result[_key]
+    # answer the same body the unkeyed path does (complete, typed disclosure
+    # only — see `_point_response_payload`).
+    if (result.get("cache_fold_denied") is True
+            and result.get("residency") == "record-only"
+            and isinstance(result.get("cache_fold"), dict)):
+        stored["cache_fold_denied"] = True
+        stored["residency"] = "record-only"
+        stored["cache_fold"] = result["cache_fold"]
+        for _key in ("used_mb", "limit_mb"):
+            _val = result.get(_key)
+            if isinstance(_val, (int, float)) and not isinstance(_val, bool):
+                stored[_key] = _val
     return stored
 
 
