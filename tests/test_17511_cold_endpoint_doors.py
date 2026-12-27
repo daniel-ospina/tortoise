@@ -184,6 +184,7 @@ def test_cold_update_knowledge_persists_status_ended_at_and_content(
     _ep_before_rows = sdk._get_proj().g.query(
         "MATCH (m:EpMeta) RETURN coalesce(m.ep_version, 0)").result_set
     _ep_before = int(_ep_before_rows[0][0]) if _ep_before_rows else 0
+    sdk._dirty_roots.discard(point)
     _dirty_before = set(sdk._dirty_roots)
     revised_point = sdk.update_knowledge(point, content="revised claim")
     assert revised_point.get("content") == "revised claim", revised_point
