@@ -10675,6 +10675,23 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
             raise ValueError(
                 f"{key!r} is a server-managed field and cannot be set via props."
             )
+    from .entity_visibility import (
+        ENTITY_PROVENANCE_WRITE_PROPS as _ep_write_props,
+    )
+    from .entity_visibility import (
+        is_internal_entity_provenance_write as _internal_ep_write,
+    )
+
+    if not _internal_ep_write():
+        _managed_prov = sorted({
+            k for k in _ep_write_props
+            if _rendered_names_present(props, (k,))
+        })
+        if _managed_prov:
+            raise ValueError(
+                f"{_managed_prov!r} are server-managed provenance fields and "
+                "cannot be set via props (#17495)."
+            )
     # #10017 R2 (review P1-2): `cache_tier` is the record's PLACEMENT
     # declaration — the row's own statement of which store it is for — and a
     # tenant write must never carry PLACEMENT AUTHORITY. Measured on this
@@ -77296,6 +77313,18 @@ class TortoiseSDK:
             if isinstance(_ent_name, str) and _ent_name:
                 from .entity_resolver import normalize_entity_name
                 props["canonical_name"] = normalize_entity_name(_ent_name)
+        if label in ("Object", "Subject"):
+            from .entity_visibility import (
+                is_internal_entity_provenance_write,
+                stamp_entity_provenance_props,
+            )
+
+            if not is_internal_entity_provenance_write():
+                props = stamp_entity_provenance_props(
+                    self._get_proj().g, label=label, node_id=str(id_val),
+                    props=props, existing_props=None,
+                    source_url=_provenance_source_url,
+                )
         event = {"type": event_type, "id": id_val, **props}
         event["type"] = event_type
         if event_type == "EventRecorded":
@@ -79667,6 +79696,24 @@ class TortoiseSDK:
         # absent.
         _validate_external_ids(props.get("externalIds"), door="update_entity")
         _encode_entity_json_record_props(props)
+        from .entity_visibility import (
+            is_internal_entity_provenance_write,
+            stamp_entity_provenance_props,
+        )
+
+        if (not is_internal_entity_provenance_write()
+                and any(k in props for k in ("aliases", "externalIds"))):
+            _stamp_label = next(
+                (lbl for lbl in ("Object", "Subject")
+                 if lbl in (_guard_labels or ())),
+                None,
+            )
+            if _stamp_label is not None:
+                _existing_props = self._get_entity(id_val) or {}
+                props = stamp_entity_provenance_props(
+                    self._get_proj().g, label=_stamp_label, node_id=id_val,
+                    props=props, existing_props=_existing_props,
+                )
         # E4 (#5007, re-review P2): the span invariant has to hold HERE too.
         # This is the generic tenant surface (`tortoise_update_entity`) and
         # its Point branch below writes caller props straight through

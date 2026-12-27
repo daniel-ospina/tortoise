@@ -127,9 +127,12 @@ from .entity_visibility import (
     encode_external_id_sources,
     external_id_source_map,
     filter_scoped_entity_payload,
+    filter_scoped_merge_receipt,
+    internal_entity_provenance_write_scope,
     merge_alias_source_map,
     merge_external_id_source_map,
-    receipt_visible,
+    parse_alias_sources,
+    parse_external_id_sources,
     sources_visible,
 )
 
@@ -1679,9 +1682,7 @@ def get_merge_receipt(
             return None
         if vis is None:
             return rec
-        if not receipt_visible(rec, vis):
-            return None
-        return rec
+        return filter_scoped_merge_receipt(rec, vis)
 
     if merged_id is not None:
         if vis is not None and not _entity_visible(str(merged_id), vis):
@@ -1815,12 +1816,15 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     candidate_label = _entity_label(graph, candidate_id)
     candidate = _identity_row(
         graph, candidate_id, "c",
-        "RETURN c.name, c.canonical_name, c.aliases, c.externalIds, c.status")
+        "RETURN c.name, c.canonical_name, c.aliases, c.externalIds, c.status, "
+        "c.aliasSources, c.externalIdSources")
     if candidate is None or candidate_label is None:
         raise ValueError(f"No entity {candidate_id!r}")
     candidate_name, candidate_canonical, candidate_aliases = candidate[:3]
     candidate_external_ids_raw = candidate[3] if len(candidate) > 3 else None
     candidate_status = candidate[4] if len(candidate) > 4 else None
+    candidate_alias_sources_raw = candidate[5] if len(candidate) > 5 else None
+    candidate_external_sources_raw = candidate[6] if len(candidate) > 6 else None
     folded = normalize_entity_name(candidate_canonical or candidate_name)
     # The candidate's own aliases travel with it: a group that already folded
     # `the team` into THIS node keeps that spelling after the node itself is
@@ -1933,15 +1937,17 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         graph, label=candidate_label, node_id=candidate_id)
     _existing_alias_sources = alias_source_map(survivor_alias_sources_raw)
     _existing_ext_sources = external_id_source_map(survivor_external_sources_raw)
+    _candidate_alias_sources = alias_source_map(candidate_alias_sources_raw)
+    _candidate_ext_sources = external_id_source_map(candidate_external_sources_raw)
     alias_updates: dict[str, list[str]] = {}
-    # Preserve stored provenance for existing entries; only backfill ones with
-    # no recorded provenance (never broaden a public alias with a later hidden
-    # neighbour source).
+    # Preserve stored provenance for existing entries (survivor AND candidate);
+    # only backfill ones with no recorded provenance.
     for alias in aliases:
         if isinstance(alias, str) and alias and alias_key(alias) not in _existing_alias_sources:
             alias_updates.setdefault(alias, survivor_scope_ids)
     for alias in added_aliases:
-        if alias_key(alias) not in _existing_alias_sources:
+        _ak = alias_key(alias)
+        if _ak not in _existing_alias_sources and _ak not in _candidate_alias_sources:
             alias_updates[alias] = candidate_scope_ids
     ext_updates: dict[tuple[str, str], list[str]] = {}
     for rec in survivor_ext_before:
@@ -1952,12 +1958,28 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
                     (str(rec["provider"]), str(rec["id"])), survivor_scope_ids)
     for rec in added_external_ids:
         key = (str(rec["provider"]).strip().lower(), str(rec["id"]).strip())
-        if key not in _existing_ext_sources:
+        if key not in _existing_ext_sources and key not in _candidate_ext_sources:
             ext_updates[(str(rec["provider"]), str(rec["id"]))] = candidate_scope_ids
     survivor_alias_sources = merge_alias_source_map(
         survivor_alias_sources_raw, alias_updates)
+    # Carry candidate-entry provenance for entries the candidate contributes.
+    _kept_alias_keys = {alias_key(a) for a in alias_list if isinstance(a, str)}
+    for rec in parse_alias_sources(candidate_alias_sources_raw):
+        _ak = alias_key(rec.get("alias"))
+        if _ak in _kept_alias_keys and _ak not in _existing_alias_sources:
+            survivor_alias_sources = merge_alias_source_map(
+                survivor_alias_sources, {rec["alias"]: rec["sources"]})
     survivor_external_sources = merge_external_id_source_map(
         survivor_external_sources_raw, ext_updates)
+    _existing_ext_records = {
+        (str(r.get("provider")).strip().lower(), str(r.get("id")).strip())
+        for r in survivor_external_sources
+    }
+    for rec in parse_external_id_sources(candidate_external_sources_raw):
+        _rk = (str(rec.get("provider")).strip().lower(), str(rec.get("id")).strip())
+        if _rk not in _existing_ext_records:
+            survivor_external_sources = merge_external_id_source_map(
+                survivor_external_sources, {(rec["provider"], rec["id"]): rec["sources"]})
     repointed_edges = (
         _collect_candidate_incident_edges(
             graph, candidate_label, candidate_id, survivor_id)
@@ -2014,7 +2036,8 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
             survivor_external_sources)
     if merged_external_ids:
         survivor_props["externalIds"] = merged_external_ids
-    sdk.update_knowledge(survivor_id, **survivor_props)
+    with internal_entity_provenance_write_scope():
+        sdk.update_knowledge(survivor_id, **survivor_props)
     if repointed_edges:
         _repoint_entity_edges(
             graph, candidate_label, candidate_id, survivor_id,
@@ -2046,7 +2069,8 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # the fold's bounded walk, which grades cannot-answer).
     for dependent_id in dependents:
         sdk.update_knowledge(dependent_id, resolved_from=survivor_id)
-    sdk.update_knowledge(candidate_id, **_candidate_props)
+    with internal_entity_provenance_write_scope():
+        sdk.update_knowledge(candidate_id, **_candidate_props)
     if hasattr(sdk, "_emit_event"):
         sdk._emit_event("EntityMerged", id=merge_id, **receipt)
     out = {"survivor_id": survivor_id, "candidate_id": candidate_id,
@@ -2068,13 +2092,14 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         # its earlier members now point at `N2`.
         out["dependents_repointed"] = len(dependents)
     if _vis is not None:
+        _encoded_alias_sources = encode_alias_sources(survivor_alias_sources)
+        _encoded_ext_sources = encode_external_id_sources(survivor_external_sources)
         probe = {
             **out,
             "aliases": list(alias_list),
             "externalIds": list(merged_external_ids or []),
-            ALIAS_SOURCE_PROP: encode_alias_sources(survivor_alias_sources),
-            EXTERNAL_ID_SOURCE_PROP: encode_external_id_sources(
-                survivor_external_sources),
+            ALIAS_SOURCE_PROP: _encoded_alias_sources,
+            EXTERNAL_ID_SOURCE_PROP: _encoded_ext_sources,
             _MERGE_RECEIPT_PROP: _encode_json_scalar(receipt),
         }
         filtered = filter_scoped_entity_payload(probe, visible_ids=_vis, entity=True)
@@ -2083,8 +2108,26 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
             out["externalIds"] = filtered.get("externalIds", [])
             if not out["externalIds"]:
                 out.pop("externalIds", None)
-        if "merge_receipt" in out and _MERGE_RECEIPT_PROP not in filtered:
+        _f_receipt = filter_scoped_merge_receipt(
+            receipt, _vis, alias_sources=_encoded_alias_sources,
+            external_id_sources=_encoded_ext_sources,
+        )
+        if _f_receipt is None:
             out.pop("merge_receipt", None)
+        else:
+            out["merge_receipt"] = _f_receipt
+        if "repointed_edges" in out:
+            _n_edges = len((_f_receipt or {}).get("repointed_edges") or [])
+            if _n_edges:
+                out["repointed_edges"] = _n_edges
+            else:
+                out.pop("repointed_edges", None)
+        if "dependents_repointed" in out:
+            _n_deps = len((_f_receipt or {}).get("repointed_dependents") or [])
+            if _n_deps:
+                out["dependents_repointed"] = _n_deps
+            else:
+                out.pop("dependents_repointed", None)
     return out
 
 
@@ -2294,7 +2337,8 @@ def reverse_entity_merge(
                 src_records)
         else:
             survivor_update[EXTERNAL_ID_SOURCE_PROP] = None
-    sdk.update_knowledge(rec_survivor_id, **survivor_update)
+    with internal_entity_provenance_write_scope():
+        sdk.update_knowledge(rec_survivor_id, **survivor_update)
 
     # 2. Restore repointed incident edges back onto merged_id.
     repointed_edges = list(receipt.get("repointed_edges") or [])
@@ -2343,7 +2387,8 @@ def reverse_entity_merge(
     ):
         if clear_key in merged_props and merged_props[clear_key] is not None:
             merged_update[clear_key] = None
-    sdk.update_knowledge(rec_merged_id, **merged_update)
+    with internal_entity_provenance_write_scope():
+        sdk.update_knowledge(rec_merged_id, **merged_update)
 
     # 5. Emit EntityMergeReversed journal event for rebuild_all parity.
     reversal_event = {
@@ -2361,7 +2406,7 @@ def reverse_entity_merge(
     if hasattr(sdk, "_emit_event"):
         sdk._emit_event("EntityMergeReversed", id=rec_merge_id, **reversal_event)
 
-    return {
+    _result = {
         "reversed": True,
         "merge_id": rec_merge_id,
         "survivor_id": rec_survivor_id,
@@ -2375,6 +2420,24 @@ def reverse_entity_merge(
         "restored_dependents": restored_dependents,
         "rejected_pair": [rec_survivor_id, rec_merged_id],
     }
+    if _vis is not None:
+        _alias_map = alias_source_map(survivor_alias_sources_raw)
+        _ext_map = external_id_source_map(survivor_ext_sources_raw)
+        _result["removed_aliases"] = [
+            a for a in removed_aliases
+            if sources_visible(_alias_map.get(alias_key(a)), _vis)
+        ]
+        _result["removed_external_ids"] = [
+            r for r in removed_ext
+            if sources_visible(
+                _ext_map.get((str(r.get("provider")).strip().lower(),
+                              str(r.get("id")).strip())), _vis,
+            )
+        ]
+        _result["restored_dependents"] = [
+            d for d in restored_dependents if _entity_visible(d, _vis)
+        ]
+    return _result
 
 
 unmerge_entity = reverse_entity_merge

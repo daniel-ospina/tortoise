@@ -5442,8 +5442,13 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # event folds; a tenant able to set it could forge that edge onto any
     # Object. Same two-layer refusal as `targetObjectId`.
     "sourceObjectId",
+    # #17495: alias/external-id provenance and merge-history/receipt fields are
+    # server-managed; only internal merge writers may set them. Refusing them at
+    # the MCP boundary prevents provenance rewriting from exposing private-scope
+    # aliases or forging a merge receipt.
+    "aliasSources", "alias_sources", "externalIdSources", "external_id_sources",
+    "merge_history", "mergeHistory", "merge_receipt", "mergeReceipt",
     # #3998 (D30): the absent-raw state is server-managed — minted only by
-    # `_upsert_source`'s fixed clauses and validated by `validate_raw_state`.
     # The SDK rejects these on a `:Source` through the generic entity route
     # (`sdk._update_entity`); this is the fail-closed boundary in front of it,
     # so the rejection happens before the write is attempted. Without it a

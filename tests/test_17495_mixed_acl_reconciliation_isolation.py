@@ -343,6 +343,135 @@ def test_scoped_entity_fields_rest_sdk_mcp_restore_isolation(mixed_env, monkeypa
         finally:
             mcp_server._transport_mode.reset(mode_tok)
 
+    # Caller-writable provenance is refused (no fail-open bypass via update/MCP).
+    with pytest.raises(ValueError):
+        sdk.update_knowledge(
+            shared_id,
+            aliasSources=json.dumps([
+                {"alias": env["private_alias"], "sources": sorted(env["public_src_ids"])},
+            ]),
+        )
+    with pytest.raises(ValueError):
+        sdk.update_knowledge(shared_id, externalIdSources="[]")
+    with pytest.raises(ValueError):
+        sdk.update_knowledge(shared_id, merge_history="[]")
+    with pytest.raises(ValueError):
+        sdk.update_knowledge(shared_id, merge_receipt="{}")
+    assert {
+        "aliasSources", "externalIdSources", "merge_history", "merge_receipt",
+    } <= set(mcp_server._SERVER_MANAGED_PROPS)
+
+    # A newly created/updated entity stamps provenance so scoped callers can
+    # still read its own aliases/external ids (and resolve by alias).
+    fresh = sdk.create_entity(
+        "object", "Fresh Alias Corp", objectKind="core:company",
+        aliases=["fresha"],
+        externalIds=[{"provider": "crm", "id": "FRESH-1"}],
+    )["node"]
+    fresh_id = str(fresh["id"])
+    with ep_visibility_scope(frozenset({fresh_id})):
+        fresh_read = sdk.get_entity(fresh_id)
+        assert "fresha" in fresh_read["aliases"]
+        assert any(
+            r.get("id") == "FRESH-1"
+            for r in fresh_read.get("externalIds", [])
+        )
+        assert any(
+            h[0] == fresh_id
+            for h in find_live_holder(
+                sdk._get_proj().g, "Object", normalize_entity_name("fresha"),
+            )
+        )
+    sdk.update_knowledge(
+        fresh_id, aliases=["fresha", "fresha two"],
+    )
+    sdk.update_knowledge(
+        fresh_id,
+        externalIds=[{"provider": "crm", "id": "FRESH-2"}],
+    )
+    with ep_visibility_scope(frozenset({fresh_id})):
+        fresh_read = sdk.get_entity(fresh_id)
+        assert {"fresha", "fresha two"} <= set(fresh_read["aliases"])
+        assert {
+            r.get("id") for r in fresh_read.get("externalIds", [])
+        } == {"FRESH-2"}
+
+    # Candidate stored provenance survives a later merge (private alias gets
+    # hidden on P, then remains hidden when P is merged into Q).
+    hidden_root = sdk.create_entity(
+        "object", "Secret Root", objectKind="core:company",
+        aliases=["secret alias"],
+    )["node"]
+    hidden_root_id = str(hidden_root["id"])
+    carrier = sdk.create_entity(
+        "object", "Carrier Public", objectKind="core:company",
+        aliases=["carrier alias"],
+    )["node"]
+    carrier_id = str(carrier["id"])
+    apply_entity_merge(
+        sdk, hidden_root_id, carrier_id, method="exact", similarity=1.0,
+    )
+    target = sdk.create_entity(
+        "object", "Target Public", objectKind="core:company",
+        aliases=["target alias"],
+    )["node"]
+    target_id = str(target["id"])
+    apply_entity_merge(
+        sdk, carrier_id, target_id, method="exact", similarity=1.0,
+    )
+    with ep_visibility_scope(frozenset({carrier_id, target_id})):
+        target_read = sdk.get_entity(target_id)
+        assert "secret alias" not in target_read["aliases"]
+        assert "carrier alias" in target_read["aliases"]
+
+    # A visible merge receipt must not expose hidden dependent/edge ids.
+    visible_receipt_src = sdk.create_entity(
+        "object", "Receipt Survivor", objectKind="core:company",
+    )["node"]
+    receipt_survivor_id = str(visible_receipt_src["id"])
+    visible_receipt_cand = sdk.create_entity(
+        "object", "Receipt Candidate", objectKind="core:company",
+    )["node"]
+    receipt_candidate_id = str(visible_receipt_cand["id"])
+    hidden_dep_id = "obj-hidden-dependent-17495"
+    hidden_peer_id = "pt-hidden-edge-peer-17495"
+    _graph_query(
+        sdk._get_proj().g,
+        "MERGE (n:Object {id: $id}) SET n.name = 'Hidden Dependent', "
+        "n.canonical_name = 'hidden dependent', n.objectKind = 'core:company', "
+        "n.status = 'live', n.resolved_from = $target, "
+        "n.createdAt = '2026-12-01T00:00:00+00:00'",
+        {"id": hidden_dep_id, "target": receipt_candidate_id},
+    )
+    _graph_query(
+        sdk._get_proj().g,
+        "MERGE (p:Point {id: $id}) SET p.content = 'Hidden claim', "
+        "p.pointKind = 'statement', p.status = 'live', "
+        "p.createdAt = '2026-12-01T00:00:00+00:00'",
+        {"id": hidden_peer_id},
+    )
+    _graph_query(
+        sdk._get_proj().g,
+        "MATCH (p:Point {id: $pid}), (o:Object {id: $oid}) "
+        "MERGE (p)-[:aboutObject]->(o)",
+        {"pid": hidden_peer_id, "oid": receipt_candidate_id},
+    )
+    receipt_merge = apply_entity_merge(
+        sdk, receipt_candidate_id, receipt_survivor_id,
+        method="exact", similarity=1.0,
+    )
+    # Precondition: owner receipt carries the hidden references.
+    assert hidden_dep_id in json.dumps(receipt_merge["merge_receipt"])
+    assert hidden_peer_id in json.dumps(receipt_merge["merge_receipt"])
+    with ep_visibility_scope(frozenset({receipt_survivor_id, receipt_candidate_id})):
+        survivor_read = sdk.get_entity(receipt_survivor_id)
+        assert hidden_dep_id not in json.dumps(survivor_read)
+        assert hidden_peer_id not in json.dumps(survivor_read)
+        scoped_receipt = get_merge_receipt(sdk._get_proj().g, merged_id=receipt_candidate_id)
+        assert scoped_receipt is not None
+        assert hidden_dep_id not in json.dumps(scoped_receipt)
+        assert hidden_peer_id not in json.dumps(scoped_receipt)
+
     # A later public merge must not broaden existing public alias provenance
     # with the survivor's private neighbour source (over-hiding regression).
     public_candidate = sdk.create_entity(

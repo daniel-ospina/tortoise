@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 ALIAS_SOURCE_PROP = "aliasSources"
@@ -27,6 +29,32 @@ ENTITY_PROVENANCE_PROPS: frozenset[str] = frozenset({
 })
 _MERGE_HISTORY_PROPS: tuple[str, ...] = ("merge_history", "_mergeHistory")
 _MERGE_RECEIPT_PROPS: tuple[str, ...] = ("merge_receipt", "_mergeReceipt")
+#: Write-side guard: provenance properties are server-managed on caller doors;
+#: only internal merge/reversal writers inside this ContextVar scope may set them.
+_PROVENANCE_WRITE_SCOPE: ContextVar[bool] = ContextVar(
+    "tortoise_entity_provenance_write_scope", default=False,
+)
+ENTITY_PROVENANCE_WRITE_PROPS: frozenset[str] = frozenset({
+    "aliasSources", "alias_sources",
+    "externalIdSources", "external_id_sources",
+    "merge_history", "mergeHistory",
+    "merge_receipt", "mergeReceipt",
+})
+
+
+@contextmanager
+def internal_entity_provenance_write_scope():
+    token = _PROVENANCE_WRITE_SCOPE.set(True)
+    try:
+        yield
+    finally:
+        _PROVENANCE_WRITE_SCOPE.reset(token)
+
+
+def is_internal_entity_provenance_write() -> bool:
+    return _PROVENANCE_WRITE_SCOPE.get()
+
+
 _SCOPE_ID_PROP_KEYS: tuple[str, ...] = (
     "sourceId",
     "sourceIds",
@@ -303,6 +331,185 @@ def receipt_visible(
     return sources_visible(scope, visible_ids)
 
 
+def filter_scoped_merge_receipt(
+    receipt: object,
+    visible_ids: Collection[str],
+    *,
+    alias_sources: object = None,
+    external_id_sources: object = None,
+) -> dict[str, Any] | None:
+    """Filter a merge receipt for a scoped caller (#17495).
+
+    Requires both endpoints + sourceScope visible, then withholds aliases,
+    external ids, dependents and repointed-edge peers that are not visible
+    (fail closed when their provenance is absent).
+    """
+    if not isinstance(receipt, Mapping):
+        return None
+    visible = visible_ids if isinstance(visible_ids, frozenset) else frozenset(visible_ids)
+    if not receipt_visible(receipt, visible):
+        return None
+    out = dict(receipt)
+    amap = alias_source_map(alias_sources) if alias_sources is not None else {}
+    emap = (
+        external_id_source_map(external_id_sources)
+        if external_id_sources is not None else {}
+    )
+    if isinstance(out.get("added_aliases"), list):
+        kept_aliases = []
+        for alias in out["added_aliases"]:
+            if not isinstance(alias, str):
+                continue
+            sv = amap.get(alias_key(alias))
+            if sv and sources_visible(sv, visible):
+                kept_aliases.append(alias)
+        out["added_aliases"] = kept_aliases
+    if isinstance(out.get("added_external_ids"), list):
+        kept_ext = []
+        for rec in out["added_external_ids"]:
+            if not isinstance(rec, Mapping):
+                continue
+            provider, external_id = rec.get("provider"), rec.get("id")
+            if not isinstance(provider, str) or not isinstance(external_id, str):
+                continue
+            sv = emap.get(_external_id_key(provider, external_id))
+            if sv and sources_visible(sv, visible):
+                kept_ext.append(dict(rec))
+        out["added_external_ids"] = kept_ext
+    if isinstance(out.get("repointed_dependents"), list):
+        out["repointed_dependents"] = [
+            d for d in out["repointed_dependents"]
+            if isinstance(d, str) and d in visible
+        ]
+    if isinstance(out.get("repointed_edges"), list):
+        kept_edges = []
+        for edge in out["repointed_edges"]:
+            if not isinstance(edge, Mapping):
+                continue
+            peer = edge.get("peer_id")
+            if not (isinstance(peer, str) and peer in visible):
+                continue
+            clean_edge = {k: v for k, v in edge.items() if k != "edge_props"}
+            kept_edges.append(clean_edge)
+        out["repointed_edges"] = kept_edges
+    for key in _RECEIPT_SCOPE_KEYS:
+        out.pop(key, None)
+    return out
+
+
+def write_scope_ids_for_entity(
+    graph: Any,
+    *,
+    label: str | None,
+    node_id: str | None,
+    source_url: str | None = None,
+) -> list[str]:
+    """Resolve the source identities that anchor an entity's own write (#17495)."""
+    ids: set[str] = set()
+    if source_url:
+        resolved = False
+        try:
+            rows = graph.ro_query(
+                "MATCH (s:Source) WHERE s.url = $u OR s.id = $u "
+                "RETURN coalesce(s.id, s.eventId, s.url), s.url",
+                params={"u": source_url},
+            ).result_set
+        except Exception:
+            return []
+        for row in rows or ():
+            for val in row:
+                if isinstance(val, str) and val:
+                    ids.add(val)
+                    resolved = True
+        if not resolved:
+            # The source node does not exist yet: fail closed (no provenance
+            # claimed for an unverified source identity).
+            return []
+    if label and node_id:
+        neighbours = collect_entity_scope_ids(graph, label=label, node_id=node_id)
+        ids.update(neighbours)
+    if node_id:
+        ids.add(str(node_id))
+    return sorted(ids)
+
+
+def stamp_entity_provenance_props(
+    graph: Any,
+    *,
+    label: str | None,
+    node_id: str | None,
+    props: Mapping[str, Any],
+    existing_props: Mapping[str, Any] | None = None,
+    source_url: str | None = None,
+) -> dict[str, Any]:
+    """Stamp alias/external-id provenance on an entity create/update write.
+
+    Preserves stored provenance for already-known entries; new entries take the
+    entity's current source scope (or the entity id when it has no source
+    link yet). Server-side internal merge writers bypass this by entering
+    ``internal_entity_provenance_write_scope`` and providing explicit maps.
+    """
+    out = dict(props)
+    if ALIAS_SOURCE_PROP in out or EXTERNAL_ID_SOURCE_PROP in out:
+        return out
+    if "aliases" not in out and "externalIds" not in out:
+        return out
+    existing = dict(existing_props or {})
+    existing_alias_map = alias_source_map(existing.get(ALIAS_SOURCE_PROP))
+    existing_ext_map = external_id_source_map(existing.get(EXTERNAL_ID_SOURCE_PROP))
+    scope_ids = write_scope_ids_for_entity(
+        graph, label=label, node_id=node_id, source_url=source_url,
+    )
+    if "aliases" in out:
+        raw_aliases = out.get("aliases")
+        if isinstance(raw_aliases, str):
+            aliases = [raw_aliases] if raw_aliases else []
+        elif isinstance(raw_aliases, (list, tuple, set, frozenset)):
+            aliases = [a for a in raw_aliases if isinstance(a, str) and a]
+        else:
+            aliases = []
+        updates: dict[str, list[str]] = {}
+        for alias in aliases:
+            if alias_key(alias) not in existing_alias_map:
+                updates.setdefault(alias, scope_ids)
+        merged = merge_alias_source_map(existing.get(ALIAS_SOURCE_PROP), updates)
+        keep = {alias_key(a) for a in aliases}
+        merged = [r for r in merged if alias_key(r.get("alias")) in keep]
+        if merged:
+            out[ALIAS_SOURCE_PROP] = encode_alias_sources(merged)
+        else:
+            out.pop(ALIAS_SOURCE_PROP, None)
+    if "externalIds" in out:
+        raw_ext = out.get("externalIds")
+        parsed_ext = _load_json(raw_ext) if isinstance(raw_ext, str) else raw_ext
+        records = (
+            [dict(r) for r in parsed_ext if isinstance(r, Mapping)]
+            if isinstance(parsed_ext, list) else []
+        )
+        updates_ext: dict[tuple[str, str], list[str]] = {}
+        for rec in records:
+            provider, external_id = rec.get("provider"), rec.get("id")
+            if not isinstance(provider, str) or not isinstance(external_id, str):
+                continue
+            key = _external_id_key(provider, external_id)
+            if key not in existing_ext_map:
+                updates_ext.setdefault((provider, external_id), scope_ids)
+        merged_ext = merge_external_id_source_map(
+            existing.get(EXTERNAL_ID_SOURCE_PROP), updates_ext)
+        keep_ext = {
+            _external_id_key(r.get("provider"), r.get("id")) for r in records
+        }
+        merged_ext = [
+            r for r in merged_ext
+            if _external_id_key(r.get("provider"), r.get("id")) in keep_ext
+        ]
+        if merged_ext:
+            out[EXTERNAL_ID_SOURCE_PROP] = encode_external_id_sources(merged_ext)
+        else:
+            out.pop(EXTERNAL_ID_SOURCE_PROP, None)
+    return out
+
+
 def _filter_aliases(out: dict[str, Any], visible: frozenset[str]) -> None:
     if "aliases" not in out:
         # A payload carrying only the derived mirror has no per-alias
@@ -357,6 +564,8 @@ def _filter_external_ids(out: dict[str, Any], visible: frozenset[str]) -> None:
 
 
 def _filter_merge_records(out: dict[str, Any], visible: frozenset[str]) -> None:
+    alias_srcs = out.get(ALIAS_SOURCE_PROP)
+    ext_srcs = out.get(EXTERNAL_ID_SOURCE_PROP)
     for key in _MERGE_HISTORY_PROPS:
         if key not in out:
             continue
@@ -364,10 +573,14 @@ def _filter_merge_records(out: dict[str, Any], visible: frozenset[str]) -> None:
         if not isinstance(parsed, list):
             out.pop(key, None)
             continue
-        kept = [
-            rec for rec in parsed
-            if isinstance(rec, Mapping) and receipt_visible(rec, visible)
-        ]
+        kept = []
+        for rec in parsed:
+            filtered = filter_scoped_merge_receipt(
+                rec, visible, alias_sources=alias_srcs,
+                external_id_sources=ext_srcs,
+            )
+            if filtered is not None:
+                kept.append(filtered)
         if kept:
             out[key] = _json_scalar(kept)
         else:
@@ -376,8 +589,12 @@ def _filter_merge_records(out: dict[str, Any], visible: frozenset[str]) -> None:
         if key not in out:
             continue
         parsed = _load_json(out.get(key))
-        if isinstance(parsed, Mapping) and receipt_visible(parsed, visible):
-            out[key] = _json_scalar(dict(parsed))
+        filtered = filter_scoped_merge_receipt(
+            parsed, visible, alias_sources=alias_srcs,
+            external_id_sources=ext_srcs,
+        )
+        if filtered is not None:
+            out[key] = _json_scalar(filtered)
         else:
             out.pop(key, None)
 
