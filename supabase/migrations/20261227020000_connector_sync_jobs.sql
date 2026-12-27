@@ -99,6 +99,26 @@ CREATE POLICY connector_sync_jobs_service_role_all ON public.connector_sync_jobs
 REVOKE ALL ON public.connector_sync_jobs FROM anon, authenticated, public;
 GRANT ALL ON public.connector_sync_jobs TO service_role;
 
+-- Delivery identity keys outlive the job that absorbed them: a webhook
+-- retry after its coalesced job completed still resolves to that job.
+CREATE TABLE IF NOT EXISTS public.connector_sync_idempotency_keys (
+    org_id             TEXT NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+    connector_id       UUID NOT NULL REFERENCES public.connectors(id) ON DELETE CASCADE,
+    idempotency_key    TEXT NOT NULL CHECK (btrim(idempotency_key) <> ''),
+    job_id             UUID NOT NULL REFERENCES public.connector_sync_jobs(job_id) ON DELETE CASCADE,
+    created_at         timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (connector_id, idempotency_key)
+);
+
+ALTER TABLE public.connector_sync_idempotency_keys ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS connector_sync_idempotency_keys_service_role_all
+    ON public.connector_sync_idempotency_keys;
+CREATE POLICY connector_sync_idempotency_keys_service_role_all
+    ON public.connector_sync_idempotency_keys
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+REVOKE ALL ON public.connector_sync_idempotency_keys FROM anon, authenticated, public;
+GRANT ALL ON public.connector_sync_idempotency_keys TO service_role;
+
 -- Deliberately NO updated_at trigger: every RPC writes updated_at = p_at
 -- explicitly, so the deterministic clock contract (p_at) is never overwritten
 -- by wall-clock now().
@@ -143,11 +163,19 @@ BEGIN
     END IF;
 
     IF v_key IS NOT NULL THEN
-        SELECT * INTO v_existing
-          FROM public.connector_sync_jobs
-         WHERE connector_id = p_connector_id
-           AND org_id = p_org_id
-           AND idempotency_key = v_key;
+        SELECT j.* INTO v_existing
+          FROM public.connector_sync_idempotency_keys k
+          JOIN public.connector_sync_jobs j ON j.job_id = k.job_id
+         WHERE k.connector_id = p_connector_id
+           AND k.org_id = p_org_id
+           AND k.idempotency_key = v_key;
+        IF NOT FOUND THEN
+            SELECT * INTO v_existing
+              FROM public.connector_sync_jobs
+             WHERE connector_id = p_connector_id
+               AND org_id = p_org_id
+               AND idempotency_key = v_key;
+        END IF;
         IF FOUND THEN
             RETURN jsonb_build_object(
                 'enqueued', false,
@@ -198,6 +226,13 @@ BEGIN
        AND org_id = p_org_id
        AND status IN ('queued', 'running');
     IF FOUND THEN
+        IF v_key IS NOT NULL THEN
+            INSERT INTO public.connector_sync_idempotency_keys (
+                org_id, connector_id, idempotency_key, job_id, created_at
+            ) VALUES (
+                p_org_id, p_connector_id, v_key, v_existing.job_id, p_at
+            ) ON CONFLICT DO NOTHING;
+        END IF;
         RETURN jsonb_build_object(
             'enqueued', false,
             'reason', 'active_job_exists',
@@ -230,6 +265,13 @@ BEGIN
          ORDER BY created_at ASC
          LIMIT 1;
         IF FOUND THEN
+            IF v_key IS NOT NULL THEN
+                INSERT INTO public.connector_sync_idempotency_keys (
+                    org_id, connector_id, idempotency_key, job_id, created_at
+                ) VALUES (
+                    p_org_id, p_connector_id, v_key, v_existing.job_id, p_at
+                ) ON CONFLICT DO NOTHING;
+            END IF;
             RETURN jsonb_build_object(
                 'enqueued', false,
                 'reason', 'concurrent_enqueue',
@@ -239,6 +281,14 @@ BEGIN
             );
         END IF;
         RETURN jsonb_build_object('enqueued', false, 'reason', 'concurrent_enqueue');
+    END IF;
+
+    IF v_key IS NOT NULL THEN
+        INSERT INTO public.connector_sync_idempotency_keys (
+            org_id, connector_id, idempotency_key, job_id, created_at
+        ) VALUES (
+            p_org_id, p_connector_id, v_key, v_inserted.job_id, p_at
+        ) ON CONFLICT DO NOTHING;
     END IF;
 
     RETURN jsonb_build_object(

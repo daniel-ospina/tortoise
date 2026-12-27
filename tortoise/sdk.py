@@ -26771,24 +26771,24 @@ class TortoiseSDK:
                 # unowned point) must not transfer the existing point to the
                 # incoming connector's coordinate/scope, or a later erasure of
                 # one connector would delete the other's knowledge.
-                _inc_conn = props.get("connectorId")
-                _inc_lsk = props.get("logicalSourceKey")
-                _inc_coord = props.get("externalCoordinate")
-                if _inc_conn or _inc_lsk or _inc_coord:
+                _prov_keys = (
+                    "externalCoordinate", "connectorId", "logicalSourceKey",
+                    "orgId", "graphId", "admissionScope", "sourceUrl",
+                    "configGeneration",
+                )
+                if any(_pk in props for _pk in _prov_keys):
                     _existing_owner = self._get_point(pid)
-                    _same_owner = (
-                        str(_existing_owner.get("connectorId") or "")
-                        == str(_inc_conn or "")
-                        and str(_existing_owner.get("logicalSourceKey") or "")
-                        == str(_inc_lsk or "")
-                        and str(_existing_owner.get("externalCoordinate") or "")
-                        == str(_inc_coord or "")
+                    _same_owner = all(
+                        str(_existing_owner.get(_pk) or "")
+                        == str(props.get(_pk) or "")
+                        for _pk in _prov_keys
                     )
                     if not _same_owner:
                         _logger.warning(
                             "create_point: dedup hit on point %s belongs to "
-                            "another connector/coordinate — keeping existing "
-                            "provenance and dropping incoming props", pid)
+                            "another connector/coordinate/scope — keeping "
+                            "existing provenance and dropping incoming props",
+                            pid)
                         props.clear()
                 if (props and not _terminal_fold_refused) or _word_applied:
                     # Only touch the existing point when the caller passed

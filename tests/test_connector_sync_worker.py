@@ -125,19 +125,18 @@ class _RecordingSDK:
                     deduped_points += 1
                     incoming_props = pt.get("props") or {}
                     existing_props = self.points[key]["props"]
-                    inc_identity = (
-                        incoming_props.get("connectorId"),
-                        incoming_props.get("logicalSourceKey"),
-                        incoming_props.get("externalCoordinate"),
+                    prov_keys = (
+                        "externalCoordinate", "connectorId",
+                        "logicalSourceKey", "orgId", "graphId",
+                        "admissionScope", "sourceUrl", "configGeneration",
                     )
-                    if any(inc_identity):
-                        existing_identity = (
-                            existing_props.get("connectorId"),
-                            existing_props.get("logicalSourceKey"),
-                            existing_props.get("externalCoordinate"),
+                    if any(k in incoming_props for k in prov_keys):
+                        same_owner = all(
+                            str(existing_props.get(k) or "")
+                            == str(incoming_props.get(k) or "")
+                            for k in prov_keys
                         )
-                        if tuple(str(v or "") for v in existing_identity) == \
-                                tuple(str(v or "") for v in inc_identity):
+                        if same_owner:
                             existing_props.update(incoming_props)
                     else:
                         existing_props.update(incoming_props)
@@ -935,6 +934,31 @@ def test_lost_complete_response_is_retried_as_success() -> None:
     assert stats["jobs_done"] == 1 and stats["jobs_errored"] == 0
 
 
+def test_lost_complete_responses_reconcile_already_completed_as_done() -> None:
+    inner = _cp()
+    cp = _FaultyCompleteCP(inner, fail_after=2)
+    sdk = _RecordingSDK()
+    adapter = _StaticAdapter(
+        items=[_item("coord-1"), _item("coord-2")],
+        cursor={"page": 1, "last": "coord-2"},
+    )
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None
+    assert outcome.status == "done"
+    assert outcome.items_admitted == 2
+    assert outcome.cursor_advanced is True
+    assert outcome.error is None
+    assert _job_rows(inner)[0]["status"] == "done"
+    assert inner.tables["connector_sync_admitted_points"] == []
+    stats = worker.stats()
+    assert stats["jobs_done"] == 1 and stats["jobs_errored"] == 0
+
+
 # ── 10. sweep + health telemetry loop ───────────────────────────────────────
 
 
@@ -1466,6 +1490,32 @@ def test_health_reports_latest_dead_letter_error() -> None:
         clock=lambda: T0 + timedelta(seconds=20))
     health = worker.health(org_id=ORG_A, now=T0 + timedelta(seconds=20))
     assert health["by_org"][0]["last_dead_letter_error"] == "aaa newer error"
+
+
+def test_coalesced_webhook_key_is_retained_after_active_job_completes() -> None:
+    cp = _cp()
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=(), cursor={"page": 1})},
+        clock=lambda: T0,
+    )
+    scheduled = worker.enqueue(ORG_A, CONN_A, trigger="schedule", now=T0)
+    assert scheduled["enqueued"] is True
+    coalesced = worker.enqueue(
+        ORG_A, CONN_A, trigger="webhook", idempotency_key="delivery-9", now=T0)
+    assert coalesced["enqueued"] is False
+    assert coalesced["reason"] == "active_job_exists"
+    assert coalesced["job_id"] == scheduled["job_id"]
+    out = worker.run_one(T0)
+    assert out is not None and out.status == "done"
+    retry = worker.enqueue(
+        ORG_A, CONN_A, trigger="webhook", idempotency_key="delivery-9",
+        now=T0 + timedelta(seconds=1))
+    assert retry["enqueued"] is False
+    assert retry["reason"] == "duplicate_idempotency_key"
+    assert retry["job_id"] == scheduled["job_id"]
+    assert len(cp.tables["connector_sync_jobs"]) == 1
 
 
 def test_idempotency_key_backfill_trigger_and_expired_lease_health() -> None:

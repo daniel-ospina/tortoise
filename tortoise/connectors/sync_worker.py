@@ -731,8 +731,14 @@ class ConnectorSyncWorker:
             if completed is None:
                 # The first call may have committed and lost its response; the
                 # idempotent retry above resolves that. Two failures = retryable.
-                raise SyncRetryableError(
-                    f"complete_rpc_failed: {last_complete_exc}") from last_complete_exc
+                return self._fail_job(
+                    job, now,
+                    SyncRetryableError(
+                        f"complete_rpc_failed: {last_complete_exc}"),
+                    retryable=True, elapsed=elapsed,
+                    completion_cursor=next_cursor, report=report,
+                    adapter_metrics=batch.metrics,
+                )
             if not completed.get("completed") and not completed.get("already_completed"):
                 reason = str(completed.get("reason") or "complete_refused")
                 status = "cancelled" if reason == "stale_config_generation" else "error"
@@ -800,6 +806,9 @@ class ConnectorSyncWorker:
         *,
         retryable: bool,
         elapsed: Callable[[], float],
+        completion_cursor: Mapping[str, Any] | None = None,
+        report: AdmissionReport | None = None,
+        adapter_metrics: Mapping[str, Any] | None = None,
     ) -> SyncCycleOutcome:
         error_text = f"{type(exc).__name__}: {exc}"[:2000]
         completed_at = self._completion_time(now)
@@ -841,6 +850,33 @@ class ConnectorSyncWorker:
                 duration_seconds=elapsed(),
             )
         if not receipt.get("failed"):
+            if receipt.get("reason") == "already_completed":
+                # The completion committed server-side even though both
+                # complete responses were lost. Treat it as done and clear the
+                # admission ledger instead of recording an error.
+                try:
+                    sc.connector_sync_clear_job_admissions(
+                        self.cp, job_id=job.job_id)
+                except Exception:
+                    _logger.warning(
+                        "connector_sync clear admission ledger failed job=%s",
+                        job.job_id, exc_info=True)
+                return SyncCycleOutcome(
+                    job_id=job.job_id,
+                    org_id=job.org_id,
+                    connector_id=job.connector_id,
+                    status="done",
+                    attempt=job.attempt,
+                    max_attempts=job.max_attempts,
+                    trigger=job.trigger,
+                    items_admitted=report.submitted if report else 0,
+                    items_created=report.created if report else 0,
+                    items_deduped=report.deduped if report else 0,
+                    items_withheld=report.withheld if report else 0,
+                    cursor_advanced=completion_cursor is not None,
+                    duration_seconds=elapsed(),
+                    adapter_metrics=dict(adapter_metrics or {}),
+                )
             return SyncCycleOutcome(
                 job_id=job.job_id,
                 org_id=job.org_id,

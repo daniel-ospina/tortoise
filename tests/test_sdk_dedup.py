@@ -90,6 +90,21 @@ class TestDedupAlwaysPersistsHash:
         assert stored["logicalSourceKey"] == "feed:conn-a"
         assert stored["externalCoordinate"] == "coord-a"
         assert stored["configGeneration"] == 1
+        # Presence of a provenance key gates even when its value is None: a
+        # dedup hit must not remove a stored connector identity.
+        sdk._create_point(
+            "statement", content, dedup=True, connectorId=None,
+        )
+        stored = sdk._get_point(p1["id"])
+        assert stored["connectorId"] == "conn-a"
+        assert stored["externalCoordinate"] == "coord-a"
+        # Scope-only tampering is blocked too.
+        sdk._create_point(
+            "statement", content, dedup=True, admissionScope="public",
+        )
+        stored = sdk._get_point(p1["id"])
+        assert stored["admissionScope"] == "org:default"
+        assert stored["connectorId"] == "conn-a"
 
 
 class TestDedupHitAppliesAuthoredBaseline:

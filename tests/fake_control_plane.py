@@ -178,6 +178,7 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("connector_sync_jobs", "created_at"),
     ("connector_sync_jobs", "updated_at"),
     ("connector_sync_admitted_points", "created_at"),
+    ("connector_sync_idempotency_keys", "created_at"),
     ("deck_views", "viewed_at"),
     # #13094 steps 1-2 (migration 20261201000001): `public.graph_event`, the change
     # feed's record home. `ts` is the node's own instant stored as `timestamptz`
@@ -752,6 +753,7 @@ class FakeControlPlane:
         from datetime import timedelta
 
         jobs = self.tables.setdefault("connector_sync_jobs", [])
+        idem_keys = self.tables.setdefault("connector_sync_idempotency_keys", [])
         conns = self.tables.get("connectors", [])
         now_raw = p.get("p_at")
         now = _as_dt(now_raw) if now_raw is not None else _utcnow()
@@ -794,13 +796,28 @@ class FakeControlPlane:
             if conn is None:
                 return {"enqueued": False, "reason": "connector_not_found"}
             if key is not None:
-                dup = next(
-                    (j for j in jobs
-                     if j.get("idempotency_key") == key
-                     and j.get("org_id") == org_id
-                     and str(j.get("connector_id")) == str(connector_id)),
+                key_row = next(
+                    (k for k in idem_keys
+                     if k.get("idempotency_key") == key
+                     and k.get("org_id") == org_id
+                     and str(k.get("connector_id")) == str(connector_id)),
                     None,
                 )
+                dup = None
+                if key_row is not None:
+                    dup = next(
+                        (j for j in jobs
+                         if str(j.get("job_id")) == str(key_row.get("job_id"))),
+                        None,
+                    )
+                if dup is None:
+                    dup = next(
+                        (j for j in jobs
+                         if j.get("idempotency_key") == key
+                         and j.get("org_id") == org_id
+                         and str(j.get("connector_id")) == str(connector_id)),
+                        None,
+                    )
                 if dup is not None:
                     return {
                         "enqueued": False,
@@ -851,6 +868,19 @@ class FakeControlPlane:
                 None,
             )
             if active is not None:
+                if key is not None and not any(
+                    k.get("idempotency_key") == key
+                    and k.get("org_id") == org_id
+                    and str(k.get("connector_id")) == str(connector_id)
+                    for k in idem_keys
+                ):
+                    idem_keys.append({
+                        "org_id": org_id,
+                        "connector_id": str(connector_id),
+                        "idempotency_key": key,
+                        "job_id": active.get("job_id"),
+                        "created_at": iso(now),
+                    })
                 return {
                     "enqueued": False,
                     "reason": "active_job_exists",
@@ -880,6 +910,14 @@ class FakeControlPlane:
                 "updated_at": iso(now),
             }
             jobs.append(job)
+            if key is not None:
+                idem_keys.append({
+                    "org_id": org_id,
+                    "connector_id": str(connector_id),
+                    "idempotency_key": key,
+                    "job_id": job["job_id"],
+                    "created_at": iso(now),
+                })
             return {
                 "enqueued": True,
                 "reason": "enqueued",

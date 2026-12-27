@@ -115,6 +115,15 @@ BEGIN
   PERFORM tests.assert((r->>'reason') = 'active_job_exists', '2639: coalesces on active job');
   PERFORM tests.assert((r->>'job_id')::uuid = v_job, '2639: coalesced onto same job_id');
 
+  -- The coalesced delivery key is retained so a later retry is still a duplicate.
+  r := public.enqueue_connector_sync_job(
+    'org-a-2639', 'aa000000-0000-0000-0000-000000000001'::uuid,
+    'webhook', 'delivery-1', 5, '2026-01-01T00:00:02Z'::timestamptz);
+  PERFORM tests.assert((r->>'reason') = 'duplicate_idempotency_key',
+    '2639: coalesced webhook key retained');
+  PERFORM tests.assert((r->>'job_id')::uuid = v_job,
+    '2639: retained webhook key resolves to coalesced job');
+
   SELECT count(*) INTO v_count FROM public.connector_sync_jobs
    WHERE connector_id = 'aa000000-0000-0000-0000-000000000001'::uuid;
   PERFORM tests.assert(v_count = 1, '2639: only one active job per connector exists');
