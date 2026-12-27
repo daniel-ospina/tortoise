@@ -561,10 +561,22 @@ def _assert_session_key_operations_per_backend(
                 assert calls_resolver, (
                     f"{backend_fn} replace_key_id branch must call _resolve_replace_target"
                 )
-                extra_perms = _extract_permissions_in_stmts(node.body)
-                assert extra_perms <= {rep_perm}, (
-                    f"{backend_fn} replace_key_id branch extra permission drift: "
-                    f"observed={extra_perms}, declared={{{rep_perm}}}"
+                gate_names = sorted({
+                    (c.func.id if isinstance(c.func, ast.Name) else c.func.attr)
+                    for stmt in node.body
+                    for c in ast.walk(stmt)
+                    if isinstance(c, ast.Call)
+                    and (
+                        (isinstance(c.func, ast.Name) and c.func.id in _GATE_HELPERS)
+                        or (
+                            isinstance(c.func, ast.Attribute)
+                            and c.func.attr in _GATE_HELPERS
+                        )
+                    )
+                })
+                assert not gate_names, (
+                    f"{backend_fn} replace_key_id branch extra gate drift: "
+                    f"{gate_names}"
                 )
         assert replace_blocks == 1, (
             f"{backend_fn} expected 1 `if replace_key_id is not None:` branch, "
@@ -805,30 +817,51 @@ def test_ast_validator_rejects_swapped_operation_or_backend_drift():
     with pytest.raises(AssertionError, match="session_key bootstrap branch permission drift"):
         _assert_surface_table_matches_hosted_api(SURFACE_PERMISSIONS, source=mutated_src)
 
-    # 3. Adding an extra owner/admin gate or bypassing _resolve_replace_target in
-    #    ONLY ONE backend's replace_key_id branch must fail.
-    mutated_reg_replace = original.replace(
-        "    if replace_key_id is not None:\n"
-        "        replace_target = await _resolve_replace_target(tid, replace_key_id, user_id)",
-        "    if replace_key_id is not None:\n"
-        "        await _require_owner_admin(user_id, tid, permission=Permission.KEYS_RECOVER_ANY)\n"
-        "        replace_target = await _resolve_replace_target(tid, replace_key_id, user_id)",
-        1,
-    )
-    assert mutated_reg_replace != original
-    with pytest.raises(AssertionError, match="replace_key_id branch extra permission drift"):
-        _assert_surface_table_matches_hosted_api(SURFACE_PERMISSIONS, source=mutated_reg_replace)
+    # 3. Adding an extra gate call (even with the declared permission) or
+    #    bypassing _resolve_replace_target in ONLY ONE backend's replace_key_id
+    #    branch must fail, with the offending backend named. Edit within each
+    #    function's AST line range so the two identical blocks cannot collide.
+    def _mutate_in_backend(src: str, backend_fn: str, old: str, new: str) -> str:
+        node = next(
+            n for n in ast.parse(src).body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.name == backend_fn
+        )
+        lines = src.splitlines(keepends=True)
+        start, end = node.lineno - 1, node.end_lineno
+        segment = "".join(lines[start:end])
+        assert old in segment, f"pattern not found in {backend_fn}"
+        segment = segment.replace(old, new, 1)
+        return "".join(lines[:start]) + segment + "".join(lines[end:])
 
-    mutated_sb_replace = original.replace(
+    replace_anchor = (
         "    if replace_key_id is not None:\n"
-        "        replace_target = await _resolve_replace_target(tid, replace_key_id, user_id)",
-        "    if replace_key_id is not None:\n"
-        "        replace_target = None",
-        1,
+        "        replace_target = await _resolve_replace_target(tid, replace_key_id, user_id)"
     )
-    assert mutated_sb_replace != original
-    with pytest.raises(AssertionError, match="replace_key_id branch must call _resolve_replace_target"):
-        _assert_surface_table_matches_hosted_api(SURFACE_PERMISSIONS, source=mutated_sb_replace)
+    for backend_fn in ("session_key", "_session_key_supabase"):
+        mutated_extra = _mutate_in_backend(
+            original, backend_fn, replace_anchor,
+            "    if replace_key_id is not None:\n"
+            "        await _require_owner_admin(user_id, tid, permission=Permission.KEYS_ROTATE_OWN)\n"
+            "        replace_target = await _resolve_replace_target(tid, replace_key_id, user_id)",
+        )
+        assert mutated_extra != original
+        with pytest.raises(
+            AssertionError,
+            match=f"{backend_fn} replace_key_id branch extra gate drift",
+        ):
+            _assert_surface_table_matches_hosted_api(SURFACE_PERMISSIONS, source=mutated_extra)
+
+        mutated_bypass = _mutate_in_backend(
+            original, backend_fn, replace_anchor,
+            "    if replace_key_id is not None:\n        replace_target = None",
+        )
+        assert mutated_bypass != original
+        with pytest.raises(
+            AssertionError,
+            match=f"{backend_fn} replace_key_id branch must call _resolve_replace_target",
+        ):
+            _assert_surface_table_matches_hosted_api(SURFACE_PERMISSIONS, source=mutated_bypass)
 
 
 def test_migration_20261227010000_owner_user_id_contract():
