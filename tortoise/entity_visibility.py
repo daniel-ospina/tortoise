@@ -43,8 +43,9 @@ _PROVENANCE_WRITE_SCOPE: ContextVar[bool] = ContextVar(
 ENTITY_PROVENANCE_WRITE_PROPS: frozenset[str] = frozenset({
     "aliasSources", "alias_sources",
     "externalIdSources", "external_id_sources",
-    "merge_history", "mergeHistory",
-    "merge_receipt", "mergeReceipt",
+    "merge_history", "mergeHistory", "_mergeHistory",
+    "merge_receipt", "mergeReceipt", "_mergeReceipt",
+    "_merge_history", "_merge_receipt",
 })
 
 
@@ -665,11 +666,15 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
                 out.pop(_lk, None)
         else:
             out.pop(_lk, None)
-    # Review state names a hidden merge/reject/temporal pair even when its
-    # target ref is withheld: fail closed under an active scope (#17495).
-    out.pop("dedup_reviewed", None)
-    out.pop("temporal_reviewed", None)
-    out.pop("reviewed", None)
+    # Review state and candidate metadata name a hidden merge/reject/temporal
+    # pair even when its target ref is withheld: fail closed under an active
+    # scope (#17495).
+    for _mk in (
+        "dedup_reviewed", "temporal_reviewed", "reviewed",
+        "dedup_candidate", "dedup_method", "dedup_similarity",
+        "temporal_candidate", "temporal_replacement",
+    ):
+        out.pop(_mk, None)
     if "dedup_rejected_targets" in out:
         raw = out.get("dedup_rejected_targets")
         if isinstance(raw, (list, tuple, set, frozenset)):
@@ -740,9 +745,11 @@ def filter_scoped_entity_payload(
             "dedup_target_id", "dedupTargetId",
             "dedup_target_ids", "dedupTargetIds",
             "dedup_rejected_targets", "dedup_reviewed",
+            "dedup_candidate", "dedup_method", "dedup_similarity",
             "temporal_target_id", "temporalTargetId",
             "temporal_target_ids", "temporalTargetIds",
-            "temporal_reviewed", "reviewed",
+            "temporal_reviewed", "temporal_candidate",
+            "temporal_replacement", "reviewed",
             *ENTITY_PROVENANCE_PROPS,
         )
     ):

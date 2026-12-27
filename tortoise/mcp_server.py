@@ -5447,7 +5447,9 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # the MCP boundary prevents provenance rewriting from exposing private-scope
     # aliases or forging a merge receipt.
     "aliasSources", "alias_sources", "externalIdSources", "external_id_sources",
-    "merge_history", "mergeHistory", "merge_receipt", "mergeReceipt",
+    "merge_history", "mergeHistory", "_mergeHistory",
+    "merge_receipt", "mergeReceipt", "_mergeReceipt",
+    "_merge_history", "_merge_receipt",
     # #3998 (D30): the absent-raw state is server-managed — minted only by
     # The SDK rejects these on a `:Source` through the generic entity route
     # (`sdk._update_entity`); this is the fail-closed boundary in front of it,

@@ -2607,3 +2607,51 @@ def test_17495_round16_hold_extractor_facts_claim_and_bundle(mixed_env, tmp_path
         resolved = sdk._bundle_endpoint_identities(bundle, {"e1"})
         assert resolved.get("e1") != ("id", facts_id)
 
+
+def test_17495_round17_candidate_metadata_and_underscore_provenance_guard(mixed_env):
+    """Round-17: strip candidate metadata; reject underscore-merge provenance."""
+    from tortoise.entity_visibility import filter_scoped_entity_payload
+
+    env = mixed_env
+    sdk = env["sdk"]
+    vis = frozenset({"pt-r17-visible"})
+
+    payload = {
+        "id": "pt-r17-visible",
+        "dedup_candidate": True,
+        "dedup_method": "hash",
+        "dedup_similarity": 1.0,
+        "dedup_target_id": "pt-r17-hidden",
+        "temporal_candidate": True,
+        "temporal_replacement": True,
+        "temporal_target_id": "pt-r17-hidden",
+    }
+    filtered = filter_scoped_entity_payload(payload, visible_ids=vis, entity=True)
+    for key in (
+        "dedup_candidate", "dedup_method", "dedup_similarity",
+        "dedup_target_id", "temporal_candidate", "temporal_replacement",
+        "temporal_target_id",
+    ):
+        assert key not in filtered
+    # A payload carrying only candidate metadata still runs the filter.
+    only_meta = filter_scoped_entity_payload(
+        {"id": "pt-r17-visible", "dedup_candidate": True,
+         "dedup_method": "embedding"},
+        visible_ids=vis, entity=True,
+    )
+    assert "dedup_candidate" not in only_meta
+    assert "dedup_method" not in only_meta
+
+    visible_ent = sdk.create_entity(
+        "object", "R17 Provenance Guard", objectKind="core:company",
+    )["node"]
+    ent_id = str(visible_ent["id"])
+    for key in ("_mergeReceipt", "_mergeHistory", "_merge_receipt",
+                "_merge_history"):
+        with pytest.raises(ValueError):
+            sdk.update_knowledge(ent_id, **{key: "{}"})
+    assert {
+        "_mergeReceipt", "_mergeHistory",
+        "_merge_receipt", "_merge_history",
+    } <= set(mcp_server._SERVER_MANAGED_PROPS)
+
