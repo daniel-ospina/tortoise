@@ -9559,7 +9559,14 @@ def _find_existing_entity(
     # unique.
     named_exact = [e for e in entities if _kind_exact(e) and _name_hit(e)]
     if named_exact:
-        return _accepted_preference(named_exact) or named_exact[0], "exact"
+        if len(named_exact) == 1:
+            return named_exact[0], "exact"
+        pref = _accepted_preference(named_exact)
+        if pref is not None:
+            return pref, "exact"
+        if any(_kind_accepted(e) for e in named_exact):
+            return None, "ambiguous"
+        return named_exact[0], "exact"
     named_bare = [e for e in entities if _kind_bare(e) and _name_hit(e)]
     if len(named_bare) == 1:
         return named_bare[0], "bare"
