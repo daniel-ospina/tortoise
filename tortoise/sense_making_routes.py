@@ -4961,6 +4961,26 @@ async def post_unmerge_entity(
                 _require_promote_capability(
                     scoped_org, capabilities, survivor_pre
                 )
+            # Reverse also re-points dependents (a node write) and restores
+            # edges to repointed peers — admit/authorize every one BEFORE any
+            # mutation, and never echo a hidden id.
+            for dep_id in pre_receipt.get("repointed_dependents") or ():
+                dep_s = str(dep_id or "")
+                if not dep_s:
+                    continue
+                if not _admit_node(visibility, dep_s):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+                _require_promote_capability(
+                    scoped_org, capabilities, dep_s
+                )
+            for edge in pre_receipt.get("repointed_edges") or ():
+                if isinstance(edge, Mapping):
+                    peer_id = edge.get("peer_id")
+                    if (isinstance(peer_id, str) and peer_id
+                            and not _admit_node(visibility, peer_id)):
+                        raise SenseMakingNotFoundError(
+                            f"Entity not found: {entity_id!r}")
         try:
             rev = sdk._reverse_entity_merge(
                 merged_id=canonical, merge_id=merge_id

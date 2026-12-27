@@ -5377,12 +5377,33 @@ def entity_history_and_sources(
     # #17488: merge provenance receipts for the reversible-Unmerge surface.
     from .entity_resolver import _decode_merge_history, _decode_merge_receipt
 
+    def _merge_receipt_admitted(rec: Mapping[str, Any]) -> bool:
+        """A receipt is visible only if every entity/peer it names is admitted."""
+        if visibility is None:
+            return True
+        refs: list[Any] = [rec.get("merged_id"), rec.get("survivor_id")]
+        for edge in rec.get("repointed_edges") or ():
+            if isinstance(edge, Mapping):
+                refs.append(edge.get("peer_id"))
+        refs.extend(rec.get("repointed_dependents") or ())
+        for ref in refs:
+            if isinstance(ref, str) and ref and not _admit_node(visibility, ref):
+                return False
+        return True
+
     merge_receipts: list[dict[str, Any]] = []
-    current_receipt = _decode_merge_receipt(raw_props.get("merge_receipt"))
+    raw_current = _decode_merge_receipt(raw_props.get("merge_receipt"))
+    current_receipt = (
+        raw_current
+        if raw_current is not None and _merge_receipt_admitted(raw_current)
+        else None
+    )
     if current_receipt is not None:
         merge_receipts.append({**current_receipt, "role": "merged"})
     for _rec in _decode_merge_history(raw_props.get("merge_history")):
         if current_receipt and _rec.get("merge_id") == current_receipt.get("merge_id"):
+            continue
+        if not _merge_receipt_admitted(_rec):
             continue
         merge_receipts.append({**_rec, "role": "survivor"})
     can_unmerge = any(
