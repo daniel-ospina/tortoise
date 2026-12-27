@@ -182,6 +182,18 @@ def normalize_credential_policy(org: Mapping[str, Any]) -> EffectiveKeyPolicy:
         else:
             write_mode, write_graph_id, write_set = "none", None, set()
 
+    # A graph-bound credential stays pinned to its `graph_id`: an agent
+    # graph-scope matrix must never widen writes past that binding.
+    if graph_id is not None and has_write:
+        if write_mode == "all":
+            write_mode, write_graph_id, write_set = "single", graph_id, set()
+        elif write_mode == "selected":
+            if graph_id in write_set:
+                write_mode, write_graph_id, write_set = (
+                    "single", graph_id, set())
+            else:
+                write_mode, write_graph_id, write_set = "none", None, set()
+
     if not has_read:
         read_mode: Literal["none", "selected", "all"] = "none"
         read_set: set[str] = set()

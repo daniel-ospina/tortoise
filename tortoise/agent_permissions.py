@@ -411,7 +411,7 @@ def list_org_graphs(cp, org_id: str) -> list[dict]:
         rows = cp.query(
             "graphs",
             select=["id", "name", "kind", "status", "namespace",
-                    "stable_id", "restricted"],
+                    "restricted"],
             filters=[("org_id", "eq", org_id)],
         )
     except Exception as exc:
@@ -419,16 +419,14 @@ def list_org_graphs(cp, org_id: str) -> list[dict]:
             raise
         rows = cp.query(
             "graphs",
-            select=["id", "name", "kind", "status", "namespace", "stable_id"],
+            select=["id", "name", "kind", "status", "namespace"],
             filters=[("org_id", "eq", org_id)],
         )
     out: list[dict] = []
     for row in rows or []:
         if (row.get("status") or "active") != "active":
             continue
-        rid = row.get("stable_id")
-        if not isinstance(rid, str) or not rid or rid == "default":
-            rid = row.get("id")
+        rid = row.get("id")
         if not isinstance(rid, str) or not rid or rid == "default":
             continue
         out.append({

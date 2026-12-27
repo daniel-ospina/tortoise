@@ -269,6 +269,23 @@ def test_scope_vocabulary_and_defaults():
         ["read"], keep_offline=True)
 
 
+def test_list_org_graphs_reads_only_real_graphs_columns():
+    cp = _seed_cp()
+    allowed = {"id", "org_id", "name", "kind", "namespace", "status",
+               "recording", "created_at", "auto_inject", "restricted"}
+    real_query = cp.query
+
+    def strict_query(table, *args, **kwargs):
+        if table == "graphs" and kwargs.get("select"):
+            bad = set(kwargs["select"]) - allowed
+            assert not bad, f"selected non-existent graphs columns: {bad}"
+        return real_query(table, *args, **kwargs)
+
+    cp.query = strict_query
+    rows = ap.list_org_graphs(cp, ORG_A)
+    assert {g["graph_id"] for g in rows} == {GA_DEFAULT, GA_CUSTOM}
+
+
 def test_consent_matrix_defaults_delete_on_share_off():
     normal = ap.default_consent_actions()
     assert normal == {"read": True, "write": True, "delete": True,
@@ -596,6 +613,15 @@ def test_end_to_end_consent_exchange_and_mcp_action_gates(env):
     body = rr.text
     assert rr.status_code == 200
     assert "lacks the" not in body and '"isError": true' not in body, body
+    # A destructive-risk ORDINARY write (create_entity) is a write, not a
+    # delete: read+write with Delete OFF must still allow it.
+    rr_w = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "tortoise_create_entity", "arguments": {
+            "type": "object",
+            "name": "agent-write-entity-" + secrets.token_hex(4)}},
+    })
+    assert "capability" not in rr_w.text.lower() and "lacks the" not in rr_w.text.lower(), rr_w.text
     # Destructive tool is refused (Delete column was NOT granted).
     rr2 = mcp_tc.post("/mcp", json={
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -606,6 +632,31 @@ def test_end_to_end_consent_exchange_and_mcp_action_gates(env):
     assert "delete" in rr2.text.lower() and (
         "capability" in rr2.text.lower()
         or "lacks" in rr2.text.lower()), rr2.text
+
+
+def test_mcp_delete_gates_per_target_graph(env):
+    _, mcp_tc, cp, _ = env
+    token = "oat_delgraph_" + "e" * 38
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=token, scope="mcp")
+    _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+        capabilities=["read", "write", "delete"],
+        graph_scope={"mode": "selected", "graphs": {
+            GA_DEFAULT: ["read", "write"],  # Delete OFF on the default graph
+            GA_CUSTOM: ["read", "write", "delete"]}},
+        client_id=CLIENT_ID)
+    mcp_tc.headers.update(_mcp_headers(token))
+    denied = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "tortoise_delete_point",
+                   "arguments": {"id": "pt_x", "graph": GA_DEFAULT}}})
+    assert denied.status_code in (200, 400, 403)
+    assert "targeted graph" in denied.text.lower(), denied.text
+    allowed = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "tortoise_delete_point",
+                   "arguments": {"id": "pt_x", "graph": GA_CUSTOM}}})
+    assert "targeted graph" not in allowed.text.lower(), allowed.text
 
 
 # ── Multi-org isolation ────────────────────────────────────────────────────
@@ -809,3 +860,38 @@ def test_connected_agents_crud_revocation_and_live_patch(env):
     assert gone_key.status_code == 200, gone_key.text
     from tortoise.supabase_control import resolve_api_key as _res2
     assert _res2(cp, key_plain) is None
+
+
+def test_patch_graph_bound_agent_key_cannot_widen(env):
+    api_tc, _, cp, _ = env
+    from tortoise.key_permissions import can_write_graph, normalize_credential_policy
+    from tortoise.supabase_control import resolve_api_key
+    key_plain = "tt_16583boundKey" + "7" * 28
+    _seed_key(cp, key_id="key-bound", plaintext=key_plain,
+              owner_user_id=ADMIN_A, scopes=["graphs:read", "graphs:write"],
+              graph_id=GA_CUSTOM)
+    agent_id = _seed_grant(
+        cp, kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+        key_id="key-bound", capabilities=["read", "write"],
+        graph_scope={"mode": "all"})
+    # Effective policy pins writes to the key's bound graph even if a stored
+    # grant carried mode=all.
+    org = resolve_api_key(cp, key_plain)
+    assert org is not None
+    policy = normalize_credential_policy(org)
+    assert can_write_graph(policy, GA_CUSTOM)
+    assert not can_write_graph(policy, GA_DEFAULT)
+    # PATCH refuses widening the graph scope past the binding.
+    widened = api_tc.patch(f"/v1/me/agents/{agent_id}",
+                           json={"graph_scope": {"mode": "all"}})
+    assert widened.status_code == 400, widened.text
+    other = api_tc.patch(
+        f"/v1/me/agents/{agent_id}",
+        json={"graph_scope": {"mode": "selected",
+                              "graphs": {GA_DEFAULT: ["read"]}}})
+    assert other.status_code == 403, other.text
+    narrowed = api_tc.patch(
+        f"/v1/me/agents/{agent_id}",
+        json={"graph_scope": {"mode": "selected",
+                              "graphs": {GA_CUSTOM: ["read"]}}})
+    assert narrowed.status_code == 200, narrowed.text

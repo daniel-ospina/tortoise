@@ -2276,6 +2276,41 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     return _wait_bound_refusal_result(name, arguments, stages=wire_stages)
 
 
+#: MCP tools whose effect deletes graph content — the `delete` capability.
+#: Derived from tool semantics, NOT `risk == "destructive"`: that tier is the
+#: MCP destructiveHint and marks ordinary writes (create_entity, update_point,
+#: …) too.
+_DELETE_CAPABILITY_TOOLS: frozenset[str] = frozenset({
+    "tortoise_delete_point",
+    "tortoise_delete_entity",
+    "tortoise_delete_knowledge",
+    "tortoise_delete",
+})
+
+
+def _enforce_agent_graph_action(name: str) -> None:
+    """Per-graph action check for an agent principal AFTER graph resolution.
+
+    `_enforce_mcp_tool_scope` runs before the `graph` argument is resolved
+    (#9762), so the target graph must be checked here once the dispatch task
+    has applied the planned graph.
+    """
+    caps = _mcp_auth._current_agent_capabilities.get()
+    if caps is None or name not in _DELETE_CAPABILITY_TOOLS:
+        return
+    from tortoise.agent_permissions import graph_scope_allows
+    entry = get_tool_by_name().get(name)
+    target = (None if entry is not None
+              and not getattr(entry, "graph_scoped", True)
+              else (_mcp_auth._current_graph_id.get()
+                    or _mcp_auth._current_default_graph_id.get()))
+    if not graph_scope_allows(
+            _mcp_auth._current_agent_graph_scope.get(), caps, "delete", target):
+        raise AuthorizationError(
+            f"{_mcp_auth._REFUSAL_AUTHZ_AGENT_ACTION_LEAD}{name} "
+            f"(delete on the targeted graph).")
+
+
 def _enforce_mcp_tool_scope(name: str) -> None:
     """C5 #2114 (D-C5-3, MCP half): pre-filter scope gate at the tool-call
     boundary — the single dispatch point every tenant tool call crosses.
@@ -2328,8 +2363,7 @@ def _enforce_mcp_tool_scope(name: str) -> None:
                 f"{_mcp_auth._REFUSAL_AUTHZ_UNKNOWN_TOOL_LEAD}{name} — denied "
                 "(not present in the registry).")
         _caps = set(_agent_caps)
-        _is_destructive = getattr(entry, "risk", "") == "destructive"
-        if _is_destructive:
+        if name in _DELETE_CAPABILITY_TOOLS:
             _action = "delete"
         elif entry.writes:
             _action = "write"
@@ -2341,16 +2375,6 @@ def _enforce_mcp_tool_scope(name: str) -> None:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_AGENT_ACTION_LEAD}{name} "
                 f"({_action}).")
-        if _action in ("delete", "share_internal", "share_external"):
-            from tortoise.agent_permissions import graph_scope_allows
-            _gscope = _mcp_auth._current_agent_graph_scope.get()
-            _target_gid = (getattr(entry, "graph_scoped", True)
-                           and (_mcp_auth._current_graph_id.get()
-                                or _mcp_auth._current_default_graph_id.get()))
-            if not graph_scope_allows(_gscope, _caps, _action, _target_gid):
-                raise AuthorizationError(
-                    f"{_mcp_auth._REFUSAL_AUTHZ_AGENT_ACTION_LEAD}{name} "
-                    f"({_action} on the targeted graph).")
     if scopes is None or legacy:
         if entry is not None:
             if entry.writes and policy.write_mode == "none":
@@ -16395,6 +16419,7 @@ async def _dispatch_with_ui_enrichment(
     _graph_switched: bool = False,
 ):
     """Run ``_original_call_tool`` and attach O(1)-gated MCP App UI / workspace links."""
+    _enforce_agent_graph_action(name)
     from tortoise.ep_visibility import (
         _resolve_request_visibility_offload,
         _switch_graph_ep_visibility,

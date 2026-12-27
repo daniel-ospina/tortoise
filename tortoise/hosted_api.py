@@ -70678,6 +70678,22 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                 if set(acts) - new_caps:
                     return "bad_request", ("Graph actions exceed the agent "
                                             "capability ceiling.")
+        if agent["kind"] == "api_key":
+            krows = cp.query(
+                "api_keys", select=["graph_id"],
+                filters=[("id", "eq", agent.get("key_id")),
+                         ("org_id", "eq", org_id)])
+            bound_gid = krows[0].get("graph_id") if krows else None
+            if isinstance(bound_gid, str) and bound_gid and bound_gid != "default":
+                if new_scope["mode"] == "all":
+                    return "bad_request", (
+                        "This API key is bound to a single graph; graph_scope "
+                        "must be selected within that graph.")
+                for gid in new_scope["graphs"]:
+                    if gid != bound_gid:
+                        return "forbidden", (
+                            "Requested graph exceeds this API key's graph "
+                            "binding.")
     else:
         new_scope = ap.normalize_graph_scope(agent.get("graph_scope"))
     if new_scope["mode"] == "selected":
