@@ -23,6 +23,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tests.test_13173_write_idempotency_key import (
+    hosted_client as hosted_client,
+)
+from tests.test_13173_write_idempotency_key import (
+    hosted_env as hosted_env,
+)
+from tests.test_13989_live_eviction_wiring import (
+    ORG as _WIRING_ORG,
+)
+from tests.test_13989_live_eviction_wiring import wiring as wiring
 from tortoise import projection_eviction as pe
 from tortoise.allowance_gate import (
     MeterReading,
@@ -1032,3 +1042,174 @@ def test_a_remembered_object_is_not_re_admitted_by_a_re_mention(embedded_sdk):
     again = sdk.create_entity("object", "Remembered Object 17485")
     assert again["node"]["id"] == oid
     assert ("object", oid) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+
+
+def test_the_admission_registry_overflow_prunes_oldest_not_all(monkeypatch):
+    """The size bound prunes old keys; a clear() would wipe a live session."""
+    from types import SimpleNamespace
+
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(pe, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
+    monkeypatch.setattr(pe, "ADMISSION_MAX_KEYS", 5)
+    pe.reset_write_admission_for_tests()
+    for i in range(5):
+        clock["t"] += 1
+        pe.note_recent_write("Point", f"old-{i}")
+    clock["t"] += 1
+    pe.note_recent_write("Point", "fresh")
+    keys = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S, now=clock["t"])
+    assert ("point", "fresh") in keys, keys
+    assert ("point", "old-0") not in keys, "the oldest entry must be dropped"
+    assert ("point", "old-4") in keys, "clear() would wipe a live session key"
+    assert len(keys) == 5, keys
+
+
+def test_the_production_write_funnel_records_the_skip_verdict():
+    """`live_write.write` marks the skip so the write door can disclose it."""
+    from tests.test_13829_cache_cap_at_fold import (
+        _Log,
+        _Projection,
+        _RecordWrite,
+    )
+    from tortoise import live_write
+    from tortoise.allowance_gate import (
+        cache_fold_skipped_denial,
+        clear_cache_fold_skipped,
+    )
+
+    clear_cache_fold_skipped()
+    _publish_denial()
+    outcome = live_write.write(
+        {"type": "PointAdded", "id": "p-17485-funnel"},
+        log=_Log(), projection=_Projection(),
+        project=lambda event, seq, journal_skipped=False: _RecordWrite())
+    try:
+        assert outcome.folded is False, outcome.as_dict()
+        assert cache_fold_skipped_denial() is not None, (
+            "the production write funnel did not record the skip verdict")
+    finally:
+        clear_cache_fold_skipped()
+
+
+def test_checkpoint_and_human_approval_disclose_a_denied_fold(embedded_sdk):
+    """Both composite receipt doors surface a denied fold."""
+    sdk = embedded_sdk
+    subj = sdk.create_entity("subject", "Approver 17485")["node"]["id"]
+    obj = sdk.create_entity("object", "Approval Artifact 17485")["node"]["id"]
+    pt = sdk._create_point("statement", "Approved claim 17485")["id"]
+
+    _publish_denial()
+    checkpoint = sdk._checkpoint([{"content": "Checkpoint item 17485"}])
+    assert checkpoint.get("cache_fold_denied") is True, checkpoint
+    assert checkpoint.get("residency") == "record-only", checkpoint
+
+    _publish_denial()
+    approval = sdk.record_decision(
+        approver_id=subj, artifact_id=obj, point_ids=[pt])
+    assert approval.get("cache_fold_denied") is True, approval
+    assert approval.get("residency") == "record-only", approval
+
+
+def test_the_rest_point_route_threads_the_disclosure_into_fresh_and_replay(
+        hosted_client, monkeypatch, tmp_path):
+    """POST /v1/points discloses on the fresh write AND its keyed replay."""
+    import tortoise.hosted_api as ha
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    client, _db_path = hosted_client
+    _orig_make_sdk = ha._make_sdk
+
+    def _make_sdk_with_journal(*args, **kwargs):
+        sdk = _orig_make_sdk(*args, **kwargs)
+        if getattr(sdk, "_event_log_path", None) is None:
+            events = tmp_path / "events"
+            events.mkdir(exist_ok=True)
+            path = str(events / f"{id(sdk)}.jsonl")
+            sdk._event_log_path = path
+            sdk._get_proj()._bind_journal(path)
+        return sdk
+
+    monkeypatch.setattr(ha, "_make_sdk", _make_sdk_with_journal)
+    denial = CacheFoldDenial(
+        dimension="graph_storage", used=122.0, limit=115.5, allowance=77.0,
+        estimated=True, detail="Team graph_storage working-set window exceeded")
+
+    async def _deny(*_args, **_kwargs):
+        return denial
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _deny)
+    content = "REST denied point 17485"
+    r = client.post("/v1/points", json={
+        "content": content, "dedup": False,
+        "idempotency_key": "rest-denied-17485"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("cache_fold_denied") is True, body
+    assert body.get("residency") == "record-only", body
+    assert body.get("used_mb") == 122, body
+
+    replay = client.post("/v1/points", json={
+        "content": content, "dedup": False,
+        "idempotency_key": "rest-denied-17485"})
+    assert replay.status_code == 200, replay.text
+    rb = replay.json()
+    assert rb.get("id") == body["id"], rb
+    assert rb.get("cache_fold_denied") is True, rb
+    assert rb.get("residency") == "record-only", rb
+
+    fresh = client.post("/v1/points", json={
+        "content": "REST unkeyed denied point 17485", "dedup": False})
+    assert fresh.status_code == 200, fresh.text
+    fb = fresh.json()
+    assert fb.get("cache_fold_denied") is True, fb
+    assert fb.get("residency") == "record-only", fb
+
+
+def test_the_grace_drain_cursor_advances_past_a_held_page(
+        wiring, monkeypatch):
+    """A grace-only pass keeps the advanced resident-scan page offset."""
+    from types import SimpleNamespace
+
+    from tortoise.projection_eviction import (
+        ScoredKey,
+        reset_production_state_for_tests,
+    )
+
+    reset_production_state_for_tests()
+    monkeypatch.setenv("TORTOISE_EVICTION_COOLDOWN_S", "0")
+    monkeypatch.setattr(pe, "write_grace_seconds", lambda: 1800.0)
+    graph, hook = wiring["graph"], wiring["hook"]
+    fresh_stamp = datetime.now(UTC).isoformat()
+
+    def _fake_rank(handle, usage, **kwargs):
+        if getattr(handle, "name", None) != graph.name:
+            return []
+        offsets = kwargs.get("scan_offsets")
+        if offsets is None:
+            offsets = {}
+        if not offsets.get("Point"):
+            # A partial scan page with more residents behind it, all held by
+            # the admission window: the pass selects/removes nothing.
+            offsets["Point"] = 42
+            return [ScoredKey(
+                label="point", key="cold1", score=0.01, heat=0.0,
+                booster=1.0, classified=True,
+                first_written_at=fresh_stamp)]
+        # The second pass only reaches the aged node if the cursor kept the
+        # advanced page offset from the grace-only pass.
+        return [ScoredKey(
+            label="point", key="cold1", score=0.01, heat=0.0,
+            booster=1.0, classified=True, first_written_at=None)]
+
+    monkeypatch.setattr(pe, "rank_from_usage_signal", _fake_rank)
+    try:
+        hook(SimpleNamespace(dimension="graph_storage"), _WIRING_ORG,
+             70.0, 105.0)
+        assert "cold1" not in graph.deleted, graph.deleted
+        hook(SimpleNamespace(dimension="graph_storage"), _WIRING_ORG,
+             70.0, 105.0)
+        assert "cold1" in graph.deleted, (
+            "the grace-only pass lost the advanced scan page offset "
+            f"({graph.deleted})")
+    finally:
+        reset_production_state_for_tests()
