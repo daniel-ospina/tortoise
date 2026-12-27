@@ -185,3 +185,20 @@ def test_2gib_roundtrip_across_the_aesgcm_limit(tmp_path):
             h_out.update(chunk)
     assert out.stat().st_size == size
     assert h_in.hexdigest() == h_out.hexdigest()
+
+
+def test_v2_chunk_nonces_are_unique_per_chunk_index(monkeypatch):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonces: list[bytes] = []
+    real_encrypt = AESGCM.encrypt
+
+    def spy(self, nonce, data, aad):
+        nonces.append(bytes(nonce))
+        return real_encrypt(self, nonce, data, aad)
+
+    monkeypatch.setattr(AESGCM, "encrypt", spy)
+    out = io.BytesIO()
+    hb.encrypt_backup_stream(io.BytesIO(b"x" * 40), out, key=_KEY, chunk_size=8)
+    assert len(nonces) == 5
+    assert len(set(nonces)) == 5
