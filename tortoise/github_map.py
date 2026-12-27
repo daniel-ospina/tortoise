@@ -339,6 +339,7 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
         system="github",
         external_id=ext_id,
         synced_at=sync_ts,
+        entity_id=f"github-issue-{repo}-{n['number']}",
         official_state=official,
     )
     # An unchanged re-poll keeps the prior sync instant: a no-op re-read is not

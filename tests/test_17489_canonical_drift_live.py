@@ -323,6 +323,7 @@ def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env, t
         assert any(
             c["kind"] == "field_renamed"
             and c["field_id"] == "github.issue.state"
+            and c["entity_id"] == entity_id
             for c in cards2
         )
         auth2 = json.loads(props2["propertyAuthority"])
@@ -623,6 +624,27 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             {"status": "closed", "stage": "Closed Won"}, binding, deal_id,
         )
         assert won_closed["verdict"] == "contradicts"
+        # Generic status "open" is not a stage: unrelated closed-lost analysis
+        # prose must not become a stage contradiction.
+        generic_open = classify_signal_against_official(
+            {"content": "Research closed lost reasons for Q3"},
+            {"status": "open"}, binding, deal_id,
+        )
+        assert generic_open["verdict"] == "neutral"
+        # Renewal date postponement that matches official date only confirms.
+        postponed = classify_signal_against_official(
+            {"content": "Renewal postponed to Q3 2026"},
+            {"status": "Negotiation", "renewalDate": "2026-09-30"},
+            binding, deal_id,
+        )
+        assert postponed["verdict"] == "confirms", postponed
+        assert "prose_churn_or_pause" not in postponed["reasons"]
+        # Negated status prose is not a closed-status contradiction.
+        negated = classify_signal_against_official(
+            {"content": "The issue is not closed"},
+            {"status": "open"}, binding, deal_id,
+        )
+        assert negated["verdict"] == "neutral", negated
 
         # A generic status ("open") is not a stage; stage prose must not
         # contradict the GitHub-shaped official state.
@@ -1013,6 +1035,8 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
             external_id="DUP-1",
         )
         assert dup["unresolved_authority"] == ["stage"]
+        assert "stage" not in dup["official_state"]
+        assert "stage" not in dup["synced_properties"]
     finally:
         sdk.close()
 

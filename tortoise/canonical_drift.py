@@ -667,6 +667,32 @@ def _official_primary_status(official_state: Any) -> str | None:
     return None
 
 
+def _negated_closed(text: str, match: Any) -> bool:
+    """True when the matched "closed" word is negated (e.g. "not closed")."""
+    span = text[match.start():match.end()]
+    idx = span.lower().rfind("closed")
+    if idx < 0:
+        return False
+    close_pos = match.start() + idx
+    prefix = text[max(0, close_pos - 32):close_pos].lower()
+    return bool(re.search(
+        r"\b(?:not|never|no\s+longer|isn't|wasn't|aren't|weren't|"
+        r"hasn't|haven't)\s+(?:\w+\s+){0,2}$",
+        prefix,
+    ))
+
+
+def _is_renewal_date_postponement(text: str, match: Any) -> bool:
+    """"postponed/deferred" inside a renewal-date clause is a date shift,
+    not a deal churn/pause contradiction; the date comparison owns it."""
+    if match.group(0).strip().lower() not in ("deferred", "postponed"):
+        return False
+    for cue in _RENEWAL_CUE_RE.finditer(text):
+        if normalize_period_hint(text[cue.end():cue.end() + 70]):
+            return True
+    return False
+
+
 def _prose_text(sig_props: Mapping[str, Any]) -> str:
     parts: list[str] = []
     seen: set[str] = set()
@@ -886,6 +912,8 @@ def classify_signal_against_official(
         pause_match = (
             _PAUSE_RE.search(text) if deal_like and deal_context else None
         )
+        if pause_match and _is_renewal_date_postponement(text, pause_match):
+            pause_match = None
         if churn_match or pause_match:
             matched = (churn_match or pause_match).group(0)
             if active_like or not stage_values:
@@ -903,6 +931,8 @@ def classify_signal_against_official(
 
         # 1b. Status prose (closed/reopened) against official open/closed state.
         closed_prose = _CLOSED_PROSE_RE.search(text)
+        if closed_prose and _negated_closed(text, closed_prose):
+            closed_prose = None
         reopened_prose = _REOPENED_PROSE_RE.search(text)
         if closed_prose or reopened_prose:
             says_closed = bool(closed_prose) and not reopened_prose
@@ -982,13 +1012,9 @@ def classify_signal_against_official(
                     "prose_stage_match",
                     {"matched": matched, "official_stages": stage_values},
                 )
-            elif stage_values:
-                _record(
-                    "contradicts",
-                    "prose_stage_contradiction",
-                    {"matched": matched, "expected": target,
-                     "official_stages": stage_values},
-                )
+            # A generic status (e.g. "open") is NOT a stage: without an
+            # explicit official stage, closed-won/lost prose is not a
+            # contradiction (it may be an unrelated note like a churn analysis).
 
         stage_cue = _STAGE_CUE_RE.search(text)
         if stage_cue:

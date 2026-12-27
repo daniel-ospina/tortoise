@@ -306,12 +306,14 @@ def reconcile_canonical_sync(
         elif field_id in incoming:
             meta["status"] = "active"
 
+    # Resolve each incoming field's canonical property first so two fields in
+    # the SAME sync claiming one property are detected BEFORE any value write
+    # (never arrival-order decided in officialState).
+    conflicting_props: set[str] = set()
+    _claims: dict[str, list[str]] = {}
     for field_id, fld in incoming.items():
         schema_key = _schema_key(field_id)
         prior_meta = schema.get(schema_key)
-        # An immutable field ID binds to its canonical property across display
-        # label renames: the prior binding wins when the field ID already
-        # exists (D4 Option F), so a renamed label cannot fork the state key.
         prop = str(
             (prior_meta or {}).get("canonicalProperty")
             or fld.canonical_property
@@ -319,6 +321,13 @@ def reconcile_canonical_sync(
             or field_id
         )
         resolved_props[field_id] = prop
+        _claims.setdefault(prop, []).append(field_id)
+    conflicting_props = {p for p, ids in _claims.items() if len(ids) > 1}
+
+    for field_id, fld in incoming.items():
+        schema_key = _schema_key(field_id)
+        prior_meta = schema.get(schema_key)
+        prop = resolved_props[field_id]
         if prior_meta is None:
             schema[schema_key] = {
                 "system": sys_name,
@@ -404,6 +413,11 @@ def reconcile_canonical_sync(
             # authority merge report the conflict as unresolved (§3.2).
             discarded_props.add(prop)
             continue
+        if prop in conflicting_props:
+            # Two immutable fields in this sync claim one property; neither
+            # value may win by arrival order (prior stored value is preserved).
+            discarded_props.add(prop)
+            continue
         merged_official[prop] = fld.value
         synced_properties[prop] = fld.value
 
@@ -412,7 +426,11 @@ def reconcile_canonical_sync(
         # while preserving prior values for dropped or foreign-owned fields and
         # discarding any value whose field type changed in this sync.
         for key, value in official_state.items():
-            if key in discarded_props or _foreign_authority(key):
+            if (
+                key in discarded_props
+                or key in conflicting_props
+                or _foreign_authority(key)
+            ):
                 continue
             merged_official[key] = value
 
