@@ -589,6 +589,8 @@ mechanisms:
       - tests/test_verbatim_span.py
     symbols:
       - validate_span
+      - span_content_hash
+      - verbatim_span_hash
     note: >-
       `source_turn_id` + `span_start`/`span_end` character offsets into the
       `Source`; the span TEXT is never stored on the `Point`.
@@ -599,6 +601,11 @@ mechanisms:
       actually indexes into its source), the offsets round-trip through
       `create_point` and the hosted commit path, and the span text is never
       copied onto the node — `tests/test_verbatim_span.py` pins all of it.
+      The ADDRESS-INDEPENDENT CONTENT IDENTITY is DERIVED, never stored
+      (`#2684`): `span_content_hash` is a SHA-256 over the span's normalised
+      addressed words and `verbatim_span_hash` applies it only to a point that
+      actually carries a VALID span pair — the grouping key the evidence-
+      dependence work `#17492` names. Nothing collapses on it here.
       ⚠️ WHAT IS NOT BUILT (why this row is not `implemented`):
       `STORAGE-ARCHITECTURE.md` §9.4 declares *"Every committed
       `Point`/`Object` must walk up to its `Source`"*, and

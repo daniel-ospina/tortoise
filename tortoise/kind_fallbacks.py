@@ -83,3 +83,42 @@ def payload_entity_kind(entity: dict) -> str | None:
     if not isinstance(entity, dict):
         return None
     return writable_kind(entity.get("kind"))
+
+
+#: Bare kind words that mean "not stated" — `other` is the write-time coalesce
+#: default (`projection/entities.py`), `unclassified` the classify-later sentinel,
+#: and the rest legacy spellings. A stored or emitted value in this set is NOT a
+#: competing classification. ONE set, shared by the verdict (`entity_verdict`)
+#: and the write-door kind-conflict guard so the two cannot drift.
+UNSTATED_BARE_KINDS: frozenset[str] = frozenset(
+    {"", "other", "none", "unknown", "unclassified"}
+)
+
+
+def bare_kind(kind: object) -> str:
+    """The kind's namespace-free, case-folded spelling (`core:person` → `person`).
+
+    The namespace is an emission-time spelling, not identity (`entity_verdict`
+    `kind_conflict` compares the same form), so `core:person` and `ops:person`
+    are ONE kind surface here too.
+    """
+    text = str(kind or "").strip()
+    if not text:
+        return ""
+    return text.rsplit(":", 1)[-1].strip().casefold()
+
+
+def is_specific_kind(kind: object) -> bool:
+    """A stated, specific kind (not a coalesce default or an unknown spelling)."""
+    return bare_kind(kind) not in UNSTATED_BARE_KINDS
+
+
+def kinds_conflict(a: object, b: object) -> bool:
+    """Are two kinds two DIFFERENT stated classifications?
+
+    `other`/empty/`unclassified` never conflicts: a default is not evidence of a
+    competing type (#9572 coerce rule, `entity_verdict._UNSTATED_KINDS`).
+    """
+    if not is_specific_kind(a) or not is_specific_kind(b):
+        return False
+    return bare_kind(a) != bare_kind(b)

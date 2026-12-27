@@ -3197,3 +3197,59 @@ def test_dump_record_hashes_the_file_without_reading_it_whole(tmp_path, monkeypa
     facts = rb.dump_record(DSN, tmp_path / "o.dump", run=runner)
     assert facts["bytes"] == len(b"PGDUMP-CUSTOM-FORMAT")
     assert facts["sha256"]
+
+
+def test_record_backup_workflow_uses_ipv6_capable_self_hosted_runner():
+    """#11193: direct Supabase host is IPv6-only; keep workflow dispatch-only."""
+    import yaml
+
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "record-backup.yml"
+    data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    on_block = data.get("on") if "on" in data else data.get(True)
+    assert list(on_block.keys()) == ["workflow_dispatch"], on_block
+    job = data["jobs"]["record-backup"]
+    assert job["runs-on"] == ["self-hosted", "self-hosted-x64"], job["runs-on"]
+    drill = next(
+        st for st in job["steps"]
+        if "disposable PostgreSQL 17 restore drill" in st.get("name", "")
+    )
+    assert "pg_isready -h 127.0.0.1 -p 5432" in drill["run"], drill["run"]
+
+
+def test_record_backup_workflow_does_not_require_sudo():
+    """Self-hosted runners are sandboxed with NoNewPrivileges (#15267)."""
+    import yaml
+
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "record-backup.yml"
+    data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    for step in data["jobs"]["record-backup"]["steps"]:
+        script = "\n".join(
+            line
+            for line in (step.get("run") or "").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        assert "sudo" not in script, step.get("name")
+
+
+def test_record_backup_drill_tunes_postgres_and_defers_hnsw_indexes():
+    """#11193: bulk COPY must finish inside timeout without incremental HNSW builds."""
+    import yaml
+
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "record-backup.yml"
+    data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    job = data["jobs"]["record-backup"]
+    assert job["timeout-minutes"] >= 90, job["timeout-minutes"]
+    drill = next(
+        st for st in job["steps"]
+        if "disposable PostgreSQL 17 restore drill" in st.get("name", "")
+    )
+    script = drill["run"]
+    for flag in ("--shm-size=2g", "shared_buffers=2GB", "synchronous_commit=off"):
+        assert flag in script, flag
+    idx_save = script.index("pg_get_indexdef")
+    idx_drop = script.index("DROP INDEX")
+    idx_restore = script.index("python -m tortoise record-backup --reset-scratch")
+    idx_rebuild = script.index("psql -U postgres -d record_drill -v ON_ERROR_STOP=1 -q < \"$HNSW_RESTORE_SQL\"")
+    assert idx_save < idx_drop < idx_restore < idx_rebuild, (
+        idx_save, idx_drop, idx_restore, idx_rebuild
+    )

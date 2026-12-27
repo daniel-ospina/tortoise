@@ -6163,16 +6163,9 @@ def _supersede_took_this_edge(etype, ev_seq, src, tgt, succ, supersede_last) -> 
     so no descriptor exists at all, live holds the edge at the successor and both
     rebuild routes hold nothing.
     """
-    if etype in SUPERSEDE_DIRECT_RELS:
-        return src in succ or tgt in succ
-    if etype not in _supersede_moved_rels():
-        return False
-    if src not in succ:
-        return False
-    superseded_at = supersede_last.get(src)
-    if superseded_at is None:            # not a surviving supersede of THIS pass
-        return True
-    return ev_seq < superseded_at[0]
+    from tortoise.journal_fold import supersede_took_edge
+
+    return supersede_took_edge(etype, ev_seq, src, tgt, succ, supersede_last)
 
 
 def _fold_lane_for_event(seq: int, event_source):
@@ -8429,6 +8422,12 @@ from tortoise.projection.entities import (  # noqa: E402, I001
     stated_point_aliases,
 )
 from tortoise.projection.edges import _EdgeHandlers  # noqa: E402
+from tortoise.journal_fold import (  # noqa: E402
+    EndpointLookup,
+    fold_events as _fold_journal_events,
+    journal_direct_edge_alias_owners,  # noqa: F401 (compat re-export)
+    normalize_event as _normalize_event,
+)
 from tortoise.projection.grounding import _GroundingMixin  # noqa: E402
 from tortoise.projection.propagation import _PropagationMixin  # noqa: E402
 # #2795: cycle-free derived-hash helper for the PointRevised replay writer.
@@ -8489,19 +8488,8 @@ def remove_stale_aof(db_path: str | os.PathLike) -> None:
 
 
 def _norm(ev: dict) -> dict:
-    """Normalize event shape — tolerates API (flat) and script (nested point).
-
-    Only splices point fields when ``point`` is a dict — a non-dict ``point``
-    (e.g. a legacy string ID) must not crash normalization (issue #325).
-    """
-    if not isinstance(ev, dict):
-        # #331 (review r4): a non-dict event (raw JSON null/array line in
-        # the log) degrades to an empty event — callers skip it via the
-        # type guard instead of AttributeError in ev.get().
-        return {}
-    if isinstance(ev.get("point"), dict):
-        return {**ev, **ev["point"]}
-    return ev
+    """Normalize event shape — ONE implementation in ``journal_fold``."""
+    return _normalize_event(ev)
 
 
 # #3689: the four epistemic dims ``annotate_operator`` writes onto an Operator
@@ -18691,9 +18679,6 @@ class FalkorProjection(
         # fold whose seq is EARLIER than this must not clobber the newer
         # inline stamp with the older journaled invalidate ts.
         max_inline_seq: dict[str, int] = {}
-        # #2423: DirectEdgeRepoint descriptors (supersede's 2a-DIRECT transfer
-        # journal) — replayed in pass-2b AFTER operator edges exist.
-        direct_repoint_events: list = []
         # #8499 / A10 #1048: `DirectEdgeCreated` descriptors — the plain
         # operator-less direct-edge BASE creation, journaled by
         # `create_direct_edge` on every write. Deferred to the pass-2b sweep
@@ -18706,10 +18691,6 @@ class FalkorProjection(
         # its journal-seq ORDER arm for the transferred structural rels — not leg
         # order. Restoring a block order here would silently reintroduce #8722.
         direct_edge_created_events: list = []
-        # #17152: durable structural edge deletions — replayed in seq order
-        # inside `direct_edge_replay` (`_kind == 2`) so create -> delete ->
-        # re-create reproduces the live graph state identically.
-        direct_edge_deleted_events: list = []
         # #16644: reversible entity merge & unmerge edge-repoint records —
         # replayed in journal seq order AFTER pass-2/2b & about-link sweeps so
         # every incident edge exists before merge/reversal moves or restores it.
@@ -18777,6 +18758,7 @@ class FalkorProjection(
         # sweep's edge staleness rule and the EntityLinked tail) — compute it
         # once, here.
         hard_delete_seqs = journal_hard_delete_seqs(events)
+        journal_fold_state = _fold_journal_events(events)
         # The source map is the pre-wipe `:Point` capture (so LOG-COVERED ids
         # are reachable), with the MERGED `synthetic_events` entries filling
         # only the fields the capture leaves ABSENT. The capture is the
@@ -19712,7 +19694,7 @@ class FalkorProjection(
                 # shape. #8722 also ORDERS the two direct-edge legs by it.
                 direct_edge_created_events.append((seq, ev))
             elif t == "DirectEdgeDeleted":
-                direct_edge_deleted_events.append((seq, ev))
+                continue
             elif t == "DirectEdgeRepoint":
                 # #2423: supersede's 2a-DIRECT transfer emits a flat
                 # DirectEdgeRepoint descriptor {src, tgt, edge_type, attrs}
@@ -19730,8 +19712,7 @@ class FalkorProjection(
                 # as ONE seq-ordered stream (``direct_edge_replay``).
                 if ev.get("edge_type") == "tests":
                     logger.warning("rebuild: ignored tests repoint at %s. Targets stay on their version", seq)
-                    continue
-                direct_repoint_events.append((seq, ev))
+                continue
             elif t == "DocumentCreated":
                 self._upsert_document(ev)
             elif t == "EntityLinked":
@@ -22030,15 +22011,10 @@ class FalkorProjection(
         # descriptor replay; that holds by pass structure (pass-2 resurrection
         # precedes the pass-2b sweep). If a future phase reorder moves snapshot
         # resurrection later, the delete-leg must tolerate late resurrection.
-        if supersede_last or direct_repoint_events or direct_edge_created_events or direct_edge_deleted_events:
+        if journal_fold_state.direct_edge_ops or supersede_last:
             from tortoise.security import validate_rel_type
 
             from .edges import (
-                DIRECT_EDGE_ATTR_KEYS,
-                ID_ADDRESSED_STRUCTURAL_RELS,
-                ID_ADDRESSED_TARGET_ADDRESSING,
-                STRUCTURAL_REL_LABELS,
-                STRUCTURAL_REPOINT_RELS,
                 delete_refused_structural_target,
                 resolve_structural_target,
             )
@@ -22062,331 +22038,13 @@ class FalkorProjection(
                     point_id = succ[point_id]
                 return point_id
 
-            # ── #8722: ONE seq-ordered stream for BOTH direct-edge legs ───
-            # ``DirectEdgeCreated`` (a direct edge's BASE creation) and
-            # ``DirectEdgeRepoint`` (supersede's 2a/2b transfer of one) are two
-            # records about the SAME edge's life, and LIVE applies them in
-            # journal order. Replaying them as two blocks — creations wholesale,
-            # then transfers wholesale — INVERTS any creation that follows its
-            # own transfer, and the inverted replay is silent: the edge survives
-            # and only its ATTRS/weights diverge, on the disaster-recovery path
-            # EP then consumes (#8722, measured). Ordering the two legs by their
-            # journal seq removes the whole class of block-vs-journal inversions
-            # rather than the one measured instance, which is why it is done here
-            # in the stream's construction rather than patched into either leg.
-            #
-            # ``_kind`` is the tiebreak ONLY: two records never share a seq
-            # (``enumerate``), and a creation sorts first if a future producer
-            # ever journals both at one seq. The stream is CONSUMED below, after
-            # the operator legs (which re-point operator-mediated edges and their
-            # INPUT mirrors — they never create or delete a direct edge, so they
-            # are order-independent of this stream).
-            direct_edge_replay: list[tuple[int, int, dict]] = sorted(
-                [(seq, 0, _ev) for seq, _ev in direct_edge_created_events]
-                + [(seq, 1, _ev) for seq, _ev in direct_repoint_events]
-                + [(seq, 2, _ev) for seq, _ev in direct_edge_deleted_events],
-                key=lambda _item: (_item[0], _item[1]),
-            )
-
-            # ── #8499 / A10 #1048 / #8722: fold ``DirectEdgeCreated`` — the CREATED leg ──
-            # The plain operator-less direct-edge BASE creation, journaled by
-            # ``create_direct_edge`` on EVERY write (sdk.py — emitted
-            # unconditionally, not on created-only, so the crash window between
-            # the MERGE and the emission is recovered by the retry's emission).
-            # Recognized-but-never-replayed until now: a direct edge was LOST by
-            # every rebuild. That was the pre-existing gap the A10 #1048
-            # deferral NAMED and whose tracker chain (#2895 → #5048) closed
-            # without landing it; the edge-message fold's
-            # ``SHAPE_EDGE_MESSAGE_MISS`` exemption was justified BY this gap, so
-            # this fold retires that premise (see nonfolded.EXEMPT_SHAPES).
-            #
-            # TWO ordering properties, both load-bearing:
-            #  1. FLAT endpoints, and a SUPERSEDED endpoint SKIPS the record
-            #     entirely (the ``succ`` guard in the loop). A supersede
-            #     transfer is journaled SEPARATELY as ``DirectEdgeRepoint``,
-            #     which records the NEW endpoint rather than the old — so
-            #     replaying the creation at ``_final()``-resolved endpoints
-            #     would apply the transfer twice AND resurrect the dead-source
-            #     phantom.
-            #  2. It runs at the record's OWN journal seq (#8722), inside the
-            #     interleaved stream. For the ONE-creation-then-transfer
-            #     sequence the ``succ`` guard has already skipped the record, so
-            #     the two legs never both fire for one edge — that is a property
-            #     of the GUARD, not of a leg running first. For the
-            #     TRANSFER-then-recreation sequence the creation is the LATER
-            #     writer, exactly as live has it.
-            #
-            # ✅ CLOSED BOUND (#8722): the legs used to be ordered by BLOCK, so a
-            # creation FOLLOWING its own transfer was applied BEFORE the transfer
-            # and then overwritten by it. Measured (``create_direct_edge`` A→B;
-            # ``supersede`` A→A'; ``create_direct_edge`` A'→B): the replay landed
-            # the PRE-transfer attrs where live held the post-transfer ones. Only
-            # ATTRS diverged and the edge itself survived, which is what made it
-            # silent — a plausible rebuilt graph with different weights. The two
-            # legs are now one seq-ordered stream (``direct_edge_replay``) and
-            # ``test_a10_post_transfer_recreation_attrs_match_live`` asserts
-            # ``after == before``.
-            #
-            # ⚠️ KNOWN BOUND on the ``succ`` guard (recorded, not overlooked):
-            # ``succ`` is built from the #2488 SURVIVOR-filtered supersede set,
-            # so a supersede whose id is later RE-CREATED is dropped from it
-            # while its ``DirectEdgeRepoint`` descriptor is not gated on the
-            # same fold set — so for an id-REUSING producer this fold and the
-            # repoint leg could both fire and leave two edges where live has
-            # one. It is not closed here because no public API can construct
-            # the trigger (nothing in ``create_point``/``ingest`` accepts a
-            # caller-chosen id), and the full id-reuse/supersede suite passes
-            # against it (458 tests, incl.
-            # ``test_id_reuse_double_supersede_no_parallel_edges``). Closing it
-            # properly means plumbing the RAW supersede id set (pre-survivor)
-            # into this block; a producer that can re-create a chosen id must
-            # do that first.
-            #
-            # Label-agnostic endpoints (#7902): a direct IMPL/NAND may connect
-            # ANY two of :Point/:Subject/:Object/:Event (owner ruling #7813), so
-            # each endpoint is resolved by an id-anchored per-label sweep and
-            # the edge query is anchored on the label that resolved it — a
-            # hardcoded :Point match would silently drop every Object↔Object
-            # direct edge — the SAME defect the repoint leg's direct branch
-            # carried until #8622 widened it with this identical sweep.
-            # Keys this fold REPLAYED at a superseded source (#9553). Any 2b
-            # repoint delete-leg with a LATER seq cleans pass-2's resurrection at
-            # the old point; it cannot tell that resurrection from a fresh replay,
-            # so these keys are exempted from the delete. Under the seq-ordered
-            # stream a descriptor for the same edge always has the EARLIER seq (its
-            # delete-leg has already run by the time a creation is replayed here),
-            # so the exemption is normally vacuous — it is kept because it is the
-            # rule, not an optimisation, and it stays correct if a producer ever
-            # journals the two in the other order.
-            # ⚠️ The journal SEQ rides on each event because the supersede guard is
-            # a DIRECTION test AND an ORDER one (a creation AFTER its own supersede
-            # was never moved by it) — see `_supersede_took_this_edge`.
+            # The direct-edge replay plan is produced by the ONE fold kernel
+            # (``journal_fold``); this block only executes its directives.
+            # ``replayed_at_terminal`` records graph internal ids the kernel
+            # flagged as re-asserted at a superseded source so a later
+            # structural delete-leg does not clean them.
             replayed_at_terminal: set[tuple[str, str, int]] = set()
 
-            def _replay_created_edge(ev_seq: int, ev: dict) -> None:
-                """Apply one ``DirectEdgeCreated`` record (#8499 / #8722)."""
-                etype = ev.get("edge_type")
-                src, tgt = ev.get("src"), ev.get("tgt")
-                if (not isinstance(src, str) or not isinstance(tgt, str)
-                        or not isinstance(etype, str)):
-                    logger.warning(
-                        "rebuild: malformed DirectEdgeCreated event skipped "
-                        "(event_id=%s)", ev.get("event_id"))
-                    return
-                if etype == "uses":
-                    # #15674: legacy `uses` records replay as the canonical
-                    # alias target `access`, so a rebuilt graph does not carry
-                    # a second edge type beside the one new writes produce.
-                    etype = "access"
-                validate_rel_type(etype)
-                if src == tgt:
-                    # Phantom self-edge: never re-create (E2E-11.6 no-self
-                    # contract — the same guard the repoint leg applies).
-                    return
-                if _supersede_took_this_edge(etype, ev_seq, src, tgt, succ,
-                                             supersede_last):
-                    # A SUPERSEDED endpoint OF A RELATION SUPERSEDE ACTUALLY MOVED.
-                    #
-                    # ⛔ THE GATE IS THE PREMISE (#9553). This guard's argument is
-                    # "supersede already transferred (or collapsed) this edge LIVE,
-                    # and journaled its own `DirectEdgeRepoint` descriptor for the
-                    # NEW endpoint", so re-creating it here would leave a phantom at
-                    # the DEAD source. That premise is TRUE for exactly three
-                    # families: the direct IMPL/NAND edges (`sdk.supersede_point`
-                    # 2a transfers them and ALWAYS emits a repoint), the
-                    # `DERIVABLE_STRUCTURAL_RELS` (2b's `structural_rels` loop
-                    # emits a repoint `if derivable`, keyed by the target's
-                    # natural key) and, since #9836, the
-                    # `ID_ADDRESSED_STRUCTURAL_RELS` (the loop's SECOND, mutually
-                    # exclusive arm — `elif rel in ID_ADDRESSED_STRUCTURAL_RELS`
-                    # — which keys the target by its own identity property). The
-                    # two structural families are disjoint and their union IS
-                    # `STRUCTURAL_REPOINT_RELS`; every other rel 2b transfers
-                    # carries no descriptor, and the one residual that leaves
-                    # (an id-addressed target whose identity property is absent)
-                    # is disclosed in the paragraph below.
-                    #
-                    # It is FALSE for every other rel a `DirectEdgeCreated` can now
-                    # carry (the structural-edge lane's `ownedBy`/`hasPart`/
-                    # `dependsOn`/… — #9553 class 4): 2b never touches them, so a
-                    # supersede leaves the edge AT THE OLD POINT live, and skipping
-                    # the creation here was what made a rebuild DROP an edge live
-                    # still holds (measured: `dependsOn`/`ownedBy` live at old,
-                    # `rebuild_all` → gone). Before the producer existed those
-                    # records did not exist, so this gate could not be wrong; it can
-                    # now, and this is where it is narrowed.
-                    #
-                    # ⚠️ WAS a residual, CLOSED for every ADDRESSABLE target by
-                    # #9836: `wasDerivedFrom`/
-                    # `aboutAction` are in `SUPERSEDE_STRUCTURAL_RELS` (supersede
-                    # MOVES them live) and are NOT derivable, so 2b used to emit
-                    # NO repoint descriptor for them — they fell in neither half,
-                    # and the record route kept the pre-supersede row at the old
-                    # point. They are the ID-ADDRESSED family and DO carry a
-                    # descriptor since #9836 (target keyed by its own identity
-                    # property under the label it observed live — `id` for an
-                    # epistemic node, `eventId` for an `Event`, `url` for a
-                    # `:Source`), so this skip is again exactly the rels supersede
-                    # MOVES. ⛔ The residual is a target whose identity property is
-                    # ABSENT (an `Event` the journal never gave an `eventId`): no
-                    # descriptor is emitted for it, so this skip drops the edge on
-                    # the journal route while live still moved it.
-                    return
-                from tortoise.kind_pair_binding import (
-                    TEST_ENDPOINT_FIELDS,
-                    enforce_kind_pair,
-                    kind_coalesce_cypher,
-                )
-
-                allowed_replay_lbls = (*EPISTEMIC_LABELS, "Source")
-                replay_alias_props = (
-                    ("Event", "eventId"),
-                    ("Subject", "url"),
-                    ("Source", "url"),
-                )
-
-                def _resolve_typed_endpoint(
-                    eid: str,
-                    pinned_lbl: str | None,
-                    *,
-                    kind_expr: str | None = None,
-                    for_tests: bool = False,
-                ) -> tuple[str, int, str | None, bool] | None:
-                    lbl_candidates = (
-                        (pinned_lbl,)
-                        if pinned_lbl and pinned_lbl in allowed_replay_lbls
-                        else allowed_replay_lbls
-                    )
-
-                    def _ret_for(_lbl: str) -> str:
-                        if for_tests:
-                            field = TEST_ENDPOINT_FIELDS.get(_lbl)
-                            _k = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
-                            return f"ID(p), {_k}"
-                        return f"ID(p), {kind_expr}" if kind_expr else "ID(p)"
-
-                    def _unpack(_lbl: str, row: Any) -> tuple[str, int, str | None, bool]:
-                        gid_val = int(row[0])
-                        if for_tests or kind_expr:
-                            is_op = (bool(row[2]) or row[3] is not None) if for_tests else False
-                            raw_k = row[1] if len(row) > 1 else None
-                            kind_val = (
-                                raw_k.strip()
-                                if isinstance(raw_k, str) and raw_k.strip()
-                                else None
-                            )
-                            return _lbl, gid_val, kind_val, is_op
-                        return _lbl, gid_val, None, False
-
-                    # Tier 1: canonical `id` across ALL candidate labels BEFORE any alias.
-                    id_hits: list[tuple[str, int, str | None, bool]] = []
-                    seen_id_gids: set[int] = set()
-                    for _label in lbl_candidates:
-                        rows = self.g.query(
-                            f"MATCH (p:{_label} {{id:$v}}) RETURN {_ret_for(_label)} LIMIT 2",
-                            params={"v": eid},
-                        ).result_set
-                        for row in rows or ():
-                            if not row or row[0] is None:
-                                continue
-                            gid_val = int(row[0])
-                            if gid_val not in seen_id_gids:
-                                seen_id_gids.add(gid_val)
-                                id_hits.append(_unpack(_label, row))
-                    if len(id_hits) > 1:
-                        logger.warning("rebuild: ambiguous DirectEdgeCreated id %r skipped", eid)
-                        return None
-                    if len(id_hits) == 1:
-                        return id_hits[0]
-
-                    # Tier 2: aliases ONLY when no canonical `id` matches.
-                    alias_hits: list[tuple[str, int, str | None, bool]] = []
-                    seen_alias_gids: set[int] = set()
-                    for _label, _prop in replay_alias_props:
-                        if _label not in lbl_candidates:
-                            continue
-                        rows = self.g.query(
-                            f"MATCH (p:{_label} {{{_prop}:$v}}) RETURN {_ret_for(_label)} LIMIT 2",
-                            params={"v": eid},
-                        ).result_set
-                        for row in rows or ():
-                            if not row or row[0] is None:
-                                continue
-                            gid_val = int(row[0])
-                            if gid_val not in seen_alias_gids:
-                                seen_alias_gids.add(gid_val)
-                                alias_hits.append(_unpack(_label, row))
-                    if len(alias_hits) > 1:
-                        logger.warning("rebuild: ambiguous DirectEdgeCreated alias %r skipped", eid)
-                        return None
-                    return alias_hits[0] if len(alias_hits) == 1 else None
-
-                raw_src_lbl = ev.get("source_label") or ev.get("src_label")
-                raw_tgt_lbl = ev.get("target_label") or ev.get("tgt_label")
-                ev_src_lbl = str.__str__(raw_src_lbl) if isinstance(raw_src_lbl, str) and raw_src_lbl in allowed_replay_lbls else None
-                ev_tgt_lbl = str.__str__(raw_tgt_lbl) if isinstance(raw_tgt_lbl, str) and raw_tgt_lbl in allowed_replay_lbls else None
-
-                labels: dict[str, str] = {}
-                kinds: dict[str, str | None] = {}
-                operators: dict[str, bool] = {}
-                gids: dict[str, int] = {}
-
-                for _ep_key, _ep_id, _ep_lbl in (("src", src, ev_src_lbl), ("tgt", tgt, ev_tgt_lbl)):
-                    if etype == "tests":
-                        _hit = _resolve_typed_endpoint(_ep_id, _ep_lbl, for_tests=True)
-                    else:
-                        _hit = _resolve_typed_endpoint(_ep_id, _ep_lbl, kind_expr=kind_coalesce_cypher("p"))
-                    if _hit is None:
-                        return
-                    labels[_ep_key], gids[_ep_key], kinds[_ep_key], operators[_ep_key] = _hit
-                # #11656 Pin 15b: classify & count on DirectEdgeCreated replay.
-                # Predicate lives in ev["label"] for create_direct_edge records
-                # and in edge_type for structural-edge lane records.
-                # A kind mismatch alone never vetoes replay. Only the physical
-                # carrier determines shape, even if a legacy label says "tests".
-                from tortoise.relation_guards import _fold as fold_predicate
-                _kp_pred = etype if etype == "tests" else ev.get("label") or etype
-                legacy_test_label = etype != "tests" and fold_predicate(_kp_pred) == "tests"
-                enforce_kind_pair(
-                    predicate=_kp_pred,
-                    from_kind=kinds.get("src"),
-                    to_kind=kinds.get("tgt"),
-                    from_label=labels.get("src"),
-                    to_label=labels.get("tgt"),
-                    from_is_operator=operators.get("src"),
-                    to_is_operator=operators.get("tgt"),
-                    bound_ns=self.get_installed_pack_namespaces(),
-                    direction=ev.get("direction"),
-                    replay=True,
-                    stats=self._kind_pair_replay_stats,
-                    mismatch_sink=self._kind_pair_replay_mismatches,
-                    surface=("DirectEdgeCreated.replay.label" if legacy_test_label
-                             else "DirectEdgeCreated.replay"),
-                )
-                if etype == "tests":
-                    from tortoise.kind_pair_binding import valid_test_target_shape
-
-                    if not valid_test_target_shape(labels["src"], labels["tgt"], operators.get("tgt")):
-                        logger.warning("rebuild: malformed tests edge omitted (record=%s)",
-                                       ev.get("event_id") or ev.get("id") or ev_seq)
-                        return
-                # Two-step MERGE anchored on resolved internal IDs so cross-label
-                # ID collisions can never attach a typed edge to the wrong node.
-                self.g.query(
-                    f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
-                    f"MERGE (a)-[:{etype}]->(b)",
-                    params={"aid": gids["src"], "bid": gids["tgt"]},
-                )
-                if src in succ:
-                    replayed_at_terminal.add((src, etype, gids["tgt"]))
-                attrs = {k: ev[k] for k in DIRECT_EDGE_ATTR_KEYS
-                         if k in ev}
-                if attrs:
-                    self.g.query(
-                        f"MATCH (a)-[r:{etype}]->(b) "
-                        f"WHERE ID(a) = $aid AND ID(b) = $bid SET r += $attrs",
-                        params={"aid": gids["src"], "bid": gids["tgt"], "attrs": attrs},
-                    )
             if supersede_last:
                 def _op_would_collapse(
                         _op_id: str, _oid: str, _nid: str,
@@ -22589,477 +22247,329 @@ class FalkorProjection(
             # which FOLLOWS its own transfer land LAST (live's ordering) instead
             # of being overwritten by the transfer, and it is why neither leg may
             # be lifted back out into a block of its own (#8722).
-            for _seq, _kind, _ev in direct_edge_replay:
-                if _kind == 1:
-                    ev = _ev
-                    etype = ev.get("edge_type")
-                    src, tgt = ev.get("src"), ev.get("tgt")
+            allowed_edge_lbls = (*EPISTEMIC_LABELS, "Source")
+            alias_prop_by_label = {
+                "Event": "eventId",
+                "Subject": "url",
+                "Source": "url",
+            }
 
-                    # ── #2489 delete_only structural descriptor (no-self-edge
-                    # guard journal, Task 1 step 4) ── handled BEFORE the
-                    # malformed-isinstance guard: the event carries a literal
-                    # LOGICAL tgt id (the direct successor), so it would survive
-                    # the isinstance check — but recognition must be explicit.
-                    #
-                    # ⛔ #9836 REVIEW (P2): the rel gate is
-                    # `STRUCTURAL_REPOINT_RELS`, not the DERIVABLE family alone.
-                    # The producer emits this descriptor for EVERY rel that
-                    # carries a repoint descriptor (`sdk.supersede_point`'s
-                    # no-self-edge arm), and the two reason differently: for a
-                    # DERIVABLE rel it exists because pass-2 RE-CREATES the edge
-                    # at old from the point's snapshot, so the delete-leg must
-                    # clean that resurrection; for an ID-ADDRESSED rel
-                    # (`aboutAction`/`wasDerivedFrom`) nothing is resurrected, and
-                    # the descriptor exists for the RECORD leg — where it is the
-                    # only statement that removes the row the pre-supersede
-                    # `DirectEdgeCreated` left at the retired point. Narrowing the
-                    # gate to the derivable set sent that descriptor down the
-                    # `continue` below and the record kept a link incident to a
-                    # superseded point (`live != record-rebuild`, E2E-11.6).
-                    # The delete below is rel-scoped on `src`/`tgt`/`typedef`
-                    # alone, so it is family-agnostic by construction — the only
-                    # thing the widen changes is WHICH journalled descriptors are
-                    # recognised as this shape.
-                    # Delete-leg keys the DIRECT successor (the descriptor's
-                    # literal logical tgt), NOT _final(src): in a chain (guard
-                    # fires supersede(X→Y), then Y→Z is superseded before
-                    # rebuild), pass-2 resurrects the phantom at old from src's
-                    # snapshot to the DIRECT successor Y while _final(X)=Z — a
-                    # final-keyed delete misses and old X keeps its phantom.
-                    # Resurrection is name-based (no status filter), so in a
-                    # chain the phantom may attach to dead Y while a succ-
-                    # resolved delete targets Z — delete BOTH the literal node
-                    # and the succ-resolved node when Y was itself superseded
-                    # (follow _final(Y); the direct node may be gone). Skip
-                    # create (the transfer target IS the successor — creating
-                    # would mint a self-edge).
-                    if ev.get("delete_only") is True:
-                        # ⛔ #9836 review P2: the set is
-                        # `STRUCTURAL_REPOINT_RELS`, not the DERIVABLE subset.
-                        # The guard fires when the structural target IS the
-                        # successor, and it applies to the ID-ADDRESSED family
-                        # too — for the RECORD's sake, not the graph's: nothing
-                        # re-creates those old-side edges here, but the
-                        # `DirectEdgeCreated` fold already wrote a `relation` row
-                        # at the old point, and without this descriptor the
-                        # record keeps an edge the graph has DELETED (measured on
-                        # real Postgres). The delete-leg below matches
-                        # `(t:Point {id:…})`, and the target here is always the
-                        # successor POINT, so it is correct for both families.
-                        if (not isinstance(src, str) or not isinstance(tgt, str)
-                                or not isinstance(etype, str)
-                                or etype not in STRUCTURAL_REPOINT_RELS):
-                            logger.warning(
-                                "rebuild: malformed delete_only "
-                                "DirectEdgeRepoint event skipped "
-                                "(event_id=%s)", ev.get("event_id"))
-                            continue
-                        if not _src_is_terminal(src):
-                            # code-review P1: src is a LIVE re-created
-                            # incarnation (id-reuse) — its edges are legit;
-                            # the delete-leg must not clobber. Skip the whole
-                            # descriptor (create-skip is implied: a live src
-                            # has no surviving supersede fold).
-                            continue
-                        for tgt_logical in {tgt, _final(tgt) if tgt in succ else None}:
-                            if not tgt_logical:
-                                continue
-                            rows = self.g.query(
-                                "MATCH (t:Point {id:$id}) RETURN ID(t) LIMIT 1",
-                                params={"id": tgt_logical}).result_set
-                            if not rows:
-                                continue  # direct node gone — constrained no-op
-                            # Resurrection-delete with FRESH ID capture, rel-
-                            # constrained to (old:Point{id:src}) — never a
-                            # graph-wide pattern delete, never a descriptor-
-                            # carried rid (internal ids die at rebuild).
-                            # ⛔ THE SAME BLIND SPOT AS THE NORMAL STRUCTURAL
-                            # DELETE-LEG (#9553): this descriptor exists when the
-                            # structural target IS the successor, and its delete
-                            # cannot tell pass-2's resurrection from an edge the
-                            # creation fold replayed at the old point. Live holds
-                            # that re-assertion, so the key is exempted the same
-                            # way (a peer review found this branch unguarded one
-                            # cycle after the sibling was fixed).
-                            if (src, etype, rows[0][0]) in replayed_at_terminal:
-                                continue
-                            self.g.query(
-                                f"MATCH (old:Point {{id:$old}})-[r:{etype}]->(t) "
-                                f"WHERE ID(t) = $tid DELETE r",
-                                params={"old": src, "tid": rows[0][0]})
-                        continue
-
-                    # ── #2489 normal STRUCTURAL descriptor ── route on
-                    # edge_type ∈ the structural REPOINT set BEFORE the direct-leg
-                    # consumer's validate_rel_type / Point→Point MERGE /
-                    # _final(tgt). The fixed-set discriminator is an ALLOWLIST,
-                    # not a validation substitute — validate_rel_type still
-                    # runs inside the branch (single validation point).
-                    # ⛔ #9836: the set is `STRUCTURAL_REPOINT_RELS` — the
-                    # snapshot-DERIVABLE family (key-addressed) PLUS the
-                    # ID-ADDRESSED family (`aboutAction`/`wasDerivedFrom`,
-                    # `target`-identity-addressed). Gating on the derivable set
-                    # alone routed this family's descriptor to the DIRECT-leg
-                    # consumer below, and that consumer resolves BOTH endpoints
-                    # through `_final(...)` (the terminal node of the supersede
-                    # chain) before it MERGEs. Live does NOT hop the TARGET:
-                    # 2b's transfer MERGEs onto the node the edge points at, so
-                    # when the target was itself superseded first, live keeps
-                    # `p2 -> t1` while the direct leg rebuilds `p2 -> t2` — a
-                    # live != rebuild divergence, measured by
-                    # `tests/test_9836_id_addressed_repoint.py::
-                    # test_the_target_is_NOT_hopped_to_its_own_successor`
-                    # (reverting this gate to `DERIVABLE_STRUCTURAL_RELS` reds it).
-                    # ⚠️ The TARGET LABEL is NOT the reason: the direct leg's
-                    # endpoints go through the #8622 label-agnostic sweep
-                    # (`p.id IN $ids` over `EPISTEMIC_LABELS`), so an Object- or
-                    # Event-targeted `wasDerivedFrom` resolves there too — an
-                    # earlier version of this comment claimed otherwise and was
-                    # measured false. What the routing buys is the ABSENCE of the
-                    # `_final` hop on the target side, and the label-keyed
-                    # resolution this family needs (`target_label`-scoped, see the
-                    # arm below).
-                    if (isinstance(etype, str) and etype in STRUCTURAL_REPOINT_RELS
-                            and isinstance(src, str) and isinstance(tgt, str)):
-                        validate_rel_type(etype)
-                        # Resolve tgt via the SHARED label-scoped resolver —
-                        # never auto-detect _create_about_edges (Subject-first
-                        # auto-detect would attach an aboutObject descriptor to
-                        # a same-name Subject node; the delete-leg's rel-
-                        # constrained re-query would then miss the drifted
-                        # resurrection and old keeps a phantom). Create-if-
-                        # missing: Subject/Source stubs MERGE by key (live
-                        # wiring parity — one create path, edges.py); never
-                        # mint Point stubs by name (absent Point target ⇒ skip).
-                        #
-                        # ⛔ #9836 ID-ADDRESSED arm: the target is resolved by
-                        # the addressing THE DESCRIPTOR'S LABEL carries under
-                        # `ID_ADDRESSED_TARGET_ADDRESSING` — its OWN identity
-                        # property: `id` for an epistemic node, `eventId` for an
-                        # `Event` (the meeting guard can give two distinct Events
-                        # one `id`), `url` for a `:Source` — with the label
-                        # written from the label the live transfer observed (the
-                        # same value the record writes into `relation.tgt_label`).
-                        # The SCHEME is a property of that fixed label vocabulary,
-                        # never a choice the descriptor makes, so a forged journal
-                        # cannot ask for a different resolution; the label IS read
-                        # off the descriptor, so it is checked against the
-                        # vocabulary before it is interpolated into query text. A
-                        # malformed / unknown label resolves to nothing — the
-                        # descriptor is SKIPPED, never guessed at — which is the
-                        # same refusal the resolver applies to an absent target.
-                        if etype in ID_ADDRESSED_STRUCTURAL_RELS:
-                            label = ev.get("target_label")
-                            scheme = (ID_ADDRESSED_TARGET_ADDRESSING.get(label)
-                                      if isinstance(label, str) else None)
-                            if scheme is None:
-                                logger.warning(
-                                    "rebuild: DirectEdgeRepoint %s target_label="
-                                    "%r is not an addressable label — "
-                                    "descriptor skipped (event_id=%s)",
-                                    etype, label, ev.get("event_id"))
-                                continue
-                            # ⛔ The arm is chosen by the SCHEME, never by a
-                            # literal `"id"` spelling: the map's values are the
-                            # label's OWN identity property, so an `Event`'s
-                            # scheme is `"eventId"`. Comparing against `"id"`
-                            # made the Event arm fall through to the name-keyed
-                            # arms, where nothing resolves — the descriptor was
-                            # then skipped and the moved edge vanished from the
-                            # rebuild (`live != journal-rebuild`) while the
-                            # wiring looked right.
-                            resolved = resolve_structural_target(
-                                self.g, label, tgt, etype,
-                                by_id=scheme != "url", by_url=scheme == "url")
-                        else:
-                            resolved = resolve_structural_target(
-                                self.g, STRUCTURAL_REL_LABELS[etype], tgt, etype)
-                        if resolved is None:
-                            # Target absent at replay (non-stubbable entity from
-                            # an unjournaled producer): pass-2's resurrection
-                            # could not have attached a same-rel edge either
-                            # (name/url-based match), so nothing to clean or
-                            # re-create — EXCEPT #5228: `aboutDocument`'s
-                            # resurrection also matches by TITLE while the
-                            # resolver (D10) refuses a title key, so the refusal
-                            # must be completed by dropping that stale
-                            # incidence on the dead old node.
-                            if _src_is_terminal(src):
-                                delete_refused_structural_target(
-                                    self.g, src, etype, tgt,
-                                    exempt_internals={
-                                        tid for s_, e_, tid
-                                        in replayed_at_terminal
-                                        if s_ == src and e_ == etype})
-                            continue
-                        # Delete-leg (old-side resurrection cleanup) runs BEFORE
-                        # the dedupe skip — a dropped duplicate still cleans its
-                        # old-side resurrection. Constrained re-query on the
-                        # resolved node identity; fresh internal ids only. P1:
-                        # only when src is TERMINAL at replay — a live re-created
-                        # src (id-reuse) owns its edges legitimately.
-                        if not _src_is_terminal(src):
-                            continue
-                        # ⛔ THE EXEMPTION GUARDS ONLY THE DELETE, never the
-                        # transfer below it: a creation the fold REPLAYED at the
-                        # old point (a post-supersede re-assertion) must survive
-                        # the resurrection cleanup, AND the moved edge must still
-                        # be re-created at the successor — live holds BOTH
-                        # (#9553). Skipping the whole branch kept the old side and
-                        # lost the successor side (measured).
-                        if (src, etype, resolved["internal"]) not in replayed_at_terminal:
-                            self.g.query(
-                                f"MATCH (old:Point {{id:$old}})-[r:{etype}]->(t) "
-                                f"WHERE ID(t) = $tid DELETE r",
-                                params={"old": src, "tid": resolved["internal"]})
-                        # #2489 step 6b (2nd-model P1): structural descriptors
-                        # must obey #2488's survivor-filtered succ map — once
-                        # #2488 lands (pre-recreation supersede folds dropped),
-                        # _final(src) below resolves through the survivor-only
-                        # map and a dropped fold's descriptor self-skips via the
-                        # src_f == src guard (its delete-leg already ran above).
-                        # Base (pre-#2488) has no survivor filter — parity with
-                        # the operator/direct legs' existing replay.
-                        key = (src, etype, resolved["internal"])
-                        if key in structural_seen:
-                            continue
-                        structural_seen.add(key)
-                        src_f = _final(src)
-                        if src_f == src:
-                            # No surviving supersede fold for src (dropped by a
-                            # future #2488 survivor filter / defensive) — never
-                            # re-create the edge at old after the delete-leg.
-                            continue
-                        # ⛔ THE TRANSFER LANDS WHERE LIVE LANDED IT — at the
-                        # DIRECT successor (`succ[src]`), NOT at `_final(src)`.
-                        # Live's 2b transfer is `supersede_point(old, new)`'s
-                        # `MERGE (new)-[nr:rel]->(t) ON CREATE SET nr += $attrs`,
-                        # so the edge is created at the point THAT supersede
-                        # named, and every later supersede carries it one hop
-                        # further with whatever value the edge holds at that
-                        # moment (which is what the descriptor journals, since
-                        # the emitter reads `properties(r)` then). Replaying each
-                        # descriptor at its OWN successor, in journal order, is
-                        # what makes the payload land where live put it — for a
-                        # CHAIN (X→Y→Z: the Y→Z descriptor re-creates the edge at
-                        # Z carrying Y's current 0.91, and the intermediate edge
-                        # this leg creates at Y is removed by the NEXT
-                        # descriptor's delete-leg, the same order live runs its
-                        # delete and create in) and for SIBLINGS (two independent
-                        # retired points onto ONE successor: the second `MERGE`
-                        # matches, `ON CREATE` does not fire, and the FIRST
-                        # creator's payload survives, exactly as live's does).
-                        # ⛔ Resolving every descriptor to the FINAL successor
-                        # collapses those two cases into one statement and cannot
-                        # tell them apart: it landed a chain's LAST payload
-                        # (#10139 review round 3) and then, on the sibling shape,
-                        # a LAST where live keeps the FIRST (round 4).
-                        _dest = succ[src]
-                        if resolved.get("logical") and resolved["logical"] == _dest:
-                            # aboutPoint whose target IS the successor this
-                            # transfer lands on: the create would mint
-                            # (succ)-[:aboutPoint]->(succ) — phantom self-edge.
-                            # Never recreate (E2E-11.6 no-self contract); the
-                            # delete-leg already cleaned the resurrection at old.
-                            continue
-                        # Two-step MERGE on the resolved node identity — collapses
-                        # duplicate creates to one edge (about* / extractedFrom
-                        # are MERGE-created live).
-                        # ⛔ #10139: the descriptor CARRIES the transferred edge's
-                        # attributes, so the replay applies them instead of
-                        # re-creating the edge bare. Before this, `confidence` on
-                        # an `about*` edge survived a supersede LIVE (#9417's
-                        # carry) and was dropped by the very next `rebuild_all` —
-                        # a `live != rebuild` divergence on a data-bearing
-                        # property, which is the class #9553 polices.
-                        #
-                        # ⛔ `ON CREATE SET`, NOT a bare `SET` — the SAME form and
-                        # the SAME precedence as #9417's live transfer ("the
-                        # successor's own live value WINS"). It is not merely
-                        # mirroring: at this point in the replay the successor's
-                        # own binding has ALREADY been re-materialized WITH its
-                        # confidence by the `EntityLinked` trailing sweep above
-                        # (`fold_deferred_entity_links` runs before pass-2b), so an
-                        # unconditional `SET nr += $attrs` would overwrite it with
-                        # the retired point's value — reproducing live's measured
-                        # 0.91→0.42 regression on the replay side. `ON CREATE`
-                        # populates only an edge this leg created, which is exactly
-                        # the case live created too.
-                        #
-                        # ⚠️ The payload is read through the SAME vocabulary the
-                        # emitter whitelisted with (`DIRECT_EDGE_ATTR_KEYS`,
-                        # `edges.py`) — never `properties(r)` raw, and never a
-                        # second copy of the tuple.
-                        # ⚠️ Precedence vs the successor's OWN binding is
-                        # `ON CREATE`'s: an edge the successor already holds is
-                        # left untouched, which is why the carry is applied by
-                        # the MERGE below and never by an unconditional `SET`.
-                        _carry = ""
-                        _params = {"sid": _dest, "tid": resolved["internal"]}
-                        _transfer_attrs = {
-                            k: ev[k] for k in DIRECT_EDGE_ATTR_KEYS
-                            if k in ev
-                        }
-                        if _transfer_attrs:
-                            _carry = " ON CREATE SET nr += $attrs"
-                            _params["attrs"] = _transfer_attrs
-                        self.g.query(
-                            f"MATCH (s:Point {{id:$sid}}), (t) WHERE ID(t) = $tid "
-                            f"MERGE (s)-[nr:{etype}]->(t){_carry}",
-                            params=_params)
-                        continue
-
-                    if (not isinstance(src, str) or not isinstance(tgt, str)
-                            or not isinstance(etype, str)):
-                        logger.warning(
-                            "rebuild: malformed DirectEdgeRepoint event skipped "
-                            "(event_id=%s)", ev.get("event_id"))
-                        continue
-                    validate_rel_type(etype)
-                    src_f, tgt_f = _final(src), _final(tgt)
-                    if src_f == tgt_f:
-                        # Phantom self-edge: live supersede's guard deletes an
-                        # edge whose other endpoint IS the successor (tid==new)
-                        # WITHOUT a descriptor; a chain A'→A'' can collapse an
-                        # earlier descriptor's endpoints onto each other. Never
-                        # recreate a self-edge (E2E-11.6 no-self contract).
-                        continue
-                    # #8622: label-agnostic endpoints (#7902) — the SAME
-                    # id-anchored per-label sweep the ``DirectEdgeCreated``
-                    # fold above runs, for the SAME reason: a direct IMPL/NAND
-                    # may connect ANY two of
-                    # :Point/:Subject/:Object/:Event (owner ruling #7813), so a
-                    # hardcoded ``:Point`` on the far endpoint matched zero
-                    # rows and the MERGE below silently no-opped — the
-                    # transferred edge vanished from the rebuilt graph (the
-                    # defect this leg's comment at the creation fold named).
-                    # The sweep resolves each FINAL endpoint and the queries
-                    # anchor on the label that resolved it (index-preserving).
-                    epi_labels: dict[str, str] = {}
-                    for _label in EPISTEMIC_LABELS:
+            def _lookup_gid(ep: EndpointLookup | None) -> int | None:
+                if ep is None:
+                    return None
+                lbls = (
+                    allowed_edge_lbls
+                    if ep.legacy_fallback
+                    else ((ep.label,)
+                          if ep.label in allowed_edge_lbls
+                          else allowed_edge_lbls)
+                )
+                id_gids: set[int] = set()
+                id_vals: list[str] = []
+                if ep.id_value:
+                    id_vals.append(ep.id_value)
+                if ep.key and ep.key not in id_vals:
+                    id_vals.append(ep.key)
+                for _v in id_vals:
+                    for _lbl in lbls:
                         rows = self.g.query(
-                            f"MATCH (p:{_label}) WHERE p.id IN $ids "
-                            f"RETURN p.id",
-                            params={"ids": [src_f, tgt_f]},
+                            f"MATCH (p:{_lbl} {{id:$v}}) RETURN ID(p) LIMIT 2",
+                            params={"v": _v},
                         ).result_set
-                        for r in rows:
-                            epi_labels.setdefault(r[0], _label)
-                    if src_f not in epi_labels or tgt_f not in epi_labels:
-                        # Endpoint absent at replay (hard-deleted live, or an
-                        # unjournaled producer). SKIP — this leg mirrors a live
-                        # transfer and never mints an endpoint node: inventing
-                        # one would fabricate a node the live graph does not
-                        # have (the same rule the creation fold applies).
-                        continue
-                    # Two-step MERGE (mirror create_direct_edge / supersede
-                    # 2a-DIRECT — never creates duplicate nodes; collapses to
-                    # one edge) then last-writer-wins attr SET.
-                    self.g.query(
-                        f"MATCH (a:{epi_labels[src_f]} {{id:$a}}), "
-                        f"(b:{epi_labels[tgt_f]} {{id:$b}}) "
-                        f"MERGE (a)-[:{etype}]->(b)",
-                        params={"a": src_f, "b": tgt_f},
+                        for r in rows or ():
+                            if r and r[0] is not None:
+                                id_gids.add(int(r[0]))
+                    if id_gids:
+                        break
+                if len(id_gids) > 1:
+                    logger.warning(
+                        "rebuild: ambiguous direct edge id %r skipped",
+                        ep.id_value or ep.key,
                     )
-                    attrs = {k: ev[k] for k in DIRECT_EDGE_ATTR_KEYS
-                             if k in ev}
+                    return None
+                if len(id_gids) == 1:
+                    return next(iter(id_gids))
+                alias_gids: set[int] = set()
+                if ep.alias_field and ep.alias_value:
+                    _alias_queries = (
+                        (_lbl, ep.alias_field) for _lbl in lbls
+                        if alias_prop_by_label.get(_lbl) == ep.alias_field
+                    )
+                elif ep.legacy_fallback:
+                    _alias_queries = (
+                        (_lbl, _prop)
+                        for _lbl, _prop in (
+                            ("Event", "eventId"),
+                            ("Subject", "url"),
+                            ("Source", "url"),
+                        )
+                    )
+                else:
+                    _alias_queries = ()
+                _alias_val = ep.alias_value or ep.id_value or ep.key
+                for _lbl, _aprop in _alias_queries:
+                    rows = self.g.query(
+                        f"MATCH (p:{_lbl} {{{_aprop}:$v}}) "
+                        "RETURN ID(p) LIMIT 2",
+                        params={"v": _alias_val},
+                    ).result_set
+                    for r in rows or ():
+                        if r and r[0] is not None:
+                            alias_gids.add(int(r[0]))
+                if len(alias_gids) > 1:
+                    logger.warning(
+                        "rebuild: ambiguous direct edge alias %r skipped",
+                        ep.alias_value,
+                    )
+                    return None
+                return next(iter(alias_gids)) if len(alias_gids) == 1 else None
+
+            def _graph_node_kind(gid: int, label: str, *,
+                                 for_tests: bool = False) -> tuple[str | None, bool]:
+                from tortoise.kind_pair_binding import (
+                    TEST_ENDPOINT_FIELDS,
+                    kind_coalesce_cypher,
+                )
+                if for_tests:
+                    field = TEST_ENDPOINT_FIELDS.get(label)
+                    _k = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
+                    rows = self.g.query(
+                        f"MATCH (p:{label}) WHERE ID(p) = $gid "
+                        f"RETURN {_k}",
+                        params={"gid": gid},
+                    ).result_set
+                    if not rows:
+                        return None, False
+                    row = rows[0]
+                    raw_k = row[0]
+                    kind_val = (
+                        raw_k.strip()
+                        if isinstance(raw_k, str) and raw_k.strip()
+                        else None
+                    )
+                    is_op = bool(row[1]) or row[2] is not None
+                    return kind_val, is_op
+                rows = self.g.query(
+                    f"MATCH (p:{label}) WHERE ID(p) = $gid "
+                    f"RETURN {kind_coalesce_cypher('p')}",
+                    params={"gid": gid},
+                ).result_set
+                if not rows:
+                    return None, False
+                raw_k = rows[0][0]
+                kind_val = (
+                    raw_k.strip()
+                    if isinstance(raw_k, str) and raw_k.strip()
+                    else None
+                )
+                return kind_val, False
+
+            # A SUPERSEDED endpoint OF A RELATION SUPERSEDE ACTUALLY MOVED.
+            # The `DirectEdgeCreated` supersede guard lives in the kernel
+            # (`tortoise/journal_fold.py`); its premise is TRUE for exactly
+            # three families: direct IMPL/NAND (2a), the derivable structural
+            # rels (2b natural-key descriptors), and since #9836 the
+            # ID_ADDRESSED_STRUCTURAL_RELS (aboutAction/wasDerivedFrom) — the
+            # two structural families' union IS STRUCTURAL_REPOINT_RELS. Every
+            # other rel (#9553 class 4: ownedBy/hasPart/dependsOn) is kept at
+            # the old point live, so the kernel must not drop it.
+            for op in journal_fold_state.direct_edge_ops:
+                _kind = op.kind
+                ev = op.event
+                pl = op.payload
+                if _kind == "create":
+                    from tortoise.kind_pair_binding import enforce_kind_pair
+
+                    etype = pl["norm_rel"]
+                    validate_rel_type(etype)
+                    labels: dict[str, str] = {}
+                    gids: dict[str, int] = {}
+                    kinds: dict[str, str | None] = {}
+                    operators: dict[str, bool] = {}
+                    _ok = True
+                    for _ep_key in ("src", "tgt"):
+                        ep = pl.get(f"{_ep_key}_lookup")
+                        gid = _lookup_gid(ep)
+                        if gid is None or ep is None or ep.label is None:
+                            _ok = False
+                            break
+                        labels[_ep_key] = ep.label
+                        gids[_ep_key] = gid
+                        kinds[_ep_key], operators[_ep_key] = _graph_node_kind(
+                            gid, ep.label, for_tests=bool(pl.get("is_tests")))
+                    if not _ok:
+                        continue
+                    from tortoise.relation_guards import _fold as fold_predicate
+                    _kp_pred = etype if etype == "tests" else ev.get("label") or etype
+                    legacy_test_label = (
+                        etype != "tests" and fold_predicate(_kp_pred) == "tests")
+                    enforce_kind_pair(
+                        predicate=_kp_pred,
+                        from_kind=kinds.get("src"),
+                        to_kind=kinds.get("tgt"),
+                        from_label=labels.get("src"),
+                        to_label=labels.get("tgt"),
+                        from_is_operator=operators.get("src"),
+                        to_is_operator=operators.get("tgt"),
+                        bound_ns=self.get_installed_pack_namespaces(),
+                        direction=ev.get("direction"),
+                        replay=True,
+                        stats=self._kind_pair_replay_stats,
+                        mismatch_sink=self._kind_pair_replay_mismatches,
+                        surface=("DirectEdgeCreated.replay.label"
+                                 if legacy_test_label
+                                 else "DirectEdgeCreated.replay"),
+                    )
+                    if etype == "tests":
+                        from tortoise.kind_pair_binding import valid_test_target_shape
+
+                        if (pl.get("pinned_fallback")
+                                or not valid_test_target_shape(
+                                    labels.get("src"), labels.get("tgt"),
+                                    operators.get("tgt"))):
+                            logger.warning(
+                                "rebuild: malformed tests edge omitted (record=%s)",
+                                ev.get("event_id") or ev.get("id") or op.seq)
+                            continue
+                    self.g.query(
+                        f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
+                        f"MERGE (a)-[:{etype}]->(b)",
+                        params={"aid": gids["src"], "bid": gids["tgt"]},
+                    )
+                    if pl.get("record_at_terminal"):
+                        replayed_at_terminal.add(
+                            (pl.get("raw_src"), etype, gids["tgt"]))
+                    attrs = pl.get("attrs") or {}
                     if attrs:
                         self.g.query(
-                            f"MATCH (a:{epi_labels[src_f]} {{id:$a}})-[r:{etype}]->"
-                            f"(b:{epi_labels[tgt_f]} {{id:$b}}) SET r += $attrs",
-                            params={"a": src_f, "b": tgt_f, "attrs": attrs},
+                            f"MATCH (a)-[r:{etype}]->(b) "
+                            f"WHERE ID(a) = $aid AND ID(b) = $bid SET r += $attrs",
+                            params={"aid": gids["src"], "bid": gids["tgt"],
+                                    "attrs": attrs},
                         )
-                elif _kind == 2:
-                    from .edges import STRUCTURAL_WRITE_PREDICATES
-
-                    ev = _ev
-                    etype = ev.get("edge_type")
-                    src, tgt = ev.get("src"), ev.get("tgt")
-                    if (
-                        not isinstance(src, str)
-                        or not isinstance(tgt, str)
-                        or not isinstance(etype, str)
-                        or not _writable_id(src)
-                        or not _writable_id(tgt)
-                    ):
-                        logger.warning(
-                            "rebuild: malformed DirectEdgeDeleted event skipped "
-                            "(event_id=%s)", ev.get("event_id"))
-                        continue
-                    etype_str = str.__str__(etype).strip()
-                    if etype_str == "uses":
-                        etype_str = "access"
-                    if etype_str not in STRUCTURAL_WRITE_PREDICATES:
-                        logger.warning(
-                            "rebuild: unsupported DirectEdgeDeleted predicate %r skipped "
-                            "(event_id=%s)", etype_str, ev.get("event_id"))
-                        continue
-                    validate_rel_type(etype_str)
-                    allowed_lbls = (*EPISTEMIC_LABELS, "Source")
-                    del_alias_props = (
-                        ("Event", "eventId"),
-                        ("Subject", "url"),
-                        ("Source", "url"),
-                    )
-                    raw_src_lbl = ev.get("source_label") or ev.get("src_label")
-                    raw_tgt_lbl = ev.get("target_label") or ev.get("tgt_label")
-                    src_lbl = str.__str__(raw_src_lbl) if isinstance(raw_src_lbl, str) and raw_src_lbl in allowed_lbls else None
-                    tgt_lbl = str.__str__(raw_tgt_lbl) if isinstance(raw_tgt_lbl, str) and raw_tgt_lbl in allowed_lbls else None
-
-                    def _del_resolve_gid(
-                        eid: str,
-                        pinned: str | None,
-                        _lbls=allowed_lbls,
-                        _aliases=del_alias_props,
-                    ) -> int | None:
-                        cand_lbls = (pinned,) if pinned else _lbls
-                        # Tier 1: canonical `id` across candidate labels BEFORE any alias.
-                        id_gids: set[int] = set()
-                        for _lbl in cand_lbls:
-                            rows = self.g.query(
-                                f"MATCH (p:{_lbl} {{id:$v}}) RETURN ID(p) LIMIT 2",
-                                params={"v": eid},
-                            ).result_set
-                            for r in rows or ():
-                                if r and r[0] is not None:
-                                    id_gids.add(int(r[0]))
-                        if len(id_gids) > 1:
-                            logger.warning(
-                                "rebuild: ambiguous DirectEdgeDeleted id %r skipped", eid
-                            )
-                            return None
-                        if len(id_gids) == 1:
-                            return next(iter(id_gids))
-
-                        # Tier 2: aliases only when no canonical `id` matches.
-                        alias_gids: set[int] = set()
-                        for _lbl, _prop in _aliases:
-                            if _lbl not in cand_lbls:
-                                continue
-                            rows = self.g.query(
-                                f"MATCH (p:{_lbl} {{{_prop}:$v}}) RETURN ID(p) LIMIT 2",
-                                params={"v": eid},
-                            ).result_set
-                            for r in rows or ():
-                                if r and r[0] is not None:
-                                    alias_gids.add(int(r[0]))
-                        if len(alias_gids) > 1:
-                            logger.warning(
-                                "rebuild: ambiguous DirectEdgeDeleted alias %r skipped", eid
-                            )
-                            return None
-                        return next(iter(alias_gids)) if len(alias_gids) == 1 else None
-
-                    aid = _del_resolve_gid(src, src_lbl)
-                    bid = _del_resolve_gid(tgt, tgt_lbl)
+                elif _kind in ("delete", "old_delete"):
+                    etype = pl["norm_rel"]
+                    validate_rel_type(etype)
+                    aid = _lookup_gid(pl.get("src_lookup"))
+                    bid = _lookup_gid(pl.get("tgt_lookup"))
                     if aid is not None and bid is not None:
                         self.g.query(
-                            f"MATCH (a)-[r:{etype_str}]->(b) "
+                            f"MATCH (a)-[r:{etype}]->(b) "
                             "WHERE ID(a) = $aid AND ID(b) = $bid "
                             "DELETE r",
                             params={"aid": aid, "bid": bid},
                         )
-                else:
-                    _replay_created_edge(_seq, _ev)
+                elif _kind == "repoint_delete_only_structural":
+                    etype = pl["norm_rel"]
+                    validate_rel_type(etype)
+                    src = pl["src"]
+                    if not _src_is_terminal(src):
+                        continue
+                    for tgt_logical in pl.get("tgt_ids") or ():
+                        rows = self.g.query(
+                            "MATCH (t:Point {id:$id}) RETURN ID(t)",
+                            params={"id": tgt_logical},
+                        ).result_set
+                        for r in rows or ():
+                            if not r or r[0] is None:
+                                continue
+                            tid = int(r[0])
+                            if (src, etype, tid) in replayed_at_terminal:
+                                continue
+                            self.g.query(
+                                f"MATCH (old:Point {{id:$old}})-[r:{etype}]->(t) "
+                                f"WHERE ID(t) = $tid DELETE r",
+                                params={"old": src, "tid": tid})
+                elif _kind == "repoint_structural":
+                    etype = pl["rel"]
+                    validate_rel_type(etype)
+                    src = pl["src"]
+                    tgt_raw = pl["tgt_raw"]
+                    resolve_label = pl["resolve_label"]
+                    scheme = pl.get("scheme")
+                    _allow_mint = bool(pl.get("create_allowed"))
+                    if scheme == "url":
+                        resolved = resolve_structural_target(
+                            self.g, resolve_label, tgt_raw, etype, by_url=True)
+                    elif scheme is not None:
+                        resolved = resolve_structural_target(
+                            self.g, resolve_label, tgt_raw, etype, by_id=True)
+                    else:
+                        resolved = resolve_structural_target(
+                            self.g, resolve_label, tgt_raw, etype,
+                            mint=_allow_mint)
+                    if resolved is None:
+                        if _src_is_terminal(src):
+                            delete_refused_structural_target(
+                                self.g, src, etype, tgt_raw,
+                                exempt_internals={
+                                    tid for s_, e_, tid in replayed_at_terminal
+                                    if s_ == src and e_ == etype})
+                        continue
+                    if not _src_is_terminal(src):
+                        continue
+                    if (src, etype, resolved["internal"]) not in replayed_at_terminal:
+                        self.g.query(
+                            f"MATCH (old:Point {{id:$old}})-[r:{etype}]->(t) "
+                            f"WHERE ID(t) = $tid DELETE r",
+                            params={"old": src, "tid": resolved["internal"]})
+                    if not pl.get("create_allowed"):
+                        continue
+                    key = (src, etype, resolved["internal"])
+                    if key in structural_seen:
+                        continue
+                    structural_seen.add(key)
+                    src_f = _final(src)
+                    if src_f == src:
+                        continue
+                    _dest = pl.get("dest")
+                    if not _dest:
+                        continue
+                    if (pl.get("resolve_label_kind") == "Point"
+                            and resolved.get("logical") == _dest):
+                        continue
+                    if (
+                        _hard_delete_suppresses(
+                            hard_delete_seqs, _dest, "Point", op.seq)
+                        or _hard_delete_suppresses(
+                            hard_delete_seqs,
+                            resolved.get("logical") or tgt_raw,
+                            pl.get("resolve_label_kind"),
+                            op.seq,
+                        )
+                    ):
+                        continue
+                    _carry = ""
+                    _params: dict[str, Any] = {
+                        "sid": _dest, "tid": resolved["internal"]}
+                    _transfer_attrs = pl.get("attrs") or {}
+                    if _transfer_attrs:
+                        _carry = " ON CREATE SET nr += $attrs"
+                        _params["attrs"] = _transfer_attrs
+                    self.g.query(
+                        f"MATCH (s:Point {{id:$sid}}), (t) WHERE ID(t) = $tid "
+                        f"MERGE (s)-[nr:{etype}]->(t){_carry}",
+                        params=_params)
+                elif _kind == "repoint_move":
+                    etype = pl["norm_rel"]
+                    validate_rel_type(etype)
+                    src_gid = _lookup_gid(pl.get("src_lookup"))
+                    tgt_gid = _lookup_gid(pl.get("tgt_lookup"))
+                    if src_gid is None or tgt_gid is None or src_gid == tgt_gid:
+                        continue
+                    self.g.query(
+                        f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
+                        f"MERGE (a)-[:{etype}]->(b)",
+                        params={"aid": src_gid, "bid": tgt_gid},
+                    )
+                    attrs = pl.get("attrs") or {}
+                    if attrs:
+                        self.g.query(
+                            f"MATCH (a)-[r:{etype}]->(b) "
+                            f"WHERE ID(a) = $aid AND ID(b) = $bid SET r += $attrs",
+                            params={"aid": src_gid, "bid": tgt_gid,
+                                    "attrs": attrs},
+                        )
 
         # ── #5380: replay the EP edge-message write-backs ─────────────
         # AFTER every edge-creating pass (pass-1a hoists operator edges;

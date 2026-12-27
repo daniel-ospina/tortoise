@@ -120,7 +120,7 @@ from tortoise.incident_kinds import (
     KIND_COHORT_CAP_UNENFORCEABLE,
     KIND_COHORT_COST_CAP,
 )
-from tortoise.quota import QuotaCheckError, QuotaExceededError, with_limit_contact
+from tortoise.quota import QuotaCheckError, QuotaExceededError, limit_refusal
 
 _logger = logging.getLogger("tortoise.cohort_cost")
 
@@ -535,16 +535,13 @@ def enforce_cohort_cost_cap(org: dict | None, *,
         # when to retry); the figures go to the internal sinks only — the
         # AlertStore incident and the server-side log.
         raise CohortCostCapExceeded(
-            # #5425: the hand-written "Contact us" this used to carry named no
-            # route. Route it through the shared seam so the customer gets the
-            # same reachable address every other ceiling offers — and so the
-            # derived guard can see it (a subclass raise site was invisible to
-            # a rule that matched CLASS NAMES only).
-            with_limit_contact(
+            # #7711: build the refusal through the factory so the #5425
+            # contact route is present by construction (never hand-appended).
+            str(limit_refusal(
                 f"Cohort LLM spend cap reached for this billing period. This "
                 f"request started no extraction and wrote no capture data — "
                 f"re-POST the same session after {period.end_iso} "
-                f"and it will extract normally."),
+                f"and it will extract normally.")),
             detail={
                 "cohort_since": resolved.since,
                 "cohort_size": len(ids),

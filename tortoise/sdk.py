@@ -15628,10 +15628,10 @@ def _raise_cache_fold_quota_exceeded(denial) -> None:
     unaddressable endpoint): skipping the cache there would drop the write
     while reporting success, which #13829 forbids.
     """
-    from .quota import QuotaExceededError, with_limit_contact
+    from .quota import limit_refusal
 
-    raise QuotaExceededError(
-        with_limit_contact(denial.detail),
+    raise limit_refusal(
+        denial.detail,
         resource=denial.dimension,
         used=(int(denial.used)
               if float(denial.used).is_integer()
@@ -20846,11 +20846,13 @@ class TortoiseSDK:
             payload = out_ev.get("payload")
             if isinstance(payload, dict):
                 clean_payload = strip_internal_ep_props(payload, visible_ids=_vis)
-                if isinstance(clean_payload.get("point"), dict):
-                    clean_payload = dict(clean_payload)
-                    clean_payload["point"] = strip_internal_ep_props(
-                        clean_payload["point"], visible_ids=_vis,
-                    )
+                for nested_key in ("point", "operator"):
+                    if isinstance(clean_payload.get(nested_key), dict):
+                        if clean_payload is payload:
+                            clean_payload = dict(clean_payload)
+                        clean_payload[nested_key] = strip_internal_ep_props(
+                            clean_payload[nested_key], visible_ids=_vis,
+                        )
                 out_ev["payload"] = clean_payload
             return out_ev
 
@@ -21685,6 +21687,7 @@ class TortoiseSDK:
 
     def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
+        _want_rel = "access" if edge_type == "uses" else edge_type
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
@@ -21694,49 +21697,35 @@ class TortoiseSDK:
                     "WHERE org_id = %s AND graph_id = %s "
                     "AND rel_type = %s AND src_key = %s "
                     "AND tgt_key = %s LIMIT 1",
-                    (org_id, graph_id, edge_type, src_id, tgt_id),
+                    (org_id, graph_id, _want_rel, src_id, tgt_id),
                 )
                 return bool(cur.fetchone())
         if (not getattr(self, "_event_log_path", None)
                 or not self._has_unprojected_jsonl_writes()):
             return False
-        import json as _json
-
-        src_b = src_id.encode("utf-8", errors="ignore")
-        tgt_b = tgt_id.encode("utf-8", errors="ignore")
-        exists = False
-        for raw_bytes in self._iter_journal_lines():
-            raw_b = raw_bytes.strip()
-            if not raw_b or (src_b not in raw_b and tgt_b not in raw_b):
+        snap = self._journal_truth_snapshot()
+        id_targets = snap.get("id_targets") or {}
+        alias_targets = snap.get("alias_targets") or {}
+        src_resolved = src_id in id_targets or src_id in alias_targets
+        src_typed = (id_targets[src_id] if src_id in id_targets
+                     else alias_targets.get(src_id, ()))
+        tgt_resolved = tgt_id in id_targets or tgt_id in alias_targets
+        tgt_typed = (id_targets[tgt_id] if tgt_id in id_targets
+                     else alias_targets.get(tgt_id, ()))
+        for ed in snap.get("edges") or ():
+            ed_rel = "access" if ed.get("rel") == "uses" else ed.get("rel")
+            if ed_rel != _want_rel:
                 continue
-            try:
-                ev = _json.loads(raw_b)
-            except Exception:  # noqa: BLE001, RUF100
-                continue
-            if not isinstance(ev, dict):
-                continue
-            etype = ev.get("type")
-            if (etype == "DirectEdgeCreated"
-                    and ev.get("edge_type") == edge_type
-                    and ev.get("src") == src_id
-                    and ev.get("tgt") == tgt_id):
-                exists = True
-            elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == edge_type:
-                if ev.get("delete_only"):
-                    if (ev.get("src") == src_id and ev.get("tgt") == tgt_id) or (
-                            ev.get("old_src") == src_id and ev.get("old_tgt") == tgt_id):
-                        exists = False
-                else:
-                    if ev.get("old_src") == src_id and ev.get("old_tgt") == tgt_id:
-                        exists = False
-                    if ev.get("src") == src_id and ev.get("tgt") == tgt_id:
-                        exists = True
-            elif (etype == "EntityMutated"
-                    and ev.get("op") == "delete"
-                    and ev.get("cache_tier") != "record_only"
-                    and ev.get("id") in (src_id, tgt_id)):
-                exists = False
-        return exists
+            if (
+                (ed.get("raw_src") == src_id
+                 or (ed.get("src_label"), ed.get("src")) in src_typed
+                 or (not src_resolved and ed.get("src") == src_id))
+                and (ed.get("raw_tgt") == tgt_id
+                     or (ed.get("tgt_label"), ed.get("tgt")) in tgt_typed
+                     or (not tgt_resolved and ed.get("tgt") == tgt_id))
+            ):
+                return True
+        return False
 
     # ── #16404: read-only truth-store decision / scenario hydration ──
 
@@ -21794,8 +21783,9 @@ class TortoiseSDK:
         """Fold the configured JSONL journal into a bounded read-only snapshot.
 
         Used only when Postgres is unarmed AND unprojected journal writes exist
-        (#16404). The fold mirrors the cache projection's node/edge shapes so the
-        scenario layer can read it through the same pure-props helpers.
+        (#16404). The fold delegates to the ONE deterministic kernel
+        (:func:`tortoise.journal_fold.fold_events`) so this truth snapshot and
+        the graph projection cannot drift.
 
         Inside :meth:`_truth_snapshot_scope` one fold is shared by every reader
         in that call; outside a scope it folds afresh on every call.
@@ -21806,271 +21796,38 @@ class TortoiseSDK:
             return holder["snapshot"]
         import json as _json
 
-        envelope = {
-            "event_id", "ts", "recorded_ts", "seq", "type", "initiated_by",
-            "projection_version", "actor_user_id", "recorded_by",
-            "_skos_inferred",
-        }
-        nodes: dict[str, dict] = {}
-        labels: dict[str, str] = {}
-        aliases: dict[str, str] = {}
-        edges: dict[tuple, dict] = {}
+        from .journal_fold import fold_events, snapshot_from_state
 
-        def _resolve(key):
-            if key in nodes:
-                return key
-            ck = aliases.get(key)
-            if ck in nodes:
-                return ck
-            return None
-
-        def _drop_node(nid: str) -> None:
-            ck = _resolve(nid)
-            drop_keys = {k for k, p in nodes.items()
-                         if k == nid or ck == k
-                         or p.get("id") == nid or p.get("eventId") == nid
-                         or p.get("url") == nid}
-            for k in drop_keys:
-                nodes.pop(k, None)
-                labels.pop(k, None)
-            for k, v in list(aliases.items()):
-                if k == nid or v in drop_keys:
-                    aliases.pop(k, None)
-            for ek, ed in list(edges.items()):
-                if (ed.get("src") in drop_keys or ed.get("tgt") in drop_keys
-                        or ed.get("src") == nid or ed.get("tgt") == nid):
-                    edges.pop(ek, None)
-
-        def _merge_node(nid: str, label: str, props: dict) -> dict:
-            cur = nodes.get(nid)
-            merged = {**cur, **props} if isinstance(cur, dict) else dict(props)
-            nodes[nid] = merged
-            labels[nid] = label
-            if label == "Event":
-                for alias in (merged.get("id"), merged.get("eventId")):
-                    if isinstance(alias, str) and alias:
-                        aliases[alias] = nid
-            else:
-                for alias in (merged.get("id"), merged.get("url")):
-                    if isinstance(alias, str) and alias:
-                        aliases.setdefault(alias, nid)
-            return merged
-
+        parsed_events: list[dict] = []
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
                 continue
             try:
-                ev = _json.loads(raw_b)
+                _parsed_ev = _json.loads(raw_b)
             except Exception:  # noqa: BLE001, RUF100
                 continue
-            if not isinstance(ev, dict):
-                continue
-            etype = ev.get("type")
-            if etype in ("PointAdded", "OperatorAdded",
-                         "PointPromoted", "OperatorPromoted"):
-                pt = ev.get("point")
-                if not isinstance(pt, dict):
-                    continue
-                pid = pt.get("id")
-                if not isinstance(pid, str) or not pid:
-                    continue
-                base = {k: v for k, v in pt.items() if k != "operator"}
-                merged = _merge_node(pid, "Point", base)
-                op_desc = (pt.get("operator")
-                           if isinstance(pt.get("operator"), dict) else None)
-                if op_desc:
-                    op_type = op_desc.get("op_type") or "IMPL"
-                    inputs = op_desc.get("inputs") or []
-                    is_real_op = (
-                        merged.get("is_operator") is True
-                        or merged.get("op_type") is not None)
-                    if is_real_op:
-                        rel = op_type
-                        if op_type == "coherence":
-                            rel = "IMPL"
-                        for idx, inp in enumerate(inputs):
-                            if not isinstance(inp, str) or not inp:
-                                continue
-                            key = (rel, pid, inp, idx)
-                            edges[key] = {
-                                "rel": rel, "src": pid, "tgt": inp,
-                                "src_label": "Point",
-                                "tgt_label": labels.get(_resolve(inp) or inp,
-                                                        "Point"),
-                                "idx": idx,
-                                "direction": merged.get("direction"),
-                                "weight": None,
-                                "label": merged.get("label"),
-                                "confidence": None,
-                            }
-                    elif (merged.get("mitigation_strength") is not None
-                            and inputs and isinstance(inputs[0], str)):
-                        op_id = inputs[0]
-                        key = ("mitigated_by", op_id, pid, 0)
-                        edges[key] = {
-                            "rel": "mitigated_by", "src": op_id, "tgt": pid,
-                            "src_label": "Point", "tgt_label": "Point",
-                            "idx": 0, "direction": None, "weight": None,
-                            "label": None, "confidence": None,
-                        }
-            elif etype in ("PointRevised", "OperatorAnnotated"):
-                pid = ev.get("id")
-                if isinstance(pid, str) and pid:
-                    ck = _resolve(pid)
-                    if ck is not None:
-                        cur = dict(nodes[ck])
-                        for k, v in ev.items():
-                            if k in envelope or k == "id":
-                                continue
-                            if k == "new_content":
-                                if v is not None:
-                                    cur["content"] = v
-                            elif (etype == "OperatorAnnotated"
-                                  and k in ("bias", "precision", "consistency",
-                                            "directness")):
-                                pref = f"annotator_{k}"
-                                if pref not in ev:
-                                    cur[pref] = v
-                            else:
-                                cur[k] = v
-                        nodes[ck] = cur
-            elif etype == "PointRetracted":
-                ck = _resolve(ev.get("id"))
-                if ck is not None:
-                    cur = dict(nodes[ck])
-                    cur["status"] = "retracted"
-                    if ev.get("valid_to") is not None:
-                        cur["validTo"] = ev["valid_to"]
-                    nodes[ck] = cur
-            elif etype == "PointSuperseded":
-                ck = _resolve(ev.get("id"))
-                if ck is not None:
-                    cur = dict(nodes[ck])
-                    cur["status"] = "superseded"
-                    cur["outdated"] = True
-                    nodes[ck] = cur
-            elif etype == "PointInvalidated":
-                ck = _resolve(ev.get("id"))
-                if ck is not None:
-                    cur = dict(nodes[ck])
-                    cur["outdated"] = True
-                    nodes[ck] = cur
-            elif etype == "PointsMerged":
-                for mid in ev.get("merge_ids") or ():
-                    if isinstance(mid, str):
-                        _drop_node(mid)
-            elif etype == "ObjectRegistered":
-                oid = ev.get("id")
-                if isinstance(oid, str) and oid:
-                    props = {k: v for k, v in ev.items()
-                             if k not in envelope and k != "id"}
-                    props["id"] = oid
-                    _merge_node(oid, "Object", props)
-            elif etype == "SubjectAdded":
-                sid = ev.get("id")
-                if isinstance(sid, str) and sid:
-                    props = {k: v for k, v in ev.items()
-                             if k not in envelope and k != "id"}
-                    props["id"] = sid
-                    _merge_node(sid, "Subject", props)
-            elif etype == "EventRecorded":
-                src_ev = (ev.get("event")
-                          if isinstance(ev.get("event"), dict) else ev)
-                eid = src_ev.get("id") or src_ev.get("eventId")
-                ev_id = src_ev.get("eventId") or eid
-                if isinstance(eid, str) or isinstance(ev_id, str):
-                    canonical = ev_id if isinstance(ev_id, str) else eid
-                    props = {k: v for k, v in src_ev.items()
-                             if k not in envelope}
-                    props["id"] = eid or canonical
-                    props["eventId"] = ev_id or canonical
-                    _merge_node(canonical, "Event", props)
-            elif etype in ("DocumentCreated", "SourceCreated"):
-                sid = ev.get("id") or ev.get("url")
-                if isinstance(sid, str) and sid:
-                    props = {k: v for k, v in ev.items()
-                             if k not in envelope}
-                    props.setdefault("id", sid)
-                    _merge_node(sid, "Source", props)
-            elif etype == "EntityMutated":
-                nid = ev.get("id")
-                if isinstance(nid, str) and nid:
-                    if ev.get("op") == "delete":
-                        if ev.get("cache_tier") != "record_only":
-                            _drop_node(nid)
-                    elif isinstance(ev.get("state"), dict):
-                        ck = _resolve(nid)
-                        if ck is not None:
-                            nodes[ck] = {**nodes[ck], **ev["state"]}
-            elif etype == "DirectEdgeCreated":
-                rel = ev.get("edge_type") or ev.get("rel_type")
-                src = ev.get("src")
-                tgt = ev.get("tgt")
-                if rel and isinstance(src, str) and isinstance(tgt, str):
-                    try:
-                        idx = int(ev.get("idx") or 0)
-                    except (TypeError, ValueError):
-                        idx = 0
-                    key = (rel, src, tgt, idx)
-                    src_ck = _resolve(src)
-                    tgt_ck = _resolve(tgt)
-                    edges[key] = {
-                        "rel": rel, "src": src, "tgt": tgt,
-                        "src_label": (ev.get("source_label")
-                                      or labels.get(src_ck, "Point")),
-                        "tgt_label": (ev.get("target_label")
-                                      or labels.get(tgt_ck, "Point")),
-                        "idx": idx,
-                        "direction": ev.get("direction"),
-                        "weight": ev.get("weight"),
-                        "label": ev.get("label"),
-                        "confidence": ev.get("confidence"),
-                    }
-            elif etype == "DirectEdgeRepoint":
-                rel = ev.get("edge_type")
-                if not rel:
-                    continue
-                if ev.get("delete_only"):
-                    for ek, ed in list(edges.items()):
-                        if ed.get("rel") == rel and (
-                                (ed.get("src") == ev.get("src")
-                                 and ed.get("tgt") == ev.get("tgt"))
-                                or (ed.get("src") == ev.get("old_src")
-                                    and ed.get("tgt") == ev.get("old_tgt"))):
-                            edges.pop(ek, None)
-                else:
-                    for ek, ed in list(edges.items()):
-                        if (ed.get("rel") == rel
-                                and ed.get("src") == ev.get("old_src")
-                                and ed.get("tgt") == ev.get("old_tgt")):
-                            edges.pop(ek, None)
-                    src = ev.get("src")
-                    tgt = ev.get("tgt")
-                    if isinstance(src, str) and isinstance(tgt, str):
-                        try:
-                            idx = int(ev.get("idx") or 0)
-                        except (TypeError, ValueError):
-                            idx = 0
-                        edges[(rel, src, tgt, idx)] = {
-                            "rel": rel, "src": src, "tgt": tgt,
-                            "src_label": ev.get("source_label") or "Point",
-                            "tgt_label": ev.get("target_label") or "Point",
-                            "idx": idx,
-                            "direction": ev.get("direction"),
-                            "weight": ev.get("weight"),
-                            "label": ev.get("label"),
-                            "confidence": ev.get("confidence"),
-                        }
-        snapshot = {
-            "nodes": nodes,
-            "labels": labels,
-            "aliases": aliases,
-            "edges": list(edges.values()),
-        }
+            if isinstance(_parsed_ev, dict):
+                parsed_events.append(_parsed_ev)
+        fold = fold_events(parsed_events)
+        snapshot = snapshot_from_state(fold)
         if holder is not None:
             holder["snapshot"] = snapshot
         return snapshot
+
+    @staticmethod
+    def _snapshot_endpoint_tokens(snap: dict) -> dict[tuple[str, str], set[str]]:
+        """Map a typed endpoint key back to every id/alias spelling callers use."""
+        out: dict[tuple[str, str], set[str]] = {}
+        for field in ("id_targets", "alias_targets"):
+            for tok, targets in (snap.get(field) or {}).items():
+                if not isinstance(tok, str) or not tok:
+                    continue
+                for tkey in targets or ():
+                    out.setdefault(tkey, set()).add(tok)
+        for tkey in list(out):
+            out[tkey].add(tkey[1])
+        return out
 
     def _record_decision_lookup(self, decision: str) -> dict | None:
         """Look up a decision Event (or retired decision Point) in the truth store."""
@@ -23034,101 +22791,19 @@ class TortoiseSDK:
         if (not getattr(self, "_event_log_path", None)
                 or not self._has_unprojected_jsonl_writes()):
             return []
-        import json as _json
-
+        snap = self._journal_truth_snapshot()
         mit_targets: list[str] = []
-        pt_states: dict[str, dict] = {}
-        for raw_bytes in self._iter_journal_lines():
-            raw_b = raw_bytes.strip()
-            if not raw_b:
+        for ed in snap.get("edges") or ():
+            if ed.get("rel") != "mitigated_by":
                 continue
-            try:
-                ev = _json.loads(raw_b)
-            except Exception:  # noqa: BLE001, RUF100
+            if ed.get("src") != op_id:
                 continue
-            if not isinstance(ev, dict):
-                continue
-            etype = ev.get("type")
-            if (etype == "DirectEdgeCreated"
-                    and ev.get("edge_type") == "mitigated_by"
-                    and ev.get("src") == op_id
-                    and isinstance(ev.get("tgt"), str)):
-                tgt = ev["tgt"]
-                if tgt not in mit_targets:
-                    mit_targets.append(tgt)
-            elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == "mitigated_by":
-                if ev.get("delete_only"):
-                    if ev.get("src") == op_id and ev.get("tgt") in mit_targets:
-                        mit_targets.remove(ev["tgt"])
-                    if ev.get("old_src") == op_id and ev.get("old_tgt") in mit_targets:
-                        mit_targets.remove(ev["old_tgt"])
-                else:
-                    if ev.get("old_src") == op_id and ev.get("old_tgt") in mit_targets:
-                        mit_targets.remove(ev["old_tgt"])
-                    if (ev.get("src") == op_id
-                            and isinstance(ev.get("tgt"), str)
-                            and ev["tgt"] not in mit_targets):
-                        mit_targets.append(ev["tgt"])
-            elif etype in ("PointAdded", "OperatorAdded",
-                           "PointPromoted", "OperatorPromoted"):
-                pt = ev.get("point")
-                if isinstance(pt, dict) and isinstance(pt.get("id"), str):
-                    pid = pt["id"]
-                    pt_states[pid] = {
-                        "status": pt.get("status"),
-                        "outdated": pt.get("outdated"),
-                        "isClosed": pt.get("isClosed"),
-                        "pipelineSlot": pt.get("pipelineSlot"),
-                        "content": pt.get("content"),
-                    }
-                    if (etype in ("OperatorAdded", "OperatorPromoted")
-                            and not pt.get("is_operator")
-                            and pt.get("mitigation_strength") is not None):
-                        _op_meta = pt.get("operator")
-                        _op_inputs = (
-                            _op_meta.get("inputs")
-                            if isinstance(_op_meta, dict) else None
-                        )
-                        if (isinstance(_op_inputs, (list, tuple))
-                                and op_id in _op_inputs
-                                and pid not in mit_targets):
-                            mit_targets.append(pid)
-            elif etype in ("PointRevised", "OperatorAnnotated"):
-                pid = ev.get("id")
-                if isinstance(pid, str) and pid in pt_states:
-                    for k in ("status", "outdated", "isClosed", "pipelineSlot"):
-                        if k in ev:
-                            pt_states[pid][k] = ev[k]
-                    if "new_content" in ev:
-                        pt_states[pid]["content"] = ev["new_content"]
-            elif etype == "PointRetracted":
-                pid = ev.get("id")
-                if isinstance(pid, str) and pid in pt_states:
-                    pt_states[pid]["status"] = "retracted"
-            elif etype == "PointSuperseded":
-                pid = ev.get("id")
-                if isinstance(pid, str) and pid in pt_states:
-                    pt_states[pid]["status"] = "superseded"
-                    pt_states[pid]["outdated"] = True
-            elif etype == "PointInvalidated":
-                pid = ev.get("id")
-                if isinstance(pid, str) and pid in pt_states:
-                    pt_states[pid]["outdated"] = True
-            elif etype == "PointsMerged":
-                for mid in ev.get("merge_ids") or ():
-                    pt_states.pop(mid, None)
-            elif etype == "EntityMutated":
-                nid = ev.get("id")
-                if isinstance(nid, str):
-                    if ev.get("op") == "delete":
-                        if ev.get("cache_tier") != "record_only":
-                            pt_states.pop(nid, None)
-                    elif nid in pt_states and isinstance(ev.get("state"), dict):
-                        for k in ("status", "outdated", "isClosed", "pipelineSlot"):
-                            if k in ev["state"]:
-                                pt_states[nid][k] = ev["state"][k]
+            tgt = ed.get("tgt")
+            if isinstance(tgt, str) and tgt not in mit_targets:
+                mit_targets.append(tgt)
+        typed_nodes = snap.get("typed_nodes") or {}
         for mid in mit_targets:
-            st = pt_states.get(mid)
+            st = typed_nodes.get(("Point", mid))
             if st is None:
                 continue
             if (target_content is not None
@@ -23347,30 +23022,26 @@ class TortoiseSDK:
                                   "direction", "op_type"):
                             if k in ev["state"]:
                                 op_nodes[nid][k] = ev["state"][k]
-            elif etype == "DirectEdgeCreated":
-                rel_type = ev.get("edge_type")
-                if rel_type in ("IMPL", "NAND"):
-                    src = ev.get("src")
-                    tgt = ev.get("tgt")
-                    if isinstance(src, str) and isinstance(tgt, str):
-                        bare_edges.add((src, tgt, rel_type))
-            elif etype == "DirectEdgeRepoint":
-                rel_type = ev.get("edge_type")
-                if rel_type in ("IMPL", "NAND"):
-                    src = ev.get("src")
-                    tgt = ev.get("tgt")
-                    old_src = ev.get("old_src")
-                    old_tgt = ev.get("old_tgt")
-                    if ev.get("delete_only"):
-                        if isinstance(src, str) and isinstance(tgt, str):
-                            bare_edges.discard((src, tgt, rel_type))
-                        if isinstance(old_src, str) and isinstance(old_tgt, str):
-                            bare_edges.discard((old_src, old_tgt, rel_type))
-                    else:
-                        if isinstance(old_src, str) and isinstance(old_tgt, str):
-                            bare_edges.discard((old_src, old_tgt, rel_type))
-                        if isinstance(src, str) and isinstance(tgt, str):
-                            bare_edges.add((src, tgt, rel_type))
+        # Direct IMPL/NAND edge state (creations, repoints, deletes,
+        # supersession, tombstones) comes from the ONE journal_fold snapshot;
+        # this reader does not re-fold edges.
+        snap = self._journal_truth_snapshot()
+        token_map = self._snapshot_endpoint_tokens(snap)
+        for ed in snap.get("edges") or ():
+            rel_type = ed.get("rel")
+            if rel_type not in ("IMPL", "NAND"):
+                continue
+            src = ed.get("src")
+            tgt = ed.get("tgt")
+            if not (isinstance(src, str) and isinstance(tgt, str)):
+                continue
+            src_toks = token_map.get(
+                (ed.get("src_label"), src), set()) or {src}
+            tgt_toks = token_map.get(
+                (ed.get("tgt_label"), tgt), set()) or {tgt}
+            for st in src_toks:
+                for tt in tgt_toks:
+                    bare_edges.add((st, tt, rel_type))
 
         rec_pop: dict[str, tuple[str | None, set[frozenset]]] = {}
         for oid, info in op_nodes.items():
@@ -23455,51 +23126,23 @@ class TortoiseSDK:
             return False
         if not force and not self._has_unprojected_jsonl_writes():
             return False
-        import json as _json
-
+        snap = self._journal_truth_snapshot()
+        token_map = self._snapshot_endpoint_tokens(snap)
         adj: dict[str, set[str]] = {}
-        for raw_bytes in self._iter_journal_lines():
-            if b"ownedBy" not in raw_bytes and (
-                    not adj or b"EntityMutated" not in raw_bytes):
+        for ed in snap.get("edges") or ():
+            if ed.get("rel") != "ownedBy":
                 continue
-            raw_b = raw_bytes.strip()
-            if not raw_b:
+            src = ed.get("src")
+            tgt = ed.get("tgt")
+            if not (isinstance(src, str) and isinstance(tgt, str)):
                 continue
-            try:
-                ev = _json.loads(raw_b)
-            except Exception:  # noqa: BLE001, RUF100
-                continue
-            if not isinstance(ev, dict):
-                continue
-            etype = ev.get("type")
-            if etype == "DirectEdgeCreated" and ev.get("edge_type") == "ownedBy":
-                src = ev.get("src")
-                tgt = ev.get("tgt")
-                if isinstance(src, str) and isinstance(tgt, str):
-                    adj.setdefault(src, set()).add(tgt)
-            elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == "ownedBy":
-                src = ev.get("src")
-                tgt = ev.get("tgt")
-                old_src = ev.get("old_src")
-                old_tgt = ev.get("old_tgt")
-                if ev.get("delete_only"):
-                    if isinstance(src, str) and src in adj and isinstance(tgt, str):
-                        adj[src].discard(tgt)
-                    if isinstance(old_src, str) and old_src in adj and isinstance(old_tgt, str):
-                        adj[old_src].discard(old_tgt)
-                else:
-                    if isinstance(old_src, str) and old_src in adj and isinstance(old_tgt, str):
-                        adj[old_src].discard(old_tgt)
-                    if isinstance(src, str) and isinstance(tgt, str):
-                        adj.setdefault(src, set()).add(tgt)
-            elif (etype == "EntityMutated"
-                    and ev.get("op") == "delete"
-                    and ev.get("cache_tier") != "record_only"):
-                nid = ev.get("id")
-                if isinstance(nid, str):
-                    adj.pop(nid, None)
-                    for targets_set in adj.values():
-                        targets_set.discard(nid)
+            src_toks = token_map.get(
+                (ed.get("src_label"), src), set()) or {src}
+            tgt_toks = token_map.get(
+                (ed.get("tgt_label"), tgt), set()) or {tgt}
+            for st in src_toks:
+                for tt in tgt_toks:
+                    adj.setdefault(st, set()).add(tt)
         if not adj:
             return False
         visited: set[str] = set(starts)
@@ -27522,9 +27165,9 @@ class TortoiseSDK:
         # COMPARED so `quota_refusal_payload`'s shape and the prose are the same
         # ones the protective arm produces (`_safe` -> `ERR_QUOTA`).
         if _cache_denial is not None and _record_committed is not True:
-            from .quota import QuotaExceededError, with_limit_contact
-            raise QuotaExceededError(
-                with_limit_contact(_cache_denial.detail),
+            from .quota import limit_refusal
+            raise limit_refusal(
+                _cache_denial.detail,
                 resource=_cache_denial.dimension,
                 used=(int(_cache_denial.used)
                       if float(_cache_denial.used).is_integer()
@@ -28457,6 +28100,8 @@ class TortoiseSDK:
                 "stats": {},
                 "warnings": [],
                 "capture_redactions": 0,
+                "held": [],
+                "resolution_held": [],
                 # #15138: the block is ALWAYS present on every receipt this
                 # lane can return, and this gate produced nothing — which is
                 # the `empty` reading, not a missing measurement.
@@ -28530,6 +28175,8 @@ class TortoiseSDK:
                 # distinguishable from 'this lane never ran the control'")
                 # has to hold on every receipt this lane can return.
                 "capture_redactions": 0,
+                "held": [],
+                "resolution_held": [],
                 # #15138: same always-present block, same `empty` reading.
                 "filing": _capture_filing_block(None, session_id, [], {}),
                 # Deliberately NO report_url on this gate (review second-
@@ -29404,6 +29051,10 @@ class TortoiseSDK:
             # nothing matched) so "we checked and found nothing" is
             # distinguishable from "this lane never ran the control".
             "capture_redactions": _capture_redactions,
+            # #11713: the capture's held entities + resolver hold population —
+            # separate from `warnings`, always present (empty when none).
+            "held": list(meta.get("held") or []),
+            "resolution_held": list(meta.get("resolution_held") or []),
         }
         # #15138 (owner's second ask, 2026-12-04): FILING QUALITY — what this
         # ingest actually produced, and whether the extractor wired it. Read
@@ -30600,7 +30251,31 @@ class TortoiseSDK:
         }
         _event_content_names.discard("")
         _event_folds = _endpoint_fold_index(_event_content_names)
-        for e in payload.get("entities", []) or []:
+        # #11713: a classification that conflicts with an existing same-name
+        # node (or with a sibling classification of another kind in THIS
+        # payload) is HELD — the SDK must never register two supplied
+        # classifications on one id, nor choose the type by payload order.
+        from tortoise.entity_identity import kind_conflict_holds as _kind_conflict_holds
+        from tortoise.extractor_v2 import HOLD_VETOED as _HOLD_VETOED
+
+        _payload_entities = payload.get("entities", []) or []
+        _kind_refs: list[dict | None] = []
+        for _ent in _payload_entities:
+            if not isinstance(_ent, dict):
+                _kind_refs.append(None)
+                continue
+            _en = str(_ent.get("name", "")).strip()
+            if not _en:
+                _kind_refs.append(None)
+                continue
+            _erk = _payload_entity_kind(_ent) or ""
+            _kind_refs.append({
+                "name": _en, "kind": _erk,
+                "label": "Subject" if is_subject_kind(_erk) else "Object",
+            })
+        _kind_holds_by_index = _kind_conflict_holds(proj.g, _kind_refs)
+        entity_kind_holds: list[dict] = []
+        for _ent_i, e in enumerate(_payload_entities):
             name = str(e.get("name", "")).strip()
             if not name:
                 continue
@@ -30609,6 +30284,29 @@ class TortoiseSDK:
             # family-fallback sentinel is dropped.
             _ekind = _payload_entity_kind(e)
             _is_subject = is_subject_kind(_ekind or "")
+            _kind_conflict = _kind_holds_by_index.get(_ent_i)
+            if _kind_conflict is not None:
+                _exc = (_kind_conflict.get("existing") or [{}])[0]
+                _hold_rec = {
+                    "kind": "entity",
+                    "content": name,
+                    "ref": name,
+                    "where": f"entity '{name}'",
+                    "session_ref": session_id,
+                    "reason": _HOLD_VETOED,
+                    "vetoes": ["kind_conflict"],
+                    "persisted": False,
+                    "key": f"entity\0{name}\0{_kind_conflict.get('kind')}",
+                    "conflict": _kind_conflict,
+                }
+                entity_kind_holds.append(_hold_rec)
+                warnings.append(
+                    f"entity '{name[:60]}' declared as "
+                    f"{_kind_conflict.get('kind')!r} conflicts with a same-name "
+                    "entity of another kind "
+                    f"({_exc.get('kind') or ', '.join(_kind_conflict.get('sibling_kinds') or ())!r}) "
+                    "— HELD, not reclassified or split (#11713)")
+                continue
             # Any matching Event rules out a duplicate meeting Object.
             # Only attaching attendance requires choosing a unique Event.
             if (_event_folds and _ekind and not _is_subject
@@ -31908,6 +31606,25 @@ class TortoiseSDK:
         # never a silent extracted: 0.
         if not errors and not extracted:
             warnings.append("LLM extraction produced no points")
+        _stats_out = _capture_stats_with_step_witness(out, len(extracted))
+        _error_census_out = dict(out.get("error_census") or {})
+        if entity_kind_holds:
+            # #11713: the write-door holds are part of the run's hold census —
+            # the same fields execute_embed publishes, not a second vocabulary.
+            _stats_out["held_entities"] = (
+                int(_stats_out.get("held_entities") or 0)
+                + sum(1 for _h in entity_kind_holds
+                      if _h.get("kind") == "entity"))
+            _stats_out["held"] = (
+                int(_stats_out.get("held") or 0)
+                + len({_h.get("key") for _h in entity_kind_holds}))
+            _held_reasons = dict(_stats_out.get("held_reasons") or {})
+            for _h in entity_kind_holds:
+                _why = str(_h.get("reason") or "vetoed")
+                _held_reasons[_why] = int(_held_reasons.get(_why, 0)) + 1
+            _stats_out["held_reasons"] = _held_reasons
+            _error_census_out["entity_identity_held"] = max(
+                int(_error_census_out.get("entity_identity_held") or 0), 1)
         meta = {
             # #1530 D8: the routing surface — which adapter ran, whether
             # failover was used, and the v2 pipeline's errors/warnings for
@@ -31921,6 +31638,12 @@ class TortoiseSDK:
             "failover_used": bool(getattr(model, "failover_used", False)),
             "errors": errors,
             "warnings": warnings,
+            # #11713: the hold output, separate from the warning: every held
+            # entity (resolver holds + write-door kind-conflict holds) and the
+            # resolver's own non-empty hold population, so a receipt never
+            # reports zero held entities for a run that held some.
+            "held": list(out.get("held") or []) + list(entity_kind_holds),
+            "resolution_held": list(out.get("resolution_held") or []),
             "mode": "error" if errors else "v2",
             # #4936: ids of the IMPL/NAND operator Points this capture CREATED
             # (``apply_payload_operators`` return) — the capture's provenance
@@ -31935,11 +31658,11 @@ class TortoiseSDK:
             # eval lane already surfaces it via ingest_v2; the product
             # lane dropped it here. error_census is a TOP-LEVEL out key
             # (sibling of stats) — folded separately when needed.
-            "stats": _capture_stats_with_step_witness(out, len(extracted)),
+            "stats": _stats_out,
             # #2335 WI-1a: error_census is a TOP-LEVEL extractor key
             # (sibling of stats) — folded alongside so the observation leg
             # and diagnostics can read it from the meta contract.
-            "error_census": out.get("error_census") or {},
+            "error_census": _error_census_out,
             # #5516: this capture's write-time source-change notices — the
             # capture RECEIPT is the write result its caller sees.
             "source_change_notices": source_change_notices,
@@ -75017,9 +74740,10 @@ class TortoiseSDK:
                 params={"tid": org_id},
             ).result_set[0][0]
             if count >= max_users:
-                from tortoise.quota import with_limit_contact  # #5425
-                raise ControlPlaneError(with_limit_contact(
-                    f"Team at max users ({max_users}). Upgrade to add more."))
+                from tortoise.quota import limit_refusal  # #7711
+                raise ControlPlaneError(str(limit_refusal(
+                    f"Team at max users ({max_users}). Upgrade to add more.",
+                    resource="users")))
 
         mid = ulid()
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
@@ -75665,11 +75389,12 @@ class TortoiseSDK:
             # A private HTTP-layer exception must never escape a public SDK method as
             # itself; a cap refusal is a control-plane answer, in the same class the
             # registry arm raises when the org is missing.
-            from tortoise.quota import with_limit_contact  # #5425
-            raise ControlPlaneError(with_limit_contact(
+            from tortoise.quota import limit_refusal  # #7711
+            raise ControlPlaneError(str(limit_refusal(
                 f"Team {org_id!r} is at its API-key cap (max_api_keys), so nothing was "
                 "minted. Rotate: mint the replacement first, then revoke the old "
-                "credential (row 36) — revoking frees the slot.")) from exc
+                "credential (row 36) — revoking frees the slot.",
+                resource="api_keys"))) from exc
         return {
             "id": minted["id"],
             "key_prefix": minted["key_prefix"],
@@ -92017,7 +91742,9 @@ class TortoiseSDK:
         deliberately a keyword on this method rather than a second method name:
         an interception by name (`sdk.get_entity` patched to fail a read) is
         how the internal-reader tests pin those arms, and their contract says
-        the interception must work `regardless of how it is spelled`.
+        the interception must work `regardless of how it is spelled`. Under an
+        active caller-visibility scope the cache-only arm applies the same
+        hidden-id / operator-endpoint gate as the served read (#16685).
 
         ⛔ **ON AN ARMED DEPLOYMENT, ``{}`` IS NOT REACHABLE FROM THIS DOOR FOR A
         NAMED ID — EVERY ABSENT *NAME* ANSWERS THE TRUTHY ``not-hot`` SHAPE.**
@@ -92073,8 +91800,60 @@ class TortoiseSDK:
         mode).
         """
         if cache_only:
-            return self._get_entity(id_val)
+            from .ep_visibility import is_internal_entity_read, resolve_visible_ids
+
+            if is_internal_entity_read():
+                return self._get_entity(id_val)
+            _vis = resolve_visible_ids()
+            if _vis is None:
+                return self._get_entity(id_val)
+            out = self._get_entity(id_val)
+            if not out:
+                return out
+            if not self._entity_visible_to_scope(id_val, out, _vis):
+                return {}
+            return out
         return self._get_entity_served(id_val)
+
+    def _entity_visible_to_scope(
+        self,
+        id_val: str,
+        payload: dict,
+        vis: frozenset[str] | None,
+    ) -> bool:
+        """Fail-closed caller-visibility gate for a by-id entity payload.
+
+        Shared by the served read and the ``cache_only=True`` accessor (#16685)
+        so the hidden-id and operator-endpoint checks cannot drift apart.
+        """
+        from .ep_visibility import is_id_visible, operator_visible_endpoints
+
+        if vis is None:
+            return True
+        cand_ids = [
+            v for v in (
+                payload.get("id"),
+                payload.get("eventId"),
+                payload.get("url"),
+            )
+            if isinstance(v, str) and v
+        ]
+        if cand_ids:
+            if not any(is_id_visible(cid, vis) for cid in cand_ids):
+                return False
+        elif not is_id_visible(id_val, vis):
+            return False
+        if bool(payload.get("is_operator") or payload.get("op_type")):
+            op_id = payload.get("id") or id_val
+            try:
+                ops_with_hidden, _ = operator_visible_endpoints(
+                    self._get_proj().g, [op_id], vis,
+                )
+            except Exception:
+                return False
+            if op_id in ops_with_hidden:
+                return False
+        return True
 
     def _get_entity_served(self, id_val: str) -> dict:
         """The caller-facing by-id entity read, with the record seam applied.
@@ -92092,8 +91871,6 @@ class TortoiseSDK:
         reader and the cache path cannot drift from the unarmed one.
         """
         from .ep_visibility import (
-            is_id_visible,
-            operator_visible_endpoints,
             resolve_visible_ids,
             strip_internal_ep_props,
         )
@@ -92118,32 +91895,7 @@ class TortoiseSDK:
         _vis = resolve_visible_ids()
 
         def _payload_visible(payload: dict) -> bool:
-            if _vis is None:
-                return True
-            cand_ids = [
-                v for v in (
-                    payload.get("id"),
-                    payload.get("eventId"),
-                    payload.get("url"),
-                )
-                if isinstance(v, str) and v
-            ]
-            if cand_ids:
-                if not any(is_id_visible(cid, _vis) for cid in cand_ids):
-                    return False
-            elif not is_id_visible(id_val, _vis):
-                return False
-            if bool(payload.get("is_operator") or payload.get("op_type")):
-                op_id = payload.get("id") or id_val
-                try:
-                    ops_with_hidden, _ = operator_visible_endpoints(
-                        self._get_proj().g, [op_id], _vis,
-                    )
-                except Exception:
-                    return False
-                if op_id in ops_with_hidden:
-                    return False
-            return True
+            return self._entity_visible_to_scope(id_val, payload, _vis)
 
         mode = serve_mode()
         if mode == MODE_OFF:
@@ -93783,11 +93535,12 @@ class TortoiseSDK:
 
             from datetime import datetime
 
+            from tortoise.document_ingest import source_turn_from_text
             from tortoise.extractor_v2 import build_master_list
             master = build_master_list(self)
             doc_session_id = f"doc:{doc_hash[:16]}"
             extracted, meta = self._extract_session_v2(
-                [{"role": "user", "content": scrubbed_text}],
+                [source_turn_from_text(scrubbed_text, source_id=effective_url)],
                 session_id=doc_session_id,
                 now=datetime.now(UTC).isoformat(),
                 master=master,
@@ -93938,8 +93691,8 @@ class TortoiseSDK:
             `contentHash` idempotency, and extracted into Points + IMPL/NAND
             operators with `extractedFrom` provenance.
           * `content_base64=` + `filename=` — the file's BYTES, base64-encoded.
-            The name selects the pipeline: `.csv`/`.tsv`/`.xlsx` take the
-            two-layer TABULAR route (Slice 3 — the spreadsheet is registered as
+            The name selects the pipeline: `.csv`/`.tsv`/`.xlsx`/`.xls`/
+            `.xlsm`/`.xlsb`/`.ods` take the two-layer TABULAR route (Slice 3 — the spreadsheet is registered as
             a `:Source` carrying its structure and only a bounded brief reaches
             the extractor, so a 1,000-row model yields a handful of Points
             rather than one per row); anything else goes through the #14718
@@ -93984,9 +93737,9 @@ class TortoiseSDK:
             if not filename:
                 raise ValueError(
                     "ingest_knowledge: `content_base64=` needs `filename=` — the "
-                    "filename is what selects the parser (.csv, .tsv, .xlsx for "
-                    "spreadsheets; .pdf, .docx, .html or any text file for "
-                    "documents)")
+                    "filename is what selects the parser (.csv/.tsv/.xlsx/.xls/"
+                    ".xlsm/.xlsb/.ods for spreadsheets; .pdf, .docx, .html, "
+                    ".vtt/.srt transcripts or any text file for documents)")
             from tortoise.tabular_ingest import (
                 is_tabular_filename as _is_tabular,
             )
@@ -94055,8 +93808,8 @@ class TortoiseSDK:
             # silently ignored — the dropped-argument shape this door refuses.
             raise ValueError(
                 "ingest_knowledge: `filename=` needs the payload it describes — "
-                "pass `content_base64=` (binary/base64: .csv/.tsv/.xlsx/.pdf/"
-                ".docx/.html), `url=` (public document URL), or `text=` "
+                "pass `content_base64=` (binary/base64: .csv/.tsv/.xlsx/.xls/"
+                ".xlsm/.xlsb/.ods/.pdf/.docx/.html/.vtt/.srt), `url=` (public document URL), or `text=` "
                 "(inline CSV table)")
         if items is not None:
             out = self._checkpoint(items, agent_name=agent_name, threshold=threshold)
@@ -94165,14 +93918,18 @@ class TortoiseSDK:
                                         mime_type=mime_type)
         text = require_ingestible_text(
             parsed, source=f"document {filename!r}" if filename else "document")
+        from tortoise.doc_parser import FORMAT_SRT, FORMAT_VTT
+        is_transcript = parsed.format in (FORMAT_VTT, FORMAT_SRT)
         result = self._ingest_document_text(
             text,
             title=(title or filename),
             source_url=source_url,
-            # `sourceKind` is set-on-create only, so the inherited "document"
-            # default is the honest one for a parsed file; a caller that named
-            # its own kind keeps it.
-            source_kind=(source_kind or "document"),
+            # `sourceKind` is set-on-create only: transcripts register under the
+            # meeting-transcript kind (neutral tier, #2726) and keep the
+            # document genre axis; a caller that named its own kind keeps it.
+            source_kind=(source_kind or ("meeting_transcript" if is_transcript
+                                        else "document")),
+            document_kind=("transcript" if is_transcript else None),
             date=date,
             domain=domain,
         )
@@ -94239,11 +93996,15 @@ class TortoiseSDK:
             mime_type=fetched.content_type)
         text = require_ingestible_text(
             parsed, source=f"document from {scrubbed_url}")
+        from tortoise.doc_parser import FORMAT_SRT, FORMAT_VTT
+        is_transcript = parsed.format in (FORMAT_VTT, FORMAT_SRT)
         result = self._ingest_document_text(
             text,
             title=(title or hint_name or scrubbed_url),
             source_url=(source_url or scrubbed_url),
-            source_kind=(source_kind or "document"),
+            source_kind=(source_kind or ("meeting_transcript" if is_transcript
+                                        else "document")),
+            document_kind=("transcript" if is_transcript else None),
             date=date,
             domain=domain,
         )

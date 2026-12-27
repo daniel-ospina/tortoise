@@ -434,6 +434,18 @@ def test_provider_receipt_reaches_dispatch_jev_spend_row():
         f"the seam's provider must reach stats['jev']['provider'] — got {jev}")
     assert jev["calls"] >= 1
 
+    # …and the roll-up prices/attributes that rung under the real route.
+    from tortoise.extractor_v2 import _empty_llm_stats, rollup_dispatch_spend
+
+    llm = _empty_llm_stats()
+    rollup_dispatch_spend(llm, result["stats"])
+    bucket = llm["by_stage"]["dispatch_jev"]["hindsight"]["hs-decide-1-flash"]
+    assert bucket["calls"] == jev["calls"]
+    # The route has no committed PRICING_MAP row: the calls stay honest unpriced.
+    assert llm["calls_priced_from_table"] == 0
+    assert llm["calls_without_cost"] == jev["calls"]
+    assert llm["cost_complete"] is False
+
 
 def test_listwise_rank_then_ordered_score_cut_has_no_none_option():
     requests: list[dict] = []

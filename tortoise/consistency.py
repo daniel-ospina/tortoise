@@ -68,6 +68,16 @@ from .cache_projection import (
 from .cypher_guard import tolerates_altered_numbers
 from .exceptions import UnrepresentableNumberError
 
+# #17536: normalisation and the direct-edge reference fold have ONE home —
+# the deterministic fold kernel. Every `_fold_journal*` leg normalises through
+# it so the reference fold cannot disagree with the truth snapshot or rebuild.
+from .journal_fold import (
+    fold_events as _fold_journal_kernel,
+)
+from .journal_fold import (
+    normalize_event as _norm,
+)
+
 # #10524 review ISSUE 3 (P3): ONE declaration for "what an absent status
 # reports", never a hand-rolled ``or "live"`` copy. `live` imports nothing, so
 # this cannot cycle.
@@ -89,7 +99,6 @@ from .projection import (
     _hard_deleted_any,
     _journal_forward_reference,
     _load_prewipe_snapshot,
-    _norm,
     _object_hard_deleted_ids,
     _object_supersede_miss_detail,
     _promotion_point_with_operator,
@@ -139,6 +148,17 @@ from .projection.nonfolded import (  # #3585 — R8/R9 fail-closed set
     refused_events,
 )
 from .stored_form import narrow_to_stored_width
+
+
+def _fold_journal_direct_edges(events: list[dict]):
+    """Reference fold for direct edges — the ONE ``journal_fold`` kernel (#17536).
+
+    ``sdk._journal_truth_snapshot``, ``projection.rebuild_all``'s replay plan
+    and this reference leg all read the same folded state, so
+    ``snapshot == rebuild == reference-fold`` holds by construction instead of
+    by three hand-maintained copies.
+    """
+    return _fold_journal_kernel(events)
 
 logger = logging.getLogger(__name__)
 
@@ -4562,6 +4582,7 @@ def check_consistency(log_path: str, projection, *,
         # and outside the block its `record_non_folded` calls would be no-ops.
         journal_entities, entity_deleted, entity_ambiguous = (
             _fold_journal_entities(events))
+        journal_direct_edges = _fold_journal_direct_edges(events)
     non_folded = list(_nf_entries)
     non_folded_refused = refused_events(non_folded)
 
@@ -4833,6 +4854,9 @@ def check_consistency(log_path: str, projection, *,
         "skos_ok": skos_ok,
         "divergent_skos": skos_mismatches,
         "divergent_skos_count": skos_divergent_count,
+        # #17536: the folded reference edge set size (same kernel as snapshot
+        # and rebuild — additive observability field).
+        "journal_folded_edges": len(journal_direct_edges.edges),
         # #3585 review: the bounds are REPORTED, not silent. `…ambiguous` names
         # the Objects the ambiguity rule excluded (so `ok` states what it did
         # not compare), and `…bounds` states the direction and the compared

@@ -25,8 +25,11 @@ concurrency:
 
 jobs:
   record-backup:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Supabase direct host (db.<ref>.supabase.co:5432) is IPv6-only, and
+    # GitHub-hosted Azure ubuntu-latest lacks outbound IPv6 (#11193). This
+    # workflow is workflow_dispatch-only (no fork-PR surface).
+    runs-on: [self-hosted, self-hosted-x64]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,15 +39,34 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install PostgreSQL 17 client tools
+      - name: Ensure PostgreSQL 17 client tools (no sudo on self-hosted runners)
+        if: inputs.mode != 'verify-dsn'
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-common ca-certificates curl
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y -qq postgresql-client-17
-          pg_dump --version
-          pg_restore --version
+          if command -v pg_dump >/dev/null 2>&1 && pg_dump --version | grep -qE ' 17\.'; then
+            pg_dump --version
+            pg_restore --version
+            exit 0
+          fi
+          docker pull -q pgvector/pgvector:pg17 >/dev/null
+          SHIM_DIR="${RUNNER_TEMP}/pg17-bin"
+          mkdir -p "$SHIM_DIR"
+          for tool in pg_dump pg_restore psql; do
+            {
+              printf "%s\n" "#!/usr/bin/env bash"
+              printf "%s\n" "set -euo pipefail"
+              printf "%s\n" "# Forward PG* via bare -e NAME so credentials never appear in docker argv."
+              printf "exec docker run --rm -i --network host -v %q:%q -v \"\$PWD:\$PWD\" -w \"\$PWD\" %s\n" "$RUNNER_TEMP" "$RUNNER_TEMP" "\\"
+              printf "%s\n" "  -e PGHOST -e PGHOSTADDR -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE \\"
+              printf "%s\n" "  -e PGSSLMODE -e PGSSLCERT -e PGSSLKEY -e PGSSLROOTCERT -e PGSSLCRL \\"
+              printf "%s\n" "  -e PGCONNECT_TIMEOUT -e PGOPTIONS \\"
+              printf "  pgvector/pgvector:pg17 %s \"\$@\"\n" "$tool"
+            } > "${SHIM_DIR}/${tool}"
+            chmod +x "${SHIM_DIR}/${tool}"
+          done
+          echo "$SHIM_DIR" >> "$GITHUB_PATH"
+          "${SHIM_DIR}/pg_dump" --version
+          "${SHIM_DIR}/pg_restore" --version
 
       - name: Install Tortoise backup dependencies
         run: |
@@ -143,7 +165,11 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           set -euo pipefail
-          python -m tortoise record-backup
+          # Workdir under RUNNER_TEMP so the container can see the dump even when
+          # the self-hosted runner has a private /tmp (PrivateTmp=yes, #15267).
+          trap 'rm -rf "$RUNNER_TEMP/record-backup-work" 2>/dev/null || true' EXIT
+          mkdir -p "$RUNNER_TEMP/record-backup-work"
+          python -m tortoise record-backup --workdir "$RUNNER_TEMP/record-backup-work"
 
       - name: Run record-backup with disposable PostgreSQL 17 restore drill
         if: inputs.mode == 'backup-and-drill'
@@ -158,25 +184,40 @@ jobs:
           set -euo pipefail
           CID="record-drill-pg17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           PG_PW="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+          HNSW_RESTORE_SQL="$RUNNER_TEMP/record-drill-hnsw-indexes.sql"
           cleanup() {
             docker rm -f "$CID" >/dev/null 2>&1 || true
+            rm -rf "$RUNNER_TEMP/record-backup-work" "$HNSW_RESTORE_SQL" 2>/dev/null || true
           }
           trap cleanup EXIT
 
+          # Disposable drill target tuned for bulk COPY + post-load HNSW builds
+          # (no durability needed for a throwaway scratch container).
           docker run -d --name "$CID" \
+            --shm-size=2g \
             -e "POSTGRES_PASSWORD=$PG_PW" \
             -e "POSTGRES_DB=record_drill" \
             -p "127.0.0.1::5432" \
-            pgvector/pgvector:pg17 >/dev/null
+            pgvector/pgvector:pg17 \
+            -c shared_buffers=2GB \
+            -c maintenance_work_mem=1GB \
+            -c work_mem=64MB \
+            -c max_wal_size=8GB \
+            -c checkpoint_timeout=30min \
+            -c synchronous_commit=off \
+            -c fsync=off \
+            -c full_page_writes=off \
+            -c autovacuum=off \
+            -c max_parallel_maintenance_workers=4 >/dev/null
 
           PORT="$(docker port "$CID" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
           for _ in $(seq 1 60); do
-            if docker exec "$CID" pg_isready -U postgres -d record_drill >/dev/null 2>&1; then
+            if docker exec "$CID" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d record_drill >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
-          docker exec "$CID" pg_isready -U postgres -d record_drill >/dev/null
+          docker exec "$CID" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d record_drill
 
           # The migrations assume the Supabase platform's roles, `auth` and
           # `storage` schemas; a bare Postgres has none of them.
@@ -226,4 +267,42 @@ jobs:
                   sys.exit(1)
           PY
 
-          python -m tortoise record-backup --reset-scratch
+          # Defer HNSW vector index maintenance until after bulk COPY; all PK,
+          # unique, FK, check constraints, and triggers stay active during restore.
+          docker exec "$CID" psql -U postgres -d record_drill -Atq -c "
+            SELECT pg_get_indexdef(i.indexrelid) || ';'
+            FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_am am ON am.oid = c.relam
+            WHERE n.nspname = 'public' AND am.amname = 'hnsw'
+            ORDER BY c.relname;
+          " > "$HNSW_RESTORE_SQL"
+          HNSW_COUNT="$(wc -l < "$HNSW_RESTORE_SQL" | tr -d ' ')"
+          echo "Deferring ${HNSW_COUNT} HNSW index(es) until after pg_restore bulk load"
+          test "$HNSW_COUNT" -ge 1
+          DROP_SQL="$(docker exec "$CID" psql -U postgres -d record_drill -Atq -c "
+            SELECT 'DROP INDEX public.' || quote_ident(c.relname) || ';'
+            FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_am am ON am.oid = c.relam
+            WHERE n.nspname = 'public' AND am.amname = 'hnsw'
+            ORDER BY c.relname;
+          ")"
+          printf "%s\n" "$DROP_SQL" | docker exec -i "$CID" psql -U postgres -d record_drill -v ON_ERROR_STOP=1 -q
+
+          mkdir -p "$RUNNER_TEMP/record-backup-work"
+          python -m tortoise record-backup --reset-scratch --workdir "$RUNNER_TEMP/record-backup-work"
+
+          docker exec -i "$CID" psql -U postgres -d record_drill -v ON_ERROR_STOP=1 -q < "$HNSW_RESTORE_SQL"
+          HNSW_VALID="$(docker exec "$CID" psql -U postgres -d record_drill -Atq -c "
+            SELECT count(*) || ',' || count(*) FILTER (WHERE i.indisvalid)
+            FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_am am ON am.oid = c.relam
+            WHERE n.nspname = 'public' AND am.amname = 'hnsw';
+          ")"
+          echo "Rebuilt HNSW indexes (total,valid): ${HNSW_VALID}"
+          test "$HNSW_VALID" = "${HNSW_COUNT},${HNSW_COUNT}"
