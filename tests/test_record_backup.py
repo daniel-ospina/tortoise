@@ -3209,3 +3209,8 @@ def test_record_backup_workflow_uses_ipv6_capable_self_hosted_runner():
     assert list(on_block.keys()) == ["workflow_dispatch"], on_block
     job = data["jobs"]["record-backup"]
     assert job["runs-on"] == ["self-hosted", "self-hosted-x64"], job["runs-on"]
+    drill = next(
+        st for st in job["steps"]
+        if "disposable PostgreSQL 17 restore drill" in st.get("name", "")
+    )
+    assert "pg_isready -h 127.0.0.1 -p 5432" in drill["run"], drill["run"]

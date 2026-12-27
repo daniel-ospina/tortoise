@@ -193,12 +193,12 @@ jobs:
 
           PORT="$(docker port "$CID" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
           for _ in $(seq 1 60); do
-            if docker exec "$CID" pg_isready -U postgres -d record_drill >/dev/null 2>&1; then
+            if docker exec "$CID" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d record_drill >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
-          docker exec "$CID" pg_isready -U postgres -d record_drill >/dev/null
+          docker exec "$CID" pg_isready -h 127.0.0.1 -p 5432 -U postgres -d record_drill
 
           # The migrations assume the Supabase platform's roles, `auth` and
           # `storage` schemas; a bare Postgres has none of them.
