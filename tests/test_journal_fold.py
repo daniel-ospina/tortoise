@@ -1,0 +1,198 @@
+"""Direct tests for the ONE journal fold kernel (#17536)."""
+from __future__ import annotations
+
+import itertools
+import json
+
+from tortoise.journal_fold import fold_events, snapshot_from_state
+
+
+def _pt(pid, **extra):
+    return {
+        "type": "PointAdded", "event_id": f"pt-{pid}-{len(extra)}",
+        "point": {"id": pid, "content": pid, "pointKind": "statement",
+                  "status": "live", **extra},
+    }
+
+
+def test_fold_is_pure_and_incarnation_keyed():
+    events = [
+        _pt("b"),
+        _pt("a"),
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+        _pt("c"),
+        _pt("a", content="reborn"),
+        {"type": "DirectEdgeCreated", "src": "a", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "IMPL", "weight": 0.7},
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "IMPL"},
+    ]
+    first = fold_events(events)
+    second = fold_events(events)
+    assert snapshot_from_state(first) == snapshot_from_state(second)
+    assert [op.kind for op in first.direct_edge_ops] == [
+        op.kind for op in second.direct_edge_ops
+    ]
+    # Delete+recreate (here same-id PointAdded) resets terminal state and the
+    # supersede map, so the old incarnation's supersede cannot move the edge.
+    assert first.typed_nodes[("Point", "a")]["content"] == "reborn"
+    assert first.typed_nodes[("Point", "a")].get("status") == "live"
+    assert "a" not in first.supersede_last
+    # SET += attribute merge preserves weight across the attr-less repoint.
+    assert first.edges[("IMPL", "a", "b", "Point", "Point", 0)]["weight"] == 0.7
+    assert first.incarnation_of("Point", "a")[2] == 4
+
+
+def test_cross_label_collision_and_alias_at_seq_stay_isolated():
+    events = [
+        {"type": "SubjectAdded", "id": "x", "name": "S", "subjectKind": "naturalPerson"},
+        {"type": "ObjectRegistered", "id": "x", "name": "O", "objectKind": "core:goal"},
+        {"type": "SubjectAdded", "id": "y", "name": "Y", "subjectKind": "naturalPerson"},
+        {"type": "DirectEdgeCreated", "src": "x", "tgt": "y",
+         "source_label": "Subject", "target_label": "Subject",
+         "edge_type": "ownedBy"},
+        {"type": "DirectEdgeCreated", "src": "x", "tgt": "y",
+         "source_label": "Object", "target_label": "Subject",
+         "edge_type": "ownedBy"},
+        {"type": "DirectEdgeDeleted", "src": "x", "tgt": "y",
+         "source_label": "Object", "target_label": "Subject",
+         "edge_type": "ownedBy"},
+        # Alias resolution at seq + historical owner: after Subject(x) is
+        # deleted the old alias cannot re-target a later Object(x).
+        {"type": "SubjectAdded", "id": "s", "url": "https://ex/s",
+         "name": "S2", "subjectKind": "naturalPerson"},
+        {"type": "DirectEdgeCreated", "src": "https://ex/s", "tgt": "y",
+         "source_label": "Subject", "target_label": "Subject",
+         "edge_type": "ownedBy"},
+        {"type": "EntityMutated", "op": "delete", "label": "Subject", "id": "s"},
+        {"type": "ObjectRegistered", "id": "https://ex/s", "name": "LateObj",
+         "objectKind": "core:goal"},
+    ]
+    state = fold_events(events)
+    # Only the Subject-labelled edge survived (deleted Object-labelled edge is
+    # gone; the late Object reuse of the URL does not resurrect it).
+    edges = {
+        (e["rel"], e["src"], e["tgt"], e["src_label"], e["tgt_label"])
+        for e in state.edges.values()
+    }
+    assert ("ownedBy", "x", "y", "Subject", "Subject") in edges
+    assert ("ownedBy", "x", "y", "Object", "Subject") not in edges
+    assert ("ownedBy", "s", "y", "Subject", "Subject") not in edges
+    assert all(e[1] != "https://ex/s" for e in edges)
+
+
+def test_event_tombstone_namespace_and_url_revision_and_allowlist():
+    events = [
+        {"type": "EventRecorded",
+         "event": {"id": "e1", "eventId": "shared", "eventKind": "decision",
+                   "summary": "A"}},
+        {"type": "EventRecorded",
+         "event": {"id": "shared", "eventId": "second", "eventKind": "decision",
+                   "summary": "B"}},
+        _pt("b"),
+        {"type": "DirectEdgeCreated", "src": "e1", "tgt": "b",
+         "source_label": "Event", "target_label": "Point",
+         "edge_type": "ownedBy"},
+        {"type": "EntityMutated", "op": "delete", "label": "Event",
+         "id": "shared"},
+        {"type": "SubjectAdded", "id": "uv", "url": "https://ex/old",
+         "name": "U", "subjectKind": "naturalPerson"},
+        {"type": "EntityMutated", "op": "revise", "label": "Subject",
+         "id": "uv", "state": {"url": "https://ex/new"}},
+        {"type": "DirectEdgeCreated", "src": "uv", "tgt": "b",
+         "source_label": "Subject", "target_label": "Point",
+         "edge_type": "uses"},
+        {"type": "DirectEdgeDeleted", "src": "uv", "tgt": "b",
+         "source_label": "Subject", "target_label": "Point",
+         "edge_type": "IMPL"},
+        {"type": "DirectEdgeDeleted", "src": "uv", "tgt": "b",
+         "source_label": "Subject", "target_label": "Point",
+         "edge_type": "access"},
+    ]
+    state = fold_events(events)
+    edges = {(e["rel"], e["src"], e["tgt"], e["src_label"]) for e in state.edges.values()}
+    # Event(id=e1,eventId=shared) survived the delete of Event(id=shared).
+    assert ("ownedBy", "shared", "b", "Event") in edges
+    # `uses` created an access-normalized key; IMPL delete is not allowlisted;
+    # the explicit access delete removes it.
+    assert all(rel != "access" for rel, _s, _t, _l in edges)
+    assert all(e.get("src") != "uv" for e in state.edges.values())
+    # URL revision refreshed the alias index.
+    snap = snapshot_from_state(state)
+    assert snap["alias_targets"]["https://ex/new"] == {("Subject", "uv")}
+    assert "https://ex/old" not in snap["alias_targets"]
+
+
+def test_forged_tests_pin_falls_back_for_diagnostics_only():
+    events = [
+        _pt("src"),
+        _pt("tgt"),
+        {"type": "DirectEdgeCreated", "src": "src", "tgt": "tgt",
+         "source_label": "Object", "target_label": "Point",
+         "edge_type": "tests"},
+    ]
+    state = fold_events(events)
+    # Snapshot must not materialize the forged pinned edge.
+    assert all(e["rel"] != "tests" for e in state.edges.values())
+    [op] = [o for o in state.direct_edge_ops if o.kind == "create"]
+    assert op.payload["is_tests"] is True
+    assert op.payload["pinned_fallback"] is True
+    assert op.payload["src_lookup"].label == "Point"
+
+
+def test_independent_event_permutations_produce_same_edge_set():
+    node_events = [
+        {"type": "SubjectAdded", "id": f"s{i}", "name": f"S{i}",
+         "subjectKind": "naturalPerson"}
+        for i in range(4)
+    ]
+    edges = [
+        {"type": "DirectEdgeCreated", "src": f"s{i}", "tgt": f"s{i + 1}",
+         "source_label": "Subject", "target_label": "Subject",
+         "edge_type": "ownedBy", "idx": i}
+        for i in range(3)
+    ]
+    expected = {
+        (e["rel"], e["src"], e["tgt"], e["src_label"], e["tgt_label"], e["idx"])
+        for e in fold_events(node_events + edges).edges.values()
+    }
+    # Independent node creations + edge creations may interleave freely as
+    # long as edges follow their endpoints; folding is order-independent.
+    for perm in itertools.islice(itertools.permutations(node_events), 0, 24):
+        seq = list(perm) + edges
+        got = {
+            (e["rel"], e["src"], e["tgt"], e["src_label"], e["tgt_label"], e["idx"])
+            for e in fold_events(seq).edges.values()
+        }
+        assert got == expected
+
+
+def test_snapshot_and_consistency_reference_share_one_fold(tmp_path):
+    from tortoise.consistency import _fold_journal_direct_edges
+    from tortoise.sdk import TortoiseSDK
+
+    log = tmp_path / "events.jsonl"
+    events = [
+        _pt("p1"), _pt("p2"),
+        {"type": "DirectEdgeCreated", "src": "p1", "tgt": "p2",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "IMPL", "weight": 0.5},
+        {"type": "DirectEdgeDeleted", "src": "p1", "tgt": "p2",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "IMPL"},
+    ]
+    log.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "j.db"), namespace="test_journal_fold",
+                      event_log_path=str(log))
+    try:
+        # Truth snapshot and the consistency reference fold read the same kernel.
+        snap = sdk._journal_truth_snapshot()
+        ref = _fold_journal_direct_edges(
+            [json.loads(line) for line in log.read_text().splitlines() if line])
+        assert snap["edges"] == list(ref.edges.values())
+        assert snap["id_targets"] == ref.by_id
+        assert snap["alias_targets"] == ref.by_alias
+    finally:
+        sdk.close()
