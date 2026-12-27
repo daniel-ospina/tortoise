@@ -311,9 +311,11 @@ def graph_scope_allows(
     return action in scope["graphs"].get(graph_id, ())
 
 
-def graph_scope_policy_fields(graph_scope: Any) -> dict[str, Any]:
+def graph_scope_policy_fields(graph_scope: Any, *,
+                              write_actions: Iterable[str] = ("write",)) -> dict[str, Any]:
     """Translate a graph matrix into `key_permissions` credential fields."""
     scope = normalize_graph_scope(graph_scope)
+    write_wanted = set(write_actions)
     if scope["mode"] == "all":
         # Org-wide agent ceiling: keep the read-scope fields in the legacy
         # shape so org-level surfaces / target planning keep the org-wide
@@ -331,7 +333,7 @@ def graph_scope_policy_fields(graph_scope: Any) -> dict[str, Any]:
         acts = set(scope["graphs"][gid])
         if "read" in acts:
             read_ids.append(gid)
-        if "write" in acts:
+        if acts & write_wanted:
             write_ids.append(gid)
     return {
         "read_scope_mode": "selected",
@@ -339,6 +341,32 @@ def graph_scope_policy_fields(graph_scope: Any) -> dict[str, Any]:
         "write_scope_mode": "selected",
         "write_graph_ids": write_ids,
     }
+
+
+def intersect_graph_scopes(a: Any, b: Any, *,
+                           actions: Iterable[str]) -> dict:
+    """Intersect two graph matrices: a graph/action survives only if BOTH grant it."""
+    sa = normalize_graph_scope(a)
+    sb = normalize_graph_scope(b)
+    caps = set(actions)
+    if sa["mode"] == "all" and sb["mode"] == "all":
+        return {"mode": "all"}
+    if sa["mode"] == "all":
+        out = {gid: [x for x in ACTIONS if x in acts and x in caps]
+               for gid, acts in sb["graphs"].items()}
+    elif sb["mode"] == "all":
+        out = {gid: [x for x in ACTIONS if x in acts and x in caps]
+               for gid, acts in sa["graphs"].items()}
+    else:
+        out = {}
+        for gid in sorted(set(sa["graphs"]) & set(sb["graphs"])):
+            acts = [x for x in ACTIONS
+                    if x in sa["graphs"][gid] and x in sb["graphs"][gid]
+                    and x in caps]
+            if acts:
+                out[gid] = acts
+    return {"mode": "selected",
+            "graphs": {g: acts for g, acts in out.items() if acts}}
 
 
 def scope_equivalent_to_all(
@@ -680,9 +708,17 @@ def stamp_agent_principal(
     out["agent_graph_scope"] = scope
     extra = [s for s in preserve_scopes
              if isinstance(s, str) and s and s not in DATA_ACTION_API_SCOPES]
-    out["scopes"] = api_scopes_for_actions(caps) + extra
+    scopes = api_scopes_for_actions(caps)
+    if "delete" in caps and "graphs:write" not in scopes:
+        # Delete needs a write-target so the graph it deletes in can be
+        # resolved; the per-action capability gates still deny ordinary
+        # writes for a delete-only ceiling.
+        scopes.append("graphs:write")
+    out["scopes"] = scopes + extra
     out["legacy_full_access"] = bool(legacy_full_access) and not paused
-    out.update(graph_scope_policy_fields(scope))
+    out.update(graph_scope_policy_fields(
+        scope,
+        write_actions=("write", "delete") if "delete" in caps else ("write",)))
     if paused:
         out["agent_paused"] = True
     return out
@@ -761,10 +797,20 @@ def apply_api_key_agent_ceiling(
             return None
         paused = grant.get("status") == "paused"
         try:
-            agent_actions = normalize_actions(grant.get("capabilities") or [])
-            agent_scope = normalize_graph_scope(grant.get("graph_scope"))
+            grant_actions = normalize_actions(grant.get("capabilities") or [])
+            grant_scope = normalize_graph_scope(grant.get("graph_scope"))
         except ValueError:
             return None
+        # The key's OWN recorded scopes remain an upper bound: narrowing it
+        # (PATCH /v1/team/keys/{id}) must keep taking effect even after a
+        # grant row exists.
+        key_actions = actions_from_api_scopes(
+            raw_scopes, legacy_full_access=legacy_full_access)
+        agent_actions = intersect_actions(
+            frozenset(grant_actions), key_actions)
+        agent_scope = intersect_graph_scopes(
+            grant_scope, _derived_key_graph_scope(cp, org, key_actions),
+            actions=agent_actions)
         agent_id = grant.get("agent_id") or agent_id_for(
             kind="api_key", org_id=org_id, user_id=user_id,
             credential_id=key_id or "")

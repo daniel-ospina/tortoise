@@ -1387,8 +1387,9 @@ def test_exhausted_selected_grant_does_not_display_or_patch_as_all(env):
 
 
 def test_delete_without_write_capability_still_deletes(env):
-    """The consent matrix's Delete column is independent of Write, so a
-    read+delete agent must pass the delete gates on both surfaces."""
+    """The consent matrix's Delete column is independent of Write: a
+    read+delete agent resolves the target graph and passes the delete gates,
+    while an agent without the delete capability is refused."""
     _, mcp_tc, cp, _ = env
     token = "oat_delonly_" + "9" * 38
     _seed_oauth_token(cp, user_id=ADMIN_A, token=token,
@@ -1398,15 +1399,28 @@ def test_delete_without_write_capability_still_deletes(env):
                 graph_scope={"mode": "all"})
     org = oauth.resolve_oauth_access_token(cp, token)
     assert org["agent_capabilities"] == ["delete", "read"]
+    # REST delete gate (capability + target policy) passes without write.
     ha._require_scope(org, "graphs:delete_content", "delete_session")
     mcp_tc.headers.update(_mcp_headers(token))
     rr = mcp_tc.post("/mcp", json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "tortoise_delete_point",
                    "arguments": {"id": "pt_nope"}}})
-    assert "lacks the" not in rr.text.lower(), rr.text
-    assert "write scope" not in rr.text.lower(), rr.text
-    assert "writes are disabled" not in rr.text.lower(), rr.text
+    text = rr.text.lower()
+    for refusal in ("no writable graph", "cannot write", "writes are disabled",
+                    "lacks the", "write scope", "required capability"):
+        assert refusal not in text, rr.text
+    # Positive control: the same call without the delete capability is refused.
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                client_id=CLIENT_ID, capabilities=["read"],
+                graph_scope={"mode": "all"})
+    denied = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "tortoise_delete_point",
+                   "arguments": {"id": "pt_nope"}}})
+    assert "delete" in denied.text.lower() and (
+        "capability" in denied.text.lower()
+        or "lacks" in denied.text.lower()), denied.text
 
 
 def test_dual_identity_audit_stamping_on_agent_calls(env, monkeypatch):
@@ -1464,3 +1478,25 @@ def test_dual_identity_audit_stamping_on_agent_calls(env, monkeypatch):
     assert mcp_rows[0]["detail"]["agent_id"] == org["agent_id"]
     assert mcp_rows[0]["detail"]["acting_for_user_id"] == ADMIN_A
     assert mcp_rows[0]["detail"]["tool"] == "tortoise_list_graphs"
+
+
+def test_key_scope_shrink_still_narrows_after_grant_exists(env):
+    """Narrowing a personal key (PATCH /v1/team/keys/{id}) must keep taking
+    effect after an agent grant row has been materialised for it."""
+    _, _, cp, _ = env
+    key_plain = "tt_16583shrink" + "2" * 28
+    _seed_key(cp, key_id="key-shrink", plaintext=key_plain,
+              owner_user_id=ADMIN_A, scopes=["graphs:read", "graphs:write"])
+    _seed_grant(cp, kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+                key_id="key-shrink",
+                capabilities=["read", "write", "delete"],
+                graph_scope={"mode": "all"})
+    from tortoise.supabase_control import resolve_api_key, set_api_key_scopes
+    before = resolve_api_key(cp, key_plain)
+    assert "write" in before["agent_capabilities"]
+    set_api_key_scopes(cp, key_id="key-shrink", scopes=["graphs:read"])
+    after = resolve_api_key(cp, key_plain)
+    assert after is not None
+    assert "read" in after["agent_capabilities"]
+    assert "write" not in after["agent_capabilities"]
+    assert "delete" not in after["agent_capabilities"]
