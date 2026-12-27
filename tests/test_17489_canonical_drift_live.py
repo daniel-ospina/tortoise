@@ -51,6 +51,8 @@ from tortoise.connectors.analytic_base import (
 from tortoise.hosted_api import TortoiseSDK, app, get_current_org_session_ungated
 from tortoise.indexer.github_indexer import GitHubIndexer
 
+_NAMESPACE = "team-17489"
+
 
 @pytest.fixture(autouse=True)
 def _clean_contract_registries():
@@ -118,7 +120,7 @@ def live_env(tmp_path, monkeypatch):
     client = TestClient(app)
 
     def _sdk() -> TortoiseSDK:
-        return TortoiseSDK(db_path=db_file, namespace="team-17489")
+        return TortoiseSDK(db_path=db_file, namespace=_NAMESPACE)
 
     try:
         yield client, _sdk
@@ -389,7 +391,7 @@ def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env, t
     events_dir.mkdir()
     logged = TortoiseSDK(
         db_path=str(tmp_path / "unused.db"),
-        namespace="team-17489",
+        namespace=_NAMESPACE,
         event_log_path=str(events_dir / "events.jsonl"),
     )
     try:
@@ -1085,6 +1087,9 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
         cards = route.json()["health_cards"]
         rendered = {card["kind"] for card in cards if card.get("entity_id") == entity_id}
         assert {"field_renamed", "field_dropped"} <= rendered
+        bounded = client.get("/v1/sense-making/drift?limit=1")
+        assert bounded.status_code == 200
+        assert len(bounded.json()["health_cards"]) <= 1
 
         # Per-property authority conflicts are unresolved, not arrival-order decided.
         existing = {"stage": {"authority": "CRM-A", "fieldId": "fld_stage"}}
@@ -1310,7 +1315,7 @@ def test_analytic_connector_base_stamps_canonical_state(live_env, tmp_path):
     events_dir.mkdir()
     logged = TortoiseSDK(
         db_path=str(tmp_path / "unused.db"),
-        namespace="team-17489",
+        namespace=_NAMESPACE,
         event_log_path=str(events_dir / "events.jsonl"),
     )
     try:

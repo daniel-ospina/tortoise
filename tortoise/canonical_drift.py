@@ -2105,7 +2105,9 @@ def list_drift_queue(
         "total": total,
         "count": len(items[:cap]),
         "ranking": ["severity", "importance", "recency"],
-        "health_cards": health_cards,
+        # Bounded like `items`: never serialize an unbounded card collection
+        # scaling with every visible canonical entity.
+        "health_cards": health_cards[:cap],
     }
 
 
