@@ -18445,6 +18445,7 @@ durations:
   test_15541_capture_diagnostics_persist.py: 4.4
   test_15629_armed_capture_probe.py: 1.8
   test_15629_eval_mechanism_param.py: 9.5
+  test_15635_connection_dispatch_spend_telemetry.py: 2.0  # new in #15635, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_15643_component_interface.py: 0.1
   test_15700_baseline_script.py: 4.6
   test_15700_unified_dedup.py: 22.3
