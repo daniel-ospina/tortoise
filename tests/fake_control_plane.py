@@ -1225,19 +1225,32 @@ class FakeControlPlane:
                 recorded += 1
             return {"recorded": recorded}
 
-        if fn == "take_connector_sync_admitted_points":
+        if fn == "list_connector_sync_admitted_points":
+            rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            return {
+                "point_ids": [
+                    str(row.get("point_id"))
+                    for row in rows
+                    if row.get("org_id") == p.get("p_org_id")
+                    and str(row.get("connector_id")) == str(p.get("p_connector_id"))
+                    and row.get("external_coordinate") == p.get("p_coordinate")
+                ]
+            }
+
+        if fn == "delete_connector_sync_admitted_point":
             rows = self.tables.setdefault("connector_sync_admitted_points", [])
             kept = []
-            taken: list[str] = []
+            deleted = 0
             for row in rows:
                 if (row.get("org_id") == p.get("p_org_id")
                         and str(row.get("connector_id")) == str(p.get("p_connector_id"))
-                        and row.get("external_coordinate") == p.get("p_coordinate")):
-                    taken.append(str(row.get("point_id")))
+                        and row.get("external_coordinate") == p.get("p_coordinate")
+                        and str(row.get("point_id")) == str(p.get("p_point_id"))):
+                    deleted += 1
                 else:
                     kept.append(row)
             self.tables["connector_sync_admitted_points"] = kept
-            return {"point_ids": taken}
+            return {"deleted": deleted}
 
         if fn == "clear_connector_sync_job_admissions":
             rows = self.tables.setdefault("connector_sync_admitted_points", [])
@@ -1375,7 +1388,8 @@ class FakeControlPlane:
             "complete_connector_sync_job",
             "fail_connector_sync_job",
             "record_connector_sync_admitted_points",
-            "take_connector_sync_admitted_points",
+            "list_connector_sync_admitted_points",
+            "delete_connector_sync_admitted_point",
             "clear_connector_sync_job_admissions",
             "connector_sync_queue_health",
         ):

@@ -947,12 +947,13 @@ class ConnectorSyncWorker:
     ) -> int:
         """Delete only points this connector's worker created for a coordinate.
 
-        Uses the durable admission ledger so retries/crash recovery never delete
-        pre-existing or sibling-coordinate knowledge; a failed delete re-records
-        the remaining ids for the next attempt.
+        Reads the ledger WITHOUT deleting it, checks the write door can delete,
+        then deletes each point and only afterwards removes its ledger row. A
+        crash or failed delete leaves the ledger row for the next retry.
         """
+        del job  # kept for signature stability
         try:
-            point_ids = sc.connector_sync_take_admitted_points(
+            point_ids = sc.connector_sync_list_admitted_points(
                 self.cp, org_id=org_id, connector_id=connector_id,
                 coordinate=coordinate)
         except Exception as exc:
@@ -964,26 +965,20 @@ class ConnectorSyncWorker:
         if not callable(deleter):
             raise SyncPermanentError("admission_door_cannot_compensate_erasure")
         deleted = 0
-        remaining = list(point_ids)
         for pid in point_ids:
             try:
                 if deleter(pid) is not False:
                     deleted += 1
-                remaining.remove(pid)
             except Exception as exc:
-                if remaining:
-                    try:
-                        sc.connector_sync_record_admitted_points(
-                            self.cp, job_id=job.job_id, org_id=org_id,
-                            connector_id=connector_id,
-                            points=[{"coordinate": coordinate,
-                                     "point_id": p} for p in remaining])
-                    except Exception:
-                        _logger.warning(
-                            "erasure cleanup re-record failed job=%s",
-                            job.job_id, exc_info=True)
                 raise SyncRetryableError(
                     f"erasure_cleanup_delete_failed: {type(exc).__name__}") from exc
+            try:
+                sc.connector_sync_delete_admitted_point(
+                    self.cp, org_id=org_id, connector_id=connector_id,
+                    coordinate=coordinate, point_id=pid)
+            except Exception as exc:
+                raise SyncRetryableError(
+                    f"erasure_cleanup_ledger_failed: {type(exc).__name__}") from exc
         return deleted
 
     def _default_admit_items(
@@ -1043,10 +1038,48 @@ class ConnectorSyncWorker:
         bundle = build_admission_bundle(job=job, connector=connector, items=kept)
         if not bundle["points"]:
             return AdmissionReport(withheld=withheld)
+        # Pre-mint point ids and record the admission ledger BEFORE the graph
+        # write so a crash between write and ledger cannot leave unledgered
+        # created points. Dedup hits are reconciled after the write below.
+        from tortoise.ids import ulid
+
+        bundle_coord_by_ref = {
+            str(pt["ref"]): str((pt.get("props") or {})["externalCoordinate"])
+            for pt in bundle["points"]
+        }
+        pre_ids: dict[str, str] = {}
+        for pt in bundle["points"]:
+            pid = ulid()
+            pt["id"] = pid
+            pre_ids[str(pt["ref"])] = pid
+        pre_entries = [
+            {"coordinate": bundle_coord_by_ref[ref], "point_id": pid}
+            for ref, pid in pre_ids.items()
+        ]
+        try:
+            sc.connector_sync_record_admitted_points(
+                self.cp, job_id=job.job_id, org_id=org_id,
+                connector_id=connector_id, points=pre_entries)
+        except Exception as exc:
+            raise SyncRetryableError(
+                f"admission_ledger_failed: {type(exc).__name__}") from exc
         # promotion_policy="gated" is the draft-by-default admission contract:
         # every point with no explicit status is born draft (AD-4).
-        report = sdk.write_knowledge_batch(
-            bundle, granularity="granular", promotion_policy="gated")
+        try:
+            report = sdk.write_knowledge_batch(
+                bundle, granularity="granular", promotion_policy="gated")
+        except Exception:
+            for entry in pre_entries:
+                try:
+                    sc.connector_sync_delete_admitted_point(
+                        self.cp, org_id=org_id, connector_id=connector_id,
+                        coordinate=entry["coordinate"],
+                        point_id=entry["point_id"])
+                except Exception:
+                    _logger.warning(
+                        "admission ledger rollback failed job=%s", job.job_id,
+                        exc_info=True)
+            raise
         if not isinstance(report, Mapping) or not isinstance(report.get("created"), Mapping):
             raise SyncPermanentError("admission_door_invalid_result")
         created = report["created"]
@@ -1054,45 +1087,49 @@ class ConnectorSyncWorker:
         created_count = int(created.get("points") or 0)
 
         results = report.get("results")
-        bundle_coord_by_ref = {
-            str(pt["ref"]): str((pt.get("props") or {})["externalCoordinate"])
-            for pt in bundle["points"]
-        }
-        created_entries: list[dict[str, str]] = []
+        created_by_ref: dict[str, str] = {}
         if isinstance(results, list):
             for entry in results:
                 if not isinstance(entry, Mapping) or entry.get("section") != "points":
                     continue
-                ref = entry.get("ref")
+                ref = str(entry.get("ref") or "")
                 result = entry.get("result")
                 pid = result.get("id") if isinstance(result, Mapping) else None
-                coord = bundle_coord_by_ref.get(str(ref)) if ref else None
-                if coord and pid and not entry.get("deduped"):
-                    created_entries.append({
-                        "coordinate": coord, "point_id": str(pid)})
-        if created_entries:
-            try:
-                sc.connector_sync_record_admitted_points(
-                    self.cp, job_id=job.job_id, org_id=org_id,
-                    connector_id=connector_id, points=created_entries)
-            except Exception as exc:
-                # Ledger write failed after the graph write: compensate the
-                # just-created points and retry so no unledgered residue remains.
-                deleter = getattr(sdk, "delete_knowledge", None)
-                if callable(deleter):
-                    for entry in created_entries:
+                coord = bundle_coord_by_ref.get(ref)
+                if not coord or not pid:
+                    continue
+                if entry.get("deduped"):
+                    # The pre-minted id was not created; drop its ledger row.
+                    pre_pid = pre_ids.get(ref)
+                    if pre_pid:
                         try:
-                            deleter(entry["point_id"])
+                            sc.connector_sync_delete_admitted_point(
+                                self.cp, org_id=org_id,
+                                connector_id=connector_id,
+                                coordinate=coord, point_id=pre_pid)
                         except Exception:
                             _logger.warning(
-                                "admission ledger failure compensation failed",
-                                exc_info=True)
-                raise SyncRetryableError(
-                    f"admission_ledger_failed: {type(exc).__name__}") from exc
+                                "admission ledger dedup cleanup failed job=%s",
+                                job.job_id, exc_info=True)
+                    continue
+                actual = str(pid)
+                created_by_ref[ref] = actual
+                pre_pid = pre_ids.get(ref)
+                if pre_pid and pre_pid != actual:
+                    # Defensive: explicit ids should be honoured on create.
+                    try:
+                        sc.connector_sync_record_admitted_points(
+                            self.cp, job_id=job.job_id, org_id=org_id,
+                            connector_id=connector_id,
+                            points=[{"coordinate": coord, "point_id": actual}])
+                    except Exception:
+                        _logger.warning(
+                            "admission ledger id reconcile failed job=%s",
+                            job.job_id, exc_info=True)
 
         # Post-write compensation: if a tombstone landed during the write, the
-        # newly created point must not survive; delete ONLY points this write
-        # created (never a dedup/fold hit onto pre-existing knowledge).
+        # newly created point must not survive; delete ONLY ledger-recorded
+        # worker-created points (never a dedup/fold hit onto pre-existing knowledge).
         tombstoned_after = [
             item for item in kept
             if not self._coordinate_admitted(
@@ -1103,14 +1140,20 @@ class ConnectorSyncWorker:
         ]
         compensated = 0
         if tombstoned_after:
+            created_coords = {
+                bundle_coord_by_ref[ref] for ref in created_by_ref
+            }
             for item in tombstoned_after:
                 coordinate = (item.external_coordinate or "").strip()
                 compensated_here = self._cleanup_admitted_points(
                     sdk, job=job, org_id=org_id, connector_id=connector_id,
                     coordinate=coordinate)
-                compensated += compensated_here
+                if coordinate in created_coords:
+                    compensated += 1
+                else:
+                    compensated += compensated_here
             withheld += len(tombstoned_after)
-            created_count = max(0, created_count - compensated)
+            created_count = max(0, created_count - min(compensated, created_count))
 
         return AdmissionReport(
             submitted=len(bundle["points"]),

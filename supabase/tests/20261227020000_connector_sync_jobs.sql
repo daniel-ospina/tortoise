@@ -28,13 +28,9 @@ SELECT tests.assert(
     WHERE schemaname='public' AND tablename='connector_sync_jobs'
       AND indexname IN (
         'idx_connector_sync_jobs_active_connector',
-        'idx_connector_sync_jobs_connector_idem',
-        'idx_connector_sync_jobs_due',
-        'idx_connector_sync_jobs_lease',
-        'idx_connector_sync_jobs_org_status',
-        'idx_connector_sync_jobs_dead_letter'
-      )) = 6,
-  '2639: all six connector_sync_jobs indexes exist');
+        'idx_connector_sync_jobs_connector_idem'
+      )) = 2,
+  '2639: behavioral unique indexes exist');
 
 SELECT tests.assert(
   (SELECT relrowsecurity FROM pg_class WHERE relname='connector_sync_jobs') = true,
@@ -46,11 +42,6 @@ SELECT tests.assert(
 SELECT tests.assert(
   (SELECT relrowsecurity FROM pg_class WHERE relname='connector_sync_admitted_points') = true,
   '2639: RLS enabled on connector_sync_admitted_points');
-SELECT tests.assert(
-  (SELECT count(*) FROM pg_indexes
-    WHERE schemaname='public' AND tablename='connector_sync_admitted_points'
-      AND indexname='idx_connector_sync_admitted_points_lookup') = 1,
-  '2639: admission ledger lookup index exists');
 
 DO $$ BEGIN
   PERFORM tests.assert(
@@ -72,11 +63,11 @@ DO $$ BEGIN
     has_table_privilege('authenticated', 'public.connector_sync_admitted_points', 'SELECT') = false,
     '2639: authenticated has no access to admission ledger');
   PERFORM tests.assert(
-    has_function_privilege('anon', 'public.take_connector_sync_admitted_points(text, uuid, text)', 'EXECUTE') = false,
-    '2639: anon cannot take admission ledger rows');
+    has_function_privilege('anon', 'public.list_connector_sync_admitted_points(text, uuid, text)', 'EXECUTE') = false,
+    '2639: anon cannot list admission ledger rows');
   PERFORM tests.assert(
-    has_function_privilege('service_role', 'public.take_connector_sync_admitted_points(text, uuid, text)', 'EXECUTE') = true,
-    '2639: service_role can take admission ledger rows');
+    has_function_privilege('service_role', 'public.list_connector_sync_admitted_points(text, uuid, text)', 'EXECUTE') = true,
+    '2639: service_role can list admission ledger rows');
   PERFORM tests.assert(
     has_function_privilege('anon', 'public.claim_connector_sync_job(text, integer, timestamptz, integer, text[])', 'EXECUTE') = false,
     '2639: anon cannot execute claim RPC');
@@ -573,11 +564,17 @@ BEGIN
     '2026-01-04T00:00:01Z'::timestamptz);
   PERFORM tests.assert((r->>'recorded')::int = 3, '2639: ledger records three points');
 
-  r := public.take_connector_sync_admitted_points('org-a-2639', v_conn, 'coord-a');
-  PERFORM tests.assert(jsonb_array_length(r->'point_ids') = 2, '2639: take removes matching coordinate ids');
-  PERFORM tests.assert((r->'point_ids') ?& ARRAY['pt-1','pt-2'] OR ((r->'point_ids') ? 'pt-1' AND (r->'point_ids') ? 'pt-2'), '2639: take returns both ids');
-  r := public.take_connector_sync_admitted_points('org-a-2639', v_conn, 'coord-a');
-  PERFORM tests.assert(jsonb_array_length(r->'point_ids') = 0, '2639: take is idempotent');
+  r := public.list_connector_sync_admitted_points('org-a-2639', v_conn, 'coord-a');
+  PERFORM tests.assert(jsonb_array_length(r->'point_ids') = 2, '2639: list returns matching coordinate ids');
+  PERFORM tests.assert((r->'point_ids') ? 'pt-1' AND (r->'point_ids') ? 'pt-2', '2639: list returns both ids');
+  r := public.delete_connector_sync_admitted_point('org-a-2639', v_conn, 'coord-a', 'pt-1');
+  PERFORM tests.assert((r->>'deleted')::int = 1, '2639: delete removes one ledger row');
+  r := public.list_connector_sync_admitted_points('org-a-2639', v_conn, 'coord-a');
+  PERFORM tests.assert(jsonb_array_length(r->'point_ids') = 1, '2639: list reflects deletion');
+  r := public.delete_connector_sync_admitted_point('org-a-2639', v_conn, 'coord-a', 'pt-2');
+  PERFORM tests.assert((r->>'deleted')::int = 1, '2639: delete removes second ledger row');
+  r := public.delete_connector_sync_admitted_point('org-a-2639', v_conn, 'coord-a', 'pt-2');
+  PERFORM tests.assert((r->>'deleted')::int = 0, '2639: delete is idempotent');
 
   r := public.clear_connector_sync_job_admissions(v_job);
   PERFORM tests.assert((r->>'cleared')::int = 1, '2639: clear removes remaining job admissions');

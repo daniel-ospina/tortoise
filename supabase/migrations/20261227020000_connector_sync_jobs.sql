@@ -276,9 +276,6 @@ SECURITY DEFINER
 SET search_path = public, pg_catalog
 AS $$
 DECLARE
-    v_dead_org TEXT;
-    v_dead_conn UUID;
-    v_dead_gen INTEGER;
     v_reaped INTEGER := 0;
     v_cancelled INTEGER := 0;
     v_running INTEGER := 0;
@@ -298,39 +295,41 @@ BEGIN
 
     -- Reap expired leases (worker crash recovery). The attempt was counted at
     -- claim time; an expired lease either re-queues immediately or, once the
-    -- attempt budget is spent, dead-letters — never silently drops.
-    FOR v_dead_org, v_dead_conn, v_dead_gen IN
-        SELECT org_id, connector_id, config_generation
-          FROM public.connector_sync_jobs
+    -- attempt budget is spent, dead-letters — never silently drops. Jobs are
+    -- updated before connectors (same job->connector lock order as
+    -- complete/fail) to avoid an ABBA deadlock on lease expiry.
+    WITH expired AS (
+        UPDATE public.connector_sync_jobs
+           SET status = CASE WHEN attempt >= max_attempts THEN 'dead_letter' ELSE 'queued' END,
+               finished_at = CASE WHEN attempt >= max_attempts THEN p_at ELSE NULL END,
+               available_at = p_at,
+               last_error = CASE WHEN attempt >= max_attempts
+                                 THEN 'lease_expired_after_max_attempts'
+                                 ELSE 'lease_expired' END,
+               locked_by = NULL,
+               lock_token = NULL,
+               locked_until = NULL,
+               updated_at = p_at
          WHERE status = 'running'
            AND locked_until IS NOT NULL
            AND locked_until <= p_at
-           AND attempt >= max_attempts
-    LOOP
-        UPDATE public.connectors
+        RETURNING org_id, connector_id, config_generation, status
+    ), dead_conns AS (
+        SELECT DISTINCT org_id, connector_id, config_generation
+          FROM expired
+         WHERE status = 'dead_letter'
+    ), upd_conns AS (
+        UPDATE public.connectors c
            SET sync_status = 'error',
                last_error = 'lease_expired_after_max_attempts',
                updated_at = p_at
-         WHERE id = v_dead_conn
-           AND org_id = v_dead_org
-           AND config_generation = v_dead_gen;
-    END LOOP;
-
-    UPDATE public.connector_sync_jobs
-       SET status = CASE WHEN attempt >= max_attempts THEN 'dead_letter' ELSE 'queued' END,
-           finished_at = CASE WHEN attempt >= max_attempts THEN p_at ELSE NULL END,
-           available_at = p_at,
-           last_error = CASE WHEN attempt >= max_attempts
-                             THEN 'lease_expired_after_max_attempts'
-                             ELSE 'lease_expired' END,
-           locked_by = NULL,
-           lock_token = NULL,
-           locked_until = NULL,
-           updated_at = p_at
-     WHERE status = 'running'
-       AND locked_until IS NOT NULL
-       AND locked_until <= p_at;
-    GET DIAGNOSTICS v_reaped = ROW_COUNT;
+          FROM dead_conns d
+         WHERE c.id = d.connector_id
+           AND c.org_id = d.org_id
+           AND c.config_generation = d.config_generation
+        RETURNING 1
+    )
+    SELECT count(*) INTO v_reaped FROM expired;
 
     -- Fence: a job whose connector rotated configuration generation (or whose
     -- connector disappeared) is cancelled, never run against the new config.
@@ -789,7 +788,7 @@ REVOKE ALL ON FUNCTION public.record_connector_sync_admitted_points(UUID, TEXT, 
 GRANT EXECUTE ON FUNCTION public.record_connector_sync_admitted_points(UUID, TEXT, UUID, JSONB, timestamptz)
     TO service_role;
 
-CREATE OR REPLACE FUNCTION public.take_connector_sync_admitted_points(
+CREATE OR REPLACE FUNCTION public.list_connector_sync_admitted_points(
     p_org_id TEXT,
     p_connector_id UUID,
     p_coordinate TEXT
@@ -802,21 +801,47 @@ AS $$
 DECLARE
     v_ids JSONB;
 BEGIN
-    WITH deleted AS (
-        DELETE FROM public.connector_sync_admitted_points
-         WHERE org_id = p_org_id
-           AND connector_id = p_connector_id
-           AND external_coordinate = p_coordinate
-        RETURNING point_id
-    )
-    SELECT COALESCE(jsonb_agg(point_id), '[]'::jsonb) INTO v_ids FROM deleted;
+    SELECT COALESCE(jsonb_agg(point_id), '[]'::jsonb) INTO v_ids
+      FROM public.connector_sync_admitted_points
+     WHERE org_id = p_org_id
+       AND connector_id = p_connector_id
+       AND external_coordinate = p_coordinate;
     RETURN jsonb_build_object('point_ids', v_ids);
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.take_connector_sync_admitted_points(TEXT, UUID, TEXT)
+REVOKE ALL ON FUNCTION public.list_connector_sync_admitted_points(TEXT, UUID, TEXT)
     FROM public, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.take_connector_sync_admitted_points(TEXT, UUID, TEXT)
+GRANT EXECUTE ON FUNCTION public.list_connector_sync_admitted_points(TEXT, UUID, TEXT)
+    TO service_role;
+
+CREATE OR REPLACE FUNCTION public.delete_connector_sync_admitted_point(
+    p_org_id TEXT,
+    p_connector_id UUID,
+    p_coordinate TEXT,
+    p_point_id TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_count INTEGER := 0;
+BEGIN
+    DELETE FROM public.connector_sync_admitted_points
+     WHERE org_id = p_org_id
+       AND connector_id = p_connector_id
+       AND external_coordinate = p_coordinate
+       AND point_id = p_point_id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN jsonb_build_object('deleted', v_count);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.delete_connector_sync_admitted_point(TEXT, UUID, TEXT, TEXT)
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.delete_connector_sync_admitted_point(TEXT, UUID, TEXT, TEXT)
     TO service_role;
 
 CREATE OR REPLACE FUNCTION public.clear_connector_sync_job_admissions(

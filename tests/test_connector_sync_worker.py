@@ -111,7 +111,7 @@ class _RecordingSDK:
                 if key not in self.points:
                     source = refs.get(pt.get("extractedFrom"))
                     self.points[key] = {
-                        "id": f"pt-{len(self.points) + 1}",
+                        "id": pt.get("id") or f"pt-{len(self.points) + 1}",
                         "kind": pt.get("kind"),
                         "content": pt["content"],
                         "status": "draft",
@@ -286,6 +286,16 @@ def test_build_admission_bundle_dedupes_and_carries_provenance() -> None:
         assert props["externalCoordinate"] in ("coord-1", "coord-2")
     assert "status" not in bundle["points"][0]
 
+    # Default Source URL hashes the coordinate (no raw coordinate/PII embedded).
+    hashed = build_admission_bundle(
+        job=job, connector=connector,
+        items=[ConnectorSyncItem(
+            external_coordinate="secret-coord", content="hashed source item")])
+    assert len(hashed["sources"]) == 1
+    assert "secret-coord" not in hashed["sources"][0]["url"]
+    assert hashed["sources"][0]["url"].startswith(f"connector://{CONN_A}/")
+    assert set(hashed["sources"][0]) == {"ref", "url", "sourceKind"}
+
     with pytest.raises(SyncPermanentError, match="item_missing_external_coordinate"):
         build_admission_bundle(
             job=job, connector=connector,
@@ -376,6 +386,11 @@ def test_enqueue_claim_complete_advances_cursor_and_emits_metrics() -> None:
     assert health["totals"]["done"] == 1
     assert health["totals"]["queued"] == 0
     assert health["by_org"][0]["org_id"] == ORG_A
+    # Admission ledger is recorded on write and cleared on successful completion.
+    rpc_names = [fn for fn, _ in cp.rpc_calls]
+    assert "record_connector_sync_admitted_points" in rpc_names
+    assert "clear_connector_sync_job_admissions" in rpc_names
+    assert cp.tables.get("connector_sync_admitted_points", []) == []
 
     # Resume: the second job polls from the committed cursor.
     adapter.cursor = {"page": 2, "last": "coord-3"}

@@ -3983,18 +3983,26 @@ def connector_sync_record_admitted_points(cp, *, job_id: str, org_id: str,
     return _connector_sync_rpc(cp, "record_connector_sync_admitted_points", body)
 
 
-def connector_sync_take_admitted_points(cp, *, org_id: str, connector_id: str,
+def connector_sync_list_admitted_points(cp, *, org_id: str, connector_id: str,
                                         coordinate: str) -> list[str]:
     result = _connector_sync_rpc(
-        cp, "take_connector_sync_admitted_points",
+        cp, "list_connector_sync_admitted_points",
         {"p_org_id": org_id, "p_connector_id": connector_id,
          "p_coordinate": coordinate})
     ids = result.get("point_ids")
     if not isinstance(ids, list):
         raise RuntimeError(
-            "take_connector_sync_admitted_points returned invalid point_ids: "
+            "list_connector_sync_admitted_points returned invalid point_ids: "
             f"{result!r}")
     return [str(x) for x in ids if x]
+
+
+def connector_sync_delete_admitted_point(cp, *, org_id: str, connector_id: str,
+                                        coordinate: str, point_id: str) -> dict:
+    return _connector_sync_rpc(
+        cp, "delete_connector_sync_admitted_point",
+        {"p_org_id": org_id, "p_connector_id": connector_id,
+         "p_coordinate": coordinate, "p_point_id": point_id})
 
 
 def connector_sync_clear_job_admissions(cp, *, job_id: str) -> dict:
