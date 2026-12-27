@@ -238,10 +238,14 @@ class GitHubConnector:
         ux_rating = _extract_label_prefix(labels, "ux:") or ""
         route = self._route_issue(labels)
 
+        # ingest() folds straight into the projection (no journal door), so
+        # canonical drift state must not be stamped here — it would not
+        # survive a replay. The journaled GitHubIndexer is the canonical writer.
         obj = github_map.issue_to_object(
             issue, self.repo, routed_team=route["team"],
             routed_role=route["role"], routed_product=route["product"],
-            complexity=complexity, ux_rating=ux_rating)
+            complexity=complexity, ux_rating=ux_rating,
+            include_canonical=False)
         if obj is None:
             return None
         event = github_map.issue_to_event(issue, self.repo, previous_state=None)
