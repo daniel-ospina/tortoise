@@ -16440,6 +16440,8 @@ async def _dispatch_with_ui_enrichment(
             "authenticated": bool(_current_org_id.get()),
             "org_id": _current_org_id.get(),
             "user_id": _current_actor_user_id.get(),
+            "agent_id": _mcp_auth._current_agent_id.get(),
+            "acting_for_user_id": _mcp_auth._current_acting_for_user_id.get(),
             "graph_id": _current_graph_id.get(),
             "graph_namespace": _mcp_auth._current_graph_namespace.get(),
             "key_id": _mcp_auth._current_key_id.get(),

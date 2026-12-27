@@ -837,19 +837,19 @@ def _oauth_client_names(cp, client_ids: Iterable[str]) -> dict[str, str]:
     return out
 
 
-def _derived_key_graph_scope_display(row: Mapping) -> dict:
-    caps = list(actions_from_api_scopes(
+def _derived_key_graph_scope_display(cp, row: Mapping) -> dict:
+    """Same derivation the live resolver uses (display + PATCH no-op parity)."""
+    caps = actions_from_api_scopes(
         row.get("scopes"),
         legacy_full_access=(row.get("delegation_depth") is None
-                            and not row.get("scopes"))))
-    gid = row.get("graph_id")
-    if isinstance(gid, str) and gid and gid != "default":
-        return {"mode": "selected", "graphs": {gid: caps}}
-    if (row.get("read_scope_mode") == "selected"
-            and row.get("read_graph_ids")):
-        return {"mode": "selected",
-                "graphs": {g: caps for g in row.get("read_graph_ids") or []}}
-    return {"mode": "all"}
+                            and not row.get("scopes")))
+    org_like = {
+        "org_id": row.get("org_id"),
+        "graph_id": row.get("graph_id"),
+        "read_scope_mode": row.get("read_scope_mode") or "legacy",
+        "read_graph_ids": row.get("read_graph_ids") or [],
+    }
+    return _derived_key_graph_scope(cp, org_like, caps)
 
 
 def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: bool) -> list[dict]:
@@ -983,7 +983,7 @@ def _api_key_agent_entries(cp, user_id: str, now: datetime, *, include_inactive:
                 row.get("scopes"),
                 legacy_full_access=(row.get("delegation_depth") is None
                                     and not row.get("scopes"))))
-            gscope = _derived_key_graph_scope_display(row)
+            gscope = _derived_key_graph_scope_display(cp, row)
         agent_id = (grant or {}).get("agent_id") or agent_id_for(
             kind="api_key", org_id=oid, user_id=user_id,
             credential_id=key_id)

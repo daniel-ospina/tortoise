@@ -1207,3 +1207,51 @@ def test_member_removal_revokes_personal_api_keys(env):
     assert row["revoked_at"] is not None
     assert resolve_api_key(cp, key) is None
 
+
+
+def test_patch_noop_preserves_asymmetric_read_scope_matrix(env):
+    api_tc, _, cp, _ = env
+    from tortoise.supabase_control import resolve_api_key
+    key = "tt_16583asymNoop" + "6" * 28
+    _seed_key(cp, key_id="key-asym-noop", plaintext=key,
+              owner_user_id=ADMIN_A, scopes=["graphs:read"])
+    row = next(r for r in cp.tables["api_keys"]
+               if r["id"] == "key-asym-noop")
+    row["read_scope_mode"] = "selected"
+    row["read_graph_ids"] = []
+    org = resolve_api_key(cp, key)
+    assert org["agent_graph_scope"] == {"mode": "selected", "graphs": {}}
+    with pytest.raises(HTTPException):
+        ha._require_scope(org, "graphs:read", "t")
+    agent_id = ap.find_connected_agent(
+        cp, ADMIN_A, ap.agent_id_for(
+            kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+            credential_id="key-asym-noop"))["agent_id"]
+    assert api_tc.patch(f"/v1/me/agents/{agent_id}",
+                        json={"status": "paused"}).status_code == 200
+    assert api_tc.patch(f"/v1/me/agents/{agent_id}",
+                        json={"status": "active"}).status_code == 200
+    org = resolve_api_key(cp, key)
+    assert org["agent_graph_scope"] == {"mode": "selected", "graphs": {}}
+    with pytest.raises(HTTPException):
+        ha._require_scope(org, "graphs:read", "t")
+
+    # graphs:write + selected read keeps write on every graph, read only G1.
+    _seed_key(cp, key_id="key-asym-w", plaintext="tt_16583asymW" + "4" * 30,
+              owner_user_id=ADMIN_A, scopes=["graphs:write"])
+    wrow = next(r for r in cp.tables["api_keys"] if r["id"] == "key-asym-w")
+    wrow["read_scope_mode"] = "selected"
+    wrow["read_graph_ids"] = [GA_DEFAULT]
+    wid = ap.find_connected_agent(
+        cp, ADMIN_A, ap.agent_id_for(
+            kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+            credential_id="key-asym-w"))["agent_id"]
+    assert api_tc.patch(f"/v1/me/agents/{wid}",
+                        json={"status": "paused"}).status_code == 200
+    assert api_tc.patch(f"/v1/me/agents/{wid}",
+                        json={"status": "active"}).status_code == 200
+    w_org = resolve_api_key(cp, "tt_16583asymW" + "4" * 30)
+    scope = w_org["agent_graph_scope"]
+    assert "write" in scope["graphs"][GA_CUSTOM]
+    assert "read" in scope["graphs"][GA_DEFAULT]
+    assert "read" not in scope["graphs"].get(GA_CUSTOM, [])
