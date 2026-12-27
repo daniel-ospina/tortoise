@@ -28255,6 +28255,8 @@ class TortoiseSDK:
                 "stats": {},
                 "warnings": [],
                 "capture_redactions": 0,
+                "held": [],
+                "resolution_held": [],
                 # #15138: the block is ALWAYS present on every receipt this
                 # lane can return, and this gate produced nothing — which is
                 # the `empty` reading, not a missing measurement.
@@ -28328,6 +28330,8 @@ class TortoiseSDK:
                 # distinguishable from 'this lane never ran the control'")
                 # has to hold on every receipt this lane can return.
                 "capture_redactions": 0,
+                "held": [],
+                "resolution_held": [],
                 # #15138: same always-present block, same `empty` reading.
                 "filing": _capture_filing_block(None, session_id, [], {}),
                 # Deliberately NO report_url on this gate (review second-
@@ -29202,6 +29206,10 @@ class TortoiseSDK:
             # nothing matched) so "we checked and found nothing" is
             # distinguishable from "this lane never ran the control".
             "capture_redactions": _capture_redactions,
+            # #11713: the capture's held entities + resolver hold population —
+            # separate from `warnings`, always present (empty when none).
+            "held": list(meta.get("held") or []),
+            "resolution_held": list(meta.get("resolution_held") or []),
         }
         # #15138 (owner's second ask, 2026-12-04): FILING QUALITY — what this
         # ingest actually produced, and whether the extractor wired it. Read
@@ -30398,7 +30406,31 @@ class TortoiseSDK:
         }
         _event_content_names.discard("")
         _event_folds = _endpoint_fold_index(_event_content_names)
-        for e in payload.get("entities", []) or []:
+        # #11713: a classification that conflicts with an existing same-name
+        # node (or with a sibling classification of another kind in THIS
+        # payload) is HELD — the SDK must never register two supplied
+        # classifications on one id, nor choose the type by payload order.
+        from tortoise.entity_identity import kind_conflict_holds as _kind_conflict_holds
+        from tortoise.extractor_v2 import HOLD_VETOED as _HOLD_VETOED
+
+        _payload_entities = payload.get("entities", []) or []
+        _kind_refs: list[dict | None] = []
+        for _ent in _payload_entities:
+            if not isinstance(_ent, dict):
+                _kind_refs.append(None)
+                continue
+            _en = str(_ent.get("name", "")).strip()
+            if not _en:
+                _kind_refs.append(None)
+                continue
+            _erk = _payload_entity_kind(_ent) or ""
+            _kind_refs.append({
+                "name": _en, "kind": _erk,
+                "label": "Subject" if is_subject_kind(_erk) else "Object",
+            })
+        _kind_holds_by_index = _kind_conflict_holds(proj.g, _kind_refs)
+        entity_kind_holds: list[dict] = []
+        for _ent_i, e in enumerate(_payload_entities):
             name = str(e.get("name", "")).strip()
             if not name:
                 continue
@@ -30407,6 +30439,29 @@ class TortoiseSDK:
             # family-fallback sentinel is dropped.
             _ekind = _payload_entity_kind(e)
             _is_subject = is_subject_kind(_ekind or "")
+            _kind_conflict = _kind_holds_by_index.get(_ent_i)
+            if _kind_conflict is not None:
+                _exc = (_kind_conflict.get("existing") or [{}])[0]
+                _hold_rec = {
+                    "kind": "entity",
+                    "content": name,
+                    "ref": name,
+                    "where": f"entity '{name}'",
+                    "session_ref": session_id,
+                    "reason": _HOLD_VETOED,
+                    "vetoes": ["kind_conflict"],
+                    "persisted": False,
+                    "key": f"entity\0{name}\0{_kind_conflict.get('kind')}",
+                    "conflict": _kind_conflict,
+                }
+                entity_kind_holds.append(_hold_rec)
+                warnings.append(
+                    f"entity '{name[:60]}' declared as "
+                    f"{_kind_conflict.get('kind')!r} conflicts with a same-name "
+                    "entity of another kind "
+                    f"({_exc.get('kind') or ', '.join(_kind_conflict.get('sibling_kinds') or ())!r}) "
+                    "— HELD, not reclassified or split (#11713)")
+                continue
             # Any matching Event rules out a duplicate meeting Object.
             # Only attaching attendance requires choosing a unique Event.
             if (_event_folds and _ekind and not _is_subject
@@ -31706,6 +31761,25 @@ class TortoiseSDK:
         # never a silent extracted: 0.
         if not errors and not extracted:
             warnings.append("LLM extraction produced no points")
+        _stats_out = _capture_stats_with_step_witness(out, len(extracted))
+        _error_census_out = dict(out.get("error_census") or {})
+        if entity_kind_holds:
+            # #11713: the write-door holds are part of the run's hold census —
+            # the same fields execute_embed publishes, not a second vocabulary.
+            _stats_out["held_entities"] = (
+                int(_stats_out.get("held_entities") or 0)
+                + sum(1 for _h in entity_kind_holds
+                      if _h.get("kind") == "entity"))
+            _stats_out["held"] = (
+                int(_stats_out.get("held") or 0)
+                + len({_h.get("key") for _h in entity_kind_holds}))
+            _held_reasons = dict(_stats_out.get("held_reasons") or {})
+            for _h in entity_kind_holds:
+                _why = str(_h.get("reason") or "vetoed")
+                _held_reasons[_why] = int(_held_reasons.get(_why, 0)) + 1
+            _stats_out["held_reasons"] = _held_reasons
+            _error_census_out["entity_identity_held"] = max(
+                int(_error_census_out.get("entity_identity_held") or 0), 1)
         meta = {
             # #1530 D8: the routing surface — which adapter ran, whether
             # failover was used, and the v2 pipeline's errors/warnings for
@@ -31719,6 +31793,12 @@ class TortoiseSDK:
             "failover_used": bool(getattr(model, "failover_used", False)),
             "errors": errors,
             "warnings": warnings,
+            # #11713: the hold output, separate from the warning: every held
+            # entity (resolver holds + write-door kind-conflict holds) and the
+            # resolver's own non-empty hold population, so a receipt never
+            # reports zero held entities for a run that held some.
+            "held": list(out.get("held") or []) + list(entity_kind_holds),
+            "resolution_held": list(out.get("resolution_held") or []),
             "mode": "error" if errors else "v2",
             # #4936: ids of the IMPL/NAND operator Points this capture CREATED
             # (``apply_payload_operators`` return) — the capture's provenance
@@ -31733,11 +31813,11 @@ class TortoiseSDK:
             # eval lane already surfaces it via ingest_v2; the product
             # lane dropped it here. error_census is a TOP-LEVEL out key
             # (sibling of stats) — folded separately when needed.
-            "stats": _capture_stats_with_step_witness(out, len(extracted)),
+            "stats": _stats_out,
             # #2335 WI-1a: error_census is a TOP-LEVEL extractor key
             # (sibling of stats) — folded alongside so the observation leg
             # and diagnostics can read it from the meta contract.
-            "error_census": out.get("error_census") or {},
+            "error_census": _error_census_out,
             # #5516: this capture's write-time source-change notices — the
             # capture RECEIPT is the write result its caller sees.
             "source_change_notices": source_change_notices,
