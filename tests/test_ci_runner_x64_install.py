@@ -4364,12 +4364,12 @@ _WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # the new base — so the doc's own prose (`.[test,postgres]`, `install-cpu-torch`
     # + `.[test,embeddings]`) still names what it points at and is not reworded with
     # the flag.
-    ("python-ci.yml:4865",
+    ("python-ci.yml:4895",
      ("pip install -c .github/ci-constraints.txt -e '.[test,postgres]'",)),
     ("python-ci.yml:2969-2976",
      ("install-cpu-torch",
       "pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'")),
-    ("python-ci.yml:4855-4857", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
+    ("python-ci.yml:4885-4887", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
     ("python-ci.yml:3256", ("cache: pip",)),
     # #11273 review (P1): the three citations that PR's correction ADDED. A citation outside this
     # register is an unchecked claim — the doc's arms only ever resolved the registered ones — so

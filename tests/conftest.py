@@ -6,17 +6,39 @@ directly (no user-facing tier path in v1). Used by E2E-1/3/4/5/10/11/12/13.
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import logging
 import os
 import shutil
+import socket
 import tempfile
+import urllib.error
+import urllib.request
 from contextlib import suppress
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import pytest
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+
+
+def _declare_offline_embedder_default():
+    """#4387: declare the suite's offline embedder posture.
+
+    huggingface_hub latches HF_HUB_OFFLINE at import; without the pair a
+    blocked model load retries against the egress guard (1+2+4+8+8s) and can
+    blow a request's 10s wait budget (measured: 504 instead of 200).
+    ``setdefault`` keeps an explicit caller choice (e.g. HF_HUB_OFFLINE=0);
+    live/integration items re-enable the network in
+    ``_hermetic_egress_live_bypass``.
+    """
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+
+_declare_offline_embedder_default()
 
 # RateLimitMiddleware (100 req/min per path+IP bucket) trips 429 in
 # full-suite runs (>100 points per shared IP bucket — the same documented
@@ -155,6 +177,34 @@ from tests._tmpdir_hygiene import (  # noqa: E402
 )
 
 install_session_tmpdir()
+
+
+def _tiktoken_session_cache_dir():
+    """Resolve the tiktoken cache dir as `tiktoken.load` does (presence, then
+    temp dir; an empty value disables caching) so the seed lands where the
+    loader actually looks, including an operator-set cache override."""
+    if "TIKTOKEN_CACHE_DIR" in os.environ:
+        return os.environ["TIKTOKEN_CACHE_DIR"]
+    if "DATA_GYM_CACHE_DIR" in os.environ:
+        return os.environ["DATA_GYM_CACHE_DIR"]
+    return str(Path(tempfile.gettempdir()) / "data-gym-cache")
+
+
+# #4387: the tempdir redirect above makes tiktoken's cache cold every session,
+# so a cl100k_base load would fetch over `requests`, which the egress guard
+# blocks. Seed the vendored blob so deterministic tests stay offline.
+_TIKTOKEN_SEED_DIR = Path(__file__).resolve().parent / "fixtures" / "tiktoken"
+try:
+    _tiktoken_cache = _tiktoken_session_cache_dir()
+    if _tiktoken_cache:
+        _TIKTOKEN_SESSION_CACHE = Path(_tiktoken_cache)
+        _TIKTOKEN_SESSION_CACHE.mkdir(parents=True, exist_ok=True)
+        for _seed in _TIKTOKEN_SEED_DIR.iterdir():
+            _dst = _TIKTOKEN_SESSION_CACHE / _seed.name
+            if _seed.is_file() and not _dst.exists():
+                shutil.copyfile(_seed, _dst)
+except OSError:
+    pass
 # AFTER the redirect, deliberately: this scans HOST_TMPDIR (the module constant,
 # captured before the redirect) and its pid+start probe lazily imports
 # tortoise.embedded_reaper — which must happen only once the private root is
@@ -2780,13 +2830,14 @@ def _isolated_audit_fallback_dir(monkeypatch, tmp_path):
 # fastmcp 4 / mcp 2) the `httpx2` fork's. The fork is a SEPARATE class hierarchy
 # (`httpx2.HTTPTransport is not httpx.HTTPTransport`), so patching only `httpx`
 # left every `tortoise/mcp_client` call — which is `httpx2` end to end under
-# fastmcp 4 — leaving the process unguarded, silently (#15311 review). Product
-# egress that goes through `requests` or `urllib.request`
-# (tortoise/session_indexer.py, tortoise/model_adapters.py,
-# tortoise/github_issue.py, tortoise/models.py, tortoise/connectors/linear.py)
-# is NOT intercepted, so for those callers the
-# suite is still hermetic by accident of DNS. Extending the guard to them is a
-# scope decision recorded on #4387, not part of this change.
+# fastmcp 4 — leaving the process unguarded, silently (#15311 review). The
+# `requests` stack (urllib3) and `urllib.request` are guarded too, at
+# `requests.adapters.HTTPAdapter.send` and `urllib.request.OpenerDirector.open`
+# — the narrowest seam that still lets a test replace the whole call (a
+# monkeypatched `Session.post` / `urlopen` bypasses the guard, as it should).
+# That closes the callers in tortoise/model_adapters.py,
+# tortoise/session_indexer.py, tortoise/sdk.py and the urllib.request callers
+# that were still hermetic by accident of DNS.
 #
 # Policy, in order:
 #   1. @pytest.mark.live / @pytest.mark.integration items reach the real
@@ -2813,13 +2864,15 @@ def _isolated_audit_fallback_dir(monkeypatch, tmp_path):
 #      `session_auth._jwks` cache from cold to warm and change every
 #      fail-closed session-auth surface in the suite, and a canned EMPTY 200
 #      would be the exact #2922 misreport ("0 usable keys" during a transport
-#      outage). The stub is deterministic, not a fabricated upstream.
-#   4. anything else raises httpx.ConnectError — the same class blocked egress
-#      produces — and is recorded. It is raised, not test-failing: the #4387
-#      item 3 call sites (Resend / GitHub send paths) swallow transport errors
-#      by design, so blocking them behaves exactly as blocked egress does while
-#      a call site that lets the error escape fails loudly. Stubbing those call
-#      sites is #4387 item 3, not this change.
+#      outage). The stub is deterministic, not a fabricated upstream. (This wire
+#      stub is on the httpx seams only; `requests`/`urllib` implement 1/2/4.)
+#   4. anything else raises the stack's own connection error (httpx.ConnectError,
+#      requests.exceptions.ConnectionError, urllib.error.URLError) — the same
+#      class blocked egress produces — and is recorded. It is raised, not
+#      test-failing: the #4387 item 3 call sites (Resend / GitHub send paths)
+#      swallow transport errors by design, so blocking them behaves exactly as
+#      blocked egress does while a call site that lets the error escape fails
+#      loudly. Stubbing those call sites is #4387 item 3, not this change.
 _HERMETIC_ANALYTICS_PATH = "/rest/v1/analytics_events"
 _HERMETIC_JWKS_PATH = "/auth/v1/.well-known/jwks.json"
 # Bracketed IPv6 is deliberately NOT a member (#4387 review): httpx strips the
@@ -2835,6 +2888,23 @@ _HERMETIC_CALL_CAP = 2000
 _hermetic_logger = logging.getLogger("tortoise.tests.egress")
 
 
+class _HermeticEgressTarget:
+    """Minimal request-shaped record for a non-httpx egress attempt."""
+
+    __slots__ = ("host", "method", "path", "transport", "url")
+
+    def __init__(self, method, url, transport):
+        self.method = (method or "GET").upper()
+        self.url = url
+        parts = urlsplit(url)
+        self.host = parts.hostname
+        self.path = parts.path
+        self.transport = transport
+
+    def __repr__(self):  # pragma: no cover — debug aid
+        return f"<{self.transport} {self.method} {self.url}>"
+
+
 class _HttpxEgressCall:
     """One request observed at the #4387 transport guard."""
 
@@ -2843,12 +2913,18 @@ class _HttpxEgressCall:
 
     def __init__(self, kind, request, transport):
         self.kind = kind
-        self.method = request.method
-        self.url = str(request.url)
-        self.host = request.url.host
-        self.path = request.url.path
-        self.transport = transport
         self.request = request
+        if isinstance(request, _HermeticEgressTarget):
+            self.method = request.method
+            self.url = request.url
+            self.host = request.host
+            self.path = request.path
+        else:
+            self.method = request.method
+            self.url = str(request.url)
+            self.host = request.url.host
+            self.path = request.url.path
+        self.transport = transport
 
     def __repr__(self):  # pragma: no cover — debug aid
         return f"<{self.kind} {self.method} {self.url} via {self.transport}>"
@@ -2930,6 +3006,21 @@ _ORIGINAL_HTTPX2_ASYNC_HANDLE_ASYNC_REQUEST = (
     _httpx2.AsyncHTTPTransport.handle_async_request
     if _httpx2 is not None else None)
 
+# `requests` (urllib3) and `urllib.request` — the two other HTTP stacks the
+# product uses. Optional import for requests so a minimal env still installs
+# the httpx guard; urllib is stdlib.
+try:  # pragma: no cover - the guard test exercises the installed branch
+    import requests as _requests
+    from requests.adapters import HTTPAdapter as _RequestsHTTPAdapter
+
+    _ORIGINAL_REQUESTS_ADAPTER_SEND = _RequestsHTTPAdapter.send
+except ImportError:  # pragma: no cover
+    _requests = None
+    _RequestsHTTPAdapter = None
+    _ORIGINAL_REQUESTS_ADAPTER_SEND = None
+
+_ORIGINAL_OPENER_OPEN = urllib.request.OpenerDirector.open
+
 
 def _hermetic_is_loopback(host):
     if not host:
@@ -2972,16 +3063,52 @@ def _hermetic_canned_response(request, lib=httpx):
 
 
 def _hermetic_blocked(request, transport, lib=httpx):
-    message = (
-        "hermetic egress guard (#4387): blocked a real network request to "
-        f"{request.url} from {transport} — the test suite allows only "
-        "loopback and the stubbed analytics/JWKS endpoints. Mark the test "
-        "@pytest.mark.live (or @pytest.mark.integration) if it genuinely "
-        "needs the network."
-    )
+    message = _hermetic_blocked_message(
+        request.method, str(request.url), transport)
     _HERMETIC_EGRESS._record("blocked", request, transport)
     _hermetic_logger.warning(message)
     return lib.ConnectError(message, request=request)
+
+
+def _hermetic_redact_url(url):
+    """Drop URL userinfo from a message before it reaches logs/tests."""
+    text = str(url)
+    try:
+        parts = urlsplit(text)
+        if parts.username is None and parts.password is None:
+            return text
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        host = parts.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = f"{host}:{port}" if port else host
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query,
+                           parts.fragment))
+    except ValueError:
+        return "<redacted-url>"
+
+
+_HF_OFFLINE_TRUTHY = frozenset({"1", "ON", "YES", "TRUE"})
+
+
+def _hf_offline_env_is_true():
+    """huggingface_hub's own latch: HF_HUB_OFFLINE, else TRANSFORMERS_OFFLINE."""
+    raw = (os.environ.get("HF_HUB_OFFLINE")
+           or os.environ.get("TRANSFORMERS_OFFLINE") or "")
+    return raw.upper() in _HF_OFFLINE_TRUTHY
+
+
+def _hermetic_blocked_message(method, url, transport):
+    return (
+        "hermetic egress guard (#4387): blocked a real network request to "
+        f"{method} {_hermetic_redact_url(url)} from {transport} — the test "
+        "suite allows only loopback (the httpx seams also stub the "
+        "analytics/JWKS endpoints). Mark the test @pytest.mark.live (or "
+        "@pytest.mark.integration) if it genuinely needs the network."
+    )
 
 
 def _hermetic_dispatch_sync(request, transport, delegate, lib=httpx):
@@ -3041,6 +3168,56 @@ async def _hermetic_handle_httpx2_async_request(self, request):
         lambda: _ORIGINAL_HTTPX2_ASYNC_HANDLE_ASYNC_REQUEST(self, request), _httpx2)
 
 
+def _hermetic_requests_send(self, request, *args, **kwargs):
+    """#4387: block non-loopback `requests` egress at the adapter transport."""
+    if _HERMETIC_EGRESS.allow_live:
+        return _ORIGINAL_REQUESTS_ADAPTER_SEND(self, request, *args, **kwargs)
+    transport = "requests.HTTPAdapter"
+    target = _HermeticEgressTarget(request.method, request.url or "", transport)
+    if _hermetic_is_loopback(target.host):
+        _HERMETIC_EGRESS._record("loopback", target, transport)
+        return _ORIGINAL_REQUESTS_ADAPTER_SEND(self, request, *args, **kwargs)
+    message = _hermetic_blocked_message(
+        target.method, target.url, transport)
+    _HERMETIC_EGRESS._record("blocked", target, transport)
+    _hermetic_logger.warning(message)
+    raise _requests.exceptions.ConnectionError(message, request=request)
+
+
+def _hermetic_opener_open(self, fullurl, data=None,
+                          timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
+    """#4387: block non-loopback `urllib.request` egress at the opener seam."""
+    if _HERMETIC_EGRESS.allow_live:
+        return _ORIGINAL_OPENER_OPEN(self, fullurl, data, timeout)
+    if isinstance(fullurl, str):
+        url, method = fullurl, "GET"
+    else:
+        url = getattr(fullurl, "full_url", str(fullurl))
+        get_method = getattr(fullurl, "get_method", None)
+        method = get_method() if callable(get_method) else "GET"
+    parts = urlsplit(url)
+    # stdlib urllib does not handle URL userinfo safely: a port-less URL
+    # raises InvalidURL echoing the password, and a port-bearing one resolves
+    # the credential-laden host. Intercept before classification so no
+    # credential reaches DNS or a guard message.
+    if parts.username is not None or parts.password is not None:
+        raise http.client.InvalidURL(
+            "urllib.request does not accept URL userinfo")
+    # Only local, non-network schemes are outside this guard's surface; `ftp:`
+    # is network egress (its handler opens a socket) and gets the policy below.
+    if parts.scheme in ("file", "data"):
+        return _ORIGINAL_OPENER_OPEN(self, fullurl, data, timeout)
+    transport = "urllib.request.OpenerDirector"
+    target = _HermeticEgressTarget(method, url, transport)
+    if _hermetic_is_loopback(parts.hostname):
+        _HERMETIC_EGRESS._record("loopback", target, transport)
+        return _ORIGINAL_OPENER_OPEN(self, fullurl, data, timeout)
+    message = _hermetic_blocked_message(target.method, url, transport)
+    _HERMETIC_EGRESS._record("blocked", target, transport)
+    _hermetic_logger.warning(message)
+    raise urllib.error.URLError(message)
+
+
 # #4387 review: the guard is installed at CONFIGURE time, not from the
 # session-scoped fixture. A fixture is too late — pytest imports every test
 # module (and sub-conftest) during COLLECTION, before the first fixture runs,
@@ -3068,6 +3245,9 @@ def _install_hermetic_egress_guard():
         _httpx2.HTTPTransport.handle_request = _hermetic_handle_httpx2_request
         _httpx2.AsyncHTTPTransport.handle_async_request = (
             _hermetic_handle_httpx2_async_request)
+    if _RequestsHTTPAdapter is not None:
+        _RequestsHTTPAdapter.send = _hermetic_requests_send
+    urllib.request.OpenerDirector.open = _hermetic_opener_open
 
 
 def pytest_configure(config):
@@ -3089,6 +3269,9 @@ def pytest_unconfigure(config):
             _ORIGINAL_HTTPX2_SYNC_HANDLE_REQUEST)
         _httpx2.AsyncHTTPTransport.handle_async_request = (
             _ORIGINAL_HTTPX2_ASYNC_HANDLE_ASYNC_REQUEST)
+    if _RequestsHTTPAdapter is not None:
+        _RequestsHTTPAdapter.send = _ORIGINAL_REQUESTS_ADAPTER_SEND
+    urllib.request.OpenerDirector.open = _ORIGINAL_OPENER_OPEN
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -3117,13 +3300,45 @@ def _hermetic_egress_live_bypass(request):
     would tighten it; that is a separate change, not this one (#4387 review).
     """
     previous = _HERMETIC_EGRESS.allow_live
-    _HERMETIC_EGRESS.allow_live = any(
+    live_item = any(
         request.node.get_closest_marker(marker)
         for marker in _HERMETIC_NETWORK_MARKERS)
+    _HERMETIC_EGRESS.allow_live = live_item
+    # A live/integration item reaches the real network by design, so the
+    # suite's offline embedder default must not hold for it. huggingface_hub
+    # latches its flag at import; flip the loaded constants module too because
+    # is_offline_mode() reads the module attribute at call time.
+    offline_prev = (os.environ.get("HF_HUB_OFFLINE"),
+                    os.environ.get("TRANSFORMERS_OFFLINE"))
+    hf_constants = sys.modules.get("huggingface_hub.constants")
+    hf_offline_prev = (getattr(hf_constants, "HF_HUB_OFFLINE", None)
+                       if hf_constants is not None else None)
+    if live_item:
+        os.environ["HF_HUB_OFFLINE"] = "0"
+        os.environ["TRANSFORMERS_OFFLINE"] = "0"
+        if hf_constants is not None:
+            hf_constants.HF_HUB_OFFLINE = False
     try:
         yield
     finally:
         _HERMETIC_EGRESS.allow_live = previous
+        for name, value in (("HF_HUB_OFFLINE", offline_prev[0]),
+                            ("TRANSFORMERS_OFFLINE", offline_prev[1])):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        if live_item:
+            # Re-resolve: a live item can import huggingface_hub for the first
+            # time, latching HF_HUB_OFFLINE=False under the bypass env. Restore
+            # the pre-fixture latch, or the library's own truthiness of the
+            # restored env pair when the module did not exist before.
+            hf_constants = sys.modules.get("huggingface_hub.constants")
+            if hf_constants is not None:
+                if hf_offline_prev is not None:
+                    hf_constants.HF_HUB_OFFLINE = hf_offline_prev
+                else:
+                    hf_constants.HF_HUB_OFFLINE = _hf_offline_env_is_true()
 
 
 @pytest.fixture

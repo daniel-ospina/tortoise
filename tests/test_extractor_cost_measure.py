@@ -1125,6 +1125,23 @@ def test_decompose_refuses_a_corpus_that_lost_a_stage():
     assert "s4" in message, message
 
 
+def test_the_cl100k_bpe_blob_is_seeded_into_the_session_cache():
+    """#4387: tiktoken's default cache resolves under the session temp root,
+    which is fresh every run; conftest seeds the vendored blob so the egress
+    guard never turns this deterministic measurement into a blocked fetch."""
+    import hashlib
+
+    key = hashlib.sha1(
+        b"https://openaipublic.blob.core.windows.net/encodings/"
+        b"cl100k_base.tiktoken").hexdigest()
+    cache_dir = m._tiktoken_cache_dir()
+    assert cache_dir, "caching disabled would force a network fetch"
+    seeded = Path(cache_dir) / key
+    assert seeded.is_file(), (
+        f"tiktoken would fetch cl100k_base over the blocked network: {seeded}")
+    assert m._encoding().name == "cl100k_base"
+
+
 def test_an_explicitly_passed_receipts_path_that_yields_nothing_is_refused(
         tmp_path):
     """An explicit `--receipts` that matches nothing must not quietly emit an
