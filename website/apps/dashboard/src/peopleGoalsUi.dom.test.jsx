@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MapView } from './MapView.jsx'
@@ -950,5 +951,69 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.queryByText('STALE REV0 ITEM')).toBeNull()
     expect(screen.getByText('FRESH REV1 ITEM')).toBeTruthy()
+  })
+
+  test('R4 P2-1: focus pickMode disables goal-linked work owned by focused person in both directions', async () => {
+    const focusWithOwnedTask = makePeopleFocusPayload()
+    focusWithOwnedTask.owned_goals[0].open_work_items = [
+      { id: 'open-1', title: 'Open task 1', status: 'in_progress', owners: [{ id: 'p-alice', title: 'Alice', predicate: 'ownedBy' }] },
+    ]
+    const { fetchMock } = makeBaseFetch()
+    const customFetch = vi.fn(async (url, init) => {
+      if (String(url).includes('/sense-making/people?') && String(url).includes('person_id=p-alice')) {
+        return jsonResponse(focusWithOwnedTask)
+      }
+      return fetchMock(url, init)
+    })
+    render(
+      <MapView
+        orgId="org-17152-r4-owners"
+        graphs={[{ graph_id: 'g_reg_default', name: 'Default', is_default: true }]}
+        graphsStatus="ok"
+        fetchImpl={customFetch}
+        initialRoute={{ kind: 'people', id: 'p-alice', graphId: 'g_reg_default' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+
+    // Forward direction: Connect from Alice -> Pick on map disables Open task 1
+    fireEvent.click(screen.getByRole('button', { name: 'Connect from Alice' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Pick on map/i }))
+    const taskCard = screen.getByRole('article', { name: 'Open task 1' })
+    expect(taskCard.className).toContain('sm-pick-off')
+    expect(taskCard.className).not.toContain('sm-pick-target')
+
+    // Reverse direction: Connect from Open task 1 -> Pick on map disables Alice
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Connect from Open task 1' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Pick on map/i }))
+    const aliceCard = screen.getByRole('article', { name: 'Focused person' })
+    expect(aliceCard.className).toContain('sm-pick-off')
+    expect(aliceCard.className).not.toContain('sm-pick-target')
+  })
+
+  test('R4 P3-2: early mount click on GoalCascadeMap survives initial passive effects', async () => {
+    function EarlyClickHost() {
+      useLayoutEffect(() => {
+        const card = screen.getByRole('article', { name: 'Parent Zero' })
+        fireEvent.click(card)
+      }, [])
+      return (
+        <GoalCascadeMap
+          overview={{
+            goals: [
+              { id: 'c-1', title: 'Parent Zero', status: 'active', open_work_count: 0, closed_work_count: 0 },
+              { id: 'c-2', title: 'Child Zero', status: 'active', open_work_count: 0, closed_work_count: 0 },
+            ],
+            edges: [{ id: 'ce-1', from_id: 'c-1', to_id: 'c-2', predicate: 'hasPart' }],
+          }}
+          canWrite={false}
+        />
+      )
+    }
+    render(<EarlyClickHost />)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.getByRole('complementary', { name: 'Inspector panel' })).toBeTruthy()
+    expect(within(screen.getByRole('complementary', { name: 'Inspector panel' })).getByText('Parent Zero')).toBeTruthy()
   })
 })

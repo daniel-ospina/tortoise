@@ -64,29 +64,40 @@ test('layoutPeopleGoalsGraph arranges 3 L->R lanes, anchors Unowned gap node, si
   assert.equal(noGap.nodes.some((n) => n.id === '__unowned__'), false)
 
   // A 3-goal hasPart chain stays clamped to the 3 lanes with routed intra-lane edges and unclipped width
-  const deep = layoutPeopleGoalsGraph({
-    people: [{ id: 'p1', title: 'Alice' }],
-    goals: [
+  // Verify depth precedes barycenter/title in BOTH input permutations.
+  const goalOrders = [
+    [
       { id: 'd1', title: 'Top Goal' },
       { id: 'd2', title: 'Z-Mid Goal' },
       { id: 'd3', title: 'A-Leaf Goal' },
     ],
-    ownershipEdges: [{ id: 'oe1', from_id: 'p1', to_id: 'd1', predicate: 'ownedBy' }],
-    goalEdges: [
-      { id: 'de1', from_id: 'd1', to_id: 'd2', predicate: 'hasPart' },
-      { id: 'de2', from_id: 'd2', to_id: 'd3', predicate: 'hasPart' },
+    [
+      { id: 'd1', title: 'Top Goal' },
+      { id: 'd3', title: 'A-Leaf Goal' },
+      { id: 'd2', title: 'Z-Mid Goal' },
     ],
-  })
-  assert.deepEqual(deep.lanes.map((l) => l.label), ['People & Teams', 'Primary Goals', 'Sub-Goals'])
-  const deepById = new Map(deep.nodes.map((n) => [n.id, n]))
-  assert.ok(deep.nodes.every((n) => n.lane >= 0 && n.lane < deep.lanes.length), 'No goal may be placed outside the 3 lanes')
-  assert.equal(deepById.get('d2').x, deepById.get('d3').x, 'Deeper sub-goals share the sub-goal column')
-  assert.ok(deepById.get('d1').x < deepById.get('d2').x)
-  assert.ok(deepById.get('d2').y < deepById.get('d3').y, 'Shallower sub-goal sorts above deeper sub-goal even when title sorts later')
-  const intra = deep.edges.find((e) => e.from_id === 'd2' && e.to_id === 'd3')
-  assert.ok(intra && typeof intra.d === 'string' && intra.d.length > 0, 'Intra-lane link must render')
-  assert.ok(deep.nodes.every((n) => n.x + n.w <= deep.width), 'No node may overflow the layout width')
-  assert.ok(deep.edges.every((e) => typeof e.pillX !== 'number' || e.pillX + 16 <= deep.width), 'Edge labels must fit inside the layout width')
+  ]
+  for (const goalList of goalOrders) {
+    const deep = layoutPeopleGoalsGraph({
+      people: [{ id: 'p1', title: 'Alice' }],
+      goals: goalList,
+      ownershipEdges: [{ id: 'oe1', from_id: 'p1', to_id: 'd1', predicate: 'ownedBy' }],
+      goalEdges: [
+        { id: 'de1', from_id: 'd1', to_id: 'd2', predicate: 'hasPart' },
+        { id: 'de2', from_id: 'd2', to_id: 'd3', predicate: 'hasPart' },
+      ],
+    })
+    assert.deepEqual(deep.lanes.map((l) => l.label), ['People & Teams', 'Primary Goals', 'Sub-Goals'])
+    const deepById = new Map(deep.nodes.map((n) => [n.id, n]))
+    assert.ok(deep.nodes.every((n) => n.lane >= 0 && n.lane < deep.lanes.length), 'No goal may be placed outside the 3 lanes')
+    assert.equal(deepById.get('d2').x, deepById.get('d3').x, 'Deeper sub-goals share the sub-goal column')
+    assert.ok(deepById.get('d1').x < deepById.get('d2').x)
+    assert.ok(deepById.get('d2').y < deepById.get('d3').y, 'Shallower sub-goal sorts above deeper sub-goal regardless of input order or title')
+    const intra = deep.edges.find((e) => e.from_id === 'd2' && e.to_id === 'd3')
+    assert.ok(intra && typeof intra.d === 'string' && intra.d.length > 0, 'Intra-lane link must render')
+    assert.ok(deep.nodes.every((n) => n.x + n.w <= deep.width), 'No node may overflow the layout width')
+    assert.ok(deep.edges.every((e) => typeof e.pillX !== 'number' || e.pillX + 16 <= deep.width), 'Edge labels must fit inside the layout width')
+  }
 
   // P2-5: <720px mobile override for .sm-branch-columns must follow its base two-column declaration
   const tokensCss = readFileSync(new URL('./sense-making-ui/tokens.css', import.meta.url), 'utf8')

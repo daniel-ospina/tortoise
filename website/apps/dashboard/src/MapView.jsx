@@ -2691,24 +2691,44 @@ export function MapView({
           ? (() => {
             const pid = peopleData.person.id
             const derived = []
+            const addOwners = (node) => {
+              if (!node?.id) return
+              for (const o of node.owners || []) {
+                if (o?.id) derived.push({ from_id: o.id, to_id: node.id, predicate: 'ownedBy' })
+              }
+            }
             for (const g of peopleData.owned_goals || []) {
               if (!g?.id) continue
               derived.push({ from_id: pid, to_id: g.id, predicate: 'ownedBy' })
+              addOwners(g)
               for (const sg of g.sub_goals || []) {
-                if (sg?.id) derived.push({ from_id: g.id, to_id: sg.id, predicate: 'hasPart' })
+                if (sg?.id) {
+                  derived.push({ from_id: g.id, to_id: sg.id, predicate: 'hasPart' })
+                  addOwners(sg)
+                }
               }
               for (const wi of g.open_work_items || []) {
-                if (wi?.id) derived.push({ from_id: g.id, to_id: wi.id, predicate: 'hasPart' })
+                if (wi?.id) {
+                  derived.push({ from_id: g.id, to_id: wi.id, predicate: 'hasPart' })
+                  addOwners(wi)
+                }
               }
             }
             for (const dw of peopleData.direct_work_items?.items || []) {
-              if (dw?.id) derived.push({ from_id: pid, to_id: dw.id, predicate: 'ownedBy' })
+              if (dw?.id) {
+                derived.push({ from_id: pid, to_id: dw.id, predicate: 'ownedBy' })
+                addOwners(dw)
+              }
             }
             for (const ag of peopleData.delegated_agents || []) {
               if (!ag?.id) continue
               derived.push({ from_id: pid, to_id: ag.id, predicate: 'managedBy' })
+              addOwners(ag)
               for (const aw of ag.active_work_items || []) {
-                if (aw?.id) derived.push({ from_id: ag.id, to_id: aw.id, predicate: 'ownedBy' })
+                if (aw?.id) {
+                  derived.push({ from_id: ag.id, to_id: aw.id, predicate: 'ownedBy' })
+                  addOwners(aw)
+                }
               }
             }
             return derived

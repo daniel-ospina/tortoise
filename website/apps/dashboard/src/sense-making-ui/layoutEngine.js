@@ -2526,6 +2526,9 @@ export function layoutPeopleGoalsGraph({
       arr.sort((a, b) => {
         if (a.isUnownedGap) return 1
         if (b.isUnownedGap) return -1
+        if (lIdx === 2 && (a.goalDepth ?? 0) !== (b.goalDepth ?? 0)) {
+          return (a.goalDepth ?? 0) - (b.goalDepth ?? 0)
+        }
         const nbA = (adjUndir.get(a.id) || []).map((id) => pos.get(id)).filter((v) => typeof v === 'number')
         const nbB = (adjUndir.get(b.id) || []).map((id) => pos.get(id)).filter((v) => typeof v === 'number')
         const avgA = nbA.length ? nbA.reduce((s, v) => s + v, 0) / nbA.length : pos.get(a.id) ?? 0
