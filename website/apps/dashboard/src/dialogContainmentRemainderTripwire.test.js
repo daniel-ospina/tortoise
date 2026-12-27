@@ -471,8 +471,8 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
   }
   // The three whose close helpers are arrow functions (not declarations).
   assert.match(mainJsx,
-    /const closeComingSoon = \(\) => \{[\s\S]{0,500}?comingSoonInertRef\.current\(\)[\s\S]{0,220}?requestAnimationFrame\(\(\) => \{[\s\S]{0,140}?restoreFocus\(comingSoonRestoreRef\)/,
-    'integration coming-soon: release before the deferred restore')
+    /const closeComingSoon = \(\) => \{[\s\S]{0,500}?comingSoonInertRef\.current\(\)[\s\S]{0,400}?deferRestoreFocus\(comingSoonRestoreRef/,
+    'integration coming-soon: release before the restore')
   assert.match(mainJsx,
     /onCancel=\{\(\) => \{[\s\S]{0,700}?deleteAccountInertRef\.current\(\)[\s\S]{0,200}?restoreFocus\(deleteAccountRestoreRef\)/,
     'account deletion: release before the restore')
