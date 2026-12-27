@@ -399,34 +399,52 @@ def _signal_contradicts_official(
     return False
 
 
-# Observation/evidence-age clock preference for a signal node: explicit
-# ``observedAt`` first, then the repo's canonical evidence-age clock
-# ``sourceDate`` / ``createdAt`` / ``ingestedAt`` (see source_credibility), so a
-# Source's node-creation/update metadata never re-freshens old evidence and an
-# old Source is never mistaken for a post-sync observation. ``updatedAt`` is
-# last: metadata bumps cannot resurrect a stale signal.
-_SIGNAL_OBSERVED_AT_KEYS = (
+# Bitemporal clock precedence (event time over ingestion time): a signal's own
+# evidence-age clock, then the freshest evidence date among its caller-visible
+# provenance :Source nodes, then node-creation/update metadata. Creation time
+# records arrival, not when the evidence was true, so a late backfill must not
+# re-freshen old evidence into a post-sync observation.
+_SIGNAL_EVIDENCE_AT_KEYS = (
     "observedAt",
     "observed_at",
     "sourceDate",
     "source_date",
+    "validFrom",
+    "valid_from",
+    "startedAt",
+    "started_at",
+    "timestamp",
+)
+_SIGNAL_CREATION_AT_KEYS = (
     "createdAt",
     "created_at",
-    "validFrom",
     "ingestedAt",
     "ingested_at",
-    "timestamp",
     "updatedAt",
     "updated_at",
 )
+_SOURCE_EVIDENCE_AT_KEYS = (
+    "sourceDate",
+    "source_date",
+    "observedAt",
+    "observed_at",
+    "validFrom",
+    "valid_from",
+    "startedAt",
+    "started_at",
+)
 
 
-def _signal_observed_at(sig_props: Mapping[str, Any]) -> str | None:
-    for key in _SIGNAL_OBSERVED_AT_KEYS:
-        val = sig_props.get(key)
+def _first_valid_ts(props: Mapping[str, Any], keys: Sequence[str]) -> str | None:
+    for key in keys:
+        val = props.get(key)
         if isinstance(val, str) and val.strip() and _parse_ts(val.strip()) is not None:
             return val.strip()
     return None
+
+
+def _signal_observed_at(sig_props: Mapping[str, Any]) -> str | None:
+    return _first_valid_ts(sig_props, _SIGNAL_EVIDENCE_AT_KEYS)
 
 
 def _signal_text(sig_props: Mapping[str, Any], sid: str) -> str:
@@ -460,17 +478,17 @@ def _signal_declared_tier(sig_props: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _inherit_tier_from_sources(
+def _inherit_provenance_from_sources(
     proj: Any,
     signal_id: str,
     *,
     visibility: Any = None,
     vis_set: frozenset[str] | None = None,
-) -> str | None:
-    """Best (most credible) tier among caller-visible ``:Source`` nodes linked
-    to a signal node."""
+) -> tuple[str | None, str | None]:
+    """Best tier and freshest evidence clock among caller-visible provenance
+    ``:Source`` nodes linked to a signal node. A hidden Source donates neither."""
     if not signal_id:
-        return None
+        return None, None
     try:
         rows = proj.g.ro_query(
             "MATCH (m)-[:references|extractedFrom]->(s:Source) "
@@ -483,16 +501,26 @@ def _inherit_tier_from_sources(
             params={"sid": signal_id},
         ).result_set
     except Exception:
-        return None
-    best: str | None = None
+        return None, None
+    best_tier: str | None = None
+    freshest_raw: str | None = None
+    freshest_dt: datetime | None = None
     for sid, sp in rows:
         if not sid or not _is_visible_to_caller(str(sid), visibility=visibility, vis_set=vis_set):
             continue
         props = dict(sp or {})
         tier = _signal_declared_tier(props)
-        if tier and (best is None or TIER_ORDER.get(tier, 99) < TIER_ORDER.get(best, 99)):
-            best = tier
-    return best
+        if tier and (
+            best_tier is None or TIER_ORDER.get(tier, 99) < TIER_ORDER.get(best_tier, 99)
+        ):
+            best_tier = tier
+        raw = _first_valid_ts(props, _SOURCE_EVIDENCE_AT_KEYS)
+        if raw is not None:
+            dt = _parse_ts(raw)
+            if dt is not None and (freshest_dt is None or dt > freshest_dt):
+                freshest_dt = dt
+                freshest_raw = raw
+    return best_tier, freshest_raw
 
 
 _SIGNAL_REL_TYPES = (
@@ -544,11 +572,18 @@ def fetch_entity_signals(
         seen.add(sid_str)
         props = dict(raw_props or {})
         tier = _signal_declared_tier(props)
-        if tier is None:
-            tier = _inherit_tier_from_sources(
+        observed_at = _signal_observed_at(props)
+        provenance_clock: str | None = None
+        if tier is None or observed_at is None:
+            provenance_tier, provenance_clock = _inherit_provenance_from_sources(
                 proj, sid_str, visibility=visibility, vis_set=vis_set
             )
-        observed_at = _signal_observed_at(props)
+            if tier is None:
+                tier = provenance_tier
+        if observed_at is None:
+            observed_at = provenance_clock or _first_valid_ts(
+                props, _SIGNAL_CREATION_AT_KEYS
+            )
         out.append({
             "id": sid_str,
             "labels": list(labels or []),
