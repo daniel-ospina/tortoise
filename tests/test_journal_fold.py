@@ -808,3 +808,20 @@ def test_suppressed_structural_repoint_mints_no_phantom_node(tmp_path):
         assert g.ro_query("MATCH (s:Subject) RETURN count(s)").result_set[0][0] == 0
     finally:
         sdk.close()
+
+
+def test_structural_repoint_name_target_deleted_later_mints_nothing():
+    state = fold_events([
+        _pt("a"), _pt("c"),
+        {"type": "SubjectAdded", "id": "sub1", "name": "Sub",
+         "subjectKind": "naturalPerson"},
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "Sub",
+         "target_label": "Subject", "edge_type": "aboutSubject"},
+        {"type": "EntityMutated", "op": "delete", "label": "Subject",
+         "id": "sub1"},
+    ])
+    assert all(e["rel"] != "aboutSubject" for e in state.edges.values())
+    assert all(not (op.kind == "repoint_structural"
+                    and op.payload.get("create_allowed"))
+               for op in state.direct_edge_ops)

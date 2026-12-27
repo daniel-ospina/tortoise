@@ -1167,6 +1167,22 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
                                 {**state.typed_nodes[(state.labels[ck], ck)], **_state},
                             )
     elif etype in ("DirectEdgeCreated", "DirectEdgeDeleted", "DirectEdgeRepoint"):
+        if etype == "DirectEdgeRepoint" and (seq, "tgt") not in state.owner_tkeys:
+            _rel = ev.get("edge_type")
+            _rel_s = _rel.strip() if isinstance(_rel, str) else ""
+            from .projection.edges import ID_ADDRESSED_STRUCTURAL_RELS
+
+            if _rel_s and _rel_s not in ID_ADDRESSED_STRUCTURAL_RELS:
+                _tlbl, _tinv = _read_label(ev, "target_label", "tgt_label")
+                _tgt = ev.get("tgt")
+                if (not _tinv and _tlbl in ("Subject", "Object", "Event")
+                        and isinstance(_tgt, str) and _tgt):
+                    _hits = [
+                        tkey for tkey, pr in state.typed_nodes.items()
+                        if tkey[0] == _tlbl and pr.get("name") == _tgt
+                    ]
+                    if len(_hits) == 1:
+                        state.owner_tkeys[(seq, "tgt")] = _hits[0]
         state.direct_edge_events.append((seq, ev))
     return state
 
