@@ -628,3 +628,23 @@ def test_live_point_reregistration_does_not_advance_birth_window():
     ])
     assert state.birth_seq[("Point", "p")] == 3
     assert any(e["rel"] == "IMPL" for e in state.edges.values())
+
+
+def test_event_delete_by_event_id_alias_tombstones_canonical_id():
+    state = fold_events([
+        _pt("b"),
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "DirectEdgeCreated", "src": "e1", "tgt": "b",
+         "source_label": "Event", "target_label": "Point",
+         "edge_type": "ownedBy"},
+        {"type": "EntityMutated", "op": "delete", "label": "Event",
+         "id": "shared"},
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "newkey", "eventKind": "decision",
+            "summary": "B"}},
+    ])
+    assert all(e["rel"] != "ownedBy" for e in state.edges.values())
+    assert all(not (op.kind == "create" and op.payload["rel"] == "ownedBy")
+               for op in state.direct_edge_ops)

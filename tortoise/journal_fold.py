@@ -495,11 +495,9 @@ class JournalFoldState:
         if cur_seq >= 0 and not _alias_noop:
             for tkey in drop_typed:
                 self.last_deleted_typed[tkey] = cur_seq
-            if pinned_label is not None:
-                self.last_deleted_label_ids[(pinned_label, nid)] = cur_seq
-            else:
-                for blbl in ALLOWED_EDGE_LABELS:
-                    self.last_deleted_label_ids[(blbl, nid)] = cur_seq
+                _idv, _alv = self.indexed_tokens.get(tkey, (None, None))
+                _tok = _idv if isinstance(_idv, str) and _idv else tkey[1]
+                self.last_deleted_label_ids[(tkey[0], _tok)] = cur_seq
             # A resolved delete tombstones the dropped storage key(s) only:
             # the raw id may be another node's storage key (an Event's eventId
             # vs a surviving Event's canonical key), and fanning the raw id out
@@ -507,9 +505,11 @@ class JournalFoldState:
             if not drop_typed:
                 if pinned_label is not None:
                     self.last_deleted_typed[(pinned_label, nid)] = cur_seq
+                    self.last_deleted_label_ids[(pinned_label, nid)] = cur_seq
                 else:
                     for blbl in ALLOWED_EDGE_LABELS:
                         self.last_deleted_typed[(blbl, nid)] = cur_seq
+                        self.last_deleted_label_ids[(blbl, nid)] = cur_seq
             if pinned_label is None:
                 self.last_deleted_raw[nid] = cur_seq
         affected_keys = {k for _lbl, k in drop_typed}
