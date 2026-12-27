@@ -51,6 +51,7 @@ BOUNDARIES, STATED SO THEY CANNOT DRIFT
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -63,6 +64,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
 from tortoise import supabase_control as sc
@@ -1039,8 +1041,12 @@ class ConnectorSyncWorker:
                 yield node
             elif isinstance(node, bool):
                 yield "true" if node else "false"
-            elif isinstance(node, (int, float)):
+            elif isinstance(node, int):
                 yield str(node)
+            elif isinstance(node, float):
+                yield str(node)
+                with contextlib.suppress(InvalidOperation, ValueError):
+                    yield format(Decimal(str(node)), "f")
             elif isinstance(node, Mapping):
                 for key, value in node.items():
                     yield from _scalar_texts(key)

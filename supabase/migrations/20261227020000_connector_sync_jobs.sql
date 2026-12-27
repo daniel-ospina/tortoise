@@ -633,6 +633,11 @@ BEGIN
                      ELSE '' END
               FROM nodes
             UNION ALL
+            SELECT ((val #>> '{}')::double precision)::text
+              FROM nodes
+             WHERE jsonb_typeof(val) = 'number'
+               AND length(val #>> '{}') <= 300
+            UNION ALL
             SELECT k
               FROM nodes n,
                    LATERAL jsonb_object_keys(

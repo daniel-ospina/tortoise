@@ -1761,6 +1761,35 @@ def test_cursor_tombstone_precheck_handles_escaped_and_unicode_values() -> None:
         assert sdk.points == {}
 
 
+def test_cursor_tombstone_precheck_handles_scientific_and_decimal_numbers() -> None:
+    canonical = f"synthetic_feed:{CONN_A}"
+    cases = [
+        (1e20, "acct:item:100000000000000000000"),
+        (1e20, "acct:item:1e+20"),
+        (5e-7, "acct:item:0.0000005"),
+    ]
+    for number, coord in cases:
+        cp = _cp()
+        cp.tables.setdefault("connector_erasure_tombstones", []).append({
+            "id": "tomb-cursor-numfmt", "org_id": ORG_A,
+            "connector_id": CONN_A, "logical_source_key": canonical,
+            "external_coordinate": coord, "reason": "gdpr_erasure",
+            "erased_at": T0.isoformat(),
+        })
+        sdk = _RecordingSDK()
+        adapter = _StaticAdapter(
+            items=[_item("coord-1")], cursor={"since_id": number})
+        worker = ConnectorSyncWorker(
+            cp, sdk=sdk, worker_id="w1",
+            adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        )
+        worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+        outcome = worker.run_one(T0)
+        assert outcome is not None and outcome.status == "dead_letter"
+        assert "erased_cursor_tombstoned" in (outcome.error or "")
+        assert sdk.points == {}
+
+
 def test_complete_refusal_erased_cursor_dead_letters_job() -> None:
     inner = _cp()
 
