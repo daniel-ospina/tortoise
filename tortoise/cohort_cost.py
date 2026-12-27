@@ -541,8 +541,7 @@ def enforce_cohort_cost_cap(org: dict | None, *,
                 f"Cohort LLM spend cap reached for this billing period. This "
                 f"request started no extraction and wrote no capture data — "
                 f"re-POST the same session after {period.end_iso} "
-                f"and it will extract normally.",
-                code=COHORT_COST_REFUSAL_CODE)),
+                f"and it will extract normally.")),
             detail={
                 "cohort_since": resolved.since,
                 "cohort_size": len(ids),

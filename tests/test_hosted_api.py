@@ -15014,9 +15014,12 @@ class TestOverLimitRefusalFactory:
     REFUSAL_SUBCLASSES = ("CohortCostCapExceeded",)
     FACTORY = "limit_refusal"
     #: Builders that route through the factory (directly or by delegating).
+    #: ⛔ NOT `quota_refusal_payload`: it only serializes an existing exception,
+    #: so including it would let a raw `QuotaExceededError("...")` wrapped in it
+    #: pass as compliant without ever touching the factory.
     FACTORY_BUILDERS = ("limit_refusal", "tier_required_payload",
                         "member_limit_payload", "_key_limit_refusal",
-                        "_one_free_org_detail", "quota_refusal_payload")
+                        "_one_free_org_detail")
     MODULES = ("tortoise/hosted_api.py", "tortoise/quota.py",
                "tortoise/cohort_cost.py", "tortoise/supabase_control.py",
                "tortoise/sdk.py", "tortoise/__main__.py",
