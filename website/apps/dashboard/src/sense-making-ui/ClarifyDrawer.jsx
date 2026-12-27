@@ -134,6 +134,8 @@ export function ClarifyDrawer({
               item.kind === 'entity_hold' && Array.isArray(item?.payload?.candidates)
                 ? item.payload.candidates.filter((c) => c && typeof c.id === 'string' && c.id)
                 : []
+            const holdHasMergeTarget =
+              holdCandidates.length > 0 || Boolean(item?.payload?.candidate_id)
 
             return (
               <li
@@ -149,7 +151,7 @@ export function ClarifyDrawer({
                 <p className="sm-clarify-summary">{summaryText}</p>
 
                 <div className="sm-pill-group sm-clarify-actions">
-                  {item.kind === 'entity_hold' && itemCanWrite && itemCanPromote && typeof onResolveHoldMerge === 'function' && (
+                  {item.kind === 'entity_hold' && itemCanWrite && itemCanPromote && holdHasMergeTarget && typeof onResolveHoldMerge === 'function' && (
                     holdCandidates.length > 1 ? (
                       holdCandidates.map((cand) => (
                         <button

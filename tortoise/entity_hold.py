@@ -18,6 +18,7 @@ symmetric guard writer after ``reverse_entity_merge`` restores the merged node.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
@@ -171,6 +172,19 @@ def persist_entity_holds(
 
     proj = sdk._get_proj()
     now_iso = _now_iso()
+    # Anchor the hold to its capture session's turn points so a visibility
+    # policy can admit or withhold it (ref-less holds fail closed).
+    source_anchors: list[str] = []
+    if session_id:
+        try:
+            rows = proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.id STARTS WITH $prefix "
+                "RETURN p.id LIMIT 25",
+                params={"prefix": f"{session_id}_t"},
+            ).result_set
+            source_anchors = [str(r[0]) for r in rows if r and r[0]]
+        except Exception:
+            source_anchors = []
     persisted: list[dict[str, Any]] = []
     for rec in held or ():
         if not isinstance(rec, Mapping):
@@ -219,7 +233,7 @@ def persist_entity_holds(
                 impact=impact,
                 voi_score=compute_voi(impact, confidence),
                 entity_ids=entity_ids,
-                source_ids=[],
+                source_ids=source_anchors,
                 payload=payload,
                 pattern_key=f"{HOLD_ITEM_KIND}:{reason}",
                 now_iso=now_iso,
@@ -284,10 +298,12 @@ def write_never_merge_guard(
     if b_row is None:
         raise ValueError(f"No entity {b_id!r}")
     now_iso = _now_iso()
+    stored_guards: dict[str, list[str]] = {}
     for this_id, other_id, row in ((a_id, b_id, a_row), (b_id, a_id, b_row)):
         guarded = _as_id_list(row.get(_NEVER_MERGE_PROP))
         if other_id not in guarded:
             guarded.append(other_id)
+        stored_guards[this_id] = guarded
         # Preserve a pre-existing target-less ("ambiguous set") reject: adding
         # a single-element target list would narrow its blanket suppression to
         # one pair and re-expose every third entity. The explicit never_merge
@@ -318,8 +334,7 @@ def write_never_merge_guard(
     return {
         "guarded": True,
         "pair": [a_id, b_id],
-        "never_merge_with": {a_id: [*_as_id_list(a_row.get(_NEVER_MERGE_PROP)), b_id],
-                             b_id: [*_as_id_list(b_row.get(_NEVER_MERGE_PROP)), a_id]},
+        "never_merge_with": stored_guards,
         "reason": reason or "keep_separate",
         "actor_id": actor_id,
         "recorded_at": now_iso,
@@ -485,6 +500,17 @@ def resolve_entity_hold_keep_separate(
     props: dict[str, Any] = {}
     if mention_kind:
         props["subjectKind" if is_subject else "objectKind"] = mention_kind
+    # Claim the hold atomically so two concurrent resolutions cannot both
+    # mint a distinct entity for the same mention.
+    claim_rows = proj.g.query(
+        "MATCH (c:ConsolidationClarify {id: $cid}) "
+        "WHERE coalesce(c.status, 'open') = 'open' "
+        "SET c.status = 'resolving', c.updatedAt = $now_iso "
+        "RETURN count(c)",
+        params={"cid": item_id, "now_iso": _now_iso()},
+    ).result_set
+    if not claim_rows or int(claim_rows[0][0] or 0) == 0:
+        raise ValueError(f"Entity hold {item_id!r} is already being resolved")
     # Keep Separate must create a genuinely DISTINCT node. A name-resolved
     # create_entity would fold onto an existing live holder (possibly one of
     # the hold's own candidates) and overwrite its kind before anything is
@@ -492,25 +518,42 @@ def resolve_entity_hold_keep_separate(
     # no pre-existing node is mutated by this call.
     from .ids import ulid
 
-    created = sdk.create_entity(
-        "subject" if is_subject else "object",
-        mention,
-        is_episodic=False,
-        _server_id=ulid(),
-        **props,
-    )
-    node = (created or {}).get("node") or {}
-    entity_id = str(node.get("id") or "")
-    if not entity_id:
-        raise ValueError(f"could not create distinct entity for {mention!r}")
-    if entity_id in candidate_ids:
-        raise ValueError(
-            f"created entity {entity_id!r} is one of the hold's candidates — "
-            "refusing a self-guard")
-    guards = []
-    for cid in candidate_ids:
-        guards.append(write_never_merge_guard(
-            sdk, entity_id, cid, reason="keep_separate", actor_id=actor_id))
+    entity_id = ""
+    try:
+        created = sdk.create_entity(
+            "subject" if is_subject else "object",
+            mention,
+            is_episodic=False,
+            _server_id=ulid(),
+            **props,
+        )
+        node = (created or {}).get("node") or {}
+        entity_id = str(node.get("id") or "")
+        if not entity_id:
+            raise ValueError(f"could not create distinct entity for {mention!r}")
+        if entity_id in candidate_ids:
+            raise ValueError(
+                f"created entity {entity_id!r} is one of the hold's candidates — "
+                "refusing a self-guard")
+        guards = []
+        for cid in candidate_ids:
+            guards.append(write_never_merge_guard(
+                sdk, entity_id, cid, reason="keep_separate", actor_id=actor_id))
+    except Exception:
+        if entity_id:
+            _label = "Subject" if is_subject else "Object"
+            with contextlib.suppress(Exception):
+                proj.g.query(
+                    f"MATCH (n:{_label} {{id: $id}}) DETACH DELETE n",
+                    params={"id": entity_id},
+                )
+        with contextlib.suppress(Exception):
+            proj.g.query(
+                "MATCH (c:ConsolidationClarify {id: $cid}) "
+                "WHERE c.status = 'resolving' SET c.status = 'open'",
+                params={"cid": item_id},
+            )
+        raise
     now_iso = _now_iso()
     _mark_hold_resolved(
         proj,
@@ -533,13 +576,3 @@ def resolve_entity_hold_keep_separate(
         "resolved_at": now_iso,
     }
 
-
-def never_merge_guarded_pair(sdk: Any, first_id: str, second_id: str) -> bool:
-    first = _entity_row(sdk, first_id)
-    second = _entity_row(sdk, second_id)
-    if first is None or second is None:
-        return False
-    return (
-        str(second_id) in _as_id_list(first.get(_NEVER_MERGE_PROP))
-        and str(first_id) in _as_id_list(second.get(_NEVER_MERGE_PROP))
-    )

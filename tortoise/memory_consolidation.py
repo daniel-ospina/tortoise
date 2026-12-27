@@ -446,10 +446,9 @@ def _is_clarify_item_visible(item: Mapping[str, Any], *, visibility: Any = None)
                 if isinstance(cid, str) and cid:
                     refs.append(cid)
     if not refs:
-        # A ref-less entity_hold references no graph node, so there is nothing
-        # for a visibility policy to withhold; keep it resolvable instead of
-        # making it invisible under an active policy.
-        return str(item.get("kind") or "") == "entity_hold"
+        # Fail closed: a ref-less item states withheld source content (mention,
+        # quote, session) with no node the visibility policy can check.
+        return False
     return all(_is_id_admitted(rid, visibility=visibility) for rid in refs)
 
 

@@ -4860,6 +4860,34 @@ async def post_entity_hold_keep_separate(
         # promotion authority is required on all of them BEFORE any mutation.
         for cid in _entity_hold_candidate_ids(item):
             _require_promote_capability(scoped_org, capabilities, cid)
+        # Keep Separate materializes the hold's mention kind as a new entity
+        # kind, so it must pass the graph's pack-namespace gate (#5475).
+        payload = item.get("payload")
+        mention_kind = (
+            str(payload.get("mention_kind") or "").strip()
+            if isinstance(payload, Mapping) else ""
+        )
+        if mention_kind:
+            from .pack_state import (
+                graph_installed_namespaces,
+                kind_namespace_is_approved,
+            )
+
+            approved = graph_installed_namespaces(sdk)
+            if not kind_namespace_is_approved(mention_kind, approved):
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error_code": "KIND_NAMESPACE_NOT_INSTALLED",
+                        "message": (
+                            f"{mention_kind!r} names a pack namespace this "
+                            "graph has not installed; write a kind from an "
+                            "installed pack, or install that pack first"
+                        ),
+                        "kind": mention_kind,
+                        "installed_namespaces": sorted(approved or ()),
+                    },
+                )
         res = resolve_entity_hold_keep_separate(
             sdk,
             item_id,

@@ -767,11 +767,14 @@ def test_keep_separate_creates_distinct_entities_without_mutating_existing(rest_
         sdk2.close()
 
 
-def test_ref_less_hold_is_visible_under_visibility_policy(rest_env):
+def test_hold_visibility_is_anchored_and_fails_closed_when_ref_less(rest_env):
     _client, seed_sdk, _ = rest_env
     sdk = seed_sdk()
     try:
         cand = sdk.create_entity("object", "Hidden Cand", objectKind="core:plan")["node"]["id"]
+        sdk._get_proj().g.query(
+            "CREATE (p:Point {id: 's-anchor_t0'})"
+        )
         ref_less = persist_entity_holds(
             sdk,
             [{
@@ -792,27 +795,44 @@ def test_ref_less_hold_is_visible_under_visibility_policy(rest_env):
             }],
             session_id="s-hidden",
         )["items"][0]["id"]
+        anchored = persist_entity_holds(
+            sdk,
+            [{
+                "name": "Anchored Ghost",
+                "kind": "core:plan",
+                "reason": "disambiguation_undecided",
+                "candidates": [],
+            }],
+            session_id="s-anchor",
+        )["items"][0]["id"]
         rows = {
             row[0]: row[1]
             for row in sdk._get_proj().g.ro_query(
                 "MATCH (c:ConsolidationClarify) WHERE c.id IN $ids "
                 "RETURN c.id, properties(c)",
-                params={"ids": [ref_less, with_cand]},
+                params={"ids": [ref_less, with_cand, anchored]},
             ).result_set
         }
         from tortoise.memory_consolidation import _hydrate_clarify_row
 
         class _Policy:
-            allowed_ids = frozenset()
+            def __init__(self, allowed):
+                self.allowed_ids = frozenset(allowed)
 
             def allows_node(self, entity_id: str) -> bool:
-                return False
+                return entity_id in self.allowed_ids
 
-        policy = _Policy()
+        deny = _Policy([])
         item_ghost = _hydrate_clarify_row(rows[ref_less])
         item_hidden = _hydrate_clarify_row(rows[with_cand])
-        assert _is_clarify_item_visible(item_ghost, visibility=policy) is True
-        assert _is_clarify_item_visible(item_hidden, visibility=policy) is False
+        item_anchored = _hydrate_clarify_row(rows[anchored])
+        assert _is_clarify_item_visible(item_ghost, visibility=deny) is False
+        assert _is_clarify_item_visible(item_hidden, visibility=deny) is False
+        assert _is_clarify_item_visible(item_anchored, visibility=deny) is False
+        allow_cand = _Policy([cand])
+        assert _is_clarify_item_visible(item_hidden, visibility=allow_cand) is True
+        allow_anchor = _Policy(["s-anchor_t0"])
+        assert _is_clarify_item_visible(item_anchored, visibility=allow_anchor) is True
     finally:
         sdk.close()
 

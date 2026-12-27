@@ -5376,34 +5376,56 @@ def entity_history_and_sources(
 
     # #17488: merge provenance receipts for the reversible-Unmerge surface.
     from .entity_resolver import _decode_merge_history, _decode_merge_receipt
+    from .memory_consolidation import _is_id_admitted
 
-    def _merge_receipt_admitted(rec: Mapping[str, Any]) -> bool:
-        """A receipt is visible only if every entity/peer it names is admitted."""
-        if visibility is None:
-            return True
-        refs: list[Any] = [rec.get("merged_id"), rec.get("survivor_id")]
+    def _merge_receipt_visible(rec: Mapping[str, Any] | None) -> bool:
+        """Fail closed unless both endpoints (and edge peers) are caller-visible."""
+        if not isinstance(rec, Mapping):
+            return False
+        if not (_is_id_admitted(str(rec.get("survivor_id") or ""),
+                                visibility=visibility)
+                and _is_id_admitted(str(rec.get("merged_id") or ""),
+                                    visibility=visibility)):
+            return False
         for edge in rec.get("repointed_edges") or ():
-            if isinstance(edge, Mapping):
-                refs.append(edge.get("peer_id"))
-        refs.extend(rec.get("repointed_dependents") or ())
-        for ref in refs:
-            if isinstance(ref, str) and ref and not _admit_node(visibility, ref):
+            if not isinstance(edge, Mapping):
+                continue
+            peer_id = str(edge.get("peer_id") or "")
+            if not peer_id:
+                return False
+            if _is_id_admitted(peer_id, visibility=visibility):
+                continue
+            prop = str(edge.get("peer_id_prop") or "")
+            label = str(edge.get("peer_label") or "")
+            if prop == "id" or not re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_]*", prop
+            ) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", label):
+                return False
+            rows = proj.g.ro_query(
+                f"MATCH (n:{label} {{{prop}: $v}}) RETURN n.id LIMIT 1",
+                params={"v": peer_id},
+            ).result_set
+            if not (rows and rows[0] and
+                    _is_id_admitted(str(rows[0][0]), visibility=visibility)):
+                return False
+        for dep_id in rec.get("repointed_dependents") or ():
+            if not _is_id_admitted(str(dep_id or ""), visibility=visibility):
                 return False
         return True
 
     merge_receipts: list[dict[str, Any]] = []
-    raw_current = _decode_merge_receipt(raw_props.get("merge_receipt"))
+    decoded_current = _decode_merge_receipt(raw_props.get("merge_receipt"))
     current_receipt = (
-        raw_current
-        if raw_current is not None and _merge_receipt_admitted(raw_current)
+        {**decoded_current, "role": "merged"}
+        if decoded_current is not None and _merge_receipt_visible(decoded_current)
         else None
     )
     if current_receipt is not None:
-        merge_receipts.append({**current_receipt, "role": "merged"})
+        merge_receipts.append(current_receipt)
     for _rec in _decode_merge_history(raw_props.get("merge_history")):
-        if current_receipt and _rec.get("merge_id") == current_receipt.get("merge_id"):
+        if decoded_current and _rec.get("merge_id") == decoded_current.get("merge_id"):
             continue
-        if not _merge_receipt_admitted(_rec):
+        if not _merge_receipt_visible(_rec):
             continue
         merge_receipts.append({**_rec, "role": "survivor"})
     can_unmerge = any(
