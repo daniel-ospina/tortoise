@@ -94316,8 +94316,8 @@ class TortoiseSDK:
             members=members, retire=retire, set=set)
 
     def adjust_relevance(self, id: str, *, reason: str | None = None,
-                         magnitude: str | None = None,
-                         charge: str | None = None,
+                         magnitude: str | None = "moderate",
+                         charge: str | None = "decrease",
                          credibility: str | int | float | None = None) -> dict:
         """Adjust how much an existing evidence link bears on the matter."""
         return self._mitigate_operator(

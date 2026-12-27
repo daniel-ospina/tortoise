@@ -265,6 +265,9 @@ def tortoise_search(query: str | None = None,
     internals. `scope` is current | history | all; a query with
     scope='history' is supported (ended records matching the query).
     """
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     sdk = _sdk()
     sort_val = order_by or sort or "relevance"
     if sort_val not in ("relevance", "confidence", "graph"):
@@ -481,6 +484,9 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
     provenance under the caller's visibility scope. fresh=True is a strictly
     read-only scenario overlay (zero writes).
     """
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     target = id_or_url or id or ""
     if not isinstance(target, str) or not target.strip():
         return _err("get: id_or_url is required")
@@ -519,6 +525,8 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
             return _plain_confidence(_strip_payload(entity))
         out = _plain_confidence(dict(entity))
         out.pop("embedding", None)
+        resolved_id = (out.get("id") or out.get("eventId")
+                       or out.get("url") or target)
         # Compact clarify nudge + drift summary (best effort; read-only)
         try:
             from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_graph_id, _current_org_id
@@ -527,7 +535,7 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
             graph_id = _current_graph_id.get()
             hosted = bool(org_id and org_id != SELFHOST_ORG_ID)
             nudge = top_clarify_nudge_for_entity(
-                sdk, target, graph_id=graph_id, hosted=hosted)
+                sdk, resolved_id, graph_id=graph_id, hosted=hosted)
             if nudge:
                 out["clarify_nudge"] = {
                     "id": nudge.get("id"), "kind": nudge.get("kind"),
@@ -553,14 +561,14 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
                 from tortoise.why import assemble_why_blocks
                 vis = resolve_visible_ids()
                 why = assemble_why_blocks(
-                    sdk._get_proj(), [target], visible_ids=vis)
-                prov = _call(sdk._provenance, target)
+                    sdk._get_proj(), [resolved_id], visible_ids=vis)
+                prov = _call(sdk._provenance, resolved_id)
                 evidence = {
-                    "why": _strip_payload(why.get(target, {}) if isinstance(why, dict) else {}),
+                    "why": _strip_payload(why.get(resolved_id, {}) if isinstance(why, dict) else {}),
                     "provenance": _strip_payload(prov) if isinstance(prov, dict) else prov,
                 }
                 try:
-                    rel = _call(sdk.explore_connections, target, hops=1)
+                    rel = _call(sdk.explore_connections, resolved_id, hops=1)
                     sc = getattr(rel, "structured_content", None)
                     if isinstance(sc, dict):
                         rel = sc
@@ -575,14 +583,14 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
                 chars = max(1, min(4000, int(context_chars or 500)))
             except Exception:
                 chars = 500
-            out["source_context"] = _source_context(sdk, target, out, chars)
+            out["source_context"] = _source_context(sdk, resolved_id, out, chars)
         if fresh:
             overlay = None
             try:
                 ep = sdk._get_ep()
-                scenario = ep.scenario([target])
+                scenario = ep.scenario([resolved_id])
                 nodes = scenario.get("nodes") if isinstance(scenario, dict) else {}
-                overlay = nodes.get(target) if isinstance(nodes, dict) else None
+                overlay = nodes.get(resolved_id) if isinstance(nodes, dict) else None
                 if isinstance(overlay, dict):
                     overlay = _strip_payload(overlay)
                     if isinstance(overlay.get("confidence"), (int, float)):
@@ -603,6 +611,9 @@ def tortoise_explore(node_id_or_query: str, hops: int = 2,
                      min_confidence: float = 0.0,
                      graph: str | None = None) -> Any:
     """Walk outward from a node (or from the best match for a query)."""
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     sdk = _sdk()
     arg = (node_id_or_query or "").strip()
     if not arg:
@@ -701,6 +712,9 @@ def tortoise_ingest(text: str | None = None, url: str | None = None,
     a few seconds (poll via the workspace check_ingest_status tool), leaving
     enough headroom under the transport wait bound to return the handle.
     """
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     provided = [n for n, v in (("text", text), ("url", url),
                                ("file_base64", file_base64)) if v is not None]
     if len(provided) != 1:
@@ -820,7 +834,7 @@ def link_entities(relation: str, from_id: str, to_id: str = "",
 
 def link_evidence(relation: str, from_id: str, to_id: str = "",
                   target_ids: Any = None, direction: str | None = None,
-                  confidence: float | None = None, label: str | None = None,
+                  label: str | None = None,
                   graph: str | None = None) -> Any:
     """Connect evidence with supports/refutes/mutuallySupportive/mutuallyExclusive (one or many targets)."""
     allowed = ("supports", "refutes", "mutuallySupportive", "mutuallyExclusive")
@@ -839,7 +853,7 @@ def link_evidence(relation: str, from_id: str, to_id: str = "",
         parsed = targets if len(targets) > 1 else targets[0]
         return _strip_payload(m.tortoise_link_entities(
             relation, from_id, parsed, target_ids=(targets if len(targets) > 1 else None),
-            direction=direction, confidence=confidence, label=label))
+            direction=direction, label=label))
     except Exception as exc:
         return _exc_err(exc)
 
@@ -1124,6 +1138,12 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
             return _err(
                 f"conclude_decision: target {decision_id!r} is not a decision Event "
                 f"(eventKind={existing.get('eventKind')!r})")
+        if ended_at:
+            from datetime import datetime
+            try:
+                datetime.fromisoformat(str(ended_at).replace("Z", "+00:00"))
+            except Exception:
+                return _err("conclude_decision: ended_at must be an ISO-8601 instant")
         # Validate every option exists before any write (fail before mutation).
         for opt in opts:
             got_opt = _call(sdk.get_entity, opt)
@@ -1141,7 +1161,8 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
                     "selectedIn", opt, decision_id)
                 if _is_safe_error(last):
                     raise RuntimeError(str(last.get("error")))
-                added.append(opt)
+                if isinstance(last, dict) and last.get("created") is not False:
+                    added.append(opt)
             if ended_at:
                 upd = m._safe(m._quota_gated(
                     sdk.update_knowledge, "points", truth_carried=True),
@@ -1153,13 +1174,14 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
             if ended_at and not persisted_ended:
                 raise RuntimeError("endedAt did not persist")
         except Exception:
-            # Roll back only the selectedIn edges this call added.
+            # Roll back only the selectedIn edges this call created, through the
+            # journaled deletion writer (never raw Cypher).
             for opt in added:
                 with contextlib.suppress(Exception):
-                    sdk._get_proj().g.query(
-                        "MATCH (s {id:$opt})-[r:selectedIn]->(e:Event {id:$dec}) DELETE r",
-                        params={"opt": opt, "dec": decision_id})
-            if ended_at and prior_ended is not None:
+                    m._safe(m._quota_gated(
+                        sdk._delete_structural_edge, "points", truth_carried=True),
+                        opt, decision_id, "selectedIn")
+            if ended_at:
                 with contextlib.suppress(Exception):
                     m._safe(m._quota_gated(
                         sdk.update_knowledge, "points", truth_carried=True),
@@ -1352,6 +1374,37 @@ async def _emit_url_mode_elicitation(ctx: Any, message: str, url: str) -> str:
         return f"clickable-url (elicitation unavailable: {exc})"
 
 
+def _emit_url_mode_elicitation_sync(ctx: Any, message: str, url: str) -> str:
+    """Elicit from a sync dispatcher running in FastMCP's worker thread."""
+    if ctx is None or not url:
+        return "clickable-url"
+    try:
+        import anyio
+
+        async def _ask():
+            return await ctx.elicit(f"{message}\n{url}", response_type=bool)
+
+        res = anyio.from_thread.run(_ask)
+        return f"url-mode:{type(res).__name__}"
+    except Exception:
+        # Direct/unit caller on a thread with no AnyIO portal: run the coroutine
+        # here only when no loop is already running (never nest asyncio.run on
+        # FastMCP's loop).
+        try:
+            import asyncio
+            asyncio.get_running_loop()
+            return "clickable-url (elicitation requires FastMCP worker thread)"
+        except RuntimeError:
+            pass
+        except Exception:
+            return "clickable-url (elicitation unavailable)"
+        try:
+            res = asyncio.run(_ask())
+            return f"url-mode:{type(res).__name__}"
+        except Exception as exc:
+            return f"clickable-url (elicitation unavailable: {exc})"
+
+
 def configure_workspace_source(source: str = "github",
                                action: str = "list",
                                enable: bool | None = None,
@@ -1394,9 +1447,14 @@ def configure_workspace_source(source: str = "github",
             url = r["auth_url"]
             msg = ("Open this URL in your browser to connect GitHub — "
                    "credentials never pass through the model.")
-            return {"source": mapped, "action": "connect", "requires_user": True,
-                    "message": msg, "auth_url": url,
-                    "elicitation": "clickable-url"}
+            out = {"source": mapped, "action": "connect", "requires_user": True,
+                   "message": msg, "auth_url": url,
+                   "elicitation": "clickable-url"}
+            if ctx is not None and url:
+                out["elicitation_result"] = _emit_url_mode_elicitation_sync(ctx, msg, url)
+                if out["elicitation_result"].startswith("url-mode"):
+                    out["elicitation"] = "url-mode"
+            return out
         return _strip_payload(m.tortoise_manage_sources("enable" if enable else "disable", mapped))
     # Scalable connector catalogue (Slack / Linear / Drive): connect returns URL.
     if src in ("slack", "linear", "drive", "google_drive", "gdrive"):
@@ -1411,9 +1469,14 @@ def configure_workspace_source(source: str = "github",
         except Exception:
             url = None
         msg = f"Connect {src} in the workspace UI — credentials never pass through the model."
-        return {"source": src, "action": act, "requires_user": True,
-                "message": msg, "auth_url": url,
-                "elicitation": "clickable-url"}
+        out = {"source": src, "action": act, "requires_user": True,
+               "message": msg, "auth_url": url,
+               "elicitation": "clickable-url"}
+        if ctx is not None and url:
+            out["elicitation_result"] = _emit_url_mode_elicitation_sync(ctx, msg, url)
+            if out["elicitation_result"].startswith("url-mode"):
+                out["elicitation"] = "url-mode"
+        return out
     return _err("configure_workspace_source: source must be github | slack | linear | drive | agent_sessions")
 
 
@@ -1615,7 +1678,6 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "to_id": _s("Single target id (or use target_ids)."),
                           "target_ids": _arr("Multiple target ids."),
                           "direction": _s("Optional propagation direction."),
-                          "confidence": _n("Optional confidence 0..1."),
                           "label": _s("Optional label."),
                           "graph": GRAPH_PROP}, ["relation", "from_id"]), link_evidence),
     DeferredTool("link_provenance", "author", "write",
@@ -1625,7 +1687,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "to_id": _s("Target node id."),
                           "source_url": _s("Source URL for references (alias of from_id)."),
                           "entity_id": _s("Target entity id (alias of to_id)."),
-                          "entity_label": _enum("Target entity label.", ("Source", "Event", "Object", "Subject")),
+                          "entity_label": _enum("Target entity label.", ("Source", "Event", "Object", "Subject", "Document")),
                           "source_kind": _s("Source kind for a newly minted source."),
                           "graph": GRAPH_PROP}), link_provenance),
     DeferredTool("annotate_evidence", "author", "destructive",
@@ -1753,10 +1815,10 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "graph": GRAPH_PROP}, ["conversation"]), capture_session),
     DeferredTool("configure_workspace_source", "workspace", "admin",
                  "Configure a workspace source or recording override (credentials never pass through the model).",
-                 _schema({"source": _enum("Source/connector.", ("github", "github_issues", "github_documents", "agent_sessions", "slack", "linear", "drive")),
+                 _schema({"source": _enum("Source/connector.", ("github", "github_issues", "github_documents", "agent_sessions", "slack", "linear", "drive", "recording")),
                           "action": _enum("Action.", ("connect", "list", "enable", "disable", "set_recording"), default="list"),
                           "enable": _b("Enable flag (legacy convenience)."),
-                          "recording": _b("Set recording true/false (null clears)."),
+                          "recording": _b("Set recording true/false (null clears).", nullable=True),
                           "graph_id": _s("Graph id for recording override."),
                           "graph": GRAPH_PROP}), configure_workspace_source),
     DeferredTool("set_source_trust", "workspace", "admin",
@@ -1783,6 +1845,9 @@ async def tortoise_discover_tools(query: str | None = None,
                                   domain: str | None = None,
                                   ctx: Context = None) -> Any:
     """Browse or search deferred atomic toolsets on demand (0 upfront tokens)."""
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     q = (query or "").strip().lower()
     dom = (domain or "").strip().lower() or None
     if dom and dom not in TOOLSETS:
@@ -1841,6 +1906,9 @@ def _validate_deferred_args(name: str, args: dict) -> tuple[dict | None, str | N
         else:
             continue
         if val is None:
+            if schema.get("nullable") or key == "recording":
+                out[key] = None
+                continue
             if key in required_set or schema.get("type") is not None:
                 return None, f"{key} must not be null"
             continue
@@ -1874,17 +1942,18 @@ def _validate_deferred_args(name: str, args: dict) -> tuple[dict | None, str | N
 
 def _lookup_target(name: str) -> tuple[str, str, Callable[..., Any]] | None:
     raw = (name or "").strip()
+    if raw in REMOVED_TOOL_MESSAGES:
+        return None
     if raw in DEFERRED_TOOLS:
         t = DEFERRED_TOOLS[raw]
-        return t.name, t.risk, t.handler
-    if raw.startswith("tortoise_") and raw[len("tortoise_"):] in DEFERRED_TOOLS:
-        t = DEFERRED_TOOLS[raw[len("tortoise_"):]]
         return t.name, t.risk, t.handler
     return None
 
 
 def _dispatch_tier(tier: str, name: str, arguments: Any = None,
                    graph: str | None = None, ctx: Context = None) -> Any:
+    if isinstance(name, str) and name.strip() in REMOVED_TOOL_MESSAGES:
+        return _err(REMOVED_TOOL_MESSAGES[name.strip()], "tool_removed")
     resolved = _lookup_target(name)
     if resolved is None:
         return _err(
@@ -2064,11 +2133,11 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_supersede": "tortoise_admin_tool(name='supersede_entity', ...)",
     "tortoise_retract_point": "tortoise_admin_tool(name='retract_entity', ...)",
     "tortoise_invalidate": "tortoise_admin_tool(name='supersede_entity', ...)",
-    "tortoise_adjust_relationship": "tortoise_admin_tool(name='adjust_relevance', ...) or tortoise_write_tool(name='annotate_evidence', ...)",
+    "tortoise_adjust_relationship": "tortoise_admin_tool(name='adjust_relevance', ...) or tortoise_admin_tool(name='annotate_evidence', ...)",
     "tortoise_adjust_relevance": "tortoise_admin_tool(name='adjust_relevance', ...)",
     "tortoise_annotate_operator": "tortoise_admin_tool(name='annotate_evidence', ...)",
     "tortoise_mitigate_operator": "tortoise_admin_tool(name='adjust_relevance', ...)",
-    "tortoise_operator_action": "tortoise_admin_tool(name='adjust_relevance', ...) or tortoise_write_tool(name='annotate_evidence', ...)",
+    "tortoise_operator_action": "tortoise_admin_tool(name='adjust_relevance', ...) or tortoise_admin_tool(name='annotate_evidence', ...)",
     "tortoise_refresh_confidence": "the CLI/monitoring tooling (no v2 MCP tool)",
     "tortoise_dream": "the CLI (dream is not on the v2 MCP surface)",
     "tortoise_dream_health": "tortoise_read_tool(name='graph_overview', arguments={'section': 'structure_check'})",
