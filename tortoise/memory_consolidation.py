@@ -1561,6 +1561,27 @@ def _load_existing_nand_pairs(proj: Any, point_ids: list[str]) -> set[tuple[str,
     }
 
 
+def _load_existing_clarify_conflict_pairs(
+    proj: Any, point_ids: list[str]
+) -> set[tuple[str, str]]:
+    if not point_ids:
+        return set()
+    rows = proj.g.ro_query(
+        "MATCH (c:ConsolidationClarify) WHERE c.kind = $kind "
+        "RETURN c.payloadJson",
+        params={"kind": RECONCILIATION_CLARIFY_KIND},
+    ).result_set
+    allowed = set(point_ids)
+    out: set[tuple[str, str]] = set()
+    for (payload_json,) in rows or ():
+        payload = _parse_json_dict(payload_json)
+        a = str(payload.get("claim_a_id") or "")
+        b = str(payload.get("claim_b_id") or "")
+        if a and b and a in allowed and b in allowed:
+            out.add(tuple(sorted((a, b))))
+    return out
+
+
 def _blocking_tokens(text: str) -> set[str]:
     """Alpha-only significant tokens for blocking/attribute comparison.
 
@@ -1576,7 +1597,10 @@ def _normalize_reconciliation_text(text: Any) -> str:
 
 
 def _option_marked(text: str) -> bool:
-    return bool(_tokenize(text) & _OPTION_MARKERS)
+    # Do not use _tokenize here: it strips stopwords, and "could"/"may" are
+    # both stopwords and option markers. Option-phrased pairs are alternatives,
+    # never contradictions (#14924).
+    return bool(_name_tokens(text) & _OPTION_MARKERS)
 
 
 def _antonym_pair(attr_a: set[str], attr_b: set[str]) -> tuple[str, str] | None:
@@ -2006,6 +2030,7 @@ def _generate_reconciliation_pairs(
     anchors_by_point: Mapping[str, Sequence[str]],
     *,
     max_pairs: int,
+    exclude_pairs: set[tuple[str, str]] | None = None,
 ) -> tuple[list[tuple[str, str]], bool, bool]:
     """Blocking-based candidate generation: shared entity anchors + rare
     tokens + record FTS/pgvector seeds (when armed). Never an O(N²) scan."""
@@ -2081,6 +2106,8 @@ def _generate_reconciliation_pairs(
         ranked = sorted(scores, key=lambda other: (-scores[other], other))
         for other in ranked[:RECONCILIATION_MAX_CANDIDATES_PER_POINT]:
             key = tuple(sorted((pid, other)))
+            if exclude_pairs and key in exclude_pairs:
+                continue
             score = float(scores[other])
             if key not in best_pairs or score > best_pairs[key]:
                 best_pairs[key] = score
@@ -2184,6 +2211,9 @@ def run_retrospective_reconciliation(
     stats["dirty_points_truncated"] = bool(dirty_truncated)
     defer_watermark = mode == "since"
 
+    existing_nand = _load_existing_nand_pairs(proj, point_ids)
+    existing_clarify_pairs = _load_existing_clarify_conflict_pairs(proj, point_ids)
+    resolved_pairs = existing_nand | existing_clarify_pairs
     pairs: list[tuple[str, str]] = []
     used_record = False
     if dirty_ids:
@@ -2193,6 +2223,7 @@ def run_retrospective_reconciliation(
             dirty_ids,
             anchors_by_point,
             max_pairs=cfg.max_reconciliation_pairs,
+            exclude_pairs=resolved_pairs,
         )
         stats["pairs_truncated"] = bool(truncated)
         if truncated:
@@ -2229,7 +2260,6 @@ def run_retrospective_reconciliation(
                 last_run_at=now_iso,
             )
         return stats
-    existing_nand = _load_existing_nand_pairs(proj, point_ids)
     folded_ids: set[str] = set()
     queued_clarify: list[dict[str, Any]] = []
     nand_proposals: list[dict[str, Any]] = []

@@ -388,7 +388,9 @@ def test_authored_candidate_window_seeds_from_record_fts_and_pgvector(
         monkeypatch.setattr(
             record_lexical,
             "text_search",
-            lambda *_a, **_kw: (calls["fts"].append(1) or [(old_prior, 0.9)]),
+            lambda _scope, _etype, query, *_a, **_kw: (
+                calls["fts"].append(query) or [(old_prior, 0.9)]
+            ),
         )
         monkeypatch.setattr(
             record_vector,
@@ -403,6 +405,7 @@ def test_authored_candidate_window_seeds_from_record_fts_and_pgvector(
         )
         assert seeded == [old_prior]
         assert calls["fts"] and calls["vec"]
+        assert calls["fts"][-1] == prior_text
 
         # The authored write now folds onto the older prior via the seeded
         # window even though it is outside the recency window.
@@ -498,3 +501,39 @@ def test_dirty_point_budget_still_blocks_against_full_live_index(tmp_path):
         assert _nand_pairs(sdk, [a, b]) == {frozenset((a, b))}
     finally:
         sdk.close()
+
+
+def test_pair_cap_progresses_past_resolved_nand_pairs(tmp_path):
+    sdk = _open_sdk(tmp_path, "t17490_paircap")
+    try:
+        s1 = "https://github.test/pc/1"
+        s2 = "https://meeting.test/pc/2"
+        sdk.register_source(s1, "github_issue")
+        sdk.register_source(s2, "meeting_transcript")
+        a1 = _add_point(sdk, "Kestrel retention keeps records for 30 days.", s1)
+        b1 = _add_point(sdk, "Kestrel retention keeps records for 90 days.", s2)
+        a2 = _add_point(sdk, "Osprey retention keeps records for 10 days.", s1)
+        b2 = _add_point(sdk, "Osprey retention keeps records for 20 days.", s2)
+        budget = ConsolidationBudget(max_reconciliation_pairs=1)
+        r1 = run_retrospective_reconciliation(sdk, budget=budget)
+        assert r1["pairs_truncated"] is True
+        assert r1["nands_written"] == 1
+        r2 = run_retrospective_reconciliation(sdk, budget=budget)
+        assert r2["nands_written"] == 1
+        assert _nand_pairs(sdk, [a1, b1, a2, b2]) == {
+            frozenset((a1, b1)),
+            frozenset((a2, b2)),
+        }
+    finally:
+        sdk.close()
+
+
+def test_option_phrased_pair_is_not_a_contradiction():
+    from tortoise.memory_consolidation import _classify_reconciliation_pair
+
+    v = _classify_reconciliation_pair(
+        {"content": "We could retain invoices for 30 days."},
+        {"content": "We could retain invoices for 90 days."},
+        shared_anchor_names=set(),
+    )
+    assert v is None, v

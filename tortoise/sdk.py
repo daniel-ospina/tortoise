@@ -62350,13 +62350,13 @@ class TortoiseSDK:
             params=params,
         ).result_set
         out: list[dict] = []
-        for pid, content, content_hash, status, aliases in rows:
-            if not pid or not content:
+        for pid, row_content, content_hash, status, aliases in rows:
+            if not pid or not row_content:
                 continue
             if str(status or "").strip().lower() in _TERMINAL_STATUSES:
                 continue
             alias_list = [str(a) for a in aliases if isinstance(a, str) and a.strip()] if isinstance(aliases, (list, tuple)) else []
-            row_dict = {"id": str(pid), "content": str(content),
+            row_dict = {"id": str(pid), "content": str(row_content),
                         "content_hash": str(content_hash or ""),
                         "kind": "statement"}
             if alias_list:
