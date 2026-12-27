@@ -703,17 +703,14 @@ def _official_primary_status(official_state: Any) -> str | None:
 
 
 def _negated_status_word(text: str, match: Any, word: str) -> bool:
-    """True when the matched status word is negated (e.g. "not closed")."""
+    """True when the matched status word is negated anywhere in its clause."""
     idx = match.group(0).lower().rfind(word.lower())
     if idx < 0:
         return False
-    close_pos = match.start() + idx
-    prefix = text[max(0, close_pos - 32):close_pos].lower()
-    return bool(re.search(
-        r"\b(?:not|never|no\s+longer|isn't|wasn't|aren't|weren't|"
-        r"hasn't|haven't)\s+(?:\w+\s+){0,2}$",
-        prefix,
-    ))
+    verb_pos = match.start() + idx
+    clause = text[max(0, verb_pos - 160):verb_pos].lower()
+    clause = re.split(r"[.!?;:\n]", clause)[-1]
+    return bool(re.search(r"\b(?:not|never|no\s+longer|without|\w+n't)\b", clause))
 
 
 def _is_renewal_date_postponement(text: str, match: Any) -> bool:

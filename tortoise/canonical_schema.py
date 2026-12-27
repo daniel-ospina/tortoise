@@ -243,15 +243,20 @@ def reconcile_canonical_sync(
     previous_schema = (
         dict(previous_schema_raw) if isinstance(previous_schema_raw, Mapping) else {}
     )
+    raw_official = prev.get("officialState")
     previous_official = (
-        decode_json_prop(prev.get("officialState"), None)
-        if prev.get("officialState") is not None
+        decode_json_prop(raw_official, None)
+        if raw_official is not None
         else None
     )
-    if not isinstance(previous_official, Mapping):
-        # Never seed from the incoming official_state: a type-changed field's
-        # violating value must be discarded even when there was no prior state.
-        previous_official = {}
+    if (
+        previous_official is None
+        and isinstance(raw_official, str)
+        and raw_official.strip()
+    ):
+        # Plain scalar Official State (``officialState="Negotiation"``) is a
+        # supported shape; preserve it rather than dropping it.
+        previous_official = raw_official.strip()
 
     incoming: dict[str, CanonicalField] = {}
     for raw in fields:
@@ -262,6 +267,43 @@ def reconcile_canonical_sync(
         str(k): dict(v) for k, v in previous_schema.items() if isinstance(v, Mapping)
     }
 
+    if not isinstance(previous_official, Mapping):
+        prior_raw = previous_official
+        if isinstance(prior_raw, str):
+            # Lift a scalar string into the property the prior schema binds to
+            # (usually "stage"/"status") so partial sync keeps it beside new
+            # fields instead of discarding the prior Official State.
+            props_order: list[str] = []
+            for meta in schema.values():
+                prop_name = meta.get("canonicalProperty")
+                if isinstance(prop_name, str) and prop_name and prop_name not in props_order:
+                    props_order.append(prop_name)
+            if len(props_order) == 1:
+                key = props_order[0]
+            elif "status" in props_order:
+                key = "status"
+            elif "state" in props_order:
+                key = "state"
+            elif "stage" in props_order:
+                key = "stage"
+            elif props_order:
+                key = props_order[0]
+            else:
+                key = "status"
+            previous_official = {key: prior_raw}
+        elif isinstance(prior_raw, list):
+            props_order = []
+            for meta in schema.values():
+                prop_name = meta.get("canonicalProperty")
+                if isinstance(prop_name, str) and prop_name and prop_name not in props_order:
+                    props_order.append(prop_name)
+            key = props_order[0] if props_order else "value"
+            previous_official = {key: prior_raw}
+        else:
+            # Never seed from the incoming official_state: a type-changed
+            # field's violating value must be discarded even when there was no
+            # prior state.
+            previous_official = {}
 
     prior_authority_raw = decode_json_prop(prev.get("propertyAuthority"), {}) or {}
     prior_authority: Mapping[str, Any] = (

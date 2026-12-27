@@ -640,11 +640,17 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
         assert postponed["verdict"] == "confirms", postponed
         assert "prose_churn_or_pause" not in postponed["reasons"]
         # Negated status prose is not a closed-status contradiction.
-        negated = classify_signal_against_official(
-            {"content": "The issue is not closed"},
-            {"status": "open"}, binding, deal_id,
-        )
-        assert negated["verdict"] == "neutral", negated
+        for neg_text, neg_official in (
+            ("The issue is not closed", {"status": "open"}),
+            ("The issue has not been marked as closed", {"status": "open"}),
+            ("The issue was not yet marked as closed", {"status": "open"}),
+            ("The issue has not been reopened", {"status": "closed"}),
+            ("The issue is not reopened", {"status": "closed"}),
+        ):
+            negated = classify_signal_against_official(
+                {"content": neg_text}, neg_official, binding, deal_id,
+            )
+            assert negated["verdict"] == "neutral", (neg_text, negated)
 
         # A generic status ("open") is not a stage; stage prose must not
         # contradict the GitHub-shaped official state.
@@ -1093,6 +1099,30 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
         assert dup["unresolved_authority"] == ["stage"]
         assert "stage" not in dup["official_state"]
         assert "stage" not in dup["synced_properties"]
+
+        # A prior scalar Official State ("Negotiation") survives partial sync.
+        scalar = canonical_schema.reconcile_canonical_sync(
+            {
+                "canonicalSystem": "CRM",
+                "externalId": "D1",
+                "officialState": "Negotiation",
+                "canonicalFieldSchema": json.dumps({
+                    "fld_stage": {
+                        "system": "CRM",
+                        "fieldId": "fld_stage",
+                        "label": "Stage",
+                        "type": "string",
+                        "canonicalProperty": "stage",
+                        "status": "active",
+                    },
+                }),
+            },
+            [{"field_id": "fld_owner", "label": "Owner", "value": "bob",
+              "value_type": "string", "canonical_property": "owner"}],
+            system="CRM", external_id="D1", synced_at=_days_ago(0.1),
+        )
+        assert scalar["official_state"]["stage"] == "Negotiation"
+        assert scalar["official_state"]["owner"] == "bob"
     finally:
         sdk.close()
 
