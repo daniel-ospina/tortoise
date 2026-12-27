@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MapView } from './MapView.jsx'
 import { GoalCascadeMap } from './sense-making-ui/GoalCascadeMap.jsx'
-import { GoalWorkBranchPanel, InlineTitleEditor } from './sense-making-ui/GraphInlineEditors.jsx'
+import { GoalWorkBranchPanel, InlineOwnerEditor, InlineTitleEditor } from './sense-making-ui/GraphInlineEditors.jsx'
 import { PeopleGoalsGraph } from './sense-making-ui/PeopleGoalsGraph.jsx'
 import { clearWorkspaceApiCache } from './workspaceApi.js'
 
@@ -779,5 +779,123 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     fireEvent.click(within(panel).getAllByRole('button', { name: 'Edit owners' })[0])
     const dlg = within(panel).getByRole('dialog', { name: 'Edit owners' })
     expect(within(dlg).getByRole('button', { name: /Alice/ })).toBeTruthy()
+  })
+
+  test('R2 fixes & coverage: focus pickMode disables owned goals, genuine scope change clears person, owner reset, connected 0/0 counts, and same-goal mutationRev race', async () => {
+    // 1. Person Focus Connect -> Pick on map via MapView disables already-owned g-1 and allows unconnected g-sub
+    const peopleRequests = []
+    const { fetchMock } = makeBaseFetch()
+    const spyFetch = vi.fn(async (url, init) => {
+      const s = String(url)
+      if (s.includes('/sense-making/people?')) peopleRequests.push(s)
+      return fetchMock(url, init)
+    })
+    const { rerender } = render(
+      <MapView
+        orgId="org-17152-r3"
+        graphs={[{ graph_id: 'g_reg_default', stable_id: 'default', name: 'Default', is_default: true }, { graph_id: 'g_eng', name: 'Eng' }]}
+        graphsStatus="ok"
+        fetchImpl={spyFetch}
+        initialRoute={{ kind: 'people', id: 'p-alice', graphId: 'default' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Connect from Alice' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Pick on map/i }))
+    const ownedCard = screen.getByRole('article', { name: 'Reliability 2027' })
+    const subCard = screen.getByRole('article', { name: 'Zero P0s' })
+    expect(ownedCard.className).toContain('sm-pick-off')
+    expect(ownedCard.className).not.toContain('sm-pick-target')
+    expect(subCard.className).toContain('sm-pick-target')
+    fireEvent.click(subCard)
+    await waitFor(() => expect(screen.getByText('Zero P0s')).toBeTruthy())
+
+    // 2. Genuine orgId scope change clears selectedPersonId (subsequent People request omits person_id)
+    peopleRequests.length = 0
+    rerender(
+      <MapView
+        orgId="org-17152-r3-other"
+        graphs={[{ graph_id: 'g_other', name: 'Other', is_default: true }]}
+        graphsStatus="ok"
+        fetchImpl={spyFetch}
+        initialRoute={{ kind: 'people', id: 'p-alice', graphId: 'default' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('People → Goals Graph')).toBeTruthy())
+    expect(peopleRequests.some((u) => !u.includes('person_id='))).toBe(true)
+
+    // 3. InlineOwnerEditor resets dialog state on entityId change
+    cleanup()
+    const { rerender: rerenderOwner } = render(
+      <InlineOwnerEditor
+        entityId="e-1"
+        owners={[{ id: 'p-alice', title: 'Alice' }]}
+        canWrite
+        onLinkRelation={vi.fn(async () => ({ ok: true }))}
+        onUnlinkRelation={vi.fn(async () => ({ ok: true }))}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit owners' }))
+    expect(screen.getByRole('dialog', { name: 'Edit owners' })).toBeTruthy()
+    rerenderOwner(
+      <InlineOwnerEditor
+        entityId="e-2"
+        owners={[]}
+        canWrite
+        onLinkRelation={vi.fn(async () => ({ ok: true }))}
+        onUnlinkRelation={vi.fn(async () => ({ ok: true }))}
+      />,
+    )
+    expect(screen.queryByRole('dialog', { name: 'Edit owners' })).toBeNull()
+
+    // 4. Connected overview card in GoalCascadeMap renders numeric 0 open · 0 done
+    cleanup()
+    render(
+      <GoalCascadeMap
+        overview={{
+          goals: [
+            { id: 'c-1', title: 'Parent Zero', status: 'active', open_work_count: 0, closed_work_count: 0 },
+            { id: 'c-2', title: 'Child Zero', status: 'active', open_work_count: 0, closed_work_count: 0 },
+          ],
+          edges: [{ id: 'ce-1', from_id: 'c-1', to_id: 'c-2', predicate: 'hasPart' }],
+        }}
+        canWrite={false}
+      />,
+    )
+    expect(within(screen.getByRole('article', { name: 'Parent Zero' })).getByText('0 open · 0 done')).toBeTruthy()
+
+    // 5. Same-goal mutationRev race ignores stale response from mutationRev=0 after mutationRev=1 resolves
+    cleanup()
+    const revResolvers = {}
+    const onGetGoalWorkItems = vi.fn((gid) => new Promise((resolve) => {
+      if (!revResolvers.first) revResolvers.first = () => resolve({
+        goal_id: gid,
+        goal: { id: gid, title: 'Race Goal' },
+        owners: [],
+        open: { items: [{ id: 'old-1', title: 'STALE REV0 ITEM', status: 'active' }], total: 1, has_more: false },
+        closed: { items: [], total: 0, has_more: false },
+      })
+      else revResolvers.second = () => resolve({
+        goal_id: gid,
+        goal: { id: gid, title: 'Race Goal' },
+        owners: [],
+        open: { items: [{ id: 'new-1', title: 'FRESH REV1 ITEM', status: 'active' }], total: 1, has_more: false },
+        closed: { items: [], total: 0, has_more: false },
+      })
+    }))
+    const { rerender: rerenderPanel } = render(
+      <GoalWorkBranchPanel goal={{ id: 'g-race', title: 'Race Goal' }} mutationRev={0} onGetGoalWorkItems={onGetGoalWorkItems} />,
+    )
+    await waitFor(() => expect(revResolvers.first).toBeTruthy())
+    rerenderPanel(
+      <GoalWorkBranchPanel goal={{ id: 'g-race', title: 'Race Goal' }} mutationRev={1} onGetGoalWorkItems={onGetGoalWorkItems} />,
+    )
+    await waitFor(() => expect(revResolvers.second).toBeTruthy())
+    revResolvers.second()
+    await waitFor(() => expect(screen.getByText('FRESH REV1 ITEM')).toBeTruthy())
+    revResolvers.first()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText('STALE REV0 ITEM')).toBeNull()
+    expect(screen.getByText('FRESH REV1 ITEM')).toBeTruthy()
   })
 })

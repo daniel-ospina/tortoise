@@ -2687,7 +2687,33 @@ export function MapView({
     const activeEdges = mode === 'decision'
       ? (decisionGraph?.edges || [])
       : mode === 'people'
-        ? [...(peopleData?.ownership_edges || []), ...(peopleData?.goal_edges || [])]
+        ? (peopleData?.mode === 'focus' && peopleData?.person?.id
+          ? (() => {
+            const pid = peopleData.person.id
+            const derived = []
+            for (const g of peopleData.owned_goals || []) {
+              if (!g?.id) continue
+              derived.push({ from_id: pid, to_id: g.id, predicate: 'ownedBy' })
+              for (const sg of g.sub_goals || []) {
+                if (sg?.id) derived.push({ from_id: g.id, to_id: sg.id, predicate: 'hasPart' })
+              }
+              for (const wi of g.open_work_items || []) {
+                if (wi?.id) derived.push({ from_id: g.id, to_id: wi.id, predicate: 'hasPart' })
+              }
+            }
+            for (const dw of peopleData.direct_work_items?.items || []) {
+              if (dw?.id) derived.push({ from_id: pid, to_id: dw.id, predicate: 'ownedBy' })
+            }
+            for (const ag of peopleData.delegated_agents || []) {
+              if (!ag?.id) continue
+              derived.push({ from_id: pid, to_id: ag.id, predicate: 'managedBy' })
+              for (const aw of ag.active_work_items || []) {
+                if (aw?.id) derived.push({ from_id: ag.id, to_id: aw.id, predicate: 'ownedBy' })
+              }
+            }
+            return derived
+          })()
+          : [...(peopleData?.ownership_edges || []), ...(peopleData?.goal_edges || [])])
         : mode === 'entity'
           ? (entityNeighborhood?.edges || [])
           : mode === 'model'
@@ -2710,6 +2736,11 @@ export function MapView({
     hasSpatialCanvas,
     mode,
     decisionGraph?.edges,
+    peopleData?.mode,
+    peopleData?.person?.id,
+    peopleData?.owned_goals,
+    peopleData?.direct_work_items?.items,
+    peopleData?.delegated_agents,
     peopleData?.ownership_edges,
     peopleData?.goal_edges,
     entityNeighborhood?.edges,

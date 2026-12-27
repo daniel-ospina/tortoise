@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   layoutGoalMindMapOrg,
   layoutPeopleGoalsGraph,
@@ -67,8 +68,8 @@ test('layoutPeopleGoalsGraph arranges 3 L->R lanes, anchors Unowned gap node, si
     people: [{ id: 'p1', title: 'Alice' }],
     goals: [
       { id: 'd1', title: 'Top Goal' },
-      { id: 'd2', title: 'Mid Goal' },
-      { id: 'd3', title: 'Leaf Goal' },
+      { id: 'd2', title: 'Z-Mid Goal' },
+      { id: 'd3', title: 'A-Leaf Goal' },
     ],
     ownershipEdges: [{ id: 'oe1', from_id: 'p1', to_id: 'd1', predicate: 'ownedBy' }],
     goalEdges: [
@@ -80,9 +81,15 @@ test('layoutPeopleGoalsGraph arranges 3 L->R lanes, anchors Unowned gap node, si
   const deepById = new Map(deep.nodes.map((n) => [n.id, n]))
   assert.equal(deepById.get('d2').lane, 2)
   assert.equal(deepById.get('d3').lane, 2)
-  assert.ok(deepById.get('d2').y < deepById.get('d3').y, 'Shallower sub-goal sorts above deeper sub-goal')
+  assert.ok(deepById.get('d2').y < deepById.get('d3').y, 'Shallower sub-goal sorts above deeper sub-goal even when title sorts later')
   const intra = deep.edges.find((e) => e.from_id === 'd2' && e.to_id === 'd3')
   assert.ok(intra && intra.d.includes(' C ') && deep.width >= intra.pillX + 16)
+
+  // P2-5: <720px mobile override for .sm-branch-columns must follow its base two-column declaration
+  const tokensCss = readFileSync(new URL('./sense-making-ui/tokens.css', import.meta.url), 'utf8')
+  const baseIdx = tokensCss.indexOf('.sm-branch-columns {\n  display: grid;')
+  const mobileIdx = tokensCss.indexOf('.sm-branch-columns {\n    grid-template-columns: 1fr;')
+  assert.ok(baseIdx >= 0 && mobileIdx > baseIdx, 'Mobile .sm-branch-columns rule must appear after base rule')
 })
 
 test('layoutGoalMindMapOrg creates top-down tidy org-chart, preserves multi-parent edges, handles cycles, and places standalone row', () => {
