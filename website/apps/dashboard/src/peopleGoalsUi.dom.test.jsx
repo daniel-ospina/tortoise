@@ -118,7 +118,7 @@ function makePeopleFocusPayload({ canWrite = true } = {}) {
   }
 }
 
-function makeBaseFetch({ canWrite = true, onGoalWork = null } = {}) {
+function makeBaseFetch({ canWrite = true, onGoalWork = null, onPeopleFocus = null } = {}) {
   const writes = []
   const fetchMock = vi.fn(async (url, init = {}) => {
     const s = String(url)
@@ -142,7 +142,10 @@ function makeBaseFetch({ canWrite = true, onGoalWork = null } = {}) {
     if (s.includes('/sense-making/model/blueprint?')) return jsonResponse({ kinds: [], edges: [], total_entities: 0, capabilities: { can_write: canWrite } })
     if (s.includes('/sense-making/focus-options?')) return jsonResponse({ products: [], segments: [], owners: [], capabilities: { can_write: canWrite } })
     if (s.includes('/sense-making/people?')) {
-      if (s.includes('person_id=p-alice')) return jsonResponse(makePeopleFocusPayload({ canWrite }))
+      if (s.includes('person_id=p-alice')) {
+        if (onPeopleFocus) return onPeopleFocus(s)
+        return jsonResponse(makePeopleFocusPayload({ canWrite }))
+      }
       return jsonResponse(makePeopleOverviewPayload({ canWrite }))
     }
     if (s.includes('/sense-making/goals/') && s.includes('/work?')) {
@@ -327,6 +330,53 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.queryByText('STALE ITEM G1')).toBeNull()
     expect(screen.getByText('FRESH ITEM G2')).toBeTruthy()
+  })
+
+  test('Person Focus Mind Map paginates direct work with Show more and appends the next page', async () => {
+    const { fetchMock } = makeBaseFetch({
+      onPeopleFocus: (s) => {
+        const offset = Number(new URL(s, 'http://localhost').searchParams.get('work_offset') || 0)
+        const payload = makePeopleFocusPayload()
+        if (offset === 0) {
+          payload.direct_work_items = {
+            items: [{ id: 'dw-1', title: 'Audit SLOs', status: 'active' }],
+            total: 2,
+            limit: 5,
+            offset: 0,
+            has_more: true,
+          }
+        } else {
+          payload.direct_work_items = {
+            items: [{ id: 'dw-2', title: 'Review budget', status: 'active' }],
+            total: 2,
+            limit: 5,
+            offset: 1,
+            has_more: false,
+          }
+        }
+        return jsonResponse(payload)
+      },
+    })
+    render(
+      <MapView
+        orgId="org-17152-direct-work"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'People & Roles' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'People & Roles' }))
+    await waitFor(() => expect(screen.getByText('People → Goals Graph')).toBeTruthy())
+    fireEvent.click(screen.getByRole('article', { name: 'Alice' }))
+    await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+
+    expect(screen.getByText('Audit SLOs')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show more direct work (1 left)' }))
+
+    await waitFor(() => expect(screen.getByText('Review budget')).toBeTruthy())
+    expect(screen.getByText('Audit SLOs')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Show more direct work/ })).toBeNull()
   })
 
   test('read-only viewer hides all pencil editors and + Connect buttons', async () => {
