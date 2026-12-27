@@ -31726,7 +31726,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     from tortoise.quota import (
         MAX_SESSION_TURNS,
         QuotaCheckError,
-        QuotaExceededError,
         limit_refusal,
         quota_refusal_payload,
     )

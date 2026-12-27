@@ -262,7 +262,6 @@ from .pricing import tier_display_name as _tier_display_name
 from .quota import (
     OrgNotFoundError,
     QuotaCheckError,
-    QuotaExceededError,
     limit_refusal,
 )
 
