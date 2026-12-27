@@ -5030,7 +5030,7 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
     graph = getattr(proj, "g", None) if proj is not None else None
     if graph is None:
         return []
-    where, params = name_key_space_same_entity("n", query)
+    where, params = name_key_space_same_entity("n", query, graph=graph, labels=(label,))
     if not where:
         return []
     kind_prop = "objectKind" if label == "Object" else "subjectKind"

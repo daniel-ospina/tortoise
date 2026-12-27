@@ -622,9 +622,10 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
 
 
 _ENTITY_SHAPE_KEYS = (
-    "aliasSources", "externalIdSources", "merge_history", "_mergeHistory",
-    "merge_receipt", "_mergeReceipt", "canonical_name", "objectKind",
-    "subjectKind", "resolved_from", "dedup_reviewed",
+    "aliasSources", "externalIdSources", "aliases", "externalIds",
+    "merge_history", "_mergeHistory", "merge_receipt", "_mergeReceipt",
+    "canonical_name", "objectKind", "subjectKind", "resolved_from",
+    "dedup_reviewed", "dedup_target_id", "dedup_rejected_targets",
 )
 _NON_ENTITY_SHAPE_KEYS = (
     "pointKind", "eventKind", "sourceKind", "documentKind", "op_type",
@@ -633,6 +634,9 @@ _NON_ENTITY_SHAPE_KEYS = (
 
 
 def looks_like_entity_payload(row: Mapping[str, Any]) -> bool:
+    # Entity identity keys win over non-entity shape keys: a hybrid row that
+    # carries both (e.g. legacy `content`/`sourceKind` beside `aliases`) must
+    # still be treated as an entity and filtered fail-closed (#17495).
     if any(k in row for k in _ENTITY_SHAPE_KEYS):
         return True
     if any(k in row for k in _NON_ENTITY_SHAPE_KEYS):
@@ -658,15 +662,9 @@ def filter_scoped_entity_payload(
     if not isinstance(row, dict):
         return row
     out = dict(row)
-    if entity is False:
-        for key in ENTITY_PROVENANCE_PROPS:
-            out.pop(key, None)
-        return out
-    is_entity = bool(entity) if entity is not None else looks_like_entity_payload(out)
-    if not is_entity:
-        for key in ENTITY_PROVENANCE_PROPS:
-            out.pop(key, None)
-        return out
+    # No shape-key gate: a hybrid payload (e.g. entity provenance fields beside
+    # `content`/`sourceKind`) must not fail open (#17495). The filter is a
+    # no-op when none of the identity fields are present.
     if not any(
         key in out
         for key in (

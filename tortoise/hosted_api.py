@@ -37149,7 +37149,7 @@ def _execute_commit_writes(
             # "one entity, two rows" is a DIFFERENT question from "two carriers",
             # and the collapse below answers only that one (see the note at the
             # read).
-            _space, _space_params = name_key_space_same_entity("o", str(name))
+            _space, _space_params = name_key_space_same_entity("o", str(name), graph=proj.g, labels=("Object",))
             if not _space:
                 continue
             # #12120 review round 3: when this spelling only FOLD-equals a

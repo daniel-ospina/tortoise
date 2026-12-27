@@ -1268,3 +1268,118 @@ def test_17495_second_review_security_hardening(mixed_env):
     assert _raw_props(sdk, "Object", rename_target_id).get(
         "name") == "Hidden Collision 17495"
 
+
+def test_17495_round4_poll_events_and_scope_predicates(mixed_env):
+    """Round-4 hardening: poll_events state, scoped name predicate, hybrid filter."""
+    from tortoise.entity_identity import (
+        attachment_target_ids,
+        name_key_space_same_entity,
+    )
+    from tortoise.ep_visibility import strip_internal_ep_props
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+    restricted = env["restricted_vis"]
+    shared_id = env["shared_id"]
+    private_entity_id = env["private_entity_id"]
+
+    # ── poll_events must sanitize EntityMutated.state ──
+    with ep_visibility_scope(restricted):
+        events = sdk.poll_events(limit=200)["events"]
+        dump = json.dumps(events, default=str)
+        assert env["private_alias"] not in dump
+        assert env["private_external_id"] not in dump
+        assert env["private_entity_name"] not in dump
+        assert "aliasSources" not in dump
+        assert "externalIdSources" not in dump
+
+    # ── Scoped name-key predicate + attachment target filter ──
+    with ep_visibility_scope(restricted):
+        hidden_space, hidden_params = name_key_space_same_entity(
+            "o", env["private_alias"], graph=g, labels=("Object",))
+        assert hidden_space
+        hidden_rows = g.query(
+            f"MATCH (o:Object) WHERE {hidden_space} RETURN o.id",
+            params=hidden_params,
+        ).result_set
+        assert hidden_rows == []
+        public_space, public_params = name_key_space_same_entity(
+            "o", "Acme Corp", graph=g, labels=("Object",))
+        public_rows = g.query(
+            f"MATCH (o:Object) WHERE {public_space} RETURN o.id",
+            params=public_params,
+        ).result_set
+        assert [str(r[0]) for r in public_rows] == [shared_id]
+        hidden_name_space, hidden_name_params = name_key_space_same_entity(
+            "o", env["private_entity_name"], graph=g, labels=("Object",))
+        assert hidden_name_space
+        assert g.query(
+            f"MATCH (o:Object) WHERE {hidden_name_space} RETURN o.id",
+            params=hidden_name_params,
+        ).result_set == []
+        assert attachment_target_ids(
+            g, "Object", [shared_id, private_entity_id]) == [shared_id]
+
+    alias_ent = sdk.create_entity(
+        "object", "Alias Predicate 17495", objectKind="core:company",
+        aliases=["visiblealiaspred17495"],
+    )["node"]
+    alias_ent_id = str(alias_ent["id"])
+    with ep_visibility_scope(frozenset({alias_ent_id})):
+        alias_space, alias_params = name_key_space_same_entity(
+            "o", "visiblealiaspred17495", graph=g, labels=("Object",))
+        alias_rows = g.query(
+            f"MATCH (o:Object) WHERE {alias_space} RETURN o.id",
+            params=alias_params,
+        ).result_set
+        assert [str(r[0]) for r in alias_rows] == [alias_ent_id]
+
+    # ── Hybrid entity payload carrying non-entity keys still filters ──
+    raw_shared = _raw_props(env["sdk"], "Object", shared_id)
+    hybrid = {**raw_shared, "content": "hybrid", "sourceKind": "document"}
+    filtered_hybrid = strip_internal_ep_props(hybrid, visible_ids=restricted)
+    hybrid_dump = json.dumps(filtered_hybrid, default=str)
+    assert env["private_alias"] not in hybrid_dump
+    assert env["private_external_id"] not in hybrid_dump
+    assert env["public_alias"] in filtered_hybrid.get("aliases", [])
+
+    # ── Scoped merge with withheld receipt returns (no post-write KeyError) ──
+    hidden_src_url = "https://private.example.test/merge-receipt-17495"
+    sdk.register_source(
+        hidden_src_url, "meeting_transcript",
+        title="Hidden merge source", tier="T1", sourceDate=_days_ago(1),
+    )
+    hidden_src_ids = _source_identities(sdk, hidden_src_url)
+    r_surv = sdk.create_entity(
+        "object", "Receipt Survivor Hidden Src 17495",
+        objectKind="core:company",
+    )["node"]
+    r_surv_id = str(r_surv["id"])
+    r_cand = sdk.create_entity(
+        "object", "Receipt Candidate Hidden Src 17495",
+        objectKind="core:company",
+    )["node"]
+    r_cand_id = str(r_cand["id"])
+    _link_source_to_entity(sdk, hidden_src_url, r_surv_id)
+    _link_source_to_entity(sdk, hidden_src_url, r_cand_id)
+    with ep_visibility_scope(frozenset({r_surv_id, r_cand_id})):
+        merge_out = sdk.approve_merge(
+            r_cand_id, action="merge", target_id=r_surv_id,
+        )
+        assert merge_out["action"] == "merge"
+        assert "merge_receipt" not in merge_out
+        merge_dump = json.dumps(merge_out, default=str)
+        assert not (hidden_src_ids & set(
+            s for token in merge_dump.split('"') for s in [token]
+            if s in hidden_src_ids
+        ))
+        assert hidden_src_url not in merge_dump
+    assert _raw_props(sdk, "Object", r_cand_id).get(
+        "resolved_from") == r_surv_id
+    with ep_visibility_scope(frozenset({r_surv_id, r_cand_id})):
+        scoped_evs = sdk.poll_events(limit=200)["events"]
+        scoped_ev_dump = json.dumps(scoped_evs, default=str)
+        assert hidden_src_url not in scoped_ev_dump
+        assert not (hidden_src_ids & set(scoped_ev_dump.split('"')))
+

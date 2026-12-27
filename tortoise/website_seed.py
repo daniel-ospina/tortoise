@@ -1060,7 +1060,12 @@ def _name_holders(
 ) -> list[tuple[str, dict[str, Any]]]:
     from .entity_identity import name_key_space_same_entity
 
-    where, params = name_key_space_same_entity("n", name)
+    try:
+        _seed_graph = sdk._get_proj().g
+    except Exception:
+        _seed_graph = None
+    where, params = name_key_space_same_entity(
+        "n", name, graph=_seed_graph, labels=("Object", "Subject"))
     if not where:
         return []
     rows = _read_rows(

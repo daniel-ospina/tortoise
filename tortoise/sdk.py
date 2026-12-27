@@ -20916,7 +20916,7 @@ class TortoiseSDK:
             "corrected_by_id", "corrected_by", "superseded_by", "supersededBy",
             "entity_id", "eventId", "operator_id", "mitigates_operator_id",
             "dedup_target_id", "member_id", "set_id", "src", "dst",
-            "from_id", "to_id", "url",
+            "from_id", "to_id", "url", "merged_id", "survivor_id",
         )
         _LIST_ID_KEYS = ("target_ids", "operator_ids", "member_ids", "point_ids")
         _OP_EVENT_TYPES = frozenset({
@@ -20966,18 +20966,123 @@ class TortoiseSDK:
                     op_ids.append(oid)
             return refs, op_ids
 
-        def _sanitize_event(ev_dict: dict) -> dict:
+        def _event_prov_maps(payload: dict) -> tuple[object, object]:
+            from .entity_visibility import (
+                encode_alias_sources,
+                encode_external_id_sources,
+                merge_alias_source_map,
+                merge_external_id_source_map,
+                parse_alias_sources,
+                parse_external_id_sources,
+            )
+
+            alias_records: list[dict] = []
+            ext_records: list[dict] = []
+            for rid in (payload.get("survivor_id"), payload.get("merged_id")):
+                if not isinstance(rid, str) or not is_id_visible(rid, _vis):
+                    continue
+                rows = []
+                for label in ("Object", "Subject"):
+                    try:
+                        rows = proj.g.ro_query(
+                            f"MATCH (n:{label} {{id:$id}}) "
+                            "RETURN n.aliasSources, n.externalIdSources",
+                            params={"id": rid},
+                        ).result_set
+                    except Exception:
+                        rows = []
+                    if rows:
+                        break
+                if not rows:
+                    continue
+                a_raw, e_raw = rows[0][0], rows[0][1]
+                for a_rec in parse_alias_sources(a_raw):
+                    alias_records = merge_alias_source_map(
+                        alias_records,
+                        {a_rec["alias"]: a_rec.get("sources") or []})
+                for e_rec in parse_external_id_sources(e_raw):
+                    ext_records = merge_external_id_source_map(
+                        ext_records,
+                        {(e_rec["provider"], e_rec["id"]):
+                         e_rec.get("sources") or []})
+            return (
+                encode_alias_sources(alias_records) if alias_records else None,
+                encode_external_id_sources(ext_records) if ext_records else None,
+            )
+
+        def _sanitize_merge_payload(ev_type: str, payload: dict) -> dict | None:
+            from .entity_visibility import (
+                alias_key,
+                alias_source_map,
+                external_id_source_map,
+                filter_scoped_merge_receipt,
+                sources_visible,
+            )
+
+            alias_src, ext_src = _event_prov_maps(payload)
+            if ev_type == "EntityMerged":
+                return filter_scoped_merge_receipt(
+                    payload, _vis, alias_sources=alias_src,
+                    external_id_sources=ext_src,
+                )
+            if ev_type == "EntityMergeReversed":
+                out = dict(payload)
+                amap = alias_source_map(alias_src)
+                emap = external_id_source_map(ext_src)
+                if isinstance(out.get("removed_aliases"), list):
+                    out["removed_aliases"] = [
+                        a for a in out["removed_aliases"]
+                        if isinstance(a, str)
+                        and sources_visible(amap.get(alias_key(a)), _vis)
+                    ]
+                if isinstance(out.get("removed_external_ids"), list):
+                    out["removed_external_ids"] = [
+                        r for r in out["removed_external_ids"]
+                        if isinstance(r, dict)
+                        and sources_visible(emap.get((
+                            str(r.get("provider") or "").strip().lower(),
+                            str(r.get("id") or "").strip(),
+                        )), _vis)
+                    ]
+                if isinstance(out.get("restored_dependents"), list):
+                    out["restored_dependents"] = [
+                        d for d in out["restored_dependents"]
+                        if isinstance(d, str) and is_id_visible(d, _vis)
+                    ]
+                if isinstance(out.get("repointed_edges"), list):
+                    kept_edges = []
+                    for edge in out["repointed_edges"]:
+                        if not isinstance(edge, dict):
+                            continue
+                        peer = edge.get("peer_id")
+                        if not (isinstance(peer, str)
+                                and is_id_visible(peer, _vis)):
+                            continue
+                        kept_edges.append({
+                            k: v for k, v in edge.items() if k != "edge_props"
+                        })
+                    out["repointed_edges"] = kept_edges
+                return out
+            return None
+
+        def _sanitize_event(ev_dict: dict) -> dict | None:
             out_ev = dict(ev_dict)
             payload = out_ev.get("payload")
             if isinstance(payload, dict):
                 clean_payload = strip_internal_ep_props(payload, visible_ids=_vis)
-                for nested_key in ("point", "operator"):
+                for nested_key in ("point", "operator", "state"):
                     if isinstance(clean_payload.get(nested_key), dict):
                         if clean_payload is payload:
                             clean_payload = dict(clean_payload)
                         clean_payload[nested_key] = strip_internal_ep_props(
-                            clean_payload[nested_key], visible_ids=_vis,
+                            dict(clean_payload[nested_key]), visible_ids=_vis,
                         )
+                ev_type = str(out_ev.get("type") or "")
+                if ev_type in ("EntityMerged", "EntityMergeReversed"):
+                    clean_payload = _sanitize_merge_payload(
+                        ev_type, clean_payload)
+                    if clean_payload is None:
+                        return None
                 out_ev["payload"] = clean_payload
             return out_ev
 
@@ -21010,7 +21115,10 @@ class TortoiseSDK:
                     continue
                 if any(oid in ops_with_hidden for oid in oids):
                     continue
-                filtered_evs.append(_sanitize_event(ev))
+                _sanitized_ev = _sanitize_event(ev)
+                if _sanitized_ev is None:
+                    continue
+                filtered_evs.append(_sanitized_ev)
                 if len(filtered_evs) >= limit:
                     break
             scan_after = last
@@ -31371,7 +31479,7 @@ class TortoiseSDK:
                             # DISTINCT carriers this disposition protects still
                             # both keep their edge.
                             _space, _space_params = name_key_space_same_entity(
-                                "o", _n)
+                                "o", _n, graph=proj.g, labels=("Object",))
                             if _subject_fold_only and _space:
                                 # Exact spelling only — the reference IS the
                                 # subject channel's name in the writer's key
@@ -39832,7 +39940,7 @@ class TortoiseSDK:
             # reported "no decisions" about a topic it had just resolved. The
             # uniqueness excuse in the census was a different question: unique is
             # not the same as spelled-this-way.
-            _space, _space_params = name_key_space_same_entity("o", topic)
+            _space, _space_params = name_key_space_same_entity("o", topic, graph=proj.g, labels=("Object",))
             if not _space:  # pragma: no cover - the resolver refuses a blank
                 return []
             entity_predicate = (
@@ -40782,7 +40890,8 @@ class TortoiseSDK:
                 **({"repointed_edges": result["repointed_edges"]}
                    if result.get("repointed_edges") else {}),
                 "merge_id": result["merge_id"],
-                "merge_receipt": result["merge_receipt"],
+                **({"merge_receipt": result["merge_receipt"]}
+                   if result.get("merge_receipt") is not None else {}),
                 "aliases": result["aliases"],
                 "method": pair["method"],
                 "similarity": pair["similarity"],
@@ -56423,7 +56532,7 @@ class TortoiseSDK:
                     return {**chain, "subject": None}
                 sub = _sprops
             else:
-                _ns_expr, _ns_params = name_key_space_same_entity("s", author)
+                _ns_expr, _ns_params = name_key_space_same_entity("s", author, graph=proj.g, labels=("Subject",))
                 _name_where = (
                     f"({_ns_expr}) OR toLower(coalesce(s.name, '')) = toLower($a) "
                     "OR toLower(coalesce(s.canonical_name, '')) = toLower($a)"
@@ -83543,7 +83652,7 @@ class TortoiseSDK:
             # folded key space (`name_key_space_same_entity`), never a second
             # raw `{name:...}` read over a narrower key space than the write
             # it describes.
-            _s_exact, _s_exact_params = name_key_space_same_entity("s", entry)
+            _s_exact, _s_exact_params = name_key_space_same_entity("s", entry, graph=proj.g, labels=("Subject",))
             if _s_exact:
                 _s_exact = f"({_s_exact}) AND s.name = $exact"
                 _s_exact_params = {**_s_exact_params, "exact": entry}
@@ -83559,7 +83668,7 @@ class TortoiseSDK:
             # the same narrowing over the writer's folded union; the id-less
             # probe below carries the SAME narrowed space (never a raw name
             # comparison).
-            _o_exact, _o_exact_params = name_key_space_same_entity("o", entry)
+            _o_exact, _o_exact_params = name_key_space_same_entity("o", entry, graph=proj.g, labels=("Object",))
             if _o_exact:
                 _o_exact = f"({_o_exact}) AND o.name = $exact"
                 _o_exact_params = {**_o_exact_params, "exact": entry}
@@ -83580,7 +83689,7 @@ class TortoiseSDK:
                             _o_exact_params))
                     continue
             # B3: F5 folded/alias live :Subject guard — blocks folded Object fallback.
-            s_space, s_params = name_key_space_same_entity("s", entry)
+            s_space, s_params = name_key_space_same_entity("s", entry, graph=proj.g, labels=("Subject",))
             if s_space:
                 rows = proj.g.ro_query(
                     f"MATCH (s:Subject) WHERE ({s_space}) "
@@ -83591,7 +83700,7 @@ class TortoiseSDK:
                 if rows:
                     continue
             # B4: folded/alias live :Object
-            o_space, o_params = name_key_space_same_entity("o", entry)
+            o_space, o_params = name_key_space_same_entity("o", entry, graph=proj.g, labels=("Object",))
             if o_space:
                 rows = proj.g.ro_query(
                     f"MATCH (o:Object) WHERE ({o_space}) "
