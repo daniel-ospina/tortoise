@@ -70657,10 +70657,18 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
         return "forbidden", "You are no longer a member of this organization."
     user_actions = set(caps_info["actions"])
     current_caps = list(agent.get("capabilities") or [])
-    new_caps = set(req_caps) if req_caps is not None else set(current_caps)
-    if new_caps - user_actions:
-        return "forbidden", "Requested capabilities exceed your current access."
+    if req_caps is not None:
+        new_caps = set(req_caps)
+        if new_caps - user_actions:
+            return "forbidden", "Requested capabilities exceed your current access."
+    else:
+        # Omitted capabilities keep the stored ceiling but clamp it to the
+        # human's CURRENT rights, so a status/graph edit after a role downgrade
+        # still works (the effective intersection already protects access).
+        new_caps = set(current_caps) & user_actions
     if "graph_scope" in body:
+        if body["graph_scope"] is None:
+            return "bad_request", "graph_scope must be an object, not null"
         try:
             new_scope = ap.normalize_graph_scope(body["graph_scope"])
         except ValueError as exc:
@@ -70672,6 +70680,9 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             for gid, acts in new_scope["graphs"].items():
                 if gid not in org_graphs:
                     return "bad_request", "Unknown graph in graph_scope."
+                if org_graphs[gid].get("restricted"):
+                    return "forbidden", ("Restricted graphs cannot be granted "
+                                         "to agents.")
                 if allowed_ids is not None and gid not in allowed_ids:
                     return "forbidden", ("Requested graph exceeds your current "
                                          "access.")
@@ -71174,6 +71185,7 @@ async def oauth_consent_preview(request: Request):
     if not enabled or cp is None:
         raise HTTPException(status_code=503, detail="OAuth not configured")
     presented_token = request.headers.get(CONSENT_TOKEN_HEADER.lower())
+    _preview_scope = request.query_params.get("scope") or None
     if presented_token:
         # §9 step 4: the assertion IS the identity, and its bind must match the
         # flow it is being used for (same four fields, same comparison as
@@ -71192,23 +71204,28 @@ async def oauth_consent_preview(request: Request):
         except Exception as exc:        # last-resort: never a bare 500 detail (#3026)
             return _oauth_unconverted_failure(exc, where="oauth/consent/preview token")
         try:
+            _args = (cp, assertion["sub"], _oauth_base(request),
+                     request.query_params.get("resource") or None)
+            _call = (functools.partial(consent_preview, *_args,
+                                       scope=_preview_scope)
+                     if _preview_scope else
+                     functools.partial(consent_preview, *_args))
             return _preview_response(await _oauth_offload(
-                confine_context(functools.partial(
-                    consent_preview, cp, assertion["sub"],
-                    _oauth_base(request),
-                    request.query_params.get("resource") or None)),
-                op="oauth_consent_preview"))
+                confine_context(_call), op="oauth_consent_preview"))
         except OAuthError as exc:
             return _oauth_error_response(exc)
         except Exception as exc:        # last-resort: never a bare 500 detail (#3026)
             return _oauth_unconverted_failure(exc, where="oauth/consent/preview")
     user = await verify_session_jwt(request)
     try:
+        _args = (cp, user["user_id"], _oauth_base(request),
+                 request.query_params.get("resource") or None)
+        _call = (functools.partial(consent_preview, *_args,
+                                   scope=_preview_scope)
+                 if _preview_scope else
+                 functools.partial(consent_preview, *_args))
         return _preview_response(await _oauth_offload(
-            confine_context(functools.partial(
-                consent_preview, cp, user["user_id"], _oauth_base(request),
-                request.query_params.get("resource") or None)),
-            op="oauth_consent_preview"))
+            confine_context(_call), op="oauth_consent_preview"))
     except OAuthError as exc:
         return _oauth_error_response(exc)
     except Exception as exc:            # last-resort: never a bare 500 detail (#3026)
@@ -71423,7 +71440,8 @@ async def oauth_consent(request: Request):
                 state=mint["state"],
                 scope=resolve_authorize_scope(body.get("scope"), client),
                 resource=body.get("resource") or None,
-                graph_scope=body.get("graph_scope"))),
+                graph_scope=body.get("graph_scope"),
+                requested_scope=body.get("requested_scope"))),
             op="oauth_issue_auth_code", no_wait_bound=True)
     except OAuthError as exc:
         return _oauth_error_response(exc)

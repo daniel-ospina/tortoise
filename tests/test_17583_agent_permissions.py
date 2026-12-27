@@ -455,6 +455,14 @@ def test_user_owned_api_key_intersection_and_live_downgrade(env):
     mem["status"] = "removed"
     assert resolve_api_key(cp, token) is None
 
+    # A non-UUID owner_user_id on a non-bootstrap key fails closed (no
+    # membership can be proved); it never falls through with legacy access.
+    bad = "tt_16583badholder" + "d" * 30
+    _seed_key(cp, key_id="key-bad-owner", plaintext=bad,
+              owner_user_id="not-a-uuid", scopes=["graphs:read"],
+              created_via="dashboard")
+    assert resolve_api_key(cp, bad) is None
+
 
 def test_user_losing_graph_access_narrows_connected_agent(env):
     _, _, cp, _ = env
@@ -516,9 +524,30 @@ def test_consent_preview_and_grant_validation(env):
     restricted = next(g for g in preview["graphs"]
                       if g["graph_id"] == GA_CUSTOM)
     assert not any(restricted["default_actions"].values())
+    # A restricted graph cannot be granted server-side either (selected or all).
+    _, restricted_challenge = _pkce()
+    with pytest.raises(oauth.OAuthError) as exc:
+        oauth.issue_auth_code(
+            cp, client_id=CLIENT_ID, user_id=ADMIN_A, base=TEST_BASE,
+            redirect_uri=REDIRECT, code_challenge=restricted_challenge,
+            state="st", scope="mcp:read", resource=None,
+            graph_scope={"mode": "selected", "graphs": {
+                GA_CUSTOM: ["read"]}})
+    assert exc.value.status == 403
     for row in cp.tables["graphs"]:
         if row["id"] == GA_CUSTOM:
             row["restricted"] = False
+
+    # Requested scope caps the consent defaults and selectable columns.
+    read_preview = oauth.consent_preview(
+        cp, ADMIN_A, TEST_BASE, None, scope="mcp:read")
+    assert read_preview["graphs"], read_preview
+    for g in read_preview["graphs"]:
+        assert g["default_actions"]["read"] is True
+        assert g["default_actions"]["write"] is False
+        assert g["default_actions"]["delete"] is False
+        assert "write" not in g["allowed_actions"]
+        assert "delete" not in g["allowed_actions"]
 
     # Granular scope + per-graph matrix persists the grant and canonical scope.
     _, challenge = _pkce()
@@ -568,6 +597,15 @@ def test_consent_preview_and_grant_validation(env):
                       if r.get("code_hash") == oauth._sha256(legacy_code))
     assert legacy_row["scope"] == "mcp"
     assert not cp.tables["agent_grants"]
+
+    # Granted scope can never exceed the scope requested at authorization.
+    with pytest.raises(oauth.OAuthError) as exc:
+        oauth.issue_auth_code(
+            cp, client_id=CLIENT_ID, user_id=ADMIN_A, base=TEST_BASE,
+            redirect_uri=REDIRECT, code_challenge=challenge, state="st",
+            scope="mcp:read mcp:write", resource=None,
+            requested_scope="mcp:read")
+    assert exc.value.error == "invalid_scope"
 
 
 def test_end_to_end_consent_exchange_and_mcp_action_gates(env):
@@ -815,6 +853,11 @@ def test_connected_agents_crud_revocation_and_live_patch(env):
             json={"graph_scope": {"mode": "selected",
                                   "graphs": {"g_nope": ["read"]}}})
         assert badg.status_code == 400, badg.text
+        # Explicit null graph_scope must not silently expand to all graphs.
+        nullg = api_tc.patch(
+            f"/v1/me/agents/{member_agent['agent_id']}",
+            json={"graph_scope": None})
+        assert nullg.status_code == 400, nullg.text
         # Member cannot patch the admin's agent → 404 (no existence oracle).
         other = api_tc.patch(f"/v1/me/agents/{oauth_agent_id}",
                              json={"capabilities": ["read"]})
@@ -860,8 +903,6 @@ def test_connected_agents_crud_revocation_and_live_patch(env):
     assert gone_key.status_code == 200, gone_key.text
     from tortoise.supabase_control import resolve_api_key as _res2
     assert _res2(cp, key_plain) is None
-
-
 def test_patch_graph_bound_agent_key_cannot_widen(env):
     api_tc, _, cp, _ = env
     from tortoise.key_permissions import can_write_graph, normalize_credential_policy
@@ -895,3 +936,63 @@ def test_patch_graph_bound_agent_key_cannot_widen(env):
         json={"graph_scope": {"mode": "selected",
                               "graphs": {GA_CUSTOM: ["read"]}}})
     assert narrowed.status_code == 200, narrowed.text
+
+
+def test_patch_after_role_downgrade_clamps_and_allows_status_change(env):
+    api_tc, _, cp, _ = env
+    key_plain = "tt_16583downgraded" + "3" * 24
+    _seed_key(cp, key_id="key-down", plaintext=key_plain,
+              owner_user_id=ADMIN_A, scopes=["graphs:read", "graphs:write"])
+    aid = _seed_grant(
+        cp, kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+        key_id="key-down", capabilities=["read", "write", "delete",
+                                         "share_external"],
+        graph_scope={"mode": "all"}, label="downgraded agent")
+    mem = next(m for m in cp.tables["org_memberships"]
+               if m["user_id"] == ADMIN_A and m["org_id"] == ORG_A)
+    mem["role"] = "viewer"
+    # A status-only PATCH after the downgrade must succeed and clamp caps.
+    res = api_tc.patch(f"/v1/me/agents/{aid}", json={"status": "paused"})
+    assert res.status_code == 200, res.text
+    agent = res.json()["agent"]
+    assert agent["status"] == "paused"
+    assert agent["capabilities"] == ["read"]
+    assert cp.tables["agent_grants"][-1]["capabilities"] == ["read"]
+
+
+def test_mcp_delete_gate_checks_the_resolved_target_graph(env):
+    _, mcp_tc, cp, _ = env
+    token = "oat_delmatrix_" + "7" * 32
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=token,
+                      scope="mcp:read mcp:write mcp:delete")
+    # Delete ON default, OFF custom.
+    _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A, client_id=CLIENT_ID,
+        capabilities=["read", "write", "delete"],
+        graph_scope={"mode": "selected", "graphs": {
+            GA_DEFAULT: ["read", "write", "delete"],
+            GA_CUSTOM: ["read", "write"]}})
+    mcp_tc.headers.update(_mcp_headers(token))
+    denied = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "tortoise_delete_point",
+                   "arguments": {"id": "pt_nope", "graph": GA_CUSTOM}},
+    })
+    assert "delete" in denied.text.lower() and (
+        "targeted graph" in denied.text.lower()
+        or "required capability" in denied.text.lower()), denied.text
+
+    # Delete ON custom only (default excluded): the same call passes the gate.
+    _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A, client_id=CLIENT_ID,
+        capabilities=["read", "write", "delete"],
+        graph_scope={"mode": "selected", "graphs": {
+            GA_CUSTOM: ["read", "write", "delete"]}})
+    allowed = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "tortoise_delete_point",
+                   "arguments": {"id": "pt_nope", "graph": GA_CUSTOM}},
+    })
+    assert "required capability" not in allowed.text.lower()
+    assert "targeted graph" not in allowed.text.lower()
+

@@ -495,7 +495,9 @@ def _enforced_user_graph_ids(cp, user_id: str, org_id: str,
     for graph in graph_rows:
         gid = graph["graph_id"]
         ns = graph.get("namespace")
-        candidates = {gid, f"graph:{gid}", "default"}
+        candidates = {gid, f"graph:{gid}"}
+        if (graph.get("kind") or "") == "default":
+            candidates.update({"default", "graph:default"})
         if isinstance(ns, str) and ns:
             candidates.update({ns, f"graph:{ns}"})
         if candidates & scope_ids:
@@ -685,10 +687,14 @@ def apply_api_key_agent_ceiling(
     org_id = org.get("org_id")
     from tortoise.supabase_control import _is_uuid
     if not _is_uuid(user_id):
-        # Non-UUID artifact (legacy fixtures / pre-migration rows): the
-        # membership table's user_id is a uuid column, so there is no live
-        # human to intersect with — keep the legacy key behaviour unchanged.
-        return org
+        # Only a legacy bootstrap SESSION key (created_via=bootstrap whose
+        # synthesized holder equals its minter) keeps the pre-#8692 passthrough
+        # for non-UUID test artifacts. Any other non-UUID owner_user_id cannot
+        # resolve a live membership and MUST fail closed.
+        legacy_bootstrap = (
+            org.get("created_via") == "bootstrap"
+            and user_id == org.get("created_by"))
+        return org if legacy_bootstrap else None
     caps = user_capabilities(cp, user_id, org_id)
     if caps is None:
         return None
