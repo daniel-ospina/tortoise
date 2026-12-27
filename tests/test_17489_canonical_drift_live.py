@@ -646,6 +646,10 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             ("The issue is not closed", {"status": "open"}),
             ("The issue has not been marked as closed", {"status": "open"}),
             ("The issue was not yet marked as closed", {"status": "open"}),
+            ("The issue hasn't yet been closed", {"status": "open"}),
+            ("The issue wasn't yet marked as closed", {"status": "open"}),
+            ("The issue has not, in fact, been closed", {"status": "open"}),
+            ("The issue has not, to date, been closed", {"status": "open"}),
             ("The issue has not been reopened", {"status": "closed"}),
             ("The issue is not reopened", {"status": "closed"}),
         ):

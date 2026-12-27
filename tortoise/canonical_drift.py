@@ -728,8 +728,11 @@ def _negated_status_word(text: str, match: Any, word: str) -> bool:
     verb_pos = match.start() + idx
     prefix = text[max(0, verb_pos - 80):verb_pos]
     prefix = _PARENTHETICAL_RE.sub(" ", prefix)
+    prefix = _NOT_YET_RE.sub("not yet", prefix)
     clause = _CLAUSE_BREAK_RE.split(prefix)[-1]
-    return bool(_NEGATION_RE.search(clause))
+    return bool(
+        _NEGATION_RE.search(clause) or _NO_EVIDENCE_RE.search(clause)
+    )
 
 
 def _is_renewal_date_postponement(text: str, match: Any) -> bool:
@@ -774,6 +777,11 @@ _PARENTHETICAL_RE = re.compile(
     r"however|though|still|as\s+of\s+now|by\s+then)\s*,",
     re.IGNORECASE,
 )
+# "hasn't yet"/"wasn't yet" must read as "not yet" so the yet clause
+# boundary's (?<!not\s) lookbehind does not split the negation from the verb.
+_NOT_YET_RE = re.compile(
+    r"\b(?:\w+n't|not|never)\s+yet\b", re.IGNORECASE,
+)
 _NO_EVIDENCE_RE = re.compile(
     r"\bno\s+(?:indications?|signs?|evidence|reasons?|signals?|hints?|"
     r"suggestions?|proofs?|mentions?|words?)\b",
@@ -816,6 +824,7 @@ def _match_is_negated(text: str, start: int, *, window: int = 80) -> bool:
     """True when a negation precedes a match inside the same clause."""
     prefix = text[max(0, start - window): start]
     prefix = _PARENTHETICAL_RE.sub(" ", prefix)
+    prefix = _NOT_YET_RE.sub("not yet", prefix)
     prefix = _CLAUSE_BREAK_RE.split(prefix)[-1]
     return bool(_NEGATION_RE.search(prefix) or _NO_EVIDENCE_RE.search(prefix))
 
