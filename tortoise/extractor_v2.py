@@ -10041,8 +10041,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
     """D3: two-phase entity resolution — returns
     {"map": {name: {"id", "name"}}, "records": [{"name", "resolves_to",
     "mode", "band"}], "new": [name], "held": [{"name", "kind", "reason",
-    "vetoes"}],
-    "warnings": [...]}.
+    "vetoes"}], "resolved_kinds": {name: kind},
+    "kind_resolved_kinds": {(name, kind): kind}, "warnings": [...]}.
 
     Phase 1 (deterministic): ``_find_existing_entity`` for every ref — no model
     call. Its ladder is exact-kind NAME → bare-kind NAME → exact-kind ALIAS →
@@ -10135,6 +10135,10 @@ def resolve_entities(entity_refs: list[dict], search: dict,
     warnings: list[str] = []
     resolved: dict[str, dict] = {}
     resolved_by_kind: dict[tuple[str, str], dict] = {}
+    #: #17488: candidate kinds travel BESIDE the pinned map shape so S5/commit
+    #: resolve with the candidate's kind (not the conflicting mention kind).
+    resolved_kinds: dict[str, str] = {}
+    kind_resolved_kinds: dict[tuple[str, str], str] = {}
     records: list[dict] = []
     unmatched: list[dict] = []
     _ref_kinds_per_norm: dict[str, set[str]] = {}
@@ -10235,12 +10239,13 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     f"refused ({', '.join(refusal)}) — HELD, not bound (#12296)")
                 continue
             _res_entry = {"id": str(ex.get("id") or ""),
-                          "name": str(ex.get("name") or name),
-                          "kind": str(ex.get("kind") or "")}
+                          "name": str(ex.get("name") or name)}
             if _name_norm in _homonym_norms:
                 resolved_by_kind[(name, _kind_key)] = _res_entry
+                kind_resolved_kinds[(name, _kind_key)] = str(ex.get("kind") or "")
             else:
                 resolved[name] = _res_entry
+                resolved_kinds[name] = str(ex.get("kind") or "")
             records.append({"name": name,
                             "resolves_to": _res_entry["id"],
                             "mode": mode,
@@ -10346,9 +10351,9 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                         _mu, _mv = _merged_us[0]
                         _mk = _full_kind(_mu["kind"])
                         _entry = {"id": str(hit.get("id") or ""),
-                                  "name": str(hit.get("name") or _mu["name"]),
-                                  "kind": str(hit.get("kind") or "")}
+                                  "name": str(hit.get("name") or _mu["name"])}
                         resolved_by_kind[(_mu["name"], _mk)] = _entry
+                        kind_resolved_kinds[(_mu["name"], _mk)] = str(hit.get("kind") or "")
                         records.append({"name": _mu["name"],
                                         "resolves_to": _entry["id"],
                                         "mode": "llm",
@@ -10386,8 +10391,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                         "never asserted new (#12296)")
                     continue
                 resolved[cand] = {"id": str(hit.get("id") or ""),
-                                  "name": str(hit.get("name") or cand),
-                                  "kind": str(hit.get("kind") or "")}
+                                  "name": str(hit.get("name") or cand)}
+                resolved_kinds[cand] = str(hit.get("kind") or "")
                 records.append({"name": cand,
                                 "resolves_to": resolved[cand]["id"],
                                 "mode": "llm",
@@ -10493,6 +10498,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                                         if _veto_entry and len(_veto_entry) > 2
                                         and isinstance(_veto_entry[2], dict) else [])})
     return {"map": resolved, "kind_map": resolved_by_kind, "records": records,
+            "resolved_kinds": resolved_kinds,
+            "kind_resolved_kinds": kind_resolved_kinds,
             "held": held, "new": [n for n in new if _norm(n) not in _alias],
             "warnings": warnings}
 
@@ -10703,6 +10710,8 @@ def _apply_entity_resolution(
     *,
     kind_map: dict[tuple[str, str], dict] | None = None,
     held_keys: set[tuple[str, str]] | frozenset[tuple[str, str]] | None = None,
+    resolved_kinds: dict[str, str] | None = None,
+    kind_resolved_kinds: dict[tuple[str, str], str] | None = None,
 ) -> dict:
     """D3: rewrite the embed list's entity names + about_entities/slot refs
     to the canonical existing name (deep copy — the caller keeps the raw
@@ -10729,9 +10738,14 @@ def _apply_entity_resolution(
     # leave the mention kind in the embed list and let S5/commit overwrite the
     # candidate's stored kind.
     name_kind_map = {
-        k: str(v.get("kind") or "") for k, v in (resolution_map or {}).items()
-        if isinstance(k, str) and v.get("kind")
+        k: str(v) for k, v in (resolved_kinds or {}).items()
+        if isinstance(k, str) and v
     }
+    if not name_kind_map:
+        name_kind_map = {
+            k: str(v.get("kind") or "") for k, v in (resolution_map or {}).items()
+            if isinstance(k, str) and isinstance(v, dict) and v.get("kind")
+        }
     _stripped_kind_map = {
         k.strip(): v for k, v in name_kind_map.items() if k.strip()
     }
@@ -10741,10 +10755,17 @@ def _apply_entity_resolution(
         if isinstance(k, str) and k.strip()
     }
     kind_target_map = {
-        (k.strip(), _full_kind(kd)): str(v.get("kind") or "")
-        for (k, kd), v in (kind_map or {}).items()
-        if isinstance(k, str) and k.strip() and v.get("kind")
+        (k.strip(), _full_kind(kd)): str(v)
+        for (k, kd), v in (kind_resolved_kinds or {}).items()
+        if isinstance(k, str) and k.strip() and v
     }
+    if not kind_target_map:
+        kind_target_map = {
+            (k.strip(), _full_kind(kd)): str(v.get("kind") or "")
+            for (k, kd), v in (kind_map or {}).items()
+            if isinstance(k, str) and k.strip()
+            and isinstance(v, dict) and v.get("kind")
+        }
     _kind_norm_map = {
         (_norm(k), _full_kind(kd)): v.get("name", k)
         for (k, kd), v in (kind_map or {}).items()
@@ -25080,6 +25101,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         res.get("map") or {},
                         kind_map=res.get("kind_map"),
                         held_keys=(set(_res_held_keys) or None),
+                        resolved_kinds=res.get("resolved_kinds"),
+                        kind_resolved_kinds=res.get("kind_resolved_kinds"),
                     )
                     # ── #15708: RE-KEY the alias candidates through D3 ──
                     # Stage 1 renamed mention→canonical BEFORE D3 ran, so the keys
