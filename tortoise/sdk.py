@@ -33372,6 +33372,7 @@ class TortoiseSDK:
             maintenance=maintenance,
         )
 
+    @_cache_fold_disclosing
     def bulk_retract_knowledge(
         self,
         ids: Sequence[str],
@@ -50005,6 +50006,7 @@ class TortoiseSDK:
                 _union(cowner, ref)
         return {ref: _find(ref) for ref in list(parent)}
 
+    @_cache_fold_disclosing
     def write_knowledge_batch(self, bundle: dict, granularity: str = "bulk", *,
                               promotion_policy: str = "gated") -> dict:
         """Write many interconnected things in ONE call — approved row 13.
@@ -50026,6 +50028,7 @@ class TortoiseSDK:
         return self._ingest(bundle, granularity, promotion_policy=promotion_policy)
 
     @_correlate_batch_ingest
+    @_cache_fold_disclosing
     def _ingest(self, bundle: dict, granularity: str = "bulk", *,
                promotion_policy: str = "gated") -> dict:
         """Heterogeneous bulk write (epic #888 W4, design ref PR #912).
@@ -83069,7 +83072,8 @@ class TortoiseSDK:
             # Decision had no `createdAt` (and `startedAt` defaults to ""), and
             # the eviction admission window could not hold it. Stamped HERE so
             # the journaled record and the fold carry ONE instant.
-            props.setdefault("createdAt", _now_iso())
+            if props.get("createdAt") is None:
+                props["createdAt"] = _now_iso()
             # Legacy create_event about* wiring — preserved verbatim (#888 W2).
             # W5 Phase F (#2104, TOCTOU): an explicit deterministic id
             # (server-ONLY channel via the ``_server_id`` keyword — the

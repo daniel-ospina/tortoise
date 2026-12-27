@@ -577,3 +577,32 @@ def test_a_backend_timeout_is_not_reported_as_budget_exhaustion():
             graph, target_mb=0.0, measure=measure, record_probe=lambda c: True,
             ranked=_rank(graph), now=NOW, hot_floor=pe.PRODUCTION_HOT_FLOOR,
             batch=1, max_passes=2, dry_run=False)
+
+
+def test_a_batch_write_discloses_a_denied_fold(embedded_sdk):
+    """`write_knowledge_batch` orchestrates many writes and returns a summary."""
+    sdk = embedded_sdk
+    _publish_denial()
+    batch = sdk.write_knowledge_batch({"points": [
+        {"content": "Batch point under a denied fold 17485"}]})
+    assert batch.get("cache_fold_denied") is True, batch
+    assert batch.get("residency") == "record-only"
+
+    clean = sdk.write_knowledge_batch({"points": [
+        {"content": "Batch point after the fold returned 17485"}]})
+    assert "cache_fold_denied" not in clean, clean
+
+
+def test_an_event_with_an_explicit_none_created_at_is_still_stamped(
+        embedded_sdk):
+    """A caller passing createdAt=None must not leave the Event un-stamped."""
+    sdk = embedded_sdk
+    node = sdk.create_entity(
+        "event", "Decision with null createdAt 17485", eventKind="decision",
+        status="live", createdAt=None)["node"]
+    row = sdk._get_proj().g.query(
+        "MATCH (n:Event {id:$id}) RETURN n.createdAt", {"id": node["id"]}
+    ).result_set
+    assert row and row[0][0], "the Event node must carry a usable createdAt"
+    assert in_write_grace(row[0][0], datetime.now(UTC),
+                          grace_s=DEFAULT_WRITE_GRACE_S)
