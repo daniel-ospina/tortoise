@@ -362,19 +362,24 @@ a cross-encoder (`tortoise/rerank.py`, documented there as *"ships in the
 # opt-in only; the default (off) receipt block is byte-identical to #5085
 PYTHONPATH=$PWD TORTOISE_TEST_CARVE_OUT=1 tools/run-with-eval-keys.sh \
   .venv/bin/python -m tests.eval.write_path.runner run \
-    --judge semantic --prescreen lexical   # or: --prescreen nli
+    --judge semantic --prescreen lexical   # or: --prescreen nli | jev
 
 # measure it offline over ANY judged receipt — no LLM calls
 .venv/bin/python -m tests.eval.write_path.runner prescreen-audit \
   --receipt <judged-receipt>.json --prescreen lexical
 ```
 
-* **Two stages.**  `lexical` uses no model at all (content-token containment +
+* **Three stages.**  `lexical` uses no model at all (content-token containment +
   negation parity + a claim-critical guard); `nli` lazily loads a 3-class
   NLI cross-encoder (`cross-encoder/nli-deberta-v3-small`) through the
-  already-declared `embeddings` extra.  The embedding-cosine variant is
-  deliberately **not** implemented: negated pairs score cosine ≈ 0.99, so it
-  is unsafe at both confident ends.
+  already-declared `embeddings` extra; `jev` (the owner's recorded answer on
+  #5106 — *"a textbook usecase for Jev … we should not use regular generation
+  LLMs"*) asks the repo's closed-schema **decision seam**
+  (`tortoise/s2_decision_seam.py`, the `nli-v3` rung, `seam.nli_scores`) for the
+  full offered-label distribution over `entailment` / `contradiction` /
+  `neutral` and applies the same caller-owned 0.95 / 0.05 confident ends.  The
+  embedding-cosine variant is deliberately **not** implemented: negated pairs
+  score cosine ≈ 0.99, so it is unsafe at both confident ends.
 * **Confident ends only.**  `same_fact` needs an entailment verdict **and**
   the deterministic claim-critical guard (numbers/dates/entities must survive
   verbatim — NLI models are known to miss copied-number errors).
@@ -382,8 +387,9 @@ PYTHONPATH=$PWD TORTOISE_TEST_CARVE_OUT=1 tools/run-with-eval-keys.sh \
   entailment (a 3-class head's low-entailment region includes NEUTRAL, and
   short-circuiting NEUTRAL is exactly the "launder an uncertain verdict"
   failure the design forbids).  Everything else ABSTAINS.
-* **Fail OPEN.**  Missing extra, missing weights, or any exception → the unit
-  goes to the LLM judge as before.  Nothing is ever dropped.
+* **Fail OPEN.**  Missing extra, missing weights, no decision-model credential,
+  or any exception → the unit goes to the LLM judge as before.  Nothing is
+  ever dropped.
 * **Blindness is not exempted.**  The §J4 guard runs over the FULL probe dict
   before the stage is consulted, and the stage never sees an anchor.
 * **Re-pin.**  With the stage ON the arm pins
@@ -445,6 +451,29 @@ The stage's plumbing — fail-open on abstain/error/unavailable, the
 contradiction-not-absence rule for `likely_not`, and the claim-critical guard on
 `same_fact` — is unchanged and unit-tested; the measurement indicts the
 checkpoint and the pooling, not the fail-open contract.
+
+### ⛔ MEASURED — do NOT enable `--prescreen jev` either (2026-12-27)
+
+Live over the same three judged #5085 receipts (270 units; `jev-latest` →
+`jev-1.14.0`, `nli-v3`), with the caller-owned 0.95 / 0.05 probability ends:
+
+| stage | units screened | `same_fact` fires | judge calls saved | agreement with judge band |
+|---|---|---|---|---|
+| `jev` | **4 / 270** | 4 | **0** | **4 / 4 = 1.000** |
+
+* **Safe and nearly inert.**  Zero preserved-fact-as-lost (the confidence ends
+  removed every disagreement the label-argmax variant produced: 49–52/270
+  screened, ~83% agreement, 6–7 harmful).  `likely_not` never fired — no note
+  reached P(contradiction) ≥ 0.95 (corpus max 0.92).
+* **No call saving** (the judge batches per session; no session fully
+  screened), and **the token cost exceeds the judged arm it screens**:
+  2,915,859 input tokens over the three runs (≈$0.12 at the documented
+  $0.042/Mtok) vs the judged arm's own ≈$0.045 for the same 270 units —
+  because the `nli-v3` legend rides with every one of the 10–27 notes per
+  unit.
+* **Posture: keep OFF.**  The stage stays as an instrument; re-measure with
+  `prescreen-audit --prescreen jev` after a top-k note shortlist or a compact
+  prompt before trusting any of it.
 
 ## Layer-2 operator-edge audit (issue #2514)
 

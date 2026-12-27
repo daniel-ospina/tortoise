@@ -132,6 +132,7 @@ def test_off_resolves_to_no_stage_and_unknown_is_refused():
     assert prescreen.PRESCREEN_OFF in prescreen.PRESCREEN_NAMES
     assert prescreen.PRESCREEN_LEXICAL in prescreen.PRESCREEN_NAMES
     assert prescreen.PRESCREEN_NLI in prescreen.PRESCREEN_NAMES
+    assert prescreen.PRESCREEN_JEV in prescreen.PRESCREEN_NAMES
     with pytest.raises(ValueError):
         prescreen.build_prescreen("gpt-nli")
 
@@ -542,6 +543,194 @@ def test_the_measured_verdict_travels_with_the_artifact():
         stage,
     )
     assert report["screen_audit"]["recommended"] is False
+    assert report["screen_audit"]["measured"] == audit["measured"]
+
+
+# ── The Jev stage (fake decider / transport — no network) ──────────────────
+
+
+def _dist(label: str, p: float = 0.97) -> dict:
+    rest = round((1.0 - p) / 2, 4)
+    return {lab: (p if lab == label else rest)
+            for lab in prescreen.JEV_NLI_OFFERED}
+
+
+def _jev_decide(labels_by_note: dict, stats: dict | None = None):
+    """A decision double: maps note text -> relation label (or distribution)."""
+
+    def decide(items):
+        assignments = {}
+        for iid, text, _offered in items:
+            note = text.split("\nB: ", 1)[1] if "\nB: " in text else text
+            spec = labels_by_note.get(note, "neutral")
+            assignments[iid] = spec if isinstance(spec, dict) else _dist(spec)
+        return assignments, dict(stats or {"calls": 1, "input_tokens": 10})
+
+    return decide
+
+
+def test_jev_short_circuits_same_fact_on_an_entailment_label():
+    stage = prescreen.JevPreScreen(
+        decide=_jev_decide({"the batch locked the rows": "entailment",
+                            "unrelated note": "neutral"})
+    )
+    assert stage.available() is True
+    assert stage.screen(
+        "the batch locked the rows",
+        ["the batch locked the rows", "unrelated note"],
+    ) == prescreen.SAME_FACT
+
+
+def test_jev_same_fact_is_blocked_when_any_note_contradicts():
+    """An entailment beside a contradiction is not a confident preservation."""
+    stage = prescreen.JevPreScreen(
+        decide=_jev_decide({"the batch locked the rows": "entailment",
+                            "it did not lock": "contradiction"})
+    )
+    assert stage.screen(
+        "the batch locked the rows",
+        ["the batch locked the rows", "it did not lock"],
+    ) == prescreen.ABSTAIN
+
+
+def test_jev_likely_not_requires_a_contradiction_label():
+    """NEUTRAL is not a confident ``likely_not`` — the #5106 correction holds."""
+    neutral = prescreen.JevPreScreen(decide=_jev_decide({}))
+    assert neutral.screen("a probe", ["a note"]) == prescreen.ABSTAIN
+    contradictory = prescreen.JevPreScreen(
+        decide=_jev_decide({"a note": "contradiction"})
+    )
+    assert contradictory.screen("a probe", ["a note"]) == prescreen.LIKELY_NOT
+
+
+def test_jev_applies_the_caller_owned_probability_ends():
+    """A confident-looking but sub-threshold answer must NOT short-circuit."""
+    weak_entail = prescreen.JevPreScreen(decide=_jev_decide(
+        {"a note": {"entailment": 0.92, "contradiction": 0.01, "neutral": 0.07}}
+    ))
+    assert weak_entail.screen("a probe", ["a note"]) == prescreen.ABSTAIN
+    weak_contradict = prescreen.JevPreScreen(decide=_jev_decide(
+        {"a note": {"entailment": 0.01, "contradiction": 0.92, "neutral": 0.07}}
+    ))
+    assert weak_contradict.screen("a probe", ["a note"]) == prescreen.ABSTAIN
+    # A confident contradiction on ONE note still blocks same_fact elsewhere.
+    mixed = prescreen.JevPreScreen(decide=_jev_decide({
+        "the batch locked the rows": "entailment",
+        "it was never locked": {"entailment": 0.01, "contradiction": 0.20,
+                                "neutral": 0.79},
+    }))
+    assert mixed.screen(
+        "the batch locked the rows",
+        ["the batch locked the rows", "it was never locked"],
+    ) == prescreen.ABSTAIN
+
+
+def test_jev_same_fact_requires_the_claim_critical_guard_on_the_entailing_note():
+    """A reworded number cannot be short-circuited on an entailment label."""
+    stage = prescreen.JevPreScreen(
+        decide=_jev_decide({"the release froze for 30 days": "entailment"})
+    )
+    assert stage.screen(
+        "the release froze for 14 days", ["the release froze for 30 days"]
+    ) == prescreen.ABSTAIN
+
+
+def test_jev_attribution_guard_drops_identical_answers_over_three_notes():
+    """3+ notes with the same label is the signature of ignored element ids."""
+    stage = prescreen.JevPreScreen(
+        decide=_jev_decide({f"note {i}": "entailment" for i in range(3)})
+    )
+    assert stage.screen(
+        "the batch locked the rows", [f"note {i}" for i in range(3)]
+    ) == prescreen.ABSTAIN
+    assert stage.audit()["attribution_drops"] == 1
+
+
+def test_jev_abstains_when_there_are_no_notes():
+    stage = prescreen.JevPreScreen(decide=_jev_decide({}))
+    assert stage.screen("a probe", []) == prescreen.ABSTAIN
+
+
+def test_jev_fails_open_when_no_credential_resolves(monkeypatch):
+    from tortoise import s2_decision_seam as seam
+
+    monkeypatch.setattr(seam, "is_available", lambda provider=None: False)
+    stage = prescreen.JevPreScreen()
+    assert stage.available() is False
+    assert stage.screen("a probe", ["a note"]) == prescreen.ABSTAIN
+    audit = stage.audit()
+    assert audit["available"] is False
+    assert audit["unavailable"] >= 1
+    assert "fail open" in audit["note"]
+
+
+def test_jev_fails_open_when_the_decider_raises():
+    def boom(_items):
+        raise RuntimeError("endpoint exploded")
+
+    stage = prescreen.JevPreScreen(decide=boom)
+    assert stage.screen("a probe", ["a note"]) == prescreen.ABSTAIN
+    assert stage.audit()["errors"] == 1
+
+
+def test_jev_wires_the_real_seam_with_the_nli_question(monkeypatch):
+    """The real ``nli_choose`` seam is called: ``nli-v3``, 3 offered relations."""
+    from tortoise import s2_decision_seam as seam
+
+    monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    seen: list[dict] = []
+
+    def transport(payload):
+        seen.append(payload)
+        answers = {}
+        for name, question in payload["questions"].items():
+            # The first note entails, every other note is neutral.
+            label = "entailment" if name == "rel_c0" else "neutral"
+            assert set(question["criteria"]) == set(prescreen.JEV_NLI_OFFERED)
+            answers[name] = {"type": "choice", "choice": label,
+                             "probabilities": _dist(label)}
+        return {"model": "jev-1.14.0", "answers": answers,
+                "usage": {"input_tokens": 42}}
+
+    stage = prescreen.JevPreScreen(transport=transport)
+    verdict = stage.screen(
+        "the batch locked the rows",
+        ["the batch locked the rows", "an unrelated note"],
+    )
+    assert verdict == prescreen.SAME_FACT
+    assert len(seen) == 1
+    assert set(seen[0]["questions"]) == {"rel_c0", "rel_c1"}
+    audit = stage.audit()
+    assert audit["prompt"] == seam.NLI_PROMPT
+    assert audit["calls"] == 1 and audit["input_tokens"] == 42.0
+
+
+def test_jev_stage_declares_no_new_dependency():
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    for name in ("nli", "jev", "onnx"):
+        assert name not in pyproject
+    source = inspect.getsource(prescreen)
+    # The decision seam is stdlib HTTP already in the package; the import is
+    # lazy so importing the module stays hermetic.
+    assert "from tortoise import s2_decision_seam" in source
+
+
+def test_jev_measurement_travels_with_the_artifact():
+    stage = prescreen.JevPreScreen(decide=_jev_decide({}))
+    audit = stage.audit()
+    assert audit["name"] == prescreen.PRESCREEN_JEV
+    assert audit["offered"] == list(prescreen.JEV_NLI_OFFERED)
+    assert audit["recommended"] is False
+    assert audit["measured"]
+    report = prescreen.audit_receipt(
+        _semantic_block(
+            [{"session_id": "wp01", "unit_id": "u1",
+              "probe": "a probe", "probability": 1.0}],
+            {"wp01": ["a note"]},
+        ),
+        stage,
+    )
+    assert report["screen"] == prescreen.PRESCREEN_JEV
     assert report["screen_audit"]["measured"] == audit["measured"]
 
 
