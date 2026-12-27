@@ -209,9 +209,19 @@ def normalize_credential_policy(org: Mapping[str, Any]) -> EffectiveKeyPolicy:
             read_set = set()
     else:  # selected
         read_set = set(read_ids)
-        if graph_id is not None:
+        if graph_id is not None and not org.get("agent_scoped"):
             read_set.add(graph_id)
         read_mode = "selected" if read_set else "none"
+
+    # Agent graph scope bounds a graph-bound credential's reads too: the
+    # binding may narrow reads, never restore a graph the matrix excluded.
+    if graph_id is not None and org.get("agent_scoped"):
+        if read_mode == "all":
+            read_mode = "selected"
+            read_set = {graph_id}
+        elif read_mode == "selected":
+            read_set = read_set & {graph_id}
+            read_mode = "selected" if read_set else "none"
 
     is_legacy_full = (
         legacy

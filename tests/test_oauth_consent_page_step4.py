@@ -958,6 +958,49 @@ def test_the_page_displays_the_scope_that_will_actually_be_BOUND(api_client, tmp
         "must show exactly what it grants")
 
 
+def test_a_read_only_authorize_never_preselects_or_posts_write_or_delete(
+        api_client, tmp_path):
+    tc, _ = api_client
+    params = _authorize_params(tc, scope="mcp:read", attempt_key="ak-ro")
+    r = tc.get("/oauth/authorize", params=params)
+    assert r.status_code == 200, r.text
+    raw = r.request.url.query
+    preview = {"status": 200, "body": {
+        "org_id": "org-1", "org_name": "Acme Labs",
+        "resource": "https://api.premiselabs.co/mcp/org-1",
+        "graphs": [{
+            "graph_id": "g1", "name": "work", "kind": "custom",
+            "restricted": False,
+            "default_actions": {"read": True, "write": False, "delete": False,
+                                "share_internal": False, "share_external": False},
+            "allowed_actions": ["read"],
+        }],
+    }}
+    out = _run_page(r.text, {
+        "search": "?" + (raw.decode() if isinstance(raw, bytes) else raw),
+        "click": True,
+        "responses": [
+            {"status": 200, "body": {"token": "ct-ro"}},
+            preview,
+            {"status": 200, "body": {"code": "ac_ro", "state": params["state"],
+                                     "redirect_uri": REDIRECT,
+                                     "redirect_target": REDIRECT}},
+        ],
+    }, tmp_path)
+    preview_calls = [c for c in out["fetchCalls"]
+                     if "/oauth/consent/preview" in c["url"]]
+    assert preview_calls, out["fetchCalls"]
+    assert "scope=mcp%3Aread" in preview_calls[0]["url"], preview_calls[0]["url"]
+    consent_calls = [c for c in out["fetchCalls"]
+                     if c["url"] == "/oauth/consent"]
+    assert consent_calls, out["fetchCalls"]
+    body = consent_calls[0]["body"]
+    assert body["requested_scope"] == "mcp:read", body
+    assert body["scope"].split() == ["mcp:read"], body
+    assert body["graph_scope"] == {
+        "mode": "selected", "graphs": {"g1": ["read"]}}, body
+
+
 def test_the_authorize_click_posts_the_token_and_navigates_with_the_state_echoed(
         api_client, tmp_path):
     """The bound token + the raw params to `/oauth/consent`, then the SERVER's

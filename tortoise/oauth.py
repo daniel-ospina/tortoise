@@ -2810,7 +2810,7 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
       sel.setAttribute("data-graph", g.graph_id);
       sel.setAttribute("data-action", "share");
       sel.setAttribute("aria-label", "Share " + g.name);
-      ["", "Off"], ["share_internal", "Internal"], ["share_external", "External"]
+      [["", "Off"], ["share_internal", "Internal"], ["share_external", "External"]]
         .forEach(([val, label]) => {
           const opt = document.createElement("option");
           opt.value = val;

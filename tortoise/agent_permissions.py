@@ -456,7 +456,8 @@ def _enforced_user_graph_ids(cp, user_id: str, org_id: str,
         select=["org_id", "mode", "enabled"],
         filters=[("org_id", "eq", org_id)],
     )
-    if not settings or settings[0].get("mode") != "enforce":
+    if (not settings or settings[0].get("mode") != "enforce"
+            or settings[0].get("enabled") is False):
         return None
     grants = _safe_query(
         cp, "org_permission_grants",

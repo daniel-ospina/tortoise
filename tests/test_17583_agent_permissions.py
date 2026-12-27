@@ -503,6 +503,48 @@ def test_user_losing_graph_access_narrows_connected_agent(env):
 
 # ── OAuth 2.1 consent matrix ───────────────────────────────────────────────
 
+def test_default_scope_grant_matches_only_the_default_graph(env):
+    _, _, cp, _ = env
+    cp.tables["org_permission_settings"].append(
+        {"org_id": ORG_A, "enabled": True, "mode": "enforce"})
+    cp.tables["org_permission_grants"].append({
+        "grant_id": "g-default", "org_id": ORG_A, "principal_id": ADMIN_A,
+        "principal_type": "user", "scope_id": "default",
+        "grant_kind": "steward", "status": "active", "expires_at": None})
+    caps = ap.user_capabilities(cp, ADMIN_A, ORG_A)
+    assert caps["graph_ids"] == frozenset({GA_DEFAULT})
+
+
+def test_graph_bound_key_reads_are_clamped_by_agent_scope(env):
+    _, _, cp, _ = env
+    from tortoise.key_permissions import can_read_graph, normalize_credential_policy
+    from tortoise.supabase_control import resolve_api_key
+    token = "tt_16583boundread" + "9" * 26
+    _seed_key(cp, key_id="key-bound-read", plaintext=token,
+              owner_user_id=ADMIN_A, scopes=["graphs:read", "graphs:write"],
+              graph_id=GA_CUSTOM)
+    _seed_grant(cp, kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+                key_id="key-bound-read", capabilities=["read", "write"],
+                graph_scope={"mode": "all"})
+    cp.tables["org_permission_settings"].append(
+        {"org_id": ORG_A, "enabled": True, "mode": "enforce"})
+    org = resolve_api_key(cp, token)
+    assert org["agent_graph_scope"] == {"mode": "selected", "graphs": {}}
+    policy = normalize_credential_policy(org)
+    assert not can_read_graph(policy, GA_CUSTOM)
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:read", "t")
+    assert exc.value.status_code == 403
+    cp.tables["org_permission_grants"].append({
+        "grant_id": "g-custom", "org_id": ORG_A, "principal_id": ADMIN_A,
+        "principal_type": "user", "scope_id": GA_CUSTOM,
+        "grant_kind": "steward", "status": "active", "expires_at": None})
+    org = resolve_api_key(cp, token)
+    policy = normalize_credential_policy(org)
+    assert can_read_graph(policy, GA_CUSTOM)
+    ha._require_scope(org, "graphs:read", "t")
+
+
 def test_consent_preview_and_grant_validation(env):
     _, _, cp, _ = env
     preview = oauth.consent_preview(cp, ADMIN_A, TEST_BASE, None)
@@ -515,6 +557,15 @@ def test_consent_preview_and_grant_validation(env):
     assert graphs[GA_CUSTOM]["default_actions"] == {
         "read": True, "write": True, "delete": True,
         "share_internal": False, "share_external": False}
+    # Defaults and allow-list clamp to the scope the flow actually requested.
+    preview_ro = oauth.consent_preview(
+        cp, ADMIN_A, TEST_BASE, None, scope="mcp:read")
+    ro_graph = next(g for g in preview_ro["graphs"]
+                    if g["graph_id"] == GA_CUSTOM)
+    assert ro_graph["default_actions"]["read"] is True
+    assert ro_graph["default_actions"]["write"] is False
+    assert ro_graph["default_actions"]["delete"] is False
+    assert ro_graph["allowed_actions"] == ["read"]
 
     # Restricted graphs default to all columns unchecked.
     for row in cp.tables["graphs"]:
