@@ -200,6 +200,25 @@ class TestDedupAlwaysPersistsHash:
         assert stored_precedence["externalCoordinate"] == "coord-a5"
         assert stored_precedence.get("batch_id") is None
 
+        # Crafted str-subclass key rendering as connectorId is caught.
+        class _RenderingKey(str):
+            def __str__(self):
+                return "connectorId"
+
+        rendered = sdk._create_point(
+            "statement", "Rendered key point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a7", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk._create_point(
+            "statement", "Rendered key point", dedup=True,
+            **{_RenderingKey("harmless"): "conn-b"},
+        )
+        stored_rendered = sdk._get_point(rendered["id"])
+        assert stored_rendered["connectorId"] == "conn-a"
+        assert stored_rendered["externalCoordinate"] == "coord-a7"
+
     def test_dedup_hit_never_reassigns_connector_provenance(self, sdk):
         """A content collision must not transfer an owned point to another connector."""
         content = "Shared content owned by connector A"
