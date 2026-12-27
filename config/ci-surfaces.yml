@@ -4715,6 +4715,12 @@ surfaces:
   # no DB, no network, no provider key — `TORTOISE_TEST_CARVE_OUT=1` verified green and
   # NOT carve_out-registered (embedded-native fixture, like its neighbours).
   - test_15629_eval_mechanism_param.py
+  # `#15635`: the dispatch-rung cache-split spend pins. Subject is the dispatch
+  # seam (`tortoise/llm_choice.py`, `tortoise/s2_decision_seam.py`,
+  # `tortoise/connection_dispatch.py`, `tortoise/extractor_v2.py`), all of which
+  # select `core`. Hermetic: embedded SDK capture with a canned model and no
+  # network/provider key — `TORTOISE_TEST_CARVE_OUT=1` verified green.
+  - test_15635_connection_dispatch_spend_telemetry.py
   # `#15629` follow-up: the CAPTURE-POPULATION probe's pins
   # (`docs/evidence/15629-armed-capture/replay.py` — the report that decides whether the
   # escalate rung ships armed). Subject is the same dispatch seam, all of which selects
