@@ -287,3 +287,47 @@ def test_capture_session_llm_carries_the_escalate_rung_cache_split(monkeypatch):
         completion_tokens=50 * calls, cache_hit_tokens=600 * calls)
     assert expected is not None
     assert bucket["cost_usd"] == pytest.approx(expected)
+
+
+def test_contradictory_cache_hit_is_clamped_per_call_not_per_rung():
+    """One provider-contradictory row (hits > that call's prompt) is dropped
+    rather than left to poison the rung aggregate, where the roll-up's clamp
+    would zero every other call's valid warm reads."""
+    class _Flaky(_CacheModel):
+        n = 0
+
+        def complete(self, *, system, user, max_tokens):
+            self.n += 1
+            if self.n == 1:
+                self.last_prompt_tokens, self.last_cache_hit_tokens = 100, 500
+            else:
+                self.last_prompt_tokens, self.last_cache_hit_tokens = 1_000, 800
+            return super().complete(system=system, user=user,
+                                    max_tokens=max_tokens)
+
+    stats: dict = {}
+    escalate = llm_choice.as_escalate(model=_Flaky(), stats=stats)
+    escalate("a", "the claim", ["neutral", "none"])
+    escalate("b", "the claim", ["neutral", "none"])
+    assert stats["input_tokens"] == 1_100
+    assert stats["prompt_cache_hit_tokens"] == 800
+
+    usages = iter([
+        {"input_tokens": 100, "output_tokens": 10,
+         "prompt_cache_hit_tokens": 500},
+        {"input_tokens": 1_000, "output_tokens": 10,
+         "prompt_cache_hit_tokens": 800},
+    ])
+
+    def transport(payload: dict) -> dict:
+        return {"model": "jev-1.14.0", "answers": _answers(payload),
+                "usage": next(usages)}
+
+    decider = seam.dispatch_decider(provider="typesafe", transport=transport)
+    _assignments, d_stats = decider([
+        ("nli:1", "Tortoise ships Mondays. Tortoise never ships Mondays.",
+         ["contradiction", "replacement", "entailment", "neutral"]),
+        ("part_of:1", "Quickstart is part of Harbor.", ["Harbor", "none"]),
+    ])
+    assert d_stats["input_tokens"] == 1_100
+    assert d_stats["prompt_cache_hit_tokens"] == 800

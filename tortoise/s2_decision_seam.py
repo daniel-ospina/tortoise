@@ -2286,6 +2286,11 @@ def _add_cost(stats: dict, usage: Mapping) -> None:
     # ⛔ ``input_tokens`` INCLUDES the cached portion, so a call whose reads hit
     # the provider cache was otherwise priced at the full miss rate (#15635).
     hit = _cache_hit_tokens(usage)
+    # ⛔ A call reporting more hits than its own input tokens contradicts itself;
+    # clamped per call so one bad row cannot poison the rung aggregate and zero
+    # the valid warm reads of every other call in it (#15635).
+    if hit and (tokens is None or tokens < 0.0 or hit > tokens):
+        hit = 0
     if hit:
         stats["prompt_cache_hit_tokens"] = (
             int(stats.get("prompt_cache_hit_tokens") or 0) + hit)

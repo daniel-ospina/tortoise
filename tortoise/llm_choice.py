@@ -514,6 +514,12 @@ def _record_call(stats: dict | None, model: Any, counter: str) -> None:
                 else int(_raw_hit or 0))
     except (TypeError, ValueError, OverflowError):
         _hit = 0
+    # ⛔ Clamp against THIS call's prompt: a provider reporting more cache hits
+    # than it reported prompt tokens contradicts itself (see
+    # `_accumulate_call_cost`). Unclamped, one bad row poisons the rung
+    # aggregate and the roll-up's clamp zeroes every valid warm read (#15635).
+    if _hit > max(0, int(getattr(model, "last_prompt_tokens", 0) or 0)):
+        _hit = 0
     if _hit > 0:
         stats["prompt_cache_hit_tokens"] = (
             int(stats.get("prompt_cache_hit_tokens") or 0) + _hit)
