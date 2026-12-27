@@ -11,9 +11,9 @@
  * way in.
  *
  * `/v1/session/login` is a SESSION-ESTABLISHMENT path, so it belongs to the BFF.
- * This route performs the exchange server-side; the browser receives only the
- * opaque `__Host-session` handle (via `Set-Cookie`) and never the token the
- * upstream returns.
+ * This route performs the exchange server-side; for the BFF session the browser
+ * receives only the opaque `__Host-session` handle (via `Set-Cookie`) and never
+ * the token the upstream returns.
  *
  * ONE SESSION-ISSUING PATH
  * ------------------------

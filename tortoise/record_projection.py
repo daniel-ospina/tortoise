@@ -579,6 +579,8 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # Phase 1A single-term cap + `300`-row candidate bounds across `point`,
     # `object`, and `event`). Function-only; listed for registry closure.
     "20261225090000_record_lexical_bounded_all.sql",
+    # #17475 — additive halfvec HNSW indexes alongside the float32 indexes.
+    "20261226010000_record_embedding_halfvec_hnsw.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -1117,6 +1119,7 @@ JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
     "SessionDeleted",
     "EntityLinked",
     "DirectEdgeCreated",
+    "DirectEdgeDeleted",
     "DirectEdgeRepoint",
     "BatchIdStamped",
     "DedupeRecorded",
@@ -2369,6 +2372,11 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
         RelationUpsert(),
         note="A10/#1048 — §4.4's canonical flat descriptor, shared with "
              "DirectEdgeRepoint",
+    ),
+    "DirectEdgeDeleted": Mutation(
+        RelationDelete(),
+        note="#17152 — durable structural edge removal; deletes the concrete "
+             "public.relation row matching (org, graph, rel_type, src, tgt)",
     ),
     "DirectEdgeRepoint": Mutation(
         RelationUpsert(),
@@ -5820,7 +5828,7 @@ def _bind_source_owner(
         target = _SqlExpr(
             "CASE WHEN NOT EXISTS (SELECT 1 FROM public.journal_event WHERE org_id = %s AND graph_id = %s "
             f"AND event_type = %s AND payload = %s::jsonb) THEN {target.sql} END",
-            (org_id, graph_id, record.get("type"), journal_payload(record), *target.params),
+            (org_id, graph_id, record.get("type"), journal_payload(record, org_id=org_id, graph_id=graph_id), *target.params),
         )
     elif position is None:
         # A historical journal can supply its own timestamp and omit the ID.
@@ -5831,7 +5839,7 @@ def _bind_source_owner(
             "AND (%s::timestamp IS NULL OR recorded_at = %s::timestamp AT TIME ZONE 'UTC') "
             "AND NOT EXISTS (SELECT 1 FROM public.source_edit_binding b "
             "WHERE b.org_id = j.org_id AND b.graph_id = j.graph_id AND b.edit_key = 'seq:' || j.seq))",
-            (org_id, graph_id, record.get("type"), journal_payload(record), identity.instant, identity.instant),
+            (org_id, graph_id, record.get("type"), journal_payload(record, org_id=org_id, graph_id=graph_id), identity.instant, identity.instant),
         )
         if record.get("event_id"):
             # A known ID has its own binding. Only a new resolution is unsafe.
@@ -6030,7 +6038,7 @@ def _session_allow_new_sql(
                 "AND jb.edit_key = 'seq:' || j.seq))"
             )
             params.extend((org_id, graph_id, record.get("type"),
-                           journal_payload(record), *recorded_at_params,
+                           journal_payload(record, org_id=org_id, graph_id=graph_id), *recorded_at_params,
                            org_id, graph_id))
         else:
             # An identified retry during the pre-binding upgrade window has
@@ -6049,11 +6057,11 @@ def _session_allow_new_sql(
                 "AND b.edit_key = 'seq:' || j.seq))"
             )
             params.extend((org_id, graph_id, record.get("type"),
-                           journal_payload(record), *recorded_at_params,
+                           journal_payload(record, org_id=org_id, graph_id=graph_id), *recorded_at_params,
                            org_id, graph_id))
         return _SqlExpr(sql, tuple(params))
 
-    payload = journal_payload(record)
+    payload = journal_payload(record, org_id=org_id, graph_id=graph_id)
     instant = identity.instant
     event_type = record.get("type")
     identified = bool(record.get("event_id"))
@@ -6720,6 +6728,8 @@ def _relation_coordinates(
             f"edge record has no usable edge type (got {rel_type!r}) — an "
             "edge with no predicate is not a relation"
         )
+    if rel_type == "uses":
+        rel_type = "access"
     def _label(name: str, *keys: str) -> str | None:
         raw = next((payload[k] for k in keys if payload.get(k) not in (None, "")), None)
         if raw is None:
@@ -10840,6 +10850,8 @@ def _declared_mutations(
         return _relation_upsert_statement(org_id, graph_id, effect, record,
                                           columns, refused)
     if isinstance(effect, RelationDelete):
+        if record_type == "DirectEdgeDeleted":
+            return [_entity_unlink_statement(org_id, graph_id, record)]
         return [_relation_delete_statement(org_id, graph_id, effect, record)]
     if isinstance(effect, NodeSnapshot):
         node = effect.node
@@ -11551,7 +11563,20 @@ def _narrative_statements(
     # value the column cannot hold faithfully is an ABSENCE here.
     narrative = carrier.get(_NARRATIVE_KEY)
     if isinstance(narrative, str) and narrative.strip():
-        values["narrative"] = narrative
+        try:
+            from tortoise.column_crypto import encrypt_column_text
+        except ImportError:  # path-loaded drill without the package
+            stored_narrative = narrative
+        else:
+            stored_narrative = encrypt_column_text(
+                narrative,
+                org_id=org_id,
+                graph_id=graph_id,
+                table=NARRATIVE_TABLE,
+                row_key=session_id,
+                column="narrative",
+            )
+        values["narrative"] = stored_narrative
 
     # ⛔ `summary` is projected ONLY from a record that ALSO carries the
     # narrative. The capture's own session `:Source` carries a descriptor built
@@ -11634,7 +11659,12 @@ _JOURNAL_POSITION_INSERT_SQL = (
 _JOURNAL_POSITION_PARAM_COUNT = 6
 
 
-def journal_payload(record: Mapping[str, Any]) -> str:
+def journal_payload(
+    record: Mapping[str, Any],
+    *,
+    org_id: str | None = None,
+    graph_id: str | None = None,
+) -> str:
     """The `jsonb` text of a journal row's payload — the ONE definition.
 
     Two paths write `public.journal_event`: the REPLAY path (:func:`_journal_row`,
@@ -11650,8 +11680,25 @@ def journal_payload(record: Mapping[str, Any]) -> str:
     key). Their absence from the payload is why a JSONL line cannot be
     re-rendered from a row alone (round-1 finding M15) — stated here, in the
     one place that decides it, rather than left to be rediscovered.
+
+    When `org_id`/`graph_id` are supplied and per-org encryption is enabled, the
+    prose leaves (`content`, `quote`, `story_arc`) move under a deterministic
+    `_enc` sub-envelope; structural keys stay clear so every SQL predicate and
+    index on the payload is unchanged (#17515).
     """
-    return json.dumps({k: v for k, v in record.items() if k not in ENVELOPE_KEYS})
+    payload: Mapping[str, Any] = {
+        k: v for k, v in record.items() if k not in ENVELOPE_KEYS
+    }
+    if org_id is not None and graph_id is not None:
+        try:
+            from tortoise.column_crypto import encrypt_journal_payload
+        except ImportError:  # path-loaded drill without the package
+            pass
+        else:
+            payload = encrypt_journal_payload(
+                payload, org_id=org_id, graph_id=graph_id
+            )
+    return json.dumps(payload)
 
 
 def _journal_capture(record: Mapping[str, Any]) -> Any:
@@ -11707,7 +11754,7 @@ def _journal_row(record: Mapping[str, Any], seq: int, org_id: str,
         _JOURNAL_POSITION_INSERT_SQL,
         (
             org_id, graph_id, seq, record.get("type"),
-            journal_payload(record),
+            journal_payload(record, org_id=org_id, graph_id=graph_id),
             _journal_capture(record),
         ),
     )
@@ -12318,7 +12365,10 @@ def allocation_statement(*, org_id: str, graph_id: str,
             "an allocation needs at least one record — an empty batch has no "
             "position to allocate and must not move the counter")
     event_types = [record.get("type") for record in records]
-    payloads = [journal_payload(record) for record in records]
+    payloads = [
+        journal_payload(record, org_id=org_id, graph_id=graph_id)
+        for record in records
+    ]
     recorded_at = [_journal_capture(record) for record in records]
     n = len(records)
     return Statement(

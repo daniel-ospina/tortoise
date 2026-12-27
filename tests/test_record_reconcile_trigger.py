@@ -831,7 +831,7 @@ def _drive_the_verb(monkeypatch, graph, view, *, extra_args=(), graph_wrapper=No
             staticmethod(lambda uri, graph_name=None, **kw: projection))
 
     rc = cli.main(["record-reconcile", "--db", real_db or "docker://:x@localhost:6379/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", "org_o_g", *extra_args])
     return rc, conn, projection, connect_kwargs
@@ -1288,7 +1288,7 @@ def test_the_verbs_OWN_connection_is_tenant_scoped(monkeypatch, capsys):
     monkeypatch.setattr(FalkorProjection, "from_uri", staticmethod(_no_cache))
 
     rc = cli.main(["record-reconcile", "--db", "docker://:x@localhost:6379/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g", "--cache-graph", "org_o_g"])
     printed = capsys.readouterr()
 
@@ -1367,7 +1367,7 @@ def test_a_DERIVED_cache_graph_is_never_silent(monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "psycopg2", fake)
 
     rc = cli.main(["record-reconcile", "--db", "docker://:x@localhost:6379/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "acme", "--graph", "g1"])
     err = capsys.readouterr().err
 

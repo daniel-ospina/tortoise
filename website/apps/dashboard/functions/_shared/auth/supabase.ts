@@ -354,8 +354,8 @@ export function getUser(
 /**
  * Set a new password for the user the access token belongs to.
  *
- * Used by the recovery flow. Under the BFF the browser holds no session, so the
- * reset form cannot call `supabase.auth.updateUser()` — it POSTs to
+ * Used by the recovery flow. For the BFF session the browser holds no session,
+ * so the reset form cannot call `supabase.auth.updateUser()` — it POSTs to
  * /auth/update-password and the BFF makes this call on the user's behalf.
  */
 export function updatePassword(

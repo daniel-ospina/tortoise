@@ -2917,3 +2917,17 @@ def test_every_exit_code_the_tool_can_take_is_documented_in_both_tables(harness)
         f"the tool exits {probe.returncode} under a pre-3.12 interpreter and no table "
         f"documents it — documented: {sorted(doc_codes)}; stderr={probe.stderr!r}"
     )
+
+
+def test_parity_harness_verifies_the_selected_cosine_index_during_expand(harness):
+    half = ("CREATE INDEX half ON public.point USING hnsw "
+            "(((record_embedding_halfvec(embedding_vec))::halfvec(384)) halfvec_cosine_ops)")
+    legacy = ("full", HNSW_COSINE, True)
+    assert harness._require_valid_hnsw([legacy, ("half", half, True)], halfvec=True) == ("half", half)
+    assert harness._require_valid_hnsw([("half", half, True), legacy]) == ("full", HNSW_COSINE)
+    with pytest.raises(harness.CannotRun, match="INVALID"):
+        harness._require_valid_hnsw([legacy, ("half", half, False)], halfvec=True)
+    for decoy in ("halfvec_l2_ops", "halfvec_ip_ops"):
+        with pytest.raises(harness.CannotRun):
+            harness._require_valid_hnsw(
+                [legacy, ("half", half.replace("halfvec_cosine_ops", decoy), True)], halfvec=True)

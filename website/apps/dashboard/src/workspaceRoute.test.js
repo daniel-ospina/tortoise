@@ -279,3 +279,31 @@ test('Wave 3A Business Spine canonical URLs, ?drawer=supersession, and ?altitude
     ...EMPTY_QUERY,
   })
 })
+
+test('people and people-roles routes parse and round-trip cleanly with optional personId and focus filters', () => {
+  assert.equal(normalizeMapKind('people'), 'people')
+  assert.equal(normalizeMapKind('people-roles'), 'people')
+  assert.deepEqual(parseMapHash('#/map/people'), {
+    kind: 'people',
+    id: null,
+    ...EMPTY_QUERY,
+  })
+  assert.deepEqual(parseMapHash('#/map/people-roles?product=Core&graph=g5'), {
+    kind: 'people',
+    id: null,
+    ...EMPTY_QUERY,
+    product: 'Core',
+    graphId: 'g5',
+  })
+  assert.deepEqual(parseMapHash('#/map/people/subj%3Aalice?graph=g5'), {
+    kind: 'people',
+    id: 'subj:alice',
+    ...EMPTY_QUERY,
+    graphId: 'g5',
+  })
+  assert.equal(
+    buildMapHash({ kind: 'people-roles', id: 'subj:alice', graphId: 'g5', product: 'Core' }),
+    '#/map/people/subj%3Aalice?graph=g5&product=Core',
+  )
+  assert.equal(buildMapHash({ kind: 'people' }), '#/map/people')
+})

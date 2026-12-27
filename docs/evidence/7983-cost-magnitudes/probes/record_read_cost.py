@@ -259,6 +259,8 @@ MIGRATIONS = [
     "20261225080000_record_session_parent_correlation.sql",
     # #17402 — Bounded lexical search RPCs for point/object/event.
     "20261225090000_record_lexical_bounded_all.sql",
+    # #17475 — additive halfvec HNSW indexes alongside the float32 indexes.
+    "20261226010000_record_embedding_halfvec_hnsw.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

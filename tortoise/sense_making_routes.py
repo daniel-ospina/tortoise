@@ -67,9 +67,11 @@ from .sense_making import (
     entity_neighborhood_projection,
     focus_bar_options,
     goal_cascade_projection,
+    goal_work_items_projection,
     list_sense_making_decisions,
     list_sense_making_goals,
     model_kind_instances,
+    people_goals_projection,
     resolve_item_capabilities,
     search_entities,
     work_cascade_projection,
@@ -404,6 +406,86 @@ def _resolve_admitted_entity(
     if not _admit_node(visibility, canonical):
         raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
     return canonical, resolved
+
+
+def _resolve_admitted_entity_with_gid(
+    g: Any,
+    visibility: ReadVisibilityPolicy | None,
+    entity_id: str,
+    *,
+    label: str = "Entity",
+) -> tuple[str, list[str], dict[str, Any], int | None]:
+    """Resolve one unique canonical id + internal gid BEFORE admission/mutation.
+
+    Checks canonical ``id`` across all epistemic/source layers first and falls
+    back to aliases (``eventId`` / ``url``) only when zero canonical ``id``
+    matches exist. Refuses ambiguous (>1 distinct node) matches with HTTP 409
+    so a caller passing a shared alias can never unlink an arbitrary node.
+    """
+    cand_lbls = ("Object", "Point", "Subject", "Event", "Source")
+    alias_props = (
+        ("Event", "eventId"),
+        ("Subject", "url"),
+        ("Source", "url"),
+    )
+    meta_filter = (
+        "coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent"
+    )
+
+    # Tier 1: canonical `id` across all candidate labels.
+    id_hits: dict[int, tuple[list[str], dict[str, Any]]] = {}
+    for lbl in cand_lbls:
+        rows = g.ro_query(
+            f"MATCH (n:{lbl} {{id:$val}}) WHERE {meta_filter} "
+            "RETURN ID(n), labels(n), n.id, n.eventId, n.url LIMIT 2",
+            params={"val": entity_id},
+        ).result_set
+        for row in rows or ():
+            if not row or row[0] is None:
+                continue
+            gid_val = int(row[0])
+            id_hits.setdefault(
+                gid_val,
+                (list(row[1] or [lbl]), {"id": row[2], "eventId": row[3], "url": row[4]}),
+            )
+    if len(id_hits) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Ambiguous {label.lower()} identifier: {entity_id!r}",
+        )
+    if len(id_hits) == 1:
+        gid, (lbls, props) = next(iter(id_hits.items()))
+    else:
+        # Tier 2: aliases only when zero canonical `id` matches exist.
+        alias_hits: dict[int, tuple[list[str], dict[str, Any]]] = {}
+        for lbl, prop in alias_props:
+            rows = g.ro_query(
+                f"MATCH (n:{lbl} {{{prop}:$val}}) WHERE {meta_filter} "
+                "RETURN ID(n), labels(n), n.id, n.eventId, n.url LIMIT 2",
+                params={"val": entity_id},
+            ).result_set
+            for row in rows or ():
+                if not row or row[0] is None:
+                    continue
+                gid_val = int(row[0])
+                alias_hits.setdefault(
+                    gid_val,
+                    (list(row[1] or [lbl]), {"id": row[2], "eventId": row[3], "url": row[4]}),
+                )
+        if len(alias_hits) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Ambiguous {label.lower()} alias: {entity_id!r}",
+            )
+        if len(alias_hits) != 1:
+            raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
+        gid, (lbls, props) = next(iter(alias_hits.items()))
+
+    canonical = _entity_id_of(props) or entity_id
+    if not _admit_node(visibility, canonical):
+        raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
+    return canonical, lbls, props, gid
 
 
 def _prepare_draft_entity(spec: Mapping[str, Any], role_name: str) -> tuple[str, str, dict[str, Any]]:
@@ -1098,6 +1180,14 @@ class RelationLinkRequest(BaseModel):
     graph_id: str | None = None
 
 
+class RelationUnlinkRequest(BaseModel):
+    from_id: str
+    to_id: str
+    predicate: str
+    operator_id: str | None = None
+    graph_id: str | None = None
+
+
 class CreateGoalRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     kind: str = Field(default="core:goal")
@@ -1280,6 +1370,78 @@ async def get_sense_making_goal_cascade(
     res["workspace_url"] = build_workspace_url(
         "goals", entity_id, graph_id=scoped_org.get("graph_id"), hosted=True
     )
+    return res
+
+
+@router.get("/sense-making/goals/{goal_id}/work")
+async def get_sense_making_goal_work(
+    goal_id: str,
+    open_limit: int = Query(default=5, ge=1, le=100),
+    open_offset: int = Query(default=0, ge=0),
+    closed_limit: int = Query(default=5, ge=1, le=100),
+    closed_offset: int = Query(default=0, ge=0),
+    include_drafts: bool = Query(default=False),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.goal_work", graph_id=graph_id
+    )
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: goal_work_items_projection(
+            sdk,
+            goal_id,
+            open_limit=open_limit,
+            open_offset=open_offset,
+            closed_limit=closed_limit,
+            closed_offset=closed_offset,
+            include_drafts=include_drafts,
+            visibility=visibility,
+        ),
+        op="sense_making.goal_work",
+    )
+    res["capabilities"] = capabilities
+    return res
+
+
+@router.get("/sense-making/people")
+async def get_sense_making_people(
+    person_id: str | None = Query(default=None),
+    product: str | None = Query(default=None),
+    segment: str | None = Query(default=None),
+    owner: str | None = Query(default=None),
+    lifecycle: str | None = Query(default=None),
+    include_drafts: bool = Query(default=False),
+    include_completed: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=200),
+    work_limit: int = Query(default=5, ge=1, le=100),
+    work_offset: int = Query(default=0, ge=0),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.people", graph_id=graph_id
+    )
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: people_goals_projection(
+            sdk,
+            person_id=person_id,
+            product=product,
+            segment=segment,
+            owner=owner,
+            lifecycle=lifecycle,
+            include_drafts=include_drafts,
+            include_completed=include_completed,
+            limit=limit,
+            work_limit=work_limit,
+            work_offset=work_offset,
+            visibility=visibility,
+        ),
+        op="sense_making.people",
+    )
+    res["capabilities"] = capabilities
     return res
 
 
@@ -2299,6 +2461,171 @@ def _rollback_target_judgements(
             sdk.delete_knowledge(str(jid))
         except Exception as exc:
             logger.warning("failed to roll back judgement point %s: %s", jid, exc)
+
+
+@router.post("/relations/unlink")
+async def post_relations_unlink(
+    req: RelationUnlinkRequest,
+    request: Request,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, _, visibility = await _authorize_workspace_access(
+        org, "write", "relations.unlink", graph_id=req.graph_id or graph_id
+    )
+    raw_pred = (req.predicate or "").strip()
+    if not raw_pred:
+        raise HTTPException(status_code=422, detail="predicate is required")
+    pred = canonical_predicate(raw_pred) or raw_pred
+    if pred.strip().lower() == "uses":
+        pred = "access"
+    from .projection.edges import STRUCTURAL_WRITE_PREDICATES
+
+    if not req.operator_id and pred not in STRUCTURAL_WRITE_PREDICATES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Predicate {pred!r} is not a structural edge; pass operator_id to unlink an operator-mediated link.",
+        )
+
+    def _canon_unlink_pred(val: Any) -> str:
+        raw = str(val or "").strip()
+        if not raw:
+            return ""
+        c = canonical_predicate(raw) or raw
+        if c.strip().lower() == "uses":
+            return "access"
+        if c.strip().lower() in ("impl", "nand"):
+            return c.strip().upper()
+        return c
+
+    req_pred_norm = _canon_unlink_pred(pred).lower()
+
+    def _do(sdk):
+        g = sdk._get_proj().g
+        canon_from, from_lbl_list, _from_props, from_gid = _resolve_admitted_entity_with_gid(
+            g, visibility, req.from_id, label="Endpoint entity"
+        )
+        canon_to, to_lbl_list, _to_props, to_gid = _resolve_admitted_entity_with_gid(
+            g, visibility, req.to_id, label="Endpoint entity"
+        )
+        from_lbls = set(from_lbl_list)
+        to_lbls = set(to_lbl_list)
+        allowed_layer_order = ("Object", "Point", "Subject", "Event", "Source")
+        src_lbl = next((lbl for lbl in allowed_layer_order if lbl in from_lbls), None)
+        tgt_lbl = next((lbl for lbl in allowed_layer_order if lbl in to_lbls), None)
+
+        def _ep_matches(aid_s: str, agid: Any, canon: str, gid: int | None) -> bool:
+            if aid_s != canon:
+                return False
+            if gid is None or agid is None:
+                return True
+            return int(agid) == int(gid)
+
+        if req.operator_id:
+            op_id = req.operator_id.strip()
+            if not _admit_node(visibility, op_id):
+                raise SenseMakingNotFoundError(f"Operator not found: {op_id!r}")
+            rows = g.ro_query(
+                "MATCH (op:Point {id:$id}) WHERE coalesce(op.is_operator, false) = true RETURN op.id LIMIT 1",
+                params={"id": op_id},
+            ).result_set
+            if not rows:
+                raise SenseMakingNotFoundError(f"Operator not found: {op_id!r}")
+            _assert_operator_endpoints_visible(g, visibility, op_id)
+            pair_rows = g.ro_query(
+                "MATCH (a)-[:INPUT {idx:0}]->(op:Point {id:$oid})-[r]->(b) "
+                "WHERE r.idx >= 1 "
+                "RETURN coalesce(a.id, a.eventId, a.url) AS aid, "
+                "coalesce(b.id, b.eventId, b.url) AS bid, "
+                "ID(a) AS agid, "
+                "ID(b) AS bgid, "
+                "op.op_type AS op_type, "
+                "op.label AS op_label, "
+                "op.semantics AS op_sem, "
+                "coalesce(op.direction, r.direction, '->') AS op_dir, "
+                "r.label AS r_label, "
+                "type(r) AS r_type",
+                params={"oid": op_id},
+            ).result_set
+            matched_op = False
+            for aid, bid, agid, bgid, op_type, op_label, op_sem, op_dir, r_label, r_type in pair_rows or ():
+                aid_s = str(aid or "")
+                bid_s = str(bid or "")
+                eff_dir = str(op_dir or "->").strip() or "->"
+                if eff_dir == "<-":
+                    dir_ok = _ep_matches(aid_s, agid, canon_to, to_gid) and _ep_matches(bid_s, bgid, canon_from, from_gid)
+                elif eff_dir == "<->":
+                    dir_ok = (
+                        _ep_matches(aid_s, agid, canon_from, from_gid) and _ep_matches(bid_s, bgid, canon_to, to_gid)
+                    ) or (
+                        _ep_matches(aid_s, agid, canon_to, to_gid) and _ep_matches(bid_s, bgid, canon_from, from_gid)
+                    )
+                else:
+                    dir_ok = _ep_matches(aid_s, agid, canon_from, from_gid) and _ep_matches(bid_s, bgid, canon_to, to_gid)
+                if not dir_ok:
+                    continue
+                explicit_lbl = op_label if (isinstance(op_label, str) and op_label.strip()) else (
+                    r_label if (isinstance(r_label, str) and r_label.strip()) else None
+                )
+                explicit_sem = op_sem if (isinstance(op_sem, str) and op_sem.strip()) else None
+                if explicit_lbl is not None:
+                    pred_ok = _canon_unlink_pred(explicit_lbl).lower() == req_pred_norm
+                elif explicit_sem is not None:
+                    pred_ok = _canon_unlink_pred(explicit_sem).lower() == req_pred_norm
+                else:
+                    mech_candidates = [
+                        _canon_unlink_pred(v).lower()
+                        for v in (op_type, r_type)
+                        if isinstance(v, str) and v.strip()
+                    ]
+                    pred_ok = req_pred_norm in mech_candidates
+                if pred_ok:
+                    matched_op = True
+                    break
+            if not matched_op:
+                raise SenseMakingNotFoundError(
+                    f"Operator {op_id!r} ({pred}) does not link {canon_from!r} -> {canon_to!r}"
+                )
+            deleted = 1 if bool(sdk._delete(op_id)) else 0
+            return (
+                {
+                    "unlinked": deleted > 0,
+                    "removed_count": deleted,
+                    "from_id": canon_from,
+                    "to_id": canon_to,
+                    "predicate": pred,
+                    "operator_id": op_id,
+                },
+                0,
+                "operator",
+                op_id,
+                {"from_id": canon_from, "to_id": canon_to, "predicate": pred},
+            )
+        removed = sdk._delete_structural_edge(
+            canon_from,
+            canon_to,
+            pred,
+            src_label=src_lbl,
+            tgt_label=tgt_lbl,
+            src_gid=from_gid,
+            tgt_gid=to_gid,
+        )
+        return (
+            {
+                "unlinked": removed > 0,
+                "removed_count": removed,
+                "from_id": canon_from,
+                "to_id": canon_to,
+                "predicate": pred,
+                "operator_id": None,
+            },
+            0,
+            "relation",
+            f"{canon_from}->{canon_to}:{pred}",
+            {"from_id": canon_from, "to_id": canon_to, "predicate": pred},
+        )
+
+    return await _run_write(request, scoped_org, _do, op="sense_making.relations_unlink")
 
 
 @router.post("/sense-making/goals/{goal_id}/targets")

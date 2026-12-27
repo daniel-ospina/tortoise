@@ -854,7 +854,11 @@ async def test_a_safe_answered_failure_is_not_disclosed(monkeypatch):
         "#11153: a `_safe` failure IS an error result; the seam's `status == \"ok\"` "
         "gate is what keeps the graph disclosure off it (the helper's own `is_error` "
         "check is the second layer), and this line used to assert the opposite verdict")
-    assert "boom" in _text(result), _text(result)
+    # #16026: a hosted multi-tenant fault is redacted to a reference-carrying
+    # sentence (this fixture IS hosted: http transport + real org), so the
+    # private detail is absent while the failure is still clearly answered.
+    text = _text(result)
+    assert "error_ref" in text and "boom" not in text, text
     _no_disclosure(result,
                    "a failed write was stamped with the graph it 'targeted'")
 

@@ -4,8 +4,9 @@
  * The `blog_posts` reads/writes and the `blog-images` uploads ride the BFF-backed
  * Supabase client (`src/lib/backend.ts`): each `rest/v1`/`storage/v1` request is
  * rewritten to the same-origin `/api/sb/*` Token Handler, which attaches the
- * server-minted credential. The browser holds only the HttpOnly `__Host-session`
- * — the JS-readable `sb-tortoise-auth-token` cookie is gone (#4178, parent #3501).
+ * server-minted credential. For the BFF session the browser holds only the
+ * HttpOnly `__Host-session` — the JS-readable `sb-tortoise-auth-token` cookie is
+ * gone (#4178, parent #3501).
  * The `/blog/api/*` calls below ride the BFF session the same way.
  * (RLS: blog_posts admin_all policy gates on is_admin() membership — migration 20260827000001).
  * No service-role keys client-side.
@@ -457,7 +458,7 @@ export async function notifyPublished(slug: string): Promise<void> {
 
 // ── AI generation (#1861 generate-seo, #1863 generate-cover) ─────────────
 // Server-side only (admin-gated /blog/api/*, reached through the app-origin
-// same-origin proxy #4171 — the browser never holds the credential).
+// same-origin proxy #4171 — for the BFF session the browser holds no credential).
 // Fail-open for the caller: generation errors surface as thrown errors the
 // editor catches (toast) — generation never blocks save.
 

@@ -706,13 +706,13 @@ def test_a_broken_handle_is_discarded_not_reused(monkeypatch):
 
     psycopg2 = pytest.importorskip("psycopg2", reason="the pool needs its driver")
     monkeypatch.setattr(psycopg2, "connect", connect)
-    first = rw._default_connect("postgresql://record/db")
+    first = rw._default_connect(_DSN)
     assert first.cursor is not None
     first.close()                     # the server went away: must be discarded
     assert dead.closed == 1, (
         "a handle whose connection is UNKNOWN was parked in the pool instead of "
         "being closed — the next record would inherit a dead connection")
-    second = rw._default_connect("postgresql://record/db")
+    second = rw._default_connect(_DSN)
     assert isinstance(second, rw._PooledConnection) and calls["n"] == 2, (
         "the pool re-handed the dead handle instead of opening a fresh one")
 
@@ -1008,24 +1008,6 @@ def test_every_connection_carries_the_parked_handle_bound(monkeypatch):
         "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS")
 
 
-def test_an_operator_idle_timeout_is_not_replaced(monkeypatch):
-    """A DSN that names its own bound WINS — same rule as `connect_timeout`.
-
-    Silently replacing an operator's explicit number is the defect the
-    `connect_timeout` branch already guards against (#9231 review P2); the new
-    bound must not reintroduce it.
-
-    FALSIFIER: drop the `already_bounded` guard and this reds.
-    """
-    made = _fake_driver(monkeypatch)
-    rw._default_connect(
-        "postgresql://record@127.0.0.1/db"
-        "?idle_in_transaction_session_timeout=900000")
-    assert "options" not in made["kwargs"][0], (
-        "the pool overrode an idle-in-transaction bound the operator named "
-        f"(kwargs={made['kwargs'][0]!r})")
-
-
 def test_an_operator_idle_timeout_in_their_options_is_not_replaced(monkeypatch):
     """The same rule when the operator expressed it as a STARTUP `options` `-c`.
 
@@ -1046,7 +1028,7 @@ def test_an_operator_idle_timeout_in_their_options_is_not_replaced(monkeypatch):
 
 
 def test_a_password_that_mentions_the_bound_does_not_disable_it(monkeypatch):
-    """The bound is decided by a QUERY KEY, never by a substring of the DSN.
+    """The bound is decided by the libpq-decoded query options, never by a DSN substring.
 
     `#9231`'s `connect_timeout` fix closed exactly this trap two lines above the
     new bound (a password needs no percent-encoding and sits in the netloc, so
@@ -1279,13 +1261,17 @@ def test_the_pool_is_bounded_across_dsns():
 
 
 def test_the_read_door_bounds_its_read_transaction_locally(monkeypatch):
-    """`open_record` must set its bound TRANSACTION-locally, not per session.
+    """`open_record` must set `statement_timeout` TRANSACTION-locally, not per session.
 
     `_default_connect` is pooled, so a session-level `SET statement_timeout` set
     by a read would outlive the read and bound the next BORROWER — a write door's
     record, or another tenant's read. `set_config(..., true)` scopes it to the
     read's own transaction, and the pool's reset-at-reuse clears the transaction
     — and the bound with it — before the next borrower sees the handle.
+
+    (#17069 deliberately commits a session-level
+    `idle_in_transaction_session_timeout` prologue inside the read door's SQL so
+    aborted reads stay bounded; that is the idle bound, not `statement_timeout`.)
 
     FALSIFIER: restore `SET statement_timeout = %s` and this reds on the
     statement text — nothing else in the tree asserts it, which is exactly why
@@ -1303,7 +1289,464 @@ def test_the_read_door_bounds_its_read_transaction_locally(monkeypatch):
         f"the read bound is not transaction-local: {executed[0]!r} — a "
         f"session-level SET would leak onto the next borrower of a POOLED "
         f"connection")
-    assert executed[0].rstrip().endswith("true)"), (
-        f"`set_config` was called without the transaction-local flag: "
+    assert "set_config('statement_timeout', %s, true)" in executed[0], (
+        f"`statement_timeout` was not set transaction-locally: "
         f"{executed[0]!r}")
-    assert conn.commits == 0, "the read door committed; a read must not"
+    assert conn.commits == 0, (
+        "the read door called conn.commit(); only the idle-bound SQL prologue "
+        "may COMMIT, and statement_timeout must stay transaction-local")
+
+
+# ── #17069: hosted pooler startup-options stripping ──────────────────────────
+
+@pytest.mark.parametrize("consistent_read", [False, True])
+def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
+        monkeypatch, consistent_read):
+    """`open_record` must arm `idle_in_transaction_session_timeout` even if a
+    pooler strips startup `options`, in ONE round trip (#17069).
+
+    Commits session-level `set_config(..., false)` before opening the read
+    transaction so aborted queries (`idle in transaction (aborted)`) still
+    expire, and also binds transaction-local `set_config(..., true)` inside
+    the read transaction for transaction-mode poolers.
+
+    FALSIFIER: remove the `idle_in_transaction_session_timeout` clauses from
+    `record_serve.open_record` and this reds for both ordinary and consistent reads.
+    """
+    from tortoise import record_serve as rs
+
+    monkeypatch.setenv(rw.RECORD_DSN_ENV, _DSN)
+    conn = ScriptedConnection()
+    monkeypatch.setattr(rw, "_default_connect", lambda dsn: conn)
+    assert rs.open_record(statement_timeout_ms=420,
+                          consistent_read=consistent_read) is conn
+    assert len(conn.executed) == 1, (
+        f"open_record must stay ONE round trip, got {len(conn.executed)}: "
+        f"{conn.executed!r}")
+    sql, params = conn.executed[0]
+    bound = [str(value) for value in params]
+    expected_idle_ms = str(rw.IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000)
+    assert "idle_in_transaction_session_timeout" in sql, (
+        f"the read door armed no idle-in-transaction bound: {sql!r}")
+    assert expected_idle_ms in bound, (
+        f"the armed idle bound is not the configured one: {sql!r} {params!r}")
+    assert "statement_timeout" in sql and "420" in bound, (
+        f"statement_timeout lost its tightened bound: {sql!r} {params!r}")
+    if consistent_read:
+        assert "REPEATABLE READ" in sql
+    else:
+        assert "REPEATABLE READ" not in sql
+
+
+@pytest.mark.parametrize("operator_dsn,expected_idle", [
+    ("postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D900000", "900000"),
+    ("postgresql://record@127.0.0.1/db?options=-c%20IDLE_IN_TRANSACTION_SESSION_TIMEOUT%3D0", "0"),
+    ("postgresql://record@127.0.0.1/db?options=-cidle_in_transaction_session_timeout%3D900000", "900000"),
+    ("postgresql://record@127.0.0.1/db?options=--idle_in_transaction_session_timeout%3D900000", "900000"),
+    ("postgresql://record@127.0.0.1/db?options=--idle-in-transaction-session-timeout%3D5s", "5s"),
+    ("postgresql://record@127.0.0.1/db?options=-c%20idle-in-transaction-session-timeout%3D5s", "5s"),
+    ("postgresql://record@127.0.0.1/db?options=-ecidle_in_transaction_session_timeout%3D5s", "5s"),
+    ("postgresql://record@127.0.0.1/db?options=-ec%20idle_in_transaction_session_timeout%3D5s", "5s"),
+    ("postgresql://record@127.0.0.1/db?options=-e-idle_in_transaction_session_timeout%3D5s", "5s"),
+    ("postgresql://record@127.0.0.1/db?options=-Tcidle_in_transaction_session_timeout%3D5s", "5s"),
+    ("postgresql://record@127.0.0.1/db?options=-T%20-cidle_in_transaction_session_timeout%3D5s", "5s"),
+    ("postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D5s%20-c%20idle_in_transaction_session_timeout%3D250ms", "250ms"),
+    ("postgresql://record@127.0.0.1/db?options=-c%20application_name%3Dfoo#frag&options=-c%20idle_in_transaction_session_timeout%3D5s", "5s"),
+    ("postgresql://user:p?ss@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D5s", "5s"),
+    ("postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D250ms%5C", "250ms"),
+    ("postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D0%5C", "0"),
+])
+@pytest.mark.parametrize("consistent_read", [False, True])
+def test_17069_open_record_preserves_operator_idle_tx_timeout(
+        monkeypatch, operator_dsn, expected_idle, consistent_read):
+    """An operator DSN that names `idle_in_transaction_session_timeout` (any
+    case, hyphenated form, bundled switch, or libpq `options` assignment) WINS
+    — and `open_record` re-arms that exact operator value (including
+    intentional `0`) in its SQL prologue so a pooler stripping startup
+    `options` cannot erase it (#17069).
+
+    FALSIFIER: skip `dsn_idle_in_transaction_timeout`, drop the prologue on
+    operator DSNs, misclassify `-T` as taking an argument, or overwrite with
+    the default 60s and this reds.
+    """
+    from tortoise import record_serve as rs
+
+    assert rw.dsn_idle_in_transaction_timeout(operator_dsn) == expected_idle
+    conn = ScriptedConnection()
+    monkeypatch.setattr(rw, "_default_connect", lambda dsn: conn)
+    assert rs.open_record(operator_dsn, statement_timeout_ms=750,
+                          consistent_read=consistent_read) is conn
+    assert len(conn.executed) == 1
+    sql, params = conn.executed[0]
+    bound = [str(value) for value in params]
+    assert "idle_in_transaction_session_timeout" in sql
+    assert expected_idle in bound, (
+        f"the operator's idle bound was not the one armed: {sql!r} {params!r}")
+    assert "750" in bound
+    if consistent_read:
+        assert "REPEATABLE READ" in sql
+
+
+@pytest.mark.parametrize("non_bounding_dsn", [
+    "postgresql://svc:idle_in_transaction_session_timeout_pw@127.0.0.1/db",
+    "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Didle_in_transaction_session_timeout",
+    "postgresql://record@127.0.0.1/db?options=-c%20audit.idle_in_transaction_session_timeout_extra%3D1",
+    "postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D900000&options=-c%20application_name%3Dabc",
+    "postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D900000&options=",
+    "postgresql://record@127.0.0.1/db?options=-cidle_in_transaction_session_timeout%3D5s&application_name=svc#1&options=",
+    "postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D5s#frag&options=-c%20application_name%3Dabc",
+    "postgresql://user:p?idle_in_transaction_session_timeout=5s@127.0.0.1/db",
+    "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Dfoo+-cidle_in_transaction_session_timeout%3D5s",
+    "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Dabc%C2%A0-cidle_in_transaction_session_timeout%3D2s",
+    "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Dfoo%20--%20-c%20idle_in_transaction_session_timeout%3D5s",
+    "postgresql://record@127.0.0.1/db?options=-d%20-cidle_in_transaction_session_timeout%3D5s",
+])
+def test_17069_unrelated_dsn_substrings_do_not_disable_idle_tx_guard(
+        monkeypatch, non_bounding_dsn):
+    """Credentials, option values, superseded `options` params (including after
+    literal `#`), literal `+`, non-ASCII whitespace, or post-`--` tokens must
+    NOT disable either `_default_connect` or `open_record`'s bound (#9558 cycle
+    5, #17069 review).
+
+    FALSIFIER: match `idle_in_transaction_session_timeout` as a raw substring,
+    decode with `parse_qs`/`unquote_plus`, truncate at `#`, split on Unicode
+    whitespace, or inspect superseded `options` occurrences and this reds.
+    """
+    from tortoise import record_serve as rs
+
+    assert rw.dsn_sets_idle_in_transaction_timeout(non_bounding_dsn) is False
+    conn = ScriptedConnection()
+    monkeypatch.setattr(rw, "_default_connect", lambda _dsn: conn)
+    rs.open_record(non_bounding_dsn, statement_timeout_ms=500)
+    sql, params = conn.executed[0]
+    bound = [str(value) for value in params]
+    expected_idle_ms = str(rw.IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000)
+    assert "idle_in_transaction_session_timeout" in sql
+    assert expected_idle_ms in bound and "500" in bound
+
+
+@pytest.mark.parametrize("raw_suffix,expected_tail", [
+    (
+        "?options=-c%20application_name%3Didle_in_transaction_session_timeout%20--",
+        "-c application_name=idle_in_transaction_session_timeout --",
+    ),
+    (
+        "?options=-c%20application_name%3Didle_in_transaction_session_timeout%5C",
+        "-c application_name=idle_in_transaction_session_timeout\\",
+    ),
+    (
+        "?options=-c%20idle_in_transaction_session_timeout%3D900000&options=-c%20application_name%3Dabc",
+        "-c application_name=abc",
+    ),
+])
+def test_17069_default_connect_prepends_bound_before_effective_operator_options(
+        monkeypatch, raw_suffix, expected_tail):
+    """`_default_connect` must PREPEND the default bound before the effective
+    final operator `options` value so trailing `--` or `\\` never corrupt
+    command-line parsing (#17069 review round 2).
+    """
+    made = _fake_driver(monkeypatch)
+    rw._default_connect(f"postgresql://record@127.0.0.1/db{raw_suffix}")
+    opts = made["kwargs"][0]["options"]
+    expected_prefix = (
+        f"-c idle_in_transaction_session_timeout="
+        f"{rw.IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000}"
+    )
+    assert expected_prefix in opts and expected_tail in opts, (
+        f"the default bound or the operator's options were dropped: {opts!r}")
+    # Ours must come FIRST so a trailing `--` or `\` in operator options cannot
+    # swallow it, and the operator's own assignments win last.
+    assert opts.index(expected_prefix) < opts.index(expected_tail), opts
+
+
+def test_17069_live_pooler_strips_startup_options_bounds_reads_aborted_and_reuse(
+        monkeypatch):
+    """Live PostgreSQL proof (#17069): when a session-affine pooler (such as
+    production Supavisor :5432) strips ALL startup `options` (both keyword and
+    URI `options`), `record_serve.open_record` still enforces
+    `idle_in_transaction_session_timeout` — both the server default AND an
+    explicit operator DSN value (including intentional `0`) — on ordinary
+    reads, consistent (`REPEATABLE READ`) reads, AND aborted queries (`idle in
+    transaction (aborted)`), and subsequent pooled borrows see zero tenant or
+    transaction leakage.
+
+    Scope note: stripping `options` over a direct PG connection proves
+    startup-option stripping on session-affine backends; it does not simulate
+    transaction-mode backend swapping between transactions.
+
+    Armed in `test-record-postgres` when `TEST_RECORD_DB_URI` is set; skips
+    visibly with its own reason on DB-free lanes.
+    """
+    from tortoise import record_serve as rs
+
+    dsn = os.environ.get("TEST_RECORD_DB_URI", "").strip()
+    if not dsn:
+        pytest.skip("TEST_RECORD_DB_URI is unset — armed in test-record-postgres")
+    psycopg2 = pytest.importorskip("psycopg2")
+
+    real_connect = psycopg2.connect
+    stripped_options: list[str] = []
+
+    def _pooler_stripping_connect(conn_dsn, *args, **kwargs):
+        # Simulate a real pooler (e.g. Supavisor) stripping `options` from the
+        # merged libpq connection parameters (both URI `options` and kwarg).
+        merged = psycopg2.extensions.parse_dsn(
+            psycopg2.extensions.make_dsn(conn_dsn, **kwargs)
+        )
+        if "options" in merged:
+            stripped_options.append(str(merged.pop("options")))
+        clean_dsn = psycopg2.extensions.make_dsn(**merged)
+        return real_connect(clean_dsn, *args)
+
+    monkeypatch.setattr(psycopg2, "connect", _pooler_stripping_connect)
+    rw._release_pooled_connections()
+    sep = "&" if "?" in dsn else "?"
+
+    try:
+        # 1a. Default bound & 1b. explicit operator bound (250ms): ordinary,
+        #     consistent, AND aborted idle reads must all expire when ALL
+        #     startup `options` are stripped.
+        operator_250_dsn = (
+            f"{dsn}{sep}options=-c%20idle_in_transaction_session_timeout%3D250ms"
+        )
+        for test_dsn, default_secs in ((dsn, 0.25), (operator_250_dsn, 60)):
+            monkeypatch.setattr(rw, "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", default_secs)
+            for consistent_read in (False, True):
+                for abort_query in (False, True):
+                    rw._release_pooled_connections()
+                    conn = rs.open_record(
+                        test_dsn, statement_timeout_ms=5000,
+                        consistent_read=consistent_read,
+                    )
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                "SELECT current_setting('transaction_isolation'), "
+                                "       current_setting('transaction_read_only'), "
+                                "       current_setting('statement_timeout'), "
+                                "       current_setting('idle_in_transaction_session_timeout')"
+                            )
+                            iso, ro, stmt_t, idle_t = cur.fetchone()
+                            assert iso == ("repeatable read" if consistent_read else "read committed")
+                            assert ro == ("on" if consistent_read else "off")
+                            assert stmt_t == "5s"
+                            assert idle_t == "250ms"
+                            if abort_query:
+                                with pytest.raises(psycopg2.errors.DivisionByZero):
+                                    cur.execute("SELECT 1 / 0")
+                        time.sleep(0.55)
+                        with pytest.raises((
+                            psycopg2.errors.IdleInTransactionSessionTimeout,
+                            psycopg2.OperationalError,
+                        )), conn.cursor() as cur:
+                            cur.execute("SELECT 1")
+                    finally:
+                        conn.close()
+        assert stripped_options, "simulated pooler never saw startup options to strip"
+
+        # 1c. Intentional operator `0` survives pooler stripping without being
+        #     overwritten by the 60s default.
+        monkeypatch.setattr(rw, "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", 60)
+        operator_zero_dsn = (
+            f"{dsn}{sep}options=-c%20idle_in_transaction_session_timeout%3D0"
+        )
+        rw._release_pooled_connections()
+        c0 = rs.open_record(operator_zero_dsn, statement_timeout_ms=5000)
+        try:
+            with c0.cursor() as cur:
+                cur.execute("SHOW idle_in_transaction_session_timeout")
+                assert cur.fetchone()[0] == "0"
+        finally:
+            c0.close()
+
+        # 2. Reuse check: a pooled borrow after a consistent read with a tenant
+        #    GUC must reuse the backend with zero tenant/isolation/timeout leak.
+        monkeypatch.setattr(rw, "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", 60)
+        rw._release_pooled_connections()
+        c1 = rs.open_record(dsn, statement_timeout_ms=500, consistent_read=True)
+        with c1.cursor() as cur:
+            cur.execute("SELECT pg_backend_pid()")
+            pid1 = cur.fetchone()[0]
+            cur.execute(
+                "SELECT set_config('app.current_org_id', %s, true)",
+                ("org_17069_leak_check",),
+            )
+            cur.execute("SELECT current_setting('app.current_org_id', true)")
+            assert cur.fetchone()[0] == "org_17069_leak_check"
+        c1.close()  # parks INTRANS in pool
+
+        c2 = rw._default_connect(dsn)
+        try:
+            with c2.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_backend_pid(), "
+                    "       current_setting('transaction_isolation'), "
+                    "       current_setting('transaction_read_only'), "
+                    "       current_setting('statement_timeout'), "
+                    "       current_setting('idle_in_transaction_session_timeout'), "
+                    "       coalesce(current_setting('app.current_org_id', true), '')"
+                )
+                pid2, iso2, ro2, stmt2, idle2, tenant2 = cur.fetchone()
+            assert pid2 == pid1, "pooled connection was not reused on subsequent borrow"
+            assert iso2 == "read committed"
+            assert ro2 == "off"
+            assert stmt2 != "500ms", "statement_timeout leaked across pooled borrow"
+            assert idle2 == "1min"
+            assert tenant2 == "", f"tenant GUC leaked across pooled borrow: {tenant2!r}"
+        finally:
+            c2.close()
+    finally:
+        rw._release_pooled_connections()
+
+
+def test_17069_live_startup_options_parity_with_postgres(monkeypatch):
+    """Live PostgreSQL proof (#17069 rounds 2–3): `dsn_idle_in_transaction_timeout`,
+    `_default_connect`, and `open_record` agree with real libpq/PostgreSQL on
+    hyphenated names, combined short switches (`-e`, `-T`), repeated `options`,
+    literal `#`, literal `+`, non-ASCII whitespace, and trailing `--` / `\\`.
+    """
+    from tortoise import record_serve as rs
+
+    dsn = os.environ.get("TEST_RECORD_DB_URI", "").strip()
+    if not dsn:
+        pytest.skip("TEST_RECORD_DB_URI is unset — armed in test-record-postgres")
+    pytest.importorskip("psycopg2")
+
+    sep = "&" if "?" in dsn else "?"
+    monkeypatch.setattr(rw, "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", 60)
+
+    cases = [
+        # Operator-specified timeout MUST be preserved (5s).
+        ("options=--idle-in-transaction-session-timeout%3D5s", "5s"),
+        ("options=-ecidle_in_transaction_session_timeout%3D5s", "5s"),
+        ("options=-Tcidle_in_transaction_session_timeout%3D5s", "5s"),
+        ("options=-T%20-cidle_in_transaction_session_timeout%3D5s", "5s"),
+        ("options=-c%20idle_in_transaction_session_timeout%3D250ms%5C", "250ms"),
+        ("options=-c%20idle_in_transaction_session_timeout%3D0%5C", "0"),
+        # Non-bounding / tricky operator options MUST connect cleanly and get 1min.
+        ("options=-c%20idle_in_transaction_session_timeout%3D900000&options=-c%20application_name%3Dabc", "1min"),
+        ("options=-cidle_in_transaction_session_timeout%3D5s&application_name=svc#1&options=", "1min"),
+        ("options=-c%20application_name%3Dfoo+-cidle_in_transaction_session_timeout%3D5s", "1min"),
+        ("options=-c%20application_name%3Dabc%C2%A0-cidle_in_transaction_session_timeout%3D2s", "1min"),
+        ("options=-c%20application_name%3Didle_in_transaction_session_timeout%20--", "1min"),
+        ("options=-c%20application_name%3Didle_in_transaction_session_timeout%5C", "1min"),
+    ]
+    try:
+        for query_part, expected_idle in cases:
+            rw._release_pooled_connections()
+            case_dsn = f"{dsn}{sep}{query_part}"
+            conn = rs.open_record(case_dsn, statement_timeout_ms=5000)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SHOW idle_in_transaction_session_timeout")
+                    got = cur.fetchone()[0]
+                assert got == expected_idle, (
+                    f"{query_part!r}: expected idle timeout {expected_idle!r}, got {got!r}"
+                )
+            finally:
+                conn.close()
+    finally:
+        rw._release_pooled_connections()
+
+
+def test_17069_failed_open_record_init_discards_pooled_handle(monkeypatch):
+    """If `open_record`'s timeout prologue raises, the borrowed pooled handle
+    must be DISCARDED (raw handle closed, never parked in `_IDLE_CONNECTIONS`,
+    concurrency slot released) rather than parked in an aborted/unbounded state
+    (#17069 review round 5).
+    """
+    from tortoise import record_serve as rs
+
+    class _FailingInitRaw(ScriptedConnection):
+        def cursor(self, *args, **kwargs):
+            cur = super().cursor(*args, **kwargs)
+            cur.execute = lambda *_a, **_kw: (_ for _ in ()).throw(
+                RuntimeError("invalid value for parameter")
+            )
+            return cur
+
+    rw._release_pooled_connections()
+    raw = _FailingInitRaw()
+    rw._acquire_record_connection_slot()
+    pooled = rw._pooled_connection(raw, _DSN, holds_slot=True)
+    monkeypatch.setattr(rw, "_default_connect", lambda _dsn: pooled)
+
+    with pytest.raises(rs.RecordUnavailable):
+        rs.open_record(_DSN, statement_timeout_ms=500)
+
+    assert raw.closed == 1, "failed init did not close the underlying handle"
+    assert rw._take_idle_connection(_DSN) is None, (
+        "failed init parked an aborted/unbounded handle back in the idle pool"
+    )
+    assert object.__getattribute__(pooled, "_holds_slot") is False, (
+        "failed init leaked a pool concurrency slot"
+    )
+
+
+def test_17069_live_failed_init_does_not_park_unbounded_aborted_backend(monkeypatch):
+    """Live PostgreSQL proof (#17069 round 5): with startup `options` stripped
+    and an invalid operator timeout (`1m`, whereas PG requires `min`),
+    `open_record` raises `RecordUnavailable` in both read modes and DISCARDS
+    the connection so zero `idle in transaction (aborted)` backends remain and
+    zero unbounded handles sit in `_IDLE_CONNECTIONS`.
+    """
+    from tortoise import record_serve as rs
+
+    dsn = os.environ.get("TEST_RECORD_DB_URI", "").strip()
+    if not dsn:
+        pytest.skip("TEST_RECORD_DB_URI is unset — armed in test-record-postgres")
+    psycopg2 = pytest.importorskip("psycopg2")
+
+    real_connect = psycopg2.connect
+    opened_pids: list[int] = []
+
+    def _pooler_stripping_connect(conn_dsn, *args, **kwargs):
+        merged = psycopg2.extensions.parse_dsn(
+            psycopg2.extensions.make_dsn(conn_dsn, **kwargs)
+        )
+        merged.pop("options", None)
+        clean_dsn = psycopg2.extensions.make_dsn(**merged)
+        raw = real_connect(clean_dsn, *args)
+        opened_pids.append(raw.get_backend_pid())
+        return raw
+
+    monkeypatch.setattr(psycopg2, "connect", _pooler_stripping_connect)
+    sep = "&" if "?" in dsn else "?"
+    bad_dsn = f"{dsn}{sep}options=-c%20idle_in_transaction_session_timeout%3D1m"
+
+    try:
+        for consistent_read in (False, True):
+            rw._release_pooled_connections()
+            with pytest.raises(rs.RecordUnavailable):
+                rs.open_record(
+                    bad_dsn, statement_timeout_ms=5000,
+                    consistent_read=consistent_read,
+                )
+            assert rw._take_idle_connection(bad_dsn) is None, (
+                f"aborted/unbounded handle parked in pool (consistent_read={consistent_read})"
+            )
+
+        assert opened_pids, "expected live connections to be opened"
+        probe = real_connect(dsn)
+        try:
+            probe.autocommit = True
+            # Give PostgreSQL a brief beat to reap the terminated TCP sockets.
+            deadline = time.monotonic() + 2.0
+            stray = []
+            while True:
+                with probe.cursor() as cur:
+                    cur.execute(
+                        "SELECT pid, state FROM pg_stat_activity WHERE pid = ANY(%s)",
+                        (opened_pids,),
+                    )
+                    stray = cur.fetchall()
+                if not stray or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+            assert stray == [], (
+                f"failed open_record left live/aborted backends behind: {stray!r}"
+            )
+        finally:
+            probe.close()
+    finally:
+        rw._release_pooled_connections()

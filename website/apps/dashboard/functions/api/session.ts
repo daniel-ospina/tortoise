@@ -2,7 +2,8 @@
  * GET /api/session — the single source of session truth for the UI.
  *
  * SCOPE.md §8.2. Replaces every client-side `getSession()` call site (13
- * baseline). The browser asks this endpoint instead of holding a session.
+ * baseline). For the BFF session the browser asks this endpoint instead of
+ * holding a session.
  *
  * Response contract, deliberately explicit:
  *   200 { user }        — signed in

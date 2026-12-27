@@ -182,7 +182,7 @@ def _drive(monkeypatch, *, view, projection=None, extra_args=()):
     projection = projection if projection is not None else _RecordingProjection()
     conn = _install_fakes(monkeypatch, view=view, projection=projection)
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:6379/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", _TARGET, *extra_args])
     return rc, conn, projection
@@ -235,7 +235,7 @@ def test_an_unreadable_record_is_UNAVAILABLE_and_nothing_is_wiped(
     monkeypatch.setitem(sys.modules, "psycopg2",
                         types.SimpleNamespace(connect=_boom))
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:6379/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", _TARGET])
     err = capsys.readouterr().err
@@ -253,7 +253,7 @@ def test_the_verb_refuses_to_guess_the_cache_graph(monkeypatch, capsys):
     """A wrong guess opens an EMPTY graph and reports a restore nobody reads."""
     from tortoise import __main__ as cli
 
-    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://fake/record")
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://fake/record?sslmode=require")
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:6379/g",
                    "--org", "o", "--graph", "g"])
     err = capsys.readouterr().err
@@ -351,7 +351,7 @@ def test_an_empty_record_is_REFUSED_and_the_cache_is_not_wiped(
     _install_fakes(monkeypatch, view=cp.RecordView(), projection=projection)
 
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:16390/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", cache_graph.name])
     err = capsys.readouterr().err
@@ -703,7 +703,7 @@ def test_the_source_refusals_run_BEFORE_the_target_graph_is_opened(
                         raising=True)
 
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:16390/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "typo",
                    "--cache-graph", "test_9556_never_opened"])
     err = capsys.readouterr().err
@@ -810,7 +810,7 @@ def test_a_live_restore_puts_the_record_state_into_the_cache(
     else:
         _install_fakes(monkeypatch, view=_view(2), projection=projection)
         rc = cli.main(["record-restore", "--db", "docker://:x@localhost:16390/g",
-                       "--record-dsn", "postgresql://fake/record",
+                       "--record-dsn", "postgresql://fake/record?sslmode=require",
                        "--org", "o", "--graph", "g",
                        "--cache-graph", cache_graph.name])
         printed = capsys.readouterr()
@@ -836,7 +836,7 @@ def test_a_LIVE_complete_restore_reports_zero_unwritten_keys(
     projection = _projection_bound_to(shared_proj, cache_graph)
     _install_fakes(monkeypatch, view=_view(5), projection=projection)
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:16390/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", cache_graph.name, "--json"])
     printed = capsys.readouterr()
@@ -894,7 +894,7 @@ def test_a_LIVE_wipe_that_materialised_nothing_is_UNAVAILABLE_not_green(
     _install_fakes(monkeypatch, view=_view(2), projection=proj)
 
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:16390/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", cache_graph.name])
     printed = capsys.readouterr()
@@ -1013,7 +1013,7 @@ def test_a_relations_only_record_that_restored_NOTHING_is_UNAVAILABLE(
                    projection=projection)
 
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:16379/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", _TARGET])
     printed = capsys.readouterr()
@@ -1047,7 +1047,7 @@ def test_relations_that_did_not_land_are_DECLARED_not_silently_complete(
                    projection=projection)
 
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:16379/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", _TARGET, "--json"])
     printed = capsys.readouterr()
@@ -1291,7 +1291,7 @@ def test_a_cache_that_cannot_be_opened_is_UNAVAILABLE_not_a_traceback(
         FalkorProjection, "from_uri",
         staticmethod(_cannot_open))
     rc = cli.main(["record-restore", "--db", "docker://:x@localhost:6379/g",
-                   "--record-dsn", "postgresql://fake/record",
+                   "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", "o", "--graph", "g",
                    "--cache-graph", _TARGET])
     err = capsys.readouterr().err

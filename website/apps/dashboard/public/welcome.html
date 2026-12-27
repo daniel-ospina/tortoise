@@ -16,8 +16,8 @@
        BFF login writes only the HttpOnly `__Host-session`, so a browser holding no
        legacy session read as signed OUT and the gate bounced it back to /auth.
        That is precisely the #3485 loop. Removing the bridge and the gate together fixed it.
-       (The legacy cookie is still live on other surfaces — see
-       docs/auth-architecture.md §2.1.)
+       (The legacy cookie itself is CLOSED — issued by nobody and accepted by
+       nobody since #3524 §9 step 4; see docs/auth-architecture.md §2.1.)
        /welcome is now decided SERVER-SIDE by functions/welcome.ts, which is the
        only place that can legitimately see the session: signed-in visitors are
        redirected to the app, signed-out visitors to /auth, and this page is

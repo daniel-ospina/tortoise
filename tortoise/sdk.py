@@ -23180,10 +23180,12 @@ class TortoiseSDK:
 
     def _owned_by_path_jsonl(
         self, starts: list[str], goals: set[str], *, max_hops: int,
+        force: bool = False,
     ) -> bool:
         """JSONL truth-store bounded ``ownedBy`` reachability check (#16385)."""
-        if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+        if not getattr(self, "_event_log_path", None):
+            return False
+        if not force and not self._has_unprojected_jsonl_writes():
             return False
         import json as _json
 
@@ -23254,6 +23256,7 @@ class TortoiseSDK:
         goal_ids: list[str],
         *,
         max_hops: int = 10,
+        force: bool = False,
     ) -> bool:
         """Return True if any path ``(s)-[:ownedBy*1..max_hops]->(g)`` exists in the truth store (#16385)."""
         starts = sorted({str(x) for x in start_ids if isinstance(x, str) and x})
@@ -23263,7 +23266,8 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             return self._owned_by_path_pg(pg_scope, starts, sorted(goals), max_hops=max_hops)
-        return self._owned_by_path_jsonl(starts, goals, max_hops=max_hops)
+        return self._owned_by_path_jsonl(
+            starts, goals, max_hops=max_hops, force=force)
 
     def _probe_operator_endpoints(self, proj, inputs: list[str], *,
                                   endpoint_kinds: dict[str, str | None] | None = None,
@@ -23421,7 +23425,9 @@ class TortoiseSDK:
                     return True
         tgt_vals = [t["value"] for t in targets if isinstance(t.get("value"), str)]
         src_vals = [s["value"] for s in sources if isinstance(s.get("value"), str)]
-        return self._has_owned_by_path_in_record(tgt_vals, src_vals)
+        # This runs in the record-first fallback (cold endpoints or CacheFoldDenial):
+        # the journal is authoritative even when no cache-skipped write is pending (#17507).
+        return self._has_owned_by_path_in_record(tgt_vals, src_vals, force=True)
 
     def _lookup_source_by_url_in_record(self, url: str) -> dict | None:
         """Look up a ``:Source`` by url/canonicalUrl/id in the truth store (#16385).
@@ -23777,6 +23783,158 @@ class TortoiseSDK:
             source_label=descriptor.get("src_label"),
             target_label=descriptor.get("tgt_label"),
         )
+
+    def _delete_structural_edge(
+        self,
+        src_id: str,
+        tgt_id: str,
+        rel_type: str,
+        *,
+        src_label: str | None = None,
+        tgt_label: str | None = None,
+        src_gid: int | None = None,
+        tgt_gid: int | None = None,
+    ) -> int:
+        """Durably remove a plain structural edge (record-first, #17152).
+
+        Emits ``DirectEdgeDeleted`` before deleting the FalkorDB relationship so
+        both journal ``rebuild_all`` and Postgres ``record_projection`` remove
+        the same concrete edge. Resolves canonical ``id`` before any alias
+        (refusing ambiguous matches), anchors checks and deletes on scalar
+        ``ID(a) = $aid AND ID(b) = $bid`` (``NodeByIdSeek``, zero scans),
+        and fails closed when a durable store is configured without affirmative
+        emission. Private (``_``-prefixed) so the public SDK surface manifest
+        stays unchanged.
+        """
+        from .projection import _cache_write_authorized, _writable_id
+        from .projection.edges import STRUCTURAL_WRITE_PREDICATES
+        from .security import validate_rel_type
+
+        allowed_labels = ("Object", "Point", "Subject", "Event", "Source")
+        alias_props = (
+            ("Event", "eventId"),
+            ("Subject", "url"),
+            ("Source", "url"),
+        )
+        if not isinstance(rel_type, str):
+            raise ValueError(f"Unsupported structural edge type: {rel_type!r}")
+        rel = str.__str__(rel_type).strip()
+        if rel == "uses":
+            rel = "access"
+        if rel not in STRUCTURAL_WRITE_PREDICATES:
+            raise ValueError(f"Unsupported structural edge type: {rel!r}")
+        validate_rel_type(rel)
+        if not _writable_id(src_id) or not _writable_id(tgt_id):
+            raise ValueError(f"Invalid endpoint ids for unlink: {src_id!r}, {tgt_id!r}")
+        if src_label is not None and src_label not in allowed_labels:
+            raise ValueError(f"Invalid source label: {src_label!r}")
+        if tgt_label is not None and tgt_label not in allowed_labels:
+            raise ValueError(f"Invalid target label: {tgt_label!r}")
+
+        g = self._get_proj().g
+
+        def _resolve_single_pin(
+            val: str,
+            pinned_lbl: str | None,
+            explicit_gid: int | None,
+        ) -> tuple[int, str, str] | None:
+            lbls = (pinned_lbl,) if pinned_lbl else allowed_labels
+
+            def _canon_of(n_id: Any, n_ev: Any, n_url: Any) -> str:
+                for cand in (n_id, n_ev, n_url):
+                    if isinstance(cand, str) and cand.strip():
+                        return cand.strip()
+                return val
+
+            # Tier 1: canonical `id` across candidate labels BEFORE any alias.
+            id_hits: dict[int, tuple[str, str]] = {}
+            for lbl in lbls:
+                rows = g.ro_query(
+                    f"MATCH (n:{lbl} {{id:$val}}) RETURN ID(n), n.id, n.eventId, n.url LIMIT 2",
+                    params={"val": val},
+                ).result_set
+                for row in rows or ():
+                    if row and row[0] is not None:
+                        id_hits.setdefault(int(row[0]), (lbl, _canon_of(row[1], row[2], row[3])))
+            if len(id_hits) > 1:
+                raise ValueError(f"Ambiguous endpoint {val!r} for structural unlink")
+            if len(id_hits) == 1:
+                resolved_gid, (resolved_lbl, canon_id) = next(iter(id_hits.items()))
+                if explicit_gid is not None and int(explicit_gid) != resolved_gid:
+                    return None
+                return resolved_gid, resolved_lbl, canon_id
+
+            # Tier 2: aliases ONLY when no canonical `id` matches.
+            alias_hits: dict[int, tuple[str, str]] = {}
+            for lbl, prop in alias_props:
+                if lbl not in lbls:
+                    continue
+                rows = g.ro_query(
+                    f"MATCH (n:{lbl} {{{prop}:$val}}) RETURN ID(n), n.id, n.eventId, n.url LIMIT 2",
+                    params={"val": val},
+                ).result_set
+                for row in rows or ():
+                    if row and row[0] is not None:
+                        alias_hits.setdefault(int(row[0]), (lbl, _canon_of(row[1], row[2], row[3])))
+            if len(alias_hits) > 1:
+                raise ValueError(f"Ambiguous alias endpoint {val!r} for structural unlink")
+            if len(alias_hits) == 1:
+                resolved_gid, (resolved_lbl, canon_id) = next(iter(alias_hits.items()))
+                if explicit_gid is not None and int(explicit_gid) != resolved_gid:
+                    return None
+                return resolved_gid, resolved_lbl, canon_id
+            return None
+
+        src_pin = _resolve_single_pin(src_id, src_label, src_gid)
+        tgt_pin = _resolve_single_pin(tgt_id, tgt_label, tgt_gid)
+        if src_pin is None or tgt_pin is None:
+            return 0
+        aid, a_canon, src_canon_id = src_pin
+        bid, b_canon, tgt_canon_id = tgt_pin
+
+        exists_rows = g.ro_query(
+            f"MATCH (a)-[r:{rel}]->(b) "
+            "WHERE ID(a) = $aid AND ID(b) = $bid "
+            "RETURN count(r)",
+            params={"aid": aid, "bid": bid},
+        ).result_set
+        if not exists_rows or int(exists_rows[0][0] or 0) == 0:
+            return 0
+
+        durable_configured = bool(
+            getattr(self, "_event_log_path", None)
+            or getattr(self, "_event_log", None) is not None
+            or self._pg_record_scope() is not None
+        )
+
+        # #16385 record-first: journal DirectEdgeDeleted BEFORE live DELETE so
+        # a crash between the two cannot silently resurrect a removed edge.
+        emitted = self._emit_event(
+            "DirectEdgeDeleted",
+            id=f"{src_canon_id}->{tgt_canon_id}:{rel}",
+            src=src_canon_id,
+            tgt=tgt_canon_id,
+            edge_type=rel,
+            source_label=a_canon,
+            target_label=b_canon,
+            write_sink=[],
+        )
+        if emitted is False or (durable_configured and emitted is not True):
+            raise RuntimeError(
+                f"Failed to record DirectEdgeDeleted for {src_canon_id!r} -[:{rel}]-> {tgt_canon_id!r}"
+            )
+
+        removed = 0
+        with _cache_write_authorized("sense-making.unlink"):
+            res = g.query(
+                f"MATCH (a)-[e:{rel}]->(b) "
+                "WHERE ID(a) = $aid AND ID(b) = $bid "
+                "DELETE e RETURN count(e)",
+                params={"aid": aid, "bid": bid},
+            )
+            if res.result_set and res.result_set[0]:
+                removed += int(res.result_set[0][0] or 0)
+        return removed
 
     def _emit_event(self, type_: str, payload: dict | None = None, *,
                     point: dict | None = None,
@@ -32757,6 +32915,7 @@ class TortoiseSDK:
         # derivation these three facts feed.
         _selection_echo: dict = {}
         _sel_ended = None
+        _ev_resident = True
         if rel == "selectedIn":
             # Read-only target validation runs BEFORE the write. The secondary
             # writes (`endedAt` conclusion, menu self-heal, close readings) run
@@ -32767,6 +32926,7 @@ class TortoiseSDK:
                 "RETURN d.eventKind, d.status, d.endedAt LIMIT 1",
                 params={"did": to_id},
             ).result_set
+            _ev_resident = bool(_found)
             if not _found:
                 _rec_ev = self._lookup_nodes_in_record(
                     [to_id], labels=("Event",)).get(to_id)
@@ -32869,7 +33029,7 @@ class TortoiseSDK:
                 # was truncated to match, would have collapsed two same-second
                 # decisions onto one ordering key (`decision_lifecycle`).
                 _stamp = _now_iso()
-                if _cache_denial is not None:
+                if _cache_denial is not None or not _ev_resident:
                     _sel_committed = self._journal_entity_mutation(
                         "Event", to_id, "revise",
                         state={"endedAt": _stamp, "status": "live"})
@@ -32879,7 +33039,13 @@ class TortoiseSDK:
                             to_id, getattr(_proj_sel, "graph_name", None), [],
                             operation="link_entities(selectedIn)")
                     if _sel_committed is not True:
-                        _raise_cache_fold_quota_exceeded(_cache_denial)
+                        if _cache_denial is not None:
+                            _raise_cache_fold_quota_exceeded(_cache_denial)
+                        from .live_write import raise_write_not_landed
+                        raise_write_not_landed(
+                            to_id, getattr(_proj_sel, "graph_name", None), [],
+                            operation="link_entities(selectedIn)")
+                    self._mark_cache_skipped_write()
                 else:
                     self.update_knowledge(to_id, endedAt=_stamp, status="live")
                 _selection_echo["concluded"] = {
@@ -32895,7 +33061,7 @@ class TortoiseSDK:
                 "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
                 params={"sid": from_id, "did": to_id},
             ).result_set
-            if not _in_menu and _cache_denial is not None:
+            if not _in_menu:
                 _in_menu = self._has_edge_in_record(from_id, to_id, "consideredIn")
             if not _in_menu:
                 # ⛔ ECHO ONLY WHAT WAS WRITTEN. `create_edge` returns
@@ -32917,6 +33083,15 @@ class TortoiseSDK:
                     "skipped": [],
                     "as_of": None,
                     "reason": "cache_fold_declined",
+                    "unlinked": [],
+                    "provenance_unlinked": [],
+                }
+            elif not _ev_resident:
+                _selection_echo["close_readings"] = {
+                    "written": 0,
+                    "skipped": [],
+                    "as_of": None,
+                    "reason": "decision_not_resident",
                     "unlinked": [],
                     "provenance_unlinked": [],
                 }
@@ -85830,7 +86005,9 @@ class TortoiseSDK:
                         continue
                     int_entries = True
                     ev_type = str(ev_dict.get("type") or "")
-                    ev_payload = record_projection.journal_payload(ev_dict)
+                    ev_payload = record_projection.journal_payload(
+                        ev_dict, org_id=pg_org_id, graph_id=pg_graph_id
+                    )
                     rcur.execute(
                         "SELECT 1 FROM public.journal_event "
                         "WHERE org_id = %s AND graph_id = %s AND seq = %s "
@@ -92180,6 +92357,9 @@ class TortoiseSDK:
         _cache_denial = _published_cache_fold_denial()
         verify_record = relation == "tests" and (
             self._has_unprojected_jsonl_writes() or self._pg_record_scope() is not None)
+        _has_truth_store = (
+            self._pg_record_scope() is not None or bool(self._event_log_path)
+        )
         if _cache_denial is None and not verify_record:
             if (relation == "ownedBy"
                     and from_id != to_id
@@ -92187,7 +92367,7 @@ class TortoiseSDK:
                 raise ValueError(
                     f"Circular ownership: {to_id} already owned by {from_id}")
             try:
-                return proj.create_edge(from_id, to_id, relation)
+                _created = proj.create_edge(from_id, to_id, relation)
             except ValueError as _exc:
                 if asked_relation and asked_relation != relation:
                     _prefix = f"Unknown predicate: {relation}"
@@ -92197,6 +92377,13 @@ class TortoiseSDK:
                             f"Unknown predicate: {asked_relation}"
                             + _text[len(_prefix):]) from None
                 raise
+            # #17480: if either endpoint was evicted from the derived cache or
+            # written under an earlier CacheFoldDenial, proj.create_edge misses
+            # in FalkorDB even when _cache_denial is None on this call. Fall
+            # through to the record-first validation + DirectEdgeCreated commit
+            # path whenever a truth store is configured.
+            if _created or not _has_truth_store:
+                return _created
         from .projection.edges import (
             _VALID_EDGE_PREDICATES,
             _record_addressable,
@@ -92289,7 +92476,10 @@ class TortoiseSDK:
                 surface="create_edge",
             )
         if _cache_denial is None:
-            return proj.create_edge(from_id, to_id, relation)
+            if verify_record and proj.create_edge(from_id, to_id, relation):
+                return True
+            if not _has_truth_store:
+                return False
         for s, t in pairs:
             _rc = self._emit_event(
                 "DirectEdgeCreated",
@@ -92308,13 +92498,21 @@ class TortoiseSDK:
                     getattr(proj, "graph_name", None), _ws,
                     operation="create_edge")
             if _rc is not True:
-                _raise_cache_fold_quota_exceeded(_cache_denial)
+                if _cache_denial is not None:
+                    _raise_cache_fold_quota_exceeded(_cache_denial)
+                return False
         self._mark_cache_skipped_write()
-        _logger.warning(
-            "create_edge: the DERIVED cache DECLINED %s->%s:%s (#16385) — %s. "
-            "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
-            from_id, to_id, relation,
-            getattr(_cache_denial, "detail", _cache_denial))
+        if _cache_denial is not None:
+            _logger.warning(
+                "create_edge: the DERIVED cache DECLINED %s->%s:%s (#16385) — %s. "
+                "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
+                from_id, to_id, relation,
+                getattr(_cache_denial, "detail", _cache_denial))
+        else:
+            _logger.warning(
+                "create_edge: endpoint absent from derived cache for %s->%s:%s (#17480). "
+                "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
+                from_id, to_id, relation)
         return True
 
     def _create_edge(self, relation: str, from_id: str, to_id: str) -> dict:

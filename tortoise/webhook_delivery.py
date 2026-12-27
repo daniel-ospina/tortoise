@@ -431,6 +431,10 @@ def create_subscription(proj, *, url: str, types=None, description: str = "",
     secret = "whsec_" + secrets.token_hex(32)
     sub_id = "sub_" + ulid()
     now_dt = now or _now()
+    from . import event_record
+
+    tenant = event_record.resolve_tenant_for_proj(proj)
+    org_id = tenant[0] if tenant else None
     _run(proj,
         "CREATE (s:ContextSubscription {"
         "sub_id:$sub_id, url:$url, secret:$secret, types:$types, "
@@ -438,7 +442,10 @@ def create_subscription(proj, *, url: str, types=None, description: str = "",
         "created_by:$created_by, cursor:0, attempts:0, delivered:0, failed:0})",
         params={
             "sub_id": sub_id, "url": url,
-            "secret": encrypt_token(secret), "types": type_list,
+            "secret": encrypt_token(
+                secret, org_id=org_id, table="context_subscription",
+                row_key=sub_id, column="secret",
+            ), "types": type_list,
             "description": str(description or "")[:500],
             "created_at": _iso(now_dt), "created_by": created_by,
         },
@@ -1415,9 +1422,11 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
     if not subs:
         return summary
     ensure_subscription_schema(proj)
-    from .crypto import decrypt_token
+    from .crypto import decrypt_token_for
     from .event_store import MAX_PAGE, read_after
 
+    tenant_for_secret = event_record.resolve_tenant_for_proj(proj)
+    secret_org_id = tenant_for_secret[0] if tenant_for_secret else None
     for sub in subs:
         summary["subscriptions"] += 1
         try:
@@ -1450,7 +1459,13 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
         # delivery loop (one bounded graph read per page; no assembly, no EP).
         page_why = _page_why_entries(proj, events)
         try:
-            secret = decrypt_token(sub.get("secret") or "")
+            secret = decrypt_token_for(
+                sub.get("secret") or "",
+                org_id=secret_org_id,
+                table="context_subscription",
+                row_key=str(sub.get("sub_id") or secret_org_id or "unknown"),
+                column="secret",
+            )
         except Exception as e:
             logger.error("webhook_delivery: cannot decrypt secret for %s: %s",
                          sub.get("sub_id"), redact_error(e))

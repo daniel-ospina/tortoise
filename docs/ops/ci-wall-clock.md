@@ -129,7 +129,7 @@ Samples: `python-ci.yml` 60 newest runs (54 with visible jobs, `pull_request`-do
 | `test-slow (a…e)` (5 legs) | 18–19 | 8.0–9.9 | 9.9–12.7 | 12.92 | 60 |
 | `test-carve-out` (+`(b)`,`(c)`) | 20–23 | 8.3–8.6 | 8.7–9.2 | 19.85 | 30 |
 | `test-record-postgres` | 23 | 1.62 | 14.61 | 15.43 | 20 |
-| `test-d14-hosted-api` | 22 | 4.71 | 7.23 | 8.03 | **50 (was 40)** |
+| `test-d14-hosted-api` | 22 | 4.71 | 7.23 | 8.03 | **70 (was 50)** |
 | `test-concurrency-falkor` | 18 | 2.02 | 2.71 | 2.95 | 15 |
 | `test-track-b` | 17 | 0.93 | 1.09 | 1.18 | **30 (was 10)** |
 | `surface-guard` | 24 | 1.07 | 1.26 | 1.35 | 10 |
@@ -180,7 +180,7 @@ this job. The first response was to raise the cap to 50 over a SUM that included
 that arm is now VOID, because #11063 removed the save from this job.** It runs
 `actions/cache/restore@v4` with no post step, so nothing is charged against its cap but its own
 steps: **12 m in-step watchdog + ~1 m setup/provision ≈ 13 m; × 1.5 = 19.5 → 20**. Its own
-`.[test,postgres]` downloads (`python-ci.yml:4865` — the `Install package + the postgres extra` step
+`.[test,postgres]` downloads (`python-ci.yml:4895` — the `Install package + the postgres extra` step
 in `test-record-postgres`; `[embeddings]`/torch deliberately absent) are a rounding error beside the
 shared archive it now only restores. The cap is
 **20** — what `main` carried before #10962 raised it, re-derived here rather than inherited — keeping the raised
@@ -522,7 +522,7 @@ produces no runs — and because a warn-only step added to that workflow never e
   context (`docs` 20.5 → 20; `legal-e2e` 18.5 → 20; the rest floor at 15). ⚠ That predicate is
   deliberately narrower than "no cache step": a job that mounts `~/.cache/pip` on a WRITABLE
   shared key is not an arm-1 row, because on a key change its save IS the archive.
-  `test-record-postgres` mounts that path (`python-ci.yml:4855-4857` — its `Restore pip dependency
+  `test-record-postgres` mounts that path (`python-ci.yml:4885-4887` — its `Restore pip dependency
   caches (#7612, RESTORE-ONLY — #11063)` step's `with:` block) but is **restore-only since #11063**,
   so it pays no save: 20 is the ARM-2 SUM minus that term (13 m × 1.5 → 20), not an arm-1 reading,
   and its retained `max` 15.43 m is save-era (§1 predates #11063), so arm 1 would say 30 — re-measure.
@@ -532,14 +532,15 @@ produces no runs — and because a warn-only step added to that workflow never e
   binding term is the SUM of every in-step cap plus ~1 m setup plus the observed cold save, and
   the cap is **that SUM × 1.5, rounded UP to the next 10 m**. The margin is not decoration: a save
   killed at the cap reds a required check (#5219), while 10 m of extra exposure costs only a held
-  slot. The worked example is `test-d14-hosted-api`: 20 m in-step + ~1 m + ~9 m save = 30 m →
-  45 → **50**, which is the number that ships (#10182, re-sized in #10212).
+  slot. The worked example is `test-d14-hosted-api`: 20 m in-step + 10 m embedder
+  provisioning + 3 m HF restore (#4387) + ~1 m + ~9 m save = 43 m × 1.5 = 64.5 → **70**, which is the number that ships
+  (#10182, re-sized in #10212 and again in #4387).
 
 At the time of the first pass no cap was raised and none was lowered: `test` 90, `test-slow` 60 and
 `test-carve-out` 30 carry documented derivations (setup + last-failed pre-phase + the shard's
 in-step watchdog, #6135/#6142), and lowering them would re-open #798's death mode — a runner-level
 kill that loses the pass/fail summary. TWO caps have moved since, both on the post-step arm:
-`test-d14-hosted-api` 20 → 40 → 50 (#10182, re-sized in #10212) and `test-track-b` 10 → 30 (the
+`test-d14-hosted-api` 20 → 40 → 50 → 70 (#10182, re-sized in #10212 and #4387) and `test-track-b` 10 → 30 (the
 same class: an `actions/setup-python cache: pip` save). ⚠ `test-record-postgres` was raised 20 → 50
 on 2026-11-05 from the first measured false-kill; #11063 then made the job restore-only and removed
 the save that raise was derived from, and the cap is **put back to 20 by this change** — see the note under the table.

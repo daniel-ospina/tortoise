@@ -49,6 +49,7 @@ Env:
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -56,6 +57,7 @@ import math
 import os
 import re
 import secrets
+import struct
 import threading
 import time
 from collections.abc import Iterable, Mapping, Sequence
@@ -345,10 +347,20 @@ def encrypt_backup(data: bytes, key: bytes | None = None) -> bytes:
 
 
 def decrypt_backup(blob: bytes, key: bytes | None = None) -> bytes:
-    """Decrypt a backup blob. Raises ValueError on tamper / wrong key / bad magic."""
+    """Decrypt a backup blob. Raises ValueError on tamper / wrong key / bad magic.
+
+    Reads BOTH the v1 single-buffer format (`TB1`) and the v2 chunked stream
+    format (`TB2`) so artifacts written before #16225 keep restoring.
+    """
+    from io import BytesIO
+
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+    if blob.startswith(_STREAM_MAGIC):
+        out = BytesIO()
+        decrypt_backup_stream(BytesIO(blob), out, key=key)
+        return out.getvalue()
     key = key or _get_backup_key()
     if not blob.startswith(_MAGIC) or len(blob) < len(_MAGIC) + _NONCE_LEN + 1:
         raise ValueError("Not a tortoise backup blob (bad magic or truncated payload)")
@@ -360,6 +372,242 @@ def decrypt_backup(blob: bytes, key: bytes | None = None) -> bytes:
         raise ValueError(
             "Backup decryption failed — file tampered or wrong TORTOISE_BACKUP_KEY"
         ) from e
+
+
+# ── v2 chunked backup stream (#16225) ────────────────────────────────────────
+#
+# #16225: AESGCM.encrypt takes the WHOLE plaintext in one call, and
+# cryptography refuses an input over 2**31 - 1 bytes with OverflowError. A
+# record dump can cross that bound, and reading/encrypting it as one buffer
+# also breaks the <64 MiB RSS target. The v2 format is an independently
+# authenticated chunk stream so encrypt and decrypt are bounded-RAM:
+#
+#   TB2 | chunk_size(u32 BE) | base_nonce(12)
+#   chunk[0] chunk[1] …   (each AES-256-GCM ciphertext || tag(16))
+#
+# Every chunk derives its nonce by XOR-ing the chunk index into the last 8
+# bytes of base_nonce, and binds its INDEX + FINAL FLAG in AAD. A truncated
+# stream therefore fails the final chunk's AAD (or its tag) instead of
+# restoring a partial dump. The chunk size is in the header so a reader never
+# has to guess the writer's chunk boundaries.
+
+_STREAM_MAGIC = b"TB2"
+_STREAM_AAD_PREFIX = b"tortoise-backup-stream-v1:"
+_STREAM_HEADER = struct.Struct(">3sI12s")
+_STREAM_HEADER_LEN = _STREAM_HEADER.size  # 19
+_MAX_CHUNK_SIZE = 64 * 1024 * 1024
+_BACKUP_CHUNK_SIZE = 4 * 1024 * 1024  # 4 MiB
+_MAX_CHUNK_INDEX = 0xFFFFFFFFFFFFFFFF
+
+
+def _chunk_nonce(base_nonce: bytes, index: int) -> bytes:
+    if index < 0 or index > _MAX_CHUNK_INDEX:
+        raise ValueError("backup chunk index out of range")
+    tail = (int.from_bytes(base_nonce[4:], "big") ^ index).to_bytes(8, "big")
+    return base_nonce[:4] + tail
+
+
+def _chunk_aad(index: int, final: bool) -> bytes:
+    return _STREAM_AAD_PREFIX + index.to_bytes(8, "big") + (b"\x01" if final else b"\x00")
+
+
+def _read_exact(reader, size: int, prefix: bytes = b"") -> bytes:
+    """Read up to `size` bytes, tolerating short reads on pipes/sockets.
+
+    Returns the bytes collected before EOF; `len(result) < size` means EOF.
+    """
+    out = bytearray(prefix)
+    while len(out) < size:
+        chunk = reader.read(size - len(out))
+        if not chunk:
+            break
+        out.extend(chunk)
+    return bytes(out)
+
+
+def encrypt_backup_stream(reader, writer, *, key: bytes | None = None,
+                          chunk_size: int = _BACKUP_CHUNK_SIZE) -> dict:
+    """Encrypt a readable binary stream into the v2 chunked format.
+
+    Peak plaintext memory is at most two `chunk_size` buffers (read-ahead so
+    the final flag is known before sealing). Returns ciphertext sha256, byte
+    count, and chunk count.
+    """
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if chunk_size < 1 or chunk_size > _MAX_CHUNK_SIZE:
+        raise ValueError(f"chunk_size must be in 1..{_MAX_CHUNK_SIZE}")
+    key = key or _get_backup_key()
+    aes = AESGCM(key)
+    base_nonce = os.urandom(_NONCE_LEN)
+    header = _STREAM_HEADER.pack(_STREAM_MAGIC, chunk_size, base_nonce)
+    writer.write(header)
+    digest = hashlib.sha256(header)
+    total_bytes = len(header)
+
+    index = 0
+    current = _read_exact(reader, chunk_size)
+    while True:
+        following = _read_exact(reader, chunk_size)
+        final = not following
+        nonce = _chunk_nonce(base_nonce, index)
+        ct = aes.encrypt(nonce, current, _chunk_aad(index, final))
+        writer.write(ct)
+        digest.update(ct)
+        total_bytes += len(ct)
+        if final:
+            break
+        current = following
+        index += 1
+        if index > _MAX_CHUNK_INDEX:
+            raise ValueError("backup too large for the v2 chunk index")
+    writer.flush()
+    return {"sha256": digest.hexdigest(), "bytes": total_bytes, "chunks": index + 1}
+
+
+def decrypt_backup_stream(reader, writer, *, key: bytes | None = None) -> None:
+    """Decrypt a v2 chunked stream to `writer`; raises ValueError on tamper."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    header = _read_exact(reader, _STREAM_HEADER_LEN)
+    if len(header) < _STREAM_HEADER_LEN:
+        raise ValueError("Not a tortoise backup blob (bad magic or truncated payload)")
+    magic, chunk_size, base_nonce = _STREAM_HEADER.unpack(header)
+    if magic != _STREAM_MAGIC:
+        raise ValueError("Not a tortoise backup stream (bad magic)")
+    if chunk_size < 1 or chunk_size > _MAX_CHUNK_SIZE:
+        raise ValueError(f"backup stream header carries an invalid chunk_size {chunk_size}")
+    key = key or _get_backup_key()
+    aes = AESGCM(key)
+
+    index = 0
+    carry = b""
+    chunk_bytes = chunk_size + 16  # AES-GCM tag
+    while True:
+        body = _read_exact(reader, chunk_bytes, prefix=carry)
+        carry = b""
+        if len(body) < chunk_bytes:
+            # EOF before a full chunk: this must be the FINAL chunk.
+            try:
+                plaintext = aes.decrypt(
+                    _chunk_nonce(base_nonce, index),
+                    body,
+                    _chunk_aad(index, True),
+                )
+            except InvalidTag as e:
+                raise ValueError(
+                    "Backup decryption failed — file tampered or wrong TORTOISE_BACKUP_KEY"
+                ) from e
+            writer.write(plaintext)
+            writer.flush()
+            return
+        peek = reader.read(1)
+        final = not peek
+        try:
+            plaintext = aes.decrypt(
+                _chunk_nonce(base_nonce, index),
+                body,
+                _chunk_aad(index, final),
+            )
+        except InvalidTag as e:
+            raise ValueError(
+                "Backup decryption failed — file tampered or wrong TORTOISE_BACKUP_KEY"
+            ) from e
+        writer.write(plaintext)
+        if final:
+            writer.flush()
+            return
+        carry = peek
+        index += 1
+        if index > _MAX_CHUNK_INDEX:
+            raise ValueError("backup stream exceeds the v2 chunk index bound")
+
+
+def encrypt_backup_file(src_path: str | os.PathLike[str],
+                        dst_path: str | os.PathLike[str],
+                        *, key: bytes | None = None,
+                        chunk_size: int = _BACKUP_CHUNK_SIZE) -> dict:
+    """Encrypt a file on disk into the v2 chunked format, bounded-RAM."""
+    with open(src_path, "rb") as src, open(dst_path, "wb") as dst:
+        return encrypt_backup_stream(src, dst, key=key, chunk_size=chunk_size)
+
+
+def _validate_stream_header(path: str | os.PathLike[str]) -> None:
+    with open(path, "rb") as fh:
+        header = _read_exact(fh, _STREAM_HEADER_LEN)
+    if len(header) < _STREAM_HEADER_LEN:
+        raise ValueError("Not a tortoise backup blob (bad magic or truncated payload)")
+    magic, _chunk_size, _nonce = _STREAM_HEADER.unpack(header)
+    if magic != _STREAM_MAGIC:
+        raise ValueError("Not a tortoise backup stream (bad magic)")
+
+
+def decrypt_backup_stream_with_rotation(
+    src_path: str | os.PathLike[str],
+    dst_path: str | os.PathLike[str],
+    *,
+    key: bytes | None = None,
+) -> None:
+    """Decrypt a v2 file with the candidate rotation chain, bounded-RAM.
+
+    The rotation rule is the same one :func:`decrypt_backup_with_rotation`
+    defines: the explicit key first, then the configured candidate chain. The
+    plaintext lands at `dst_path` only after one candidate authenticated it —
+    a failed candidate leaves no partial output behind.
+    """
+    import tempfile
+
+    _validate_stream_header(src_path)
+    candidates = _decrypt_candidate_keys(key)
+    if not candidates:
+        raise ValueError("Backup decryption failed — no decrypt key available")
+    dst = os.fspath(dst_path)
+    parent = os.path.dirname(dst) or "."
+    os.makedirs(parent, exist_ok=True)
+    last: ValueError | None = None
+    for candidate in candidates:
+        fd, tmp = tempfile.mkstemp(prefix=".backup-dec-", dir=parent)
+        os.close(fd)
+        try:
+            with open(src_path, "rb") as src, open(tmp, "wb") as out:
+                decrypt_backup_stream(src, out, key=candidate)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, dst)
+            return
+        except ValueError as e:
+            last = e
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+    raise last if last is not None else ValueError(
+        "Backup decryption failed — no decrypt key available"
+    )
+
+
+def storage_upload_from_path(storage, key: str, path: str | os.PathLike[str],
+                             content_type: str | None = None) -> None:
+    """Upload a file, using the store's streaming uploader when it has one."""
+    upload_file = getattr(storage, "upload_file", None)
+    if callable(upload_file):
+        upload_file(key, path, content_type)
+        return
+    with open(path, "rb") as fh:
+        storage.upload(key, fh.read(), content_type)
+
+
+def storage_download_to_path(storage, key: str,
+                             path: str | os.PathLike[str]) -> None:
+    """Download an object to a file, streaming when the store supports it."""
+    download_file = getattr(storage, "download_to_file", None)
+    if callable(download_file):
+        download_file(key, path)
+        return
+    with open(path, "wb") as fh:
+        fh.write(storage.download(key))
 
 
 # ── logical graph dump / restore ─────────────────────────────────────────────
@@ -2069,6 +2317,39 @@ class R2Storage:
         except Exception as e:
             raise StorageUnavailable(f"R2 upload failed for {key}: {e}") from e
 
+    def upload_file(self, key: str, path: str | os.PathLike[str],
+                    content_type: str | None = None) -> None:
+        """Stream a file to R2 with multipart transfer — bounded RAM (#16225)."""
+        s3 = self._s3()
+        extra = {"ContentType": content_type} if content_type else None
+        try:
+            kwargs = {"ExtraArgs": extra} if extra else {}
+            s3.upload_file(os.fspath(path), self._bucket, key, **kwargs)
+        except Exception as e:
+            raise StorageUnavailable(f"R2 upload failed for {key}: {e}") from e
+
+    def download_to_file(self, key: str, path: str | os.PathLike[str]) -> None:
+        """Stream an R2 object to a file in bounded chunks (#16225)."""
+        s3 = self._s3()
+        try:
+            resp = s3.get_object(Bucket=self._bucket, Key=key)
+            body = resp["Body"]
+            try:
+                with open(path, "wb") as fh:
+                    while True:
+                        chunk = body.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+            finally:
+                close = getattr(body, "close", None)
+                if callable(close):
+                    close()
+        except Exception as e:
+            if _is_no_such_key_error(e):
+                raise KeyError(key) from e
+            raise StorageUnavailable(f"R2 download failed for {key}: {e}") from e
+
     def create_if_not_exists(self, key: str, data: bytes) -> bool:
         """Create ``key`` ONLY if it does not exist (S3 ``IfNoneMatch='*'``).
 
@@ -2179,6 +2460,15 @@ class MemoryStorage:
         if key not in self._objects:
             raise KeyError(f"object not found: {key}")
         return self._objects[key]
+
+    def upload_file(self, key: str, path: str | os.PathLike[str],
+                    content_type: str | None = None) -> None:
+        with open(path, "rb") as fh:
+            self._objects[key] = fh.read()
+
+    def download_to_file(self, key: str, path: str | os.PathLike[str]) -> None:
+        with open(path, "wb") as fh:
+            fh.write(self.download(key))
 
     def list(self, prefix: str) -> list[str]:
         return sorted(k for k in self._objects if k.startswith(prefix))

@@ -2279,3 +2279,744 @@ export function layoutEntityNeighborhood({ entity, nodes = [], edges = [], showF
     focalIds: [focusId],
   }
 }
+
+function elbowH(x1, y1, x2, y2, radius = 10) {
+  const mx = Math.round((x1 + x2) / 2)
+  const dy = y2 - y1
+  if (Math.abs(dy) < 2) {
+    const seg = [{ x: x1, y: y1 }, { x: x2, y: y2 }]
+    return { d: `M ${x1} ${y1} L ${x2} ${y2}`, segs: [seg], pillX: mx, pillY: y1 }
+  }
+  const r = Math.min(radius, Math.abs(dy) / 2, Math.abs(x2 - x1) / 2)
+  const sy = Math.sign(dy)
+  const sx = x2 >= x1 ? 1 : -1
+  const d = [
+    `M ${x1} ${y1}`,
+    `L ${mx - sx * r} ${y1}`,
+    `Q ${mx} ${y1} ${mx} ${y1 + sy * r}`,
+    `L ${mx} ${y2 - sy * r}`,
+    `Q ${mx} ${y2} ${mx + sx * r} ${y2}`,
+    `L ${x2} ${y2}`,
+  ].join(' ')
+  return {
+    d,
+    segs: [[{ x: x1, y: y1 }, { x: mx, y: y1 }, { x: mx, y: y2 }, { x: x2, y: y2 }]],
+    pillX: mx,
+    pillY: Math.round((y1 + y2) / 2),
+  }
+}
+
+function elbowV(x1, y1, x2, y2, radius = 10) {
+  const my = Math.round((y1 + y2) / 2)
+  const dx = x2 - x1
+  if (Math.abs(dx) < 2) {
+    const seg = [{ x: x1, y: y1 }, { x: x2, y: y2 }]
+    return { d: `M ${x1} ${y1} L ${x2} ${y2}`, segs: [seg], pillX: x1, pillY: my }
+  }
+  const r = Math.min(radius, Math.abs(dx) / 2, Math.abs(y2 - y1) / 2)
+  const sx = Math.sign(dx)
+  const sy = y2 >= y1 ? 1 : -1
+  const d = [
+    `M ${x1} ${y1}`,
+    `L ${x1} ${my - sy * r}`,
+    `Q ${x1} ${my} ${x1 + sx * r} ${my}`,
+    `L ${x2 - sx * r} ${my}`,
+    `Q ${x2} ${my} ${x2} ${my + sy * r}`,
+    `L ${x2} ${y2}`,
+  ].join(' ')
+  return {
+    d,
+    segs: [[{ x: x1, y: y1 }, { x: x1, y: my }, { x: x2, y: my }, { x: x2, y: y2 }]],
+    pillX: Math.round((x1 + x2) / 2),
+    pillY: my,
+  }
+}
+
+function bezierH(x1, y1, x2, y2) {
+  const span = Math.max(40, Math.abs(x2 - x1) * 0.48)
+  const c1x = x2 >= x1 ? x1 + span : x1 - span
+  const c2x = x2 >= x1 ? x2 - span : x2 + span
+  const d = `M ${x1} ${y1} C ${Math.round(c1x)} ${y1}, ${Math.round(c2x)} ${y2}, ${x2} ${y2}`
+  const segs = [[
+    { x: x1, y: y1 },
+    { x: Math.round(x1 + (x2 - x1) * 0.25), y: Math.round(y1 + (y2 - y1) * 0.15) },
+    { x: Math.round((x1 + x2) / 2), y: Math.round((y1 + y2) / 2) },
+    { x: Math.round(x1 + (x2 - x1) * 0.75), y: Math.round(y1 + (y2 - y1) * 0.85) },
+    { x: x2, y: y2 },
+  ]]
+  return { d, segs, pillX: Math.round((x1 + x2) / 2), pillY: Math.round((y1 + y2) / 2) }
+}
+
+function orientGoalEdge(edge) {
+  const rev = CHILD_TO_PARENT_PREDS.has(edge?.predicate) || CHILD_TO_PARENT_PREDS.has(edge?.mechanism)
+  const dirRev = edge?.direction === '<-'
+  const flip = rev !== dirRev
+  return {
+    flowFrom: flip ? edge.to_id : edge.from_id,
+    flowTo: flip ? edge.from_id : edge.to_id,
+  }
+}
+
+function goalMindMapNodeSize(goal, zoomMode = 'Balanced') {
+  const w = zoomMode === 'Overview' ? 228 : 252
+  const titleLines = estimateTitleLines(goal?.title, zoomMode === 'Overview' ? 22 : 24)
+  const hasOwners = Array.isArray(goal?.owners) && goal.owners.length > 0
+  const hasCounts = Number(goal?.open_work_count || 0) > 0 || Number(goal?.closed_work_count || 0) > 0
+  const base = zoomMode === 'Overview' ? 70 : 84
+  return {
+    w,
+    h: base + titleLines * 18 + (hasOwners ? 24 : 18) + (hasCounts ? 20 : 0),
+  }
+}
+
+function personCardSize(person) {
+  const lines = estimateTitleLines(person?.title, 23)
+  const agentCount = Array.isArray(person?.delegated_agents) ? person.delegated_agents.length : 0
+  const agentRows = agentCount > 0 ? Math.min(3, Math.ceil(agentCount / 2)) : 0
+  const hasOrg = (Array.isArray(person?.roles) && person.roles.length > 0) || (Array.isArray(person?.teams) && person.teams.length > 0)
+  return {
+    w: 248,
+    h: 84 + lines * 18 + (hasOrg ? 18 : 0) + (agentRows > 0 ? 22 + agentRows * 22 : 0),
+  }
+}
+
+/**
+ * Left -> Right People -> Goals Graph layout:
+ * - Lane 0: People & Teams (+ anchored dashed Unowned gap node when unownedGoalIds.length > 0)
+ * - Lane 1: Primary Goals
+ * - Lane 2+: Sub-Goals ordered by DAG depth
+ */
+export function layoutPeopleGoalsGraph({
+  people = [],
+  goals = [],
+  ownershipEdges = [],
+  goalEdges = [],
+  unownedGoalIds = [],
+  orientation = 'lr',
+} = {}) {
+  void orientation
+  const validPeople = (people || []).filter((p) => p?.id)
+  const validGoals = (goals || []).filter((g) => g?.id)
+  const unownedList = [...new Set((unownedGoalIds || []).filter((id) => validGoals.some((g) => g.id === id)))]
+  const hasUnowned = unownedList.length > 0
+  const peopleIds = new Set(validPeople.map((p) => p.id))
+  const goalIds = new Set(validGoals.map((g) => g.id))
+
+  if (!validPeople.length && !validGoals.length) {
+    return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 220, focalIds: [], lanes: [] }
+  }
+
+  // Orient goal hierarchy edges parent -> child and break cycles.
+  const rawGoalHier = (goalEdges || [])
+    .filter((e) => e?.from_id && e?.to_id && goalIds.has(e.from_id) && goalIds.has(e.to_id) && e.from_id !== e.to_id)
+    .map((e) => ({ ...e, ...orientGoalEdge(e) }))
+  const acyclicGoalEdges = breakCycles(validGoals.map((g) => g.id), [...goalIds], rawGoalHier)
+
+  const inDeg = new Map(validGoals.map((g) => [g.id, 0]))
+  for (const e of acyclicGoalEdges) {
+    if (!e.isBackEdge) inDeg.set(e.flowTo, (inDeg.get(e.flowTo) || 0) + 1)
+  }
+  const goalDepth = new Map(validGoals.map((g) => [g.id, 0]))
+  for (let pass = 0; pass < validGoals.length; pass += 1) {
+    let changed = false
+    for (const e of acyclicGoalEdges) {
+      if (e.isBackEdge) continue
+      const nextD = (goalDepth.get(e.flowFrom) ?? 0) + 1
+      if (nextD > (goalDepth.get(e.flowTo) ?? 0)) {
+        goalDepth.set(e.flowTo, nextD)
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+
+  const lanesMap = new Map()
+  const addToLane = (laneIdx, node) => {
+    if (!lanesMap.has(laneIdx)) lanesMap.set(laneIdx, [])
+    lanesMap.get(laneIdx).push(node)
+  }
+
+  for (const p of validPeople) {
+    addToLane(0, { ...p, nodeKind: 'person', lane: 0, ...personCardSize(p) })
+  }
+  if (hasUnowned) {
+    addToLane(0, {
+      id: '__unowned__',
+      title: 'Unowned',
+      isUnownedGap: true,
+      unowned_count: unownedList.length,
+      nodeKind: 'unowned',
+      lane: 0,
+      w: 248,
+      h: 92,
+    })
+  }
+  for (const g of validGoals) {
+    const rawDepth = goalDepth.get(g.id) ?? 0
+    const laneIdx = Math.min(2, 1 + rawDepth)
+    addToLane(laneIdx, { ...g, nodeKind: 'goal', lane: laneIdx, goalDepth: rawDepth, ...goalMindMapNodeSize(g, 'Balanced') })
+  }
+
+  const activeLaneIndices = [...lanesMap.keys()].sort((a, b) => a - b)
+  const allEdgesRaw = []
+  for (const oe of ownershipEdges || []) {
+    if (oe?.from_id && oe?.to_id && peopleIds.has(oe.from_id) && goalIds.has(oe.to_id)) {
+      allEdgesRaw.push({
+        ...oe,
+        id: String(oe.id || oe.operator_id || `${oe.from_id}:ownedBy:${oe.to_id}`),
+        _key: String(oe.id || oe.operator_id || `${oe.from_id}:ownedBy:${oe.to_id}`),
+        from_id: oe.from_id,
+        to_id: oe.to_id,
+        edge_class: 'structural',
+        tone: 'cyan',
+        isOwnershipEdge: true,
+      })
+    }
+  }
+  if (hasUnowned) {
+    for (const gid of unownedList) {
+      const key = `__unowned__:${gid}`
+      allEdgesRaw.push({
+        id: key,
+        _key: key,
+        from_id: '__unowned__',
+        to_id: gid,
+        predicate: 'unowned',
+        display_label: 'Unowned',
+        edge_class: 'structural',
+        tone: 'warn',
+        isUnownedEdge: true,
+      })
+    }
+  }
+  for (const ge of acyclicGoalEdges) {
+    const key = edgeKeyOf(ge)
+    allEdgesRaw.push({
+      ...ge,
+      id: key,
+      _key: key,
+      from_id: ge.flowFrom,
+      to_id: ge.flowTo,
+      edge_class: 'structural',
+      tone: ge.isBackEdge ? 'warn' : 'slate',
+    })
+  }
+
+  // 2-pass barycenter crossing reduction (keeping __unowned__ anchored at bottom of lane 0)
+  const orderPos = () => {
+    const pos = new Map()
+    for (const lIdx of activeLaneIndices) {
+      (lanesMap.get(lIdx) || []).forEach((n, i) => pos.set(n.id, i))
+    }
+    return pos
+  }
+  const adjUndir = new Map()
+  for (const lIdx of activeLaneIndices) {
+    for (const n of lanesMap.get(lIdx) || []) adjUndir.set(n.id, [])
+  }
+  for (const e of allEdgesRaw) {
+    adjUndir.get(e.from_id)?.push(e.to_id)
+    adjUndir.get(e.to_id)?.push(e.from_id)
+  }
+  for (let pass = 0; pass < 2; pass += 1) {
+    const sweep = pass % 2 === 0 ? activeLaneIndices : [...activeLaneIndices].reverse()
+    const pos = orderPos()
+    for (const lIdx of sweep) {
+      const arr = lanesMap.get(lIdx) || []
+      arr.sort((a, b) => {
+        if (a.isUnownedGap) return 1
+        if (b.isUnownedGap) return -1
+        if (lIdx === 2 && (a.goalDepth ?? 0) !== (b.goalDepth ?? 0)) {
+          return (a.goalDepth ?? 0) - (b.goalDepth ?? 0)
+        }
+        const nbA = (adjUndir.get(a.id) || []).map((id) => pos.get(id)).filter((v) => typeof v === 'number')
+        const nbB = (adjUndir.get(b.id) || []).map((id) => pos.get(id)).filter((v) => typeof v === 'number')
+        const avgA = nbA.length ? nbA.reduce((s, v) => s + v, 0) / nbA.length : pos.get(a.id) ?? 0
+        const avgB = nbB.length ? nbB.reduce((s, v) => s + v, 0) / nbB.length : pos.get(b.id) ?? 0
+        if (avgA !== avgB) return avgA - avgB
+        if ((a.goalDepth ?? 0) !== (b.goalDepth ?? 0)) return (a.goalDepth ?? 0) - (b.goalDepth ?? 0)
+        return String(a.title || a.id).localeCompare(String(b.title || b.id))
+      })
+    }
+  }
+
+  const LANE_GAP = 104
+  const NODE_GAP_Y = 22
+  const TOP_PAD = 64
+  const lanes = []
+  const placedMap = new Map()
+  const outNodes = []
+  let xCursor = PAD
+  let maxColH = 220
+
+  for (const lIdx of activeLaneIndices) {
+    const arr = lanesMap.get(lIdx) || []
+    const colW = Math.max(248, ...arr.map((n) => n.w))
+    const colH = arr.reduce((s, n) => s + n.h, 0) + NODE_GAP_Y * Math.max(0, arr.length - 1)
+    maxColH = Math.max(maxColH, colH)
+    lanes.push({
+      index: lIdx,
+      label: lIdx === 0 ? 'People & Teams' : lIdx === 1 ? 'Primary Goals' : 'Sub-Goals',
+      x: Math.round(xCursor),
+      width: colW,
+    })
+    let yCursor = TOP_PAD
+    for (const n of arr) {
+      const node = {
+        ...n,
+        x: Math.round(xCursor),
+        y: Math.round(yCursor),
+        cx: Math.round(xCursor + n.w / 2),
+        cy: Math.round(yCursor + n.h / 2),
+        bottom: Math.round(yCursor + n.h),
+      }
+      placedMap.set(node.id, node)
+      outNodes.push(node)
+      yCursor += node.h + NODE_GAP_Y
+    }
+    xCursor += colW + LANE_GAP
+  }
+
+  const routedEdges = []
+  let maxArcX = 0
+  for (const e of allEdgesRaw) {
+    const src = placedMap.get(e.from_id)
+    const tgt = placedMap.get(e.to_id)
+    if (!src || !tgt) continue
+    const sameOrBack = src.lane >= tgt.lane
+    const x1 = sameOrBack ? src.x + src.w : src.x + src.w
+    const y1 = src.y + Math.round(src.h / 2)
+    const x2 = sameOrBack ? tgt.x + tgt.w : tgt.x - ARROW_GAP
+    const y2 = tgt.y + Math.round(tgt.h / 2)
+    let geom
+    if (sameOrBack) {
+      const arcX = Math.max(src.x + src.w, tgt.x + tgt.w) + 46
+      maxArcX = Math.max(maxArcX, arcX)
+      const d = `M ${x1} ${y1} C ${arcX} ${y1}, ${arcX} ${y2}, ${x2} ${y2}`
+      geom = { d, segs: [[{ x: x1, y: y1 }, { x: arcX, y: Math.round((y1 + y2) / 2) }, { x: x2, y: y2 }]], pillX: arcX, pillY: Math.round((y1 + y2) / 2) }
+    } else {
+      geom = bezierH(x1, y1, x2, y2)
+    }
+    routedEdges.push({
+      ...e,
+      ...geom,
+      direction: e.direction || '->',
+    })
+  }
+
+  const width = Math.ceil(Math.max(xCursor - LANE_GAP + PAD, maxArcX + PAD, 360))
+  const height = Math.ceil(Math.max(TOP_PAD + maxColH + PAD, 260))
+  return {
+    nodes: outNodes,
+    stubs: [],
+    mitigations: [],
+    edges: routedEdges,
+    width,
+    height,
+    focalIds: outNodes.filter((n) => n.lane <= 1).map((n) => n.id),
+    lanes,
+  }
+}
+
+/**
+ * Reingold-Tilford bottom-up tidy Org-Chart (↓) layout for the Goal Mind Map overview.
+ * Preserves all DAG/cross-links while placing nodes cleanly with stepped rounded-elbow connectors.
+ */
+export function layoutGoalMindMapOrg({
+  goals = [],
+  edges = [],
+  zoomMode = 'Balanced',
+} = {}) {
+  const validGoals = (goals || []).filter((g) => g?.id)
+  if (!validGoals.length) {
+    return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 220, focalIds: [] }
+  }
+  const goalMap = new Map(validGoals.map((g) => [g.id, { ...g, ...goalMindMapNodeSize(g, zoomMode) }]))
+  const goalIds = [...goalMap.keys()]
+  const goalIdSet = new Set(goalIds)
+
+  const oriented = (edges || [])
+    .filter((e) => e?.from_id && e?.to_id && goalIdSet.has(e.from_id) && goalIdSet.has(e.to_id) && e.from_id !== e.to_id)
+    .map((e) => ({ ...e, ...orientGoalEdge(e) }))
+  const acyclic = breakCycles(goalIds, goalIds, oriented)
+
+  const connectedSet = new Set()
+  const childrenByParent = new Map(goalIds.map((id) => [id, []]))
+  const primaryParent = new Map()
+  const treeEdgeKeys = new Set()
+
+  for (const e of acyclic) {
+    connectedSet.add(e.flowFrom)
+    connectedSet.add(e.flowTo)
+    if (e.isBackEdge) continue
+    if (!primaryParent.has(e.flowTo)) {
+      primaryParent.set(e.flowTo, e.flowFrom)
+      childrenByParent.get(e.flowFrom).push(e.flowTo)
+      treeEdgeKeys.add(edgeKeyOf(e))
+    }
+  }
+
+  const connectedIds = goalIds.filter((id) => connectedSet.has(id))
+  const standaloneIds = goalIds.filter((id) => !connectedSet.has(id))
+  const roots = connectedIds.filter((id) => !primaryParent.has(id))
+  if (connectedIds.length > 0 && roots.length === 0) roots.push(connectedIds[0])
+
+  const SIB_GAP = 28
+  const LEVEL_GAP = 64
+  const subtreeWidth = new Map()
+  const visitedW = new Set()
+  const measureSubtree = (id) => {
+    if (visitedW.has(id)) return goalMap.get(id).w
+    visitedW.add(id)
+    const node = goalMap.get(id)
+    const kids = childrenByParent.get(id) || []
+    if (!kids.length) {
+      subtreeWidth.set(id, node.w)
+      return node.w
+    }
+    const kidsW = kids.reduce((s, cid) => s + measureSubtree(cid), 0) + SIB_GAP * Math.max(0, kids.length - 1)
+    const total = Math.max(node.w, kidsW)
+    subtreeWidth.set(id, total)
+    return total
+  }
+  for (const r of roots) measureSubtree(r)
+
+  const tierHeight = new Map()
+  const nodeTier = new Map()
+  const markTier = (id, t, seen = new Set()) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    nodeTier.set(id, Math.max(nodeTier.get(id) ?? 0, t))
+    const cur = goalMap.get(id)
+    tierHeight.set(t, Math.max(tierHeight.get(t) ?? 0, cur.h))
+    for (const cid of childrenByParent.get(id) || []) markTier(cid, t + 1, seen)
+  }
+  for (const r of roots) markTier(r, 0)
+
+  const maxTier = nodeTier.size ? Math.max(...nodeTier.values()) : -1
+  const tierY = new Map()
+  let yAccum = PAD
+  for (let t = 0; t <= maxTier; t += 1) {
+    tierY.set(t, yAccum)
+    yAccum += (tierHeight.get(t) ?? 110) + LEVEL_GAP
+  }
+
+  const placedMap = new Map()
+  const outNodes = []
+  const placeTree = (id, leftX, depth, seen = new Set()) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    const node = goalMap.get(id)
+    const sw = subtreeWidth.get(id) ?? node.w
+    const kids = (childrenByParent.get(id) || []).filter((cid) => !seen.has(cid))
+    const x = Math.round(leftX + (sw - node.w) / 2)
+    const y = Math.round(tierY.get(depth) ?? PAD)
+    const placed = { ...node, tier: depth, x, y, cx: x + node.w / 2, bottom: y + node.h }
+    placedMap.set(id, placed)
+    outNodes.push(placed)
+
+    if (kids.length) {
+      const kidsTotalW = kids.reduce((s, cid) => s + (subtreeWidth.get(cid) ?? goalMap.get(cid).w), 0) + SIB_GAP * (kids.length - 1)
+      let childX = leftX + (sw - kidsTotalW) / 2
+      for (const cid of kids) {
+        const cw = subtreeWidth.get(cid) ?? goalMap.get(cid).w
+        placeTree(cid, childX, depth + 1, seen)
+        childX += cw + SIB_GAP
+      }
+    }
+  }
+
+  const FOREST_GAP = 56
+  let rootX = PAD
+  for (const r of roots) {
+    placeTree(r, rootX, 0)
+    rootX += (subtreeWidth.get(r) ?? goalMap.get(r).w) + FOREST_GAP
+  }
+  const treeWidth = roots.length ? rootX - FOREST_GAP + PAD : 0
+  const treeBottom = maxTier >= 0 ? yAccum - LEVEL_GAP : PAD
+
+  // Place standalone goals in a centered grid row below the connected forest.
+  let finalWidth = Math.max(treeWidth, 320)
+  let standaloneBottom = treeBottom
+  if (standaloneIds.length > 0) {
+    const sampleW = Math.max(...standaloneIds.map((id) => goalMap.get(id).w))
+    const targetW = Math.max(finalWidth, 1080)
+    const cols = Math.min(4, Math.max(1, Math.floor((targetW - PAD * 2 + GAP_X) / (sampleW + GAP_X))), standaloneIds.length)
+    let sy = roots.length ? treeBottom + 44 : PAD
+    for (let i = 0; i < standaloneIds.length; i += cols) {
+      const slice = standaloneIds.slice(i, i + cols).map((id) => goalMap.get(id))
+      const rowW = slice.reduce((s, n) => s + n.w, 0) + GAP_X * Math.max(0, slice.length - 1)
+      const rowH = Math.max(...slice.map((n) => n.h))
+      finalWidth = Math.max(finalWidth, rowW + PAD * 2)
+      let sx = Math.max(PAD, Math.round((finalWidth - rowW) / 2))
+      for (const n of slice) {
+        const placed = { ...n, tier: Math.max(0, maxTier + 1), x: Math.round(sx), y: Math.round(sy), cx: Math.round(sx + n.w / 2), bottom: Math.round(sy + n.h) }
+        placedMap.set(placed.id, placed)
+        outNodes.push(placed)
+        sx += n.w + GAP_X
+      }
+      sy += rowH + 24
+    }
+    standaloneBottom = sy - 24
+  }
+
+  // Center tree forest if standalone row is wider
+  if (treeWidth > 0 && finalWidth > treeWidth) {
+    const dx = Math.round((finalWidth - treeWidth) / 2)
+    for (const n of outNodes) {
+      if (connectedSet.has(n.id)) {
+        n.x += dx
+        n.cx += dx
+      }
+    }
+  }
+
+  const routedEdges = []
+  for (const e of acyclic) {
+    const src = placedMap.get(e.flowFrom)
+    const tgt = placedMap.get(e.flowTo)
+    if (!src || !tgt) continue
+    const key = edgeKeyOf(e)
+    const isTree = treeEdgeKeys.has(key) && !e.isBackEdge
+    const x1 = Math.round(src.x + src.w / 2)
+    const y1 = src.y + src.h
+    const x2 = Math.round(tgt.x + tgt.w / 2)
+    const y2 = tgt.y - ARROW_GAP
+    const geom = isTree
+      ? elbowV(x1, y1, x2, y2, 10)
+      : bezierH(
+          src.x + src.w,
+          Math.round(src.y + src.h / 2),
+          tgt.x + tgt.w,
+          Math.round(tgt.y + tgt.h / 2),
+        )
+    routedEdges.push({
+      ...e,
+      id: key,
+      _key: key,
+      from_id: e.flowFrom,
+      to_id: e.flowTo,
+      edge_class: 'structural',
+      tone: e.isBackEdge ? 'warn' : 'slate',
+      direction: e.direction || '->',
+      ...geom,
+    })
+  }
+
+  return {
+    nodes: outNodes,
+    stubs: [],
+    mitigations: [],
+    edges: routedEdges,
+    width: Math.ceil(finalWidth),
+    height: Math.ceil(Math.max(standaloneBottom + PAD, 240)),
+    focalIds: roots.length ? roots : outNodes.slice(0, 3).map((n) => n.id),
+  }
+}
+
+/**
+ * Left -> Right Person Focus Mind Map:
+ * Column 0: focal Person root
+ * Column 1: Owned Goals, Direct Work Items, Delegated AI Agents
+ * Column 2: Sub-Goals & Open Work Items under each Goal, active work under each Agent
+ */
+export function layoutPersonFocusMindMap({
+  person = null,
+  ownedGoals = [],
+  directWorkItems = [],
+  delegatedAgents = [],
+} = {}) {
+  if (!person?.id) {
+    return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 220, focalIds: [] }
+  }
+  const COL0_X = PAD
+  const COL1_X = COL0_X + 276 + 92
+  const COL2_X = COL1_X + 252 + 92
+  const GAP_Y = 18
+  const GROUP_GAP = 30
+
+  const outNodes = []
+  const routedEdges = []
+  const placedById = new Map()
+  const seenEdgeKeys = new Set()
+  const deferredEdges = []
+  let maxArcX = 0
+  const col1Ids = new Set([
+    person.id,
+    ...(ownedGoals || []).map((g) => g?.id),
+    ...(directWorkItems || []).map((w) => w?.id),
+    ...(delegatedAgents || []).map((a) => a?.id),
+  ].filter(Boolean))
+  const leafSize = (title) => ({ w: 236, h: 68 + estimateTitleLines(title, 24) * 17 })
+
+  let col1Y = PAD
+  let col2Y = PAD
+  const branchCenters = []
+
+  const addBranch = (col1Item, children = [], edgeTone = 'cyan', edgeLabel = '') => {
+    if (!col1Item?.id || placedById.has(col1Item.id)) return
+    const childStartY = col2Y
+    const placedChildren = []
+    const childSeen = new Set()
+    for (const ch of children) {
+      if (!ch?.id || ch.id === person.id || ch.id === col1Item.id || childSeen.has(ch.id)) continue
+      childSeen.add(ch.id)
+      if (col1Ids.has(ch.id) || placedById.has(ch.id)) {
+        deferredEdges.push({ from_id: col1Item.id, to_id: ch.id, isSubGoal: Boolean(ch.isSubGoal) })
+        continue
+      }
+      const sz = ch.isSubGoal ? goalMindMapNodeSize(ch, 'Overview') : leafSize(ch.title)
+      const cNode = {
+        ...ch,
+        x: COL2_X,
+        y: Math.round(col2Y),
+        w: sz.w,
+        h: sz.h,
+        cx: COL2_X + sz.w / 2,
+        bottom: Math.round(col2Y + sz.h),
+      }
+      outNodes.push(cNode)
+      placedById.set(cNode.id, cNode)
+      placedChildren.push(cNode)
+      col2Y += sz.h + GAP_Y
+    }
+    const childEndY = placedChildren.length ? col2Y - GAP_Y : childStartY
+    const childMidY = placedChildren.length ? (childStartY + childEndY) / 2 : col1Y + col1Item.h / 2
+    const y = Math.round(Math.max(col1Y, childMidY - col1Item.h / 2))
+    const pNode = {
+      ...col1Item,
+      x: COL1_X,
+      y,
+      cx: COL1_X + col1Item.w / 2,
+      bottom: y + col1Item.h,
+    }
+    outNodes.push(pNode)
+    placedById.set(pNode.id, pNode)
+    branchCenters.push({ node: pNode, tone: edgeTone, label: edgeLabel })
+
+    for (const cNode of placedChildren) {
+      const geom = elbowH(pNode.x + pNode.w, pNode.y + Math.round(pNode.h / 2), cNode.x - ARROW_GAP, cNode.y + Math.round(cNode.h / 2), 10)
+      const key = `${pNode.id}->${cNode.id}`
+      seenEdgeKeys.add(key)
+      routedEdges.push({
+        id: key,
+        _key: key,
+        from_id: pNode.id,
+        to_id: cNode.id,
+        predicate: cNode.isSubGoal ? 'hasPart' : 'assignedTo',
+        display_label: cNode.isSubGoal ? 'Sub-goal' : 'Open work',
+        edge_class: 'structural',
+        tone: cNode.isSubGoal ? 'slate' : 'cyan',
+        direction: '->',
+        ...geom,
+      })
+    }
+    const blockBottom = Math.max(pNode.bottom, childEndY)
+    col1Y = blockBottom + GROUP_GAP
+    col2Y = blockBottom + GROUP_GAP
+  }
+
+  for (const g of ownedGoals || []) {
+    if (!g?.id) continue
+    const kids = [
+      ...((g.sub_goals || []).filter((sg) => sg?.id).map((sg) => ({ ...sg, nodeKind: 'goal', isSubGoal: true }))),
+      ...((g.open_work_items || []).filter((wi) => wi?.id).map((wi) => ({ ...wi, nodeKind: 'work', isWorkLeaf: true }))),
+    ]
+    addBranch({ ...g, nodeKind: 'goal', isFocusGoal: true, ...goalMindMapNodeSize(g, 'Balanced') }, kids, 'cyan', 'Owns')
+  }
+
+  for (const wi of directWorkItems || []) {
+    if (!wi?.id) continue
+    addBranch({ ...wi, nodeKind: 'work', isDirectWork: true, ...leafSize(wi.title), w: 252 }, [], 'slate', 'Direct work')
+  }
+
+  for (const ag of delegatedAgents || []) {
+    if (!ag?.id) continue
+    const activeWork = (ag.active_work_items || []).filter((wi) => wi?.id).map((wi) => ({ ...wi, nodeKind: 'work', isWorkLeaf: true }))
+    const sz = { w: 252, h: 74 + estimateTitleLines(ag.title, 23) * 18 }
+    addBranch({ ...ag, nodeKind: 'agent', isAgentNode: true, ...sz }, activeWork, 'warn', 'Delegates to')
+  }
+
+  const rootSz = { w: 276, h: 108 + estimateTitleLines(person.title, 24) * 20 }
+  const maxContentY = outNodes.length ? Math.max(...outNodes.map((n) => n.bottom)) : PAD + rootSz.h
+  const rootY = Math.round(Math.max(PAD, (PAD + maxContentY - rootSz.h) / 2))
+  const rootNode = {
+    ...person,
+    nodeKind: 'person',
+    isPersonRoot: true,
+    x: COL0_X,
+    y: rootY,
+    w: rootSz.w,
+    h: rootSz.h,
+    cx: COL0_X + rootSz.w / 2,
+    bottom: rootY + rootSz.h,
+  }
+  outNodes.unshift(rootNode)
+  placedById.set(rootNode.id, rootNode)
+
+  for (const { node, tone, label } of branchCenters) {
+    const geom = elbowH(rootNode.x + rootNode.w, rootNode.y + Math.round(rootNode.h / 2), node.x - ARROW_GAP, node.y + Math.round(node.h / 2), 10)
+    const key = `${rootNode.id}->${node.id}`
+    seenEdgeKeys.add(key)
+    routedEdges.push({
+      id: key,
+      _key: key,
+      from_id: rootNode.id,
+      to_id: node.id,
+      predicate: node.isAgentNode ? 'managedBy' : 'ownedBy',
+      display_label: label,
+      edge_class: 'structural',
+      tone,
+      direction: '->',
+      ...geom,
+    })
+  }
+
+  for (const de of deferredEdges) {
+    const src = placedById.get(de.from_id)
+    const tgt = placedById.get(de.to_id)
+    const key = `${de.from_id}->${de.to_id}`
+    if (!src || !tgt || seenEdgeKeys.has(key)) continue
+    seenEdgeKeys.add(key)
+    let geom
+    if (src.x === tgt.x) {
+      const sx = src.x + src.w
+      const sy = src.y + Math.round(src.h / 2)
+      const tx = tgt.x + tgt.w + ARROW_GAP
+      const ty = tgt.y + Math.round(tgt.h / 2)
+      const ax = Math.max(sx, tx) + 28
+      maxArcX = Math.max(maxArcX, ax + 24)
+      geom = {
+        d: `M ${sx} ${sy} C ${ax} ${sy}, ${ax} ${ty}, ${tx} ${ty}`,
+        pillX: ax + 4,
+        pillY: Math.round((sy + ty) / 2),
+      }
+    } else {
+      geom = elbowH(src.x + src.w, src.y + Math.round(src.h / 2), tgt.x - ARROW_GAP, tgt.y + Math.round(tgt.h / 2), 10)
+    }
+    routedEdges.push({
+      id: key,
+      _key: key,
+      from_id: de.from_id,
+      to_id: de.to_id,
+      predicate: de.isSubGoal ? 'hasPart' : 'assignedTo',
+      display_label: de.isSubGoal ? 'Sub-goal' : 'Open work',
+      edge_class: 'structural',
+      tone: de.isSubGoal ? 'slate' : 'cyan',
+      direction: '->',
+      ...geom,
+    })
+  }
+
+  const width = Math.ceil(Math.max(...outNodes.map((n) => n.x + n.w), maxArcX, 360) + PAD)
+  const height = Math.ceil(Math.max(...outNodes.map((n) => n.bottom), 240) + PAD)
+  return {
+    nodes: outNodes,
+    stubs: [],
+    mitigations: [],
+    edges: routedEdges,
+    width,
+    height,
+    focalIds: [rootNode.id],
+  }
+}
