@@ -677,3 +677,51 @@ the plugin-header refusal, provider-cap/token-budget splitting, the uncut-first
 `_within_window` halving, the `provider` receipt into `stats["jev"]`, the
 listwise rank + ordered cut (no "none"), the binary fail-open `could_change`
 gate, and the benchmark harness's scoring/pairing.
+
+## Stage-1 NLI triage funnel (`#17491`, AD-2)
+
+**Code:** `tortoise/stage1_nli_gate.py`, wired into `connection_dispatch.py`
+(`triage_pairs` / `_triage_one` / `_ask_many`) and
+`extractor_v2.extract_session_v2`; **tests:**
+`tests/test_17491_stage1_nli_triage_funnel.py`.
+
+The four-way NLI question keeps its deterministic guards first (Guard 1 exact
+ordered identity, Guard 2 the arithmetic constraint leg), then adds a cheap
+Stage-1 confidence gate in front of the frontier Stage-2 path:
+
+| band | action |
+|---|---|
+| high-confidence `neutral` / `entailment` | `auto_pass` — no frontier LLM call; recorded at rung `stage1` |
+| high-confidence `contradiction` / `replacement` | `propose` — skips the Stage-1 LLM ask and goes straight to batched Stage-2 confirmation (`#16069`) |
+| uncertain (`< auto_pass_min`, narrow margin, backend missing) | escalated to the existing batched Stage-2 triage (`llm_choice.ask_batch`) |
+
+**Invariants.** Auto-pass is NON-WRITE only; a graph-mutating label can never
+write without Stage-2 confirmation (the seam enforces this even against a
+hand-rolled gate). The deterministic fallback never proposes a mutating label
+and auto-passes only an ordered filler-varied restatement — it does not infer
+compatibility from low lexical overlap, and it escalates negations, update
+markers, numeric/date mismatches, meaning-symbol changes, and swapped
+comparisons. No capture cap is added: the budget remains `DocumentBudget` plus
+batched verification (`#16069`, `#16034`, `#4010`).
+
+**Flags and thresholds.** `TORTOISE_S3_DISPATCH_STAGE1` (default ON;
+explicit falsy restores the pre-`#17491` shape),
+`TORTOISE_S3_DISPATCH_STAGE1_BACKEND` (`auto` | `onnx` | `seam` |
+`deterministic`), `TORTOISE_S3_DISPATCH_STAGE1_ONNX_PATH` (directory containing
+`model.onnx` or `onnx/model_quantized.onnx` + `tokenizer.json`), and
+`TORTOISE_S3_DISPATCH_STAGE1_MODEL` (optional sentence-transformers
+cross-encoder id). The local backend is lazy — no model is downloaded at
+import/test time — and an absent runtime/model falls back to the deterministic
+classifier with `degraded: true` + `degraded_reason` in the dispatch receipt.
+Thresholds are caller-owned (`Stage1Bands`: `auto_pass_min` 0.86, `propose_min`
+0.80, `min_margin` 0.15; overridable via
+`TORTOISE_S3_DISPATCH_STAGE1_AUTO_PASS_MIN` / `_PROPOSE_MIN` / `_MARGIN`) and
+must be calibrated on a held-out labelled set before raising `propose_min`
+downward.
+
+**Spend attribution.** A paid Stage-1 backend (the optional `seam` classifier)
+reports its calls, tokens, cache split, provider and charge in
+`stats["stage1"]`; `rollup_dispatch_spend` folds it into `stats["llm"]` under
+`dispatch_stage1` beside `dispatch_jev` / `dispatch_escalate` (`#15635`,
+`#15958`). Local ONNX/deterministic inference is free (`local: true`, zero
+calls) and is not reported as an unpriced API call.
