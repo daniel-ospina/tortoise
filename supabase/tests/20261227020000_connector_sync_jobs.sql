@@ -146,6 +146,8 @@ BEGIN
   PERFORM tests.assert((j->>'locked_by') = 'worker-1', '2639: locked_by recorded');
   PERFORM tests.assert((j->>'locked_until')::timestamptz = '2026-01-01T00:01:10Z'::timestamptz,
     '2639: lease deadline = p_at + lease_seconds');
+  PERFORM tests.assert((j->>'updated_at')::timestamptz = '2026-01-01T00:00:10Z'::timestamptz,
+    '2639: updated_at honors explicit p_at (no wall-clock trigger overwrite)');
 
   -- Tenant cap 1: org-a's second queued job is NOT claimed while one is running.
   r := public.claim_connector_sync_job('worker-2', 60, '2026-01-01T00:00:11Z'::timestamptz, 1);
@@ -433,6 +435,8 @@ BEGIN
   PERFORM tests.assert(org_a IS NOT NULL, '2639: org-a present in health');
   PERFORM tests.assert((org_a->>'queued')::int = 0, '2639: org-a queued count isolated');
   PERFORM tests.assert((org_a->>'dead_letter')::int = 2, '2639: org-a dead-letter count');
+  PERFORM tests.assert((org_a->>'last_dead_letter_error') = 'bad scope',
+    '2639: health reports the most recent dead-letter error, not alphabetical max');
 
   h := public.connector_sync_queue_health('org-b-2639', '2026-01-02T00:06:30Z'::timestamptz);
   PERFORM tests.assert((h->'totals'->>'queued')::int = 1, '2639: filtered health scoped to org-b');

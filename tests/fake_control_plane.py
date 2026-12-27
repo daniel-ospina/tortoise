@@ -808,21 +808,6 @@ class FakeControlPlane:
                         "status": dup.get("status"),
                         "config_generation": dup.get("config_generation"),
                     }
-            active = next(
-                (j for j in jobs
-                 if j.get("org_id") == org_id
-                 and str(j.get("connector_id")) == str(connector_id)
-                 and j.get("status") in ("queued", "running")),
-                None,
-            )
-            if active is not None:
-                return {
-                    "enqueued": False,
-                    "reason": "active_job_exists",
-                    "job_id": active.get("job_id"),
-                    "status": active.get("status"),
-                    "config_generation": active.get("config_generation"),
-                }
             if trigger == "schedule":
                 parked = []
                 for j in jobs:
@@ -857,6 +842,21 @@ class FakeControlPlane:
                         "status": newest.get("status"),
                         "config_generation": newest.get("config_generation"),
                     }
+            active = next(
+                (j for j in jobs
+                 if j.get("org_id") == org_id
+                 and str(j.get("connector_id")) == str(connector_id)
+                 and j.get("status") in ("queued", "running")),
+                None,
+            )
+            if active is not None:
+                return {
+                    "enqueued": False,
+                    "reason": "active_job_exists",
+                    "job_id": active.get("job_id"),
+                    "status": active.get("status"),
+                    "config_generation": active.get("config_generation"),
+                }
             job = {
                 "job_id": str(uuid.uuid4()),
                 "org_id": org_id,
@@ -1227,10 +1227,20 @@ class FakeControlPlane:
                     j.get("finished_at") for j in rows
                     if j.get("status") == "done" and j.get("finished_at")
                 ]
-                dead_errs = [
-                    j.get("last_error") for j in rows
+                dead_rows = [
+                    j for j in rows
                     if j.get("status") == "dead_letter" and j.get("last_error")
                 ]
+                last_dead_error = (
+                    max(
+                        dead_rows,
+                        key=lambda j: (
+                            j.get("finished_at") or j.get("updated_at") or "",
+                            j.get("created_at") or "",
+                        ),
+                    ).get("last_error")
+                    if dead_rows else None
+                )
                 entry = {
                     "org_id": org_id,
                     "queued": _count("queued"),
@@ -1241,7 +1251,7 @@ class FakeControlPlane:
                     "expired_leases": expired,
                     "oldest_queued_age_seconds": lag,
                     "last_success_at": max(done_finished) if done_finished else None,
-                    "last_dead_letter_error": max(dead_errs) if dead_errs else None,
+                    "last_dead_letter_error": last_dead_error,
                 }
                 by_org.append(entry)
                 totals["queued"] += entry["queued"]

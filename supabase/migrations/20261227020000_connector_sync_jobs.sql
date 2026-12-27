@@ -99,19 +99,9 @@ CREATE POLICY connector_sync_jobs_service_role_all ON public.connector_sync_jobs
 REVOKE ALL ON public.connector_sync_jobs FROM anon, authenticated, public;
 GRANT ALL ON public.connector_sync_jobs TO service_role;
 
-CREATE OR REPLACE FUNCTION public.update_connector_sync_jobs_updated_at()
-RETURNS trigger AS $$
-BEGIN
-    NEW.updated_at = now();
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS trg_connector_sync_jobs_updated_at ON public.connector_sync_jobs;
-CREATE TRIGGER trg_connector_sync_jobs_updated_at
-    BEFORE UPDATE ON public.connector_sync_jobs
-    FOR EACH ROW
-    EXECUTE FUNCTION public.update_connector_sync_jobs_updated_at();
+-- Deliberately NO updated_at trigger: every RPC writes updated_at = p_at
+-- explicitly, so the deterministic clock contract (p_at) is never overwritten
+-- by wall-clock now().
 
 -- ── 1. Idempotent enqueue ───────────────────────────────────────────────────
 
@@ -757,7 +747,10 @@ per_org AS (
            ) AS expired_leases,
            min(created_at) FILTER (WHERE status = 'queued') AS oldest_queued_at,
            max(finished_at) FILTER (WHERE status = 'done') AS last_success_at,
-           max(last_error) FILTER (WHERE status = 'dead_letter') AS last_dead_letter_error
+           (array_agg(last_error
+                      ORDER BY COALESCE(finished_at, updated_at) DESC,
+                               created_at DESC)
+                FILTER (WHERE status = 'dead_letter'))[1] AS last_dead_letter_error
       FROM scoped
      GROUP BY org_id
 ),

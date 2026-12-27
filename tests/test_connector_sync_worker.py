@@ -170,15 +170,15 @@ def _cp() -> FakeControlPlane:
             {"id": CONN_A, "org_id": ORG_A, "source_type": "synthetic_feed",
              "config": {}, "sync_status": "idle", "sync_cursor": None,
              "credential_enc": None, "config_generation": 1,
-             "created_at": T0.isoformat()},
+             "graph_id": "graph-sync-a", "created_at": T0.isoformat()},
             {"id": CONN_A2, "org_id": ORG_A, "source_type": "synthetic_feed",
              "config": {}, "sync_status": "idle", "sync_cursor": None,
              "credential_enc": None, "config_generation": 1,
-             "created_at": T0.isoformat()},
+             "graph_id": "graph-sync-a", "created_at": T0.isoformat()},
             {"id": CONN_B, "org_id": ORG_B, "source_type": "synthetic_feed",
              "config": {}, "sync_status": "idle", "sync_cursor": None,
              "credential_enc": None, "config_generation": 1,
-             "created_at": T0.isoformat()},
+             "graph_id": "graph-sync-b", "created_at": T0.isoformat()},
         ],
         "connector_sync_jobs": [],
     })
@@ -201,7 +201,7 @@ def _add_org_connector(cp: FakeControlPlane, org: str, conn: str,
         "id": conn, "org_id": org, "source_type": source_type,
         "config": {}, "sync_status": "idle", "sync_cursor": None,
         "credential_enc": None, "config_generation": config_generation,
-        "created_at": T0.isoformat(),
+        "graph_id": "graph-" + org, "created_at": T0.isoformat(),
     })
 
 
@@ -772,17 +772,24 @@ def test_concurrent_workers_process_each_job_exactly_once() -> None:
 # ── 9. idempotent cursor resume after a completion fault ────────────────────
 
 
-class _FailCompleteOnceCP:
-    """Proxy cp whose first complete RPC fails, modelling a lost response."""
+class _FaultyCompleteCP:
+    """Proxy cp injecting complete-RPC faults (pre-commit or lost response)."""
 
-    def __init__(self, inner) -> None:
+    def __init__(self, inner, *, fail_before: int = 0, fail_after: int = 0) -> None:
         self._inner = inner
-        self.failed = False
+        self.fail_before = fail_before
+        self.fail_after = fail_after
 
     def rpc_value(self, fn, body=None):
-        if fn == "complete_connector_sync_job" and not self.failed:
-            self.failed = True
-            raise RuntimeError("simulated complete RPC transport failure")
+        if fn == "complete_connector_sync_job":
+            if self.fail_before > 0:
+                self.fail_before -= 1
+                raise RuntimeError("simulated pre-commit complete RPC failure")
+            result = self._inner.rpc_value(fn, body)
+            if self.fail_after > 0:
+                self.fail_after -= 1
+                raise RuntimeError("simulated lost complete response after commit")
+            return result
         return self._inner.rpc_value(fn, body)
 
     def query(self, *args, **kwargs):
@@ -794,7 +801,8 @@ class _FailCompleteOnceCP:
 
 def test_idempotent_cursor_resume_after_complete_fault() -> None:
     inner = _cp()
-    cp = _FailCompleteOnceCP(inner)
+    # Fail both complete attempts in the first run (pre-commit), forcing a requeue.
+    cp = _FaultyCompleteCP(inner, fail_before=2)
     sdk = _RecordingSDK()
     adapter = _StaticAdapter(
         items=[_item("coord-1"), _item("coord-2")],
@@ -831,6 +839,32 @@ def test_idempotent_cursor_resume_after_complete_fault() -> None:
     assert _connector(inner, CONN_A)["sync_cursor"] == {"page": 1, "last": "coord-2"}
     assert second.cursor_advanced is True
     assert _job_rows(inner)[0]["status"] == "done"
+
+
+def test_lost_complete_response_is_retried_as_success() -> None:
+    inner = _cp()
+    cp = _FaultyCompleteCP(inner, fail_after=1)
+    sdk = _RecordingSDK()
+    adapter = _StaticAdapter(
+        items=[_item("coord-1"), _item("coord-2")],
+        cursor={"page": 1, "last": "coord-2"},
+    )
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None
+    assert outcome.status == "done"
+    assert outcome.items_admitted == 2
+    assert outcome.cursor_advanced is True
+    assert adapter.calls and len(adapter.calls) == 1
+    assert len(sdk.points) == 2
+    assert _connector(inner, CONN_A)["sync_cursor"] == {"page": 1, "last": "coord-2"}
+    assert _job_rows(inner)[0]["status"] == "done"
+    stats = worker.stats()
+    assert stats["jobs_done"] == 1 and stats["jobs_errored"] == 0
 
 
 # ── 10. sweep + health telemetry loop ───────────────────────────────────────
@@ -917,7 +951,7 @@ def test_sdk_factory_binds_tenant_graph_and_point_props_carry_tenancy() -> None:
     assert pt["props"]["logicalSourceKey"] == "synthetic_feed:acct-a"
 
 
-def test_unregistered_source_type_dead_letters_without_ambient_credential() -> None:
+def test_unregistered_source_type_is_retryable_not_parked() -> None:
     cp = _cp()
     from tortoise.crypto import encrypt_token
 
@@ -931,8 +965,9 @@ def test_unregistered_source_type_dead_letters_without_ambient_credential() -> N
     )
     worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
     outcome = worker.run_one(T0)
-    assert outcome is not None and outcome.status == "dead_letter"
+    assert outcome is not None and outcome.status == "queued"
     assert "no sync adapter registered for source_type 'github'" in (outcome.error or "")
+    assert _job_rows(cp)[0]["status"] == "queued"
     assert sdk.batches == []
 
 
@@ -974,7 +1009,7 @@ def test_admission_enforces_tombstone_and_canonical_logical_source_key() -> None
         "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
     }]
     adapter = _StaticAdapter(
-        items=[_item("erased-coord"), _item("kept-coord")],
+        items=[_item(" erased-coord "), _item("kept-coord")],
         cursor={"page": 1},
     )
     worker = ConnectorSyncWorker(
@@ -1028,6 +1063,93 @@ def test_cancelled_stale_job_completion_reports_stale_not_invalid_status() -> No
     assert failed["status"] == "cancelled"
     assert failed["reason"] == "stale_config_generation"
     assert _connector(cp, CONN_A)["sync_cursor"] is None
+
+
+def test_pii_coordinate_and_cursor_refusals_do_not_leak_pii() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    secret_coord = "alice@example.com"
+    bad_item = ConnectorSyncItem(
+        external_coordinate=secret_coord,
+        content="statement about alice",
+        source_url="https://source.example.test/1",
+        source_kind="document",
+    )
+    adapter = _StaticAdapter(items=[bad_item], cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "dead_letter"
+    assert "coordinate_refused" in (outcome.error or "")
+    assert secret_coord not in (outcome.error or "")
+    rendered = json.dumps([outcome.as_metrics(), _job_rows(cp)[0], _connector(cp, CONN_A)])
+    assert secret_coord not in rendered
+    assert sdk.batches == []
+
+    # PII in a proposed cursor is refused permanently and never persisted.
+    pii_cursor = {"email": secret_coord}
+    adapter.items = ()
+    adapter.cursor = pii_cursor
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0 + timedelta(seconds=1))
+    outcome2 = worker.run_one(T0 + timedelta(seconds=1))
+    assert outcome2 is not None and outcome2.status == "dead_letter"
+    assert "cursor_refused_pii" in (outcome2.error or "")
+    assert secret_coord not in (outcome2.error or "")
+    assert _connector(cp, CONN_A)["sync_cursor"] is None
+    assert secret_coord not in json.dumps(_job_rows(cp)[1])
+
+
+def test_sweep_only_enqueues_supported_source_types_and_missing_graph_dead_letters() -> None:
+    cp = _cp()
+    gh_conn = "99999999-0000-0000-0000-000000000001"
+    cp.tables["connectors"].append({
+        "id": gh_conn, "org_id": ORG_A, "source_type": "github",
+        "config": {}, "sync_status": "idle", "sync_cursor": None,
+        "credential_enc": None, "config_generation": 1,
+        "graph_id": "graph-sync-a", "created_at": T0.isoformat(),
+    })
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter()}, clock=lambda: T0,
+    )
+    results = worker.sweep_due(T0)
+    enqueued_connectors = {j["connector_id"] for j in _job_rows(cp)}
+    assert gh_conn not in enqueued_connectors
+    assert all(r.get("connector_id") != gh_conn for r in results)
+
+    # A connector without a target graph is refused before admission.
+    _job_rows(cp).clear()
+    _connector(cp, CONN_A)["graph_id"] = None
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0 + timedelta(seconds=1))
+    outcome = worker.run_one(T0 + timedelta(seconds=1))
+    assert outcome is not None and outcome.status == "dead_letter"
+    assert "connector_missing_graph_id" in (outcome.error or "")
+
+
+def test_health_reports_latest_dead_letter_error() -> None:
+    cp = _cp()
+    cp.tables["connector_sync_jobs"] = [
+        {"job_id": "j-old", "org_id": ORG_A, "connector_id": CONN_A,
+         "trigger": "manual", "config_generation": 1, "status": "dead_letter",
+         "attempt": 1, "max_attempts": 1, "created_at": T0.isoformat(),
+         "updated_at": T0.isoformat(), "finished_at": T0.isoformat(),
+         "last_error": "zzz older error"},
+        {"job_id": "j-new", "org_id": ORG_A, "connector_id": CONN_A,
+         "trigger": "manual", "config_generation": 1, "status": "dead_letter",
+         "attempt": 1, "max_attempts": 1,
+         "created_at": (T0 + timedelta(seconds=10)).isoformat(),
+         "updated_at": (T0 + timedelta(seconds=10)).isoformat(),
+         "finished_at": (T0 + timedelta(seconds=10)).isoformat(),
+         "last_error": "aaa newer error"},
+    ]
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1", adapters={},
+        clock=lambda: T0 + timedelta(seconds=20))
+    health = worker.health(org_id=ORG_A, now=T0 + timedelta(seconds=20))
+    assert health["by_org"][0]["last_dead_letter_error"] == "aaa newer error"
 
 
 def test_idempotency_key_backfill_trigger_and_expired_lease_health() -> None:

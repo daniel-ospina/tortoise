@@ -509,11 +509,16 @@ class ConnectorSyncWorker:
         instead of stacking duplicate work.
         """
         when = _as_utc(now) if now is not None else _as_utc(self._clock())
+        supported = set(self._adapters)
         results: list[dict[str, Any]] = []
         for connector in sc.connector_list_by_sync_eligible(self.cp):
             org_id = connector.get("org_id")
             connector_id = connector.get("id")
             if not org_id or not connector_id:
+                continue
+            if str(connector.get("source_type") or "") not in supported:
+                # This worker does not own an adapter for that source type;
+                # another worker (or a later deploy) may enqueue it.
                 continue
             results.append(self.enqueue(
                 str(org_id),
@@ -621,6 +626,8 @@ class ConnectorSyncWorker:
                 raise StaleSyncGenerationError(
                     f"stale_config_generation: job={job.config_generation} "
                     f"connector={actual_gen}")
+            if not connector.get("graph_id"):
+                raise SyncPermanentError("connector_missing_graph_id")
             credential = self._decrypt_credential(connector)
             raw_cursor = connector.get("sync_cursor")
             cursor = raw_cursor if isinstance(raw_cursor, Mapping) else None
@@ -637,6 +644,14 @@ class ConnectorSyncWorker:
             if raw_next is not None and not isinstance(raw_next, Mapping):
                 raise SyncPermanentError("invalid_cursor_shape")
             next_cursor = dict(raw_next) if raw_next is not None else None
+            if next_cursor is not None:
+                from tortoise.connectors.analytic_base import _refuse_pii_in_cursor
+
+                try:
+                    _refuse_pii_in_cursor(next_cursor)
+                except ValueError:
+                    # Never echo the offending coordinate/value into last_error.
+                    raise SyncPermanentError("cursor_refused_pii") from None
             if next_cursor == {}:
                 # An empty default checkpoint must never wipe a committed cursor.
                 next_cursor = None
@@ -665,16 +680,29 @@ class ConnectorSyncWorker:
             }
             if batch.metrics:
                 result["adapter_metrics"] = dict(batch.metrics)
-            completed = sc.connector_sync_job_complete(
-                self.cp,
-                org_id=job.org_id,
-                connector_id=job.connector_id,
-                job_id=job.job_id,
-                lock_token=job.lock_token or "",
-                new_cursor=next_cursor,
-                result=result,
-                now=_iso(self._completion_time(now)),
-            )
+            completed = None
+            last_complete_exc: BaseException | None = None
+            for _attempt in range(2):
+                try:
+                    completed = sc.connector_sync_job_complete(
+                        self.cp,
+                        org_id=job.org_id,
+                        connector_id=job.connector_id,
+                        job_id=job.job_id,
+                        lock_token=job.lock_token or "",
+                        new_cursor=next_cursor,
+                        result=result,
+                        now=_iso(self._completion_time(now)),
+                    )
+                    last_complete_exc = None
+                    break
+                except Exception as exc:
+                    last_complete_exc = exc
+            if completed is None:
+                # The first call may have committed and lost its response; the
+                # idempotent retry above resolves that. Two failures = retryable.
+                raise SyncRetryableError(
+                    f"complete_rpc_failed: {last_complete_exc}") from last_complete_exc
             if not completed.get("completed") and not completed.get("already_completed"):
                 reason = str(completed.get("reason") or "complete_refused")
                 status = "cancelled" if reason == "stale_config_generation" else "error"
@@ -707,7 +735,10 @@ class ConnectorSyncWorker:
                 items_created=report.created,
                 items_deduped=report.deduped,
                 items_withheld=report.withheld,
-                cursor_advanced=bool(completed.get("cursor_advanced")),
+                cursor_advanced=(
+                    bool(completed.get("cursor_advanced"))
+                    or bool(completed.get("already_completed") and next_cursor is not None)
+                ),
                 duration_seconds=elapsed(),
                 adapter_metrics=dict(batch.metrics or {}),
             )
@@ -815,7 +846,9 @@ class ConnectorSyncWorker:
         adapter = self._adapters.get(source_type)
         if adapter is not None:
             return adapter
-        raise SyncPermanentError(
+        # Retryable (not permanent): another worker may own this source type,
+        # and a single missing adapter must not park the connector forever.
+        raise SyncRetryableError(
             f"no sync adapter registered for source_type {source_type!r}")
 
     def _decrypt_credential(self, connector: Mapping[str, Any]) -> str | None:
@@ -861,16 +894,18 @@ class ConnectorSyncWorker:
         kept: list[ConnectorSyncItem] = []
         withheld = 0
         for item in items:
+            coordinate = (item.external_coordinate or "").strip()
             try:
                 admitted = assert_coordinate_admitted(
                     self.cp,
                     org_id=org_id,
-                    external_coordinate=item.external_coordinate,
+                    external_coordinate=coordinate,
                     connector_id=connector_id,
                     logical_source_key=logical_key,
                 )
-            except ValueError as exc:
-                raise SyncPermanentError(f"coordinate_refused: {exc}") from exc
+            except ValueError:
+                # Never persist the refused coordinate/PII in last_error/logs.
+                raise SyncPermanentError("coordinate_refused") from None
             if not admitted:
                 # Erased coordinates stay erased: never resurrect them.
                 withheld += 1
