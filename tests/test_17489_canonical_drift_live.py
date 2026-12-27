@@ -693,6 +693,7 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             assert clause["verdict"] != "contradicts", (phrase, clause)
 
         # Negated prose agrees with the official state and never contradicts it.
+        official_with_close = {**official, "closeDate": "2027-01-15"}
         for phrase in (
             "The customer has not signed the contract yet",
             "We have not lost the deal yet",
@@ -704,7 +705,10 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             "The customer is close to renewing in Q1 2026",
             "The deal is close to a Q1 2026 renewal",
             "The customer is close to signing in Q1 2026",
+            "The deal is close to renewal in Q1 2026",
             "The deal is close to closing in Q1 2026",
+            "We are close to closing in Q1 2026",
+            "The deal is close to closing by Q2 2027",
             "Renewal date is unchanged, the invoice is due 2027-01-15.",
             "Renewal date is unchanged but the invoice is due 2027-01-15.",
             "Renewal date is unchanged however the invoice is due 2027-01-15.",
@@ -718,7 +722,7 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             "We have not lost the deal, and nor has the account been paused",
         ):
             negated = classify_signal_against_official(
-                {"content": phrase}, official, binding, deal_id
+                {"content": phrase}, official_with_close, binding, deal_id
             )
             assert negated["verdict"] != "contradicts", (phrase, negated)
 
@@ -728,6 +732,8 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             "There is no renewal date and the deal is closed lost.",
             "We have not lost the deal, however the account is paused.",
             "The customer said no to the discount and the account is paused.",
+            "We have not lost the deal, the account is paused.",
+            "The customer has not signed the contract, the deal is paused.",
         ):
             asserted = classify_signal_against_official(
                 {"content": phrase}, official, binding, deal_id

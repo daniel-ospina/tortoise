@@ -761,7 +761,12 @@ _NEGATION_RE = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE_BREAK_RE = re.compile(
-    r"[.;\n]|\b(?:but|however|and|then|so|yet)\b", re.IGNORECASE,
+    r"[.,;\n]|\b(?:but|however|and|then|so|yet)\b", re.IGNORECASE,
+)
+_PARENTHETICAL_RE = re.compile(
+    r",\s*(?:to\s+date|in\s+fact|so\s+far|actually|really|at\s+all|still|"
+    r"as\s+of\s+now|by\s+then)\s*,",
+    re.IGNORECASE,
 )
 _DATE_CANDIDATE_RE = re.compile(
     r"\b20\d{2}-\d{2}-\d{2}(?!\d)"
@@ -790,9 +795,10 @@ _DATE_NEGATION_GAP_RE = re.compile(
 )
 
 
-def _match_is_negated(text: str, start: int, *, window: int = 40) -> bool:
+def _match_is_negated(text: str, start: int, *, window: int = 60) -> bool:
     """True when a negation precedes a match inside the same clause."""
     prefix = text[max(0, start - window): start]
+    prefix = _PARENTHETICAL_RE.sub(" ", prefix)
     prefix = _CLAUSE_BREAK_RE.split(prefix)[-1]
     return bool(_NEGATION_RE.search(prefix))
 
@@ -916,6 +922,18 @@ def _official_money_targets(official_state: Any) -> list[tuple[str, NormalizedMo
                 ),
             ))
     return targets
+
+
+def _cue_is_proximity_phrase(text: str, match: re.Match[str]) -> bool:
+    """True for proximity idioms like "close to closing in Q1" (not a claim)."""
+    prefix = text[max(0, match.start() - 24): match.start()]
+    return bool(
+        re.search(
+            r"\bclose\s+to\s+(?:(?:a|an|the|being|our|their)\s+)?$",
+            prefix,
+            re.IGNORECASE,
+        )
+    )
 
 
 def _official_date_targets(official_state: Any) -> list[tuple[str, str]]:
@@ -1291,6 +1309,8 @@ def classify_signal_against_official(
         if date_cues:
             cue_hints: list[tuple[str, str]] = []
             for idx, match in enumerate(date_cues):
+                if _cue_is_proximity_phrase(text, match):
+                    continue
                 cue_text = match.group(0).lower()
                 cue_kind = (
                     "close"
