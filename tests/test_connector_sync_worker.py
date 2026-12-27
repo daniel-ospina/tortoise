@@ -1640,6 +1640,17 @@ def test_erasure_scrubs_queue_ledger_and_job_payloads() -> None:
     assert other_key["idempotency_key"] == "delivery-coord-pii"
 
 
+def test_erasure_scrubs_numeric_cursor_values() -> None:
+    from tortoise.connectors.analytic_base import erase_customer_pii
+
+    cp = _cp()
+    _connector(cp, CONN_A)["sync_cursor"] = {"since_id": 1234}
+    erase_customer_pii(
+        cp, org_id=ORG_A, connector_id=CONN_A,
+        external_coordinate="acct:item:1234")
+    assert _connector(cp, CONN_A)["sync_cursor"] == {"since_id": "[ERASED]"}
+
+
 def test_long_poll_heartbeat_renews_lease() -> None:
     import time as _time
 

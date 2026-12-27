@@ -31,7 +31,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from tortoise import supabase_control as sc
@@ -3321,9 +3321,47 @@ def _key_scrub(value: str, tokens: set[str]) -> str:
     return out
 
 
+def _erasure_numeric_tokens(tokens: set[str]) -> list[Decimal]:
+    numeric_re = re.compile(
+        r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$")
+    found: list[Decimal] = []
+    for tok in tokens:
+        if len(tok) > 200 or not numeric_re.fullmatch(tok):
+            continue
+        try:
+            value = Decimal(tok)
+        except (InvalidOperation, ValueError):
+            continue
+        if value.is_finite():
+            found.append(value)
+    return found
+
+
+def _erasure_numeric_value(node: Any) -> Decimal | None:
+    if isinstance(node, bool):
+        return None
+    if isinstance(node, (int, float, Decimal)):
+        try:
+            value = Decimal(str(node))
+        except (InvalidOperation, ValueError):
+            return None
+        return value if value.is_finite() else None
+    if isinstance(node, str) and len(node) <= 200:
+        numeric_re = re.compile(
+            r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$")
+        if numeric_re.fullmatch(node):
+            try:
+                value = Decimal(node)
+            except (InvalidOperation, ValueError):
+                return None
+            return value if value.is_finite() else None
+    return None
+
+
 def _scrub_erasure(value: Any, tokens: set[str]) -> Any:
     """Permissive erasure scrub: hyphen-adjacent tokens are erased too."""
     patterns = _key_scrub_patterns(tokens)
+    numeric_tokens = _erasure_numeric_tokens(tokens)
 
     def _walk(node: Any) -> Any:
         if isinstance(node, str):
@@ -3331,7 +3369,18 @@ def _scrub_erasure(value: Any, tokens: set[str]) -> Any:
             for pat in patterns:
                 if pat.search(out):
                     out = pat.sub(ERASED_MARKER, out)
+            if out == node:
+                numeric = _erasure_numeric_value(node)
+                if numeric is not None and any(
+                        numeric == tok for tok in numeric_tokens):
+                    return ERASED_MARKER
             return out
+        if isinstance(node, (int, float, Decimal)) and not isinstance(node, bool):
+            numeric = _erasure_numeric_value(node)
+            if numeric is not None and any(
+                    numeric == tok for tok in numeric_tokens):
+                return ERASED_MARKER
+            return node
         if isinstance(node, Mapping):
             return {
                 (_walk(k) if isinstance(k, str) else k): _walk(v)
@@ -3348,10 +3397,19 @@ def _scrub_erasure(value: Any, tokens: set[str]) -> Any:
 
 def _contains_any_erasure(value: Any, tokens: set[str]) -> bool:
     patterns = _key_scrub_patterns(tokens)
+    numeric_tokens = _erasure_numeric_tokens(tokens)
 
     def _walk(node: Any) -> bool:
         if isinstance(node, str):
-            return any(pat.search(node) is not None for pat in patterns)
+            if any(pat.search(node) is not None for pat in patterns):
+                return True
+            numeric = _erasure_numeric_value(node)
+            return numeric is not None and any(
+                numeric == tok for tok in numeric_tokens)
+        if isinstance(node, (int, float, Decimal)) and not isinstance(node, bool):
+            numeric = _erasure_numeric_value(node)
+            return numeric is not None and any(
+                numeric == tok for tok in numeric_tokens)
         if isinstance(node, Mapping):
             return any(
                 (isinstance(k, str) and _walk(k)) or _walk(v)

@@ -50773,8 +50773,18 @@ class TortoiseSDK:
             # create_point and the stamp, position (f), is completed on retry).
             # _stamp_batch_id itself decides: full stamp vs (h) record-repair
             # vs no-op (a point already stamped with a DIFFERENT batch_id keeps
-            # it — dedup never rewrites provenance).
-            self._stamp_batch_id(pid, batch_id, content_hash=_content_hash(content))
+            # it — dedup never rewrites provenance). A cross-owner content
+            # collision must not adopt the incoming batch either.
+            _stamp_batch = True
+            if point.get("folded_into") or existed:
+                _has_inc_conn, _inc_conn = _item_prop_at_depth(
+                    item, "connectorId", _item_flatten_depth(item, "points"))
+                if _has_inc_conn and (
+                        str(point.get("connectorId") or "")
+                        != str(_inc_conn or "")):
+                    _stamp_batch = False
+            if _stamp_batch:
+                self._stamp_batch_id(pid, batch_id, content_hash=_content_hash(content))
             _was_deduped = bool(existed or point.get("folded_into"))
             if _was_deduped:
                 deduped["points"] += 1

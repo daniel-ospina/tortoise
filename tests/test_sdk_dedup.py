@@ -103,6 +103,25 @@ class TestDedupAlwaysPersistsHash:
         assert stored["connectorId"] == "conn-a"
         assert stored["externalCoordinate"] == "coord-a"
 
+        # An unbatched point owned by another connector must not adopt the
+        # incoming batch_id on a content-collision dedup hit either.
+        unbatched = sdk._create_point(
+            "statement", "Unbatched foreign point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a2", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Unbatched foreign point",
+                         "props": {**common, "connectorId": "conn-b",
+                                   "logicalSourceKey": "feed:b",
+                                   "externalCoordinate": "coord-b2"}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_unbatched = sdk._get_point(unbatched["id"])
+        assert stored_unbatched.get("batch_id") is None
+        assert stored_unbatched["connectorId"] == "conn-a"
+
     def test_dedup_hit_never_reassigns_connector_provenance(self, sdk):
         """A content collision must not transfer an owned point to another connector."""
         content = "Shared content owned by connector A"
