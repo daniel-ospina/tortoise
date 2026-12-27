@@ -538,6 +538,26 @@ def test_unmerge_requires_survivor_authority_and_preserves_blanket_reject(
         assert r_denied.status_code == 403, r_denied.text
     finally:
         smr._resolve_promotion_authority = orig_promo
+
+    class _HideSurvivor:
+        def __init__(self, visible_id):
+            self.allowed_ids = frozenset({visible_id})
+
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id in self.allowed_ids
+
+    orig_vis = smr._resolve_read_visibility
+    smr._resolve_read_visibility = lambda _org: _HideSurvivor(b_id)
+    try:
+        r_hidden = client.post(
+            f"/v1/sense-making/entities/{b_id}/unmerge",
+            json={"merge_id": merge_id},
+        )
+        assert r_hidden.status_code == 404, r_hidden.text
+        assert a_id not in r_hidden.text
+        assert b_id in r_hidden.text
+    finally:
+        smr._resolve_read_visibility = orig_vis
     sdk2 = seed_sdk()
     try:
         b_props = sdk2._get_proj().g.ro_query(
@@ -567,6 +587,110 @@ def test_unmerge_requires_survivor_authority_and_preserves_blanket_reject(
         assert z_props[1] == "reject"
         assert z_props[2] is None
         assert not (z_props[3] or [])
+        # Legacy scalar reject target is preserved when folding into the list.
+        legacy_target = sdk2.create_entity(
+            "object", "Legacy Rejected Target", objectKind="core:plan"
+        )["node"]["id"]
+        legacy_other = sdk2.create_entity(
+            "object", "Legacy Other", objectKind="core:plan"
+        )["node"]["id"]
+        legacy_id = sdk2.create_entity(
+            "object", "Legacy Rejecter", objectKind="core:plan"
+        )["node"]["id"]
+        sdk2.update_knowledge(
+            legacy_id, dedup_reviewed="reject",
+            dedup_target_id=legacy_target, reviewed=True,
+        )
+        write_never_merge_guard(sdk2, legacy_id, legacy_other, reason="test")
+        l_props = sdk2._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.never_merge_with, "
+            "n.dedup_rejected_targets", params={"id": legacy_id},
+        ).result_set[0]
+        assert legacy_other in (l_props[0] or [])
+        assert legacy_target in (l_props[1] or [])
+        assert legacy_other in (l_props[1] or [])
+    finally:
+        sdk2.close()
+
+
+def test_keep_separate_creates_distinct_entities_without_mutating_existing(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    cand = sdk.create_entity(
+        "object", "Acme", objectKind="core:plan"
+    )["node"]["id"]
+    existing_mention = sdk.create_entity(
+        "object", "Omega Mention", objectKind="core:plan",
+        aliases=["omega existing"],
+    )["node"]["id"]
+    other_cand = sdk.create_entity(
+        "object", "Omega Cand", objectKind="core:plan"
+    )["node"]["id"]
+    hold_same = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Acme",
+            "kind": "core:person",
+            "reason": "vetoed",
+            "candidates": [{"id": cand, "name": "Acme", "kind": "core:plan"}],
+        }],
+        session_id="s-same",
+    )["items"][0]["id"]
+    hold_existing = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Omega Mention",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [{"id": other_cand, "name": "Omega Cand", "kind": "core:plan"}],
+        }],
+        session_id="s-existing",
+    )["items"][0]["id"]
+    sdk.close()
+
+    r_same = client.post(
+        f"/v1/sense-making/entity-holds/{hold_same}/keep-separate", json={}
+    )
+    assert r_same.status_code == 200, r_same.text
+    new_same_id = r_same.json()["entity_id"]
+    assert new_same_id != cand
+
+    r_existing = client.post(
+        f"/v1/sense-making/entity-holds/{hold_existing}/keep-separate", json={}
+    )
+    assert r_existing.status_code == 200, r_existing.text
+    new_existing_id = r_existing.json()["entity_id"]
+    assert new_existing_id != existing_mention
+    assert new_existing_id != other_cand
+
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        cand_kind = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.objectKind, n.never_merge_with",
+            params={"id": cand},
+        ).result_set[0]
+        assert cand_kind[0] == "core:plan"
+        assert new_same_id in (cand_kind[1] or [])
+        new_same = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.name, n.objectKind, n.subjectKind",
+            params={"id": new_same_id},
+        ).result_set[0]
+        assert new_same[0] == "Acme"
+        assert (new_same[1] or new_same[2]) == "core:person"
+        existing_props = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.objectKind, n.never_merge_with, n.aliases",
+            params={"id": existing_mention},
+        ).result_set[0]
+        assert existing_props[0] == "core:plan"
+        assert not (existing_props[1] or [])
+        assert "omega existing" in (existing_props[2] or [])
+        assert other_cand in (
+            g.ro_query(
+                "MATCH (n:Object {id:$id}) RETURN n.never_merge_with",
+                params={"id": new_existing_id},
+            ).result_set[0][0] or []
+        )
     finally:
         sdk2.close()
 

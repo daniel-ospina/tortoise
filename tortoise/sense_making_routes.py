@@ -4956,7 +4956,7 @@ async def post_unmerge_entity(
             survivor_pre = str(pre_receipt.get("survivor_id") or "")
             if survivor_pre and not _admit_node(visibility, survivor_pre):
                 raise SenseMakingNotFoundError(
-                    f"Entity not found: {survivor_pre!r}")
+                    f"Entity not found: {entity_id!r}")
             if survivor_pre:
                 _require_promote_capability(
                     scoped_org, capabilities, survivor_pre

@@ -303,6 +303,12 @@ def write_never_merge_guard(
         }
         if not blanket_reject:
             rejected = _as_id_list(row.get("dedup_rejected_targets"))
+            # Preserve a legacy single scalar reject target when migrating it
+            # into the set-valued list (otherwise that earlier rejected pair
+            # would be re-exposed).
+            prior_scalar = row.get("dedup_target_id")
+            if prior_scalar is not None and str(prior_scalar) not in rejected:
+                rejected.append(str(prior_scalar))
             if other_id not in rejected:
                 rejected.append(other_id)
             props["dedup_rejected_targets"] = rejected
@@ -463,10 +469,18 @@ def resolve_entity_hold_keep_separate(
     props: dict[str, Any] = {}
     if mention_kind:
         props["subjectKind" if is_subject else "objectKind"] = mention_kind
+    # Keep Separate must create a genuinely DISTINCT node. A name-resolved
+    # create_entity would fold onto an existing live holder (possibly one of
+    # the hold's own candidates) and overwrite its kind before anything is
+    # checked. The server-only explicit-id channel mints a new opaque id, so
+    # no pre-existing node is mutated by this call.
+    from .ids import ulid
+
     created = sdk.create_entity(
         "subject" if is_subject else "object",
         mention,
         is_episodic=False,
+        _server_id=ulid(),
         **props,
     )
     node = (created or {}).get("node") or {}
