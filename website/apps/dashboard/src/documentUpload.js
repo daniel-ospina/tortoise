@@ -128,6 +128,9 @@ export function uploadErrorMessage(data, status) {
   // The BFF puts an upstream 5xx/429 body (often raw JSON/HTML) in `detail`;
   // never render that payload to the customer.
   const rawPayloadDetail = /^[\[{<]/.test(detailText)
+  // Curated reason copy wins over server/provider prose so deployment facts or
+  // raw exception text can never become the customer-facing alert.
+  if (reason && REASON_COPY[reason]) return REASON_COPY[reason]
   const serverMessage =
     (detailObject && (detailObject.message || detailObject.error)) ||
     (!rawPayloadDetail ? detailText : '') ||
@@ -143,6 +146,22 @@ export function uploadErrorMessage(data, status) {
   if (rawError && /[A-Z]/.test(rawError) && !/^[a-z0-9_]+$/.test(rawError)) return rawError
   if (reason && REASON_COPY[reason]) return REASON_COPY[reason]
   return statusCopy(status)
+}
+
+const DOCUMENT_WARNING_COPY = Object.freeze({
+  ocr_pages: (n) => `OCR was used on ${n} page${n === 1 ? '' : 's'}.`,
+  unreadable_pages: (n) => `${n} page${n === 1 ? '' : 's'} could not be read and ${n === 1 ? 'was' : 'were'} skipped.`,
+  pages_with_images: (n) => `${n} page${n === 1 ? '' : 's'} ${n === 1 ? 'contains' : 'contain'} images that were not OCR'd.`,
+  cues: (n) => `${n} transcript cue${n === 1 ? '' : 's'} read.`,
+  speaker_turns: (n) => `${n} speaker turn${n === 1 ? '' : 's'} preserved.`,
+})
+
+export function formatUploadWarning(token) {
+  const raw = String(token || '')
+  const match = /^([a-z_]+):(\d+)$/.exec(raw)
+  if (!match) return raw
+  const render = DOCUMENT_WARNING_COPY[match[1]]
+  return render ? render(Number(match[2])) : raw
 }
 
 export function summarizeUploadResult(result) {
@@ -164,7 +183,7 @@ export function summarizeUploadResult(result) {
     warnings: [
       ...(Array.isArray(body.warnings) ? body.warnings : []),
       ...(Array.isArray(body.document?.warnings) ? body.document.warnings : []),
-    ].map((entry) => String(entry)),
+    ].map(formatUploadWarning),
     budgetExhausted: Boolean(body.budget_exhausted),
     budgetUnmeasured: Boolean(body.budget_unmeasured),
     redactions: Number(body.capture_redactions || 0),

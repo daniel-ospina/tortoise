@@ -707,14 +707,13 @@ def _pdf_ocr_text(data: bytes, page_count: int) -> str:
         raise DocumentParseError(
             REASON_SCANNED_PDF,
             f"this PDF is a scan — its {page_count} page(s) yield no "
-            f"extractable text, and OCR is not enabled on this server ({exc}); "
-            "install the 'ocr' extra (pypdfium2 + rapidocr + onnxruntime) or "
-            "send the source text",
+            "extractable text, and OCR is not available on this server; "
+            "send the source text or a clearer scan",
         ) from exc
     except Exception as exc:
         raise DocumentParseError(
             REASON_OCR_FAILED,
-            f"OCR failed on this scanned PDF ({type(exc).__name__}: {exc})",
+            "OCR failed on this scanned PDF — it could not be read as text",
         ) from exc
     normalized = _normalize(ocr_text)
     if _nonwhite_len(normalized) < MIN_OCR_TEXT_CHARS:
@@ -743,8 +742,7 @@ def _parse_transcript(data: bytes, fmt: str) -> ParsedDocument:
     except ImportError as exc:  # pragma: no cover - declared base dependency
         raise DocumentParseError(
             REASON_UNSUPPORTED,
-            "transcript support requires the 'webvtt-py' package, which is "
-            "not installed on this server",
+            "transcript support is not available on this server",
         ) from exc
 
     try:
@@ -752,8 +750,7 @@ def _parse_transcript(data: bytes, fmt: str) -> ParsedDocument:
     except UnicodeDecodeError as exc:
         raise DocumentParseError(
             REASON_CORRUPT,
-            f"this {fmt.upper()} transcript is not valid UTF-8 "
-            f"({type(exc).__name__}: {exc})",
+            f"this {fmt.upper()} transcript is not valid UTF-8",
         ) from exc
     try:
         captions = (
@@ -765,8 +762,7 @@ def _parse_transcript(data: bytes, fmt: str) -> ParsedDocument:
     except Exception as exc:
         raise DocumentParseError(
             REASON_CORRUPT,
-            f"this {fmt.upper()} transcript could not be parsed "
-            f"({type(exc).__name__}: {exc})",
+            f"this {fmt.upper()} transcript could not be parsed",
         ) from exc
 
     lines: list[str] = []

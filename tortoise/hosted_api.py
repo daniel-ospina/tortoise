@@ -44758,6 +44758,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
 #: running on the dedicated executor (no abandoned write / duplicate retry).
 _DOCUMENT_UPLOAD_SYNC_WAIT_S = 8.0
 _DOCUMENT_UPLOAD_JOB_TTL_S = 600.0
+_DOCUMENT_UPLOAD_RESERVED_TTL_S = 60.0
 _DOCUMENT_UPLOAD_MAX_ACTIVE = 4
 _DOCUMENT_UPLOAD_MAX_ACTIVE_PER_ORG = 2
 _DOCUMENT_UPLOAD_MAX_JOBS = 64
@@ -44769,11 +44770,13 @@ def _prune_document_upload_jobs() -> None:
     now = time.monotonic()
     for jid, job in list(_DOCUMENT_UPLOAD_JOBS.items()):
         created = float(job.get("created_at") or now)
+        if job.get("status") == "started" and job.get("reserved"):
+            if now - created > _DOCUMENT_UPLOAD_RESERVED_TTL_S:
+                # The request never got as far as starting its task: drop the
+                # reservation so a stalled prepare phase cannot hold capacity.
+                _DOCUMENT_UPLOAD_JOBS.pop(jid, None)
+            continue
         if job.get("status") == "started" and now - created > _DOCUMENT_UPLOAD_JOB_TTL_S:
-            if job.get("reserved"):
-                # Still in the request's own admission/resolution phase (before
-                # its task exists) — the live handler owns this slot.
-                continue
             task = job.get("task")
             if task is None or getattr(task, "done", lambda: False)():
                 # A cancelled/lost task must not leave a permanently pending job.
@@ -44797,17 +44800,64 @@ def _prune_document_upload_jobs() -> None:
             _DOCUMENT_UPLOAD_JOBS.pop(jid, None)
 
 
-def _document_ingest_error(exc: BaseException) -> tuple[int, dict]:
+_DOCUMENT_REASON_COPY = {
+    "scanned_pdf_no_text": (
+        "This PDF is a scan and OCR didn't produce usable text — upload a "
+        "clearer scan or the source text."),
+    "pdf_ocr_page_limit": (
+        "This scanned PDF is over the OCR limit (5 pages or its pixel budget) "
+        "— split it and upload the pages you need."),
+    "pdf_ocr_failed": (
+        "We couldn't read this scanned PDF with OCR. Try a clearer scan or "
+        "the source text."),
+    "encrypted_pdf": (
+        "This PDF is password-protected — remove the password and upload it "
+        "again."),
+    "corrupt_document": (
+        "This file looks corrupt or truncated — re-export it and try again."),
+    "zip_bomb_refused": (
+        "This file was refused because it expands too far — re-export it as "
+        "a normal document."),
+    "empty_document": "This file contains no text to extract.",
+    "payload_too_large": (
+        "This file is over the ingestion size limit — split it and upload "
+        "the parts."),
+    "unsupported_format": "That file type isn't supported yet.",
+}
+
+
+def _document_ingest_error(exc: BaseException,
+                           org_id: str | None = None) -> tuple[int, dict]:
     quota = getattr(exc, "code", None) == "ERR_QUOTA"
+    reason = getattr(exc, "reason", None)
+    message = _DOCUMENT_REASON_COPY.get(reason) if reason else None
+    if message is None:
+        from tortoise.mcp_auth import SELFHOST_ORG_ID
+        hosted = org_id not in (None, "", SELFHOST_ORG_ID)
+        raw = str(exc)
+        if hosted:
+            from tortoise.hosted_errors import (
+                has_internal_error_markers,
+                record_hosted_fault,
+            )
+            if has_internal_error_markers(raw):
+                ref = record_hosted_fault(
+                    surface="document_ingest_refusal", raw=exc, org_id=org_id,
+                    exc_info=False)
+                message = ("This file couldn't be read — check it and try "
+                           f"again. Quote the reference ({ref}) if it persists.")
+            else:
+                message = raw[:600]
+        else:
+            message = raw[:600]
     detail: dict = {
         "error_code": ("DOCUMENT_INGEST_QUOTA" if quota
                        else "DOCUMENT_INGEST_REFUSED"),
-        "message": str(exc)[:600],
+        "message": message,
         "fix": ("split the file or use a smaller export" if quota else
                 "fix the file named in the message and re-upload — nothing "
                 "was filed"),
     }
-    reason = getattr(exc, "reason", None)
     if reason:
         detail["reason"] = reason
     return (413 if quota else 422), detail
@@ -44904,7 +44954,7 @@ async def _run_document_upload_job(
             )
         return None
     except (DocumentIngestError, TabularIngestError, ValueError) as exc:
-        http_status, detail = _document_ingest_error(exc)
+        http_status, detail = _document_ingest_error(exc, org_id)
         if job is not None and job.get("status") == "started":
             job.update(status="failed", http_status=http_status, detail=detail,
                        finished_at=time.monotonic())
@@ -44966,12 +45016,8 @@ async def ingest_document_upload(
     org_id = org.get("org_id")
     if not org_id:
         raise HTTPException(status_code=401, detail="Authentication required")
-    _prune_document_upload_jobs()
-    active_jobs = [j for j in _DOCUMENT_UPLOAD_JOBS.values()
-                   if j.get("status") == "started"]
-    org_active = sum(1 for j in active_jobs if j.get("org_id") == org_id)
-    if (len(active_jobs) >= _DOCUMENT_UPLOAD_MAX_ACTIVE
-            or org_active >= _DOCUMENT_UPLOAD_MAX_ACTIVE_PER_ORG):
+
+    def _raise_upload_busy() -> None:
         raise HTTPException(
             status_code=429,
             detail={"error_code": "DOCUMENT_UPLOAD_BUSY",
@@ -44979,11 +45025,52 @@ async def ingest_document_upload(
             headers={"Retry-After": "10"},
         )
 
+    def _upload_capacity_available() -> bool:
+        active = [j for j in _DOCUMENT_UPLOAD_JOBS.values()
+                  if j.get("status") == "started"]
+        org_active = sum(1 for j in active if j.get("org_id") == org_id)
+        return (len(active) < _DOCUMENT_UPLOAD_MAX_ACTIVE
+                and org_active < _DOCUMENT_UPLOAD_MAX_ACTIVE_PER_ORG)
+
+    _prune_document_upload_jobs()
+    if not _upload_capacity_available():
+        _raise_upload_busy()
+
+    cap, cap_detail = _document_upload_wire_cap()
+    raw = await _read_capped_body(request, cap, cap_detail)
+    try:
+        body = DocumentIngestRequest.model_validate(_json.loads(raw or b"{}"))
+    except ValidationError as exc:
+        fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
+                         if err.get("loc")})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_DOCUMENT_BODY",
+                "message": (f"the document upload body is not valid "
+                            f"({', '.join(fields) or 'body'})"),
+                "fix": ("send {\"filename\": \"report.pdf\", "
+                        "\"content_base64\": \"<base64>\", \"title\": …, "
+                        "\"source_kind\": …, \"source_date\": …} — the graph "
+                        "is the URL path and the tenant is the credential"),
+            }) from None
+    except ValueError:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_DOCUMENT_BODY",
+                "message": "the document upload body is not valid JSON",
+                "fix": "send a JSON object with filename and content_base64",
+            }) from None
+
     import secrets as _secrets
     from urllib.parse import quote as _quote
-    # Reserve the slot SYNCHRONOUSLY before the first await: otherwise N
-    # concurrent uploads all pass the capacity check and queue unbounded large
-    # base64 bodies on the shared box.
+    # Reserve the slot SYNCHRONOUSLY after the body is read and validated, and
+    # before the next await: stalled bodies cannot hold upload capacity, while
+    # concurrent admitted requests cannot race past the global/per-org bounds.
+    _prune_document_upload_jobs()
+    if not _upload_capacity_available():
+        _raise_upload_busy()
     job_id = _secrets.token_hex(16)
     job = {
         "job_id": job_id,
@@ -44997,38 +45084,19 @@ async def ingest_document_upload(
     _DOCUMENT_UPLOAD_JOBS[job_id] = job
     task = None
     try:
-        cap, cap_detail = _document_upload_wire_cap()
-        raw = await _read_capped_body(request, cap, cap_detail)
-        try:
-            body = DocumentIngestRequest.model_validate(_json.loads(raw or b"{}"))
-        except ValidationError as exc:
-            fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
-                             if err.get("loc")})
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "error_code": "INVALID_DOCUMENT_BODY",
-                    "message": (f"the document upload body is not valid "
-                                f"({', '.join(fields) or 'body'})"),
-                    "fix": ("send {\"filename\": \"report.pdf\", "
-                            "\"content_base64\": \"<base64>\", \"title\": …, "
-                            "\"source_kind\": …, \"source_date\": …} — the graph "
-                            "is the URL path and the tenant is the credential"),
-                }) from None
-        except ValueError:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "error_code": "INVALID_DOCUMENT_BODY",
-                    "message": "the document upload body is not valid JSON",
-                    "fix": "send a JSON object with filename and content_base64",
-                }) from None
-
         real_id, namespace = await _resolve_ingest_target(org_id, graph_id, org)
         job.update(graph_id=real_id, namespace=namespace)
         target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
         sdk = await _data_sdk_offloaded(target_org)
         await _check_org_limit_off_loop(org, "points", sdk=sdk)
+
+        if _DOCUMENT_UPLOAD_JOBS.get(job_id) is not job or job.get("status") != "started":
+            raise HTTPException(
+                status_code=503,
+                detail={"error_code": "DOCUMENT_UPLOAD_BUSY",
+                        "message": "the upload request timed out before it could start — retry"},
+                headers={"Retry-After": "5"},
+            )
 
         def _write() -> dict:
             return sdk.ingest_knowledge(

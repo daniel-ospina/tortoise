@@ -680,7 +680,7 @@ def _parse_calamine(raw: bytes, filename: str, ext: str) -> TabularParseResult:
             zf = zipfile.ZipFile(io.BytesIO(raw))
         except (zipfile.BadZipFile, OSError, ValueError) as exc:
             raise TabularIngestError(
-                f"{filename!r} is not a readable .{kind} zip container: {exc}") from exc
+                f"{filename!r} is not a readable .{kind} zip container") from exc
         with zf:
             required = {"xlsb": "xl/workbook.bin",
                         "ods": "content.xml"}.get(kind)
@@ -690,8 +690,7 @@ def _parse_calamine(raw: bytes, filename: str, ext: str) -> TabularParseResult:
         from python_calamine import CalamineWorkbook
     except ImportError as exc:  # pragma: no cover - declared dependency
         raise TabularIngestError(
-            "spreadsheet ingestion needs the `python-calamine` dependency, "
-            "which is not installed in this environment") from exc
+            "spreadsheet ingestion is not available on this server") from exc
 
     try:
         workbook = CalamineWorkbook.from_filelike(io.BytesIO(raw))
@@ -703,9 +702,8 @@ def _parse_calamine(raw: bytes, filename: str, ext: str) -> TabularParseResult:
                 f"{filename!r} is password-protected — remove the password and "
                 f"re-send the .{kind}") from exc
         raise TabularIngestError(
-            f"{filename!r} could not be opened as a .{kind} workbook "
-            f"({type(exc).__name__}: {exc}) — it may be corrupt, truncated, or "
-            "not really a workbook") from exc
+            f"{filename!r} could not be opened as a .{kind} workbook — it "
+            "may be corrupt, truncated, or not really a workbook") from exc
 
     if not titles:
         raise TabularIngestError(

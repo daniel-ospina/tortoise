@@ -56,9 +56,13 @@ test('#17486: endpoint carries graph and org, and refusals map to actionable cop
   // BFF proxy machine tokens must fall through to the friendly status copy.
   assert.match(uploadErrorMessage({ error: 'not_signed_in' }, 401), /session expired/)
   assert.match(uploadErrorMessage({ error: 'upstream_unavailable' }, 503), /went wrong/)
-  // A server sentence wins over the generic reason label.
-  assert.match(uploadErrorMessage({ detail: { reason: 'scanned_pdf_no_text',
-    message: "OCR is not enabled on this server; install the 'ocr' extra." } }, 422), /ocr' extra/)
+  // Curated reason copy wins over a raw server/install sentence.
+  const curated = uploadErrorMessage({ detail: { reason: 'scanned_pdf_no_text',
+    message: "OCR is not enabled on this server; install the 'ocr' extra." } }, 422)
+  assert.match(curated, /scan/)
+  assert.doesNotMatch(curated, /install the 'ocr' extra/)
+  // An unknown reason keeps the server's customer-facing sentence.
+  assert.match(uploadErrorMessage({ detail: { reason: 'other', message: 'Custom server message.' } }, 422), /Custom server message/)
 })
 
 test('#17486: uploadOutcome reflects non-success 200 receipt statuses honestly', () => {
@@ -100,9 +104,15 @@ test('#17486: uploadDocument posts base64 JSON and reports progress', async () =
   assert.equal(summary.format, 'vtt')
   const warned = summarizeUploadResult({
     status: 'extracted', points: 1,
-    document: { format: 'pdf', warnings: ['ocr_pages:1', 'unreadable_pages:2'] },
+    warnings: ['document extraction deferred: token allowance exhausted'],
+    document: { format: 'pdf', warnings: ['ocr_pages:1', 'unreadable_pages:2', 'pages_with_images:1'] },
   })
-  assert.deepEqual(warned.warnings, ['ocr_pages:1', 'unreadable_pages:2'])
+  assert.deepEqual(warned.warnings, [
+    'document extraction deferred: token allowance exhausted',
+    'OCR was used on 1 page.',
+    '2 pages could not be read and were skipped.',
+    "1 page contains images that were not OCR'd.",
+  ])
 })
 
 test('#17486: uploadDocument polls a 202 job until completed', async () => {

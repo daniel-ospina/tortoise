@@ -455,6 +455,74 @@ def test_rest_upload_door_files_the_document_and_returns_named_refusals(rest_cli
     assert smuggled.json()["detail"]["error_code"] == "INVALID_DOCUMENT_BODY"
 
 
+def test_document_ingest_error_curates_known_reason_for_hosted(monkeypatch):
+    from tortoise.document_ingest import DocumentIngestError
+
+    exc = DocumentIngestError(
+        "this PDF is a scan — install the 'ocr' extra (rapidocr)",
+        reason="scanned_pdf_no_text",
+    )
+    status, detail = ha._document_ingest_error(exc, "org_hosted")
+    assert status == 422
+    assert detail["reason"] == "scanned_pdf_no_text"
+    assert "scan" in detail["message"]
+    assert "install" not in detail["message"] and "rapidocr" not in detail["message"]
+
+
+def test_document_upload_job_propagates_ep_write_refusals():
+    import asyncio
+
+    from tortoise.ep_visibility import EPWriteDeniedError, EPWriteQuarantinedError
+
+    cases = [
+        (EPWriteQuarantinedError("q1", "policy review", "scope-1"), 202, "quarantined"),
+        (EPWriteDeniedError("write blocked"), 403, None),
+    ]
+    for exc, expected_status, expected_kind in cases:
+        job_id = f"job-refusal-{expected_status}"
+        job = {
+            "job_id": job_id, "org_id": "org_test", "graph_id": "g1",
+            "status": "started", "created_at": time.monotonic(),
+        }
+        ha._DOCUMENT_UPLOAD_JOBS[job_id] = job
+        try:
+            def _write(exc=exc):
+                raise exc
+
+            asyncio.run(ha._run_document_upload_job(
+                job_id, None, {"org_id": "org_test"}, "org_test", "g1",
+                "doc.pdf", _write))
+            assert job["status"] == "failed"
+            assert job["http_status"] == expected_status
+            if expected_kind:
+                assert job["refusal_content"]["status"] == expected_kind
+            else:
+                assert job["refusal_content"] == {"detail": "Write denied by policy."}
+        finally:
+            ha._DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+
+
+def test_prune_drops_stale_reserved_placeholder_but_keeps_fresh():
+    now = time.monotonic()
+    stale_id, fresh_id = "job-reserved-stale", "job-reserved-fresh"
+    ha._DOCUMENT_UPLOAD_JOBS[stale_id] = {
+        "job_id": stale_id, "org_id": "org", "status": "started",
+        "reserved": True,
+        "created_at": now - ha._DOCUMENT_UPLOAD_RESERVED_TTL_S - 5,
+    }
+    ha._DOCUMENT_UPLOAD_JOBS[fresh_id] = {
+        "job_id": fresh_id, "org_id": "org", "status": "started",
+        "reserved": True, "created_at": now,
+    }
+    try:
+        ha._prune_document_upload_jobs()
+        assert stale_id not in ha._DOCUMENT_UPLOAD_JOBS
+        assert fresh_id in ha._DOCUMENT_UPLOAD_JOBS
+    finally:
+        ha._DOCUMENT_UPLOAD_JOBS.pop(stale_id, None)
+        ha._DOCUMENT_UPLOAD_JOBS.pop(fresh_id, None)
+
+
 def test_hosted_upload_receipt_sanitizes_selfhost_warnings(monkeypatch):
     import tortoise.hosted_errors as hosted_errors
     from tortoise.mcp_auth import SELFHOST_ORG_ID
