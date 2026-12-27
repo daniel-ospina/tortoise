@@ -5096,6 +5096,8 @@ async def post_unmerge_entity(
         canonical, _ = _resolve_admitted_entity(
             g, visibility, entity_id, label="Entity"
         )
+        if not _is_id_admitted(canonical, visibility=visibility):
+            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
         _require_promote_capability(scoped_org, capabilities, canonical)
         merge_id = req.merge_id if req is not None else None
         # Unmerge rewrites the SURVIVOR's aliases/externalIds/merge_history and
@@ -5130,10 +5132,10 @@ async def post_unmerge_entity(
                 # admit and authorize it even when the route was addressed via
                 # the survivor so a forged/mismatched receipt cannot touch an
                 # unadmitted entity (#17488).
+                if not _is_id_admitted(merged_pre, visibility=visibility):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
                 if merged_pre != canonical:
-                    if not _is_id_admitted(merged_pre, visibility=visibility):
-                        raise SenseMakingNotFoundError(
-                            f"Entity not found: {entity_id!r}")
                     _require_promote_capability(
                         scoped_org, capabilities, merged_pre
                     )
@@ -5234,10 +5236,15 @@ async def post_unmerge_entity(
         if isinstance(stored_guards, Mapping):
             guard = {
                 **guard,
+                "pair": [
+                    str(x) for x in (guard.get("pair") or [])
+                    if _is_id_admitted(str(x), visibility=visibility)
+                ],
                 "never_merge_with": {
                     k: [x for x in (ids or [])
                         if _is_id_admitted(str(x), visibility=visibility)]
                     for k, ids in stored_guards.items()
+                    if _is_id_admitted(str(k), visibility=visibility)
                 },
             }
         receipt = get_merge_receipt(g, merge_id=rev.get("merge_id"))
