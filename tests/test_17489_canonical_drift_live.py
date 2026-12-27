@@ -704,7 +704,18 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             "The customer is close to renewing in Q1 2026",
             "The deal is close to a Q1 2026 renewal",
             "The customer is close to signing in Q1 2026",
+            "The deal is close to closing in Q1 2026",
             "Renewal date is unchanged, the invoice is due 2027-01-15.",
+            "Renewal date is unchanged but the invoice is due 2027-01-15.",
+            "Renewal date is unchanged however the invoice is due 2027-01-15.",
+            "Renewal date is unchanged and the invoice is due 2027-01-15.",
+            "Renewal date has not moved to 2027-01-15",
+            "The renewal is not due on 2027-01-15",
+            "Renewal date is not set to 2027-01-15",
+            "We have not, to date, lost the deal",
+            "The customer has not, in fact, signed the contract",
+            "The account is not paused, nor is it closed lost",
+            "We have not lost the deal, and nor has the account been paused",
         ):
             negated = classify_signal_against_official(
                 {"content": phrase}, official, binding, deal_id
@@ -741,6 +752,12 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             binding, deal_id,
         )
         assert ts_wrong["verdict"] == "contradicts"
+        ts_prose = classify_signal_against_official(
+            {"content": "Renewal moved to 2027-01-20T00:00:00Z"},
+            {"status": "Negotiation", "renewalDate": "2027-01-15T00:00:00Z"},
+            binding, deal_id,
+        )
+        assert ts_prose["verdict"] == "contradicts"
 
         # Generic closed status agrees with closed won/lost prose.
         for phrase in ("Deal closed lost", "Deal closed won"):

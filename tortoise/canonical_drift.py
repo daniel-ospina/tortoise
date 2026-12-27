@@ -572,8 +572,8 @@ def _match_stage_mention(remainder: str, stage_values: list[str]) -> str | None:
     return None
 _RENEWAL_CUE_RE = re.compile(
     r"\b(?:renewal(?:\s+date)?|renews?|contract\s+(?:end|expires?|expiration)|"
-    r"expires?|expected\s+close(?:\s+date)?|close\s+date|closes|closing|"
-    r"close\s+(?:on|by|in))\b",
+    r"expires?|expected\s+close(?:\s+date)?|close\s+date|closes|"
+    r"closing\s+(?:on|in|by|date)|close\s+(?:on|by|in))\b",
     re.IGNORECASE,
 )
 _DATE_LIKE_STAGE_RE = re.compile(
@@ -741,24 +741,38 @@ def _is_renewal_date_postponement(text: str, match: Any) -> bool:
 
 
 _NEGATION_RE = re.compile(
-    r"\b(?:not|never|no\s+longer|isn't|isnt|aren't|arent|wasn't|wasnt|"
+    r"\b(?:not|never|nor|no\s+longer|isn't|isnt|aren't|arent|wasn't|wasnt|"
     r"weren't|werent|hasn't|hasnt|haven't|havent|hadn't|hadnt|won't|wont|"
     r"cannot|can't|cant)\b|n't\b",
     re.IGNORECASE,
 )
 _CLAUSE_BREAK_RE = re.compile(
-    r"[.,;\n]|\b(?:but|however|and|then|so|yet)\b", re.IGNORECASE,
+    r"[.;\n]|\b(?:but|however|and|then|so|yet)\b", re.IGNORECASE,
 )
 _DATE_CANDIDATE_RE = re.compile(
-    r"\b20\d{2}-\d{2}(?:-\d{2})?\b"
+    r"\b20\d{2}-\d{2}-\d{2}(?!\d)"
+    r"|\b20\d{2}-\d{2}(?!\d)"
     r"|\b20\d{2}\s*[-/ ]?\s*[Qq][1-4]\b"
     r"|\b[Qq][1-4]\s*(?:of\s+)?(?:FY\s*)?20\d{2}\b"
     r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
     r"\s+20\d{2}\b",
     re.IGNORECASE,
 )
-_DATE_CLAUSE_SUBJECT_RE = re.compile(
-    r"(?:the|a|an|its|our|their|my|your|this|that)\b", re.IGNORECASE,
+_DATE_START_RE = re.compile(
+    r"(?:20\d{2}-\d{2}(?:-\d{2})?|20\d{2}\s*[-/ ]?\s*[Qq][1-4]|"
+    r"[Qq][1-4]\s*(?:of\s+)?(?:FY\s*)?20\d{2}|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+20\d{2})",
+    re.IGNORECASE,
+)
+_DATE_CLAIM_CONT_RE = re.compile(
+    r"(?:(?:it|they|that|this|the\s+date)\s+)?"
+    r"(?:is|was|are|were|be|will\s+be|now\s+is)\b",
+    re.IGNORECASE,
+)
+_DATE_NEGATION_GAP_RE = re.compile(
+    r"^\s*(?:(?:moved?|moves|due|set|scheduled|pushed|shifted|changed|"
+    r"until|before|to|on|in|for|at|by|is|be|been|was|were|now|yet|still)\s*){0,5}$",
+    re.IGNORECASE,
 )
 
 
@@ -778,27 +792,40 @@ def _first_unnegated_match(
     return None
 
 
+def _starts_date_claim(rest: str) -> bool:
+    """Whether text after a boundary opens a date claim (not a new subject)."""
+    rest = rest.lstrip()
+    if not rest:
+        return False
+    if _DATE_START_RE.match(rest):
+        return True
+    m = _DATE_CLAIM_CONT_RE.match(rest)
+    if not m:
+        return False
+    tail = rest[m.end():].lstrip()
+    if _DATE_START_RE.match(tail):
+        return True
+    # Allow a short predicate (e.g. "is due 2027-01-15").
+    return bool(
+        re.match(r"(?:due|set|scheduled|moved|shifted)\b[^,.;\n]{0,16}", tail)
+        and _DATE_START_RE.search(tail[:26])
+    )
+
+
 def _clip_date_window(window: str) -> str:
-    """Clip a date-cue window at a clause boundary (not other cue words)."""
+    """Clip a date-cue window at a clause boundary (not a date correction)."""
+    cuts: list[int] = []
     cut = re.search(r"(?:[;\n]|\.\s)", window)
     if cut is not None:
-        window = window[: cut.start()]
-    # A comma starts a new clause unless a date token follows it.
+        cuts.append(cut.start())
     for comma in re.finditer(r",", window):
-        rest = window[comma.end():].lstrip()
-        if not rest:
-            return window[: comma.start()]
-        if re.match(
-            r"(?:it|they)\s+(?:is|are|was|were)\b", rest, re.IGNORECASE,
-        ):
-            continue
-        if _DATE_CLAUSE_SUBJECT_RE.match(rest) or (not rest[0].isdigit() and
-                not re.match(
-                    r"(?:q[1-4]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)",
-                    rest, re.IGNORECASE,
-                )):
-            return window[: comma.start()]
-    return window
+        rest = window[comma.end():]
+        if not _starts_date_claim(rest):
+            cuts.append(comma.start())
+    for conj in re.finditer(r"\b(?:but|however|and)\b", window, re.I):
+        if not _starts_date_claim(window[conj.end():]):
+            cuts.append(conj.start())
+    return window[: min(cuts)] if cuts else window
 
 
 def _date_claim_hints(window: str) -> list[str]:
@@ -812,14 +839,14 @@ def _date_claim_hints(window: str) -> list[str]:
             neg = neg_match
         if neg is not None:
             gap = prefix[neg.end():]
-            if re.fullmatch(
-                r"\s*(?:(?:until|before)\s+)?", gap, re.IGNORECASE,
-            ):
+            if _DATE_NEGATION_GAP_RE.fullmatch(gap):
                 continue
         hint = normalize_period_hint(match.group(0))
         if hint and hint not in out:
             out.append(hint)
     return out
+
+
 def _prose_text(sig_props: Mapping[str, Any]) -> str:
     parts: list[str] = []
     seen: set[str] = set()
