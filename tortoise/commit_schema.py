@@ -210,7 +210,7 @@ def compile_vocab(packs_dir: Path | str | None = None,
     per-graph approval on the live commit path. What remains is the
     per-graph pack SELECTION surface (#2728).
 
-    **Scope of that claim — ** Layer-1 gates ``points[].pointKind``,
+    **Scope of that claim:** Layer-1 gates ``points[].pointKind``,
     ``events[].eventKind``, ``sources[].sourceKind`` AND — since #5202 —
     ``entities[].kind``, the field the hosted door persists verbatim
     (``hosted_api``: ``objectKind=er.entity.kind``). The object kinds were the
@@ -258,8 +258,6 @@ def compile_vocab(packs_dir: Path | str | None = None,
     (``sdk.ingest_corpus`` writes its remaining fields with raw Cypher too, but
     its one mined input — ``eventKind`` — IS gated, and the rest are snake-case
     keys ``graph_kind_namespaces`` does not mine, so it is not a widening path.)
-    This function still gates the vocab it is GIVEN; it does not make the write
-    path's object kinds closed-vocab.
 
     Memoized per gate (#5163 review, P1). ``compile_vocab`` runs
     ``PackRegistry.load_all()`` — a filesystem walk + YAML parse of every
@@ -324,7 +322,7 @@ def _compile_vocab_uncached(packs_dir: Path | str | None,
             pack_objects.add(f"{ns}:{k}")
     # `dev:risk` is a RETIRED pack spelling kept as a read alias; admit it only
     # where the dev pack is installed (mirrors extractor_v2._object_kind_forms).
-    if _gate is None or "dev:" in _gate:
+    if _gate is None or "dev" in _gate:
         pack_objects.add("dev:risk")
     return Vocab(
         point_kinds=frozenset(CORE_POINT_KINDS | pack_point),

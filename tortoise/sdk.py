@@ -14445,7 +14445,8 @@ def _mark_embedded_opened(db_path: str) -> None:
         _embedded_busy_known.add(str(db_path))
 
 
-def _stream_to_payload(summary: dict, session_id: str, stream: dict) -> dict:
+def _stream_to_payload(summary: dict, session_id: str, stream: dict,
+                       *, object_kind_canon=None) -> dict:
     """Payload from the constructed graph stream (the wired structure).
 
     T4 (#1272): stream ids from the LLM are NOT trustworthy (the prompt says
@@ -14514,7 +14515,18 @@ def _stream_to_payload(summary: dict, session_id: str, stream: dict) -> dict:
             o["target"] = t
         operators.append(o)
 
-    entities = [e for e in stream.get("entities", []) if e.get("name")]
+    if object_kind_canon is None:
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        object_kind_canon = _object_kind_canonical(build_master_list())
+    entities = []
+    for e in stream.get("entities", []):
+        if not e.get("name"):
+            continue
+        ent = dict(e)
+        kind = ent.get("kind")
+        if isinstance(kind, str) and kind:
+            ent["kind"] = object_kind_canon.resolve(kind) or "core:other"
+        entities.append(ent)
     return {
         "schema_version": "1", "session_id": session_id,
         "client_commit_id": "", "captured_at": _now_iso(),
@@ -27890,7 +27902,14 @@ class TortoiseSDK:
             stream = construct_graph(summary, extractor_model or _default_byok_model())
         except Exception:
             stream = None
-        payload = _summary_to_payload(summary, session_id, stream=stream)
+        from tortoise.extractor_v2 import _build_master_from_brief, _object_kind_canonical
+        from tortoise.value_extractor import compile_value_brief
+        _kind_canon = _object_kind_canonical(_build_master_from_brief(
+            compile_value_brief(installed_namespaces=installed),
+            installed_namespaces=installed))
+        payload = _summary_to_payload(
+            summary, session_id, stream=stream,
+            object_kind_canon=_kind_canon)
         # T5 (#1272): compute the replay-safe client_commit_id in the mapper
         # so the payload is complete on BOTH the POST and the error path
         # (canonical excludes confidence/c_cal/status — enrichment is
@@ -94301,13 +94320,18 @@ def _model_adapter(model_id: str, max_tokens: int | None = 4000, temperature: fl
 
 
 def _summary_to_payload(summary: dict, session_id: str,
-                       stream: dict | None = None) -> dict:
+                       stream: dict | None = None, *,
+                       object_kind_canon=None) -> dict:
     """Map the summary to the derived-commit payload. When a constructed
     stream (Step 2 output) is provided, its wired structure (argument points
     with about_entities + IMPL/NAND operators, a MITIGATES payload entry
     routed to mitigate_operator (#4937) + decision events) is used directly; otherwise the loose mapping is applied."""
     if stream and (stream.get("points") or stream.get("events")):
-        return _stream_to_payload(summary, session_id, stream)
+        return _stream_to_payload(summary, session_id, stream,
+                                  object_kind_canon=object_kind_canon)
+    if object_kind_canon is None:
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        object_kind_canon = _object_kind_canonical(build_master_list())
     """Map the summary stream to the derived-commit payload (#1013 shape):
     decisions -> events[] (eventKind decision, about_entities = options);
     logic -> points[] (pointKind statement) + IMPL/NAND between logic points;
@@ -94376,6 +94400,7 @@ def _summary_to_payload(summary: dict, session_id: str,
         # `kind_fallbacks.writable_kind` drops at the door — the fold then
         # supplies `other` ON CREATE and touches nothing ON MATCH.
         _ekind = st.get("objectKind") or "core:other"
+        _ekind = object_kind_canon.resolve(_ekind) or "core:other"
         key = (name, _ekind)
         if not name or key in seen:
             continue

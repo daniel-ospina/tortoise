@@ -4629,13 +4629,23 @@ class TestClassifyStage:
         """#5202 alignment: the extractor's declared spellings and the
         Layer-1 object-kind vocabulary are compiled from the same sources, so
         the producer can never emit a kind the door refuses (a narrower door
-        would 422 our own captures)."""
+        would 422 our own captures) — on the ungated union AND on graph-gated
+        vocabularies."""
         from tortoise.commit_schema import compile_vocab
-        vocab = compile_vocab()
-        declared = set(
-            v2._object_kind_canonical(v2.build_master_list()).exact.values())
-        assert declared <= set(vocab.object_kinds), \
-            sorted(declared - set(vocab.object_kinds))[:10]
+        from tortoise.value_extractor import compile_value_brief
+        gates = (None, frozenset({"dev"}), frozenset({"finance"}))
+        for gate in gates:
+            if gate is None:
+                master = v2.build_master_list()
+            else:
+                master = v2._build_master_from_brief(
+                    compile_value_brief(installed_namespaces=gate),
+                    installed_namespaces=gate)
+            vocab = compile_vocab(installed_namespaces=gate)
+            declared = set(
+                v2._object_kind_canonical(master).exact.values())
+            assert declared <= set(vocab.object_kinds), \
+                sorted(declared - set(vocab.object_kinds))[:10]
 
     def test_point_item_never_assigned_pack_point_kind(self, monkeypatch):
         """FIX A: a point item is never assigned a pack point kind — the
