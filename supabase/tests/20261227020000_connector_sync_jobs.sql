@@ -576,6 +576,10 @@ BEGIN
     '[{"coordinate":"coord-a","point_id":"pt-1"},{"coordinate":"coord-a","point_id":"pt-2"},{"coordinate":"coord-b","point_id":"pt-3"}]'::jsonb,
     '2026-01-04T00:00:01Z'::timestamptz);
   PERFORM tests.assert((r->>'recorded')::int = 3, '2639: ledger records three points');
+  PERFORM tests.assert(
+    (SELECT external_coordinate FROM public.connector_sync_admitted_points
+      WHERE job_id = v_job LIMIT 1) <> 'coord-a',
+    '2639: ledger stores coordinate hash, not raw coordinate');
 
   r := public.list_connector_sync_admitted_points('org-a-2639', v_conn, 'coord-a');
   PERFORM tests.assert(jsonb_array_length(r->'point_ids') = 2, '2639: list returns matching coordinate ids');

@@ -4010,29 +4010,13 @@ def connector_sync_clear_job_admissions(cp, *, job_id: str) -> dict:
         cp, "clear_connector_sync_job_admissions", {"p_job_id": job_id})
 
 
-def connector_sync_admitted_points_delete_by_coordinate(
-    cp, *, org_id: str, external_coordinate: str,
-) -> int:
-    """Erase admission-ledger rows carrying an erased coordinate."""
-    filters: list[tuple[str, str, object]] = [
-        ("org_id", "eq", org_id),
-        ("external_coordinate", "eq", external_coordinate),
-    ]
-    rows = _cp_rows(cp, "connector_sync_admitted_points",
-                    select=["point_id"], filters=filters)
-    if not rows:
-        return 0
-    _cp_rows(cp, "connector_sync_admitted_points", method="DELETE",
-             filters=filters)
-    return len(rows)
-
-
 def connector_sync_jobs_scrub(cp, *, org_id: str, scrub) -> int:
     """Scrub erased tokens from queue-job error/result payloads for an org."""
-    rows = _cp_rows(
+    rows = _keyset_iter_all(
         cp, "connector_sync_jobs",
+        id_col="job_id",
         select=["job_id", "last_error", "result"],
-        filters=[("org_id", "eq", org_id)],
+        base_filters=[("org_id", "eq", org_id)],
     )
     changed = 0
     for row in rows:

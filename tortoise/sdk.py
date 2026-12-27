@@ -26776,12 +26776,16 @@ class TortoiseSDK:
                     "orgId", "graphId", "admissionScope", "sourceUrl",
                     "configGeneration",
                 )
+                _identity_keys = (
+                    "externalCoordinate", "connectorId", "logicalSourceKey",
+                    "orgId", "graphId",
+                )
                 if any(_pk in props for _pk in _prov_keys):
                     _existing_owner = self._get_point(pid)
                     _same_owner = all(
                         str(_existing_owner.get(_pk) or "")
                         == str(props.get(_pk) or "")
-                        for _pk in _prov_keys
+                        for _pk in _identity_keys
                     )
                     if not _same_owner:
                         _logger.warning(

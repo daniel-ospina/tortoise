@@ -25,6 +25,7 @@ mirroring the SQL semantics the real functions execute
 from __future__ import annotations
 
 import copy
+import hashlib
 import itertools
 import json
 import re
@@ -1266,7 +1267,8 @@ class FakeControlPlane:
                     "job_id": str(p.get("p_job_id")),
                     "org_id": p.get("p_org_id"),
                     "connector_id": str(p.get("p_connector_id")),
-                    "external_coordinate": coord,
+                    "external_coordinate": hashlib.sha256(
+                        coord.encode("utf-8")).hexdigest(),
                     "point_id": pid,
                     "created_at": iso(now),
                 })
@@ -1275,24 +1277,28 @@ class FakeControlPlane:
 
         if fn == "list_connector_sync_admitted_points":
             rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            coord_hash = hashlib.sha256(
+                str(p.get("p_coordinate") or "").encode("utf-8")).hexdigest()
             return {
                 "point_ids": [
                     str(row.get("point_id"))
                     for row in rows
                     if row.get("org_id") == p.get("p_org_id")
                     and str(row.get("connector_id")) == str(p.get("p_connector_id"))
-                    and row.get("external_coordinate") == p.get("p_coordinate")
+                    and row.get("external_coordinate") == coord_hash
                 ]
             }
 
         if fn == "delete_connector_sync_admitted_point":
             rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            coord_hash = hashlib.sha256(
+                str(p.get("p_coordinate") or "").encode("utf-8")).hexdigest()
             kept = []
             deleted = 0
             for row in rows:
                 if (row.get("org_id") == p.get("p_org_id")
                         and str(row.get("connector_id")) == str(p.get("p_connector_id"))
-                        and row.get("external_coordinate") == p.get("p_coordinate")
+                        and row.get("external_coordinate") == coord_hash
                         and str(row.get("point_id")) == str(p.get("p_point_id"))):
                     deleted += 1
                 else:

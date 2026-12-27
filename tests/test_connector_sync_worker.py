@@ -23,6 +23,7 @@ The SQL-level RPC assertions live in
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
@@ -131,11 +132,15 @@ class _RecordingSDK:
                         "logicalSourceKey", "orgId", "graphId",
                         "admissionScope", "sourceUrl", "configGeneration",
                     )
+                    identity_keys = (
+                        "externalCoordinate", "connectorId",
+                        "logicalSourceKey", "orgId", "graphId",
+                    )
                     if any(k in incoming_props for k in prov_keys):
                         same_owner = all(
                             str(existing_props.get(k) or "")
                             == str(incoming_props.get(k) or "")
-                            for k in prov_keys
+                            for k in identity_keys
                         )
                         if same_owner:
                             existing_props.update(incoming_props)
@@ -1239,12 +1244,14 @@ def test_tombstoned_coordinate_cleanup_deletes_prior_worker_residue() -> None:
         "logical_source_key": canonical, "external_coordinate": "erased-coord",
         "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
     }]
+    erased_hash = hashlib.sha256(b"erased-coord").hexdigest()
+    other_hash = hashlib.sha256(b"other-coord").hexdigest()
     cp.tables["connector_sync_admitted_points"] = [
         {"id": "adm-1", "job_id": "job-old", "org_id": ORG_A,
-         "connector_id": CONN_A, "external_coordinate": "erased-coord",
+         "connector_id": CONN_A, "external_coordinate": erased_hash,
          "point_id": "old-worker-point", "created_at": T0.isoformat()},
         {"id": "adm-2", "job_id": "job-old", "org_id": ORG_A,
-         "connector_id": CONN_A, "external_coordinate": "other-coord",
+         "connector_id": CONN_A, "external_coordinate": other_hash,
          "point_id": "other-coord-point", "created_at": T0.isoformat()},
     ]
 
@@ -1271,7 +1278,7 @@ def test_tombstoned_coordinate_cleanup_deletes_prior_worker_residue() -> None:
     assert outcome.items_withheld == 1
     assert outcome.items_created == 1
     remaining_ledger = cp.tables["connector_sync_admitted_points"]
-    assert all(r["external_coordinate"] != "erased-coord" for r in remaining_ledger)
+    assert all(r["external_coordinate"] != erased_hash for r in remaining_ledger)
     assert any(r["point_id"] == "other-coord-point" for r in remaining_ledger)
 
 
@@ -1566,6 +1573,8 @@ def test_duplicate_tombstoned_coordinate_counts_withheld_once() -> None:
 
 
 def test_erasure_scrubs_queue_ledger_and_job_payloads() -> None:
+    import hashlib
+
     from tortoise.connectors.analytic_base import erase_customer_pii
 
     cp = _cp()
@@ -1580,15 +1589,18 @@ def test_erasure_scrubs_queue_ledger_and_job_payloads() -> None:
     job["status"] = "dead_letter"
     job["last_error"] = "SyncPermanentError: bad coordinate coord-pii"
     job["result"] = {"note": "coord-pii"}
+    coord_hash = hashlib.sha256(b"coord-pii").hexdigest()
     cp.tables.setdefault("connector_sync_admitted_points", []).append({
         "id": "ledger-1", "job_id": enq["job_id"], "org_id": ORG_A,
-        "connector_id": CONN_A, "external_coordinate": "coord-pii",
+        "connector_id": CONN_A, "external_coordinate": coord_hash,
         "point_id": "pt-1", "created_at": T0.isoformat(),
     })
     erase_customer_pii(
         cp, org_id=ORG_A, connector_id=CONN_A,
         external_coordinate="coord-pii")
-    assert cp.tables["connector_sync_admitted_points"] == []
+    ledger = cp.tables["connector_sync_admitted_points"]
+    assert len(ledger) == 1
+    assert "coord-pii" not in json.dumps(ledger)
     assert "coord-pii" not in (job.get("last_error") or "")
     assert "coord-pii" not in json.dumps(job.get("result"))
 

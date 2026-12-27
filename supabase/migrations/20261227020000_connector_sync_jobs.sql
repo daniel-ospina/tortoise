@@ -227,6 +227,7 @@ BEGIN
      WHERE connector_id = p_connector_id
        AND org_id = p_org_id
        AND status = 'queued'
+       AND config_generation = v_conn.config_generation
      ORDER BY created_at ASC, job_id ASC
      LIMIT 1;
     IF FOUND THEN
@@ -479,7 +480,7 @@ BEGIN
                   AND (r.locked_until IS NULL OR r.locked_until > p_at)
            )
          ORDER BY j.available_at ASC, j.created_at ASC, j.job_id ASC
-           FOR UPDATE OF j SKIP LOCKED
+           FOR UPDATE OF j, c SKIP LOCKED
          LIMIT 1;
         IF v_job_id IS NULL THEN
             CONTINUE;
@@ -845,7 +846,8 @@ BEGIN
         job_id, org_id, connector_id, external_coordinate, point_id, created_at
     )
     SELECT p_job_id, p_org_id, p_connector_id,
-           e->>'coordinate', e->>'point_id', p_at
+           encode(sha256(convert_to(e->>'coordinate', 'UTF8')), 'hex'),
+           e->>'point_id', p_at
       FROM jsonb_array_elements(p_points) e
      WHERE COALESCE(e->>'coordinate', '') <> ''
        AND COALESCE(e->>'point_id', '') <> '';
@@ -876,7 +878,8 @@ BEGIN
       FROM public.connector_sync_admitted_points
      WHERE org_id = p_org_id
        AND connector_id = p_connector_id
-       AND external_coordinate = p_coordinate;
+       AND external_coordinate =
+           encode(sha256(convert_to(p_coordinate, 'UTF8')), 'hex');
     RETURN jsonb_build_object('point_ids', v_ids);
 END;
 $$;
@@ -903,7 +906,8 @@ BEGIN
     DELETE FROM public.connector_sync_admitted_points
      WHERE org_id = p_org_id
        AND connector_id = p_connector_id
-       AND external_coordinate = p_coordinate
+       AND external_coordinate =
+           encode(sha256(convert_to(p_coordinate, 'UTF8')), 'hex')
        AND point_id = p_point_id;
     GET DIAGNOSTICS v_count = ROW_COUNT;
     RETURN jsonb_build_object('deleted', v_count);

@@ -105,6 +105,16 @@ class TestDedupAlwaysPersistsHash:
         stored = sdk._get_point(p1["id"])
         assert stored["admissionScope"] == "org:default"
         assert stored["connectorId"] == "conn-a"
+        # Same owner re-admission after rotation may refresh generation/scope.
+        sdk._create_point(
+            "statement", content, dedup=True,
+            externalCoordinate="coord-a", connectorId="conn-a",
+            logicalSourceKey="feed:conn-a", orgId="org-1",
+            admissionScope="org:new", configGeneration=2,
+        )
+        stored = sdk._get_point(p1["id"])
+        assert stored["configGeneration"] == 2
+        assert stored["admissionScope"] == "org:new"
 
 
 class TestDedupHitAppliesAuthoredBaseline:
