@@ -181,6 +181,8 @@ from __future__ import annotations
 
 import re
 
+from .kind_fallbacks import UNSTATED_BARE_KINDS as _UNSTATED_KINDS
+
 # ── Bands ────────────────────────────────────────────────────────────────
 
 BAND_MERGE = "merge"
@@ -223,7 +225,7 @@ VETO_CODES: tuple[str, ...] = (
 #: out, it is folded into a DECLARED value and conflicts with every real kind —
 #: vetoing every true merge in classify-later mode, and an entity hold is not
 #: carried forward, so each mention is dropped.
-_UNSTATED_KINDS = frozenset({"", "other", "none", "unknown", "unclassified"})
+#: Imported from `kind_fallbacks.UNSTATED_BARE_KINDS` — the one shared set.
 
 # ── Token extraction ─────────────────────────────────────────────────────
 

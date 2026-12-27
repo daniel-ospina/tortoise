@@ -704,6 +704,136 @@ def _live_holders_same_entity(g, label: str, name: str, *,
         ("name", "canonical_name"))
 
 
+def live_holder_kinds(g, label: str, name: str) -> list[dict]:
+    """Live holders of ``name`` on ``label``, each with its stored kind.
+
+    Uses the writer's own name key space (`_name_key_predicate`: raw name,
+    `canonical_name`, the folded spelling and `aliases`), so a kind-conflict
+    probe asks about exactly the rows `resolve_or_mint` would resolve onto.
+    Merged-away carriers are hopped to their survivor so the survivor's kind is
+    the one compared. An id-less live carrier is kept (it is an adoption
+    target, so its kind matters too).
+    """
+    _require_identity_label(label)
+    folded = normalize_entity_name(name)
+    clause, params = _name_key_predicate(
+        "n", name,
+        name_props=("name", "canonical_name"),
+        also=(folded,) if folded else (),
+        alias_of=(folded,) if folded else (),
+    )
+    if not clause:
+        return []
+    kind_prop = "subjectKind" if label == "Subject" else "objectKind"
+    rows = g.query(
+        f"MATCH (n:{label}) WHERE {clause} AND {_terminal_excluded('n.status')} "
+        f"RETURN n.id, n.name, n.{kind_prop}",
+        params=params,
+    ).result_set
+    if not rows:
+        return []
+    by_id: dict[str, dict] = {}
+    idless: list[dict] = []
+    for row in rows:
+        if not row:
+            continue
+        rid = None if row[0] is None else str(row[0])
+        rec = {
+            "id": rid,
+            "name": "" if row[1] is None else str(row[1]),
+            "kind": "" if row[2] is None else str(row[2]),
+        }
+        if rid is None:
+            idless.append(rec)
+        else:
+            by_id[rid] = rec
+    holders: list[dict] = []
+    if by_id:
+        from .entity_resolver import follow_resolved_from
+
+        final_ids: list[str] = []
+        for rid in by_id:
+            try:
+                final_ids.append(follow_resolved_from(g, label, rid) or rid)
+            except Exception:  # noqa: BLE001, RUF100 — a corrupt chain keeps the raw holder
+                final_ids.append(rid)
+        missing = sorted({fid for fid in final_ids if fid and fid not in by_id})
+        if missing:
+            kind_rows = g.query(
+                f"MATCH (n:{label}) WHERE n.id IN $ids "
+                f"RETURN n.id, n.name, n.{kind_prop}",
+                params={"ids": missing},
+            ).result_set
+            for row in kind_rows:
+                if row and row[0] is not None:
+                    by_id[str(row[0])] = {
+                        "id": str(row[0]),
+                        "name": "" if row[1] is None else str(row[1]),
+                        "kind": "" if row[2] is None else str(row[2]),
+                    }
+        holders = [by_id[fid] for fid in dict.fromkeys(final_ids) if fid in by_id]
+    holders.extend(idless)
+    return holders
+
+
+def kind_conflict_holds(g, refs) -> dict[int, dict]:
+    """Which classification refs would reclassify a live holder of another kind.
+
+    ``refs`` is a list aligned with a write loop's entity entries (a malformed
+    row may be ``None``): ``{"name", "kind", "label"}``. Returns
+    ``{index: {"kind", "existing": [holders], "sibling_kinds": [...]}}``.
+
+    A ref conflicts when an existing live holder of the same name on the same
+    label carries a DIFFERENT specific kind and no holder carries this one — a
+    supplied classification must not overwrite a stored one (#11235 identity is
+    `(name, kind)`). A same-name group inside the payload with >1 specific kind
+    conflicts for every member that has no matching live holder, so the outcome
+    does not depend on payload order (no "choose the type by order"). A holder
+    stored as `other`/unclassified is not a competing classification (#9572).
+    """
+    from .kind_fallbacks import bare_kind, is_specific_kind, kinds_conflict
+
+    out: dict[int, dict] = {}
+    groups: dict[tuple[str, str], list[tuple[int, str, str]]] = {}
+    for i, ref in enumerate(refs):
+        if not isinstance(ref, dict):
+            continue
+        name = str(ref.get("name") or "").strip()
+        kind = ref.get("kind")
+        label = str(ref.get("label") or "Object")
+        if not name or not is_specific_kind(kind):
+            continue
+        key = (label, normalize_entity_name(name) or name)
+        groups.setdefault(key, []).append((i, name, str(kind)))
+    for (label, _key), members in groups.items():
+        holders = live_holder_kinds(g, label, members[0][1])
+        sibling_kinds = sorted({bare_kind(k) for _, _, k in members})
+        for i, _name, kind in members:
+            conflicting = [
+                h for h in holders if kinds_conflict(h.get("kind"), kind)
+            ]
+            matching = [
+                h for h in holders
+                if is_specific_kind(h.get("kind"))
+                and not kinds_conflict(h.get("kind"), kind)
+            ]
+            if matching:
+                continue
+            if conflicting:
+                out[i] = {
+                    "kind": kind,
+                    "existing": conflicting,
+                    "sibling_kinds": sibling_kinds if len(sibling_kinds) > 1 else [],
+                }
+            elif len(sibling_kinds) > 1:
+                out[i] = {
+                    "kind": kind,
+                    "existing": [],
+                    "sibling_kinds": sibling_kinds,
+                }
+    return out
+
+
 def resolve_or_mint(g, label: str, name: str, *,
                     explicit_id: str | None = None) -> tuple[str, bool]:
     """The CREATE-side resolver: ``(id, created)``. Never derives from the name.

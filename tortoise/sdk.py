@@ -29202,6 +29202,10 @@ class TortoiseSDK:
             # nothing matched) so "we checked and found nothing" is
             # distinguishable from "this lane never ran the control".
             "capture_redactions": _capture_redactions,
+            # #11713: the capture's held entities + resolver hold population —
+            # separate from `warnings`, always present (empty when none).
+            "held": list(meta.get("held") or []),
+            "resolution_held": list(meta.get("resolution_held") or []),
         }
         # #15138 (owner's second ask, 2026-12-04): FILING QUALITY — what this
         # ingest actually produced, and whether the extractor wired it. Read
@@ -30398,7 +30402,31 @@ class TortoiseSDK:
         }
         _event_content_names.discard("")
         _event_folds = _endpoint_fold_index(_event_content_names)
-        for e in payload.get("entities", []) or []:
+        # #11713: a classification that conflicts with an existing same-name
+        # node (or with a sibling classification of another kind in THIS
+        # payload) is HELD — the SDK must never register two supplied
+        # classifications on one id, nor choose the type by payload order.
+        from tortoise.entity_identity import kind_conflict_holds as _kind_conflict_holds
+        from tortoise.extractor_v2 import HOLD_VETOED as _HOLD_VETOED
+
+        _payload_entities = payload.get("entities", []) or []
+        _kind_refs: list[dict | None] = []
+        for _ent in _payload_entities:
+            if not isinstance(_ent, dict):
+                _kind_refs.append(None)
+                continue
+            _en = str(_ent.get("name", "")).strip()
+            if not _en:
+                _kind_refs.append(None)
+                continue
+            _erk = _payload_entity_kind(_ent) or ""
+            _kind_refs.append({
+                "name": _en, "kind": _erk,
+                "label": "Subject" if is_subject_kind(_erk) else "Object",
+            })
+        _kind_holds_by_index = _kind_conflict_holds(proj.g, _kind_refs)
+        entity_kind_holds: list[dict] = []
+        for _ent_i, e in enumerate(_payload_entities):
             name = str(e.get("name", "")).strip()
             if not name:
                 continue
@@ -30407,6 +30435,29 @@ class TortoiseSDK:
             # family-fallback sentinel is dropped.
             _ekind = _payload_entity_kind(e)
             _is_subject = is_subject_kind(_ekind or "")
+            _kind_conflict = _kind_holds_by_index.get(_ent_i)
+            if _kind_conflict is not None:
+                _exc = (_kind_conflict.get("existing") or [{}])[0]
+                _hold_rec = {
+                    "kind": "entity",
+                    "content": name,
+                    "ref": name,
+                    "where": f"entity '{name}'",
+                    "session_ref": session_id,
+                    "reason": _HOLD_VETOED,
+                    "vetoes": ["kind_conflict"],
+                    "persisted": False,
+                    "key": f"entity\0{name}",
+                    "conflict": _kind_conflict,
+                }
+                entity_kind_holds.append(_hold_rec)
+                warnings.append(
+                    f"entity '{name[:60]}' declared as "
+                    f"{_kind_conflict.get('kind')!r} conflicts with a same-name "
+                    "entity of another kind "
+                    f"({_exc.get('kind') or ', '.join(_kind_conflict.get('sibling_kinds') or ())!r}) "
+                    "— HELD, not reclassified or split (#11713)")
+                continue
             # Any matching Event rules out a duplicate meeting Object.
             # Only attaching attendance requires choosing a unique Event.
             if (_event_folds and _ekind and not _is_subject
@@ -31719,6 +31770,12 @@ class TortoiseSDK:
             "failover_used": bool(getattr(model, "failover_used", False)),
             "errors": errors,
             "warnings": warnings,
+            # #11713: the hold output, separate from the warning: every held
+            # entity (resolver holds + write-door kind-conflict holds) and the
+            # resolver's own non-empty hold population, so a receipt never
+            # reports zero held entities for a run that held some.
+            "held": list(out.get("held") or []) + list(entity_kind_holds),
+            "resolution_held": list(out.get("resolution_held") or []),
             "mode": "error" if errors else "v2",
             # #4936: ids of the IMPL/NAND operator Points this capture CREATED
             # (``apply_payload_operators`` return) — the capture's provenance
