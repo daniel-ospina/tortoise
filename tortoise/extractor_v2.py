@@ -17864,6 +17864,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 kinds_per_norm.setdefault(_norm(_n), set()).add(
                     _full_kind(_e.get("kind"))
                 )
+    canon = _object_kind_canonical(master)
     for e in embed_list.get("entities", []) or []:
         if not isinstance(e, dict):
             warnings.append(f"non-dict entity entry {e!r} skipped")
@@ -17885,7 +17886,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # were stored verbatim — the production census spellings. Acceptance
         # is unchanged; the emitted spelling is the declared one, which is
         # what Layer-1's entity-kind gate admits.
-        canon = _object_kind_canonical(master)
         if kind.lower() == UNCLASSIFIED:
             # #1695 Task 5: the classify-later sentinel is NEVER written to
             # the graph — best core kind + warning (the orchestrator's

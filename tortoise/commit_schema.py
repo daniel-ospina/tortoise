@@ -357,24 +357,31 @@ def _compile_vocab_uncached(packs_dir: Path | str | None,
                 onto = normalize_concepts_ontology(raw_onto, ns)
             except Exception:  # noqa: BLE001, RUF100 — one malformed
                 continue  # tenant manifest must not take down the compile
-            for k in (onto.get("pointKinds") or []):
-                if isinstance(k, str):
-                    pack_point.add(k)
-                    pack_point.add(f"{ns}:{k}")
-            for k in (onto.get("eventKinds") or []):
-                if isinstance(k, str):
-                    pack_events.add(k)
-                    pack_events.add(f"{ns}:{k}")
+            point_axis = onto.get("pointKinds")
+            if isinstance(point_axis, list):
+                for k in point_axis:
+                    if isinstance(k, str):
+                        pack_point.add(k)
+                        pack_point.add(f"{ns}:{k}")
+            event_axis = onto.get("eventKinds")
+            if isinstance(event_axis, list):
+                for k in event_axis:
+                    if isinstance(k, str):
+                        pack_events.add(k)
+                        pack_events.add(f"{ns}:{k}")
             extraction = raw.get("extraction")
             if isinstance(extraction, dict):
-                for source in (extraction.get("sourceTypes") or []):
-                    if isinstance(source, str):
-                        pack_sources.add(source)
+                sources = extraction.get("sourceTypes")
+                if isinstance(sources, list):
+                    for source in sources:
+                        if isinstance(source, str):
+                            pack_sources.add(source)
             declared = set()
             for attr in ("objectKinds", "subjectKinds", "documentKinds",
                          "pointKinds", "eventKinds"):
-                declared.update(k for k in (onto.get(attr) or [])
-                                if isinstance(k, str))
+                axis = onto.get(attr)
+                if isinstance(axis, list):
+                    declared.update(k for k in axis if isinstance(k, str))
             if isinstance(onto.get("kindDefs"), dict):
                 declared.update(k for k in onto["kindDefs"]
                                 if isinstance(k, str))

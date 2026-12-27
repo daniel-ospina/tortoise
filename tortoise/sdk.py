@@ -27911,11 +27911,10 @@ class TortoiseSDK:
             stream = construct_graph(summary, extractor_model or _default_byok_model())
         except Exception:
             stream = None
-        from tortoise.extractor_v2 import _build_master_from_brief, _object_kind_canonical
-        from tortoise.value_extractor import compile_value_brief
-        _kind_canon = _object_kind_canonical(_build_master_from_brief(
-            compile_value_brief(installed_namespaces=installed),
-            installed_namespaces=installed))
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        _v1_master = build_master_list(self) if hasattr(self, "_proj") \
+            else build_master_list()
+        _kind_canon = _object_kind_canonical(_v1_master)
         payload = _summary_to_payload(
             summary, session_id, stream=stream,
             object_kind_canon=_kind_canon)
