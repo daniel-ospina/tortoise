@@ -2293,3 +2293,103 @@ def test_17495_round13_point_read_containers_temporal_targets_and_snapshot(mixed
     )
     assert [h["id"] for h in visible_hits] == [visible_pt]
 
+
+def test_17495_round14_onboarding_alias_guard_and_review_state(mixed_env):
+    """Round-14: onboarding seed alias scope; raw review guard; scan review state."""
+    from tortoise.entity_resolver import entity_candidates
+    from tortoise.onboarding.seed import find_subject_by_name
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── Onboarding seed must not resolve a hidden subject's private alias ──
+    hidden_subject_id = "sub-r14-hidden-17495"
+    private_alias = "hidden onboarding alias r14"
+    _graph_query(
+        g,
+        "MERGE (s:Subject {id:$id}) SET s.name='Hidden Onboarding R14', "
+        "s.canonical_name='hidden onboarding r14', "
+        "s.subjectKind='organization', s.status='live', "
+        "s.aliases=[$alias], "
+        "s.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": hidden_subject_id, "alias": private_alias},
+    )
+    visible_anchor_id = "sub-r14-visible-anchor-17495"
+    _graph_query(
+        g,
+        "MERGE (s:Subject {id:$id}) SET s.name='Visible Anchor R14', "
+        "s.canonical_name='visible anchor r14', "
+        "s.subjectKind='organization', s.status='live', "
+        "s.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": visible_anchor_id},
+    )
+    with ep_visibility_scope(frozenset({visible_anchor_id})):
+        assert find_subject_by_name(sdk._get_proj(), private_alias) is None
+        assert find_subject_by_name(
+            sdk._get_proj(), "Hidden Onboarding R14",
+        ) is None
+    found_owner = find_subject_by_name(sdk._get_proj(), private_alias)
+    assert found_owner and found_owner.get("id") == hidden_subject_id
+
+    # ── Scoped approve_merge still honors the raw already-reviewed guard ──
+    r14_target = "obj-r14-merge-target-17495"
+    r14_candidate = "obj-r14-merge-candidate-17495"
+    _graph_query(
+        g,
+        "MERGE (t:Object {id:$tid}) SET t.name='R14 Merge Target', "
+        "t.canonical_name='r14 merge target', "
+        "t.objectKind='core:company', t.status='live', "
+        "t.createdAt='2026-12-01T00:00:00+00:00' "
+        "MERGE (c:Object {id:$cid}) SET c.name='R14 Merge Candidate', "
+        "c.canonical_name='r14 merge candidate', "
+        "c.objectKind='core:company', c.status='live', "
+        "c.dedup_reviewed='reject', c.dedup_target_id=$tid, "
+        "c.dedup_rejected_targets=[$tid], "
+        "c.createdAt='2026-12-01T00:01:00+00:00'",
+        {"tid": r14_target, "cid": r14_candidate},
+    )
+    with ep_visibility_scope(frozenset({r14_target, r14_candidate})):
+        with pytest.raises(ValueError) as err_reviewed:
+            sdk.approve_merge(
+                r14_candidate, action="merge", target_id=r14_target,
+            )
+        assert "already reviewed" in str(err_reviewed.value)
+    assert not _raw_props(sdk, "Object", r14_candidate).get("resolved_from")
+
+    # ── Hidden reject review state must not suppress a visible pair ──
+    hidden_reject_target = "obj-r14-hidden-reject-target-17495"
+    pair_a = "obj-r14-pair-a-17495"
+    pair_b = "obj-r14-pair-b-17495"
+    shared_ext = "R14-PAIR-EXT-17495"
+    for pid, nm in ((pair_a, "R14 Pair Alpha"), (pair_b, "R14 Pair Beta")):
+        _graph_query(
+            g,
+            "MERGE (n:Object {id:$id}) SET n.name=$name, "
+            "n.canonical_name=$cn, n.objectKind='core:company', "
+            "n.status='live', n.externalIds=$ext, "
+            "n.externalIdSources=$src, "
+            "n.createdAt='2026-12-01T00:00:00+00:00'",
+            {
+                "id": pid, "name": nm, "cn": normalize_entity_name(nm),
+                "ext": json.dumps([{"provider": "crm", "id": shared_ext}]),
+                "src": json.dumps([
+                    {"provider": "crm", "id": shared_ext, "sources": [pid]},
+                ]),
+            },
+        )
+    _graph_query(
+        g,
+        "MATCH (n:Object {id:$id}) SET n.dedup_reviewed='reject', "
+        "n.dedup_target_id=$hidden",
+        {"id": pair_a, "hidden": hidden_reject_target},
+    )
+    vis_pair = frozenset({pair_a, pair_b})
+    pairs = entity_candidates(
+        g, visible_ids=vis_pair, limit=100, include_semantic=False,
+    )
+    assert any(
+        {p.get("candidate_id"), p.get("existing_id")} == {pair_a, pair_b}
+        for p in pairs
+    )
+

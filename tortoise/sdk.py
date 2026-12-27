@@ -40688,10 +40688,14 @@ class TortoiseSDK:
         from .ep_visibility import resolve_visible_ids
 
         _vis = resolve_visible_ids()
+        _raw_props_map = dict(raw_props or {})
         props = filter_scoped_entity_payload(
-            dict(raw_props or {}), visible_ids=_vis, entity=True,
+            _raw_props_map, visible_ids=_vis, entity=True,
         )
-        reviewed = str(props.get("dedup_reviewed") or "")
+        # The refusal guard reads the RAW verdict: the scoped payload withholds
+        # dedup_reviewed (hidden-pair existence), but a visible already-reviewed
+        # pair must still refuse a verdict overwrite (#17495).
+        reviewed = str(_raw_props_map.get("dedup_reviewed") or "")
         # ⛔ #12047 review F1: a REJECT verdict is PAIR-scoped, so "the candidate
         # is already rejected" is NOT the same question as "THIS pair is already
         # rejected". The queue's suppression filter (`_pair_reviewed`) suppresses

@@ -572,6 +572,7 @@ def _read_entities(
             "externalIds": raw_external_ids,
             "dedup_target_id": reviewed_target,
             "dedup_rejected_targets": rejected_targets,
+            "dedup_reviewed": reviewed or "",
         }
         if len(row) > 9:
             probe[ALIAS_SOURCE_PROP] = row[9]
@@ -591,7 +592,7 @@ def _read_entities(
             "folded": folded,
             "kind": kind,
             "createdAt": created_at,
-            "dedup_reviewed": reviewed or "",
+            "dedup_reviewed": filtered.get("dedup_reviewed") or "",
             "dedup_target_id": filtered.get("dedup_target_id"),
             "dedup_rejected_targets": filtered.get("dedup_rejected_targets"),
             "externalIds": decoded_ext or None,
