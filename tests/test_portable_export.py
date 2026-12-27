@@ -984,6 +984,7 @@ def test_hosted_export_org_and_graph_formats_authz_headers_and_redaction(hosted_
     # Enriched audit trail
     assert any(
         e["operation"] == "team_export" and e["detail"].get("status") == "allowed"
+        and e["detail"].get("reason") == "allowed"
         and e["detail"].get("format") == "jsonld"
         and e["detail"].get("redacted") is True
         for e in audit_events
@@ -991,6 +992,7 @@ def test_hosted_export_org_and_graph_formats_authz_headers_and_redaction(hosted_
     assert any(
         e["operation"] == "graph_export" and e["resource_id"] == "g-custom-2"
         and e["detail"].get("status") == "allowed"
+        and e["detail"].get("reason") == "allowed"
         and e["detail"].get("format") == "turtle"
         for e in audit_events
     )
@@ -1106,6 +1108,7 @@ def test_hosted_export_step_up_window(hosted_export_client, monkeypatch):
     allowed = [e for e in audit_events if e["detail"].get("status") == "allowed"]
     assert len(allowed) == 2
     assert all(e["detail"]["reauth_at"] == fresh_ts for e in allowed)
+    assert all(e["detail"]["reason"] == "allowed" for e in allowed)
 
     stale_admin, _ = _admin_at(950)
     monkeypatch.setattr(ha_mod, "_identity_admin_user", stale_admin)

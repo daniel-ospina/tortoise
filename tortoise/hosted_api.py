@@ -49470,6 +49470,7 @@ async def export_org(
             actor_user_id=user["user_id"],
             detail={
                 "status": "allowed",
+                "reason": "allowed",
                 "format": format,
                 "graph_id": None,
                 "reauth_at": _export_audit_reauth_at(reauth_at),
@@ -49564,6 +49565,7 @@ async def export_org(
         actor_user_id=user["user_id"],
         detail={
             "status": "allowed",
+            "reason": "allowed",
             "format": "tortoise",
             "graph_id": None,
             "reauth_at": _export_audit_reauth_at(reauth_at),
@@ -49709,6 +49711,7 @@ async def export_graph(
             actor_user_id=user["user_id"],
             detail={
                 "status": "allowed",
+                "reason": "allowed",
                 "format": format,
                 "reauth_at": _export_audit_reauth_at(reauth_at),
                 "encrypted": False,
@@ -49789,6 +49792,7 @@ async def export_graph(
         actor_user_id=user["user_id"],
         detail={
             "status": "allowed",
+            "reason": "allowed",
             "format": "tortoise",
             "reauth_at": _export_audit_reauth_at(reauth_at),
             "encrypted": False,
