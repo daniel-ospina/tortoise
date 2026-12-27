@@ -505,6 +505,18 @@ def _record_call(stats: dict | None, model: Any, counter: str) -> None:
                              + int(getattr(model, "last_prompt_tokens", 0) or 0))
     stats["output_tokens"] = (int(stats.get("output_tokens") or 0)
                               + int(getattr(model, "last_completion_tokens", 0) or 0))
+    # ⛔ `last_prompt_tokens` INCLUDES the cached portion, so the split has to
+    # ride beside it or the dispatch roll-up bills every read at the miss rate
+    # (#15635).
+    _raw_hit = getattr(model, "last_cache_hit_tokens", 0)
+    try:
+        _hit = (0 if isinstance(_raw_hit, bool)
+                else int(_raw_hit or 0))
+    except (TypeError, ValueError, OverflowError):
+        _hit = 0
+    if _hit > 0:
+        stats["prompt_cache_hit_tokens"] = (
+            int(stats.get("prompt_cache_hit_tokens") or 0) + _hit)
     # The SERVED identity, so a caller can price the tokens it just counted against
     # ``token_rates``' committed table (a route that reports no charge is priced there,
     # not guessed here).

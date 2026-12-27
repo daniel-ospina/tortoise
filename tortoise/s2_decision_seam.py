@@ -620,6 +620,25 @@ def _finite(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _cache_hit_tokens(usage: Mapping) -> int:
+    """The cached portion of this call's prompt tokens (#15635).
+
+    Same two provider spellings the extraction accumulator reads: DeepSeek's
+    ``prompt_cache_hit_tokens`` and the OpenAI-compatible
+    ``prompt_tokens_details.cached_tokens``. A malformed or negative value is
+    an absence, never a shaped number.
+    """
+    raw = usage.get("prompt_cache_hit_tokens")
+    if raw is None:
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, Mapping):
+            raw = details.get("cached_tokens")
+    value = _finite(raw)
+    if value is None or value < 0 or value > 1e300:
+        return 0
+    return int(value)
+
+
 #: The vendor's own name for the key, then the older name a plist or a shell may
 #: still carry. Both are read, in this order: a migration that silently unkeys a
 #: caller is worse than one that reads two names (the fleet callers' rule —
@@ -2218,6 +2237,8 @@ def dispatch_decider(
             "calls": int(nli_stats.get("calls") or 0) + int(other_stats.get("calls") or 0),
             "cost_usd": float(nli_stats.get("cost_usd") or 0.0) + float(other_stats.get("cost_usd") or 0.0),
             "input_tokens": float(nli_stats.get("input_tokens") or 0.0) + float(other_stats.get("input_tokens") or 0.0),
+            "output_tokens": float(nli_stats.get("output_tokens") or 0.0) + float(other_stats.get("output_tokens") or 0.0),
+            "prompt_cache_hit_tokens": int(nli_stats.get("prompt_cache_hit_tokens") or 0) + int(other_stats.get("prompt_cache_hit_tokens") or 0),
             "unavailable": int(nli_stats.get("unavailable") or 0) + int(other_stats.get("unavailable") or 0),
             "schema_rejects": list(nli_stats.get("schema_rejects") or ()) + list(other_stats.get("schema_rejects") or ()),
             "skipped_no_offer": int(nli_stats.get("skipped_no_offer") or 0) + int(other_stats.get("skipped_no_offer") or 0),
@@ -2259,6 +2280,15 @@ def _add_cost(stats: dict, usage: Mapping) -> None:
     tokens = _finite(usage.get("input_tokens"))
     if tokens is not None and tokens >= 0.0:
         stats["input_tokens"] = (stats.get("input_tokens") or 0.0) + tokens
+    completion = _finite(usage.get("output_tokens"))
+    if completion is not None and completion >= 0.0:
+        stats["output_tokens"] = (stats.get("output_tokens") or 0.0) + completion
+    # ⛔ ``input_tokens`` INCLUDES the cached portion, so a call whose reads hit
+    # the provider cache was otherwise priced at the full miss rate (#15635).
+    hit = _cache_hit_tokens(usage)
+    if hit:
+        stats["prompt_cache_hit_tokens"] = (
+            int(stats.get("prompt_cache_hit_tokens") or 0) + hit)
 
 
 # ── Listwise ranking: a Choice tournament + an ordered-Score cut ───────────
