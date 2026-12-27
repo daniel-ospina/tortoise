@@ -245,7 +245,9 @@ def test_a_spent_deadline_reports_its_deletions_instead_of_raising():
         def prefetch(self, batch):
             _Probe.calls += 1
             if _Probe.calls > 1:
-                raise TimeoutError("projection eviction deadline expired")
+                from tortoise.cache_evictor import EvictionDeadlineExceeded
+                raise EvictionDeadlineExceeded(
+                    "projection eviction deadline expired")
             return {(c.population, c.key): True for c in batch}
 
         def __call__(self, candidate):
@@ -557,3 +559,21 @@ def test_a_composite_door_discloses_a_nested_skipped_fold(embedded_sdk):
     clean = sdk.write_question(options=["Option C 17485"],
                                evidence=["Evidence for the second question 17485"])
     assert "cache_fold_denied" not in clean, clean
+
+
+def test_a_backend_timeout_is_not_reported_as_budget_exhaustion():
+    """Only the eviction deadline class is a "wall-time budget" report."""
+    graph = _Graph({"cold-a": _ago(100), "cold-b": _ago(90)})
+    calls = {"n": 0}
+
+    def measure():
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise TimeoutError("falkordb query timeout")
+        return graph.reading()
+
+    with pytest.raises(TimeoutError, match="falkordb query timeout"):
+        make_room(
+            graph, target_mb=0.0, measure=measure, record_probe=lambda c: True,
+            ranked=_rank(graph), now=NOW, hot_floor=pe.PRODUCTION_HOT_FLOOR,
+            batch=1, max_passes=2, dry_run=False)

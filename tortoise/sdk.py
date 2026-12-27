@@ -15285,6 +15285,33 @@ def _clear_cache_fold_skipped() -> None:
     clear_cache_fold_skipped()
 
 
+def _cache_fold_disclosing(fn):
+    """Merge a fold-skip disclosure into a dict-returning write door (#17485).
+
+    Decorator form so a door's many exit paths do not each need the merge. The
+    OUTERMOST decorated call clears the marker at entry (a nested call leaves
+    the marker for the outer reply) and each call reads it non-consumingly.
+    """
+
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        outer = _FOLD_WRITE_DEPTH.get() == 0
+        token = _FOLD_WRITE_DEPTH.set(_FOLD_WRITE_DEPTH.get() + 1)
+        try:
+            if outer:
+                from .allowance_gate import clear_cache_fold_skipped
+                clear_cache_fold_skipped()
+            out = fn(*args, **kwargs)
+            disclosure = _cache_fold_disclosure_payload()
+            if disclosure and isinstance(out, dict):
+                return {**out, **disclosure}
+            return out
+        finally:
+            _FOLD_WRITE_DEPTH.reset(token)
+
+    return _wrapped
+
+
 def _cache_fold_outer_write_scoped(fn):
     """Mark a composite write as the OUTER write for the skip marker (#17485).
 
@@ -33085,6 +33112,7 @@ class TortoiseSDK:
         return _res
 
     @_embed_seam.mark_interactive_write
+    @_cache_fold_disclosing
     def update_knowledge(self, id: str, *, valid_until: str | None = None,
                          invalid_at: str | None = None,
                          corrected_by_id: str | None = None,
@@ -35664,6 +35692,7 @@ class TortoiseSDK:
                 ) from None
 
     @_declares_live_write_lane("invalidate_point")
+    @_cache_fold_disclosing
     def _invalidate_point(self, id: str, corrected_by_id: str,
                          *, valid_to_precision: str | None = None,
                          valid_to: str | None = None) -> dict:
@@ -35849,6 +35878,7 @@ class TortoiseSDK:
     # Point arm, and the OLD node's label picks the family arm otherwise.
     # Legacy methods remain the implementations.
 
+    @_cache_fold_disclosing
     def supersede_knowledge(self, old_id: str, new_id: str,
                             transfer_edges: bool | None = None, *,
                             valid_from: str | None = None,
@@ -38319,6 +38349,7 @@ class TortoiseSDK:
         return out
 
     @_declares_live_write_lane("retract_point")
+    @_cache_fold_disclosing
     def _retract_point(self, id: str, *, valid_to: str | None = None) -> dict:
         """Tombstone-retract a Point: status='retracted' (point stays in graph).
 
@@ -41096,6 +41127,7 @@ class TortoiseSDK:
             directness=requested["directness"],
         )
 
+    @_cache_fold_disclosing
     def _annotate_operator(self, id: str, bias: float, precision: float,
                           consistency: float, directness: float) -> dict:
         """Annotate an operator Point with structured epistemic dimensions.
@@ -41180,6 +41212,7 @@ class TortoiseSDK:
                 annotator_bias=bias, annotator_precision=precision,
                 annotator_consistency=consistency, annotator_directness=directness)
 
+    @_cache_fold_disclosing
     def _mitigate_operator(self, id: str, reason: str, strength: float = 0.5,
                           credibility: str | int | float | None = None,
                           *, charge: str | None = None,
@@ -90967,6 +91000,7 @@ class TortoiseSDK:
                 return False
         return True
 
+    @_cache_fold_disclosing
     def _set_source_tier(self, url: str, tier: str) -> dict:
         """Set (or change) a Source's credibility tier — non-destructive.
 
@@ -91335,6 +91369,7 @@ class TortoiseSDK:
             self._write_reliability_cache(url, mean, comp, now)
         return {"url": url, "reliability": mean, "components": comp, "cache": "recomputed"}
 
+    @_cache_fold_disclosing
     def _assess_source(self, url: str, assessor: str, score: float, rationale: str) -> dict:
         """Record an agent's assessment of a Source (issue #398 Task 5).
 
@@ -92950,6 +92985,7 @@ class TortoiseSDK:
             source_path=source_path, raw_state=raw_state,
             is_episodic=is_episodic, **props)
 
+    @_cache_fold_disclosing
     def manage_source_trust(self, url: str, *,
                             tier: str | None = None,
                             assessor: str | None = None,
@@ -93488,6 +93524,7 @@ class TortoiseSDK:
                    if meta.get("relation_write") is not None else {}),
             }
 
+    @_cache_fold_disclosing
     def ingest_knowledge(self, *,
                          text: str | None = None,
                          content_base64: str | None = None,
@@ -94099,6 +94136,7 @@ class TortoiseSDK:
     # re-stale all of them (the discipline the block at the foot of this module
     # records). These four add no line above any existing one.
 
+    @_cache_fold_disclosing
     def _choice_set_write(self, *, operation: str = "add",
                           word: str | None = None,
                           source: str | None = None,

@@ -67,7 +67,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-from .cache_evictor import Candidate, evict_selected
+from .cache_evictor import Candidate, EvictionDeadlineExceeded, evict_selected
 from .read_ledger import KEY_FIELDS, LedgerFold, fold
 
 _logger = logging.getLogger(__name__)
@@ -1513,7 +1513,8 @@ def make_room(
                     if callable(prefetch_fn):
                         if (deletion_deadline is not None
                                 and time.monotonic() >= deletion_deadline):
-                            raise TimeoutError("projection eviction deadline expired")
+                            raise EvictionDeadlineExceeded(
+                                "projection eviction deadline expired")
                         verdicts = prefetch_fn(batch_candidates)
                         servable_pairs = [
                             (item, cand)
@@ -1688,10 +1689,13 @@ def make_room(
         report.reason = f"partial residency could not be verified ({exc})"
         report.errors.append(report.reason)
         _logger.warning("projection eviction: %s", report.reason)
-    except TimeoutError:
+    except EvictionDeadlineExceeded:
         # ⛔ #17485 — A SPENT DEADLINE IS A REPORT, NOT AN UNHANDLED RAISE. The
-        # executor raises `TimeoutError` when `deletion_deadline` passes
-        # (`cache_evictor.evict_selected`, and the prefetch check above). Letting
+        # executor raises `EvictionDeadlineExceeded` (a `TimeoutError` subclass)
+        # when `deletion_deadline` passes (`cache_evictor.evict_selected`, and the
+        # prefetch check above) — and ONLY that class is caught here, so a
+        # backend `TimeoutError` from a probe or a measurement is not misreported
+        # as budget exhaustion. Letting
         # it escape discarded the whole report — including the deletions ALREADY
         # issued in this pass — and skipped `request_refresh()`, so the gate kept
         # its over-stop reading and denied the write anyway.
@@ -3360,11 +3364,19 @@ def _run_production_pass(
             # because the scan positions may have shifted.
             _NEXT_CANDIDATE.pop(key, None)
             if not report.removed:
-                end = offset + report.examined
-                if end < len(cold):
-                    _NEXT_CANDIDATE[key] = (end, pages)
-                elif any(next_pages.values()):
-                    _NEXT_CANDIDATE[key] = (0, next_pages)
+                if report.grace_held and report.examined == 0:
+                    # #17485 — every cold candidate in this scan window is inside
+                    # the write-admission window. Advance the resident-scan cursor
+                    # so an aged cold key on a later page stays reachable instead
+                    # of the grace pinning the drain for its whole window.
+                    if any(next_pages.values()):
+                        _NEXT_CANDIDATE[key] = (0, next_pages)
+                else:
+                    end = offset + report.examined
+                    if end < len(cold):
+                        _NEXT_CANDIDATE[key] = (end, pages)
+                    elif any(next_pages.values()):
+                        _NEXT_CANDIDATE[key] = (0, next_pages)
             if report.after_mb <= target and sizes[name] >= excess:
                 return
         finally:
