@@ -42,6 +42,7 @@ import pytest
 from tests.fake_control_plane import FakeControlPlane
 from tortoise import supabase_control as sc
 from tortoise.connectors.sync_worker import (
+    AdmissionReport,
     ConnectorSyncItem,
     ConnectorSyncWorker,
     StaleSyncGenerationError,
@@ -77,6 +78,7 @@ class _RecordingSDK:
         assert promotion_policy == "gated", "worker must use draft-by-default admission"
         created_points = 0
         created_sources = 0
+        deduped_points = 0
         refs: dict[str, dict] = {}
         with self._lock:
             for src in bundle.get("sources") or []:
@@ -104,6 +106,7 @@ class _RecordingSDK:
                     }
                     created_points += 1
                 else:
+                    deduped_points += 1
                     self.points[key]["props"].update(pt.get("props") or {})
             self.batches.append(bundle)
         return {
@@ -112,14 +115,20 @@ class _RecordingSDK:
                 "sources": created_sources,
                 "entities": 0,
                 "connections": 0,
-            }
+            },
+            "deduped": {
+                "points": deduped_points,
+                "sources": 0,
+                "entities": 0,
+                "connections": 0,
+            },
         }
 
 
 class _StaticAdapter:
     def __init__(self, *, items=(), cursor=None, error=None, side_effect=None):
         self.items = tuple(items)
-        self.cursor = dict(cursor or {})
+        self.cursor = cursor
         self.error = error
         self.side_effect = side_effect
         self.calls: list[dict] = []
@@ -305,6 +314,7 @@ def test_enqueue_claim_complete_advances_cursor_and_emits_metrics() -> None:
     assert job["locked_until"] is None
     assert job["result"] == {
         "items_seen": 2, "items_admitted": 2,
+        "items_created": 2, "items_deduped": 0,
         "adapter_metrics": {"scanned": 2},
     }
     assert adapter.calls[0]["cursor"] is None
@@ -837,6 +847,149 @@ def test_run_forever_sweeps_drains_and_emits_health() -> None:
     hm = health_metrics[0]
     assert "totals" in hm and "by_org" in hm
     assert hm["totals"]["done"] >= 1
+
+
+def test_empty_cursor_preserves_committed_checkpoint_and_bad_cursor_dead_letters() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    _connector(cp, CONN_A)["sync_cursor"] = {"page": 5, "last": "coord-5"}
+    adapter = _StaticAdapter(items=[_item("coord-6")])  # next_cursor default None
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.cursor_advanced is False
+    # An adapter that returns no new checkpoint must NOT wipe the old cursor.
+    assert _connector(cp, CONN_A)["sync_cursor"] == {"page": 5, "last": "coord-5"}
+
+    # A non-mapping cursor is a permanent shape refusal, not a transient retry.
+    adapter.cursor = ["not", "a", "mapping"]
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0 + timedelta(seconds=1))
+    bad = worker.run_one(T0 + timedelta(seconds=1))
+    assert bad is not None and bad.status == "dead_letter"
+    assert "invalid_cursor_shape" in (bad.error or "")
+    assert _connector(cp, CONN_A)["sync_cursor"] == {"page": 5, "last": "coord-5"}
+
+
+def test_sdk_factory_binds_tenant_graph_and_point_props_carry_tenancy() -> None:
+    cp = _cp()
+    conn = _connector(cp, CONN_A)
+    conn.update({
+        "graph_id": "graph-tenant-a",
+        "admission_scope": "org:default",
+        "logical_source_key": "synthetic_feed:acct-a",
+    })
+    sdk = _RecordingSDK()
+    factory_calls: list[dict] = []
+
+    def _factory(*, org_id: str, graph_id: str):
+        factory_calls.append({"org_id": org_id, "graph_id": graph_id})
+        return sdk
+
+    worker = ConnectorSyncWorker(
+        cp, sdk_factory=_factory, worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=[_item("coord-1")], cursor={"page": 1})},
+        clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert factory_calls == [{"org_id": ORG_A, "graph_id": "graph-tenant-a"}]
+    pt = next(iter(sdk.points.values()))
+    assert pt["props"]["orgId"] == ORG_A
+    assert pt["props"]["graphId"] == "graph-tenant-a"
+    assert pt["props"]["admissionScope"] == "org:default"
+    assert pt["props"]["logicalSourceKey"] == "synthetic_feed:acct-a"
+
+
+def test_unregistered_source_type_dead_letters_without_ambient_credential() -> None:
+    cp = _cp()
+    from tortoise.crypto import encrypt_token
+
+    conn = _connector(cp, CONN_A)
+    conn["source_type"] = "github"
+    conn["credential_enc"] = encrypt_token('{"access_token":"tenant-tok"}')
+    sdk = _RecordingSDK()
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter()}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "dead_letter"
+    assert "no sync adapter registered for source_type 'github'" in (outcome.error or "")
+    assert sdk.batches == []
+
+
+def test_rotation_after_admission_cancels_without_cursor_advance() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+
+    def _admit(job, connector, items):
+        # Simulate a configuration rotation landing between the pre-admission
+        # fence read and the atomic completion fence.
+        _connector(cp, CONN_A)["config_generation"] = 2
+        return AdmissionReport(submitted=len(items), created=len(items), deduped=0)
+
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=[_item("coord-1")], cursor={"page": 1})},
+        admit_items=_admit, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None
+    assert outcome.status == "cancelled"
+    assert outcome.error == "stale_config_generation"
+    assert outcome.cursor_advanced is False
+    assert outcome.items_admitted == 1
+    assert _connector(cp, CONN_A)["sync_cursor"] is None
+    assert _job_rows(cp)[0]["status"] == "cancelled"
+
+
+def test_idempotency_key_backfill_trigger_and_expired_lease_health() -> None:
+    cp = _cp()
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=(), cursor={"page": 1})},
+        clock=lambda: T0,
+    )
+    first = worker.enqueue(
+        ORG_A, CONN_A, trigger="webhook", idempotency_key="delivery-1", now=T0)
+    assert first["enqueued"] is True
+    dup = worker.enqueue(
+        ORG_A, CONN_A, trigger="webhook", idempotency_key="delivery-1", now=T0)
+    assert dup["enqueued"] is False
+    assert dup["reason"] == "duplicate_idempotency_key"
+    assert dup["job_id"] == first["job_id"]
+
+    out = worker.run_one(T0)
+    assert out is not None and out.status == "done"
+    # The delivery identity is still deduped after completion.
+    replay = worker.enqueue(
+        ORG_A, CONN_A, trigger="webhook", idempotency_key="delivery-1",
+        now=T0 + timedelta(seconds=1))
+    assert replay["reason"] == "duplicate_idempotency_key"
+
+    backfill = worker.enqueue(
+        ORG_A, CONN_A, trigger="backfill", idempotency_key="backfill-1",
+        now=T0 + timedelta(seconds=2))
+    assert backfill["enqueued"] is True
+
+    # Expired-lease health visibility.
+    claimed = sc.connector_sync_job_claim(
+        cp, worker_id="crashed", lease_seconds=60,
+        now=(T0 + timedelta(seconds=2)).isoformat())
+    assert claimed["claimed"] is True
+    health = worker.health(org_id=ORG_A, now=T0 + timedelta(seconds=63))
+    assert health["totals"]["expired_leases"] == 1
+    assert health["by_org"][0]["expired_leases"] == 1
 
 
 # ── 11. real PGlite SQL end-to-end ──────────────────────────────────────────

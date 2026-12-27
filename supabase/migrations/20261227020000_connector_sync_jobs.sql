@@ -362,9 +362,15 @@ BEGIN
           FROM public.connector_sync_jobs j
          WHERE j.status = 'queued'
            AND j.available_at <= p_at
+           AND (
+               SELECT count(*)
+                 FROM public.connector_sync_jobs r
+                WHERE r.org_id = j.org_id
+                  AND r.status = 'running'
+                  AND (r.locked_until IS NULL OR r.locked_until > p_at)
+           ) < p_max_tenant_running
          GROUP BY j.org_id
          ORDER BY min(j.available_at) ASC, min(j.created_at) ASC, j.org_id ASC
-         LIMIT 100
     LOOP
         PERFORM 1
           FROM public.organizations o
