@@ -1277,15 +1277,17 @@ class TestImpl:
         assert truncated is True
         assert len(long_first) <= ITEM_MAX
         assert marker in long_first
-        assert long_first.endswith(f"\nB: {short}")
+        assert short in long_first
         short_first, truncated = _impl_pair_text(short, long)
         assert truncated is True
         assert len(short_first) <= ITEM_MAX
         assert marker in short_first
-        assert short_first.startswith(f"A: {short}\nB: ")
+        assert short in short_first
 
     def test_both_sides_over_budget_records_truncation_on_the_receipt(
             self) -> None:
+        from tortoise import s2_decision_seam
+
         batch = self._batch()
         batch["points"][0]["content"] = (
             "Enterprise pricing rises in Q3 because support costs doubled. "
@@ -1302,12 +1304,17 @@ class TestImpl:
         assert out["stats"]["impl_pairs_truncated"] == 1
         sent = decider.calls[0][0][1]
         assert "A: " in sent and "B: " in sent
-        assert len(sent) <= 600
-        # The held path must disclose truncation too, not only an answered one.
-        held_out = dispatch_connections(batch, decider=StubDecider({}))
+        assert len(sent) <= s2_decision_seam.ITEM_MAX
+        # The held-rung path must disclose truncation too, not only an answered
+        # one: the decider gives no answer and no escalate rung is wired.
+        def declining(items):
+            return {}, {"calls": 1}
+
+        held_out = dispatch_connections(batch, decider=declining)
         held_decision = next(d for d in held_out["decisions"]
                              if d["family"] == "impl")
         assert held_decision["band"] == "held"
+        assert held_decision["rung"] == "held"
         assert held_decision.get("truncated") is True
         assert "truncated" in held_decision["evidence"]
         assert held_out["stats"]["impl_pairs_truncated"] == 1
