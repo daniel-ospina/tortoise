@@ -4,7 +4,7 @@
 ``EXTRACTOR-V4-ARCHITECTURE.md`` §4.2 names as missing work — *"swapping Jev in
 requires an adapter, a prompt, and a parser … it is work, not a config flag."*
 It is the seam **between** a decision-only model and the steps that need one —
-``vet-v2`` and ``classify-v2`` for the S2.2/S2.3 kinds, plus ``nli-v3``
+``vet-v2`` and ``classify-v2`` for the S2.2/S2.3 kinds, plus ``nli-v4``
 (``#15834``, bumped by ``#16622``) for the four-way contradiction/replacement/entailment/neutral relation
 question the ingest seam asks. It is not a step: it holds no pipeline vocabulary
 beyond the verdict words its callers declare (``KEEP`` / ``NOOP`` / ``DISCARD``
@@ -433,7 +433,7 @@ CLASSIFY_PROMPT = "classify-v2"
 #: :data:`CLASSIFY_PROMPT` because entity-kind classification asks "which kind is
 #: element id=…" with bare `{k: k}` criteria, which scored 0/11 replacements and
 #: 32/55 false alarms on `evals/claim-relations`.
-NLI_PROMPT = "nli-v3"
+NLI_PROMPT = "nli-v4"
 RELATION_PROMPT = "relation-choose-v1"
 
 #: Rule id on a real verdict — the seam's answers are recognisable in
@@ -1876,11 +1876,14 @@ _NLI_CRITERIA: dict[str, str] = {
         "for an exclusive ownership slot, a current status or departure (such as "
         "leaving the company) that structurally rules out holding active internal "
         "ownership/responsibility (`contradiction`, NOT `replacement`), two "
-        "impersonal standing records disagreeing, or an outdated belief ruled out "
+        "impersonal standing records disagreeing — including differently dated "
+        "editions of the same standing record/document (e.g. a 2024 lease vs a "
+        "2026 lease on a licence limit or office location), which are competing "
+        "records, NOT separate time periods — or an outdated belief ruled out "
         "by current reality. NOT a person's report/rumor against a fact, NOT a "
-        "hedged guess, NOT two compatible multi-valued attributes, NOT claims "
-        "scoped to different time periods (separate fiscal years, quarters, or "
-        "dates), NOT an explicitly draft/proposed/tentative plan vs an approved "
+        "hedged guess, NOT two compatible multi-valued attributes, NOT "
+        "period-scoped facts from separate time periods (e.g. FY2024 vs FY2025 "
+        "revenue, Q1 vs Q2 churn), NOT an explicitly draft/proposed/tentative plan vs an approved "
         "target/policy, NOT a partial share/allocation within a total budget or "
         "cap (even across currencies), and NOT a vendor/party failing to meet a "
         "requirement (the requirement itself remains true)."
@@ -1899,7 +1902,10 @@ _NLI_CRITERIA: dict[str, str] = {
         "Neither incompatible nor a superseding update: compatible facts, "
         "hedges/uncertainty, a person's reported speech vs a world fact, "
         "updates where A rather than B carries the update marker, different "
-        "scopes or time periods (separate fiscal years, quarters, or dates), an explicitly "
+        "scopes or period-scoped facts from separate time periods (e.g. FY2024 vs "
+        "FY2025 revenue, Q1 vs Q2 churn; differently dated editions of the same "
+        "standing record disagreeing on an ongoing slot are NOT separate periods and "
+        "stay `contradiction`), an explicitly "
         "draft/proposed/tentative plan versus an approved target/policy, partial "
         "allocations/funding shares within a total budget or cap (including across "
         "currencies), non-compliance that leaves a stated requirement intact, or an "
@@ -1987,7 +1993,7 @@ def _nli_text(text: str, limit: int = NLI_ITEM_MAX) -> str:
 
 
 def _nli_state_questions(chunk: Sequence[tuple[str, str, Sequence[str]]]):
-    """The ``nli-v3`` state + question map for one chunk (one element per pair)."""
+    """The ``nli-v4`` state + question map for one chunk (one element per pair)."""
     # Lazy import keeps `s2_decision_seam` pure-stdlib at module import time.
     from .llm_choice import _canonical_label
 
@@ -2017,7 +2023,7 @@ def _nli_run(
     provider: Provider | str | None,
     scores: bool,
 ) -> tuple[dict, dict]:
-    """Shared executor for the ``nli-v3`` rung.
+    """Shared executor for the ``nli-v4`` rung.
 
     ``scores=False`` keeps the argmax label per item (:func:`_choice` — the
     :func:`nli_choose` contract); ``scores=True`` keeps the full offered-label
@@ -2117,7 +2123,7 @@ def nli_scores(
 ) -> tuple[dict[str, dict[str, float]], dict]:
     """Stage-3 NLI closed choice returning the FULL offered-label distribution.
 
-    The same ``nli-v3`` request as :func:`nli_choose` (same legend, same
+    The same ``nli-v4`` request as :func:`nli_choose` (same legend, same
     untrusted-data framing, same provider adapters, same batching and the same
     fail-closed ``Unavailable`` short-circuit) — only the parser differs:
     ``nli_choose`` keeps the argmax, this keeps every offered label's
