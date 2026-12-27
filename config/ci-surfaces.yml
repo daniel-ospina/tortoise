@@ -18490,6 +18490,12 @@ durations:
   test_external_monitors.py: 2.0  # new in #4377, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_reap_local_test_graphs.py: 2.0  # new in #17469, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_memory_injection_feedback_17224.py: 2.0  # new in #17266, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17488_hold_vetoed_reversible_unmerge.py: 2.0  # new in #17488, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_10354_pack_catalog_compile.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
+  test_11237_mitigates_event_reason.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
+  test_11656_endpoint_kind_binding_gate.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
+  test_11713_phase2_kind_check.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
+  test_12211_entity_mutation_label_str_subclass.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge
