@@ -7,9 +7,9 @@
  * `welcome.html` / the dashboard profile tab let a signed-in user add a second
  * login method (e.g. add Google to an account created with GitHub). The old
  * code called supabase-js `linkIdentity` in the browser, which requires a
- * client-held access token. Under the BFF the browser holds only the opaque
- * `__Host-session` handle and there is NO JS-readable token, so that call can
- * never work again. This endpoint is the server-side replacement.
+ * client-held access token. For the BFF session the browser receives only the
+ * opaque `__Host-session` handle and no JS-readable token is issued, so that
+ * call can never work again. This endpoint is the server-side replacement.
  *
  * HOW GOTRUE'S LINK FLOW IS DRIVEN
  * --------------------------------
@@ -21,7 +21,7 @@
  * `skip_http_redirect=true`, receives a JSON `{url}`, and then assigns
  * `window.location`. This route does the same thing server-side: it makes the
  * authenticated call with the session's access token, then 302s the browser to
- * the URL GoTrue returned. The token never reaches the browser.
+ * the URL GoTrue returned. The access token never leaves the server.
  *
  * The PKCE verifier and the `__Host-authflow` cookie are minted and persisted
  * exactly as `/auth/start` does, so the return trip is completed by the existing

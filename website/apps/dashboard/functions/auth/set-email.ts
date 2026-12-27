@@ -4,10 +4,10 @@
  * WHY THIS EXISTS
  * ---------------
  * The dashboard profile tab used to call `supabaseClient.auth.updateUser({ email })`
- * in the browser. Under the BFF the browser holds only the opaque
- * `__Host-session` handle and NO JS-readable token, so that call can never work
- * again. This route makes the call server-side with the session's token; the
- * token never reaches the browser.
+ * in the browser. For the BFF session the browser receives only the opaque
+ * `__Host-session` handle and no JS-readable token is issued, so that call can
+ * never work again. This route makes the call server-side with the session's
+ * access token, which never leaves the server.
  *
  * HONESTY ABOUT THE OUTCOME — GoTrue's change-email is CONFIRMATION-BASED
  * ----------------------------------------------------------------------

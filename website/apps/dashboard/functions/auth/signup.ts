@@ -4,10 +4,10 @@
  * WHY THIS EXISTS
  * ---------------
  * `signup.html` (the front door) used to call `supabaseClient.auth.signUp()`
- * directly, which requires a JS-readable client session. Under the BFF the
- * browser holds only the opaque `__Host-session` handle and NO token, so that
- * call can never work again. The account is created server-side; the browser
- * never sees a token.
+ * directly, which requires a JS-readable client session. For the BFF session
+ * the browser receives only the opaque `__Host-session` handle and no token is
+ * issued, so that call can never work again. The account is created
+ * server-side; the access token never leaves the server.
  *
  * WHY IT PROXIES THE HOSTED API RATHER THAN CALLING GOTRUE (#801)
  * --------------------------------------------------------------

@@ -2,9 +2,11 @@
  * Server-side credential minting for the Token Handler proxy (W6).
  *
  * SCOPE.md §4 W6. The pattern (Duende / IETF OAuth 2.0 BFF / Curity Token
- * Handler): the browser holds only an opaque session cookie; the server holds
- * the real credential and attaches it to upstream API calls. The access token
- * never reaches JavaScript — which is the entire point of the redesign.
+ * Handler): for the BFF session the browser receives only an opaque
+ * `__Host-session` cookie; the server holds the real credential and attaches
+ * it to upstream API calls. The access and refresh tokens live in the D1
+ * session row and never reach the browser — which is the entire point of the
+ * redesign.
  *
  * Why the access token is CACHED IN D1 rather than refreshed per request:
  * Supabase rotates refresh tokens and treats them as single-use, with only a

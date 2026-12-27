@@ -2,20 +2,23 @@
 
 THE INVARIANT
 -------------
-Under the BFF, the browser holds exactly one credential: an HttpOnly `__Host-session`
+For the BFF session the browser holds exactly one credential: an HttpOnly `__Host-session`
 cookie it cannot read. Therefore:
 
   (A) No browser-reachable surface may READ or HOLD session material — no JS-readable
       session cookie, no localStorage/sessionStorage token, no `supabase.auth` client session.
-  (B) Every client data call must go through the same-origin BFF (`/api/...`), because the
-      BFF is the only thing that holds the access token.
+  (B) Every client data call must go through the same-origin BFF (`/api/...`), because for
+      the BFF session the server — not the browser — is the only thing that holds the
+      access token.
 
 WHY THIS TEST EXISTS
 --------------------
 W1's suite passes 20/20 while `welcome.html` and the blog-admin data layer are still wired to
-the deleted token. Unit tests exercise the layer being edited; they cannot see that a *consumer*
-was left pointing at a credential that no longer exists. Three user-facing surfaces were broken
-under a fully green suite.
+the legacy session path (the JS-readable `sb-tortoise-auth-token` cookie, which no surface
+issues or accepts any more — #3524 §9 step 4 deleted its last writer, #4178 removed its last
+consumers). Unit tests exercise the layer being edited; they cannot see that a *consumer*
+was left pointing at a credential path that no longer exists. Three user-facing surfaces
+were broken under a fully green suite.
 
 This is a STATIC gate. It is deliberately blunt: it asserts absence, repo-wide, so that a
 surface cannot be silently left behind. Absence-by-pointer cannot be gamed by paraphrasing,
@@ -252,7 +255,8 @@ def test_no_legacy_js_readable_token_anywhere(sources):
     assert not offenders, (
         "legacy JS-readable token path still present in browser source:\n"
         + "\n".join(offenders)
-        + "\n\nUnder the BFF nothing writes this token, so every consumer of it is broken."
+        + "\n\nOn the BFF side nothing issues this token any more (#3524 §9 step 4 deleted the "
+        "consent page), so any browser source still naming it is pointing at a dead path."
     )
 
 
@@ -355,9 +359,9 @@ def test_migrated_surfaces_exist():
 def test_migrated_surfaces_do_not_use_supabase_auth_client():
     """(A) No `supabase.auth` client session in a migrated surface.
 
-    The BFF holds the session server-side; a client that still calls `getSession()` will get
-    `null` and — worse — `onAuthStateChange` will never fire, so the UI cannot react to auth
-    state it can no longer observe.
+    For the BFF session the BFF holds the session server-side; a client that still calls
+    `getSession()` against such a session gets `null` and — worse — `onAuthStateChange`
+    will never fire, so the UI cannot react to auth state it can no longer observe.
     """
     patterns = (
         re.compile(r"supabaseClient\.auth\.|supabase\.auth\.(getSession|onAuthStateChange)"),
@@ -597,8 +601,10 @@ def test_the_blog_admin_bundle_env_pin_is_not_vacuous():
 def test_client_data_layer_does_not_import_the_legacy_supabase_client():
     """(B) The blog-admin data layer must not reach for the legacy client.
 
-    `@/lib/supabase` stores its session in the JS-readable parent-domain cookie. Any call
-    through it is unauthenticated under the BFF and will fail RLS.
+    `@/lib/supabase` (deleted in #4178) stored its session in the JS-readable parent-domain
+    cookie, which nothing issues and nothing accepts any more (#3524 §9 step 4). The console's
+    data layer now rides the same-origin `/api/sb/*` Token Handler, so the legacy client must
+    not come back.
     """
     p = REPO / "website/apps/blog-admin/src/lib/blog-api.ts"
     assert p.exists(), f"{p} missing"
@@ -620,9 +626,9 @@ def test_welcome_page_does_not_load_a_client_auth_library():
     """(A) `/welcome` must not load supabase-js or build a client.
 
     /welcome is gated SERVER-SIDE by functions/welcome.ts. The page must render, not
-    authenticate. It previously called `window.createTortoiseSupabaseClient` — a factory
-    defined in a script the page never loaded — so every successful login fell into the
-    "temporarily unavailable" branch. That is the #3485 loop's sibling.
+    authenticate. It previously called `window.createTortoiseSupabaseClient`, which the shipped
+    page did not provide, so a successful login fell into the "temporarily unavailable" branch.
+    That is the #3485 loop's sibling.
     """
     # #4054: /welcome moved to the APP origin with the rest of the BFF surfaces
     # (it is served by `functions/welcome.ts` from the dashboard project).

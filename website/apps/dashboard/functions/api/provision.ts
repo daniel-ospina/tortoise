@@ -6,14 +6,16 @@
  * ---------------------
  * The dashboard's first-org flow used to POST `{SUPABASE_URL}/functions/v1/
  * tenant-provision` DIRECTLY from the browser with `Authorization: Bearer
- * <user access token>`. That is impossible under the BFF topology: the browser
- * holds only an opaque `__Host-session` handle (HttpOnly), and the `/api/v1`
- * proxy can only reach `API_ORIGIN/v1/*` — it cannot reach a Supabase Edge
- * Function's `/functions/v1/*` namespace. So the credential is minted HERE,
- * server-side, exactly as `/api/v1` does it, and the browser never sees it.
+ * <user access token>`. That is impossible under the BFF topology: for the BFF
+ * session the browser receives only an opaque `__Host-session` handle
+ * (HttpOnly), and the `/api/v1` proxy can only reach `API_ORIGIN/v1/*` — it
+ * cannot reach a Supabase Edge Function's `/functions/v1/*` namespace. So the
+ * credential is minted HERE, server-side, exactly as `/api/v1` does it, and
+ * never reaches the browser.
  *
  * CONTRACT
- *   - `__Host-session` cookie is the ONLY client credential. No cookie -> 401.
+ *   - The `__Host-session` cookie is the ONLY credential this route reads. No
+ *     cookie -> 401.
  *   - The session is resolved server-side; the access token is attached to the
  *     outbound request and is never placed in the response.
  *   - The request body is forwarded verbatim, so the Edge Function's own

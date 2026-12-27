@@ -7,9 +7,10 @@
  * ---------------
  * The dashboard reads the profile for its chrome and lets the user rename
  * themselves. It used to do both through supabase-js in the browser
- * (`getUser()` / `updateUser({ data: { display_name } })`). Under the BFF the
- * browser holds only the opaque `__Host-session` handle and NO JS-readable
- * token, so both calls move here. The token never reaches the browser.
+ * (`getUser()` / `updateUser({ data: { display_name } })`). For the BFF
+ * session the browser receives only the opaque `__Host-session` handle and no
+ * JS-readable token is issued, so both calls move here; the access token the
+ * BFF mints never leaves the server.
  *
  * CONTRACT — the GET shape is IDENTICAL to `/api/session`
  * -------------------------------------------------------

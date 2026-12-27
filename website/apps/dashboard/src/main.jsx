@@ -1333,10 +1333,11 @@ function clearClaimPendingMarker() {
 }
 // #3501/#4054: the legacy parent-domain session adapter is DELETED — the
 // JS-readable cross-subdomain session cookie, the supabase-js client it fed,
-// and the window-global bridge factory it mirrored. The browser holds exactly
-// one credential now (the HttpOnly `__Host-session` cookie) and every read and
-// action rides the same-origin BFF. The host-conditional attributes below
-// survive for the NON-SECRET claim-intent marker (`tt_claim_pending`).
+// and the window-global bridge factory it mirrored. For the BFF session the
+// browser holds exactly one credential (the HttpOnly `__Host-session` cookie)
+// and every read and action rides the same-origin BFF. The host-conditional
+// attributes below survive for the NON-SECRET claim-intent marker
+// (`tt_claim_pending`).
 const COOKIE_DOMAIN = '.premiselabs.co'
 // #1857: host-conditional cookie attributes (RFC 6265). A hardcoded
 // `Domain=.premiselabs.co; Secure` is REJECTED by the browser on localhost,
@@ -3918,9 +3919,9 @@ function claimIntentInFlight() {
   }
 
   async function api(path, opts = {}) {
-    // #3501/#4054: the browser holds no credential. Every call goes to the
-    // SAME-ORIGIN BFF proxy (`/api/v1/...`), which resolves the
-    // `__Host-session` cookie server-side and attaches the Bearer itself. A
+    // #3501/#4054: for the BFF session the browser holds no credential. Every
+    // call goes to the SAME-ORIGIN BFF proxy (`/api/v1/...`), which resolves
+    // the `__Host-session` cookie server-side and attaches the Bearer itself. A
     // client-built Authorization is stripped by the proxy anyway — building one
     // would imply the browser holds a token it does not.
     // `opts.useSession` is retained as a no-op for call-site stability.
@@ -4448,8 +4449,8 @@ function claimIntentInFlight() {
           }
           await fetchIdentity()
           setTab('profile')
-          // #3501/#4054: the returned identity comes from /api/session — the
-          // browser holds no client session to read.
+          // #3501/#4054: the returned identity comes from /api/session — for
+          // the BFF session the browser holds no client session to read.
           const returned = await readSession()
           const returnedUid = returned.kind === 'signed-in' ? returned.user.id : null
           if (pending && pending.uid && returnedUid && returnedUid !== pending.uid) {
@@ -4755,13 +4756,13 @@ function claimIntentInFlight() {
         // genuinely absent (or the auth lib failed to load — the gate bounces
         // to /auth / renders the auth-unavailable card), so returning is
         // correct: the loading surface just stays in its idle state.
-        // #3501/#4054: the browser holds no client-side session to wait for.
-        // Ask the BFF instead (`/api/session`, same-origin — the HttpOnly
-        // `__Host-session` cookie authorizes it). A positive identity is the
-        // session being present; a 503 (store fault) and a 401 (signed out)
-        // BOTH land in the else — this read only decides whether to issue the
-        // GET below. It is NOT a sign-out path: the mount gate owns that
-        // decision and keeps 401 and 503 distinct (#3485).
+        // #3501/#4054: for the BFF session the browser holds no client-side
+        // session to wait for. Ask the BFF instead (`/api/session`, same-origin
+        // — the HttpOnly `__Host-session` cookie authorizes it). A positive
+        // identity is the session being present; a 503 (store fault) and a 401
+        // (signed out) BOTH land in the else — this read only decides whether
+        // to issue the GET below. It is NOT a sign-out path: the mount gate
+        // owns that decision and keeps 401 and 503 distinct (#3485).
         const live = await api('/session').catch(() => null)
         _superseded = _seq < onboardingRefreshSeqRef.current
         if (live && live.user && live.user.id) {
@@ -5987,11 +5988,11 @@ function claimIntentInFlight() {
         // there is an `unavailable` outcome that renders the retry card instead
         // of the eternal "Redirecting…" shell (#3485).
         // #3501/#4054: the ONE session read. `/api/session` is same-origin and
-        // the HttpOnly `__Host-session` cookie rides it — the browser holds no
-        // token. 401 means signed out AND ONLY THAT; 503 means the store is
-        // unreachable and is RETRYABLE. `sessionGateAction` owns that decision
-        // (pure, unit-tested in sessionGate.test.js): collapsing 401 and 503
-        // is exactly the #3485 login loop.
+        // the HttpOnly `__Host-session` cookie rides it — for the BFF session
+        // the browser holds no token. 401 means signed out AND ONLY THAT; 503
+        // means the store is unreachable and is RETRYABLE. `sessionGateAction`
+        // owns that decision (pure, unit-tested in sessionGate.test.js):
+        // collapsing 401 and 503 is exactly the #3485 login loop.
         const gate = await readSession()
         const action = sessionGateAction(gate, { claimIntent: claimIntentInFlight() })
 
@@ -6650,9 +6651,10 @@ function claimIntentInFlight() {
   // `authPassword`/`authBusy` state) was UNREACHABLE — #1511 removed the
   // login/key card and the only !authed surface is the claim-paste screen.
   // Both functions called the supabase client's OAuth / password sign-in
-  // helpers, which cannot work under the BFF (the browser holds no client
-  // session), so the dead token-holding path is deleted rather than left in
-  // place. Sign-in lives on the /auth surface; the dashboard redirects there.
+  // helpers, which cannot work under the BFF (for that session the browser
+  // holds no client session), so the dead token-holding path is deleted rather
+  // than left in place. Sign-in lives on the /auth surface; the dashboard
+  // redirects there.
 
   // #1511: the key-paste `login()` handler was deleted — the dashboard never
   // shows a login/key-only screen (the claim-paste screen handles anon keys).
@@ -6753,7 +6755,7 @@ function claimIntentInFlight() {
     // POST /v1/claim — both credentials in ONE request: the session (the
     // HttpOnly `__Host-session` cookie, attached to the same-origin proxy
     // request) and the pasted tt_ key (body). #3501: NO token argument and no
-    // Authorization header — the browser holds neither.
+    // Authorization header — for the BFF session the browser holds neither.
     const res = await fetch(`${API_BASE}/v1/claim`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -6768,9 +6770,9 @@ function claimIntentInFlight() {
     // #3501/#4104: sign-out is a SERVER operation now — the GoTrue session lives
     // behind the BFF, so only POST /api/session (which revokes the D1 handle
     // and clears the HttpOnly cookie) can end it. The supabase client's
-    // sign-out is gone: the browser holds no client session for it to clear,
-    // and clearing only the legacy cookie would leave the user signed in on
-    // reload.
+    // sign-out is gone: for the BFF session the browser holds no client session
+    // for it to clear, and clearing only the legacy cookie would leave the user
+    // signed in on reload.
     //
     // CHECK THE RESPONSE, and tear nothing down until it succeeds. `/api/session`
     // answers 503 WITHOUT clearing the cookie when the D1 revoke did not land
@@ -6905,7 +6907,8 @@ function claimIntentInFlight() {
     // the absolute target) so the sign-out lands on the login page instead of
     // the dead redirect shell. Sign-out is the server `POST /api/session`
     // (the fetch above), which clears the HttpOnly `__Host-session` cookie;
-    // there is nothing client-side to clear — the browser holds no session.
+    // there is nothing client-side to clear — for the BFF session the browser
+    // holds no session.
     bounceToAuth()
   }
 
@@ -7189,9 +7192,10 @@ function claimIntentInFlight() {
     try {
       const session = sessionRef.current
       // #3501/#4054: `sessionRef` holds the BFF profile — there is no
-      // `access_token` on it (the browser holds none), and `provisionInApp`
-      // now posts to the same-origin BFF route (`POST /api/provision`), which
-      // attaches the server-held credential. The guard is PRESENCE-only.
+      // `access_token` on it (for the BFF session the browser holds none), and
+      // `provisionInApp` now posts to the same-origin BFF route (`POST
+      // /api/provision`), which attaches the server-held credential. The guard
+      // is PRESENCE-only.
       if (!session) {
         setWizardOrgError('Your session ended — reload to sign in again.')
         return
