@@ -1810,3 +1810,115 @@ def test_folded_ambiguous_hold_merge_preference_resolves_future_ingest():
     )
     assert res["held"] == []
     assert res["records"][0]["resolves_to"] == "a-folded"
+
+
+def test_merge_propagates_guards_and_accepted_preferences_and_reverse_restores(
+    rest_env,
+):
+    _, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    try:
+        a_id = sdk.create_entity(
+            "object", "Guarded Alpha", objectKind="core:plan"
+        )["node"]["id"]
+        b_id = sdk.create_entity(
+            "object", "Guarded Beta", objectKind="core:plan"
+        )["node"]["id"]
+        c_id = sdk.create_entity(
+            "object", "Guarded Gamma", objectKind="core:plan"
+        )["node"]["id"]
+        write_never_merge_guard(sdk, a_id, b_id, reason="keep-separate")
+        sdk.update_knowledge(a_id, acceptedMentionKinds=["acme|project"])
+        merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
+        g = sdk._get_proj().g
+
+        def _props(eid):
+            row = g.ro_query(
+                "MATCH (n:Object {id:$id}) RETURN n.never_merge_with, "
+                "n.acceptedMentionKinds", params={"id": eid}
+            ).result_set[0]
+            return row[0] or [], row[1] or []
+
+        c_guard, c_acc = _props(c_id)
+        assert b_id in c_guard
+        assert "acme|project" in c_acc
+        b_guard, _ = _props(b_id)
+        assert c_id in b_guard
+        assert a_id not in b_guard
+        with pytest.raises(ValueError):
+            sdk.approve_merge(b_id, action="merge", target_id=c_id)
+        with pytest.raises(ValueError):
+            sdk.approve_merge(c_id, action="merge", target_id=b_id)
+
+        sdk._reverse_entity_merge(
+            merged_id=a_id, merge_id=merged["merge_id"])
+        c_guard2, c_acc2 = _props(c_id)
+        assert b_id not in c_guard2
+        assert "acme|project" not in c_acc2
+        b_guard2, _ = _props(b_id)
+        assert a_id in b_guard2
+        assert c_id not in b_guard2
+        a_guard, a_acc = _props(a_id)
+        assert b_id in a_guard
+        assert "acme|project" in a_acc
+    finally:
+        sdk.close()
+
+
+def test_hold_merge_refuses_conflicting_accepted_preference(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    x_id = sdk.create_entity(
+        "object", "Shared Mention X", objectKind="core:plan"
+    )["node"]["id"]
+    y_id = sdk.create_entity(
+        "object", "Shared Mention Y", objectKind="core:plan"
+    )["node"]["id"]
+    sdk.update_knowledge(x_id, acceptedMentionKinds=["shared|plan"])
+    item_id = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Shared",
+            "kind": "core:plan",
+            "reason": "ambiguous",
+            "candidates": [
+                {"id": x_id, "name": "Shared Mention X", "kind": "core:plan"},
+                {"id": y_id, "name": "Shared Mention Y", "kind": "core:plan"},
+            ],
+        }],
+        session_id="s-conflict-pref",
+    )["items"][0]["id"]
+    sdk.close()
+
+    r = client.post(
+        f"/v1/sense-making/entity-holds/{item_id}/merge",
+        json={"target_id": y_id},
+    )
+    assert r.status_code == 422, r.text
+    sdk2 = seed_sdk()
+    try:
+        row = sdk2._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.acceptedMentionKinds",
+            params={"id": y_id},
+        ).result_set[0][0]
+        assert "shared|plan" not in (row or [])
+    finally:
+        sdk2.close()
+    assert item_id in {it["id"] for it in _open_hold_items(client)}
+
+
+def test_conflicting_accepted_exact_names_resolve_ambiguous():
+    res = v2.resolve_entities(
+        [{"name": "Twin", "kind": "core:plan"}],
+        {"entities": [
+            {"id": "t1", "name": "Twin", "kind": "core:plan"},
+            {"id": "t2", "name": "Twin", "kind": "core:plan"},
+        ]},
+        model=None,
+        facts={
+            "t1": {"accepted_mention_kinds": ["twin|plan"]},
+            "t2": {"accepted_mention_kinds": ["twin|plan"]},
+        },
+    )
+    assert res["map"] == {}
+    assert [h["name"] for h in res["held"]] == ["Twin"]

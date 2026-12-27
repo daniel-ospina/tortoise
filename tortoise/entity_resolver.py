@@ -1747,13 +1747,15 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     survivor = _identity_row(
         graph, survivor_id, "s",
         "RETURN s.name, coalesce(s.aliases, []), s.canonical_name, "
-        "s.externalIds, s.merge_history, s.never_merge_with")
+        "s.externalIds, s.merge_history, s.never_merge_with, "
+        "s.acceptedMentionKinds")
     if survivor is None or survivor_label is None:
         raise ValueError(f"No entity {survivor_id!r}")
     survivor_name, aliases, survivor_canonical = survivor[:3]
     survivor_external_ids_raw = survivor[3] if len(survivor) > 3 else None
     survivor_merge_history_raw = survivor[4] if len(survivor) > 4 else None
     survivor_never_merge = survivor[5] if len(survivor) > 5 else None
+    survivor_accepted_raw = survivor[6] if len(survivor) > 6 else None
     # `aliases` is an undeclared-but-writable property, so a caller may have
     # stored a bare string (`update_entity(id, aliases="foo")` is reachable).
     # Iterating it would then manufacture one "alias" PER CHARACTER — silently
@@ -1766,13 +1768,14 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     candidate = _identity_row(
         graph, candidate_id, "c",
         "RETURN c.name, c.canonical_name, c.aliases, c.externalIds, c.status, "
-        "c.never_merge_with")
+        "c.never_merge_with, c.acceptedMentionKinds")
     if candidate is None or candidate_label is None:
         raise ValueError(f"No entity {candidate_id!r}")
     candidate_name, candidate_canonical, candidate_aliases = candidate[:3]
     candidate_external_ids_raw = candidate[3] if len(candidate) > 3 else None
     candidate_status = candidate[4] if len(candidate) > 4 else None
     candidate_never_merge = candidate[5] if len(candidate) > 5 else None
+    candidate_accepted_raw = candidate[6] if len(candidate) > 6 else None
     # #17488: the explicit symmetric never-merge guard (Keep Separate / Unmerge)
     # is a reviewer's decision — merge EXECUTION must refuse the pair too, not
     # only the candidate-proposal surfaces.
@@ -1897,6 +1900,45 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         and not ending_axes(str(candidate_status))
         else "live"
     )
+    # Reviewer spelling preferences and never-merge guards travel with the
+    # candidate onto the live survivor so neither is silently dropped (#17488).
+    survivor_accepted_before = _never_merge_ids(survivor_accepted_raw)
+    merged_accepted = list(dict.fromkeys([
+        *survivor_accepted_before,
+        *_never_merge_ids(candidate_accepted_raw),
+    ]))
+    added_accepted_mentions = [
+        key for key in merged_accepted
+        if key not in set(survivor_accepted_before)
+    ]
+    survivor_guards_before = [
+        gid for gid in _never_merge_ids(survivor_never_merge)
+        if gid not in (str(survivor_id), str(candidate_id))
+    ]
+    candidate_guards = [
+        gid for gid in _never_merge_ids(candidate_never_merge)
+        if gid not in (str(survivor_id), str(candidate_id))
+    ]
+    propagated_guard_ids = [
+        gid for gid in candidate_guards
+        if gid not in set(survivor_guards_before)
+    ]
+    merged_guard_ids = list(dict.fromkeys([
+        *survivor_guards_before, *candidate_guards,
+    ]))
+    guard_partner_prior: list[dict] = []
+    for gid in candidate_guards:
+        glabel = _entity_label(graph, gid)
+        if glabel is None:
+            continue
+        grow = _identity_row(
+            graph, gid, "g", "RETURN g.never_merge_with")
+        if grow is None:
+            continue
+        guard_partner_prior.append({
+            "id": gid,
+            "prior_never_merge_with": _never_merge_ids(grow[0] if grow else None),
+        })
     dependents = _dependents_of(graph, candidate_id)
     merged_at = datetime.now(timezone.utc).isoformat()  # noqa: UP017
     merge_id = _make_merge_id(survivor_id, candidate_id, merged_at)
@@ -1910,6 +1952,10 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         "similarity": round(float(similarity), 4),
         "added_aliases": added_aliases,
         "added_external_ids": added_external_ids,
+        "added_accepted_mentions": added_accepted_mentions,
+        "prior_survivor_never_merge": survivor_guards_before,
+        "propagated_guard_ids": propagated_guard_ids,
+        "guard_partner_prior": guard_partner_prior,
         "repointed_edges": repointed_edges,
         "prior_merged_status": prior_merged_status,
         "repointed_dependents": list(dependents),
@@ -1933,7 +1979,22 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     }
     if merged_external_ids:
         survivor_props["externalIds"] = merged_external_ids
+    if added_accepted_mentions:
+        survivor_props["acceptedMentionKinds"] = merged_accepted
+    if propagated_guard_ids:
+        survivor_props["never_merge_with"] = merged_guard_ids
     _write_merge_provenance(sdk, survivor_id, **survivor_props)
+    for entry in guard_partner_prior:
+        gid = str(entry["id"])
+        prior_guard = list(entry["prior_never_merge_with"])
+        new_guard = [
+            str(survivor_id) if g == str(candidate_id) else g
+            for g in prior_guard
+        ]
+        if str(survivor_id) not in new_guard:
+            new_guard.append(str(survivor_id))
+        if new_guard != prior_guard:
+            sdk.update_knowledge(gid, never_merge_with=new_guard)
     if repointed_edges:
         _repoint_entity_edges(
             graph, candidate_label, candidate_id, survivor_id,
@@ -2075,7 +2136,8 @@ def reverse_entity_merge(
     survivor_label = _entity_label(graph, rec_survivor_id)
     survivor_row = _identity_row(
         graph, rec_survivor_id, "s",
-        "RETURN s.name, coalesce(s.aliases, []), s.externalIds, s.merge_history")
+        "RETURN s.name, coalesce(s.aliases, []), s.externalIds, s.merge_history, "
+        "s.never_merge_with, s.acceptedMentionKinds")
     if survivor_row is None or survivor_label is None:
         raise ValueError(
             f"Survivor entity {rec_survivor_id!r} no longer exists — refusing "
@@ -2084,6 +2146,8 @@ def reverse_entity_merge(
     _survivor_name, survivor_aliases_raw, survivor_ext_raw, survivor_hist_raw = (
         survivor_row[:4]
     )
+    survivor_never_raw = survivor_row[4] if len(survivor_row) > 4 else None
+    survivor_accepted_raw = survivor_row[5] if len(survivor_row) > 5 else None
     history = _decode_merge_history(survivor_hist_raw)
     for item in history:
         if item.get("merge_id") == rec_merge_id and item.get("reversed") is True:
@@ -2181,7 +2245,49 @@ def reverse_entity_merge(
     }
     if added_ext_keys:
         survivor_update["externalIds"] = remaining_ext if remaining_ext else None
+    added_accepted_mentions = list(
+        receipt.get("added_accepted_mentions") or [])
+    if added_accepted_mentions:
+        removed_acc = set(str(a) for a in added_accepted_mentions)
+        cur_acc = _never_merge_ids(survivor_accepted_raw)
+        restored_acc = [a for a in cur_acc if a not in removed_acc]
+        survivor_update["acceptedMentionKinds"] = restored_acc or None
+    propagated_guard_ids = {
+        str(g) for g in (receipt.get("propagated_guard_ids") or [])}
+    if propagated_guard_ids:
+        cur_guard = _never_merge_ids(survivor_never_raw)
+        restored_guard = [g for g in cur_guard if g not in propagated_guard_ids]
+        survivor_update["never_merge_with"] = restored_guard or None
     _write_merge_provenance(sdk, rec_survivor_id, **survivor_update)
+    for entry in receipt.get("guard_partner_prior") or []:
+        if not isinstance(entry, dict):
+            continue
+        gid = str(entry.get("id") or "")
+        if not gid or _entity_label(graph, gid) is None:
+            continue
+        prior_guard = [
+            str(g) for g in (entry.get("prior_never_merge_with") or [])]
+        grow = _identity_row(
+            graph, gid, "g", "RETURN g.never_merge_with")
+        if grow is None:
+            continue
+        cur_guard = _never_merge_ids(grow[0] if grow else None)
+        restored_guard = []
+        for g in cur_guard:
+            if g == str(rec_survivor_id):
+                if str(rec_merged_id) in prior_guard:
+                    restored_guard.append(str(rec_merged_id))
+                elif str(rec_survivor_id) in prior_guard:
+                    restored_guard.append(g)
+                continue
+            if g not in restored_guard:
+                restored_guard.append(g)
+        if (str(rec_merged_id) in prior_guard
+                and str(rec_merged_id) not in restored_guard):
+            restored_guard.append(str(rec_merged_id))
+        if restored_guard != cur_guard:
+            sdk.update_knowledge(
+                gid, never_merge_with=restored_guard or None)
 
     # 2. Restore repointed incident edges back onto merged_id.
     repointed_edges = list(receipt.get("repointed_edges") or [])
