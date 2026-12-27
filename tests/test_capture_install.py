@@ -5513,8 +5513,9 @@ def test_cli_install_cursor_installs_capture_and_discloses_the_cloud_agent_limit
     # the message, this PR's own matrix row, and the install surface all use is
     # HOSTED, so the listing must carry the same qualifier. Claim-shaped, so a
     # reflow that drops the word REDs instead of passing silently.
-    assert ("A HOSTED CURSOR CLOUD AGENT VM gets neither hook"
+    assert ("A HOSTED CURSOR CLOUD AGENT VM gets none of these hooks"
             in cursor_lines[0]), cursor_lines[0]
+    assert "postToolUse" in cursor_lines[0], cursor_lines[0]
     assert "Self-Hosted Machines" in cursor_lines[0], cursor_lines[0]
     assert "on Enterprise" in cursor_lines[0], cursor_lines[0]
     assert "hooks are ide-only" not in listing.stdout.lower(), listing.stdout
