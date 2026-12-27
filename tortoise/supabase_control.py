@@ -3918,7 +3918,9 @@ def connector_sync_job_enqueue(cp, *, org_id: str, connector_id: str,
 def connector_sync_job_claim(cp, *, worker_id: str, lease_seconds: int = 120,
                              max_tenant_running: int = 1,
                              source_types: list[str] | None = None,
-                             now: str | None = None) -> dict:
+                             now: str | None = None,
+                             org_id: str | None = None,
+                             graph_id: str | None = None) -> dict:
     body: dict = {
         "p_worker_id": worker_id,
         "p_lease_seconds": lease_seconds,
@@ -3926,6 +3928,10 @@ def connector_sync_job_claim(cp, *, worker_id: str, lease_seconds: int = 120,
     }
     if source_types is not None:
         body["p_source_types"] = list(source_types)
+    if org_id is not None:
+        body["p_org_id"] = org_id
+    if graph_id is not None:
+        body["p_graph_id"] = graph_id
     if now is not None:
         body["p_at"] = now
     return _connector_sync_rpc(cp, "claim_connector_sync_job", body)

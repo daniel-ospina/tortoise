@@ -63,6 +63,24 @@ ORG_B = "org-sync-b"
 CONN_A = "11111111-0000-0000-0000-00000000000a"
 CONN_A2 = "11111111-0000-0000-0000-0000000000a2"
 CONN_B = "22222222-0000-0000-0000-00000000000b"
+_RealConnectorSyncWorker = ConnectorSyncWorker
+
+
+class _FactoryCompatWorker(_RealConnectorSyncWorker):
+    """Tests passing sdk= get an explicit per-call factory wrapper."""
+
+    def __init__(self, *args, sdk=None, sdk_factory=None, sdk_scope=None,
+                 **kwargs):
+        if sdk is not None and sdk_factory is None:
+            _sdk = sdk
+            sdk_factory = lambda **_: _sdk  # noqa: E731
+            sdk = None
+        super().__init__(
+            *args, sdk=sdk, sdk_factory=sdk_factory,
+            sdk_scope=sdk_scope, **kwargs)
+
+
+ConnectorSyncWorker = _FactoryCompatWorker
 
 
 # ── fakes ───────────────────────────────────────────────────────────────────
@@ -1756,13 +1774,38 @@ def test_adapter_reserved_properties_are_filtered() -> None:
     item = ConnectorSyncItem(
         external_coordinate="coord-1", content="kept content",
         properties={"status": "open", "sourcePath": "/secret",
+                    "props": {"status": "live", "batch_id": "forged"},
                     "providerStage": "closed-won"},
     )
     bundle = build_admission_bundle(
         job=job, connector=connector, items=[item])
     props = bundle["points"][0]["props"]
     assert "status" not in props and "sourcePath" not in props
+    assert "props" not in props
     assert props["providerStage"] == "closed-won"
+
+
+def test_single_sdk_requires_scope_and_filters_claim_to_scope() -> None:
+    cp = _cp()
+    with pytest.raises(ValueError):
+        _RealConnectorSyncWorker(cp, sdk=_RecordingSDK(), worker_id="w1",
+                                 adapters={"synthetic_feed": _StaticAdapter()})
+    worker = _RealConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        sdk_scope=(ORG_A, "graph-sync-a"),
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=[_item("coord-a")], cursor={"page": 1})},
+        clock=lambda: T0,
+    )
+    sc.connector_sync_job_enqueue(
+        cp, org_id=ORG_B, connector_id=CONN_B, trigger="manual",
+        now=T0.isoformat())
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    out = worker.run_one(T0)
+    assert out is not None and out.status == "done"
+    assert out.org_id == ORG_A
+    b_job = next(j for j in _job_rows(cp) if j["connector_id"] == CONN_B)
+    assert b_job["status"] == "queued"
 
 
 def test_prune_terminal_jobs_removes_old_done_rows() -> None:

@@ -73,13 +73,13 @@ DO $$ BEGIN
     has_function_privilege('service_role', 'public.list_connector_sync_admitted_points(text, uuid, text)', 'EXECUTE') = true,
     '2639: service_role can list admission ledger rows');
   PERFORM tests.assert(
-    has_function_privilege('anon', 'public.claim_connector_sync_job(text, integer, timestamptz, integer, text[])', 'EXECUTE') = false,
+    has_function_privilege('anon', 'public.claim_connector_sync_job(text, integer, timestamptz, integer, text[], text, text)', 'EXECUTE') = false,
     '2639: anon cannot execute claim RPC');
   PERFORM tests.assert(
     has_function_privilege('authenticated', 'public.enqueue_connector_sync_job(text, uuid, text, text, integer, timestamptz)', 'EXECUTE') = false,
     '2639: authenticated cannot execute enqueue RPC');
   PERFORM tests.assert(
-    has_function_privilege('service_role', 'public.claim_connector_sync_job(text, integer, timestamptz, integer, text[])', 'EXECUTE') = true,
+    has_function_privilege('service_role', 'public.claim_connector_sync_job(text, integer, timestamptz, integer, text[], text, text)', 'EXECUTE') = true,
     '2639: service_role can execute claim RPC');
 END $$;
 

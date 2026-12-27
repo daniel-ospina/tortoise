@@ -324,7 +324,9 @@ CREATE OR REPLACE FUNCTION public.claim_connector_sync_job(
     p_lease_seconds INTEGER DEFAULT 120,
     p_at timestamptz DEFAULT now(),
     p_max_tenant_running INTEGER DEFAULT 1,
-    p_source_types TEXT[] DEFAULT NULL
+    p_source_types TEXT[] DEFAULT NULL,
+    p_org_id TEXT DEFAULT NULL,
+    p_graph_id TEXT DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -425,6 +427,8 @@ BEGIN
                   AND c.org_id = j.org_id
                   AND c.config_generation = j.config_generation
                   AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
+                  AND (p_org_id IS NULL OR j.org_id = p_org_id)
+                  AND (p_graph_id IS NULL OR c.graph_id::text = p_graph_id)
            )
            AND j.status = 'queued'
            AND NOT EXISTS (
@@ -472,6 +476,8 @@ BEGIN
            AND j.available_at <= p_at
            AND c.config_generation = j.config_generation
            AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
+           AND (p_org_id IS NULL OR j.org_id = p_org_id)
+           AND (p_graph_id IS NULL OR c.graph_id::text = p_graph_id)
            AND NOT EXISTS (
                SELECT 1
                  FROM public.connector_sync_jobs r
@@ -515,9 +521,9 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER, TEXT[])
+REVOKE ALL ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER, TEXT[], TEXT, TEXT)
     FROM public, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER, TEXT[])
+GRANT EXECUTE ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER, TEXT[], TEXT, TEXT)
     TO service_role;
 
 -- ── 2b. Lease renewal (heartbeat) ───────────────────────────────────────────

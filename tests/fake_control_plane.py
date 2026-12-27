@@ -1041,15 +1041,24 @@ class FakeControlPlane:
             due = []
             source_types = p.get("p_source_types")
             allowed = set(source_types) if source_types is not None else None
+            org_filter = p.get("p_org_id")
+            graph_filter = p.get("p_graph_id")
             for j in jobs:
                 if j.get("status") != "queued":
                     continue
                 if _as_dt(j.get("available_at")) > now:
                     continue
-                if allowed is not None:
-                    c = find_conn(j.get("org_id"), j.get("connector_id"))
-                    if c is None or str(c.get("source_type") or "") not in allowed:
-                        continue
+                if org_filter is not None and j.get("org_id") != org_filter:
+                    continue
+                c = find_conn(j.get("org_id"), j.get("connector_id"))
+                if graph_filter is not None and (
+                        c is None
+                        or str(c.get("graph_id") or "") != str(graph_filter)):
+                    continue
+                if allowed is not None and (
+                        c is None
+                        or str(c.get("source_type") or "") not in allowed):
+                    continue
                 due.append(j)
             orgs = sorted({j.get("org_id") for j in due})
             org_order = sorted(

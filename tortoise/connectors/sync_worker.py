@@ -107,7 +107,7 @@ _ADMISSION_RESERVED_PROP_KEYS = frozenset({
     "batch_id", "is_episodic", "context", "outdated", "evidence_fold",
     "sourceUrl", "externalCoordinate", "connectorId", "configGeneration",
     "orgId", "graphId", "admissionScope", "logicalSourceKey",
-    "occurredAt", "credibility", "pointKind",
+    "occurredAt", "credibility", "pointKind", "props",
 })
 DEFAULT_SWEEP_INTERVAL_SECONDS = 60.0
 DEFAULT_MAX_TENANT_RUNNING = 1
@@ -459,6 +459,7 @@ class ConnectorSyncWorker:
         max_tenant_running: int = DEFAULT_MAX_TENANT_RUNNING,
         heartbeat_interval_seconds: float | None = None,
         job_retention_days: int = DEFAULT_JOB_RETENTION_DAYS,
+        sdk_scope: tuple[str, str] | None = None,
     ) -> None:
         self.cp = cp
         self.sdk = sdk
@@ -506,7 +507,16 @@ class ConnectorSyncWorker:
         self.backoff_jitter = float(backoff_jitter)
         self.max_tenant_running = int(max_tenant_running)
         self.job_retention_days = int(job_retention_days)
-        self._single_sdk_scope: tuple[str, str] | None = None
+        if sdk_factory is None and sdk is not None:
+            if (not isinstance(sdk_scope, tuple) or len(sdk_scope) != 2
+                    or not all(isinstance(v, str) and v for v in sdk_scope)):
+                raise ValueError(
+                    "single sdk requires sdk_factory or "
+                    "sdk_scope=(org_id, graph_id)")
+            self._single_sdk_scope: tuple[str, str] | None = (
+                sdk_scope[0], sdk_scope[1])
+        else:
+            self._single_sdk_scope = None
         self.heartbeat_interval_seconds = (
             float(heartbeat_interval_seconds)
             if heartbeat_interval_seconds is not None
@@ -592,6 +602,10 @@ class ConnectorSyncWorker:
             connector_id = connector.get("id")
             if not org_id or not connector_id:
                 continue
+            if self._single_sdk_scope is not None and (
+                    str(org_id), str(connector.get("graph_id") or "")
+            ) != self._single_sdk_scope:
+                continue
             if str(connector.get("source_type") or "") not in supported:
                 # This worker does not own an adapter for that source type;
                 # another worker (or a later deploy) may enqueue it.
@@ -632,6 +646,10 @@ class ConnectorSyncWorker:
             max_tenant_running=self.max_tenant_running,
             source_types=sorted(self._adapters),
             now=_iso(when),
+            org_id=(self._single_sdk_scope[0]
+                    if self._single_sdk_scope is not None else None),
+            graph_id=(self._single_sdk_scope[1]
+                      if self._single_sdk_scope is not None else None),
         )
         if not claim.get("claimed"):
             reason = claim.get("reason")
@@ -758,6 +776,7 @@ class ConnectorSyncWorker:
                     f"connector={actual_gen}")
             if not connector.get("graph_id"):
                 raise SyncPermanentError("connector_missing_graph_id")
+            self._assert_sdk_scope(connector)
             credential = self._decrypt_credential(connector)
             raw_cursor = connector.get("sync_cursor")
             cursor = raw_cursor if isinstance(raw_cursor, Mapping) else None
@@ -1053,15 +1072,18 @@ class ConnectorSyncWorker:
             )
         if self.sdk is None:
             raise SyncPermanentError("no_admission_door_configured")
+        self._assert_sdk_scope(connector)
+        return self.sdk
+
+    def _assert_sdk_scope(self, connector: Mapping[str, Any]) -> None:
+        if self._sdk_factory is not None or self._single_sdk_scope is None:
+            return
         scope = (
             str(connector.get("org_id") or ""),
             str(connector.get("graph_id") or ""),
         )
-        if self._single_sdk_scope is None:
-            self._single_sdk_scope = scope
-        elif self._single_sdk_scope != scope:
-            raise SyncPermanentError("sdk_scope_mismatch")
-        return self.sdk
+        if scope != self._single_sdk_scope:
+            raise SyncRetryableError("sdk_scope_mismatch")
 
     def _cursor_hits_tombstone(
         self,
