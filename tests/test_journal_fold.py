@@ -212,8 +212,8 @@ def test_invalid_mutation_label_matches_id_wide_delete_and_state_refusal():
     edges = {(e["rel"], e["src_label"], e["tgt"]) for e in state.edges.values()}
     assert ("ownedBy", "Object", "b") in edges
 
-    # A state op with an invalid label is refused (graph fold refuses it too),
-    # while an unlabeled state op keeps the legacy id-wide fallback.
+    # Invalid labels are refused; an unlabeled state op resolves primary ids
+    # only (never a Subject URL alias).
     st = fold_events([
         _pt("p"),
         {"type": "EntityMutated", "op": "revise", "label": "Bogus",
@@ -676,6 +676,8 @@ def test_subject_state_op_by_url_alias_is_not_applied():
          "name": "Old", "subjectKind": "naturalPerson"},
         {"type": "EntityMutated", "op": "revise", "label": "Subject",
          "id": "https://ex/u", "state": {"name": "New"}},
+        {"type": "EntityMutated", "op": "revise",
+         "id": "https://ex/u", "state": {"name": "New2"}},
     ])
     assert state.typed_nodes[("Subject", "s1")]["name"] == "Old"
     # Event/Source secondary identity still resolves for state ops.
@@ -704,7 +706,7 @@ def test_repoint_pre_delete_does_not_attach_to_event_reincarnation():
             "id": "e1", "eventId": "newkey", "eventKind": "decision",
             "summary": "B"}},
     ])
-    assert all(e["tgt"] != "newkey" for e in direct.edges.values())
+    assert all(e["src"] != "newkey" for e in direct.edges.values())
     structural = fold_events([
         _pt("a"), _pt("c"),
         {"type": "EventRecorded", "event": {

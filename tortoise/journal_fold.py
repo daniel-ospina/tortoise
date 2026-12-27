@@ -883,14 +883,18 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
                     id_hits = state.live_id.get((pinned, nid), set())
                     target = next(iter(id_hits)) if len(id_hits) == 1 else None
             else:
-                id_hits, al_hits = state._lookup_live(nid, allowed)
+                id_hits = set()
+                for _lbl in allowed:
+                    id_hits.update(state.live_id.get((_lbl, nid), ()))
                 if len(id_hits) == 1:
                     target = next(iter(id_hits))
-                elif not id_hits and len(al_hits) == 1:
-                    target = next(iter(al_hits))
+                elif not id_hits:
+                    al_hits = set()
+                    for _lbl in ("Event", "Source"):
+                        al_hits.update(state.live_alias.get((_lbl, nid), ()))
+                    target = next(iter(al_hits)) if len(al_hits) == 1 else None
                 else:
-                    ord_list = state.live_order.get(nid)
-                    target = (ord_list[-1], nid) if ord_list else None
+                    target = None
             if target is not None and target in state.live_tokens:
                 cur_id, cur_al = state.live_tokens[target]
                 new_id = cur_id
@@ -1125,7 +1129,15 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
                         upd_lbl, nid, lambda cur, _s=_state: {**cur, **_s},
                     )
                 elif not _upd_inv:
-                    hit, status = state._resolve_typed_endpoint(nid, None)
+                    hit, status = state._resolve_typed_endpoint(
+                        nid, None, allow_alias=False)
+                    if hit is None and status == "missing":
+                        for _lbl in ("Event", "Source"):
+                            _h, _st = state._resolve_typed_endpoint(
+                                nid, _lbl, allow_alias=True)
+                            if _h is not None:
+                                hit = _h
+                                break
                     if hit is not None:
                         nlbl, nkey = hit
                         state._commit_node_update(
