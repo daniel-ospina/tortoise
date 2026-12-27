@@ -157,19 +157,19 @@ class Principal:
 def key_holder_user_id(row: Mapping[str, Any] | None) -> str | None:
     """Return the holder ``user_id`` of an ``api_keys`` row, or ``None`` if org-owned.
 
-    Reads ``row["owner_user_id"]`` first (the #8692 holder column, distinct from
-    ``created_by``, the minter). When ``owner_user_id`` is ``None`` or absent:
-
-    * Durable / recovery / provisioned / legacy rows return ``None`` (org-owned /
-      shared, admin-managed only — NEVER widens to ``created_by``).
-    * Ephemeral self-service ``bootstrap`` rows fall back to ``created_by``
-      (matching the #8692 migration backfill so rolling deploys, pre-#8692
-      FalkorDB registry nodes, and pre-#8692 fixtures keep parity).
+    Reads ``row["owner_user_id"]`` authoritatively whenever the column is present
+    (explicit SQL ``NULL`` / ``None`` = org-owned / shared, admin-managed only —
+    NEVER widens to ``created_by``). Falls back to ``created_by`` iff
+    ``created_via == 'bootstrap'`` ONLY when ``"owner_user_id"`` is absent from
+    ``row`` (pre-migration rolling-deploy drift or pre-#8692 registry nodes that
+    lack the property).
     """
     if not row:
         return None
-    holder = row.get("owner_user_id")
-    if isinstance(holder, str) and holder and holder != "api":
+    if "owner_user_id" in row:
+        holder = row.get("owner_user_id")
+        if not isinstance(holder, str) or not holder or holder == "api":
+            return None
         return holder
     if row.get("created_via") != SESSION_KEY_CREATED_VIA:
         return None

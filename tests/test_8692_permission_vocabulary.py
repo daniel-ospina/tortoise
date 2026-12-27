@@ -320,7 +320,8 @@ def test_key_holder_user_id_separates_holder_from_minter():
         "owner_user_id": None,
     }) is None
 
-    # Bootstrap rows: explicit owner_user_id wins; NULL/absent falls back to created_by.
+    # Bootstrap rows: explicit owner_user_id is authoritative (including explicit SQL NULL = org-owned);
+    # absent owner_user_id (pre-migration drift / legacy node) falls back to created_by.
     assert key_holder_user_id({
         "created_via": "bootstrap",
         "created_by": _MEMBER_ID,
@@ -335,7 +336,7 @@ def test_key_holder_user_id_separates_holder_from_minter():
         "created_via": "bootstrap",
         "created_by": _MEMBER_ID,
         "owner_user_id": None,
-    }) == _MEMBER_ID
+    }) is None
     assert key_holder_user_id({
         "created_via": "bootstrap",
         "created_by": _MEMBER_ID,
@@ -362,24 +363,29 @@ def _extract_permission_attr(node: ast.AST) -> Permission | None:
     return None
 
 
-def _parse_hosted_api_gates() -> tuple[
+def _parse_hosted_api_gates(
+    source: str | None = None,
+) -> tuple[
     ast.Module,
     dict[str, tuple[str, str]],
     dict[str, list[tuple[str, set[Permission], set[Permission], int]]],
+    dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
 ]:
-    """Parse tortoise/hosted_api.py once into routes and per-function
-    `(callee, session_perms, key_scopes, lineno)` gate invocations."""
-    source = HOSTED_API_PATH.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(HOSTED_API_PATH))
+    """Parse tortoise/hosted_api.py once into routes, per-function
+    `(callee, session_perms, key_scopes, lineno)` gate invocations, and AST nodes."""
+    text = HOSTED_API_PATH.read_text(encoding="utf-8") if source is None else source
+    tree = ast.parse(text, filename=str(HOSTED_API_PATH))
 
     routes: dict[str, tuple[str, str]] = {}
     func_gate_calls: dict[
         str, list[tuple[str, set[Permission], set[Permission], int]]
     ] = {}
+    func_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
 
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
+        func_nodes[node.name] = node
         for dec in node.decorator_list:
             if (
                 isinstance(dec, ast.Call)
@@ -454,7 +460,76 @@ def _parse_hosted_api_gates() -> tuple[
         if calls:
             func_gate_calls[node.name] = calls
 
-    return tree, routes, func_gate_calls
+    return tree, routes, func_gate_calls, func_nodes
+
+
+def _extract_permissions_in_stmts(stmts: list[ast.stmt]) -> set[Permission]:
+    perms: set[Permission] = set()
+    for stmt in stmts:
+        for child in ast.walk(stmt):
+            if not isinstance(child, ast.Call):
+                continue
+            for arg in child.args:
+                p = _extract_permission_attr(arg)
+                if p is not None:
+                    perms.add(p)
+            for kw in child.keywords:
+                p = _extract_permission_attr(kw.value)
+                if p is not None:
+                    perms.add(p)
+    return perms
+
+
+def _assert_session_key_operations_per_backend(
+    func_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    by_key: dict[tuple[str, str | None], SurfacePermission],
+) -> None:
+    """Assert each POST /v1/session/key operation (bootstrap, recovery, replace)
+    maps to its exact declared permission in EVERY backend (registry + Supabase)."""
+    boot_perm = by_key[("session_key", "bootstrap")].permission
+    rec_perm = by_key[("session_key", "recovery")].permission
+    rep_perm = by_key[("session_key", "replace")].permission
+
+    for backend_fn in ("session_key", "_session_key_supabase"):
+        fn_node = func_nodes[backend_fn]
+        matched_branches = 0
+        for node in ast.walk(fn_node):
+            if not isinstance(node, ast.If):
+                continue
+            test = node.test
+            if (
+                isinstance(test, ast.Compare)
+                and isinstance(test.left, ast.Name)
+                and test.left.id == "purpose"
+                and len(test.ops) == 1
+                and isinstance(test.ops[0], ast.Eq)
+                and len(test.comparators) == 1
+                and isinstance(test.comparators[0], ast.Constant)
+                and test.comparators[0].value == "recovery"
+            ):
+                rec_observed = _extract_permissions_in_stmts(node.body)
+                boot_observed = _extract_permissions_in_stmts(node.orelse)
+                if not rec_observed and not boot_observed:
+                    continue
+                matched_branches += 1
+                assert rec_observed == {rec_perm}, (
+                    f"{backend_fn} recovery branch permission drift: "
+                    f"observed={rec_observed}, declared={{{rec_perm}}}"
+                )
+                assert boot_observed == {boot_perm}, (
+                    f"{backend_fn} bootstrap branch permission drift: "
+                    f"observed={boot_observed}, declared={{{boot_perm}}}"
+                )
+        assert matched_branches == 1, (
+            f"{backend_fn} expected 1 permission-dispatch `if purpose == 'recovery'`, "
+            f"found {matched_branches}"
+        )
+
+    rep_observed = _extract_permissions_in_stmts(func_nodes["_resolve_replace_target"].body)
+    assert rep_observed == {rep_perm}, (
+        f"_resolve_replace_target replace permission drift: "
+        f"observed={rep_observed}, declared={{{rep_perm}}}"
+    )
 
 
 def _assert_no_raw_role_comparisons(
@@ -525,8 +600,10 @@ def test_ast_validator_rejects_raw_role_comparisons():
 
 def _assert_surface_table_matches_hosted_api(
     surfaces: tuple[SurfacePermission, ...],
+    *,
+    source: str | None = None,
 ) -> None:
-    tree, routes, func_gate_calls = _parse_hosted_api_gates()
+    tree, routes, func_gate_calls, func_nodes = _parse_hosted_api_gates(source=source)
 
     # 1. No raw role comparison anywhere in hosted_api.py outside the explicit
     #    non-gate allowlist (input validation / owner protection / classification).
@@ -603,6 +680,9 @@ def _assert_surface_table_matches_hosted_api(
             f"observed={observed_keys}, declared={declared_keys}"
         )
 
+    # 3b. Per-operation + per-backend verification for multi-operation session_key.
+    _assert_session_key_operations_per_backend(func_nodes, by_key)
+
     # 4. Surface -> permission -> role-bundle truth table check per declared operation.
     owner = Principal(user_id=_OWNER_ID, role=Role.OWNER.value)
     admin = Principal(user_id=_ADMIN_ID, role=Role.ADMIN.value)
@@ -655,6 +735,35 @@ def test_ast_validator_rejects_mismatched_key_scope_declaration():
     )
     with pytest.raises(AssertionError, match="Key-scope capability drift for create_api_key"):
         _assert_surface_table_matches_hosted_api(mutated)
+
+
+def test_ast_validator_rejects_swapped_operation_or_backend_drift():
+    # 1. Swapping bootstrap and recovery permissions in SURFACE_PERMISSIONS must fail.
+    swapped = tuple(
+        dataclasses.replace(entry, permission=Permission.KEYS_RECOVER_ANY)
+        if (entry.handler, entry.operation) == ("session_key", "bootstrap")
+        else (
+            dataclasses.replace(entry, permission=Permission.KEYS_MINT_OWN)
+            if (entry.handler, entry.operation) == ("session_key", "recovery")
+            else entry
+        )
+        for entry in SURFACE_PERMISSIONS
+    )
+    with pytest.raises(AssertionError, match=r"session_key (recovery|bootstrap) branch permission drift"):
+        _assert_surface_table_matches_hosted_api(swapped)
+
+    # 2. Mutating ONLY the registry bootstrap branch while Supabase stays valid must fail.
+    original = HOSTED_API_PATH.read_text(encoding="utf-8")
+    mutated_src = original.replace(
+        "        Principal(user_id=user_id, role=membership[0][0]),\n"
+        "        Permission.KEYS_MINT_OWN,",
+        "        Principal(user_id=user_id, role=membership[0][0]),\n"
+        "        Permission.KEYS_RECOVER_ANY,",
+        1,
+    )
+    assert mutated_src != original
+    with pytest.raises(AssertionError, match="session_key bootstrap branch permission drift"):
+        _assert_surface_table_matches_hosted_api(SURFACE_PERMISSIONS, source=mutated_src)
 
 
 def test_migration_20261227010000_owner_user_id_contract():
@@ -893,7 +1002,35 @@ def test_end_to_end_owner_user_id_holder_and_strict_owner_gates(monkeypatch):
     assert len(boot_rows) == 1
     assert boot_rows[0]["owner_user_id"] == _MEMBER_ID
 
-    # 3. Org-owned durable key (owner_user_id=None) is refused 403 even for its minter.
+    # 3. Org-owned durable key (owner_user_id=None) AND explicit-NULL bootstrap key
+    #    are both refused 403 for their minter (NULL = org-owned, never widens to created_by).
+    cp.tables["api_keys"].append({
+        "id": "k-bootstrap-explicit-null-owner",
+        "org_id": _ORG_ID,
+        "key_prefix": "tt_null01",
+        "lookup_hash": "lh-null-owner",
+        "created_via": "bootstrap",
+        "created_by": _MEMBER_ID,
+        "owner_user_id": None,
+        "created_at": "2026-12-27T00:00:02+00:00",
+        "revoked_at": None,
+        "expires_at": _FAR_FUTURE,
+        "enabled": True,
+        "name": None,
+        "scopes": [],
+        "delegation_depth": None,
+        "graph_id": None,
+        "created_by_key_id": None,
+        "read_scope_mode": "legacy",
+        "read_graph_ids": [],
+    })
+    r_boot_null = client.patch(
+        "/v1/team/keys/k-bootstrap-explicit-null-owner",
+        json={"enabled": False},
+    )
+    assert r_boot_null.status_code == 403
+    assert r_boot_null.json()["detail"] == "Requires owner or admin role in team"
+
     r_org_owned = client.patch(
         "/v1/team/keys/k-org-owned-by-member-minter",
         json={"enabled": False},
@@ -918,6 +1055,8 @@ def test_end_to_end_owner_user_id_holder_and_strict_owner_gates(monkeypatch):
     assert by_id["k-assigned-durable"]["owner_user_id"] == _MEMBER_ID
     assert by_id["k-org-owned-by-member-minter"]["created_by"] == _MEMBER_ID
     assert by_id["k-org-owned-by-member-minter"]["owner_user_id"] is None
+    assert by_id["k-bootstrap-explicit-null-owner"]["created_by"] == _MEMBER_ID
+    assert by_id["k-bootstrap-explicit-null-owner"]["owner_user_id"] is None
 
     # 6. Strict _require_owner: owner allowed on ORG_EXPORT/ORG_IMPORT/ORG_DELETE;
     #    admin refused; non-owner-only permission fails closed even for owner.

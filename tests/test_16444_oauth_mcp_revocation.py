@@ -441,7 +441,7 @@ class _FakeRegistry:
         if "RETURN m.role" in sql:
             return _FakeResult([["owner"]])
         if "RETURN t.tier, t.suspended_at" in sql:
-            return _FakeResult([["free", None]])
+            return _FakeResult([["free", None, None, None]])
         if "RETURN t.suspended_at" in sql:
             return _FakeResult([[None]])
         if "RETURN count(k)" in sql:

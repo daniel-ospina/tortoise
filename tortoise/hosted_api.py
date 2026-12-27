@@ -28868,7 +28868,7 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
     ).result_set
     if not rows:
         return None
-    return {
+    result = {
         "org_id": rows[0][0], "name": rows[0][1], "graph_id": rows[0][2],
         "scopes": rows[0][3], "delegation_depth": rows[0][4],
         "created_by_key_id": rows[0][5], "created_via": rows[0][6],
@@ -28876,8 +28876,10 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
         "created_by": rows[0][9],
         "read_scope_mode": rows[0][10] or "legacy",
         "read_graph_ids": rows[0][11] or [],
-        "owner_user_id": rows[0][12],
     }
+    if rows[0][12] is not None:
+        result["owner_user_id"] = rows[0][12]
+    return result
 
 
 def _invalidate_mcp_auth_cache(**kwargs) -> None:
@@ -30011,11 +30013,10 @@ async def list_api_keys(graph_id: str | None = None,
                 "created_by": row[12],
                 "read_scope_mode": row[13] or "legacy",
                 "read_graph_ids": row[14] or [],
-                "owner_user_id": key_holder_user_id({
-                    "owner_user_id": row[15],
-                    "created_via": row[6],
-                    "created_by": row[12],
-                }),
+                "owner_user_id": key_holder_user_id(
+                    {"created_via": row[6], "created_by": row[12],
+                     **({"owner_user_id": row[15]} if row[15] is not None else {})}
+                ),
             }
             for row in keys.result_set
         ]
@@ -30512,10 +30513,11 @@ async def toggle_api_key_enabled(
     # gate, the same policy-A 403 for a non-held row, the same enable/disable-
     # only own slice. `owner_user_id` + `created_by` join the RETURN for the
     # holder predicate.
+    reg_key_row = {"created_via": created_via, "created_by": created_by}
+    if owner_user_id is not None:
+        reg_key_row["owner_user_id"] = owner_user_id
     gate = await _require_owner_admin_or_own_key(
-        user["user_id"], org_id,
-        {"created_via": created_via, "created_by": created_by,
-         "owner_user_id": owner_user_id},
+        user["user_id"], org_id, reg_key_row,
         any_permission=Permission.KEYS_TOGGLE_ANY,
         own_permission=Permission.KEYS_TOGGLE_OWN)
     if revoked_at is not None:

@@ -3418,7 +3418,21 @@ class FakeControlPlane:
             if order_terms:
                 rows = _apply_order(rows, order_terms)
             if select:
-                rows = [{k: r.get(k) for k in select} for r in rows]
+                if table == "api_keys" and "owner_user_id" in select:
+                    def _proj_api_key_col(r: dict, col: str):
+                        if col != "owner_user_id" or "owner_user_id" in r:
+                            return r.get(col)
+                        # Pre-#8692 fixtures that omit owner_user_id emulate
+                        # migration 20261227010000's bootstrap backfill while
+                        # preserving explicit owner_user_id=None as SQL NULL.
+                        if r.get("created_via") == "bootstrap":
+                            cb = r.get("created_by")
+                            if isinstance(cb, str) and cb and cb != "api":
+                                return cb
+                        return None
+                    rows = [{k: _proj_api_key_col(r, k) for k in select} for r in rows]
+                else:
+                    rows = [{k: r.get(k) for k in select} for r in rows]
             if limit is not None:
                 rows = rows[:limit]
             return rows
