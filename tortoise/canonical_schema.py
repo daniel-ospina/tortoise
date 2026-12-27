@@ -325,7 +325,12 @@ def reconcile_canonical_sync(
                 prior_meta["label"] = fld.label
                 meta_changed = True
             prior_type = prior_meta.get("type")
-            if (
+            if fld.value_type and not prior_type:
+                # Backfill a type that a prior sync did not declare, so the
+                # NEXT sync can detect a real type change against it.
+                prior_meta["type"] = fld.value_type
+                meta_changed = True
+            elif (
                 fld.value_type
                 and prior_type
                 and str(prior_type) != str(fld.value_type)
@@ -554,6 +559,23 @@ def apply_canonical_sync(
         "canonicalFieldSchema": reconciled["field_schema_json"],
         "driftHealthCards": _encode(reconciled["health_cards"]),
     }
+    # A no-op re-sync must not advance lastSyncedAt (which would hide prose
+    # signals observed since the last real change) nor grow the journal.
+    semantic_keys = (
+        "canonicalSystem", "externalId", "officialState",
+        "propertyAuthority", "canonicalFieldSchema", "driftHealthCards",
+    )
+    unchanged = bool(previous) and all(
+        str(previous.get(k)) == str(updates[k]) for k in semantic_keys
+    )
+    if unchanged and previous.get("lastSyncedAt"):
+        previous_sync = str(previous.get("lastSyncedAt"))
+        updates["lastSyncedAt"] = previous_sync
+        reconciled["last_synced_at"] = previous_sync
+    if unchanged and all(
+        str(previous.get(k)) == str(updates[k]) for k in updates
+    ):
+        return reconciled
     result = sdk.update_knowledge(entity_id, **updates)
     if not result:
         raise LookupError(f"canonical sync update did not land for {entity_id!r}")

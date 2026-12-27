@@ -562,6 +562,16 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             {"status": "open"}, binding, deal_id,
         )
         assert churn_metric["verdict"] == "neutral"
+        # Mixed official status + negative stage: pause/churn prose agrees.
+        for text_, official_ in (
+            ("Deal is on hold", {"status": "active", "stage": "on hold"}),
+            ("The customer churned",
+             {"status": "open", "stage": "Closed Lost"}),
+        ):
+            mixed = classify_signal_against_official(
+                {"content": text_}, official_, binding, deal_id,
+            )
+            assert mixed["verdict"] == "confirms", (text_, mixed)
 
         # A contradicting mention in the same prose is not masked by a matching one.
         downgrade = classify_signal_against_official(
@@ -828,6 +838,40 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
         )
         assert "amount" not in typed_no_prev["official_state"]
 
+        # A field whose prior type was unset gets its type recorded first, so a
+        # later real type change is detected and discards the violating value.
+        legacy = {
+            "canonicalFieldSchema": json.dumps({
+                "fld_amt": {
+                    "label": "Amount",
+                    "type": None,
+                    "canonicalProperty": "amount",
+                    "status": "active",
+                },
+            }),
+            "officialState": json.dumps({"amount": "100"}),
+        }
+        backfill = canonical_schema.reconcile_canonical_sync(
+            legacy,
+            [{"field_id": "fld_amt", "label": "Amount", "value": "200",
+              "value_type": "string", "canonical_property": "amount"}],
+            system="CRM", external_id="SCHEMA-4", synced_at=_days_ago(0.3),
+        )
+        assert backfill["field_schema"]["fld_amt"]["type"] == "string"
+        assert backfill["official_state"]["amount"] == "200"
+        changed = canonical_schema.reconcile_canonical_sync(
+            {
+                "canonicalFieldSchema": backfill["field_schema_json"],
+                "officialState": backfill["official_state_json"],
+            },
+            [{"field_id": "fld_amt", "label": "Amount", "value": 999,
+              "value_type": "number", "canonical_property": "amount"}],
+            system="CRM", external_id="SCHEMA-4", synced_at=_days_ago(0.2),
+            official_state={"amount": 999},
+        )
+        assert any(ev["kind"] == "field_type_changed" for ev in changed["events"])
+        assert changed["official_state"]["amount"] == "200"
+
         # Drift Health Cards surface on the drift read route.
         route = client.get("/v1/sense-making/drift")
         assert route.status_code == 200, route.text
@@ -899,10 +943,29 @@ def test_canonical_binding_writes_survive_journal_replay(tmp_path, monkeypatch):
             synced_at=_days_ago(1),
         )
         records = EventLog(journal_path).read_all()
-        assert any(
-            r.get("type") == "EntityMutated" and r.get("id") == entity_id
-            for r in records
+        mutated = [
+            r for r in records
+            if r.get("type") == "EntityMutated" and r.get("id") == entity_id
+        ]
+        assert mutated
+        before_sync = props_before = _raw_props(sdk, entity_id)["lastSyncedAt"]
+        # A no-op re-sync preserves lastSyncedAt (so intervening prose signals
+        # are not suppressed) and appends no journal record.
+        stamp_canonical_record(
+            sdk,
+            entity_id,
+            canonical_system="CRM",
+            external_id="J-1",
+            official_state={"status": "open"},
         )
+        after_props = _raw_props(sdk, entity_id)
+        assert after_props["lastSyncedAt"] == before_sync == props_before
+        records2 = EventLog(journal_path).read_all()
+        mutated2 = [
+            r for r in records2
+            if r.get("type") == "EntityMutated" and r.get("id") == entity_id
+        ]
+        assert len(mutated2) == len(mutated)
         sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
         rows = sdk._get_proj().g.ro_query(
             "MATCH (o:Object {id:$id}) RETURN properties(o)",

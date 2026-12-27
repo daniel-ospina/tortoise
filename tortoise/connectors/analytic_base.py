@@ -2212,13 +2212,38 @@ def canonical_sync_fields(
             else:
                 prop = entry.get("canonical_property") or entry.get("label") or "field"
                 entry["field_id"] = f"{str(system).strip().lower()}.{prop}"
+            if entry.get("value_type") is None and not entry.get("type"):
+                value = entry.get("value")
+                if isinstance(value, bool):
+                    entry["value_type"] = "boolean"
+                elif isinstance(value, (int, float)):
+                    entry["value_type"] = "number"
+                elif isinstance(value, str):
+                    entry["value_type"] = "string"
+                elif isinstance(value, (list, tuple)):
+                    entry["value_type"] = "list"
+                elif isinstance(value, Mapping):
+                    entry["value_type"] = "object"
             out.append(entry)
         return out
     for key, value in (official_state or {}).items():
+        if isinstance(value, bool):
+            value_type = "boolean"
+        elif isinstance(value, (int, float)):
+            value_type = "number"
+        elif isinstance(value, str):
+            value_type = "string"
+        elif isinstance(value, (list, tuple)):
+            value_type = "list"
+        elif isinstance(value, Mapping):
+            value_type = "object"
+        else:
+            value_type = None
         out.append({
             "field_id": f"{str(system).strip().lower()}.{key}",
             "label": str(key),
             "value": value,
+            "value_type": value_type,
             "canonical_property": str(key),
         })
     return out
