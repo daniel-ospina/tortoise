@@ -1557,3 +1557,23 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         as_of="June 2026",
     )
     assert fx.status == "incomparable"
+    with pytest.raises(ValueError):
+        register_fx_rate("EUR", "USD", float("nan"), as_of="2026-06-01")
+    # Dates merely mentioned near a cue word are not date claims.
+    dated_official = {
+        "status": "Negotiation",
+        "stage": "Negotiation",
+        "amount": "$50,000/yr",
+        "closeDate": "2026-09-30",
+        "renewalDate": "2027-03-31",
+    }
+    for text in (
+        "Renewal call scheduled for 2026-10-05",
+        "The team will close the loop with legal on 2026-10-05",
+        "We are close to finishing the security review by 2026-10-05",
+        "Discussed renewal pricing on 2026-10-05",
+    ):
+        v = classify_signal_against_official(
+            {"content": text}, dated_official, deal_binding, "deal-1",
+        )
+        assert v["verdict"] != "contradicts", (text, v)

@@ -372,7 +372,7 @@ def register_fx_rate(
         rate_dec = Decimal(str(rate))
     except InvalidOperation as exc:
         raise ValueError("FX rate must be numeric") from exc
-    if rate_dec <= 0:
+    if not rate_dec.is_finite() or rate_dec <= 0:
         raise ValueError("FX rate must be positive")
     _FX_RATES.setdefault((b, q), []).append((dt.isoformat(), rate_dec))
     _FX_RATES[(b, q)].sort(key=lambda row: row[0])

@@ -570,10 +570,24 @@ def _match_stage_mention(remainder: str, stage_values: list[str]) -> str | None:
         ):
             return stage_value
     return None
+
 _RENEWAL_CUE_RE = re.compile(
     r"\b(?:renewal(?:\s+date)?|renews?|contract\s+(?:end|expires?|expiration)|"
-    r"expires?|expected\s+close(?:\s+date)?|close\s+date|closes|"
-    r"closing\s+(?:on|in|by|date)|close\s+(?:on|by|in))\b",
+    r"expires?|expected\s+close(?:\s+date)?|close\s+date|"
+    r"closes\s+(?:on|in|by)|closing\s+(?:on|in|by|date)|close\s+(?:on|by|in))\b",
+    re.IGNORECASE,
+)
+#: Words that may sit between a date cue and its date without turning the
+#: sentence into an unrelated mention (no content nouns like "call"/"pricing").
+_DATE_CLAIM_GAP_RE = re.compile(
+    r"^[\s:=\-–—,]*"
+    r"(?:(?:the|a|an|our|their|its|this|that|it|they|we|i|you|date|day|is|was|are|were|be|"
+    r"been|being|has|have|had|will|would|now|currently|still|already|"
+    r"due|expected|set|scheduled|planned|tentative|moved|changed|pushed|"
+    r"slides?|slips?|shifted|postponed|deferred|rescheduled|renewed|"
+    r"expires?|ends?|closes?|closing|falls?|coming|lands?|happens?|"
+    r"occurs?|to|on|by|in|at|from|into|until|for|of|around|then|"
+    r"and|again)\b[\s,]*)*$",
     re.IGNORECASE,
 )
 _DATE_LIKE_STAGE_RE = re.compile(
@@ -832,6 +846,18 @@ def _date_claim_hints(window: str) -> list[str]:
     """Return normalized date hints in a clipped window, skipping negated ones."""
     out: list[str] = []
     for match in _DATE_CANDIDATE_RE.finditer(window):
+        lead = window[: match.start()]
+        # Only the text since the last clause boundary may sit between the cue
+        # and this date (e.g. "not X but Y" claims Y, not the gap from the cue).
+        gap = re.split(
+            r"(?:[.;,]\s*|\b(?:but|and|then|so|yet|however)\b)",
+            lead,
+            flags=re.IGNORECASE,
+        )[-1]
+        if not _DATE_CLAIM_GAP_RE.fullmatch(gap):
+            # The cue is followed by content words (e.g. "renewal call
+            # scheduled for") — it is not a date claim.
+            continue
         prefix = window[max(0, match.start() - 40): match.start()]
         prefix = re.split(r"[.;\n]", prefix)[-1]
         neg = None
