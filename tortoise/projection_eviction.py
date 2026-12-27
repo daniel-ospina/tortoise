@@ -610,11 +610,11 @@ _CREATION_EVENT_LABELS: Mapping[str, tuple[str, str]] = {
     "PointAdded": ("Point", "id"),
     "OperatorAdded": ("Point", "id"),
     "ObjectRegistered": ("Object", "id"),
-    "SubjectRegistered": ("Subject", "id"),
+    "SubjectAdded": ("Subject", "id"),
     "EventRecorded": ("Event", "id"),
-    "SourceCreated": ("Source", "url"),
-    "DocumentCreated": ("Source", "url"),
-    "SourceVersioned": ("Source", "url"),
+    "SourceCreated": ("Source", "id"),
+    "DocumentCreated": ("Source", "id"),
+    "SourceVersioned": ("Source", "id"),
 }
 
 
@@ -633,11 +633,11 @@ def note_event_write(event: Mapping[str, Any]) -> None:
     point = event.get("point")
     key: Any = None
     if isinstance(point, Mapping):
-        key = point.get("id") if how == "id" else (point.get("url") or point.get("id"))
-    if not key and how == "url":
-        key = event.get("url") or event.get("id")
-    if not key and how == "id":
+        key = point.get("id") or (point.get("url") if how == "url" else None)
+    if not key:
         key = event.get("id") or event.get("eventId")
+    if not key and how == "url":
+        key = event.get("url")
     if isinstance(key, str) and key:
         note_recent_write(label, key)
 

@@ -198,6 +198,23 @@ def test_the_admission_window_is_server_owned_not_a_node_property():
     assert ranked[0].first_written_at is not None
 
 
+def test_every_created_label_enters_the_admission_window(embedded_sdk):
+    """Subject (SubjectAdded), Object, Event, Source (id) and Point are admitted."""
+    sdk = embedded_sdk
+    pe.reset_write_admission_for_tests()
+    obj = sdk.create_entity("object", "Admission Object 17485")["node"]["id"]
+    subj = sdk.create_entity("subject", "Admission Subject 17485")["node"]["id"]
+    ev = sdk.create_entity("event", "Admission Event 17485", eventKind="decision",
+                           status="live")["node"]["id"]
+    src = sdk.register_source("https://example.invalid/admission-17485",
+                              "web")["id"]
+    pt = sdk._create_point("statement", "Admission Point 17485")["id"]
+    keys = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    for label, key in (("object", obj), ("subject", subj), ("event", ev),
+                       ("source", src), ("point", pt)):
+        assert (label, key) in keys, (label, key, sorted(keys))
+
+
 def test_the_admission_window_expires_so_aged_nodes_still_leave():
     """Bounded, not permanent: past the TTL the same key is evictable."""
     from tortoise.projection_eviction import ScoredKey

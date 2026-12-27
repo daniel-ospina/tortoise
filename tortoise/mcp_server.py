@@ -4603,6 +4603,13 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
         return _gated_body(*args, **kwargs)
 
     def _gated_body(*args, **kwargs):
+        # #17485 — the fold-skip marker is per WRITE: clear any stale one at the
+        # tool boundary so a non-writing tool in the same context can never
+        # inherit a previous write's record-only verdict.
+        with contextlib.suppress(Exception):
+            from tortoise.allowance_gate import clear_cache_fold_skipped
+
+            clear_cache_fold_skipped()
         _op_name = _prepare_gated_operator_kwargs(fn, kwargs)
         try:
             from tortoise.supabase_control import org_row_read_memo
@@ -4774,6 +4781,10 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
                 _disclosure = {}
             else:
                 _disclosure = _cache_fold_disclosure_payload()
+                with contextlib.suppress(Exception):
+                    from tortoise.allowance_gate import clear_cache_fold_skipped
+
+                    clear_cache_fold_skipped()
             if _disclosure and isinstance(result, dict):
                 from tortoise.sdk import _merge_cache_fold_disclosure
 

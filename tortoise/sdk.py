@@ -90168,7 +90168,7 @@ class TortoiseSDK:
                 )
                 _note_written(
                     "Source",
-                    (result.get("url") or result.get("id"))
+                    (result.get("id") or result.get("url"))
                     if isinstance(result, dict) else url)
             _src_eff_denial = (
                 _src_denial if _src_denial is not None
