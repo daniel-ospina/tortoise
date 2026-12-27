@@ -1490,7 +1490,7 @@ _OFFLOAD_BOUNDARY_CALLEES = frozenset({
     # (measured: ``list_points`` "declared OFF-LOADED but still run sync FalkorDB
     # GRAPH I/O inline") — the same blindness ``_graph_offload`` was added for
     # in #4660.
-    "_read_offload",
+    "_read_offload", "_write_offload",
     "_cp_offload", "_oauth_offload", "run_control_plane_call",
     "run_on_daemon_worker", "_graph_offload",
     # #3718: the per-MODE lane alias in ``list_my_orgs``
@@ -2164,7 +2164,8 @@ _DATA_PLANE_HELPER_CALLEES = frozenset({"_data_sdk", "_check_org_limit"})
 _ON_LOOP_DATA_PLANE_HELPER_RESIDUAL: frozenset[tuple[str, str]] = frozenset()
 
 
-def _on_loop_dataplane_helper_calls() -> set[tuple[str, str]]:
+def _on_loop_dataplane_helper_calls(
+        source: str | None = None) -> set[tuple[str, str]]:
     offenders: set[tuple[str, str]] = set()
 
     def _scan_body(node: ast.AsyncFunctionDef, on_loop_nested: set[str]) -> None:
@@ -2189,7 +2190,7 @@ def _on_loop_dataplane_helper_calls() -> set[tuple[str, str]]:
         for stmt in getattr(node, "body", []):
             visit(stmt)
 
-    tree = ast.parse(HOSTED_API.read_text())
+    tree = ast.parse(HOSTED_API.read_text() if source is None else source)
     for node in ast.walk(tree):
         if not isinstance(node, ast.AsyncFunctionDef):
             continue
@@ -2221,6 +2222,17 @@ def test_no_on_loop_dataplane_helper_calls():
     assert offenders >= _ON_LOOP_DATA_PLANE_HELPER_RESIDUAL, (
         "a declared on-loop data-plane helper residual no longer exists — "
         "delete its entry (#4451)")
+
+
+def test_dataplane_inventory_detector_flags_on_loop_and_skips_offload():
+    """Self-test: the inventory must see an on-loop call and skip a boundary."""
+    src = (
+        "async def handler():\n"
+        "    _check_org_limit(org, 'points')\n"
+        "    await _graph_offload(lambda: _check_org_limit(org, 'points'), op='x')\n"
+    )
+    assert _on_loop_dataplane_helper_calls(src) == {
+        ("handler", "_check_org_limit")}
 
 
 def test_on_loop_sdk_construction_residual_is_named_head_on():
