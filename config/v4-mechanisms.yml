@@ -604,9 +604,8 @@ mechanisms:
       The ADDRESS-INDEPENDENT CONTENT IDENTITY is DERIVED, never stored
       (`#2684`): `span_content_hash` is a SHA-256 over the span's normalised
       addressed words and `verbatim_span_hash` applies it only to a point that
-      actually carries a span pair — the key `retrieval._same_fact` now
-      collapses two copies of one quoted sentence across sources on, and the
-      grouping key the echo-chamber guard names.
+      actually carries a VALID span pair — the grouping key the evidence-
+      dependence work `#17492` names. Nothing collapses on it here.
       ⚠️ WHAT IS NOT BUILT (why this row is not `implemented`):
       `STORAGE-ARCHITECTURE.md` §9.4 declares *"Every committed
       `Point`/`Object` must walk up to its `Source`"*, and

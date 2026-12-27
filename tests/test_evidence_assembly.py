@@ -71,16 +71,13 @@ from tortoise.retrieval import (
 
 def _point(pid: str, content: str, *, session: str = "s0",
            quote: str = "", source_turn: str | None = None,
-           date: str = "2025-06-10", kind: str = "statement",
-           span: tuple[int, int] | None = None) -> dict:
+           date: str = "2025-06-10", kind: str = "statement") -> dict:
     """A distilled/statement point (the eval's EXTRACTION_POINT_KIND)."""
     h = {
         "id": pid, "content": content, "point_kind": kind,
         "session_id": session, "session_date": date, "quote": quote,
         "source_turn_id": source_turn or "", "has_answer": False,
     }
-    if span is not None:
-        h["span_start"], h["span_end"] = span
     return h
 
 
@@ -328,57 +325,6 @@ def test_cross_session_near_verbatim_restatement_collapses():
     packaged, stats = package_evidence_pool(pool)
     assert [h["id"] for h in packaged] == ["pt:1"]
     assert stats["collapsed_duplicates"] == 1
-
-
-def test_same_verbatim_span_collapses_across_sources_2684():
-    """#2684: two copies of ONE quoted sentence in different sources —
-    different sessions, different offsets, differently distilled contents —
-    are ONE piece of evidence for the reader window. The span ADDRESS is
-    turn-local and cannot match them; the span's content identity (the
-    normalised words, ``commit_schema.span_content_hash``) can."""
-    pool = [
-        _point("pt:1", "the china set went for three hundred dollars in May",
-               quote="the tea set cost 300 dollars", source_turn="lme:q:sA:t3",
-               session="sA", span=(10, 36)),
-        _point("pt:2", "Rachel paid three hundred for a porcelain service",
-               quote="The tea set cost 300 dollars", source_turn="lme:q:sB:t7",
-               session="sB", span=(4, 30)),
-    ]
-    packaged, stats = package_evidence_pool(pool)
-    assert [h["id"] for h in packaged] == ["pt:1"]
-    assert stats["collapsed_duplicates"] == 1
-
-
-def test_a_different_value_in_the_span_never_collapses_2684():
-    """The span identity is exact: quotes differing in a value (or a single
-    word) hash differently and survive as their own slots."""
-    pool = [
-        _point("pt:1", "the china set went for three hundred dollars in May",
-               quote="the tea set cost 300 dollars", session="sA",
-               span=(10, 36)),
-        _point("pt:2", "Rachel paid four hundred for a porcelain service",
-               quote="the tea set cost 400 dollars", session="sB",
-               span=(10, 36)),
-    ]
-    packaged, stats = package_evidence_pool(pool)
-    assert [h["id"] for h in packaged] == ["pt:1", "pt:2"]
-    assert stats["collapsed_duplicates"] == 0
-
-
-def test_a_spanless_quote_does_not_group_with_a_spanned_one_2684():
-    """Presence gate: a quote with NO span is a paraphrase the overlap band
-    resolved, not a verbatim span — its words must not group with a point
-    that really carries that span address."""
-    pool = [
-        _point("pt:1", "the china set went for three hundred dollars in May",
-               quote="the tea set cost 300 dollars", session="sA",
-               span=(10, 36)),
-        _point("pt:2", "Rachel paid three hundred for a porcelain service",
-               quote="the tea set cost 300 dollars", session="sB"),
-    ]
-    packaged, stats = package_evidence_pool(pool)
-    assert [h["id"] for h in packaged] == ["pt:1", "pt:2"]
-    assert stats["collapsed_duplicates"] == 0
 
 
 def test_standalone_duplicate_chunk_content_dedups_to_container():

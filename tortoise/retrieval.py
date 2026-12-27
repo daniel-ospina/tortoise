@@ -59,7 +59,6 @@ from tortoise.coverage_loop import (
 )
 
 from .calendar_date import calendar_date as _calendar_resolver_day  # #11646
-from .commit_schema import verbatim_span_hash  # #2684: the span's content identity
 from .env_truthy import env_flag  # #4097: the declared truthy contract
 from .validity import (  # #2350: the 3-state end
     _EPOCH_SECONDS_SANE_MAX,
@@ -3285,20 +3284,6 @@ def _pkg_session(h: dict) -> str:
     return ask_session_key(h)
 
 
-def _pkg_span_hash(h: dict) -> str | None:
-    """#2684: a hit's VERBATIM SPAN content identity, presence-gated.
-
-    The address (``source_turn_id`` + offsets) is turn-local, so two copies of
-    one quoted sentence in different sources cannot be matched on it. The
-    content hash can: it is SHA-256 over the normalised addressed words
-    (``commit_schema.span_content_hash``). ``None`` unless the hit CARRIES a
-    span address — a quote with no span is a paraphrase the overlap band
-    resolved, not a verbatim span, and must never group with one.
-    """
-    return verbatim_span_hash(h.get("quote"), h.get("span_start"),
-                               h.get("span_end"))
-
-
 def _pkg_turn_key(h: dict) -> str:
     """Slice A: a hit's ``source_turn_id`` as a COMPARABLE key, presence-gated.
 
@@ -3394,10 +3379,6 @@ def _same_fact(a: dict, b: dict) -> bool:
         numerator Slice B protects). This leg is content-overlap-independent
         by design: extractors can rephrase the wrapper while anchoring the
         same verbatim quote.
-      * same VERBATIM SPAN, cross-session (#2684) — both hits carry a span
-        address and the SAME ``span_content_hash``: two copies of one quoted
-        sentence in different sources are the same evidence (the address is
-        turn-local, the content identity is not). Exact — no threshold.
     Value safety: a same-frame different-value claim ("cost 300" vs
     "cost 400") shares only ~0.8-0.875 content (< 0.9) and its quote spans
     overlap 2/3 ≈ 0.667 (< 0.75) — it survives as its own slot. No
@@ -3426,17 +3407,6 @@ def _same_fact(a: dict, b: dict) -> bool:
     # never collapse (the aggregation numerator Slice B protects); a same-
     # turn quote pair that itself differs in a value is refused by the
     # quote-value guard below.
-    # Same VERBATIM SPAN (cross-session, #2684): two hits whose stored span
-    # address the same words — equal ``span_content_hash`` over a span the
-    # point actually carries — are ONE piece of evidence for the reader
-    # window, whatever session or turn they were extracted from (Slice A's
-    # cross-session rule: the window is the scarce resource). The identity is
-    # exact (whitespace/case only), so a differing value cannot collide — no
-    # ratio threshold and no value guard is involved.
-    ha = _pkg_span_hash(a)
-    hb = _pkg_span_hash(b)
-    if ha is not None and ha == hb:
-        return True
     at = _pkg_turn_key(a)
     bt = _pkg_turn_key(b)
     if not (at and at == bt):

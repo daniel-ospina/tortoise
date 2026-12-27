@@ -359,14 +359,18 @@ def test_span_content_hash_is_the_words_not_the_address():
 
 
 def test_verbatim_span_hash_is_none_without_a_span_address():
-    """Presence gate: a quote with NO span is a paraphrase the overlap band
-    resolved, never a verbatim span — it has no span identity to group on."""
+    """Presence gate: a quote with NO valid span address is a paraphrase the
+    overlap band resolved (or a malformed legacy pair), never a verbatim span —
+    it has no span identity to group on. The gate is `validate_span`'s rule."""
     from tortoise.commit_schema import span_content_hash, verbatim_span_hash
 
     assert verbatim_span_hash("some quote", None, None) is None
     assert verbatim_span_hash("some quote", 3, None) is None      # half a span
     assert verbatim_span_hash("some quote", None, 9) is None
     assert verbatim_span_hash("some quote", True, 9) is None      # bool is not an offset
+    assert verbatim_span_hash("some quote", "3", 9) is None      # stringly-typed
+    assert verbatim_span_hash("some quote", 3, 3) is None        # zero length
+    assert verbatim_span_hash("some quote", 9, 3) is None        # inverted
     assert verbatim_span_hash("", 3, 9) is None                   # nothing addressed
     assert verbatim_span_hash("some quote", 3, 9) == span_content_hash("some quote")
 
