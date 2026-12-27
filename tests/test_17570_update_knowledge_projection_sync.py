@@ -1187,3 +1187,259 @@ def test_graph_watermark_read_failure_fails_closed(tmp_path, monkeypatch):
         assert by_tp.get("tp-b", {}).get("status") != "invalidated"
     finally:
         sdk.close()
+
+
+# ── 6. Cycle 4 review regressions ───────────────────────────────────────────
+
+
+def test_graph_name_spelling_shares_mutation_clock_scope_and_lock(
+    tmp_path, monkeypatch,
+):
+    """Default graph and explicit graph_name='tortoise' key the same clock."""
+    import tortoise.sdk as sdk_mod
+
+    base = tmp_path / "graphnamealias"
+    base.mkdir(parents=True, exist_ok=True)
+    db_path = str(base / "graph.db")
+    log_path = str(base / "events.jsonl")
+    sdk_a = TortoiseSDK(db_path, event_log_path=log_path)
+    sdk_b = TortoiseSDK(
+        db_path, event_log_path=log_path, graph_name="tortoise")
+    try:
+        assert sdk_a._resolved_graph_name() == "tortoise"
+        assert sdk_b._resolved_graph_name() == "tortoise"
+        assert sdk_a._mutation_clock_scope() == sdk_b._mutation_clock_scope()
+
+        a = sdk_a.create_entity(
+            "point", "Point A", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-a",
+            updatedAt="2099-01-01T00:00:00Z",
+            updated_at="2099-01-01T00:00:00Z", tags=["a"],
+        )["node"]["id"]
+        b = sdk_a.create_entity(
+            "point", "Point B", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-b",
+            updatedAt="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z", tags=["b"],
+        )["node"]["id"]
+        monkeypatch.setattr(
+            sdk_mod, "_now_iso",
+            lambda: "2027-01-01T00:00:00.200000+00:00",
+        )
+        monkeypatch.setattr(sdk_mod, "_updated_at_watermarks", {})
+
+        b_minted = threading.Event()
+        resume_b = threading.Event()
+        b_mint: list[str] = []
+        orig_mint = sdk_mod.TortoiseSDK._mint_updated_at_for
+
+        def _pausing_mint(self, previous):
+            minted = orig_mint(self, previous)
+            if threading.current_thread().name == "writer-b":
+                b_mint.append(minted)
+                b_minted.set()
+                assert resume_b.wait(10), "writer B was never resumed"
+            return minted
+
+        monkeypatch.setattr(
+            sdk_mod.TortoiseSDK, "_mint_updated_at_for", _pausing_mint)
+
+        b_result: dict = {}
+
+        def _run_b():
+            try:
+                b_result["out"] = sdk_b.update_knowledge(
+                    b, talkingPointStatus="invalidated")
+            except BaseException as exc:  # pragma: no cover - asserted below
+                b_result["error"] = exc
+
+        a_result: dict = {}
+
+        def _run_a():
+            try:
+                a_result["out"] = sdk_a.update_knowledge(
+                    a, tags=["a", "thread-a"])
+            except BaseException as exc:  # pragma: no cover - asserted below
+                a_result["error"] = exc
+
+        t_b = threading.Thread(target=_run_b, name="writer-b")
+        t_b.start()
+        assert b_minted.wait(10), "writer B never minted"
+        assert b_mint == ["2099-01-01T00:00:01Z"]
+
+        t_a = threading.Thread(target=_run_a, name="writer-a")
+        t_a.start()
+        t_a.join(1.0)
+        assert t_a.is_alive(), "writer A did not serialize behind writer B"
+        pre_resume_cursor = poll_talking_points(sdk_a)["cursor"]
+
+        resume_b.set()
+        t_b.join(10)
+        t_a.join(10)
+        assert not t_b.is_alive() and not t_a.is_alive()
+        assert "error" not in b_result, b_result
+        assert "error" not in a_result, a_result
+        assert b_result["out"]["updatedAt"] == "2099-01-01T00:00:01Z"
+        assert _parse(a_result["out"]["updatedAt"]) > _parse(
+            b_result["out"]["updatedAt"])
+
+        delta = poll_talking_points(sdk_a, since=pre_resume_cursor)
+        by_tp = {item["talking_point_id"]: item for item in delta["items"]}
+        assert by_tp["tp-b"]["status"] == "invalidated"
+        assert by_tp["tp-b"]["updated_at"] == "2099-01-01T00:00:01Z"
+        assert by_tp["tp-a"]["tags"] == ["a", "thread-a"]
+    finally:
+        sdk_a.close()
+        sdk_b.close()
+
+
+def test_mutation_clock_scope_canonicalizes_embedded_paths(
+    tmp_path, monkeypatch,
+):
+    real_dir = tmp_path / "realdb"
+    real_dir.mkdir()
+    db_file = real_dir / "graph.db"
+    db_file.write_bytes(b"")
+    link_dir = tmp_path / "linkdb"
+    link_dir.symlink_to(real_dir, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    paths = [
+        str(db_file),
+        str(link_dir / "graph.db"),
+        str(tmp_path / "realdb" / ".." / "realdb" / "graph.db"),
+        "realdb/graph.db",
+    ]
+    sdks = [
+        TortoiseSDK(path, event_log_path=str(tmp_path / "events.jsonl"))
+        for path in paths
+    ]
+    try:
+        scopes = {sdk._mutation_clock_scope() for sdk in sdks}
+        assert len(scopes) == 1
+    finally:
+        for sdk in sdks:
+            sdk.close()
+
+
+def test_mutation_clock_scope_canonicalizes_uri_identity(monkeypatch):
+    monkeypatch.setenv(
+        "TORTOISE_DB_URI", "redis://:pw@Example.COM:6379/tenant_a")
+    sdk_a = TortoiseSDK()
+    try:
+        monkeypatch.setenv(
+            "TORTOISE_DB_URI", "redis://:pw@example.com:6379")
+        sdk_b = TortoiseSDK(graph_name="tenant_a")
+        try:
+            assert sdk_a._mutation_clock_scope() == sdk_b._mutation_clock_scope()
+        finally:
+            sdk_b.close()
+    finally:
+        sdk_a.close()
+
+
+def test_prefer_record_watermark_read_timeout_fails_closed(
+    tmp_path, monkeypatch,
+):
+    """A Postgres watermark timeout in prefer mode must refuse the write."""
+    import tortoise.sdk as sdk_mod
+    from tortoise import record_writer
+
+    class _TimeoutCursor(_FakePgCursor):
+        def execute(self, sql, params=()):
+            if (self.conn.store.fail_watermark
+                    and "SELECT updated_at" in sql
+                    and "props ->> 'updatedAt'" in sql
+                    and "FROM public.point " in sql):
+                raise TimeoutError("injected postgres watermark timeout")
+            return super().execute(sql, params)
+
+    class _TimeoutConn(_FakePgConn):
+        def cursor(self):
+            return _TimeoutCursor(self)
+
+    class _TimeoutStore(_FakePgStore):
+        def __init__(self, org_id: str, graph_id: str) -> None:
+            super().__init__(org_id, graph_id)
+            self.fail_watermark = True
+
+        def open_connection(self, *_args, **_kwargs):
+            self.open_count += 1
+            return _TimeoutConn(self)
+
+    store = _TimeoutStore("org-17570", "graph-17570")
+    monkeypatch.delenv(record_serve.RECORD_SERVE_ENV, raising=False)
+    monkeypatch.delenv("TORTOISE_RECORD_DSN", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    record_serve.reset_fallback_counts()
+    clear_cache_fold_denial()
+    sdk = _sdk(tmp_path, "preferwatermark")
+    applied: list[dict] = []
+    try:
+        seed = "2026-01-01T00:00:00Z"
+        pid = sdk.create_entity(
+            "point", "Claim X", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-1", updatedAt=seed, updated_at=seed,
+            tags=["old"],
+        )["node"]["id"]
+        store.seed_from_props(pid, sdk._get_point(pid))
+        store.seed_from_props("other-point", dict(
+            id="other-point",
+            pointKind="marketing:talkingPoint",
+            talkingPointId="tp-other",
+            content="Other claim",
+            updatedAt="2099-01-01T00:00:00Z",
+            updated_at="2099-01-01T00:00:00Z",
+            tags=["other"],
+        ))
+        monkeypatch.setenv(
+            record_serve.RECORD_SERVE_ENV, record_serve.MODE_PREFER)
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://fake/fake")
+        monkeypatch.setattr(record_serve, "open_record", store.open_connection)
+        sdk._record_tenant = (store.org_id, store.graph_id)
+
+        def _apply_record(record, **kwargs):
+            applied.append(record)
+            if (record.get("type") == "EntityMutated"
+                    and record.get("label") == "Point"):
+                store.update_point(
+                    record.get("id"), record.get("state") or {})
+            return SimpleNamespace(
+                applied=True, refusal=None, outcome="applied", events=0,
+                first_seq=None, last_seq=None,
+            )
+
+        monkeypatch.setattr(record_writer, "write_live_record", _apply_record)
+        monkeypatch.setattr(sdk_mod, "_updated_at_watermarks", {})
+        monkeypatch.setattr(
+            sdk_mod, "_now_iso",
+            lambda: "2027-01-01T00:00:00.200000+00:00",
+        )
+
+        cursor = poll_talking_points(sdk)["cursor"]
+        assert cursor == "2099-01-01T00:00:00Z"
+
+        with cache_fold_denial_scope(_denial()):
+            with pytest.raises(
+                record_serve.RecordUnavailable,
+                match="record max read failed",
+            ):
+                sdk.update_knowledge(pid, talkingPointStatus="invalidated")
+        assert not applied
+        row = next(r for r in store.points if r["node_key"] == pid)
+        assert row.get("talking_point_status") != "invalidated"
+        assert (row.get("props") or {}).get(
+            "talkingPointStatus") != "invalidated"
+
+        store.fail_watermark = False
+        with cache_fold_denial_scope(_denial()):
+            out = sdk.update_knowledge(pid, talkingPointStatus="invalidated")
+        assert out["updatedAt"] > cursor
+        assert _parse(out["updatedAt"]) > _parse(cursor)
+        assert applied
+        delta = poll_talking_points(sdk, since=cursor)
+        by_tp = {item["talking_point_id"]: item for item in delta["items"]}
+        assert by_tp["tp-1"]["status"] == "invalidated"
+        assert by_tp["tp-1"]["updated_at"] == out["updatedAt"]
+    finally:
+        sdk.close()
+        clear_cache_fold_denial()

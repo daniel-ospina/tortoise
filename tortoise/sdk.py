@@ -21061,10 +21061,22 @@ class TortoiseSDK:
         _pg = self._pg_record_scope()
         if _pg is not None:
             return f"pg:{_pg[0]}:{_pg[1]}"
-        return (
-            f"graph:{self._db_uri or self._db_path}:"
-            f"{self._namespace or ''}:{self._graph_name or ''}"
-        )
+        graph = self._resolved_graph_name()
+        if self._db_uri:
+            from .projection import resolve_db_endpoint
+            endpoint = resolve_db_endpoint(self._db_uri, graph_name=graph)
+            scheme = "rediss" if endpoint.ssl else "redis"
+            host = endpoint.host.lower() if isinstance(endpoint.host, str) else endpoint.host
+            return (
+                f"graph:uri:{scheme}://{host}:{endpoint.port}:"
+                f"{endpoint.graph_name}"
+            )
+        if self._db_path:
+            path = os.path.realpath(
+                os.path.abspath(os.fspath(self._db_path)))
+            return f"graph:file:{path}:{graph}"
+        attached = getattr(self._proj, "graph_name", None) or graph
+        return f"graph:proj:{id(self._proj)}:{attached}"
 
     def _persisted_graph_updated_at_stamps(self) -> list[str]:
         """Persisted Point update/creation stamps from active stores.
@@ -21099,8 +21111,13 @@ class TortoiseSDK:
         _pg_authoritative = False
         if _pg is not None:
             org_id, graph_id = _pg
-            from .record_serve import MODE_RECORD, RecordUnavailable, serve_mode
-            _record_mode = serve_mode() == MODE_RECORD
+            from .record_serve import (
+                MODE_PREFER,
+                MODE_RECORD,
+                RecordUnavailable,
+                serve_mode,
+            )
+            _mode = serve_mode()
             try:
                 with self._scoped_pg_record(org_id) as (_conn, cur):
                     cur.execute(
@@ -21114,9 +21131,9 @@ class TortoiseSDK:
                         for _v in _row:
                             if isinstance(_v, str) and _v.strip():
                                 stamps.append(_v.strip())
-                _pg_authoritative = _record_mode
+                _pg_authoritative = _mode == MODE_RECORD
             except Exception as exc:  # noqa: BLE001, RUF100
-                if _record_mode:
+                if _mode in (MODE_RECORD, MODE_PREFER):
                     raise RecordUnavailable(
                         "graph updatedAt watermark: record max read failed"
                     ) from exc
