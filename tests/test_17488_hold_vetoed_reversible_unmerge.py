@@ -1408,3 +1408,102 @@ def test_merge_rollback_restores_kind_acceptance_on_failure(
     finally:
         sdk2.close()
     assert item_id in {it["id"] for it in _open_hold_items(client)}
+
+
+def test_unmerge_refuses_forged_receipt_pointing_at_other_entity(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    surv = sdk.create_entity(
+        "object", "Forged Receipt Surv", objectKind="core:plan"
+    )["node"]["id"]
+    victim = sdk.create_entity(
+        "object", "Forged Receipt Victim", objectKind="core:plan"
+    )["node"]["id"]
+    attacker = sdk.create_entity(
+        "object", "Forged Receipt Attacker", objectKind="core:plan"
+    )["node"]["id"]
+    sdk.update_knowledge(victim, resolved_from=surv, dedup_reviewed="merge")
+    forged = {
+        "merge_id": "em-forged-17488",
+        "merged_id": victim,
+        "merged_label": "Object",
+        "survivor_id": surv,
+        "prior_merged_status": "live",
+        "added_aliases": [],
+        "added_external_ids": [],
+        "repointed_edges": [],
+        "repointed_dependents": [],
+    }
+    sdk.update_knowledge(attacker, merge_receipt=json.dumps(forged))
+    sdk.close()
+
+    r = client.post(
+        f"/v1/sense-making/entities/{attacker}/unmerge",
+        json={"merge_id": "em-forged-17488"},
+    )
+    assert r.status_code == 409, r.text
+    assert victim not in r.text
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        row = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from, "
+            "n.never_merge_with",
+            params={"id": victim},
+        ).result_set[0]
+        assert row[0] == surv
+        assert attacker not in (row[1] or [])
+    finally:
+        sdk2.close()
+
+
+def test_hold_resolution_refuses_pipeline_terminal_candidate(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    cand = sdk.create_entity(
+        "object", "Terminal Slot Cand", objectKind="core:plan"
+    )["node"]["id"]
+    sdk.update_knowledge(cand, pipelineSlot="terminal")
+    hold_merge = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Terminal Slot Variant",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [
+                {"id": cand, "name": "Terminal Slot Cand", "kind": "core:plan"}],
+        }],
+        session_id="s-term-slot-1",
+    )["items"][0]["id"]
+    hold_keep = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Terminal Slot Other",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [
+                {"id": cand, "name": "Terminal Slot Cand", "kind": "core:plan"}],
+        }],
+        session_id="s-term-slot-2",
+    )["items"][0]["id"]
+    sdk.close()
+
+    r1 = client.post(
+        f"/v1/sense-making/entity-holds/{hold_merge}/merge", json={}
+    )
+    assert r1.status_code >= 400, r1.text
+    r2 = client.post(
+        f"/v1/sense-making/entity-holds/{hold_keep}/keep-separate", json={}
+    )
+    assert r2.status_code >= 400, r2.text
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        row = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.aliases, n.never_merge_with",
+            params={"id": cand},
+        ).result_set[0]
+        assert "Terminal Slot Variant" not in (row[0] or [])
+        assert not (row[1] or [])
+    finally:
+        sdk2.close()

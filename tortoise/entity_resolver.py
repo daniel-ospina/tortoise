@@ -1986,6 +1986,11 @@ def reverse_entity_merge(
     rec_survivor_id = str(receipt["survivor_id"])
     rec_merged_id = str(receipt["merged_id"])
     rec_label = str(receipt.get("merged_label") or "")
+    if merged_id is not None and str(merged_id) != rec_merged_id:
+        raise ValueError(
+            f"Merge receipt {rec_merge_id!r} belongs to merged entity "
+            f"{rec_merged_id!r}, not {merged_id!r} — refusing to reverse"
+        )
 
     if receipt.get("reversed") is True:
         raise ValueError(

@@ -4988,8 +4988,30 @@ async def post_unmerge_entity(
         pre_receipt = get_merge_receipt(
             g, merged_id=canonical, merge_id=merge_id
         )
+        reverse_target = canonical
         if pre_receipt is not None:
             survivor_pre = str(pre_receipt.get("survivor_id") or "")
+            merged_pre = str(pre_receipt.get("merged_id") or "")
+            if merged_pre:
+                if merged_pre != canonical and canonical != survivor_pre:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "Merge receipt does not belong to this entity"
+                        ),
+                    )
+                # The receipt names the node reverse_entity_merge mutates;
+                # admit and authorize it even when the route was addressed via
+                # the survivor so a forged/mismatched receipt cannot touch an
+                # unadmitted entity (#17488).
+                if merged_pre != canonical:
+                    if not _admit_node(visibility, merged_pre):
+                        raise SenseMakingNotFoundError(
+                            f"Entity not found: {entity_id!r}")
+                    _require_promote_capability(
+                        scoped_org, capabilities, merged_pre
+                    )
+                    reverse_target = merged_pre
             if survivor_pre and not _admit_node(visibility, survivor_pre):
                 raise SenseMakingNotFoundError(
                     f"Entity not found: {entity_id!r}")
@@ -5038,7 +5060,7 @@ async def post_unmerge_entity(
                 )
         try:
             rev = sdk._reverse_entity_merge(
-                merged_id=canonical, merge_id=merge_id
+                merged_id=reverse_target, merge_id=merge_id
             )
         except ValueError as exc:
             msg = str(exc)
