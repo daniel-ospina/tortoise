@@ -780,18 +780,24 @@ def test_the_two_fingerprints_are_columns_on_object_and_subject(tenant):
             expected = "ALWAYS" if column == "embedding_vec" else "NEVER"
             assert generated == expected, (table, column, generated)
 
-        # 2. both HNSW indexes exist, on the cosine opclass the leg orders by
+        # 2. both halfvec HNSW indexes exist on the cosine opclass the leg
+        #    orders by, and the retired legacy float32 HNSW indexes are gone
         cur.execute(
             "SELECT indexname, indexdef FROM pg_indexes "
-            "WHERE schemaname='public' AND indexname IN "
-            "('idx_object_embedding_vec_hnsw','idx_subject_embedding_vec_hnsw')")
+            "WHERE schemaname='public' AND indexname IN ("
+            "'idx_object_embedding_vec_halfvec_hnsw',"
+            "'idx_subject_embedding_vec_halfvec_hnsw',"
+            "'idx_object_embedding_vec_hnsw',"
+            "'idx_subject_embedding_vec_hnsw')")
         idx = dict(cur.fetchall())
         assert set(idx) == {
-            "idx_object_embedding_vec_hnsw",
-            "idx_subject_embedding_vec_hnsw"}, idx
+            "idx_object_embedding_vec_halfvec_hnsw",
+            "idx_subject_embedding_vec_halfvec_hnsw"}, idx
         for name, definition in idx.items():
             assert "USING hnsw" in definition, (name, definition)
-            assert "vector_cosine_ops" in definition, (name, definition)
+            assert "record_embedding_halfvec(embedding_vec)" in definition, (name, definition)
+            assert "halfvec(384)" in definition, (name, definition)
+            assert "halfvec_cosine_ops" in definition, (name, definition)
 
         # 3. the GENERATED column DERIVES — an indexed column nothing fills is the
         #    state the migration itself calls worse than an absence.
@@ -1003,14 +1009,12 @@ def indexed_cursor(monkeypatch):
         yield cur
 
 
-def _indexed_points(cur, query, k, *, halfvec=None):
+def _indexed_points(cur, query, k):
     sql, params = record_vector.knn_statement(
-        "point", record_vector._Scope(ORG, GRAPH), query, k, halfvec=halfvec)
-    index = ("idx_point_embedding_vec_hnsw" if halfvec is False
-             else "idx_point_embedding_vec_halfvec_hnsw")
+        "point", record_vector._Scope(ORG, GRAPH), query, k, halfvec=True)
     cur.execute("EXPLAIN (ANALYZE, COSTS OFF) " + sql, params)
     plan = "\n".join(row[0] for row in cur.fetchall())
-    assert f"Index Scan using {index}" in plan, plan
+    assert "Index Scan using idx_point_embedding_vec_halfvec_hnsw" in plan, plan
     cur.execute(sql, params)
     return cur.fetchall()
 
@@ -1042,12 +1046,16 @@ def test_halfvec_index_plan_and_exact_rerank(point_rows, indexed_cursor):
 def test_halfvec_preserves_close_float32_ranking(point_rows, indexed_cursor):
     # Rounding both operands to unit float32 vectors can reverse this order.
     query = [1.0] * DIM
-    point_rows("closer", embedding=json.dumps([1.027, *query[1:]]))
-    point_rows("farther", embedding=json.dumps([0.946, *query[1:]]))
+    point_rows("closer", embedding=json.dumps([1.027, *query[1:]]), created_at="2026-01-01")
+    point_rows("farther", embedding=json.dumps([0.946, *query[1:]]), created_at="2026-01-01")
 
-    expected = _indexed_points(indexed_cursor, query, 1, halfvec=False)
+    expected = _exact_points(indexed_cursor, query, 1)
     assert [key for key, _, _ in expected] == ["closer"]
     assert _indexed_points(indexed_cursor, query, 1) == expected
+    legacy_sql, legacy_params = record_vector.knn_statement(
+        "point", record_vector._Scope(ORG, GRAPH), query, 1, halfvec=False)
+    indexed_cursor.execute(legacy_sql, legacy_params)
+    assert indexed_cursor.fetchall() == expected
 
 
 @pytest.mark.parametrize("scale", [1e38, 1e-38])
@@ -1100,16 +1108,163 @@ def test_halfvec_recall_at_ten_matches_float32_hnsw(tenant, indexed_cursor):
                        "(org_id, graph_id, node_key, id, embedding) VALUES %s", rows)
 
     k = 10
-    half_hits = full_hits = 0
+    half_hits = 0
     for query in queries:
         truth = {row[0] for row in _exact_points(indexed_cursor, query, k)}
         assert len(truth) == k
         half = _indexed_points(indexed_cursor, query, k)
-        full = _indexed_points(indexed_cursor, query, k, halfvec=False)
         half_hits += len(truth.intersection(row[0] for row in half))
-        full_hits += len(truth.intersection(row[0] for row in full))
 
     half_recall = half_hits / (len(queries) * k)
-    full_recall = full_hits / (len(queries) * k)
     assert half_recall >= 0.95
-    assert abs(half_recall - full_recall) <= 0.02
+
+
+def test_halfvec_contract_drops_legacy_hnsw_and_fails_closed_without_valid_replacements(schema):
+    """#17475 contract: retired float32 HNSW indexes stay gone, concept/columns survive,
+    re-apply is idempotent, and missing/wrong-shape halfvec replacements fail closed."""
+    from pathlib import Path
+
+    import psycopg2
+
+    contract_sql = (
+        Path(__file__).resolve().parents[1]
+        / "supabase/migrations/20261227010000_record_drop_legacy_float32_hnsw.sql"
+    ).read_text()
+    tables = ("point", "event", "object", "source", "subject")
+    legacy_names = {f"idx_{t}_embedding_vec_hnsw" for t in tables}
+    halfvec_names = {f"idx_{t}_embedding_vec_halfvec_hnsw" for t in tables}
+
+    # 1. Migrated schema has all 5 halfvec HNSW indexes, 0 legacy float32 HNSW indexes,
+    #    idx_concept_embedding_vec_hnsw intact, and all 5 embedding_vec columns intact.
+    with schema.cursor() as cur:
+        cur.execute(
+            "SELECT i.relname, ix.indisvalid, ix.indisready, ix.indpred IS NULL, "
+            "       pg_get_indexdef(i.oid) "
+            "FROM pg_index ix "
+            "JOIN pg_class i ON i.oid = ix.indexrelid "
+            "JOIN pg_namespace n ON n.oid = i.relnamespace "
+            "WHERE n.nspname = 'public' AND i.relname LIKE 'idx_%_embedding_vec%hnsw'"
+        )
+        rows = {r[0]: r[1:] for r in cur.fetchall()}
+        assert legacy_names.isdisjoint(rows), rows
+        assert halfvec_names <= set(rows), rows
+        assert "idx_concept_embedding_vec_hnsw" in rows, rows
+        for name in halfvec_names:
+            valid, ready, full, indexdef = rows[name]
+            assert (valid, ready, full) == (True, True, True), (name, rows[name])
+            assert "USING hnsw" in indexdef and "halfvec_cosine_ops" in indexdef, (name, indexdef)
+
+        cur.execute(
+            "SELECT table_name, is_generated "
+            "FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND column_name = 'embedding_vec' "
+            "  AND table_name = ANY(%s)",
+            (list(tables),),
+        )
+        assert dict(cur.fetchall()) == {t: "ALWAYS" for t in tables}
+
+    # 2. Idempotent re-apply succeeds when legacy indexes are already absent.
+    with closing(psycopg2.connect(os.environ[RECORD_DB_ENV])) as tx_conn:
+        tx_conn.autocommit = False
+        try:
+            with tx_conn.cursor() as cur:
+                cur.execute(contract_sql)
+        finally:
+            tx_conn.rollback()
+
+    # 3. With all 5 legacy indexes present alongside valid halfvec indexes,
+    #    contract drops all 5 legacy indexes and leaves halfvec + concept intact.
+    with closing(psycopg2.connect(os.environ[RECORD_DB_ENV])) as tx_conn:
+        tx_conn.autocommit = False
+        try:
+            with tx_conn.cursor() as cur:
+                for t in tables:
+                    cur.execute(
+                        f"CREATE INDEX idx_{t}_embedding_vec_hnsw "
+                        f"ON public.{t} USING hnsw (embedding_vec public.vector_cosine_ops)"
+                    )
+                cur.execute(contract_sql)
+                cur.execute(
+                    "SELECT indexname FROM pg_indexes "
+                    "WHERE schemaname = 'public' AND indexname LIKE 'idx_%_embedding_vec%hnsw'"
+                )
+                present = {r[0] for r in cur.fetchall()}
+                assert legacy_names.isdisjoint(present), present
+                assert halfvec_names <= present, present
+                assert "idx_concept_embedding_vec_hnsw" in present, present
+        finally:
+            tx_conn.rollback()
+
+    # 4. Fail-closed guard: missing any single halfvec index refuses and leaves legacy intact.
+    for missing_table in tables:
+        missing_idx = f"idx_{missing_table}_embedding_vec_halfvec_hnsw"
+        legacy_idx = f"idx_{missing_table}_embedding_vec_hnsw"
+        with closing(psycopg2.connect(os.environ[RECORD_DB_ENV])) as tx_conn:
+            tx_conn.autocommit = False
+            try:
+                with tx_conn.cursor() as cur:
+                    cur.execute(
+                        f"CREATE INDEX {legacy_idx} "
+                        f"ON public.{missing_table} USING hnsw (embedding_vec public.vector_cosine_ops)"
+                    )
+                    cur.execute(f"DROP INDEX public.{missing_idx}")
+                    cur.execute("SAVEPOINT before_contract")
+                    with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                        cur.execute(contract_sql)
+                    assert missing_idx in str(exc_info.value)
+                    cur.execute("ROLLBACK TO SAVEPOINT before_contract")
+                    cur.execute(
+                        "SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = %s",
+                        (legacy_idx,),
+                    )
+                    assert cur.fetchone() == (1,)
+            finally:
+                tx_conn.rollback()
+
+    # 5. Fail-closed guard: wrong index type (btree), wrong opclass (float32),
+    #    or partial predicate on a matching halfvec index name are all refused.
+    bad_ddl_cases = (
+        ("btree", "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject (node_key)"),
+        (
+            "float32_opclass",
+            "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw "
+            "ON public.subject USING hnsw (embedding_vec public.vector_cosine_ops)",
+        ),
+        (
+            "l2_opclass",
+            "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING hnsw "
+            "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) public.halfvec_l2_ops)",
+        ),
+        (
+            "partial_predicate",
+            "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING hnsw "
+            "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) public.halfvec_cosine_ops) "
+            "WHERE embedding_vec IS NOT NULL",
+        ),
+    )
+    for _label, bad_ddl in bad_ddl_cases:
+        with closing(psycopg2.connect(os.environ[RECORD_DB_ENV])) as tx_conn:
+            tx_conn.autocommit = False
+            try:
+                with tx_conn.cursor() as cur:
+                    cur.execute("DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw")
+                    cur.execute(bad_ddl)
+                    with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                        cur.execute(contract_sql)
+                    assert "idx_subject_embedding_vec_halfvec_hnsw" in str(exc_info.value)
+            finally:
+                tx_conn.rollback()
+
+    # 6. Fail-closed guard: missing record_embedding_halfvec helper refuses explicitly.
+    with closing(psycopg2.connect(os.environ[RECORD_DB_ENV])) as tx_conn:
+        tx_conn.autocommit = False
+        try:
+            with tx_conn.cursor() as cur:
+                for name in halfvec_names:
+                    cur.execute(f"DROP INDEX public.{name}")
+                cur.execute("DROP FUNCTION public.record_embedding_halfvec(public.vector)")
+                with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                    cur.execute(contract_sql)
+                assert "record_embedding_halfvec" in str(exc_info.value)
+        finally:
+            tx_conn.rollback()

@@ -961,3 +961,33 @@ def test_halfvec_savepoint_retries_only_the_missing_function(monkeypatch, label,
     statements.clear()
     assert search() == cur.fetchall.return_value
     assert all("halfvec" not in q for q in statements)
+
+
+def test_halfvec_contract_drops_only_legacy_float32_hnsw_with_preflight_guard():
+    from pathlib import Path
+
+    from tortoise.record_projection import RECORD_MIGRATIONS
+
+    expand_name = "20261226010000_record_embedding_halfvec_hnsw.sql"
+    contract_name = "20261227010000_record_drop_legacy_float32_hnsw.sql"
+    assert contract_name in RECORD_MIGRATIONS
+    assert RECORD_MIGRATIONS.index(contract_name) > RECORD_MIGRATIONS.index(expand_name)
+
+    raw = (Path(__file__).resolve().parents[1] / "supabase/migrations" / contract_name).read_text()
+    sql = " ".join(" ".join(line.partition("--")[0] for line in raw.splitlines()).split())
+    assert "CREATE EXTENSION IF NOT EXISTS vector;" in sql
+    assert "to_regprocedure('public.record_embedding_halfvec(public.vector)')" in sql
+    assert "AND ix.indisvalid AND ix.indisready AND ix.indpred IS NULL" in sql
+    assert "record_embedding_halfvec(embedding_vec)" in sql
+    assert "halfvec(384)" in sql
+    assert "halfvec_cosine_ops" in sql
+
+    for forbidden in ("ALTER TABLE", "DROP COLUMN", "CONCURRENTLY", "idx_concept_embedding_vec_hnsw"):
+        assert forbidden.lower() not in sql.lower()
+
+    for table in ("point", "event", "object", "source", "subject"):
+        drop_stmt = f"DROP INDEX IF EXISTS public.idx_{table}_embedding_vec_hnsw;"
+        assert drop_stmt in sql
+        assert "-- " + drop_stmt.replace("INDEX IF", "INDEX CONCURRENTLY IF") in raw
+        assert f"idx_{table}_embedding_vec_halfvec_hnsw" in sql
+        assert f"DROP INDEX IF EXISTS public.idx_{table}_embedding_vec_halfvec_hnsw" not in sql
