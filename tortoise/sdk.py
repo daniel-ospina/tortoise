@@ -19068,6 +19068,7 @@ class TortoiseSDK:
         # constructed directly on this projection as well as via `_get_ep`.
         self._proj._record_overlay_provider = self._record_scenario_overlay
         self._proj._choice_set_truth_snapshot = self._choice_set_truth_snapshot
+        self._proj._choice_set_record_name_hits = self._choice_set_record_name_hits
         return self._proj
 
     def _resolve_sdk_kind_concept_id(
@@ -21689,6 +21690,23 @@ class TortoiseSDK:
                 and self._has_unprojected_jsonl_writes()):
             return None
         return self._journal_truth_snapshot()
+
+    def _choice_set_record_name_hits(self, value: str) -> dict[str, dict]:
+        """Indexed record name hits for Object/Subject cold name resolution."""
+        if self._pg_record_scope() is None:
+            return {}
+        if not isinstance(value, str) or not value.strip():
+            return {}
+        out: dict[str, dict] = {}
+        for label in ("Object", "Subject"):
+            ids = self._lookup_entity_ids_by_name_in_record(label, value)
+            if not ids:
+                continue
+            hits = self._lookup_nodes_by_label_in_record(ids, labels=(label,))
+            for (_lbl, nid), props in hits.items():
+                if isinstance(props, dict):
+                    out[str(nid)] = {"label": label, "props": dict(props)}
+        return out
 
     @contextlib.contextmanager
     def _truth_snapshot_scope(self):

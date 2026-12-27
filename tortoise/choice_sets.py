@@ -671,19 +671,30 @@ def _jsonl_anchors(proj, kind: str) -> list[tuple[str, dict]]:
 def _record_name_holders(proj, value: str) -> dict[str, NodeInfo]:
     """Record-resident nodes matching *value* by name/content/subject (#17511)."""
     from . import record_serve
-    from .live import EPISTEMIC_LABELS
 
     needle = value.lower()
     out: dict[str, NodeInfo] = {}
+    hits_provider = getattr(proj, "_choice_set_record_name_hits", None)
+    if callable(hits_provider):
+        for node_id, hit in (hits_provider(value) or {}).items():
+            props = hit.get("props") if isinstance(hit, dict) else None
+            label = hit.get("label") if isinstance(hit, dict) else None
+            if not node_id or not isinstance(props, dict) or not label:
+                continue
+            canonical = str(props.get("id") or node_id)
+            out.setdefault(canonical, NodeInfo(
+                id=canonical, labels=(str(label),), props=dict(props)))
     with _pg_record_scope_for_proj(proj) as scope:
         if scope is None:
-            return {}
+            return out
         conn, org_id, graph_id = scope
         from .record_projection import scope_connection
 
         cur = scope_connection(conn, org_id)
         try:
-            for label in EPISTEMIC_LABELS:
+            # Object/Subject used the indexed record-name lookup above; only
+            # Point/Event need the remaining exact text match.
+            for label in ("Point", "Event"):
                 table = _RECORD_TABLE_BY_LABEL[label]
                 fields = _RECORD_NAME_FIELDS[label]
                 where = " OR ".join(
@@ -1148,6 +1159,10 @@ def _resolve_reference(proj, token: str) -> tuple[str | None, bool]:
                             props=dict(props or {}))
             if _currency(node)[0]:
                 holders.setdefault(node.id, node)
+    if len(holders) > 1:
+        return None, True
+    if holders:
+        return next(iter(holders)), False
     for source_holders in (
             _record_name_holders(proj, value),
             _jsonl_name_holders(proj, value),
@@ -1182,15 +1197,16 @@ def _resolve_anchor(proj) -> tuple[str | None, str | None]:
         params={"kind": _seed.ORG_ANCHOR_KIND},
     ).result_set
     anchors = [(str(r[0]), dict(r[1] or {})) for r in rows or [] if r and r[0]]
-    _seen_anchor_ids = {anchor_id for anchor_id, _props in anchors}
-    for extra_anchors in (
-            _record_anchors(proj, _seed.ORG_ANCHOR_KIND),
-            _jsonl_anchors(proj, _seed.ORG_ANCHOR_KIND),
-    ):
-        for anchor_id, props in extra_anchors:
-            if anchor_id not in _seen_anchor_ids:
-                _seen_anchor_ids.add(anchor_id)
-                anchors.append((anchor_id, props))
+    if not anchors:
+        _seen_anchor_ids = set()
+        for extra_anchors in (
+                _record_anchors(proj, _seed.ORG_ANCHOR_KIND),
+                _jsonl_anchors(proj, _seed.ORG_ANCHOR_KIND),
+        ):
+            for anchor_id, props in extra_anchors:
+                if anchor_id not in _seen_anchor_ids:
+                    _seen_anchor_ids.add(anchor_id)
+                    anchors.append((anchor_id, props))
     if not anchors:
         return None, _refusal(
             REFUSAL_ANCHOR_ABSENT,
