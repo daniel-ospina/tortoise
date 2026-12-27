@@ -1325,6 +1325,25 @@ def _encode_json_scalar(value: object) -> str:
                       ensure_ascii=False)
 
 
+def _never_merge_ids(raw: object) -> list[str]:
+    """Normalise a stored ``never_merge_with`` id-list property."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            return [text]
+        raw = parsed if isinstance(parsed, list) else ([parsed] if parsed else [])
+    if isinstance(raw, (list, tuple, set)):
+        return [str(x).strip() for x in raw if x is not None and str(x).strip()]
+    s = str(raw).strip()
+    return [s] if s else []
+
+
 def _decode_merge_receipt(raw: object) -> dict | None:
     """Decode one merge provenance receipt from a compact JSON scalar or dict."""
     if raw is None:
@@ -1673,12 +1692,13 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     survivor = _identity_row(
         graph, survivor_id, "s",
         "RETURN s.name, coalesce(s.aliases, []), s.canonical_name, "
-        "s.externalIds, s.merge_history")
+        "s.externalIds, s.merge_history, s.never_merge_with")
     if survivor is None or survivor_label is None:
         raise ValueError(f"No entity {survivor_id!r}")
     survivor_name, aliases, survivor_canonical = survivor[:3]
     survivor_external_ids_raw = survivor[3] if len(survivor) > 3 else None
     survivor_merge_history_raw = survivor[4] if len(survivor) > 4 else None
+    survivor_never_merge = survivor[5] if len(survivor) > 5 else None
     # `aliases` is an undeclared-but-writable property, so a caller may have
     # stored a bare string (`update_entity(id, aliases="foo")` is reachable).
     # Iterating it would then manufacture one "alias" PER CHARACTER — silently
@@ -1690,12 +1710,23 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     candidate_label = _entity_label(graph, candidate_id)
     candidate = _identity_row(
         graph, candidate_id, "c",
-        "RETURN c.name, c.canonical_name, c.aliases, c.externalIds, c.status")
+        "RETURN c.name, c.canonical_name, c.aliases, c.externalIds, c.status, "
+        "c.never_merge_with")
     if candidate is None or candidate_label is None:
         raise ValueError(f"No entity {candidate_id!r}")
     candidate_name, candidate_canonical, candidate_aliases = candidate[:3]
     candidate_external_ids_raw = candidate[3] if len(candidate) > 3 else None
     candidate_status = candidate[4] if len(candidate) > 4 else None
+    candidate_never_merge = candidate[5] if len(candidate) > 5 else None
+    # #17488: the explicit symmetric never-merge guard (Keep Separate / Unmerge)
+    # is a reviewer's decision — merge EXECUTION must refuse the pair too, not
+    # only the candidate-proposal surfaces.
+    if (str(candidate_id) in _never_merge_ids(survivor_never_merge)
+            or str(survivor_id) in _never_merge_ids(candidate_never_merge)):
+        raise ValueError(
+            f"never-merge guard refuses merging {candidate_id!r} into "
+            f"{survivor_id!r} — a reviewer recorded these as distinct "
+            "(Keep Separate / Unmerge)")
     folded = normalize_entity_name(candidate_canonical or candidate_name)
     # The candidate's own aliases travel with it: a group that already folded
     # `the team` into THIS node keeps that spelling after the node itself is

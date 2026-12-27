@@ -572,6 +572,20 @@ def skeleton(
     return tuple(out)
 
 
+def accepted_kind_key(name: object, kind: object) -> str:
+    """The durable key a reviewer's same-spelling kind acceptance is stored under.
+
+    A same-spelling mention cannot be recorded as an alias (the canonical
+    spelling is not an alias of itself), so a Merge decision on a kind-conflict
+    hold records this key on the candidate instead. The verdict stands the
+    spelling vetoes down when it finds the key, the same way it does for a
+    recorded alias.
+    """
+    from .entity_resolver import normalize_entity_name
+
+    return f"{normalize_entity_name(str(name or ''))}|{_fold_kind(kind)}"
+
+
 def _fold_kind(kind) -> str:
     """The BARE, case-folded kind — namespace prefix dropped.
 
@@ -619,11 +633,15 @@ def hard_vetoes(mention: dict, candidate: dict, facts: dict | None = None) -> li
                                     # from the row's own name, because
                                     # `_absorb_spellings` used to alias every row
                                     # with its own name (round-5 review).
-         "mention_is_own_name": bool}  # the mention is spelled exactly like the
+         "mention_is_own_name": bool,  # the mention is spelled exactly like the
                                     # candidate. Not an inference about a group, so
                                     # it stands `group_join` down only — but it is
                                     # not a reviewer's record either, so the
                                     # spelling vetoes still run.
+         "mention_kind_accepted": bool}  # a reviewer Merge decision recorded this
+                                    # exact spelling+kind as the candidate's own.
+                                    # Like `mention_is_alias`, it is a reviewer's
+                                    # record, so it stands the spelling vetoes down.
 
     Returns the veto codes (empty = no objection). **Order is the published
     ``VETO_CODES`` order**, so two runs over the same inputs produce the same
@@ -648,7 +666,8 @@ def hard_vetoes(mention: dict, candidate: dict, facts: dict | None = None) -> li
     # candidate's OWN name is the separate `mention_is_own_name`, and it must NOT
     # stand these down: a same spelling is where a `plan` "Acme" and an `org`
     # "Acme" are still different entities.
-    recorded_identity = bool(facts.get("mention_is_alias"))
+    recorded_identity = bool(facts.get("mention_is_alias")) or bool(
+        facts.get("mention_kind_accepted"))
     if (
         m_ids
         and c_ids

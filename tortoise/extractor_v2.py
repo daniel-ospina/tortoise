@@ -9361,6 +9361,7 @@ def _index_search(search: dict) -> dict:
 def _find_existing_entity(
     entities: list[dict], name: str, kind: str,
     *, allow_goal_value: bool = True,
+    facts: dict | None = None,
 ) -> tuple[dict | None, str]:
     """(existing, mode) — exact kind match first (namespace-preserved, case-
     folded); bare-form fallback ONLY when unambiguous; 'ambiguous' when
@@ -9451,13 +9452,33 @@ def _find_existing_entity(
         return alias_name in {normalize_entity_name(a) for a in aliases
                               if a is not None}
 
+    _accepted_key = (
+        _entity_verdict.accepted_kind_key(name, kind) if kind else ""
+    )
+
+    def _kind_accepted(e: dict) -> bool:
+        # A reviewer Merge decision on a same-spelling kind conflict is recorded
+        # on the candidate as an accepted-kind key (#17488). It is the tree's
+        # record that this spelling+kind IS the entity, so phase 1 binds it.
+        if not _accepted_key or not isinstance(facts, dict):
+            return False
+        entry = facts.get(str(e.get("id") or ""))
+        if not isinstance(entry, dict):
+            return False
+        acc = entry.get("accepted_mention_kinds")
+        if isinstance(acc, str):
+            acc = [acc]
+        return isinstance(acc, (list, tuple, set)) and _accepted_key in {
+            str(a) for a in acc if a is not None}
+
     def _kind_exact(e: dict) -> bool:
-        return str(e.get("kind", "")).strip().lower() == kind_folded
+        return (str(e.get("kind", "")).strip().lower() == kind_folded
+                or _kind_accepted(e))
 
     bare = _norm_kind(kind)
 
     def _kind_bare(e: dict) -> bool:
-        return _norm_kind(e.get("kind", "")) == bare
+        return _norm_kind(e.get("kind", "")) == bare or _kind_accepted(e)
 
     # ⛔ NAME BEFORE ALIAS, and an alias tie is AMBIGUOUS — and the name rungs
     # come first ACROSS kind levels, not only within one. `_mention_hit` used to
@@ -9663,7 +9684,8 @@ def _find_by_goal_value(entities: list[dict], name: str, kind_folded: str):
     return None
 
 
-def _verdict_facts(facts, node_id, mention_name: str = "") -> dict:
+def _verdict_facts(facts, node_id, mention_name: str = "",
+                   mention_kind: str = "") -> dict:
     """The graph facts the verdict reads about ONE candidate id (#12296).
 
     Tolerant on purpose: a caller with no fact map (a test, a replayed `search`
@@ -9723,6 +9745,17 @@ def _verdict_facts(facts, node_id, mention_name: str = "") -> dict:
     out["mention_is_own_name"] = bool(
         mention_folded and entry.get("name")
         and mention_folded == normalize_entity_name(entry["name"]))
+    # A reviewer's Merge decision on a same-spelling kind conflict cannot be an
+    # alias (the canonical spelling is not an alias of itself), so it is stored
+    # on the candidate as `<folded name>|<folded kind>` keys. It is a reviewer's
+    # record, so `hard_vetoes` stands the spelling vetoes down on it exactly as
+    # it does for `mention_is_alias`.
+    accepted = entry.get("accepted_mention_kinds")
+    out["mention_kind_accepted"] = bool(
+        mention_folded and mention_kind
+        and isinstance(accepted, (list, tuple, set))
+        and _entity_verdict.accepted_kind_key(mention_name, mention_kind) in {
+            str(a) for a in accepted if a is not None})
     return out
 
 
@@ -10058,7 +10091,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
         supersedes_ref = str(ref.get("supersedes") or "").strip()
         has_supersedes = bool(supersedes_ref and supersedes_ref not in ("null", "None", ""))
         ex, mode = _find_existing_entity(
-            existing, name, kind, allow_goal_value=not has_supersedes)
+            existing, name, kind, allow_goal_value=not has_supersedes,
+            facts=facts)
         if ex is not None:
             # #12296: phase 1 binds on an exactly-equal folded name+kind OR on an
             # alias the merge recorded (`mode == "alias"`). On the ALIAS path the
@@ -10089,11 +10123,12 @@ def resolve_entities(entity_refs: list[dict], search: dict,
             # D-1's second door, because a `search` dict built by another caller (a
             # test, `_index_search`, a replayed run) carries whatever that caller
             # fetched.
-            cfacts = _verdict_facts(facts, ex.get("id"), name)
+            cfacts = _verdict_facts(facts, ex.get("id"), name, kind)
             refusal = _entity_verdict.hard_vetoes(
                 {"name": name, "kind": kind},
                 {"name": ex.get("name") or "", "kind": ex.get("kind") or ""},
                 {"retired": cfacts.get("retired"),
+                 "mention_kind_accepted": cfacts.get("mention_kind_accepted"),
                  # `mention_is_alias` means a spelling a MERGE recorded — and a
                  # row's own name is never one, whoever produced the `mode`
                  # (round-5 review: the fold used to alias every row with its own
@@ -10222,7 +10257,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                                 {"name": _u["name"], "kind": _u["kind"]},
                                 {"name": hit.get("name") or "",
                                  "kind": hit.get("kind") or ""},
-                                _verdict_facts(facts, hit.get("id"), _u["name"]),
+                                _verdict_facts(facts, hit.get("id"), _u["name"],
+                                               _u["kind"]),
                             ),
                         )
                         for _u in _cand_us
@@ -10263,7 +10299,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     {"name": cand, "kind": _kinds.get(cand, "")},
                     {"name": hit.get("name") or "",
                      "kind": hit.get("kind") or ""},
-                    _verdict_facts(facts, hit.get("id"), cand))
+                    _verdict_facts(facts, hit.get("id"), cand,
+                                   _kinds.get(cand, "")))
                 if verdict["band"] != _entity_verdict.BAND_MERGE:
                     vetoed[cand] = (
                         _kinds.get(cand, ""), verdict["vetoes"], _hit_cand)
@@ -10460,7 +10497,8 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
         rows = graph.query(
             f"MATCH (n:{label}) WHERE n.id IN $ids RETURN n.id, "
             "n.resolved_from, n.dedup_reviewed, n.dedup_target_id, "
-            "n.dedup_rejected_targets, n.aliases, n.name",
+            "n.dedup_rejected_targets, n.aliases, n.name, "
+            "n.acceptedMentionKinds",
             params={"ids": ids}).result_set
         if not rows:
             continue
@@ -10483,12 +10521,27 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
                 alias_list = [str(a) for a in raw_aliases if a is not None]
             else:
                 alias_list = []
+            raw_accepted = row[7] if len(row) > 7 else None
+            if isinstance(raw_accepted, str):
+                try:
+                    _parsed_accepted = json.loads(raw_accepted)
+                    accepted_list = ([str(a) for a in _parsed_accepted
+                                      if a is not None]
+                                     if isinstance(_parsed_accepted, list)
+                                     else [raw_accepted])
+                except Exception:
+                    accepted_list = [raw_accepted]
+            elif isinstance(raw_accepted, (list, tuple, set)):
+                accepted_list = [str(a) for a in raw_accepted if a is not None]
+            else:
+                accepted_list = []
             out[str(row[0])] = {
                 "retired": bool(row[1]),
                 "dependents": 0,
                 "suppressed": reviewed == "reject" and not targets,
                 "name": "" if row[6] is None else str(row[6]),
                 "aliases": alias_list,
+                "accepted_mention_kinds": accepted_list,
             }
         dep_rows = graph.query(
             f"MATCH (d:{label}) WHERE d.resolved_from IN $ids "
@@ -25481,7 +25534,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 if _hit is not None:
                     _rec["persisted"] = True
                     _rec["hold_item_id"] = _hit.get("id")
-        except Exception as _hpe:  # noqa: BLE001 — never break extraction
+        except Exception as _hpe:
             result.setdefault("warnings", []).append(
                 f"entity hold persistence failed: {type(_hpe).__name__}: {_hpe}")
             result.setdefault("stats", {})["held_persisted"] = 0

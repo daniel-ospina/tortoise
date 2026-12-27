@@ -19,8 +19,9 @@ symmetric guard writer after ``reverse_entity_merge`` restores the merged node.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 
 from .entity_resolver import normalize_entity_name
 
@@ -229,7 +230,7 @@ def persist_entity_holds(
                 "active": active,
                 "item": item_dict,
             })
-        except Exception as exc:  # noqa: BLE001 — never break extraction
+        except Exception as exc:
             persisted.append({
                 "id": item_id,
                 "mention": mention,
@@ -237,7 +238,7 @@ def persist_entity_holds(
                 "error": f"{type(exc).__name__}: {exc}",
             })
     return {
-        "count": sum(1 for r in persisted if "error" not in r),
+        "count": sum(1 for r in persisted if "error" not in r and r.get("active")),
         "item_kind": HOLD_ITEM_KIND,
         "items": persisted,
     }
@@ -317,8 +318,8 @@ def write_never_merge_guard(
     return {
         "guarded": True,
         "pair": [a_id, b_id],
-        "never_merge_with": {a_id: _as_id_list(a_row.get(_NEVER_MERGE_PROP)) + [b_id],
-                             b_id: _as_id_list(b_row.get(_NEVER_MERGE_PROP)) + [a_id]},
+        "never_merge_with": {a_id: [*_as_id_list(a_row.get(_NEVER_MERGE_PROP)), b_id],
+                             b_id: [*_as_id_list(b_row.get(_NEVER_MERGE_PROP)), a_id]},
         "reason": reason or "keep_separate",
         "actor_id": actor_id,
         "recorded_at": now_iso,
@@ -395,6 +396,7 @@ def resolve_entity_hold_merge(
     mention = str(payload.get("mention") or item.get("summary") or "").strip()
     if not mention:
         raise ValueError("entity hold carries no mention spelling")
+    mention_kind = str(payload.get("mention_kind") or "").strip()
     candidates = _candidates_of(payload)
     candidate_ids = [c["id"] for c in candidates]
     if not candidate_ids:
@@ -425,6 +427,19 @@ def resolve_entity_hold_merge(
     added = [a for a in alias_list if entity_alias_key(a) not in pre_keys]
     if added:
         sdk.update_knowledge(chosen, aliases=alias_list)
+    # A same-spelling mention can never be recorded as an alias (the canonical
+    # spelling is not an alias of itself), so a kind conflict would re-hold on
+    # every later ingest. Record the reviewer's kind acceptance explicitly.
+    accepted_kind = None
+    if mention_kind and _norm_mention(mention) == _norm_mention(row.get("name")):
+        from .entity_verdict import accepted_kind_key
+
+        accepted_keys = _as_id_list(row.get("acceptedMentionKinds"))
+        key = accepted_kind_key(mention, mention_kind)
+        if key not in accepted_keys:
+            accepted_keys.append(key)
+            sdk.update_knowledge(chosen, acceptedMentionKinds=accepted_keys)
+        accepted_kind = key
     now_iso = _now_iso()
     _mark_hold_resolved(
         proj,
@@ -441,6 +456,7 @@ def resolve_entity_hold_merge(
         "target_id": chosen,
         "mention": mention,
         "added_aliases": added,
+        "accepted_kind": accepted_kind,
         "aliases": alias_list,
         "resolved_at": now_iso,
     }
