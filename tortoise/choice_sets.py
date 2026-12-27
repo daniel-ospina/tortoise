@@ -852,6 +852,31 @@ def _resolve_reference(sdk, proj, token: str) -> tuple[str | None, bool]:
                             props=dict(props or {}))
             if _currency(node)[0]:
                 holders.setdefault(node.id, node)
+    if not holders and sdk is not None:
+        lookup_all = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
+        if callable(lookup_all):
+            try:
+                rec_hits = lookup_all(None, labels=tuple(EPISTEMIC_LABELS))
+            except Exception:  # noqa: BLE001, RUF100
+                rec_hits = {}
+            folded = value.lower()
+            for (label, node_id), props in (rec_hits or {}).items():
+                if not isinstance(props, dict):
+                    continue
+                if not any(
+                    isinstance(props.get(field), str)
+                    and props.get(field).lower() == folded
+                    for field in ("name", "content", "subject")
+                ):
+                    continue
+                canonical = str(
+                    props.get("id")
+                    or (props.get("eventId") if label == "Event" else None)
+                    or node_id)
+                node = NodeInfo(id=canonical, labels=(label,),
+                                props=dict(props))
+                if _currency(node)[0]:
+                    holders.setdefault(node.id, node)
     if len(holders) > 1:
         return None, True
     if holders:

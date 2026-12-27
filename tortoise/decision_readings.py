@@ -373,7 +373,7 @@ def _recorded_readings(sdk, decision_id: str) -> dict[str, str]:
                 rid = _id or _eid or _key
                 if isinstance(option_id, str) and option_id and rid:
                     out.setdefault(option_id, str(rid))
-    elif getattr(sdk, "_event_log_path", None):
+    elif not out and getattr(sdk, "_event_log_path", None):
         lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
         if callable(lookup):
             try:

@@ -167,6 +167,19 @@ def test_cold_choice_set_write_and_browse(journal_sdk):
     assert "alternatives: 2" in decision_read.get("receipt", ""), decision_read
 
 
+def test_cold_choice_set_name_resolution(journal_sdk):
+    sdk = journal_sdk
+    world = _cold_setup(sdk)
+    _evict_from_falkor(sdk, [world["ev"], world["opt_a"], world["opt_b"]])
+    res = sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive",
+        source="Cold decision event",
+        members=["Cold option A", "Cold option B"],
+    )
+    assert res.get("ok") is True, res
+    assert "2 members" in res.get("receipt", ""), res
+
+
 def test_cold_selected_in_writes_close_readings(journal_sdk):
     sdk = journal_sdk
     world = _cold_setup(sdk)

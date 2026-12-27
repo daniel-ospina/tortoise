@@ -21633,7 +21633,8 @@ class TortoiseSDK:
 
         ev_b = event_id.encode("utf-8", errors="ignore")
         src_b = source_url.encode("utf-8", errors="ignore")
-        src_aliases = {source_url}
+        from .source_identity import deterministic_source_id
+        src_aliases = {source_url, deterministic_source_id(source_url)}
         try:
             _src_props = self._lookup_source_by_url_in_record(source_url)
         except Exception:  # noqa: BLE001, RUF100
@@ -21663,10 +21664,20 @@ class TortoiseSDK:
                 payload = ev.get("event") if isinstance(ev.get("event"), dict) else ev
                 eid = payload.get("eventId") or payload.get("id")
                 if eid == event_id:
-                    ev_src = (payload.get("sourceUrl")
-                              or payload.get("provenance_source_url"))
-                    if ev_src == source_url:
+                    if ("sourceUrl" in payload
+                            or "provenance_source_url" in payload):
+                        ev_src = (payload.get("sourceUrl")
+                                  or payload.get("provenance_source_url"))
+                        found = (ev_src == source_url)
+                    elif found is False and (
+                            payload.get("sourceUrl")
+                            or payload.get("provenance_source_url")) == source_url:
                         found = True
+            elif (etype == "DirectEdgeCreated"
+                    and ev.get("edge_type") == "references"
+                    and ev.get("tgt") == event_id
+                    and ev.get("src") in src_aliases):
+                found = True
             elif (
                 (etype == "DirectEdgeDeleted"
                  and ev.get("edge_type") == "references"
@@ -21675,7 +21686,10 @@ class TortoiseSDK:
                 or (etype == "EntityMutated"
                     and ev.get("op") == "delete"
                     and ev.get("cache_tier") != "record_only"
-                    and event_id in (ev.get("id"), ev.get("eventId")))
+                    and (
+                        event_id in (ev.get("id"), ev.get("eventId"))
+                        or ev.get("id") in src_aliases
+                    ))
             ):
                 found = False
         return found
@@ -21756,6 +21770,18 @@ class TortoiseSDK:
             try:
                 with self._scoped_pg_record(org_id) as (_conn, cur):
                     cur.execute(
+                        "SELECT NULLIF(props->>'superseded_by', ''), "
+                        "       NULLIF(props->>'supersededBy', ''), "
+                        "       NULLIF(props->>'corrected_by', '') "
+                        "FROM public.point "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND (node_key = %s OR id = %s) LIMIT 1",
+                        (org_id, graph_id, predecessor_id, predecessor_id),
+                    )
+                    row = cur.fetchone()
+                    if row and any(row):
+                        return str(next(v for v in row if v))
+                    cur.execute(
                         "SELECT src_key FROM public.relation "
                         "WHERE org_id = %s AND graph_id = %s "
                         "AND rel_type = 'CORRECTS' AND tgt_key = %s "
@@ -21768,16 +21794,43 @@ class TortoiseSDK:
                 return None
         if not getattr(self, "_event_log_path", None):
             return None
-        try:
-            snap = self._journal_truth_snapshot()
-        except Exception:  # noqa: BLE001, RUF100
-            return None
-        for ed in snap.get("edges") or ():
-            if (ed.get("rel") == "CORRECTS"
-                    and ed.get("tgt") == predecessor_id
-                    and isinstance(ed.get("src"), str)):
-                return ed["src"]
-        return None
+        import json as _json
+
+        successor = None
+        pred_b = predecessor_id.encode("utf-8", errors="ignore")
+        for raw_bytes in self._iter_journal_lines():
+            raw_b = raw_bytes.strip()
+            if not raw_b or pred_b not in raw_b:
+                continue
+            try:
+                ev = _json.loads(raw_b)
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            if not isinstance(ev, dict):
+                continue
+            etype = ev.get("type")
+            if (etype == "PointSuperseded"
+                    and ev.get("id") == predecessor_id):
+                successor = (ev.get("new_id") or ev.get("superseded_by")
+                             or successor)
+            elif (etype == "PointInvalidated"
+                    and ev.get("id") == predecessor_id):
+                successor = (ev.get("corrected_by") or ev.get("superseded_by")
+                             or successor)
+            elif (etype == "PointRevised"
+                    and ev.get("id") == predecessor_id
+                    and (ev.get("supersededBy") or ev.get("superseded_by"))):
+                successor = (ev.get("supersededBy") or ev.get("superseded_by"))
+            elif (etype == "DirectEdgeCreated"
+                    and ev.get("edge_type") == "CORRECTS"
+                    and ev.get("tgt") == predecessor_id
+                    and isinstance(ev.get("src"), str)):
+                successor = ev.get("src")
+            elif (etype == "DirectEdgeDeleted"
+                    and ev.get("edge_type") == "CORRECTS"
+                    and ev.get("tgt") == predecessor_id):
+                successor = None
+        return successor if isinstance(successor, str) and successor else None
 
     # ── #16404: read-only truth-store decision / scenario hydration ──
 
