@@ -241,7 +241,8 @@ class GitHubConnector:
         obj = github_map.issue_to_object(
             issue, self.repo, routed_team=route["team"],
             routed_role=route["role"], routed_product=route["product"],
-            complexity=complexity, ux_rating=ux_rating)
+            complexity=complexity, ux_rating=ux_rating,
+            synced_at=_now_iso())
         if obj is None:
             return None
         event = github_map.issue_to_event(issue, self.repo, previous_state=None)

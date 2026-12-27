@@ -1407,7 +1407,9 @@ class GitHubIndexer:
         """
         stats = {"points_created": 0, "statements_superseded": 0,
                  "events_minted": 0, "object_id": None}
-        obj = github_map.issue_to_object(issue, repo)
+        from tortoise.ids import now_iso as _now_iso
+
+        obj = github_map.issue_to_object(issue, repo, synced_at=_now_iso())
         if obj is None:
             return stats
         # P1-5 (PR #1792): the indexer is a ROUTING PASS-THROUGH — it never

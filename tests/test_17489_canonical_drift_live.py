@@ -1,0 +1,641 @@
+"""Behavioral proofs for #17489 — live canonical drift writers, normalized
+prose-vs-official contradiction detection, schema/unit/FX/timezone
+normalization, and D4 Option F immutable-field Drift Health Cards."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+from datetime import UTC, datetime, timedelta
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+import tortoise.hosted_api as ha
+from tests._github_mock import MockGitHubTransport, gh_issue
+from tortoise import canonical_schema
+from tortoise.canonical_drift import (
+    classify_signal_against_official,
+    encode_official_state,
+    evaluate_entity_drift,
+    list_drift_queue,
+    register_canonical_system,
+    register_semantic_triage,
+    reset_canonical_systems,
+    reset_semantic_triage,
+)
+from tortoise.canonical_normalize import (
+    clear_fx_rates,
+    compare_money,
+    normalize_period_hint,
+    normalize_timestamp,
+    parse_money,
+    period_hints_compatible,
+    register_fx_rate,
+    timestamps_equivalent,
+)
+from tortoise.canonical_schema import (
+    merge_property_authority,
+    unresolved_authority_properties,
+)
+from tortoise.connectors.analytic_base import (
+    canonical_sync_fields,
+    canonical_sync_props,
+    stamp_canonical_record,
+)
+from tortoise.hosted_api import TortoiseSDK, app, get_current_org_session_ungated
+from tortoise.indexer.github_indexer import GitHubIndexer
+
+
+@pytest.fixture(autouse=True)
+def _clean_contract_registries():
+    reset_canonical_systems()
+    reset_semantic_triage()
+    clear_fx_rates()
+    yield
+    reset_canonical_systems()
+    reset_semantic_triage()
+    clear_fx_rates()
+
+
+def _days_ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+
+def _base_org() -> dict:
+    return {
+        "org_id": "team-17489",
+        "key_id": "key-17489",
+        "tier": "pro",
+        "graph_id": None,
+        "graph_namespace": "team-17489",
+        "scopes": ["graphs:read", "graphs:write"],
+        "legacy_full_access": True,
+        "membership_role": "owner",
+        "actor_user_id": "owner-actor-17489",
+        "max_users": 5,
+        "max_graphs": 5,
+        "max_points": 10000,
+        "max_api_keys": 5,
+        "max_sessions": None,
+    }
+
+
+@pytest.fixture
+def live_env(tmp_path, monkeypatch):
+    """Embedded FalkorDB + real FastAPI route + real GitHub indexer transport."""
+    db_file = str(tmp_path / "c17489.db")
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_file)
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.test")
+    monkeypatch.setattr(
+        "tortoise.embeddings.compute_embedding", lambda *a, **k: None
+    )
+
+    orig_init = TortoiseSDK.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        kwargs["db_path"] = db_file
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
+    org_state = {"org": _base_org()}
+
+    async def _override_org():
+        return dict(org_state["org"])
+
+    async def _noop_limit(*_a, **_kw):
+        return {"allowed": True}
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop_limit)
+    monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
+    monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
+    app.dependency_overrides[get_current_org_session_ungated] = _override_org
+    client = TestClient(app)
+
+    def _sdk() -> TortoiseSDK:
+        return TortoiseSDK(db_path=db_file, namespace="team-17489")
+
+    try:
+        yield client, _sdk
+    finally:
+        app.dependency_overrides.pop(get_current_org_session_ungated, None)
+        for ns in list(ha._FALLBACK_KEEPALIVE):
+            anchor = ha._FALLBACK_KEEPALIVE.pop(ns, None)
+            if anchor is not None:
+                with contextlib.suppress(Exception):
+                    anchor.close()
+
+
+def _create_entity(sdk: TortoiseSDK, name: str, **props) -> str:
+    defaults = {"objectKind": "core:Project", "status": "live"}
+    defaults.update(props)
+    return sdk.create_entity("object", name, **defaults)["node"]["id"]
+
+
+def _attach_prose_signal(
+    sdk: TortoiseSDK,
+    entity_id: str,
+    *,
+    slug: str,
+    text: str,
+    observed_at: str,
+    tier: str = "T1",
+) -> str:
+    url = f"https://signals.example.test/{slug}"
+    src = sdk.register_source(
+        url, "document", title=text, tier=tier, sourceDate=observed_at
+    )
+    sid = str(src.get("id") or (src.get("node") or {}).get("id") or url)
+    from tortoise.projection_eviction import _graph_query
+
+    _graph_query(
+        sdk._get_proj().g,
+        "MATCH (n:Object {id:$nid}), (s:Source) WHERE s.id = $sid OR s.url = $url "
+        "MERGE (s)-[:references]->(n)",
+        {"nid": entity_id, "sid": sid, "url": url},
+    )
+    return sid
+
+
+def _raw_props(sdk: TortoiseSDK, entity_id: str) -> dict:
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $id "
+        "RETURN properties(n) LIMIT 1",
+        params={"id": entity_id},
+    ).result_set
+    return dict(rows[0][0] or {}) if rows else {}
+
+
+# ── 1. Normalization contracts ───────────────────────────────────────────────
+def test_normalization_contracts_money_period_fx_and_timezone():
+    # $10k/mo == $120k/yr and $4,167/mo ≈ $50k/yr: equivalent, NOT contradiction.
+    for a_text, b_text in (
+        ("$10k/mo", "$120k/yr"),
+        ("$4,167/mo", "$50,000/yr"),
+        ("$50k ARR", "$50,000/yr"),
+    ):
+        cmp = compare_money(parse_money(a_text), parse_money(b_text))
+        assert cmp.status == "equivalent", (a_text, b_text, cmp.to_dict())
+
+    # $50k ARR vs $40k annual: genuine contradiction.
+    cmp = compare_money(parse_money("$50k ARR"), parse_money("$40k annual"))
+    assert cmp.status == "contradicts"
+    assert "contradiction" in cmp.reason
+
+    # Different currency with no FX rate is incomparable, never a contradiction.
+    eur = parse_money("€9.2k")
+    usd = parse_money("$50,000/yr")
+    assert eur is not None and eur.currency == "EUR"
+    cmp = compare_money(usd, parse_money("€50k/yr"))
+    assert cmp.status == "incomparable"
+    assert cmp.reason == "currency_not_comparable"
+
+    # Dated FX conversion makes it comparable again.
+    register_fx_rate("EUR", "USD", "1.10", as_of="2026-01-01")
+    cmp = compare_money(
+        parse_money("$55k/yr"), parse_money("€50k/yr"), as_of="2026-06-01"
+    )
+    assert cmp.status == "equivalent"
+    assert parse_money("€9.2k").amount == parse_money("€9.2k").amount
+
+    # ISO-8601 timezone offsets normalize to canonical UTC (#11708).
+    assert normalize_timestamp("2026-01-01T12:00:00+02:00") == "2026-01-01T10:00:00Z"
+    assert timestamps_equivalent(
+        "2026-01-01T12:00:00+02:00", "2026-01-01T10:00:00Z"
+    )
+    assert not timestamps_equivalent(
+        "2026-01-01T12:00:00+02:00", "2026-01-01T10:00:01Z"
+    )
+
+    # Quarter / date period hints.
+    assert normalize_period_hint("renewal Q4 2026") == "2026-Q4"
+    assert normalize_period_hint("2026-09-30") == "2026-09-30"
+    assert period_hints_compatible("2026-Q3", "2026-08") is True
+    assert period_hints_compatible("2026-Q3", "2026-Q4") is False
+
+
+# ── 2. Live GitHub indexer stamps canonical binding + drift queue ────────────
+def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env):
+    client, seed_sdk = live_env
+    sdk = seed_sdk()
+    try:
+        transport = MockGitHubTransport(issues=[gh_issue(42)])
+        indexer = GitHubIndexer(
+            "fake-token", httpx_client=httpx.AsyncClient(transport=transport)
+        )
+        loop = asyncio.new_event_loop()
+        try:
+            stats = loop.run_until_complete(indexer.index_repo(sdk, "acme/repo1"))
+        finally:
+            loop.close()
+        assert stats["processed"] == 1
+
+        entity_id = "github-issue-acme/repo1-42"
+        props = _raw_props(sdk, entity_id)
+        assert props["canonicalSystem"] == "github"
+        assert props["externalId"] == "github:issue:acme/repo1#42"
+        assert parse_money(props["lastSyncedAt"]) is None  # timestamp, not money
+        assert normalize_timestamp(props["lastSyncedAt"]) is not None
+        official = json.loads(props["officialState"])
+        assert official["status"] == "open"
+        assert official["repo"] == "acme/repo1"
+        authority = json.loads(props["propertyAuthority"])
+        assert authority["status"]["authority"] == "github"
+        assert authority["status"]["fieldId"] == "github.issue.state"
+        schema = json.loads(props["canonicalFieldSchema"])
+        assert "github.issue.state" in schema
+        assert schema["github.issue.state"]["canonicalProperty"] == "status"
+
+        # Simulate the sync having happened 2 days ago (the indexer stamps its
+        # real sync instant), so a later prose observation is genuinely fresher.
+        from tortoise.projection_eviction import _graph_query
+
+        _graph_query(
+            sdk._get_proj().g,
+            "MATCH (n:Object {id:$id}) SET n.lastSyncedAt = $ts",
+            {"id": entity_id, "ts": _days_ago(2)},
+        )
+
+        # No drift yet (clean baseline).
+        clean = client.get("/v1/sense-making/drift")
+        assert clean.status_code == 200, clean.text
+        assert all(it["entity_id"] != entity_id for it in clean.json()["items"])
+
+        # A fresher prose signal contradicts the live synced Official State.
+        _attach_prose_signal(
+            sdk,
+            entity_id,
+            slug="gh-42-closed-prose",
+            text="The issue was closed upstream after verification",
+            observed_at=_days_ago(0.1),
+        )
+        r = client.get("/v1/sense-making/drift")
+        assert r.status_code == 200, r.text
+        item = next(it for it in r.json()["items"] if it["entity_id"] == entity_id)
+        assert item["system_name"] == "GitHub"
+        assert item["official_state"]["status"] == "open"
+        assert item["official_state_preserved"] is True
+        assert item["reality_confidence"] < 1.0
+        assert item["contradicting_signals"][0]["classification"] == "contradicts"
+        # Official state untouched in the graph.
+        assert _raw_props(sdk, entity_id)["officialState"] == props["officialState"]
+
+        # A backdated signal older than lastSyncedAt drives no drift (#16730).
+        older_id = _create_entity(
+            sdk,
+            "Backdated Check",
+            canonicalSystem="github",
+            externalId="github:issue:acme/repo1#43",
+            lastSyncedAt=_days_ago(1),
+            officialState=encode_official_state({"status": "open"}),
+        )
+        _attach_prose_signal(
+            sdk,
+            older_id,
+            slug="gh-43-old",
+            text="They paused the renewal",
+            observed_at=_days_ago(5),
+        )
+        r2 = client.get("/v1/sense-making/drift")
+        assert all(it["entity_id"] != older_id for it in r2.json()["items"])
+    finally:
+        sdk.close()
+
+
+# ── 3. Semantic prose contradictions + cost-bounded triage ───────────────────
+def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_env):
+    client, seed_sdk = live_env
+    register_canonical_system("CRM")
+    sdk = seed_sdk()
+    try:
+        old_sync = _days_ago(30)
+        official = {
+            "status": "Negotiation",
+            "stage": "Negotiation",
+            "amount": "$50,000/yr",
+            "renewalDate": "2026-09-30",
+        }
+        deal_id = _create_entity(
+            sdk,
+            "Acme Deal",
+            canonicalSystem="CRM",
+            externalId="DEAL-1",
+            lastSyncedAt=old_sync,
+            officialState=encode_official_state(official),
+        )
+        # Equivalent amount prose ($4,167/mo ≈ $50k/yr) must NOT false-alarm.
+        equiv_id = _create_entity(
+            sdk,
+            "Equivalent Deal",
+            canonicalSystem="CRM",
+            externalId="DEAL-2",
+            lastSyncedAt=old_sync,
+            officialState=encode_official_state(official),
+        )
+        _attach_prose_signal(
+            sdk,
+            equiv_id,
+            slug="deal-2-equiv",
+            text="Agreed to $4,167/mo for the annual plan",
+            observed_at=_days_ago(1),
+        )
+        # Churn/pause prose triggers ranked drift.
+        _attach_prose_signal(
+            sdk,
+            deal_id,
+            slug="deal-1-pause",
+            text="Acme paused the deal until Q4",
+            observed_at=_days_ago(0.5),
+        )
+        # Contradicting amount prose triggers drift too.
+        amt_id = _create_entity(
+            sdk,
+            "Amount Deal",
+            canonicalSystem="CRM",
+            externalId="DEAL-3",
+            lastSyncedAt=old_sync,
+            officialState=encode_official_state(official),
+        )
+        _attach_prose_signal(
+            sdk,
+            amt_id,
+            slug="deal-3-amount",
+            text="They agreed to $40k annual",
+            observed_at=_days_ago(0.5),
+        )
+        # Renewal date contradiction.
+        date_id = _create_entity(
+            sdk,
+            "Renewal Deal",
+            canonicalSystem="CRM",
+            externalId="DEAL-4",
+            lastSyncedAt=old_sync,
+            officialState=encode_official_state(official),
+        )
+        _attach_prose_signal(
+            sdk,
+            date_id,
+            slug="deal-4-renewal",
+            text="Renewal moved to 2027-01-15",
+            observed_at=_days_ago(0.5),
+        )
+
+        r = client.get("/v1/sense-making/drift")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        by_id = {it["entity_id"]: it for it in body["items"]}
+        assert deal_id in by_id
+        assert by_id[deal_id]["contradicting_signals"][0]["reasons"] == [
+            "prose_churn_or_pause"
+        ]
+        assert by_id[deal_id]["official_state"] == official
+        assert amt_id in by_id
+        assert "amount_contradiction" in by_id[amt_id]["contradicting_signals"][0]["reasons"]
+        assert date_id in by_id
+        assert "renewal_date_contradiction" in by_id[date_id]["contradicting_signals"][0]["reasons"]
+        assert equiv_id not in by_id, "normalized-equivalent amount false-alarmed"
+
+        # Structured classifier verdicts for #17545 symmetric consumers.
+        binding = {"system_name": "CRM", "system_key": "crm", "external_id": "DEAL-1"}
+        equiv = classify_signal_against_official(
+            {"content": "$4,167/mo"}, official, binding, deal_id
+        )
+        assert equiv["verdict"] == "confirms"
+        assert "amount_normalized_equivalent" in equiv["reasons"]
+        incomparable = classify_signal_against_official(
+            {"content": "Worth €9.2k"}, official, binding, deal_id
+        )
+        assert incomparable["verdict"] == "neutral"
+        assert "currency_not_comparable" in incomparable["reasons"]
+    finally:
+        sdk.close()
+
+
+def test_semantic_triage_is_cost_bounded_and_cached(live_env):
+    _client, seed_sdk = live_env
+    register_canonical_system("CRM")
+    sdk = seed_sdk()
+    calls: list[dict] = []
+
+    def _triage(payload):
+        calls.append(dict(payload))
+        return {
+            "verdict": "contradicts",
+            "reason": "semantic_triage_contradiction",
+            "evidence": {"by": "stub"},
+        }
+
+    register_semantic_triage(_triage, max_calls=1)
+    try:
+        props = {
+            "name": "Triage Target",
+            "objectKind": "core:Project",
+            "canonicalSystem": "CRM",
+            "externalId": "TRIAGE-1",
+            "lastSyncedAt": _days_ago(30),
+            "officialState": encode_official_state({"status": "Negotiation"}),
+        }
+        entity_id = _create_entity(sdk, "Triage Target", **{
+            k: v for k, v in props.items() if k != "name"
+        })
+        signals = []
+        for i in range(6):
+            signals.append({
+                "id": f"SIG-{i}",
+                "text": f"Signal {i}: maybe things changed for the deal",
+                "credibility_tier": "T2",
+                "observed_at": _days_ago(1),
+                "props": {"content": f"Signal {i}: maybe things changed for the deal"},
+            })
+        record = evaluate_entity_drift(entity_id, props, signals)
+        assert record is not None
+        assert len(calls) == 1, "triage must be bounded per entity evaluation"
+        assert record["semantic_triage_calls"] == 1
+        assert record["has_drift"] is True
+        assert any(
+            "semantic_triage_contradiction" in s["reasons"]
+            for s in record["contradicting_signals"]
+        )
+    finally:
+        sdk.close()
+
+
+# ── 4. Immutable field-ID schema drift + health cards + authority ─────────────
+def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
+    client, seed_sdk = live_env
+    register_canonical_system("CRM")
+    sdk = seed_sdk()
+    try:
+        entity_id = _create_entity(
+            sdk,
+            "Schema Sync Deal",
+            objectKind="core:Project",
+        )
+        fields_v1 = [
+            {
+                "field_id": "fld_stage",
+                "label": "Pipeline Stage",
+                "value": "Negotiation",
+                "value_type": "string",
+                "canonical_property": "stage",
+            },
+            {
+                "field_id": "fld_amount",
+                "label": "Deal Value",
+                "value": "$50k ARR",
+                "value_type": "string",
+                "canonical_property": "amount",
+            },
+            {
+                "field_id": "fld_owner",
+                "label": "Owner",
+                "value": "alice",
+                "value_type": "string",
+                "canonical_property": "owner",
+            },
+        ]
+        r1 = canonical_schema.apply_canonical_sync(
+            sdk,
+            entity_id,
+            fields_v1,
+            system="CRM",
+            external_id="SCHEMA-1",
+            synced_at=_days_ago(2),
+        )
+        assert r1["new_health_cards"] == []
+        props = _raw_props(sdk, entity_id)
+        assert json.loads(props["officialState"])["stage"] == "Negotiation"
+        authority = json.loads(props["propertyAuthority"])
+        assert authority["stage"]["authority"] == "CRM"
+        assert authority["stage"]["fieldId"] == "fld_stage"
+        assert authority["amount"]["fieldId"] == "fld_amount"
+
+        # Partial sync: rename fld_stage label (same immutable ID), drop
+        # fld_amount, keep syncing fld_owner.
+        fields_v2 = [
+            {
+                "field_id": "fld_stage",
+                "label": "Sales Stage",  # renamed display label, same ID
+                "value": "Proposal",
+                "value_type": "string",
+                "canonical_property": "stage",
+            },
+            {
+                "field_id": "fld_owner",
+                "label": "Owner",
+                "value": "bob",
+                "value_type": "string",
+                "canonical_property": "owner",
+            },
+        ]
+        r2 = canonical_schema.apply_canonical_sync(
+            sdk,
+            entity_id,
+            fields_v2,
+            system="CRM",
+            external_id="SCHEMA-1",
+            synced_at=_days_ago(1),
+        )
+        kinds = {card["kind"] for card in r2["new_health_cards"]}
+        assert {"field_renamed", "field_dropped"} <= kinds
+
+        # Partial-sync survival: remaining fields synced; dropped field keeps
+        # its last known value.
+        props2 = _raw_props(sdk, entity_id)
+        official2 = json.loads(props2["officialState"])
+        assert official2["stage"] == "Proposal"
+        assert official2["owner"] == "bob"
+        assert official2["amount"] == "$50k ARR"
+        schema2 = json.loads(props2["canonicalFieldSchema"])
+        assert schema2["fld_stage"]["label"] == "Sales Stage"
+        assert schema2["fld_stage"]["status"] == "active"
+        assert schema2["fld_amount"]["status"] == "dropped"
+        assert schema2["fld_stage"]["canonicalProperty"] == "stage"
+
+        # Drift Health Cards surface on the drift read route.
+        route = client.get("/v1/sense-making/drift")
+        assert route.status_code == 200, route.text
+        cards = route.json()["health_cards"]
+        rendered = {card["kind"] for card in cards if card.get("entity_id") == entity_id}
+        assert {"field_renamed", "field_dropped"} <= rendered
+
+        # Per-property authority conflicts are unresolved, not arrival-order decided.
+        existing = {"stage": {"authority": "CRM-A", "fieldId": "fld_stage"}}
+        incoming = {"stage": {"authority": "CRM-B", "fieldId": "fld_stage"}}
+        merged = merge_property_authority(existing, incoming)
+        assert merged["stage"]["authority"] == "CRM-A"
+        assert merged["stage"]["unresolved"] is True
+        assert len(merged["stage"]["candidates"]) == 2
+        assert unresolved_authority_properties(merged) == ["stage"]
+    finally:
+        sdk.close()
+
+
+# ── 5. Provider-agnostic analytic/CRM connector contract ─────────────────────
+def test_analytic_connector_base_stamps_canonical_state(live_env):
+    _client, seed_sdk = live_env
+    register_canonical_system("Stripe")
+    sdk = seed_sdk()
+    try:
+        entity_id = _create_entity(sdk, "Stripe Account", objectKind="core:Project")
+        fields = canonical_sync_fields(
+            "Stripe",
+            {"status": "active", "mrr": "$10k/mo"},
+            fields=[
+                {
+                    "field_id": "acct_status",
+                    "label": "Status",
+                    "value": "active",
+                    "canonical_property": "status",
+                },
+                {
+                    "field_id": "acct_mrr",
+                    "label": "MRR",
+                    "value": "$10k/mo",
+                    "canonical_property": "mrr",
+                },
+            ],
+        )
+        props = canonical_sync_props(
+            canonical_system="Stripe",
+            external_id="acct_123",
+            official_state={"status": "active", "mrr": "$10k/mo"},
+            fields=fields,
+            synced_at=_days_ago(1),
+        )
+        assert props["canonicalSystem"] == "Stripe"
+        assert props["externalId"] == "acct_123"
+        assert json.loads(props["officialState"])["mrr"] == "$10k/mo"
+        authority = json.loads(props["propertyAuthority"])
+        assert authority["mrr"]["fieldId"] == "acct_mrr"
+
+        reconciled = stamp_canonical_record(
+            sdk,
+            entity_id,
+            canonical_system="Stripe",
+            external_id="acct_123",
+            official_state={"status": "active", "mrr": "$10k/mo"},
+            fields=fields,
+            synced_at=_days_ago(1),
+        )
+        assert reconciled["unresolved_authority"] == []
+        stored = _raw_props(sdk, entity_id)
+        assert stored["canonicalSystem"] == "Stripe"
+        assert stored["externalId"] == "acct_123"
+        # $120k/yr note is equivalent to the live $10k/mo Official State.
+        _attach_prose_signal(
+            sdk,
+            entity_id,
+            slug="stripe-equiv",
+            text="Customer said $120k/yr run rate",
+            observed_at=_days_ago(0.2),
+        )
+        queue = list_drift_queue(sdk)
+        assert all(item["entity_id"] != entity_id for item in queue["items"])
+    finally:
+        sdk.close()

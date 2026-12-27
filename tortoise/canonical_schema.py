@@ -1,0 +1,481 @@
+"""Immutable external field-ID schema reconciliation + Drift Health Cards (#17489).
+
+Implements the D4 Option F Wave 1/2A contract for canonical systems of record:
+
+  - **Immutable external field IDs** are the identity of a synced property.
+    Display-label renames do not break the binding (the field keeps syncing
+    under its stable ID) and emit a low-severity ``field_renamed`` health card.
+  - **Breaking schema drift** — an upstream field ID removed, a new field ID
+    introduced, or a value type changed — emits a Drift Health Card while the
+    remaining fields continue syncing normally (partial-sync survival; a
+    dropped field keeps its last known value rather than deleting user state).
+  - **Per-property authority bindings** (§3.2): each canonical property names
+    its source system + immutable field ID. Two providers claiming unqualified
+    authority over the same property is reported as ``unresolved`` — never
+    decided by arrival order.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+__all__ = [
+    "CanonicalField",
+    "apply_canonical_sync",
+    "build_canonical_props",
+    "build_property_authority",
+    "decode_json_prop",
+    "merge_property_authority",
+    "normalize_field",
+    "reconcile_canonical_sync",
+    "unresolved_authority_properties",
+]
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def decode_json_prop(raw: Any, default: Any = None) -> Any:
+    if raw is None:
+        return default
+    if isinstance(raw, (dict, list)):
+        return raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return default
+        try:
+            return json.loads(text)
+        except ValueError:
+            return default
+    return default
+
+
+def _encode(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+@dataclass(frozen=True)
+class CanonicalField:
+    """One externally synced field, keyed by its immutable external field ID."""
+
+    field_id: str
+    label: str
+    value: Any = None
+    value_type: str | None = None
+    canonical_property: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "field_id": self.field_id,
+            "label": self.label,
+            "value": self.value,
+            "value_type": self.value_type,
+            "canonical_property": self.canonical_property,
+        }
+
+
+def normalize_field(field: Any) -> CanonicalField:
+    """Accept a ``CanonicalField`` or mapping with immutable field-id spellings."""
+    if isinstance(field, CanonicalField):
+        if not field.field_id.strip():
+            raise ValueError("canonical field requires a non-empty immutable field_id")
+        return field
+    if isinstance(field, Mapping):
+        field_id = (
+            field.get("field_id")
+            or field.get("fieldId")
+            or field.get("id")
+            or field.get("key")
+        )
+        label = field.get("label") or field.get("label_name") or field.get("name") or field_id
+        if not isinstance(field_id, str) or not field_id.strip():
+            # A label alone is NOT an immutable identity — synthesize a
+            # deterministic legacy marker rather than silently treating the
+            # mutable label as an ID.
+            if isinstance(label, str) and label.strip():
+                field_id = f"legacy:{label.strip().lower()}"
+            else:
+                raise ValueError("canonical field requires a field_id or label")
+        return CanonicalField(
+            field_id=str(field_id).strip(),
+            label=str(label or field_id).strip(),
+            value=field.get("value"),
+            value_type=field.get("value_type") or field.get("valueType") or field.get("type"),
+            canonical_property=(
+                field.get("canonical_property")
+                or field.get("canonicalProperty")
+                or field.get("property")
+            ),
+        )
+    raise TypeError(f"unsupported canonical field shape: {type(field).__name__}")
+
+
+def build_property_authority(
+    system: str,
+    fields: Sequence[Any],
+) -> dict[str, dict[str, Any]]:
+    """Build the per-property authority map for one system's synced fields."""
+    system_name = str(system or "").strip()
+    out: dict[str, dict[str, Any]] = {}
+    for raw in fields:
+        fld = normalize_field(raw)
+        prop = str(fld.canonical_property or fld.label or fld.field_id).strip()
+        if not prop:
+            continue
+        out[prop] = {
+            "authority": system_name,
+            "system": system_name,
+            "fieldId": fld.field_id,
+            "label": fld.label,
+            "type": fld.value_type,
+        }
+    return out
+
+
+def merge_property_authority(
+    existing: Mapping[str, Any] | None,
+    incoming: Mapping[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """Merge two authority maps, recording conflicts as unresolved (§3.2).
+
+    Arrival order never decides authority: a second system binding the same
+    property retains the prior owner and marks the entry ``conflict: true`` /
+    ``unresolved: true`` with every candidate listed.
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for source in (existing or {}, incoming or {}):
+        if isinstance(source, str):
+            source = decode_json_prop(source, {}) or {}
+        if not isinstance(source, Mapping):
+            continue
+        for prop, raw_entry in source.items():
+            entry = dict(raw_entry) if isinstance(raw_entry, Mapping) else {}
+            owner = str(entry.get("authority") or entry.get("system") or "").strip()
+            if prop not in merged:
+                merged[prop] = entry
+                continue
+            prior = merged[prop]
+            prior_owner = str(prior.get("authority") or prior.get("system") or "").strip()
+            same_field = (
+                prior_owner == owner
+                and str(prior.get("fieldId") or "") == str(entry.get("fieldId") or "")
+            )
+            if same_field:
+                # Same system + same immutable field: update label/type metadata.
+                prior.update(entry)
+                continue
+            if prior_owner == owner and owner:
+                prior.update(entry)
+                continue
+            # Distinct providers (or distinct immutable fields) both claim the
+            # property: keep the prior owner entry but mark unresolved with
+            # every candidate, never silently overwritten by arrival order.
+            candidates = list(prior.get("candidates") or [prior])
+            candidates.append(entry)
+            prior["conflict"] = True
+            prior["unresolved"] = True
+            prior["candidates"] = candidates
+            merged[prop] = prior
+    return merged
+
+
+def unresolved_authority_properties(authority: Mapping[str, Any] | None) -> list[str]:
+    parsed = decode_json_prop(authority, {}) if not isinstance(authority, Mapping) else authority
+    if not isinstance(parsed, Mapping):
+        return []
+    return sorted(
+        str(prop)
+        for prop, entry in parsed.items()
+        if isinstance(entry, Mapping) and (entry.get("unresolved") or entry.get("conflict"))
+    )
+
+
+def reconcile_canonical_sync(
+    previous_props: Mapping[str, Any] | None,
+    fields: Sequence[Any],
+    *,
+    system: str,
+    external_id: str,
+    synced_at: str | None = None,
+    entity_id: str | None = None,
+    official_state: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Reconcile an incoming sync against the stored immutable-field schema.
+
+    Pure function (no graph writes). Returns the updates to persist plus the
+    new Drift Health Cards and per-field disposition:
+
+      - missing field IDs are marked ``dropped`` and their previous official
+        values are preserved (partial-sync survival);
+      - same field ID with a changed label is a benign ``field_renamed``;
+      - new field IDs are ``added``; changed value types are ``type_changed``
+        and the violating value is discarded while other fields still sync.
+    """
+    prev = dict(previous_props or {})
+    detected_at = synced_at or _now_iso()
+    previous_schema_raw = decode_json_prop(prev.get("canonicalFieldSchema"), {}) or {}
+    previous_schema = (
+        dict(previous_schema_raw) if isinstance(previous_schema_raw, Mapping) else {}
+    )
+    previous_official = (
+        decode_json_prop(prev.get("officialState"), None)
+        if prev.get("officialState") is not None
+        else None
+    )
+    if not isinstance(previous_official, Mapping):
+        previous_official = dict(official_state or {})
+
+    incoming: dict[str, CanonicalField] = {}
+    for raw in fields:
+        fld = normalize_field(raw)
+        incoming[fld.field_id] = fld
+
+    schema: dict[str, dict[str, Any]] = {
+        str(k): dict(v) for k, v in previous_schema.items() if isinstance(v, Mapping)
+    }
+    merged_official: dict[str, Any] = dict(previous_official)
+    synced_properties: dict[str, Any] = {}
+    events: list[dict[str, Any]] = []
+
+    # Dropped fields: present in schema but absent from this partial sync.
+    for field_id, meta in list(schema.items()):
+        if field_id not in incoming and meta.get("status") != "dropped":
+            meta["status"] = "dropped"
+            meta["droppedAt"] = detected_at
+            events.append({
+                "kind": "field_dropped",
+                "severity": "warning",
+                "field_id": field_id,
+                "label": meta.get("label"),
+                "previous_label": meta.get("label"),
+                "detail": (
+                    "Upstream field disappeared from the sync; last known value "
+                    "preserved (partial-sync survival)."
+                ),
+            })
+        elif field_id in incoming:
+            meta["status"] = "active"
+
+    for field_id, fld in incoming.items():
+        prior_meta = schema.get(field_id)
+        # An immutable field ID binds to its canonical property across display
+        # label renames: keep the prior canonical property when the field is
+        # already bound (D4 Option F).
+        prop = str(
+            fld.canonical_property
+            or (prior_meta or {}).get("canonicalProperty")
+            or fld.label
+            or field_id
+        )
+        if prior_meta is None:
+            schema[field_id] = {
+                "label": fld.label,
+                "type": fld.value_type,
+                "canonicalProperty": prop,
+                "status": "active",
+                "firstSeen": detected_at,
+                "lastSeen": detected_at,
+            }
+            events.append({
+                "kind": "field_added",
+                "severity": "info",
+                "field_id": field_id,
+                "label": fld.label,
+                "detail": "New upstream field bound by immutable field ID.",
+            })
+        else:
+            prior_label = prior_meta.get("label")
+            if prior_label and prior_label != fld.label:
+                events.append({
+                    "kind": "field_renamed",
+                    "severity": "info",
+                    "field_id": field_id,
+                    "label": fld.label,
+                    "previous_label": prior_label,
+                    "detail": (
+                        "Display label changed; the immutable field ID binding "
+                        "kept syncing without interruption."
+                    ),
+                })
+                prior_meta["label"] = fld.label
+            prior_type = prior_meta.get("type")
+            if (
+                fld.value_type
+                and prior_type
+                and str(prior_type) != str(fld.value_type)
+            ):
+                events.append({
+                    "kind": "field_type_changed",
+                    "severity": "warning",
+                    "field_id": field_id,
+                    "label": fld.label,
+                    "previous_type": prior_type,
+                    "current_type": fld.value_type,
+                    "detail": (
+                        "Upstream value type changed; the violating value was "
+                        "discarded while remaining fields synced."
+                    ),
+                })
+                prior_meta["type"] = fld.value_type
+            prior_meta["canonicalProperty"] = prop
+            prior_meta["status"] = "active"
+            prior_meta["lastSeen"] = detected_at
+
+        # A type change discards only this value; everything else syncs.
+        if any(
+            ev["kind"] == "field_type_changed" and ev["field_id"] == field_id
+            for ev in events
+        ):
+            continue
+        merged_official[prop] = fld.value
+        synced_properties[prop] = fld.value
+
+    if official_state is not None:
+        # Explicitly supplied official state (from the connector) merges on top,
+        # while preserving prior values for dropped fields.
+        for key, value in official_state.items():
+            merged_official[key] = value
+
+    incoming_authority = build_property_authority(system, fields)
+    merged_authority = merge_property_authority(
+        prev.get("propertyAuthority"), incoming_authority
+    )
+
+    existing_cards = decode_json_prop(prev.get("driftHealthCards"), []) or []
+    if not isinstance(existing_cards, list):
+        existing_cards = []
+    new_cards: list[dict[str, Any]] = []
+    for ev in events:
+        if ev["kind"] == "field_added":
+            # Adding a column is reversible and low-risk (dlt evolve policy) —
+            # record it in the schema but only alert on breaking/ambiguous
+            # changes (dropped / renamed / type changed).
+            continue
+        card = {
+            "id": f"{system}:{external_id}:{ev['kind']}:{ev['field_id']}:{detected_at}",
+            "kind": ev["kind"],
+            "severity": ev["severity"],
+            "system": system,
+            "external_id": external_id,
+            "entity_id": entity_id,
+            "field_id": ev["field_id"],
+            "label": ev.get("label"),
+            "previous_label": ev.get("previous_label"),
+            "previous_type": ev.get("previous_type"),
+            "current_type": ev.get("current_type"),
+            "message": ev.get("detail"),
+            "detected_at": detected_at,
+        }
+        new_cards.append(card)
+    all_cards = [*existing_cards, *new_cards][-50:]
+
+    return {
+        "official_state": merged_official,
+        "official_state_json": _encode(merged_official),
+        "property_authority": merged_authority,
+        "property_authority_json": _encode(merged_authority),
+        "unresolved_authority": unresolved_authority_properties(merged_authority),
+        "field_schema": schema,
+        "field_schema_json": _encode(schema),
+        "health_cards": all_cards,
+        "new_health_cards": new_cards,
+        "events": events,
+        "synced_properties": synced_properties,
+        "last_synced_at": detected_at,
+        "system": system,
+        "external_id": external_id,
+    }
+
+
+def build_canonical_props(
+    previous_props: Mapping[str, Any] | None,
+    fields: Sequence[Any],
+    *,
+    system: str,
+    external_id: str,
+    synced_at: str | None = None,
+    entity_id: str | None = None,
+    official_state: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return the graph-ready canonical binding props for one sync."""
+    reconciled = reconcile_canonical_sync(
+        previous_props,
+        fields,
+        system=system,
+        external_id=external_id,
+        synced_at=synced_at,
+        entity_id=entity_id,
+        official_state=official_state,
+    )
+    return {
+        "canonicalSystem": system,
+        "externalId": external_id,
+        "lastSyncedAt": reconciled["last_synced_at"],
+        "officialState": reconciled["official_state_json"],
+        "propertyAuthority": reconciled["property_authority_json"],
+        "canonicalFieldSchema": reconciled["field_schema_json"],
+        "driftHealthCards": _encode(reconciled["health_cards"]),
+    }
+
+
+def apply_canonical_sync(
+    sdk: Any,
+    entity_id: str,
+    fields: Sequence[Any],
+    *,
+    system: str,
+    external_id: str,
+    synced_at: str | None = None,
+    official_state: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Persist one canonical sync's binding props onto an existing entity.
+
+    Provider-agnostic write helper reused by the GitHub indexer and the
+    analytic/CRM connector base. Reads the current node props first so schema
+    reconciliation and health-card accumulation are relative to stored state.
+    """
+    from .projection_eviction import _graph_query
+
+    proj = sdk._get_proj()
+    rows = proj.g.ro_query(
+        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $eid "
+        "RETURN properties(n) LIMIT 1",
+        params={"eid": entity_id},
+    ).result_set
+    previous = dict(rows[0][0] or {}) if rows else {}
+    reconciled = reconcile_canonical_sync(
+        previous,
+        fields,
+        system=system,
+        external_id=external_id,
+        synced_at=synced_at,
+        entity_id=entity_id,
+        official_state=official_state,
+    )
+    updates = {
+        "canonicalSystem": system,
+        "externalId": external_id,
+        "lastSyncedAt": reconciled["last_synced_at"],
+        "officialState": reconciled["official_state_json"],
+        "propertyAuthority": reconciled["property_authority_json"],
+        "canonicalFieldSchema": reconciled["field_schema_json"],
+        "driftHealthCards": _encode(reconciled["health_cards"]),
+    }
+    set_parts = []
+    params: dict[str, Any] = {"eid": entity_id}
+    for idx, (key, value) in enumerate(updates.items()):
+        pk = f"p{idx}"
+        params[pk] = value
+        set_parts.append(f"n.{key} = ${pk}")
+    _graph_query(
+        proj.g,
+        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $eid SET "
+        + ", ".join(set_parts),
+        params,
+    )
+    return reconciled

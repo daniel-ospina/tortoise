@@ -45,10 +45,27 @@ leak through the queue. Zero new MCP tools, zero public SDK surface changes.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
+from .canonical_normalize import (
+    NormalizedMoney,
+    as_official_period_key,
+    compare_money,
+    extract_money_mentions,
+    normalize_currency,
+    normalize_period_hint,
+    parse_money,
+    parse_utc,
+    period_hints_compatible,
+)
+from .canonical_schema import (
+    decode_json_prop,
+    unresolved_authority_properties,
+)
 from .env_truthy import TRUTHY
 from .ep_visibility import (
     INTERNAL_DRIFT_VISIBILITY_PROPS as DRIFT_STATE_PROPS,
@@ -191,20 +208,8 @@ def _now_iso() -> str:
 
 
 def _parse_ts(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-    if not isinstance(value, str):
-        return None
-    raw = value.strip()
-    if not raw:
-        return None
-    if raw.endswith("Z"):
-        raw = raw[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    """Parse a timestamp into aware UTC (offset spellings normalize to one instant)."""
+    return parse_utc(value)
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -359,16 +364,304 @@ def _is_truthy(value: Any) -> bool:
     return False
 
 
-def _signal_contradicts_official(
+# ── Cost-bounded semantic triage seam (AD-2) ─────────────────────────────────
+# Provider-agnostic, injectable semantic classifier (no model call by default;
+# OSS core stays deterministic). Triage is bounded per entity evaluation and
+# cached per (signal, official-state) pair so no unbounded LLM call is made per
+# signal pair. Deterministic structured/prose checks always run first.
+_SEMANTIC_TRIAGE: dict[str, Any] = {"fn": None, "max_calls": 2}
+_SEMANTIC_TRIAGE_DEFAULT_MAX = 2
+
+
+def register_semantic_triage(fn: Any, *, max_calls: int = _SEMANTIC_TRIAGE_DEFAULT_MAX) -> None:
+    """Register the bounded semantic prose-vs-official-state triage seam.
+
+    ``fn(payload)`` receives ``{signal_text, official_state, binding, entity_id}``
+    and returns a mapping with ``verdict`` (``contradicts`` | ``confirms`` |
+    ``neutral``), optional ``reason`` and ``evidence``. Raising is contained.
+    """
+    if fn is not None and not callable(fn):
+        raise TypeError("semantic triage seam must be callable")
+    _SEMANTIC_TRIAGE["fn"] = fn
+    _SEMANTIC_TRIAGE["max_calls"] = max(0, int(max_calls))
+
+
+def unregister_semantic_triage() -> None:
+    _SEMANTIC_TRIAGE["fn"] = None
+    _SEMANTIC_TRIAGE["max_calls"] = _SEMANTIC_TRIAGE_DEFAULT_MAX
+
+
+def reset_semantic_triage() -> None:
+    unregister_semantic_triage()
+
+
+def _new_triage_budget() -> dict[str, Any]:
+    return {
+        "limit": int(_SEMANTIC_TRIAGE.get("max_calls") or 0),
+        "used": 0,
+        "cache": {},
+    }
+
+
+_PROSE_TEXT_KEYS = (
+    "name", "content", "title", "statement", "description", "text",
+    "body", "summary", "notes", "quote", "message",
+)
+
+
+_STAGE_ALIASES: dict[str, str] = {
+    "closed won": "won",
+    "closed_won": "won",
+    "closed-won": "won",
+    "won": "won",
+    "closed lost": "lost",
+    "closed_lost": "lost",
+    "closed-lost": "lost",
+    "lost": "lost",
+    "churn": "churned",
+    "churned": "churned",
+    "paused": "paused",
+    "on hold": "paused",
+}
+
+_NEGATIVE_OFFICIAL_STAGES = {
+    "closed", "lost", "churned", "paused", "cancelled", "canceled",
+    "terminated", "inactive", "dead",
+}
+
+
+_OFFICIAL_MONEY_KEYS = (
+    "amount", "arr", "mrr", "annualRecurringRevenue", "annual_recurring_revenue",
+    "monthlyRecurringRevenue", "monthly_recurring_revenue", "dealValue",
+    "deal_value", "contractValue", "contract_value", "acv", "tcv", "value",
+    "revenue",
+)
+
+_OFFICIAL_DATE_KEYS = (
+    "renewalDate", "renewal_date", "contractEnd", "contract_end",
+    "expiresAt", "expires_at", "closeDate", "close_date", "endDate",
+    "end_date", "renewal",
+)
+
+_CHURN_RE = re.compile(
+    r"\b(churn(?:ed|ing|s)?|no longer a customer|won'?t renew|will not renew|"
+    r"not renewing|walked away|walking away|deal fell through|deal died|"
+    r"deal is dead|deal lost)\b",
+    re.IGNORECASE,
+)
+_PAUSE_RE = re.compile(
+    r"\b(paused?|pausing|on hold|put(?:ting)? (?:it |the deal )?on hold|"
+    r"cancell?ed|cancel(?:l)?ing|terminated|terminating|stalled?|shelved|"
+    r"deferred|postponed)\b",
+    re.IGNORECASE,
+)
+_DEAL_CONTEXT_RE = re.compile(
+    r"\b(deal|contract|renewal|account|customer|subscription|plan|agreement|"
+    r"opportunity|revenue|q[1-4])\b",
+    re.IGNORECASE,
+)
+_LOST_STAGE_RE = re.compile(
+    r"\b(closed[\s_-]*lost|lost the deal|deal lost|deal is lost)\b",
+    re.IGNORECASE,
+)
+_WON_STAGE_RE = re.compile(
+    r"\b(closed[\s_-]*won|won the deal|signed the contract|contract signed)\b",
+    re.IGNORECASE,
+)
+_CLOSED_PROSE_RE = re.compile(
+    r"(?:\b(?:issue|ticket|bug|pull request|pr|task|item|record|account|"
+    r"deal|contract|status|upstream)\b[^.\n]{0,40}\bclosed\b|"
+    r"\bclosed upstream\b|\bmarked (?:as )?closed\b)",
+    re.IGNORECASE,
+)
+_REOPENED_PROSE_RE = re.compile(
+    r"\b(?:was |is |now |got |been )?reopened\b", re.IGNORECASE
+)
+_STAGE_CUE_RE = re.compile(
+    r"\b(?:stage\s+(?:is|now|moved to|changed to|set to)|moved to|"
+    r"advanced to|pushed to|now in|now at|deal stage\s*[:\-]?)\s*[:\-]?\s*"
+    r"['\"]?([a-z][a-z _-]{1,30})",
+    re.IGNORECASE,
+)
+_RENEWAL_CUE_RE = re.compile(
+    r"\b(?:renewal(?:\s+date)?|renews?|contract\s+(?:end|expires?|expiration)|"
+    r"expires?|close\s+date|closes)\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_stage(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip().lower().replace("-", " ").replace("_", " ")
+    raw = " ".join(raw.split())
+    return _STAGE_ALIASES.get(raw, raw)
+
+
+def _official_stage_values(official_state: Any) -> list[str]:
+    vals: list[str] = []
+    if isinstance(official_state, Mapping):
+        for key in (
+            "stage", "dealStage", "deal_stage", "pipelineStage",
+            "pipeline_stage", "status", "state",
+        ):
+            val = official_state.get(key)
+            if isinstance(val, str) and val.strip():
+                norm = _norm_stage(val)
+                if norm and norm not in vals:
+                    vals.append(norm)
+    elif isinstance(official_state, str) and official_state.strip():
+        norm = _norm_stage(official_state)
+        if norm:
+            vals.append(norm)
+    return vals
+
+
+def _official_primary_status(official_state: Any) -> str | None:
+    if isinstance(official_state, Mapping):
+        raw_status = official_state.get("status") or official_state.get("state")
+        if isinstance(raw_status, str) and raw_status.strip():
+            return raw_status.strip().lower()
+    elif isinstance(official_state, str) and official_state.strip():
+        return official_state.strip().lower()
+    return None
+
+
+def _prose_text(sig_props: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    seen: set[str] = set()
+    for key in _PROSE_TEXT_KEYS:
+        val = sig_props.get(key)
+        if isinstance(val, str) and val.strip() and val.strip() not in seen:
+            seen.add(val.strip())
+            parts.append(val.strip())
+    return " ".join(parts)
+
+
+def _official_money_targets(official_state: Any) -> list[tuple[str, NormalizedMoney]]:
+    if not isinstance(official_state, Mapping):
+        return []
+    currency_default = normalize_currency(official_state.get("currency"))
+    targets: list[tuple[str, NormalizedMoney]] = []
+    for key in _OFFICIAL_MONEY_KEYS:
+        if key not in official_state:
+            continue
+        val = official_state.get(key)
+        if val is None or isinstance(val, bool):
+            continue
+        period = as_official_period_key(key)
+        if isinstance(val, str):
+            parsed = parse_money(
+                val, default_currency=currency_default, default_period=period
+            )
+            if parsed is None:
+                continue
+            targets.append((key, parsed))
+            continue
+        if isinstance(val, (int, float)):
+            cur = currency_default or "USD"
+            targets.append((
+                key,
+                NormalizedMoney(
+                    amount=Decimal(str(val)),
+                    currency=cur,
+                    period=period,
+                    verbatim=str(val),
+                ),
+            ))
+    return targets
+
+
+def _official_date_targets(official_state: Any) -> list[tuple[str, str]]:
+    if not isinstance(official_state, Mapping):
+        return []
+    out: list[tuple[str, str]] = []
+    for key in _OFFICIAL_DATE_KEYS:
+        if key not in official_state:
+            continue
+        val = official_state.get(key)
+        if not isinstance(val, str) or not val.strip():
+            continue
+        hint = normalize_period_hint(val)
+        if hint:
+            out.append((key, hint))
+    return out
+
+
+def _semantic_triage_result(
+    payload: Mapping[str, Any],
+    budget: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    fn = _SEMANTIC_TRIAGE.get("fn")
+    if fn is None:
+        return None
+    if budget is None:
+        budget = _new_triage_budget()
+    if int(budget.get("used", 0)) >= int(budget.get("limit", 0)):
+        return None
+    cache = budget.setdefault("cache", {})
+    cache_key = json.dumps(
+        [payload.get("signal_text"), payload.get("official_state"),
+         payload.get("binding"), payload.get("entity_id")],
+        sort_keys=True, separators=(",", ":"), default=str,
+    )
+    if cache_key in cache:
+        return cache[cache_key]
+    budget["used"] = int(budget.get("used", 0)) + 1
+    try:
+        raw = fn(dict(payload))
+    except Exception as exc:  # bounded seam never breaks drift evaluation
+        result = {"verdict": "neutral", "reason": f"semantic_triage_error:{type(exc).__name__}"}
+    else:
+        if not isinstance(raw, Mapping):
+            result = {"verdict": "neutral", "reason": "semantic_triage_invalid"}
+        else:
+            verdict = str(raw.get("verdict") or "neutral").strip().lower()
+            if verdict not in ("contradicts", "confirms", "neutral"):
+                verdict = "neutral"
+            result = {
+                "verdict": verdict,
+                "reason": str(raw.get("reason") or "semantic_triage"),
+                "evidence": (
+                    dict(raw.get("evidence")) if isinstance(raw.get("evidence"), Mapping)
+                    else {}
+                ),
+            }
+    cache[cache_key] = result
+    return result
+
+
+def classify_signal_against_official(
     sig_props: Mapping[str, Any],
     official_state: Any,
     binding: Mapping[str, Any],
     entity_id: str,
-) -> bool:
-    """Deterministic structured contradiction check (no LLM, provider-agnostic)."""
+    *,
+    triage_budget: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Classify one signal as ``contradicts`` | ``confirms`` | ``neutral``.
+
+    Structured checks run first (explicit flags, binding reference, status
+    observation), then deterministic prose-vs-official-state checks with
+    money/period/currency/date/timezone normalization. A registered semantic
+    triage seam is consulted only when deterministic checks are neutral, and at
+    most ``triage_budget['limit']`` times per entity evaluation (AD-2).
+    """
+    reasons: list[str] = []
+    evidence: dict[str, Any] = {}
+    normalization: dict[str, Any] = {}
+    verdicts: list[str] = []
+
+    def _record(kind: str, reason: str, ev: Mapping[str, Any] | None = None) -> None:
+        verdicts.append(kind)
+        if reason not in reasons:
+            reasons.append(reason)
+        if ev:
+            evidence.update(ev)
+
     for flag in _CONTRADICTS_FLAGS:
         if _is_truthy(sig_props.get(flag)):
-            return True
+            _record("contradicts", "structured_flag", {"flag": flag})
     ref = sig_props.get("contradicts")
     if isinstance(ref, str) and ref.strip():
         ref_clean = ref.strip()
@@ -382,21 +675,263 @@ def _signal_contradicts_official(
         }
         targets.discard("")
         if ref_clean in targets:
-            return True
+            _record("contradicts", "binding_reference", {"contradicts": ref_clean})
 
-    official_status: str | None = None
-    if isinstance(official_state, Mapping):
-        raw_status = official_state.get("status") or official_state.get("state")
-        if isinstance(raw_status, str) and raw_status.strip():
-            official_status = raw_status.strip().lower()
-    elif isinstance(official_state, str) and official_state.strip():
-        official_status = official_state.strip().lower()
+    official_status = _official_primary_status(official_state)
     if official_status is not None:
         for key in _STATUS_OBSERVATION_KEYS:
             val = sig_props.get(key)
-            if isinstance(val, str) and val.strip() and val.strip().lower() != official_status:
-                return True
-    return False
+            if not (isinstance(val, str) and val.strip()):
+                continue
+            observed = val.strip().lower()
+            if observed != official_status:
+                _record(
+                    "contradicts",
+                    "status_observation_mismatch",
+                    {"observed_status": observed, "official_status": official_status},
+                )
+            else:
+                _record(
+                    "confirms",
+                    "status_observation_match",
+                    {"observed_status": observed, "official_status": official_status},
+                )
+
+    # ── Prose checks (deterministic, never a model call) ──────────────────
+    text = _prose_text(sig_props)
+    if text:
+        stage_values = _official_stage_values(official_state)
+        active_like = bool(stage_values) and not all(
+            v in _NEGATIVE_OFFICIAL_STAGES for v in stage_values
+        )
+
+        # 1. Churn / pause / cancel prose.
+        churn_match = _CHURN_RE.search(text)
+        pause_match = _PAUSE_RE.search(text)
+        if churn_match or (pause_match and _DEAL_CONTEXT_RE.search(text)):
+            matched = (churn_match or pause_match).group(0)
+            if active_like or not stage_values:
+                _record(
+                    "contradicts",
+                    "prose_churn_or_pause",
+                    {"matched": matched, "official_stages": stage_values},
+                )
+            elif any(v in _NEGATIVE_OFFICIAL_STAGES for v in stage_values):
+                _record(
+                    "confirms",
+                    "prose_churn_or_pause_match",
+                    {"matched": matched, "official_stages": stage_values},
+                )
+
+        # 1b. Status prose (closed/reopened) against official open/closed state.
+        closed_prose = _CLOSED_PROSE_RE.search(text)
+        reopened_prose = _REOPENED_PROSE_RE.search(text)
+        if closed_prose or reopened_prose:
+            says_closed = bool(closed_prose) and not reopened_prose
+            if official_status in ("open", "active", "in_progress", "in progress", "pending"):
+                _record(
+                    "contradicts",
+                    "prose_status_contradiction",
+                    {
+                        "matched": (closed_prose or reopened_prose).group(0),
+                        "official_status": official_status,
+                        "observed": "closed" if says_closed else "reopened",
+                    },
+                )
+            elif official_status == "closed" and says_closed:
+                _record(
+                    "confirms",
+                    "prose_status_match",
+                    {"matched": closed_prose.group(0), "official_status": official_status},
+                )
+            elif official_status == "closed" and reopened_prose:
+                _record(
+                    "contradicts",
+                    "prose_status_contradiction",
+                    {
+                        "matched": reopened_prose.group(0),
+                        "official_status": official_status,
+                        "observed": "reopened",
+                    },
+                )
+
+        # 2. Explicit closed-lost / closed-won stage prose.
+        lost_match = _LOST_STAGE_RE.search(text)
+        won_match = _WON_STAGE_RE.search(text)
+        if lost_match or won_match:
+            target = "lost" if lost_match else "won"
+            matched = (lost_match or won_match).group(0)
+            if target in stage_values:
+                _record(
+                    "confirms",
+                    "prose_stage_match",
+                    {"matched": matched, "official_stages": stage_values},
+                )
+            elif stage_values:
+                _record(
+                    "contradicts",
+                    "prose_stage_contradiction",
+                    {"matched": matched, "expected": target, "official_stages": stage_values},
+                )
+
+        stage_cue = _STAGE_CUE_RE.search(text)
+        if stage_cue:
+            mentioned_raw = stage_cue.group(1).strip(" .'\"")
+            mentioned = _norm_stage(mentioned_raw)
+            if mentioned and stage_values:
+                if any(
+                    mentioned == official or mentioned.startswith(official)
+                    or official.startswith(mentioned)
+                    for official in stage_values
+                ):
+                    _record(
+                        "confirms",
+                        "prose_stage_match",
+                        {"matched": mentioned_raw, "official_stages": stage_values},
+                    )
+                else:
+                    _record(
+                        "contradicts",
+                        "prose_stage_contradiction",
+                        {"matched": mentioned_raw, "official_stages": stage_values},
+                    )
+
+        # 3. Money prose vs official monetary values (unit/period/currency).
+        prose_amounts = extract_money_mentions(text)
+        if prose_amounts:
+            targets = _official_money_targets(official_state)
+            normalization["prose_amounts"] = [m.to_dict() for m in prose_amounts]
+            normalization["official_amounts"] = [
+                {"field": key, **money.to_dict()} for key, money in targets
+            ]
+            if targets:
+                any_equivalent = False
+                contradicting: list[dict[str, Any]] = []
+                incomparable_reasons: list[str] = []
+                for mention in prose_amounts:
+                    for field_name, official_money in targets:
+                        cmp = compare_money(mention, official_money)
+                        cmp_dict = cmp.to_dict()
+                        cmp_dict["official_field"] = field_name
+                        if cmp.status == "equivalent":
+                            any_equivalent = True
+                            normalization["amount_comparison"] = cmp_dict
+                        elif cmp.status == "contradicts":
+                            contradicting.append(cmp_dict)
+                        else:
+                            if cmp.reason not in incomparable_reasons:
+                                incomparable_reasons.append(cmp.reason)
+                if any_equivalent:
+                    _record(
+                        "confirms",
+                        "amount_normalized_equivalent",
+                        {"amount_comparison": normalization.get("amount_comparison")},
+                    )
+                elif contradicting:
+                    normalization["amount_comparison"] = contradicting[0]
+                    _record(
+                        "contradicts",
+                        "amount_contradiction",
+                        {"amount_comparison": contradicting[0]},
+                    )
+                elif incomparable_reasons:
+                    for reason in incomparable_reasons:
+                        if reason not in reasons:
+                            reasons.append(reason)
+                else:
+                    _record(
+                        "confirms",
+                        "amount_normalized_equivalent",
+                        {"amount_comparison": normalization.get("amount_comparison")},
+                    )
+
+        # 4. Renewal / close date prose vs official dates.
+        date_cues = list(_RENEWAL_CUE_RE.finditer(text))
+        if date_cues:
+            prose_hints = []
+            for match in date_cues:
+                window = text[match.end(): match.end() + 70]
+                hint = normalize_period_hint(window)
+                if hint and hint not in prose_hints:
+                    prose_hints.append(hint)
+            official_dates = _official_date_targets(official_state)
+            if prose_hints:
+                normalization["prose_dates"] = prose_hints
+                normalization["official_dates"] = [
+                    {"field": key, "value": hint} for key, hint in official_dates
+                ]
+                if official_dates:
+                    matched_any = False
+                    contradicted_any = False
+                    for hint in prose_hints:
+                        for _key, official_hint in official_dates:
+                            compatible = period_hints_compatible(hint, official_hint)
+                            if compatible is True:
+                                matched_any = True
+                            elif compatible is False:
+                                contradicted_any = True
+                    if matched_any:
+                        _record(
+                            "confirms",
+                            "renewal_date_match",
+                            {"prose_dates": prose_hints, "official_dates": official_dates},
+                        )
+                    elif contradicted_any:
+                        _record(
+                            "contradicts",
+                            "renewal_date_contradiction",
+                            {"prose_dates": prose_hints, "official_dates": official_dates},
+                        )
+
+    if "contradicts" in verdicts:
+        verdict = "contradicts"
+    elif "confirms" in verdicts:
+        verdict = "confirms"
+    else:
+        verdict = "neutral"
+
+    triage_used = False
+    if verdict == "neutral" and text and _SEMANTIC_TRIAGE.get("fn") is not None:
+        result = _semantic_triage_result(
+            {
+                "signal_text": text,
+                "official_state": official_state,
+                "binding": dict(binding or {}),
+                "entity_id": entity_id,
+            },
+            triage_budget,
+        )
+        if result is not None:
+            triage_used = True
+            verdict = result["verdict"]
+            if result.get("reason") and result["reason"] not in reasons:
+                reasons.append(result["reason"])
+            if result.get("evidence"):
+                evidence["semantic_triage"] = result["evidence"]
+
+    return {
+        "verdict": verdict,
+        "reasons": reasons,
+        "evidence": evidence,
+        "normalization": normalization,
+        "semantic_triage_called": triage_used,
+        "source": (
+            "semantic_triage" if triage_used
+            else ("prose" if text else "structured")
+        ),
+    }
+
+
+def _signal_contradicts_official(
+    sig_props: Mapping[str, Any],
+    official_state: Any,
+    binding: Mapping[str, Any],
+    entity_id: str,
+) -> bool:
+    """Deterministic structured + normalized prose contradiction check (no LLM)."""
+    return classify_signal_against_official(
+        sig_props, official_state, binding, entity_id
+    )["verdict"] == "contradicts"
 
 
 # Bitemporal clock precedence (event time over ingestion time): a signal's own
@@ -691,6 +1226,12 @@ def evaluate_entity_drift(
     last_synced_iso = binding["last_synced_at"]
     last_synced_dt = _parse_ts(last_synced_iso)
 
+    # One bounded semantic-triage budget per entity evaluation (AD-2): no
+    # unbounded LLM call per signal pair, and deterministic checks always run
+    # first. Absent a registered seam this stays zero-cost.
+    triage_budget = (
+        _new_triage_budget() if _SEMANTIC_TRIAGE.get("fn") is not None else None
+    )
     contradicting: list[dict[str, Any]] = []
     for sig in signals:
         sig_id = str(sig.get("id") or "")
@@ -699,9 +1240,14 @@ def evaluate_entity_drift(
         if not _is_visible_to_caller(sig_id, visibility=visibility, vis_set=vis_set):
             continue
         props = sig.get("props") if isinstance(sig.get("props"), Mapping) else {}
-        if not _signal_contradicts_official(
-            props, binding.get("official_state"), binding, entity_id
-        ):
+        classification = classify_signal_against_official(
+            props,
+            binding.get("official_state"),
+            binding,
+            entity_id,
+            triage_budget=triage_budget,
+        )
+        if classification["verdict"] != "contradicts":
             continue
         sig_ts = _parse_ts(sig.get("observed_at"))
         # Fresher-than-sync gate: a signal observed at or before the last sync
@@ -731,6 +1277,10 @@ def evaluate_entity_drift(
             "age_days": round(age_days, 4) if age_days is not None else None,
             "recency": round(recency, 6),
             "weight": round(weight, 6),
+            "classification": classification["verdict"],
+            "reasons": list(classification.get("reasons") or []),
+            "evidence": dict(classification.get("evidence") or {}),
+            "normalization": dict(classification.get("normalization") or {}),
         })
 
     contradicting.sort(key=lambda s: (-float(s["weight"]), s["id"]))
@@ -793,6 +1343,13 @@ def evaluate_entity_drift(
         "has_drift": has_drift,
         "headline": f"Out of sync with {binding['system_name']}",
         "official_state_preserved": True,
+        "property_authority": decode_json_prop(node_props.get("propertyAuthority"), {}) or {},
+        "unresolved_authority": unresolved_authority_properties(
+            node_props.get("propertyAuthority")
+        ),
+        "semantic_triage_calls": (
+            int(triage_budget.get("used", 0)) if triage_budget is not None else 0
+        ),
     }
 
 
@@ -984,6 +1541,7 @@ def list_drift_queue(
     ).result_set
 
     items: list[dict[str, Any]] = []
+    health_cards: list[dict[str, Any]] = []
     for eid, labels, raw_props in rows:
         if not eid:
             continue
@@ -993,6 +1551,11 @@ def list_drift_queue(
         props = dict(raw_props or {})
         if canonical_binding_from_props(props) is None:
             continue
+        cards = decode_json_prop(props.get("driftHealthCards"), []) or []
+        if isinstance(cards, list):
+            for card in cards:
+                if isinstance(card, Mapping):
+                    health_cards.append(dict(card))
         labels_list = list(labels or [])
         signals = fetch_entity_signals(
             proj, eid_str, visibility=visibility, visible_ids=visible_ids
@@ -1040,13 +1603,51 @@ def list_drift_queue(
             str(r.get("entity_id") or ""),
         )
     )
+    health_cards.sort(
+        key=lambda c: (str(c.get("detected_at") or ""), str(c.get("id") or "")),
+        reverse=True,
+    )
     total = len(items)
     return {
         "items": items[:cap],
         "total": total,
         "count": len(items[:cap]),
         "ranking": ["severity", "importance", "recency"],
+        "health_cards": health_cards,
     }
+
+
+def list_drift_health_cards(
+    sdk: Any,
+    *,
+    visibility: Any = None,
+    visible_ids: Sequence[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Caller-visible Drift Health Cards from schema-drift reconciliation."""
+    proj = sdk._get_proj()
+    visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
+    rows = proj.g.ro_query(
+        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) IS NOT NULL "
+        "AND n.driftHealthCards IS NOT NULL "
+        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, properties(n) AS props"
+    ).result_set
+    cards: list[dict[str, Any]] = []
+    for eid, raw_props in rows:
+        if not eid or not _is_visible_to_caller(
+            str(eid), visibility=visibility, vis_set=vis_set
+        ):
+            continue
+        props = dict(raw_props or {})
+        parsed = decode_json_prop(props.get("driftHealthCards"), []) or []
+        if isinstance(parsed, list):
+            for card in parsed:
+                if isinstance(card, Mapping):
+                    cards.append(dict(card))
+    cards.sort(
+        key=lambda c: (str(c.get("detected_at") or ""), str(c.get("id") or "")),
+        reverse=True,
+    )
+    return cards
 
 
 # ── Reconciliation actions (reversible) ──────────────────────────────────────
@@ -1404,20 +2005,25 @@ __all__ = [
     "DRIFT_ACTION_PROPS",
     "canonical_binding_from_props",
     "canonical_system_display",
+    "classify_signal_against_official",
     "dismiss_drift",
     "encode_official_state",
     "evaluate_entity_drift",
     "fetch_entity_signals",
+    "list_drift_health_cards",
     "list_drift_queue",
     "perform_drift_writeback",
     "read_visible_drift_state",
     "register_canonical_system",
+    "register_semantic_triage",
     "register_writeback_adapter",
     "registered_canonical_systems",
     "reset_canonical_systems",
+    "reset_semantic_triage",
     "reset_writeback_adapters",
     "restore_drift",
     "set_drift_snooze",
     "unregister_canonical_system",
+    "unregister_semantic_triage",
     "unregister_writeback_adapter",
 ]

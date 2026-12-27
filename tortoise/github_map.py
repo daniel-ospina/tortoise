@@ -260,15 +260,67 @@ def _item_state(n: dict, *, kind: str) -> dict:
 def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
                     routed_role: str = "product-implementer",
                     routed_product: str = "", complexity: str = "standard",
-                    ux_rating: str = "") -> dict | None:
+                    ux_rating: str = "",
+                    synced_at: str | None = None) -> dict | None:
     """Map a GitHub issue → pm:issue WorkItem Object (ObjectRegistered).
 
+    Stamps the provider-agnostic canonical drift binding (``canonicalSystem``,
+    ``externalId``, ``lastSyncedAt``, ``officialState``, ``propertyAuthority``,
+    ``canonicalFieldSchema``) so ``/v1/sense-making/drift`` has live writers.
     Returns None for title/number-less issues (callers skip those).
     """
     n = _norm_issue(issue)
     if not n["title"] or not n["number"]:
         return None
-    return {
+    from tortoise.canonical_schema import build_canonical_props
+
+    ext_id = external_id(repo, n["number"])
+    sync_ts = synced_at or n["updated_at"] or n["created_at"] or None
+    fields = [
+        {
+            "field_id": "github.issue.state",
+            "label": "state",
+            "value": n["state"],
+            "value_type": "string",
+            "canonical_property": "status",
+        },
+        {
+            "field_id": "github.issue.title",
+            "label": "title",
+            "value": n["title"],
+            "value_type": "string",
+            "canonical_property": "title",
+        },
+        {
+            "field_id": "github.issue.labels",
+            "label": "labels",
+            "value": n["labels"],
+            "value_type": "list",
+            "canonical_property": "labels",
+        },
+        {
+            "field_id": "github.issue.assignees",
+            "label": "assignees",
+            "value": n["assignees"],
+            "value_type": "list",
+            "canonical_property": "assignees",
+        },
+        {
+            "field_id": "github.issue.updated_at",
+            "label": "updated_at",
+            "value": n["updated_at"],
+            "value_type": "timestamp",
+            "canonical_property": "updatedAt",
+        },
+    ]
+    official = {
+        "status": n["state"],
+        "title": n["title"],
+        "repo": repo,
+        "number": n["number"],
+        "updatedAt": n["updated_at"],
+    }
+    out = {
         "type": "ObjectRegistered",
         "id": f"github-issue-{repo}-{n['number']}",
         "name": f"{repo}#{n['number']}",
@@ -284,6 +336,15 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
         "complexity": complexity,
         "ux_rating": ux_rating,
     }
+    out.update(build_canonical_props(
+        None,
+        fields,
+        system="github",
+        external_id=ext_id,
+        synced_at=sync_ts,
+        official_state=official,
+    ))
+    return out
 
 
 # ── Events ─────────────────────────────────────────────────────────
