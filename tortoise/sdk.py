@@ -26511,13 +26511,16 @@ class TortoiseSDK:
                 )
                 _provenance_conflict = False
 
-                def _collect_incoming_prov(node: Mapping) -> dict:
+                def _collect_incoming_prov(node: Mapping, depth: int = 0) -> dict:
                     found: dict = {}
                     # Deeper nested props first; explicit outer keys win
-                    # (same precedence as _coerce_props flattening).
-                    for _k, _v in node.items():
-                        if _k == "props" and isinstance(_v, Mapping):
-                            found.update(_collect_incoming_prov(_v))
+                    # (same precedence as _coerce_props flattening). Only one
+                    # remaining nested props level is applied by the writer.
+                    if depth < 1:
+                        for _k, _v in node.items():
+                            if _k == "props" and isinstance(_v, Mapping):
+                                found.update(
+                                    _collect_incoming_prov(_v, depth + 1))
                     for _k, _v in node.items():
                         if _k in _prov_keys:
                             found[_k] = _v
@@ -50805,7 +50808,7 @@ class TortoiseSDK:
                     _existing_val = point.get(_sk)
                     if ((_has_inc or _existing_val not in (None, ""))
                             and str(_existing_val or "")
-                            != str(_inc_val if _has_inc else "")):
+                            != str((_inc_val or "") if _has_inc else "")):
                         _stamp_batch = False
                         break
             if _stamp_batch:
