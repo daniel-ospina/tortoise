@@ -21224,6 +21224,34 @@ class TortoiseSDK:
                             label=label,
                             key=nid,
                         )
+                        if props is None and label == "Event":
+                            # Event is keyed on `id`, with `event_id` as a
+                            # mirrored alias (#15734); a dual-key Event can be
+                            # addressed by its eventId, which the row read only
+                            # matches on node_key otherwise (#17483).
+                            cur.execute(
+                                "SELECT node_key, id, event_id FROM public.event "
+                                "WHERE org_id = %s AND graph_id = %s "
+                                "AND (node_key = %s OR id = %s OR event_id = %s) LIMIT 1",
+                                (org_id, graph_id, nid, nid, nid),
+                            )
+                            _erow = cur.fetchone()
+                            if _erow and _erow[0]:
+                                props = record_serve.read_node(
+                                    conn,
+                                    org_id=org_id,
+                                    graph_id=graph_id,
+                                    label="Event",
+                                    key=_erow[0],
+                                )
+                                if isinstance(props, dict) and props:
+                                    props = dict(props)
+                                    _canon = _erow[1] or _erow[0]
+                                    props.setdefault("id", _canon)
+                                    if _erow[2]:
+                                        props.setdefault("eventId", _erow[2])
+                                    else:
+                                        props.setdefault("eventId", _canon)
                         if props is None and label == "Source":
                             from .source_identity import normalize_source_url
                             _url_keys = list(dict.fromkeys(
@@ -21591,6 +21619,285 @@ class TortoiseSDK:
                 if lbl in label_set:
                     found[(lbl, nid)] = props
         return found
+
+    def _selected_in_count_in_record(self, event_id: str, *, aliases=()) -> int:
+        """Count currently-live ``selectedIn`` edges into *event_id* from the truth store.
+
+        The record-side twin of ``decision_lifecycle.selected_count`` for a cold
+        Event whose decision-state guard must still see its selections (#17483).
+        A dual-key Event may be addressed by either its ``id`` or ``eventId``, so
+        the edge count matches every alias (#17483 review).
+        """
+        if not isinstance(event_id, str) or not event_id:
+            return 0
+        alias_set = {a for a in (event_id, *aliases)
+                     if isinstance(a, str) and a}
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT coalesce(id, event_id), event_id FROM public.event "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND (node_key = ANY(%s) OR id = ANY(%s) OR event_id = ANY(%s)) "
+                    "LIMIT 1",
+                    (org_id, graph_id, list(alias_set), list(alias_set),
+                     list(alias_set)),
+                )
+                erow = cur.fetchone()
+                if erow:
+                    vals = erow.values() if isinstance(erow, Mapping) else erow
+                    for val in vals:
+                        if isinstance(val, str) and val:
+                            alias_set.add(val)
+                total = 0
+                for aid in sorted(alias_set):
+                    cur.execute(
+                        "SELECT count(DISTINCT src_key) FROM public.relation "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND rel_type = 'selectedIn' AND tgt_label = 'Event' "
+                        "AND tgt_key = %s",
+                        (org_id, graph_id, aid),
+                    )
+                    row = cur.fetchone()
+                    if row is not None:
+                        total += int((row[0] if not isinstance(row, Mapping)
+                                      else next(iter(row.values()), 0)) or 0)
+            return total
+        if (not getattr(self, "_event_log_path", None)
+                or not self._has_unprojected_jsonl_writes()):
+            return 0
+        # Ordered fold: a creation is idempotent on its (src, tgt) key, a delete
+        # removes it, a repoint moves it (successor parsed from `<old>-><new>:`),
+        # and a node delete drops every incident edge.
+        edges: dict[tuple[str, str], bool] = {}
+        for raw_bytes in self._iter_journal_lines():
+            if (b"selectedIn" not in raw_bytes
+                    and b"EntityMutated" not in raw_bytes
+                    and b"PointsMerged" not in raw_bytes):
+                continue
+            try:
+                ev = _json.loads(raw_bytes.strip())
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            if not isinstance(ev, dict):
+                continue
+            etype = ev.get("type")
+            if etype == "DirectEdgeCreated" and ev.get("edge_type") == "selectedIn":
+                src, tgt = ev.get("src"), ev.get("tgt")
+                _tlbl = ev.get("target_label")
+                if (isinstance(src, str) and src and tgt in alias_set
+                        and _tlbl in (None, "Event")):
+                    edges[(src, tgt)] = True
+            elif etype == "DirectEdgeDeleted" and ev.get("edge_type") == "selectedIn":
+                for key in ((ev.get("src"), ev.get("tgt")),
+                            (ev.get("old_src"), ev.get("old_tgt"))):
+                    if isinstance(key[0], str) and isinstance(key[1], str):
+                        edges.pop(key, None)
+            elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == "selectedIn":
+                src, tgt = ev.get("src"), ev.get("tgt")
+                old_id = new_id = None
+                desc = str(ev.get("id") or "")
+                if "->" in desc:
+                    left, right = desc.split("->", 1)
+                    old_id = left or None
+                    new_id = right.split(":", 1)[0] or None
+                old_src, old_tgt = ev.get("old_src"), ev.get("old_tgt")
+                if ev.get("delete_only"):
+                    for key in ((src, tgt), (old_src, old_tgt),
+                                (old_id, new_id), (new_id, old_id)):
+                        if isinstance(key[0], str) and isinstance(key[1], str):
+                            edges.pop(key, None)
+                    continue
+                if isinstance(old_src, str) and isinstance(old_tgt, str):
+                    edges.pop((old_src, old_tgt), None)
+                elif old_id:
+                    for key in [k for k in edges if old_id in k]:
+                        edges.pop(key, None)
+                nsrc, ntgt = src, tgt
+                if (isinstance(src, str) and isinstance(tgt, str)
+                        and old_id and new_id):
+                    if src == old_id:
+                        nsrc = new_id
+                    elif tgt == old_id:
+                        ntgt = new_id
+                _tlbl = ev.get("target_label")
+                if (isinstance(nsrc, str) and isinstance(ntgt, str)
+                        and ntgt in alias_set
+                        and _tlbl in (None, "Event")):
+                    edges[(nsrc, ntgt)] = True
+            elif etype == "PointsMerged":
+                raw_merge_ids = None
+                if isinstance(ev.get("point"), dict):
+                    raw_merge_ids = ev["point"].get("merge_ids")
+                if raw_merge_ids is None:
+                    raw_merge_ids = ev.get("merge_ids")
+                if isinstance(raw_merge_ids, str):
+                    raw_merge_ids = [raw_merge_ids]
+                if isinstance(raw_merge_ids, (list, tuple, set)):
+                    merged_ids = {
+                        mid for mid in raw_merge_ids if isinstance(mid, str)
+                    }
+                    for key in [k for k in edges
+                                if k[0] in merged_ids or k[1] in merged_ids]:
+                        edges.pop(key, None)
+            elif (etype == "EntityMutated" and ev.get("op") == "delete"
+                    and ev.get("cache_tier") != "record_only"):
+                did = ev.get("id")
+                if isinstance(did, str):
+                    for key in [k for k in edges if did in k]:
+                        edges.pop(key, None)
+        return len(edges)
+
+    def _record_incident_edges(self, node_id: str, props: dict | None = None,
+                               *, label: str | None = None) -> list[dict]:
+        """Edges incident to a cold node, in the ``{type, from, to}`` preview shape (#17483)."""
+        props = props if isinstance(props, dict) else {}
+        alias_set = {
+            a for a in (node_id, props.get("id"), props.get("eventId"))
+            if isinstance(a, str) and a
+        }
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                if label:
+                    cur.execute(
+                        "SELECT DISTINCT rel_type, src_key, tgt_key FROM public.relation "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND rel_type NOT IN ('HAS_KIND', 'HAS_GENRE') "
+                        "AND ((src_label = %s AND src_key = ANY(%s)) "
+                        "OR (tgt_label = %s AND tgt_key = ANY(%s))) "
+                        "ORDER BY rel_type, src_key, tgt_key",
+                        (org_id, graph_id, label, list(alias_set),
+                         label, list(alias_set)),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT DISTINCT rel_type, src_key, tgt_key FROM public.relation "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND rel_type NOT IN ('HAS_KIND', 'HAS_GENRE') "
+                        "AND (src_key = ANY(%s) OR tgt_key = ANY(%s)) "
+                        "ORDER BY rel_type, src_key, tgt_key",
+                        (org_id, graph_id, list(alias_set), list(alias_set)),
+                    )
+                rows = cur.fetchall()
+            out: list[dict] = []
+            for row in rows:
+                vals = list(row.values()) if isinstance(row, Mapping) else list(row)
+                if (len(vals) >= 3
+                        and vals[0] not in ("HAS_KIND", "HAS_GENRE")):
+                    out.append({"type": vals[0], "from": vals[1], "to": vals[2]})
+            return out
+        if not getattr(self, "_event_log_path", None):
+            return []
+        edges: dict[tuple[str, str, str], dict] = {}
+        for raw_bytes in self._iter_journal_lines():
+            if (b"DirectEdge" not in raw_bytes
+                    and b"EntityMutated" not in raw_bytes
+                    and b"EntityLinked" not in raw_bytes
+                    and b"EntityTagged" not in raw_bytes
+                    and b"EntityUntagged" not in raw_bytes):
+                continue
+            try:
+                ev = _json.loads(raw_bytes.strip())
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            if not isinstance(ev, dict):
+                continue
+            etype = ev.get("type")
+            if etype == "DirectEdgeCreated":
+                etype_s, src, tgt = ev.get("edge_type"), ev.get("src"), ev.get("tgt")
+                if all(isinstance(x, str) and x for x in (etype_s, src, tgt)):
+                    edges[(etype_s, src, tgt)] = {
+                        "type": etype_s, "from": src, "to": tgt,
+                        "src_label": ev.get("source_label"),
+                        "tgt_label": ev.get("target_label")}
+            elif etype == "DirectEdgeDeleted":
+                etype_s = ev.get("edge_type")
+                for src, tgt in ((ev.get("src"), ev.get("tgt")),
+                                 (ev.get("old_src"), ev.get("old_tgt"))):
+                    edges.pop((etype_s, src, tgt), None)
+            elif etype == "DirectEdgeRepoint":
+                etype_s = ev.get("edge_type")
+                if not isinstance(etype_s, str):
+                    continue
+                src, tgt = ev.get("src"), ev.get("tgt")
+                old_id = new_id = None
+                desc = str(ev.get("id") or "")
+                if "->" in desc:
+                    left, right = desc.split("->", 1)
+                    old_id = left or None
+                    new_id = right.split(":", 1)[0] or None
+                old_src, old_tgt = ev.get("old_src"), ev.get("old_tgt")
+                if ev.get("delete_only"):
+                    for es, et in ((old_src, old_tgt), (src, tgt),
+                                   (old_id, new_id), (new_id, old_id)):
+                        edges.pop((etype_s, es, et), None)
+                    continue
+                if isinstance(old_src, str) and isinstance(old_tgt, str):
+                    edges.pop((etype_s, old_src, old_tgt), None)
+                elif old_id:
+                    for key in [k for k in edges if k[0] == etype_s
+                                and old_id in (k[1], k[2])]:
+                        edges.pop(key, None)
+                nsrc, ntgt = src, tgt
+                if (isinstance(src, str) and isinstance(tgt, str)
+                        and old_id and new_id):
+                    if src == old_id:
+                        nsrc = new_id
+                    elif tgt == old_id:
+                        ntgt = new_id
+                if all(isinstance(x, str) and x for x in (nsrc, ntgt)):
+                    edges[(etype_s, nsrc, ntgt)] = {
+                        "type": etype_s, "from": nsrc, "to": ntgt,
+                        "src_label": ev.get("source_label"),
+                        "tgt_label": ev.get("target_label")}
+            elif etype == "EntityLinked":
+                etype_s = ev.get("edge_type") or ev.get("type_of_edge")
+                src = ev.get("source_id") or ev.get("source")
+                tgt = ev.get("target_id") or ev.get("target")
+                if all(isinstance(x, str) and x for x in (etype_s, src, tgt)):
+                    key = (etype_s, src, tgt)
+                    if ev.get("op") == "unlink":
+                        edges.pop(key, None)
+                    elif ev.get("op") in (None, "link"):
+                        edges[key] = {
+                            "type": etype_s, "from": src, "to": tgt,
+                            "src_label": ev.get("source_label"),
+                            "tgt_label": ev.get("target_label")}
+            elif etype == "EntityTagged":
+                src = ev.get("entity_id")
+                tgt = ev.get("concept_id")
+                if isinstance(src, str) and src and isinstance(tgt, str) and tgt:
+                    edges[("TAGGED", src, tgt)] = {
+                        "type": "TAGGED", "from": src, "to": tgt,
+                        "src_label": ev.get("entity_label"),
+                        "tgt_label": "Concept"}
+            elif etype == "EntityUntagged":
+                src = ev.get("entity_id")
+                tgt = ev.get("concept_id")
+                if isinstance(src, str) and isinstance(tgt, str):
+                    edges.pop(("TAGGED", src, tgt), None)
+            elif (etype == "EntityMutated" and ev.get("op") == "delete"
+                    and ev.get("cache_tier") != "record_only"):
+                did = ev.get("id")
+                if isinstance(did, str):
+                    for key in [k for k in edges if did in (k[1], k[2])]:
+                        edges.pop(key, None)
+        out: list[dict] = []
+        for e in edges.values():
+            src_ok = (
+                e["from"] in alias_set
+                and (not label or e.get("src_label") in (None, label))
+            )
+            tgt_ok = (
+                e["to"] in alias_set
+                and (not label or e.get("tgt_label") in (None, label))
+            )
+            if (src_ok or tgt_ok) and e["type"] not in ("HAS_KIND", "HAS_GENRE"):
+                out.append({"type": e["type"], "from": e["from"], "to": e["to"]})
+        return out
 
     def _resolve_record_dedup_hit(
         self,
@@ -32451,9 +32758,22 @@ class TortoiseSDK:
         from .ep_visibility import require_action
 
         require_action("can_delete")
+        self.last_choice_set_receipt = None
         resolved = self._get_proj()._resolve_entity(
             id, by_id=True, by_eventId=True, by_url=True)
+        _resolved_from_cache = bool(resolved)
+        if not resolved and (self._pg_record_scope() is not None
+                             or self._has_unprojected_jsonl_writes()):
+            # A cold (evicted / fold-denied) node is the record's row; deleting
+            # it must not report "not found" while the truth store holds it.
+            resolved = self._resolve_entity_in_record(id)
         if not resolved:
+            return False
+        if not _resolved_from_cache and resolved[0]["label"] == "Point":
+            # A cold Point is excluded from the tombstone path (the Point
+            # branch's subscriber/GC/dirty contract needs the cache node), so
+            # do not run the choice-set cascade for a delete that will report
+            # False (#17483).
             return False
         # ── #15195: the CHOICE-SET cascade, BEFORE the delete ──────────────
         # ⛔ A hard-deleted member folds as a RETIREMENT in EVERY set it was in
@@ -32495,7 +32815,45 @@ class TortoiseSDK:
                 _logger.info("delete %r: choice sets — %s", id, _cascade_receipt)
         if resolved[0]["label"] == "Point":
             return self._delete_point(id)
-        return self._delete_entity__svc(id)
+        if self._delete_entity__svc(id):
+            return True
+        return self._delete_cold_record_node(id)
+
+    def _delete_cold_record_node(self, id_val: str, *,
+                                 label: str | None = None) -> bool:
+        """Hard-delete a node the derived cache does not hold (#17483).
+
+        A cold node lives only in the truth store; its deletion is an
+        ``EntityMutated op=delete`` record (the same record the cache arm
+        journals after its DETACH DELETE) and must confirm before reporting
+        success. Returns False when the truth store holds no such node.
+        ⛔ Points are EXCLUDED: the Point branch carries a subscriber/GC/dirty
+        contract (`PointRetracted`, orphan-tag GC, neighbour dirty marking) that a
+        bare tombstone would skip, so a cold Point keeps the pre-existing
+        not-found answer rather than a false success.
+        """
+        if label == "Point" or (
+                self._pg_record_scope() is None
+                and not self._has_unprojected_jsonl_writes()):
+            return False
+        hits = self._lookup_entity_for_update_in_record(id_val)
+        if label is not None:
+            hits = [h for h in hits if h[0] == label]
+        if any(h[0] == "Point" for h in hits):
+            return False
+        if not hits:
+            return False
+        deleted = False
+        for lbl, jid, _props in hits:
+            ok = self._journal_entity_mutation(lbl, jid, "delete")
+            if ok is not True:
+                from .live_write import raise_write_not_landed
+
+                raise_write_not_landed(
+                    jid, getattr(self._get_proj(), "graph_name", None),
+                    [], operation="delete_knowledge")
+            deleted = True
+        return deleted
 
     # ── Phase 2.2 (#4282) — the four merges INTO the approved 40 ──────────
     #
@@ -76800,6 +77158,35 @@ class TortoiseSDK:
             # journal-less (`_ce_committed is not True`), and skips FalkorDB
             # `proj.apply` + post-fold graph edges.
             if _ce_cache_denial is not None:
+                # #17483: a status-less decision Event cannot be created as a
+                # record-only success (its default lifecycle state would never
+                # be served and #15940 record serving is not here yet). Reject
+                # BEFORE any record emit so the caller never receives a
+                # half-landed decision id; an explicit status keeps the #16385
+                # record-first success path (disclosed by #17500).
+                from .lifecycle_vocabulary import names_a_decision
+                # The denial path journals only (JSON serialises a str subclass
+                # by its CONTENT), so status presence must use the content
+                # rendering, not a str()-only alias (#17483 review).
+                _ce_has_status = any(
+                    isinstance(k, str) and str.__str__(k) == "status"
+                    and isinstance(v, str) and str.__str__(v).strip()
+                    for k, v in props.items()
+                )
+                # Read the kind through the CONTENT rendering of every key: a
+                # str-subclass key that hashes differently from "eventKind" is
+                # invisible to props.get() yet json.dumps writes its content
+                # after the plain key and wins last-wins on replay.
+                _ce_is_decision = any(
+                    names_a_decision(str.__str__(v))
+                    for k, v in props.items()
+                    if isinstance(k, str)
+                    and str.__str__(k) in ("eventKind", "event_kind")
+                    and isinstance(v, str)
+                )
+                if (label == "Event" and _ce_is_decision
+                        and not _ce_has_status):
+                    _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                 _ce_ws: list = []
                 _ce_will_emit = (
                     label == "Event"
@@ -79408,16 +79795,31 @@ class TortoiseSDK:
                 stored_event_lifecycle,
             )
             _stored = stored_event_lifecycle(proj.g, id_val)
-            if _stored is None:
-                _ev_rec = _ue_record_rows(True).get(":Event")
-                if _ev_rec is not None:
-                    _stored = {
-                        "endedAt": _ev_rec.get("endedAt"),
-                        "eventKind": _ev_rec.get("eventKind"),
-                        "status": _ev_rec.get("status"),
-                    }
+            _record_event = None
+            if (self._pg_record_scope() is not None
+                    or self._has_unprojected_jsonl_writes()):
+                # The record/journal is authoritative for BOTH the lifecycle
+                # fields AND the selectedIn count: a cached Event row can be
+                # stale while its edge or status is record-only (#17483).
+                _record_event = self._lookup_nodes_by_label_in_record(
+                    [id_val], labels=("Event",),
+                ).get(("Event", id_val))
+            if _record_event is None and _stored is None:
+                _record_event = _ue_record_rows(True).get(":Event")
+            if _record_event is not None:
+                _stored = {
+                    "endedAt": _record_event.get("endedAt"),
+                    "eventKind": _record_event.get("eventKind"),
+                    "status": _record_event.get("status"),
+                }
             if _stored is not None:
                 _sel_count = _selected_count(proj.g, id_val)
+                if _record_event is not None:
+                    _sel_count = self._selected_in_count_in_record(
+                        id_val,
+                        aliases=(_record_event.get("id"),
+                                 _record_event.get("eventId")),
+                    )
                 if _sel_count == 0:
                     from .lifecycle_vocabulary import names_a_decision
                     _ev_kind = _stored.get("eventKind")
@@ -80103,6 +80505,8 @@ class TortoiseSDK:
                 # the per-label loop cannot re-write it — and, on a sibling
                 # arm, cannot journal a second `restatus` against a label this
                 # node cannot replay as.
+                # A cold/evicted Point (`_rec_pt_for_lifecycle`) has no cache row
+                # to SET, so the record-first journal arm is the only write.
                 if _ue_cache_denial is not None:
                     for _lifecycle_id in _lifecycle_ids:
                         _restatus_committed = self._journal_entity_mutation(
@@ -82080,7 +82484,7 @@ class TortoiseSDK:
                     # Read prior TAGGED rows BEFORE committing entity mutations
                     # so a transient record read error aborts cleanly pre-commit.
                     _ev_prior: set[str] = set()
-                    if isinstance(_ev_tags, (list, tuple)):
+                    if _has_tags_prop and isinstance(_ev_tags, (list, tuple)):
                         _ev_prior = self._read_prior_tag_cids(
                             proj, _tlbl, _tjid, fallback_tags=_tbase.get("tags"),
                         )
@@ -82266,7 +82670,7 @@ class TortoiseSDK:
                                     [], operation="update_entity",
                                 )
                         _ev_applied_props = _ev_lp
-                    if isinstance(_ev_tags, (list, tuple)):
+                    if _has_tags_prop and isinstance(_ev_tags, (list, tuple)):
                         _ev_sync = self._plan_entity_tag_sync(
                             _ev_tags, concept_map=_ev_cmap, prior_cids=_ev_prior,
                         )
@@ -82317,7 +82721,7 @@ class TortoiseSDK:
                 else:
                     _preview_merged[_pk] = _pv
             return _preview_merged
-        elif _evicted_updated:
+        elif _evicted_updated or _ue_point_status_updated is not None:
             if (_evited_landed
                     and _deferred_graph_cache_applies.get() is None):
                 _ev_dirty_ids = self._belief_point_ids(_evited_landed)
@@ -82327,9 +82731,20 @@ class TortoiseSDK:
                     # ep_dirty on; advance the epoch without a dirty-root zombie.
                     self._advance_ep_version()
             from .ep_visibility import strip_internal_ep_props
-            return self._get_entity(post_write_id) or (
-                strip_internal_ep_props(_evicted_result) if _evicted_result else {}
-            )
+            _out_ue = (strip_internal_ep_props(_evicted_result)
+                       if _evicted_result else
+                       (self._get_entity(post_write_id) or {}))
+            if _ue_point_status_updated is not None:
+                if not _out_ue:
+                    _rec_pt_only = self._lookup_nodes_in_record(
+                        [id_val], labels=("Point",),
+                    ).get(id_val)
+                    _out_ue = (dict(_rec_pt_only[1])
+                               if _rec_pt_only is not None else {"id": id_val})
+                    _out_ue.setdefault("id", id_val)
+                _out_ue["status"] = _ue_point_status_updated
+            if _out_ue:
+                return _out_ue
         elif _props_base or (_has_tags_prop and not tag_target_found):
             # A read by URL can find an unrelated Source even though the
             # guarded write found no target. Never acknowledge that as a hit.
