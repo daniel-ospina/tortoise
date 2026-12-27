@@ -4631,6 +4631,44 @@ async def post_clarify_batch_accept(
                                 break
                             cur = nxt
 
+                    from .entity_resolver import (
+                        _collect_candidate_incident_edges,
+                    )
+
+                    cand_label = next((
+                        label for label in ("Object", "Subject")
+                        if g.ro_query(
+                            f"MATCH (n:{label} {{id:$id}}) RETURN 1",
+                            params={"id": cand_id},
+                        ).result_set
+                    ), "")
+                    if cand_label:
+                        for edge in _collect_candidate_incident_edges(
+                            g, cand_label, cand_id, surv_id
+                        ):
+                            peer_id = str(edge.get("peer_id") or "")
+                            if not peer_id:
+                                continue
+                            peer_prop = str(edge.get("peer_id_prop") or "")
+                            peer_label = str(edge.get("peer_label") or "")
+                            if (peer_prop and peer_prop != "id"
+                                    and peer_prop.isidentifier()
+                                    and peer_label.isidentifier()):
+                                prows = g.ro_query(
+                                    f"MATCH (n:{peer_label} "
+                                    f"{{{peer_prop}: $v}}) "
+                                    "RETURN coalesce(n.id, n.eventId, n.url) "
+                                    "LIMIT 1",
+                                    params={"v": peer_id},
+                                ).result_set
+                                if prows and prows[0] and prows[0][0]:
+                                    peer_id = str(prows[0][0])
+                            if not _admit_node(visibility, peer_id):
+                                raise SenseMakingNotFoundError(
+                                    "Entity not found")
+                            _require_promote_capability(
+                                scoped_org, capabilities, peer_id)
+
         target_ids = [it["id"] for it in target_items]
         if target_ids:
             res = batch_accept_clarify_items(
