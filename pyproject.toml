@@ -124,9 +124,10 @@ dependencies = [
     "beautifulsoup4>=4.12",
     # ── messy-format reading (#17486) ───────────────────────────────────────
     # python-calamine (MIT) is a Rust-backed reader for the legacy/OpenDocument
-    # spreadsheets openpyxl cannot read (.xls/.xlsm/.xlsb/.ods). `xlrd` covers
-    # only .xls, `odfpy` only .ods, and neither reads .xlsb; calamine covers all
-    # four in one ~1 MB wheel with no Python deps.
+    # spreadsheets openpyxl cannot read (.xls/.xlsb/.ods). `xlrd` covers only
+    # .xls, `odfpy` only .ods, and neither reads .xlsb; calamine covers those
+    # three in one ~1 MB wheel with no Python deps. `.xlsm` stays on openpyxl so
+    # its formula counts remain measurable.
     #
     # webvtt-py (MIT, pure Python) parses WEBVTT and SRT meeting transcripts
     # with cue timestamps and voice spans instead of stripping timing metadata.

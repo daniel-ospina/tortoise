@@ -240,7 +240,11 @@ export function DocumentUpload({
             aria-label="Target graph"
             value={targetGraphId}
             disabled={busy}
-            onChange={(e) => setTargetGraphId(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value
+              uploadTargetRef.current = { orgId, graphId: next }
+              setTargetGraphId(next)
+            }}
           >
             <option value="default">Default graph</option>
             {graphChoices.map((g) => {

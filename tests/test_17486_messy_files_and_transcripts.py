@@ -455,6 +455,23 @@ def test_rest_upload_door_files_the_document_and_returns_named_refusals(rest_cli
     assert smuggled.json()["detail"]["error_code"] == "INVALID_DOCUMENT_BODY"
 
 
+def test_upload_still_returns_its_receipt_when_metering_audit_fails(rest_client, monkeypatch):
+    tc = rest_client
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("audit store down")
+
+    monkeypatch.setattr(ha, "_async_audit", boom)
+    res = tc.post(
+        f"/v1/graphs/{GRAPH_ID}/documents",
+        json={"filename": "meeting.vtt", "content_base64": _b64(VTT)},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "extracted" and body["points"] > 0, body
+    assert body["target_graph_id"] == GRAPH_ID
+
+
 def test_rest_slow_upload_returns_a_pollable_job_and_completes(rest_client, monkeypatch):
     import tortoise.sdk as sdk_mod
 

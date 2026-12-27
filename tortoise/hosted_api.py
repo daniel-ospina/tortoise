@@ -44753,6 +44753,15 @@ def _prune_document_upload_jobs() -> None:
     """Drop finished upload jobs past TTL (and bound the completed backlog)."""
     now = time.monotonic()
     for jid, job in list(_DOCUMENT_UPLOAD_JOBS.items()):
+        created = float(job.get("created_at") or now)
+        if job.get("status") == "started" and now - created > _DOCUMENT_UPLOAD_JOB_TTL_S:
+            # A cancelled/lost task must not leave a permanently pending job.
+            job.update(
+                status="failed", http_status=500,
+                detail={"error_code": "DOCUMENT_INGEST_FAILED",
+                        "message": "the upload job was lost before completing — retry"},
+                finished_at=now,
+            )
         if (job.get("status") != "started"
                 and now - float(job.get("finished_at") or now) > _DOCUMENT_UPLOAD_JOB_TTL_S):
             _DOCUMENT_UPLOAD_JOBS.pop(jid, None)
