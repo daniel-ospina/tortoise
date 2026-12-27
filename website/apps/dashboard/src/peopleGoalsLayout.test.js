@@ -63,15 +63,18 @@ test('layoutPeopleGoalsGraph arranges 3 L->R lanes, anchors Unowned gap node, si
   })
   assert.equal(noGap.nodes.some((n) => n.id === '__unowned__'), false)
 
-  // A 3-goal hasPart chain stays clamped to the 3 lanes with routed intra-lane edges and unclipped width
-  // Verify depth precedes barycenter/title in BOTH input permutations.
+  // A 3-goal hasPart chain stays clamped to the 3 lanes with routed intra-lane edges and unclipped width.
+  // Each permutation is independently discriminating: an anchor goal d0 pulls d3 to a lower barycenter
+  // than d2 so removing the lane-2 depth comparator fails even on the mid-first ordering.
   const goalOrders = [
     [
+      { id: 'd0', title: 'Anchor Goal' },
       { id: 'd1', title: 'Top Goal' },
       { id: 'd2', title: 'Z-Mid Goal' },
       { id: 'd3', title: 'A-Leaf Goal' },
     ],
     [
+      { id: 'd0', title: 'Anchor Goal' },
       { id: 'd1', title: 'Top Goal' },
       { id: 'd3', title: 'A-Leaf Goal' },
       { id: 'd2', title: 'Z-Mid Goal' },
@@ -79,10 +82,17 @@ test('layoutPeopleGoalsGraph arranges 3 L->R lanes, anchors Unowned gap node, si
   ]
   for (const goalList of goalOrders) {
     const deep = layoutPeopleGoalsGraph({
-      people: [{ id: 'p1', title: 'Alice' }],
+      people: [
+        { id: 'p0', title: 'Aaron' },
+        { id: 'p1', title: 'Zoe' },
+      ],
       goals: goalList,
-      ownershipEdges: [{ id: 'oe1', from_id: 'p1', to_id: 'd1', predicate: 'ownedBy' }],
+      ownershipEdges: [
+        { id: 'oe0', from_id: 'p0', to_id: 'd0', predicate: 'ownedBy' },
+        { id: 'oe1', from_id: 'p1', to_id: 'd1', predicate: 'ownedBy' },
+      ],
       goalEdges: [
+        { id: 'de0', from_id: 'd0', to_id: 'd3', predicate: 'hasPart' },
         { id: 'de1', from_id: 'd1', to_id: 'd2', predicate: 'hasPart' },
         { id: 'de2', from_id: 'd2', to_id: 'd3', predicate: 'hasPart' },
       ],
@@ -97,6 +107,28 @@ test('layoutPeopleGoalsGraph arranges 3 L->R lanes, anchors Unowned gap node, si
     assert.ok(intra && typeof intra.d === 'string' && intra.d.length > 0, 'Intra-lane link must render')
     assert.ok(deep.nodes.every((n) => n.x + n.w <= deep.width), 'No node may overflow the layout width')
     assert.ok(deep.edges.every((e) => typeof e.pillX !== 'number' || e.pillX + 16 <= deep.width), 'Edge labels must fit inside the layout width')
+  }
+
+  // R4 P2-1: 7-goal hasPart chain in reversed input order must preserve true depth ordering beyond depth 4.
+  const chain7 = layoutPeopleGoalsGraph({
+    people: [{ id: 'p1', title: 'Alice' }],
+    goals: [
+      { id: 'g0', title: 'G0' },
+      { id: 'g6', title: 'G6' },
+      { id: 'g5', title: 'G5' },
+      { id: 'g4', title: 'G4' },
+      { id: 'g3', title: 'G3' },
+      { id: 'g2', title: 'G2' },
+      { id: 'g1', title: 'G1' },
+    ],
+    ownershipEdges: [{ id: 'ce0', from_id: 'p1', to_id: 'g0', predicate: 'ownedBy' }],
+    goalEdges: [0, 1, 2, 3, 4, 5].map((i) => ({
+      id: `ch${i}`, from_id: `g${i}`, to_id: `g${i + 1}`, predicate: 'hasPart',
+    })),
+  })
+  const c7ById = new Map(chain7.nodes.map((n) => [n.id, n]))
+  for (let i = 1; i < 6; i += 1) {
+    assert.ok(c7ById.get(`g${i}`).y < c7ById.get(`g${i + 1}`).y, `g${i} must sit above g${i + 1} in reversed 7-goal chain`)
   }
 
   // P2-5: <720px mobile override for .sm-branch-columns must follow its base two-column declaration
@@ -137,6 +169,20 @@ test('layoutGoalMindMapOrg creates top-down tidy org-chart, preserves multi-pare
     assert.ok(layout.edges.some((e) => e.id === id), `Edge ${id} must remain represented`)
   }
   assert.ok(layout.edges.every((e) => typeof e.d === 'string' && e.d.length > 0), 'Every edge must carry a renderable path')
+
+  // R4 P2-2: owning both a parent goal and its sub-goal deduplicates the node while preserving all edges.
+  const dedup = layoutPersonFocusMindMap({
+    person: { id: 'p1', title: 'Alice' },
+    ownedGoals: [
+      { id: 'g1', title: 'Parent Goal', sub_goals: [{ id: 'g2', title: 'Shared Sub-Goal' }] },
+      { id: 'g2', title: 'Shared Sub-Goal', sub_goals: [] },
+    ],
+  })
+  assert.equal(dedup.nodes.length, new Set(dedup.nodes.map((n) => n.id)).size, 'Focus nodes must have unique IDs')
+  for (const key of ['p1->g1', 'p1->g2', 'g1->g2']) {
+    assert.ok(dedup.edges.some((e) => e._key === key), `Expected edge ${key}`)
+  }
+  assert.ok(dedup.edges.every((e) => typeof e.pillX !== 'number' || e.pillX + 16 <= dedup.width), 'Focus arc labels must fit inside width')
 })
 
 test('layoutPersonFocusMindMap arranges Person -> Goals -> Sub-Goals/Work + Direct Work + Delegated AI Agents L->R', () => {
@@ -168,4 +214,18 @@ test('layoutPersonFocusMindMap arranges Person -> Goals -> Sub-Goals/Work + Dire
   assert.ok(byId.get('p1').x < byId.get('ag1').x)
   assert.ok(byId.get('ag1').x < byId.get('aw1').x)
   assert.ok(layout.edges.every((e) => typeof e.d === 'string' && e.d.length > 0), 'Every edge must carry a renderable path')
+
+  // R4 P2-2: owning both a parent goal and its sub-goal deduplicates the node while preserving all edges.
+  const dedup = layoutPersonFocusMindMap({
+    person: { id: 'p1', title: 'Alice' },
+    ownedGoals: [
+      { id: 'g1', title: 'Parent Goal', sub_goals: [{ id: 'g2', title: 'Shared Sub-Goal' }] },
+      { id: 'g2', title: 'Shared Sub-Goal', sub_goals: [] },
+    ],
+  })
+  assert.equal(dedup.nodes.length, new Set(dedup.nodes.map((n) => n.id)).size, 'Focus nodes must have unique IDs')
+  for (const key of ['p1->g1', 'p1->g2', 'g1->g2']) {
+    assert.ok(dedup.edges.some((e) => e._key === key), `Expected edge ${key}`)
+  }
+  assert.ok(dedup.edges.every((e) => typeof e.pillX !== 'number' || e.pillX + 16 <= dedup.width), 'Focus arc labels must fit inside width')
 })

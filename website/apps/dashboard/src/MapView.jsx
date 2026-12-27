@@ -186,6 +186,7 @@ export function MapView({
   )
   const [peopleData, setPeopleData] = useState(null)
   const [loadingMorePeopleWork, setLoadingMorePeopleWork] = useState(false)
+  const peopleWorkMoreSeqRef = useRef(0)
   const [selectedSpineId, setSelectedSpineId] = useState(
     initialNormKind === 'spine' ? (initialRoute.id || null) : null,
   )
@@ -1817,16 +1818,22 @@ export function MapView({
     setSelectedModelKind(null)
     syncRoute('people', personId || null, resolvedGraphId)
   }, [syncRoute, resolvedGraphId])
+  useEffect(() => {
+    peopleWorkMoreSeqRef.current += 1
+    setLoadingMorePeopleWork(false)
+  }, [mode, selectedPersonId, orgId, resolvedGraphId])
   const handleLoadMoreDirectWork = useCallback(async () => {
     if (mode !== 'people' || !selectedPersonId || loadingMorePeopleWork) return
     const cur = peopleData?.direct_work_items
     if (!cur?.has_more) return
     const seq = loadSeqRef.current
+    const moreSeq = ++peopleWorkMoreSeqRef.current
+    const reqPersonId = selectedPersonId
     const existing = Array.isArray(cur.items) ? cur.items : []
     setLoadingMorePeopleWork(true)
     try {
       const nextRes = await api.getPeopleGoals({
-        personId: selectedPersonId,
+        personId: reqPersonId,
         product: routeQuery.product,
         segment: routeQuery.segment,
         owner: routeQuery.owner,
@@ -1836,9 +1843,9 @@ export function MapView({
         workLimit: 5,
         workOffset: existing.length,
       })
-      if (loadSeqRef.current !== seq) return
+      if (loadSeqRef.current !== seq || peopleWorkMoreSeqRef.current !== moreSeq) return
       setPeopleData((prev) => {
-        if (!prev || prev.mode !== 'focus') return nextRes
+        if (!prev || prev.mode !== 'focus' || prev.person?.id !== reqPersonId) return prev
         const prevItems = Array.isArray(prev.direct_work_items?.items) ? prev.direct_work_items.items : []
         const seen = new Set(prevItems.map((it) => it?.id))
         const appended = (nextRes?.direct_work_items?.items || []).filter((it) => it?.id && !seen.has(it.id))
@@ -1851,10 +1858,10 @@ export function MapView({
         }
       })
     } catch (err) {
-      if (loadSeqRef.current !== seq) return
+      if (loadSeqRef.current !== seq || peopleWorkMoreSeqRef.current !== moreSeq) return
       setActionError(err?.message || 'Could not load more direct work items.')
     } finally {
-      setLoadingMorePeopleWork(false)
+      if (peopleWorkMoreSeqRef.current === moreSeq) setLoadingMorePeopleWork(false)
     }
   }, [api, mode, selectedPersonId, loadingMorePeopleWork, peopleData, routeQuery.product, routeQuery.segment, routeQuery.owner, routeQuery.lifecycle])
   const handleMitigate = useCallback((body) => runWrite(() => api.mitigateRelation(body)), [api, runWrite])

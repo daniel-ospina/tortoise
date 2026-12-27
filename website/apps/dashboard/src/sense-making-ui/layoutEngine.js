@@ -2421,7 +2421,7 @@ export function layoutPeopleGoalsGraph({
     let changed = false
     for (const e of acyclicGoalEdges) {
       if (e.isBackEdge) continue
-      const nextD = Math.min(4, (goalDepth.get(e.flowFrom) ?? 0) + 1)
+      const nextD = (goalDepth.get(e.flowFrom) ?? 0) + 1
       if (nextD > (goalDepth.get(e.flowTo) ?? 0)) {
         goalDepth.set(e.flowTo, nextD)
         changed = true
@@ -2837,6 +2837,16 @@ export function layoutPersonFocusMindMap({
 
   const outNodes = []
   const routedEdges = []
+  const placedById = new Map()
+  const seenEdgeKeys = new Set()
+  const deferredEdges = []
+  let maxArcX = 0
+  const col1Ids = new Set([
+    person.id,
+    ...(ownedGoals || []).map((g) => g?.id),
+    ...(directWorkItems || []).map((w) => w?.id),
+    ...(delegatedAgents || []).map((a) => a?.id),
+  ].filter(Boolean))
   const leafSize = (title) => ({ w: 236, h: 68 + estimateTitleLines(title, 24) * 17 })
 
   let col1Y = PAD
@@ -2844,9 +2854,17 @@ export function layoutPersonFocusMindMap({
   const branchCenters = []
 
   const addBranch = (col1Item, children = [], edgeTone = 'cyan', edgeLabel = '') => {
+    if (!col1Item?.id || placedById.has(col1Item.id)) return
     const childStartY = col2Y
     const placedChildren = []
+    const childSeen = new Set()
     for (const ch of children) {
+      if (!ch?.id || ch.id === person.id || ch.id === col1Item.id || childSeen.has(ch.id)) continue
+      childSeen.add(ch.id)
+      if (col1Ids.has(ch.id) || placedById.has(ch.id)) {
+        deferredEdges.push({ from_id: col1Item.id, to_id: ch.id, isSubGoal: Boolean(ch.isSubGoal) })
+        continue
+      }
       const sz = ch.isSubGoal ? goalMindMapNodeSize(ch, 'Overview') : leafSize(ch.title)
       const cNode = {
         ...ch,
@@ -2858,6 +2876,7 @@ export function layoutPersonFocusMindMap({
         bottom: Math.round(col2Y + sz.h),
       }
       outNodes.push(cNode)
+      placedById.set(cNode.id, cNode)
       placedChildren.push(cNode)
       col2Y += sz.h + GAP_Y
     }
@@ -2872,11 +2891,13 @@ export function layoutPersonFocusMindMap({
       bottom: y + col1Item.h,
     }
     outNodes.push(pNode)
+    placedById.set(pNode.id, pNode)
     branchCenters.push({ node: pNode, tone: edgeTone, label: edgeLabel })
 
     for (const cNode of placedChildren) {
       const geom = elbowH(pNode.x + pNode.w, pNode.y + Math.round(pNode.h / 2), cNode.x - ARROW_GAP, cNode.y + Math.round(cNode.h / 2), 10)
       const key = `${pNode.id}->${cNode.id}`
+      seenEdgeKeys.add(key)
       routedEdges.push({
         id: key,
         _key: key,
@@ -2931,10 +2952,12 @@ export function layoutPersonFocusMindMap({
     bottom: rootY + rootSz.h,
   }
   outNodes.unshift(rootNode)
+  placedById.set(rootNode.id, rootNode)
 
   for (const { node, tone, label } of branchCenters) {
     const geom = elbowH(rootNode.x + rootNode.w, rootNode.y + Math.round(rootNode.h / 2), node.x - ARROW_GAP, node.y + Math.round(node.h / 2), 10)
     const key = `${rootNode.id}->${node.id}`
+    seenEdgeKeys.add(key)
     routedEdges.push({
       id: key,
       _key: key,
@@ -2949,7 +2972,43 @@ export function layoutPersonFocusMindMap({
     })
   }
 
-  const width = Math.ceil(Math.max(...outNodes.map((n) => n.x + n.w), 360) + PAD)
+  for (const de of deferredEdges) {
+    const src = placedById.get(de.from_id)
+    const tgt = placedById.get(de.to_id)
+    const key = `${de.from_id}->${de.to_id}`
+    if (!src || !tgt || seenEdgeKeys.has(key)) continue
+    seenEdgeKeys.add(key)
+    let geom
+    if (src.x === tgt.x) {
+      const sx = src.x + src.w
+      const sy = src.y + Math.round(src.h / 2)
+      const tx = tgt.x + tgt.w + ARROW_GAP
+      const ty = tgt.y + Math.round(tgt.h / 2)
+      const ax = Math.max(sx, tx) + 28
+      maxArcX = Math.max(maxArcX, ax + 24)
+      geom = {
+        d: `M ${sx} ${sy} C ${ax} ${sy}, ${ax} ${ty}, ${tx} ${ty}`,
+        pillX: ax + 4,
+        pillY: Math.round((sy + ty) / 2),
+      }
+    } else {
+      geom = elbowH(src.x + src.w, src.y + Math.round(src.h / 2), tgt.x - ARROW_GAP, tgt.y + Math.round(tgt.h / 2), 10)
+    }
+    routedEdges.push({
+      id: key,
+      _key: key,
+      from_id: de.from_id,
+      to_id: de.to_id,
+      predicate: de.isSubGoal ? 'hasPart' : 'assignedTo',
+      display_label: de.isSubGoal ? 'Sub-goal' : 'Open work',
+      edge_class: 'structural',
+      tone: de.isSubGoal ? 'slate' : 'cyan',
+      direction: '->',
+      ...geom,
+    })
+  }
+
+  const width = Math.ceil(Math.max(...outNodes.map((n) => n.x + n.w), maxArcX, 360) + PAD)
   const height = Math.ceil(Math.max(...outNodes.map((n) => n.bottom), 240) + PAD)
   return {
     nodes: outNodes,

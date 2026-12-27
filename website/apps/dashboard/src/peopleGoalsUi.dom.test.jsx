@@ -1016,4 +1016,101 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     expect(screen.getByRole('complementary', { name: 'Inspector panel' })).toBeTruthy()
     expect(within(screen.getByRole('complementary', { name: 'Inspector panel' })).getByText('Parent Zero')).toBeTruthy()
   })
+
+  test('R5 P2-2: owning both parent and sub-goal renders one card with zero duplicate-key warnings', async () => {
+    const focusDup = makePeopleFocusPayload()
+    focusDup.owned_goals.push({
+      id: 'g-sub',
+      title: 'Zero P0s',
+      kind_label: 'Goal',
+      status: 'active',
+      owners: [{ id: 'p-alice', title: 'Alice', predicate: 'ownedBy' }],
+      sub_goals: [],
+      open_work_items: [],
+      open_work_count: 0,
+      closed_work_count: 0,
+    })
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { fetchMock } = makeBaseFetch()
+      const customFetch = vi.fn(async (url, init) => {
+        if (String(url).includes('/sense-making/people?') && String(url).includes('person_id=p-alice')) {
+          return jsonResponse(focusDup)
+        }
+        return fetchMock(url, init)
+      })
+      render(
+        <MapView
+          orgId="org-17152-r5-dedup"
+          graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+          fetchImpl={customFetch}
+          initialRoute={{ kind: 'people', id: 'p-alice', graphId: 'default' }}
+        />,
+      )
+      await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+      const cards = screen.getAllByRole('article', { name: 'Zero P0s' })
+      expect(cards.length).toBe(1)
+      fireEvent.click(cards[0])
+      expect(cards[0].className).toContain('selected')
+      const dupKeyErrors = errSpy.mock.calls.filter((args) => args.join(' ').toLowerCase().includes('same key'))
+      expect(dupKeyErrors).toEqual([])
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
+  test('R5 P2-3: leaving and re-entering focus resets Show more loading and ignores stale resolution', async () => {
+    let resolveStale = null
+    const { fetchMock } = makeBaseFetch({
+      onPeopleFocus: (s) => {
+        const offset = Number(new URL(s, 'http://localhost').searchParams.get('work_offset') || 0)
+        if (offset > 0) {
+          return new Promise((resolve) => {
+            resolveStale = () => {
+              const next = makePeopleFocusPayload()
+              next.direct_work_items = {
+                items: [{ id: 'dw-stale', title: 'STALE WORK ITEM', status: 'active' }],
+                total: 2,
+                limit: 5,
+                offset: 1,
+                has_more: false,
+              }
+              resolve(jsonResponse(next))
+            }
+          })
+        }
+        const page0 = makePeopleFocusPayload()
+        page0.direct_work_items = {
+          items: [{ id: 'dw-1', title: 'Audit SLOs', status: 'active' }],
+          total: 2,
+          limit: 5,
+          offset: 0,
+          has_more: true,
+        }
+        return jsonResponse(page0)
+      },
+    })
+    render(
+      <MapView
+        orgId="org-17152-r5-loading"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+        initialRoute={{ kind: 'people', id: 'p-alice', graphId: 'default' }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Show more direct work (1 left)' }))
+    await waitFor(() => expect(resolveStale).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: '← Full graph' }))
+    await waitFor(() => expect(screen.getByText('People → Goals Graph')).toBeTruthy())
+    fireEvent.click(screen.getByRole('article', { name: 'Alice' }))
+    await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+
+    const btn = screen.getByRole('button', { name: 'Show more direct work (1 left)' })
+    expect(btn.disabled).toBe(false)
+    resolveStale()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText('STALE WORK ITEM')).toBeNull()
+  })
 })
