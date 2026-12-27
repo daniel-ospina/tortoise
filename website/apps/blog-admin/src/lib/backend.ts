@@ -8,9 +8,10 @@
  * alongside the BFF session and revocation cannot reach the access token it
  * carries.
  *
- * The credential model now matches every other migrated surface: the browser
- * holds exactly one credential — the HttpOnly, host-only `__Host-session` — and
- * the SERVER mints the Supabase access token. supabase-js is still used for its
+ * The credential model now matches every other migrated surface: for the BFF
+ * session the browser holds exactly one credential — the HttpOnly, host-only
+ * `__Host-session` — and the SERVER mints the Supabase access token.
+ * supabase-js is still used for its
  * query builder and Storage client (so the 11 PostgREST operations and their
  * filters are unchanged), but every `rest/v1` and `storage/v1` request is
  * rewritten to the same-origin `/api/sb/*` Token Handler

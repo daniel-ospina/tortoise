@@ -5,7 +5,7 @@
  * ---------------
  * The reset form on `/auth` (and the recovery entry point) used to call
  * `supabaseClient.auth.resetPasswordForEmail()` in the browser, which requires a
- * client-held session. Under the BFF the browser holds only the opaque
+ * client-held session. For the BFF session the browser receives only the opaque
  * `__Host-session` handle and no token, so the call moves server-side.
  *
  * NON-ENUMERATION — THE CENTRAL PROPERTY OF THIS ROUTE

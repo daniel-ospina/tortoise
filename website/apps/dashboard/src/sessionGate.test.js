@@ -80,7 +80,7 @@ test('#3501: the real readSession folds a 503 into `unavailable` (never signed-o
   assert.equal(fetchImpl.calls.length, 1, 'the session read is a single request')
   assert.equal(fetchImpl.calls[0].url, SESSION_URL, 'it reads the one session endpoint')
   assert.equal(fetchImpl.calls[0].init.credentials, 'same-origin',
-    'the HttpOnly cookie must ride the read — the browser holds nothing else')
+    'the HttpOnly cookie must ride the read — for the BFF session the browser holds nothing else')
 })
 
 test('#3501: the real readSession folds a 401 into `signed-out`', async () => {

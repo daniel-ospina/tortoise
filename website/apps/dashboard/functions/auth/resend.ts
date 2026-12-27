@@ -5,8 +5,9 @@
  * ---------------
  * The "didn't get the email?" / resend control used to call
  * `supabaseClient.auth.resend({ type: 'signup', email })` in the browser, which
- * requires a client-held session. Under the BFF the browser holds only the
- * opaque `__Host-session` handle and no token, so the call moves server-side.
+ * requires a client-held session. For the BFF session the browser receives only
+ * the opaque `__Host-session` handle and no token, so the call moves
+ * server-side.
  *
  * NON-ENUMERATION — THE SAME RULE AS `/auth/reset`
  * ------------------------------------------------

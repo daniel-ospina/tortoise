@@ -19,7 +19,7 @@
 //   - Resolves the opaque `__Host-session` handle against D1 — the
 //     authoritative session row the BFF minted (`SCOPE.md` §8.1).
 //   - Mints/refreshes the access token server-side (`_shared/auth/token.ts`);
-//     the browser never holds it.
+//     for the BFF session the browser never holds it.
 //   - Checks `is_admin()` via the Supabase RPC, authenticated AS THE USER with
 //     the anon key + the minted token. This is deliberate: the dashboard
 //     project carries NO service-role key (required-bindings.yml), so the

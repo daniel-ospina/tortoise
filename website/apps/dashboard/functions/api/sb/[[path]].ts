@@ -7,7 +7,7 @@
  * The console's data layer (PostgREST reads/writes on `blog_posts` + Storage
  * uploads to `blog-images`) used to authenticate by resolving a JS-readable
  * parent-domain `sb-tortoise-auth-token` cookie itself (supabase-js with a
- * custom storage adapter). Under the BFF the browser holds exactly one
+ * custom storage adapter). For the BFF session the browser holds exactly one
  * credential — the HttpOnly, host-only `__Host-session` — so the console cannot
  * mint a Supabase bearer of its own. Without this route the console's requests
  * carry the anon key and resolve to the `anon` DB role: reads silently return
@@ -16,7 +16,7 @@
  * The canonical answer is the same Token Handler pattern as `/api/v1` and
  * `/blog/api`: the browser calls this SAME-ORIGIN route, the server resolves the
  * `__Host-session` handle, mints/refreshes the access token, and forwards to
- * Supabase. The access token never reaches JavaScript.
+ * Supabase. For the BFF session the access token never reaches JavaScript.
  *
  * DELIBERATELY SCOPED — NOT A GENERAL SUPABASE GATEWAY
  * ----------------------------------------------------
@@ -67,9 +67,10 @@ const STRIP_REQUEST = new Set([
   "keep-alive",
   "transfer-encoding",
   "upgrade",
-  // We set our own credential. A client-supplied one must never win: the
-  // browser holds no token, and the anon key alone would only reach the `anon`
-  // role — but forwarding a crafted header is still not this route's contract.
+  // We set our own credential. A client-supplied one must never win: for the
+  // BFF session the browser holds no token, and the anon key alone would only
+  // reach the `anon` role — but forwarding a crafted header is still not this
+  // route's contract.
   "authorization",
   "apikey",
   "cf-connecting-ip",

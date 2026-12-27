@@ -18,8 +18,8 @@
  * attached by the browser anyway: it is an HttpOnly cookie minted for the app
  * origin. So the canonical answer (`SCOPE.md` §4 W6, the Duende/IETF BFF Token
  * Handler pattern) is a same-origin proxy: the browser calls here, the server
- * attaches the minted credential, and the access token never reaches
- * JavaScript.
+ * attaches the minted credential, and for the BFF session the access token
+ * never reaches JavaScript.
  *
  * Deliberately mirrors `/api/v1/[[path]].ts`; the differences are the upstream
  * (`BLOG_ORIGIN/blog/api/*` rather than `API_ORIGIN/v1/*`) and the full CSRF
