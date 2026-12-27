@@ -57,13 +57,6 @@ ENVELOPE_KEYS: frozenset[str] = frozenset({
     "_skos_inferred",
 })
 
-#: The direct-edge attribute vocabulary (mirrors projection.edges.
-#: DIRECT_EDGE_ATTR_KEYS; read lazily where possible, kept here as the single
-#: ordering the kernel merges).
-DIRECT_EDGE_ATTR_KEYS: tuple[str, ...] = (
-    "direction", "confidence", "weight", "label", "batch_id",
-)
-
 #: Supersede's 2a direct-edge family (IMPL/NAND move in both directions).
 SUPERSEDE_DIRECT_RELS: frozenset[str] = frozenset({"IMPL", "NAND"})
 
@@ -689,12 +682,26 @@ class JournalFoldState:
         """The bounded read-only snapshot shape consumed by truth readers."""
         return snapshot_from_state(self)
 
+    def _absent_between_incarnations(
+        self, ev_seq: int, tkey: tuple[str, str],
+    ) -> bool:
+        """True when the record sits in a dead window: after a hard delete of
+        this typed identity and BEFORE the current incarnation's birth."""
+        birth = self.birth_seq.get(tkey)
+        del_seq = self.last_deleted_typed.get(tkey, -1)
+        return (
+            birth is not None
+            and del_seq >= 0
+            and del_seq < ev_seq < birth
+        )
+
     def _suppressed_at(
         self, ev_seq: int, tkey: tuple[str, str], raw_id: str,
         lbl_hint: str | None, *, allow_raw: bool,
     ) -> bool:
         return (
             ev_seq < self.last_deleted_typed.get(tkey, -1)
+            or self._absent_between_incarnations(ev_seq, tkey)
             or (
                 allow_raw
                 and lbl_hint is None
@@ -709,6 +716,8 @@ class JournalFoldState:
 
     @staticmethod
     def _attrs_from(ev: dict) -> dict:
+        from .projection.edges import DIRECT_EDGE_ATTR_KEYS
+
         return {k: ev[k] for k in DIRECT_EDGE_ATTR_KEYS if k in ev}
 
 
@@ -772,9 +781,9 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
             if ev.get("cache_tier") == "record_only":
                 return
             pinned, inv = _read_label(ev, "label", "entity_label")
-            if inv:
-                return
-            branches = (pinned,) if pinned is not None else allowed
+            branches = allowed if inv else (
+                (pinned,) if pinned is not None else allowed
+            )
             drop: set[tuple[str, str]] = set()
             for blbl in branches:
                 primary = state.live_id.get((blbl, nid))
@@ -990,7 +999,7 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
                     state._update_typed_node(
                         upd_lbl, nid, lambda cur, _s=_state: {**cur, **_s},
                     )
-                else:
+                elif not _upd_inv:
                     hit, status = state._resolve_typed_endpoint(nid, None)
                     if hit is not None:
                         nlbl, nkey = hit
@@ -1356,6 +1365,8 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                         continue
                     if ev_seq < state.last_deleted_typed.get(("Point", src), -1):
                         continue
+                    if state._absent_between_incarnations(ev_seq, ("Point", src)):
+                        continue
                     tgt_ids = {tgt, _final_point(tgt) if tgt in state.point_succ else None}
                     for t_id in tgt_ids:
                         if not t_id:
@@ -1417,6 +1428,8 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                     continue
                 if ev_seq < state.last_deleted_typed.get(("Point", src), -1):
                     continue
+                if state._absent_between_incarnations(ev_seq, ("Point", src)):
+                    continue
                 # Old-side delete + move eligibility (the delete-leg runs even
                 # when the create leg is skipped, matching the graph replay).
                 dest = state.point_succ.get(src)
@@ -1430,8 +1443,10 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                     and ("Point", dest) in state.typed_nodes
                     and (tgt_hit is None or tgt_hit != ("Point", dest))
                     and ev_seq >= state.last_deleted_typed.get(("Point", dest), -1)
+                    and not state._absent_between_incarnations(ev_seq, ("Point", dest))
                     and (tgt_hit is None
-                         or ev_seq >= state.last_deleted_typed.get(tgt_hit, -1))
+                         or (ev_seq >= state.last_deleted_typed.get(tgt_hit, -1)
+                             and not state._absent_between_incarnations(ev_seq, tgt_hit)))
                 )
                 if tgt_hit is not None:
                     if (src, norm_rel, tgt_hit) not in state.replayed_at_terminal:
@@ -1509,6 +1524,8 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                     if (
                         ev_seq < state.last_deleted_typed.get(resolved_src, -1)
                         or ev_seq < state.last_deleted_typed.get(resolved_tgt, -1)
+                        or state._absent_between_incarnations(ev_seq, resolved_src)
+                        or state._absent_between_incarnations(ev_seq, resolved_tgt)
                     ):
                         continue
                     if resolved_src == resolved_tgt:
@@ -1564,6 +1581,7 @@ def snapshot_from_state(state: JournalFoldState) -> dict:
         "aliases": aliases,
         "id_targets": state.by_id,
         "alias_targets": state.by_alias,
+        "typed_nodes": state.typed_nodes,
         "edges": list(state.edges.values()),
     }
 

@@ -196,3 +196,50 @@ def test_snapshot_and_consistency_reference_share_one_fold(tmp_path):
         assert snap["alias_targets"] == ref.by_alias
     finally:
         sdk.close()
+
+
+def test_invalid_mutation_label_matches_id_wide_delete_and_state_refusal():
+    events = [
+        _pt("p"), _pt("b"),
+        {"type": "EntityMutated", "op": "delete", "label": "Bogus", "id": "p"},
+        {"type": "ObjectRegistered", "id": "p", "name": "O", "objectKind": "core:goal"},
+        {"type": "DirectEdgeCreated", "src": "p", "tgt": "b",
+         "edge_type": "ownedBy"},
+    ]
+    state = fold_events(events)
+    assert state.alias_owners[(4, "src")] == ("id", "Object", "p")
+    edges = {(e["rel"], e["src_label"], e["tgt"]) for e in state.edges.values()}
+    assert ("ownedBy", "Object", "b") in edges
+
+    # A state op with an invalid label is refused (graph fold refuses it too),
+    # while an unlabeled state op keeps the legacy id-wide fallback.
+    st = fold_events([
+        _pt("p"),
+        {"type": "EntityMutated", "op": "revise", "label": "Bogus",
+         "id": "p", "state": {"content": "changed"}},
+        {"type": "EntityMutated", "op": "revise", "id": "p",
+         "state": {"name": "renamed"}},
+    ])
+    assert st.typed_nodes[("Point", "p")]["content"] == "p"
+    assert st.typed_nodes[("Point", "p")]["name"] == "renamed"
+
+
+def test_dead_window_edge_does_not_attach_to_later_incarnation():
+    events = [
+        _pt("p"), _pt("b"),
+        {"type": "EntityMutated", "op": "delete", "label": "Point", "id": "p"},
+        {"type": "DirectEdgeCreated", "src": "p", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "ownedBy"},
+        _pt("p"),
+        {"type": "DirectEdgeCreated", "src": "p", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "aboutAction"},
+    ]
+    state = fold_events(events)
+    assert state.incarnation_of("Point", "p") == ("Point", "p", 4)
+    edges = {(e["rel"], e["src"], e["tgt"]) for e in state.edges.values()}
+    assert ("aboutAction", "p", "b") in edges
+    assert ("ownedBy", "p", "b") not in edges
+    assert all(op.kind != "create" or op.payload["rel"] != "ownedBy"
+               for op in state.direct_edge_ops)

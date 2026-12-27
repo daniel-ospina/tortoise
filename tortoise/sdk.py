@@ -22575,101 +22575,19 @@ class TortoiseSDK:
         if (not getattr(self, "_event_log_path", None)
                 or not self._has_unprojected_jsonl_writes()):
             return []
-        import json as _json
-
+        snap = self._journal_truth_snapshot()
         mit_targets: list[str] = []
-        pt_states: dict[str, dict] = {}
-        for raw_bytes in self._iter_journal_lines():
-            raw_b = raw_bytes.strip()
-            if not raw_b:
+        for ed in snap.get("edges") or ():
+            if ed.get("rel") != "mitigated_by":
                 continue
-            try:
-                ev = _json.loads(raw_b)
-            except Exception:  # noqa: BLE001, RUF100
+            if ed.get("src") != op_id:
                 continue
-            if not isinstance(ev, dict):
-                continue
-            etype = ev.get("type")
-            if (etype == "DirectEdgeCreated"
-                    and ev.get("edge_type") == "mitigated_by"
-                    and ev.get("src") == op_id
-                    and isinstance(ev.get("tgt"), str)):
-                tgt = ev["tgt"]
-                if tgt not in mit_targets:
-                    mit_targets.append(tgt)
-            elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == "mitigated_by":
-                if ev.get("delete_only"):
-                    if ev.get("src") == op_id and ev.get("tgt") in mit_targets:
-                        mit_targets.remove(ev["tgt"])
-                    if ev.get("old_src") == op_id and ev.get("old_tgt") in mit_targets:
-                        mit_targets.remove(ev["old_tgt"])
-                else:
-                    if ev.get("old_src") == op_id and ev.get("old_tgt") in mit_targets:
-                        mit_targets.remove(ev["old_tgt"])
-                    if (ev.get("src") == op_id
-                            and isinstance(ev.get("tgt"), str)
-                            and ev["tgt"] not in mit_targets):
-                        mit_targets.append(ev["tgt"])
-            elif etype in ("PointAdded", "OperatorAdded",
-                           "PointPromoted", "OperatorPromoted"):
-                pt = ev.get("point")
-                if isinstance(pt, dict) and isinstance(pt.get("id"), str):
-                    pid = pt["id"]
-                    pt_states[pid] = {
-                        "status": pt.get("status"),
-                        "outdated": pt.get("outdated"),
-                        "isClosed": pt.get("isClosed"),
-                        "pipelineSlot": pt.get("pipelineSlot"),
-                        "content": pt.get("content"),
-                    }
-                    if (etype in ("OperatorAdded", "OperatorPromoted")
-                            and not pt.get("is_operator")
-                            and pt.get("mitigation_strength") is not None):
-                        _op_meta = pt.get("operator")
-                        _op_inputs = (
-                            _op_meta.get("inputs")
-                            if isinstance(_op_meta, dict) else None
-                        )
-                        if (isinstance(_op_inputs, (list, tuple))
-                                and op_id in _op_inputs
-                                and pid not in mit_targets):
-                            mit_targets.append(pid)
-            elif etype in ("PointRevised", "OperatorAnnotated"):
-                pid = ev.get("id")
-                if isinstance(pid, str) and pid in pt_states:
-                    for k in ("status", "outdated", "isClosed", "pipelineSlot"):
-                        if k in ev:
-                            pt_states[pid][k] = ev[k]
-                    if "new_content" in ev:
-                        pt_states[pid]["content"] = ev["new_content"]
-            elif etype == "PointRetracted":
-                pid = ev.get("id")
-                if isinstance(pid, str) and pid in pt_states:
-                    pt_states[pid]["status"] = "retracted"
-            elif etype == "PointSuperseded":
-                pid = ev.get("id")
-                if isinstance(pid, str) and pid in pt_states:
-                    pt_states[pid]["status"] = "superseded"
-                    pt_states[pid]["outdated"] = True
-            elif etype == "PointInvalidated":
-                pid = ev.get("id")
-                if isinstance(pid, str) and pid in pt_states:
-                    pt_states[pid]["outdated"] = True
-            elif etype == "PointsMerged":
-                for mid in ev.get("merge_ids") or ():
-                    pt_states.pop(mid, None)
-            elif etype == "EntityMutated":
-                nid = ev.get("id")
-                if isinstance(nid, str):
-                    if ev.get("op") == "delete":
-                        if ev.get("cache_tier") != "record_only":
-                            pt_states.pop(nid, None)
-                    elif nid in pt_states and isinstance(ev.get("state"), dict):
-                        for k in ("status", "outdated", "isClosed", "pipelineSlot"):
-                            if k in ev["state"]:
-                                pt_states[nid][k] = ev["state"][k]
+            tgt = ed.get("tgt")
+            if isinstance(tgt, str) and tgt not in mit_targets:
+                mit_targets.append(tgt)
+        typed_nodes = snap.get("typed_nodes") or {}
         for mid in mit_targets:
-            st = pt_states.get(mid)
+            st = typed_nodes.get(("Point", mid))
             if st is None:
                 continue
             if (target_content is not None
@@ -22888,30 +22806,18 @@ class TortoiseSDK:
                                   "direction", "op_type"):
                             if k in ev["state"]:
                                 op_nodes[nid][k] = ev["state"][k]
-            elif etype == "DirectEdgeCreated":
-                rel_type = ev.get("edge_type")
-                if rel_type in ("IMPL", "NAND"):
-                    src = ev.get("src")
-                    tgt = ev.get("tgt")
-                    if isinstance(src, str) and isinstance(tgt, str):
-                        bare_edges.add((src, tgt, rel_type))
-            elif etype == "DirectEdgeRepoint":
-                rel_type = ev.get("edge_type")
-                if rel_type in ("IMPL", "NAND"):
-                    src = ev.get("src")
-                    tgt = ev.get("tgt")
-                    old_src = ev.get("old_src")
-                    old_tgt = ev.get("old_tgt")
-                    if ev.get("delete_only"):
-                        if isinstance(src, str) and isinstance(tgt, str):
-                            bare_edges.discard((src, tgt, rel_type))
-                        if isinstance(old_src, str) and isinstance(old_tgt, str):
-                            bare_edges.discard((old_src, old_tgt, rel_type))
-                    else:
-                        if isinstance(old_src, str) and isinstance(old_tgt, str):
-                            bare_edges.discard((old_src, old_tgt, rel_type))
-                        if isinstance(src, str) and isinstance(tgt, str):
-                            bare_edges.add((src, tgt, rel_type))
+        # Direct IMPL/NAND edge state (creations, repoints, deletes,
+        # supersession, tombstones) comes from the ONE journal_fold snapshot;
+        # this reader does not re-fold edges.
+        snap = self._journal_truth_snapshot()
+        for ed in snap.get("edges") or ():
+            rel_type = ed.get("rel")
+            if rel_type not in ("IMPL", "NAND"):
+                continue
+            src = ed.get("src")
+            tgt = ed.get("tgt")
+            if isinstance(src, str) and isinstance(tgt, str):
+                bare_edges.add((src, tgt, rel_type))
 
         rec_pop: dict[str, tuple[str | None, set[frozenset]]] = {}
         for oid, info in op_nodes.items():
