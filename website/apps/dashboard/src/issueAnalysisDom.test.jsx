@@ -434,3 +434,31 @@ test('#1843: job counters render honestly beside sync counts and omit zero/absen
   assert.match(one, /1 Ingest token used/)
   assert.match(one, /1 issue pending Ingest token budget/)
 })
+
+test('#17518: closing the source modal does not steal focus moved before the deferred restore fires', async () => {
+  const frames = []
+  const realRaf = globalThis.requestAnimationFrame
+  const realCancel = globalThis.cancelAnimationFrame
+  globalThis.requestAnimationFrame = (cb) => { frames.push(cb); return frames.length }
+  globalThis.cancelAnimationFrame = () => {}
+  try {
+    const { container } = render(
+      <AnalysisHarness initialSettings={ISSUE_ANALYSIS_DEFAULT_SETTINGS} />,
+    )
+    await settle()
+    openIssues(container)
+    await settle()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await settle()
+
+    const search = container.querySelector('input[aria-label="Search integrations"]')
+    search.focus()
+    assert.equal(document.activeElement, search)
+    for (const cb of frames.splice(0)) cb()
+    assert.equal(document.activeElement, search,
+      'the deferred restore must not steal focus from the control the user moved to')
+  } finally {
+    globalThis.requestAnimationFrame = realRaf
+    globalThis.cancelAnimationFrame = realCancel
+  }
+})

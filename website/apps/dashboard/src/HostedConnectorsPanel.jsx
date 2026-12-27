@@ -3,7 +3,8 @@ import {
   applyBackgroundInert,
   containTabFocus,
   rememberRestoreTarget,
-  restoreFocus,
+  deferRestoreFocus,
+  cancelDeferredRestore,
 } from './dialogFocus.js'
 import {
   CONNECTOR_CATALOG_PATH,
@@ -1073,7 +1074,7 @@ export function HostedConnectorsPanel({
 
   useEffect(() => {
     mountedRef.current = true
-    return () => { mountedRef.current = false }
+    return () => { mountedRef.current = false; cancelDeferredRestore(lastTriggerRef) }
   }, [])
   useEffect(() => {
     apiRef.current = api
@@ -1105,6 +1106,7 @@ export function HostedConnectorsPanel({
 
   useEffect(() => {
     if (initialOpenSource) {
+      cancelDeferredRestore(lastTriggerRef)
       setOpenSource(initialOpenSource)
       setReturnInfo({ status: initialReturnStatus, reason: initialReturnReason, oauthPayload: initialOAuthPayload })
     }
@@ -1115,17 +1117,17 @@ export function HostedConnectorsPanel({
     setOpenSource(null)
     setReturnInfo(null)
     onClearReturn?.()
-    requestAnimationFrame(() => {
-      if (lastTriggerRef.current && lastTriggerRef.current.isConnected) {
-        restoreFocus(lastTriggerRef)
-      } else {
+    // #17518: the deferred restore is guarded — a frame firing after the user
+    // focused another control drops the restore instead of stealing focus.
+    deferRestoreFocus(lastTriggerRef, {
+      fallback: () => {
         const buttons = Array.from(panelRef.current?.querySelectorAll('[data-hosted-connector-key]') || [])
         const tile = closingSource
           ? buttons.find((el) => el.getAttribute('data-hosted-connector-key') === closingSource)
           : null
         const target = tile || panelRef.current?.querySelector('button')
         if (target && typeof target.focus === 'function') target.focus()
-      }
+      },
     })
   }, [openSource, onClearReturn])
 
