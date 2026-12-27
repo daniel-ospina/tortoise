@@ -55468,6 +55468,16 @@ class TortoiseSDK:
         )
         if _raw is not None:
             chain["raw"] = _raw
+        # #17492 (AD-3): copy-aware evidence dependence report — every citation
+        # stays visible, structurally linked copies share one effective
+        # cluster, and suspected-but-unproven derivative overlaps carry the
+        # disclosure badge. Visibility-scoped reads omit it (fail closed).
+        if (_vis is None and label_set_publishable(_point_labels)
+                and (_raw is None or _raw.get("available") is True)):
+            try:
+                chain["evidence_sources"] = self._point_source_dependence_report(point_id)
+            except Exception as exc:
+                _logger.warning("evidence_sources report failed for %r: %s", point_id, exc)
         if not author:
             return chain
         # #3633 route-then-refuse: `authoredBy` is written as a resolved
@@ -60700,12 +60710,19 @@ class TortoiseSDK:
             for an agent assertion, so the word is not counted a second time
             when it is present; it is NOT a ceiling: a stronger source can carry
             the claim above what the author declared.
-          - Independence model (#5543): the per-point source set is COLLAPSED BY
-            S0a IDENTITY (`:Source.canonicalUrl`, falling back to
-            `normalize_source_url(url)`), so one document reached through several
-            `:Source` nodes contributes ONE source. A source with no identity at
+          - Independence model (#5543 + #17492 AD-3): the per-point source set
+            is COLLAPSED BY S0a IDENTITY (`:Source.canonicalUrl`, falling back
+            to `normalize_source_url(url)`) AND by EXPLICIT structural copy
+            provenance — `originEventId`, `originSourceUrl`, email
+            Message-ID/In-Reply-To/References, exact verbatim span hash
+            (#2684), and Source→Source `references`/`wasDerivedFrom` edges —
+            through `build_evidence_clusters`. Every citation stays attached;
+            one quoted evidence body contributes ONE effective cluster
+            (no probabilistic copy weights: §6.1). A source with no identity at
             all stays DISTINCT (there is no key to collapse on, and folding
-            unknowns would weaken evidence). The session/:Source double-count
+            unknowns would weaken evidence). Suspected-but-unproven overlaps
+            are disclosed on inspection (`suspected_derivative_overlaps`), not
+            collapsed. The session/:Source double-count
             that identity collapse alone could not merge is closed by the
             CARRIER RULE below (a session that `references` an attached source
             is provenance, zero) — see the carrier-rule comment in the body.
@@ -60783,18 +60800,14 @@ class TortoiseSDK:
         import os  # noqa: I001
         from datetime import datetime, timezone
         from tortoise.source_credibility import (
-            _parse_timestamp,  # ONE parser for this package — never duplicate it
             aggregate_prior,
             assessment_factor,
             author_support_pc,
-            pc_base,
+            build_evidence_clusters,
             resolve_tier,
             session_support_pc,
             weak_support_pc,
         )
-        # #5543: the S0a identity key. The write path already applies this
-        # decision; the belief path below is the one that had not called it.
-        from tortoise.source_identity import normalize_source_url
 
         if recency_decay is None:
             recency_decay = float(os.environ.get("TORTOISE_EP_RECENCY_DECAY", "0.95"))
@@ -60848,7 +60861,12 @@ class TortoiseSDK:
             f"MATCH (n:Point)-[:extractedFrom]->(s:Source) {where} "
             "RETURN n.id, s.url, s.credibilityTier, s.sourceKind, "
             "s.sourceDate, s.ingestedAt, n.baseline_source, n.inherited_at, "
-            "s.canonicalUrl, n.credibility, s.kindConceptId",
+            "s.canonicalUrl, n.credibility, s.kindConceptId, "
+            # #17492 (AD-3): structural copy/origin metadata + citation text
+            # used by the copy-aware evidence grouping (never weights).
+            "s.originEventId, s.originSourceUrl, s.messageId, s.inReplyTo, "
+            "s.emailReferences, s.speaker, s.title, s.summary, s.id, "
+            "n.quote, n.span_start, n.span_end, n.speaker, n.content",
             row_params,
         )
 
@@ -60914,8 +60932,12 @@ class TortoiseSDK:
         # per-row token instead, so unknown-identity sources stay DISTINCT;
         # folding those together would introduce the opposite error.
         from collections import defaultdict
-        point_sources: dict[str, list[dict]] = defaultdict(list)
-        _identity_slot: dict[tuple[str, str], int] = {}
+        # #17492 (AD-3, INTEGRATION-ARCHITECTURE §6.1): collect raw per-point
+        # source records first, then collapse STRUCTURALLY LINKED copies into
+        # one effective evidence cluster (build_evidence_clusters). Every
+        # citation stays attached to the Point — only the prior's evidence
+        # count is de-duplicated; no probabilistic copy weights are invented.
+        raw_records: dict[str, list[dict]] = defaultdict(list)
         # #398: an `agentSession` is a real but WEAK supporter when it
         # ORIGINATES the claim, and ZERO when it CARRIES a source already
         # attached to the same claim (the session is provenance, not evidence).
@@ -60924,7 +60946,10 @@ class TortoiseSDK:
         session_sources: list[tuple[str, str]] = []  # (pid, session_url)
         author_word: dict[str, str] = {}  # pid -> declared label (T0-T4 form)
         _skos_cc = _get_kind_expander().concept_cache
-        for pid, url, ctier, skind, sdate, ingested, bl_src, inherited_at, canonurl, word_label, skcid in rows:  # noqa: B007
+        for (pid, url, ctier, skind, sdate, ingested, _bl_src, _inherited_at,
+             canonurl, word_label, skcid, oeid, osrc, mid, irt, erefs,
+             spk_src, stitle, ssummary, sid, pquote, _pspan_s, _pspan_e,
+             pspk, pcontent) in rows:
             # #398: the point's declared label (persisted at create) marks its
             # baseline as an authored assertion — captured before the
             # neutral-source `continue` so a label on a point whose only source
@@ -60950,21 +60975,6 @@ class TortoiseSDK:
             )
             if tier is None:
                 continue  # neutral source — no inheritance contribution
-            # Identity = the ALREADY-MATERIALISED S0a key. `:Source` carries
-            # `canonicalUrl` (written by the write path), which is precisely the
-            # "registration key" `source_identity.py` records;
-            # `normalize_source_url` is the pure fallback for a node predating
-            # that property. `id` is NOT usable as the key: it is not the S0a
-            # identity (it is the url on create, and is absent entirely on
-            # stub-minted sources — `_upsert_source` sets it, `_mint_source_stub`
-            # does not), so keying on it would split one document again. A source
-            # with no identity at all gets a UNIQUE per-row token: unknown
-            # identity must stay DISTINCT, because folding unknowns together
-            # would weaken evidence — a new error, opposite in direction to this
-            # bug.
-            ident = canonurl or normalize_source_url(url) if (canonurl or url) else None
-            if ident is None:
-                ident = f"\x00row:{pid}:{len(point_sources[pid])}"
             # Read the assessment factor HERE, per row, BEFORE collapsing.
             # `assess_source` keys it on the RESOLVED stored url, and two nodes
             # of one canonical identity can resolve to different urls — so
@@ -60973,38 +60983,51 @@ class TortoiseSDK:
             # Keeping the MAX matches the "strongest" rule used for tier and
             # dates: collapsing must never weaken the evidence it merges.
             fac = factor_by_source.get(url, 1.0)
-            slot = _identity_slot.get((pid, ident))
-            if slot is None:
-                _identity_slot[(pid, ident)] = len(point_sources[pid])
-                point_sources[pid].append({
-                    "url": url, "tier": tier, "sourceDate": sdate,
-                    "ingestedAt": ingested, "factor": fac,
-                })
-                continue
-            # One document seen twice: keep the STRONGER tier, the BEST clock and
-            # the STRONGEST assessment, so collapsing can never weaken the
-            # evidence it merges. The clock matters because `aggregate_prior`
-            # reads each group's `decay_t` off
-            # `_parse_timestamp(sourceDate) or _parse_timestamp(ingestedAt)` —
-            # i.e. `sourceDate` SHADOWS `ingestedAt`. Maxing the two fields
-            # INDEPENDENTLY would therefore lose the newest clock whenever the
-            # survivor carries an older `sourceDate` and a member has only a
-            # newer `ingestedAt`: the collapsed row would decay as of the older
-            # date, LOWER than the most recent member — the very weakening this
-            # merge exists to prevent. So compare the EFFECTIVE clock and copy
-            # BOTH fields from the winner, so the winner's clock is the one
-            # `aggregate_prior` actually reads.
-            kept = point_sources[pid][slot]
-            if pc_base(tier) > pc_base(kept["tier"]):
-                kept["tier"] = tier
-            if fac > kept["factor"]:
-                kept["factor"] = fac  # strongest assessment wins, not first-seen
-            cand_eff = _parse_timestamp(sdate) or _parse_timestamp(ingested)
-            kept_eff = _parse_timestamp(kept["sourceDate"]) or _parse_timestamp(
-                kept["ingestedAt"]
-            )
-            if cand_eff is not None and (kept_eff is None or cand_eff > kept_eff):
-                kept["sourceDate"], kept["ingestedAt"] = sdate, ingested
+            raw_records[pid].append({
+                "url": url,
+                "canonical_url": canonurl,
+                "tier": tier,
+                "source_date": sdate,
+                "ingested_at": ingested,
+                "factor": fac,
+                "source_kind": skind,
+                "source_id": sid,
+                "origin_event_id": oeid,
+                "origin_source_url": osrc,
+                "message_id": mid,
+                "in_reply_to": irt,
+                "email_references": erefs,
+                "speaker": spk_src or pspk,
+                "text": ssummary or pquote or pcontent or stitle or "",
+                "span_hashes": [],
+            })
+
+        # ── #17492 structural provenance context (AD-3) ───────────────────
+        attached_urls = sorted({
+            str(rec.get("url") or "")
+            for recs in raw_records.values() for rec in recs
+            if rec.get("url")
+        })
+        span_hash_by_source, links = self._source_dependence_context(attached_urls)
+
+        point_sources: dict[str, list[dict]] = defaultdict(list)
+        for pid, recs in raw_records.items():
+            for rec in recs:
+                rec["span_hashes"] = sorted(
+                    span_hash_by_source.get(str(rec.get("url") or ""), ()))
+            clusters = build_evidence_clusters(recs, links=links)
+            point_sources[pid] = [
+                {
+                    "url": c["url"],
+                    "tier": c["tier"],
+                    "sourceDate": c["source_date"],
+                    "ingestedAt": c["ingested_at"],
+                    "factor": c["factor"],
+                    "members": c["members"],
+                    "link_reasons": c["link_reasons"],
+                }
+                for c in clusters
+            ]
 
         # ── #398 carrier rule ────────────────────────────────────────────
         # A session Source is a CARRIER when it `references` (Ontology §3.4 —
@@ -91027,6 +91050,278 @@ class TortoiseSDK:
             "beta": beta,
         }
 
+    def _source_dependence_context(self, urls):
+        """Structural copy context for attached source urls (#17492, AD-3).
+
+        Returns ``(span_hash_by_source, links)``:
+          - ``span_hash_by_source``: source url → set of exact verbatim span
+            hashes (#2684), attributed ONLY when the span-bearing Point is
+            extracted from exactly one Source (a shared Point cannot say whose
+            span address it is).
+          - ``links``: explicit Source→Source structural edges among ``urls``
+            (`references` / `wasDerivedFrom`), each ``(a_url, b_url, type)``.
+        """
+        if not urls:
+            return {}, []
+        g = self._get_proj().g
+        from tortoise.commit_schema import verbatim_span_hash
+        span_hash_by_source: dict[str, set[str]] = {}
+        span_rows = g.ro_query(
+            "MATCH (p:Point)-[:extractedFrom]->(s:Source) "
+            "WHERE s.url IN $urls AND p.span_start IS NOT NULL "
+            "AND p.span_end IS NOT NULL AND p.quote IS NOT NULL "
+            "WITH DISTINCT p "
+            "MATCH (p)-[:extractedFrom]->(s2:Source) "
+            "WITH p, collect(DISTINCT s2.url) AS srcs "
+            "WHERE size(srcs) = 1 "
+            "RETURN srcs, p.quote, p.span_start, p.span_end",
+            params={"urls": list(urls)},
+        ).result_set
+        for srcs, pquote, pspan_s, pspan_e in span_rows:
+            if not srcs or len(srcs) != 1:
+                continue
+            h = verbatim_span_hash(pquote, pspan_s, pspan_e)
+            if h:
+                span_hash_by_source.setdefault(srcs[0], set()).add(h)
+        links: list[tuple[str, str, str]] = []
+        linked: set[tuple[str, str]] = set()
+        url_set = set(urls)
+        link_rows = g.ro_query(
+            "MATCH (a:Source)-[r:references|wasDerivedFrom]->(b:Source) "
+            "WHERE a.url IN $urls AND b.url IN $urls "
+            "RETURN a.url, type(r), b.url",
+            params={"urls": list(urls)},
+        ).result_set
+        for a_url, rel_type, b_url in link_rows:
+            if a_url in url_set and b_url in url_set and a_url != b_url:
+                key = (a_url, b_url)
+                if key not in linked:
+                    linked.add(key)
+                    links.append((a_url, b_url, str(rel_type or "structural_link")))
+        return span_hash_by_source, links
+
+    def _point_source_dependence_report(self, point_id: str) -> dict:
+        """Per-citation copy-aware evidence report for one Point (#17492, AD-3).
+
+        Read-only: lists EVERY citation (kept visible), its effective evidence
+        cluster, structural copy link, and any suspected-derivative disclosure
+        badge. ``effective_independent_count`` is the number of clusters the
+        prior assembly actually counts.
+        """
+        from tortoise.source_credibility import (
+            build_evidence_clusters,
+            resolve_tier,
+            suspected_derivative_overlaps,
+        )
+        g = self._get_proj().g
+        rows = g.ro_query(
+            "MATCH (p:Point {id:$pid})-[:extractedFrom]->(s:Source) "
+            "RETURN s.url, s.credibilityTier, s.sourceKind, s.sourceDate, "
+            "s.ingestedAt, s.canonicalUrl, s.kindConceptId, s.originEventId, "
+            "s.originSourceUrl, s.messageId, s.inReplyTo, s.emailReferences, "
+            "s.speaker, s.title, s.summary, p.quote, p.content, p.speaker",
+            params={"pid": point_id},
+        ).result_set
+        records = []
+        seen_urls: set[str] = set()
+        _cc = _get_kind_expander().concept_cache
+        for (url, ctier, skind, sdate, ingested, canonurl, skcid, oeid, osrc,
+             mid, irt, erefs, spk_src, stitle, ssummary, pquote, pcontent,
+             pspk) in rows:
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            tier = None if (skind == "agentSession" or ctier == "agentSession") else \
+                resolve_tier(ctier, skind, concept_cache=_cc, kind_concept_id=skcid)
+            records.append({
+                "url": url,
+                "canonical_url": canonurl,
+                "tier": tier,
+                "source_kind": skind,
+                "source_date": sdate,
+                "ingested_at": ingested,
+                "factor": 1.0,
+                "origin_event_id": oeid,
+                "origin_source_url": osrc,
+                "message_id": mid,
+                "in_reply_to": irt,
+                "email_references": erefs,
+                "speaker": spk_src or pspk,
+                "text": ssummary or pquote or pcontent or stitle or "",
+                "span_hashes": [],
+            })
+        urls = [rec["url"] for rec in records]
+        span_hashes, links = self._source_dependence_context(urls)
+        for rec in records:
+            rec["span_hashes"] = sorted(span_hashes.get(rec["url"], ()))
+        clusters = build_evidence_clusters(records, links=links)
+        disclosures = suspected_derivative_overlaps(records, clusters=clusters)
+        cluster_by_url: dict[str, int] = {}
+        for ci, cl in enumerate(clusters):
+            for member in cl["members"]:
+                cluster_by_url[member] = ci
+        badge_by_url: dict[str, str] = {}
+        for disc in disclosures:
+            for src in disc["sources"]:
+                badge_by_url.setdefault(src, disc["badge"])
+        citations = []
+        for rec in sorted(records, key=lambda r: r["url"]):
+            ci = cluster_by_url.get(rec["url"])
+            cl = clusters[ci] if ci is not None else None
+            link = None
+            if cl and cl.get("structural"):
+                others = [m for m in cl["members"] if m != rec["url"]]
+                origin = others[0] if others else cl["url"]
+                link = f"copied/derived from {origin}"
+            citation = {
+                "url": rec["url"],
+                "sourceKind": rec.get("source_kind"),
+                "tier": rec.get("tier"),
+                "cluster": ci,
+                "structural_link": link,
+            }
+            if rec["url"] in badge_by_url:
+                citation["derivative_disclosure"] = badge_by_url[rec["url"]]
+            citations.append(citation)
+        return {
+            "effective_independent_count": len(clusters),
+            "citations": citations,
+            "derivative_disclosures": disclosures,
+            "clusters": [
+                {"members": cl["members"], "tier": cl["tier"],
+                 "link_reasons": cl["link_reasons"]}
+                for cl in clusters
+            ],
+        }
+
+    def _source_derivative_disclosures(self, url: str) -> list[dict]:
+        """Suspected-derivative disclosure badges touching one Source (#17492).
+
+        One bounded graph read (the Source's claims and their sibling
+        citations), then the pure clustering/disclosure helpers — no per-claim
+        query fan-out.
+        """
+        from tortoise.source_credibility import (
+            build_evidence_clusters,
+            resolve_tier,
+            suspected_derivative_overlaps,
+        )
+        g = self._get_proj().g
+        rows = g.ro_query(
+            "MATCH (p:Point)-[:extractedFrom]->(s:Source {url:$url}) "
+            "WITH DISTINCT p "
+            "MATCH (p)-[:extractedFrom]->(s2:Source) "
+            "RETURN DISTINCT p.id, s2.url, s2.credibilityTier, s2.sourceKind, "
+            "s2.sourceDate, s2.ingestedAt, s2.canonicalUrl, s2.kindConceptId, "
+            "s2.originEventId, s2.originSourceUrl, s2.messageId, s2.inReplyTo, "
+            "s2.emailReferences, s2.speaker, s2.title, s2.summary, "
+            "p.quote, p.content, p.speaker",
+            params={"url": url},
+        ).result_set
+        _cc = _get_kind_expander().concept_cache
+        records_by_point: dict[str, list[dict]] = {}
+        seen: set[tuple[str, str]] = set()
+        for (pid, s_url, ctier, skind, sdate, ingested, canonurl, skcid, oeid,
+             osrc, mid, irt, erefs, spk_src, stitle, ssummary, pquote,
+             pcontent, pspk) in rows:
+            if not s_url:
+                continue
+            key = (pid, s_url)
+            if key in seen:
+                continue
+            seen.add(key)
+            tier = None if (skind == "agentSession" or ctier == "agentSession") else \
+                resolve_tier(ctier, skind, concept_cache=_cc, kind_concept_id=skcid)
+            records_by_point.setdefault(pid, []).append({
+                "url": s_url,
+                "canonical_url": canonurl,
+                "tier": tier,
+                "source_kind": skind,
+                "source_date": sdate,
+                "ingested_at": ingested,
+                "factor": 1.0,
+                "origin_event_id": oeid,
+                "origin_source_url": osrc,
+                "message_id": mid,
+                "in_reply_to": irt,
+                "email_references": erefs,
+                "speaker": spk_src or pspk,
+                "text": ssummary or pquote or pcontent or stitle or "",
+                "span_hashes": [],
+            })
+        if not records_by_point:
+            return []
+        all_urls = sorted({
+            rec["url"] for recs in records_by_point.values() for rec in recs
+        })
+        span_hashes, links = self._source_dependence_context(all_urls)
+        out: list[dict] = []
+        out_seen: set[tuple] = set()
+        for _pid, recs in records_by_point.items():
+            for rec in recs:
+                rec["span_hashes"] = sorted(span_hashes.get(rec["url"], ()))
+            clusters = build_evidence_clusters(recs, links=links)
+            for disc in suspected_derivative_overlaps(recs, clusters=clusters):
+                if url not in disc.get("sources", ()):
+                    continue
+                key = tuple(disc["sources"])
+                if key not in out_seen:
+                    out_seen.add(key)
+                    out.append(disc)
+        out.sort(key=lambda d: d["sources"])
+        return out
+
+    def _source_dissent_report(self, url: str, *,
+                               include_events: bool = True) -> dict:
+        """Per-Source dissent counters from resolved contradictions (#17492).
+
+        A NAND pair involving one of this Source's claims is RESOLVED when
+        exactly one side is terminal (superseded/deprecated/retracted/outdated
+        via ``is_terminal_status``). The Source whose claim lost accrues a
+        dissent event; the winner accrues support. Unresolved pairs (both live
+        or both terminal) are skipped. The pure aggregation lives in
+        ``source_credibility.source_dissent`` and is INSPECTION data only — it
+        never enters ``aggregate_prior`` (contradiction stays EP's domain).
+        """
+        from tortoise.source_credibility import source_dissent
+        g = self._get_proj().g
+        rows = g.ro_query(
+            "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
+            "MATCH (op:Point {is_operator: true, op_type: 'NAND'})-[:NAND]->(p) "
+            "MATCH (op)-[:NAND]->(q:Point) "
+            "WHERE q.id <> p.id "
+            "RETURN DISTINCT p.id, p.status, coalesce(p.outdated, false), "
+            "coalesce(p.posterior_alpha, p.ep_alpha, 1.0), "
+            "coalesce(p.posterior_beta, p.ep_beta, 1.0), "
+            "q.id, q.status, coalesce(q.outdated, false)",
+            params={"url": url},
+        ).result_set
+        events: list[dict] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        for (pid, pstatus, p_outdated, pa, pb, qid, qstatus, q_outdated) in rows:
+            pair = (str(pid), str(qid))
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            p_term = is_terminal_status(pstatus, bool(p_outdated))
+            q_term = is_terminal_status(qstatus, bool(q_outdated))
+            if p_term == q_term:
+                continue  # unresolved (or both dead) — not a track-record outcome
+            try:
+                conf = float(pa) / (float(pa) + float(pb)) if (float(pa) + float(pb)) > 0 else None
+            except (TypeError, ValueError):
+                conf = None
+            events.append({
+                "outcome": "dissent" if p_term else "support",
+                "confidence": conf,
+                "point_id": pid,
+                "counterpart_id": qid,
+            })
+        report = source_dissent(events)
+        if not include_events:
+            report.pop("events", None)
+        return report
+
     def _get_source_reliability(self, url: str) -> dict:
         """Derive a Source's reliability (0-1) — query-time, cache-consistency-checked.
 
@@ -91058,6 +91353,22 @@ class TortoiseSDK:
         url = self._resolve_source_url(raw_url)
         proj = self._get_proj()
         now = datetime.now(timezone.utc)  # noqa: UP017
+
+        def _with_source_inspection(resp: dict) -> dict:
+            # #17492 (AD-3/AD-4): per-Source inspection surfaces resolved-
+            # contradiction dissent counters + calibration readiness (#12072)
+            # and any unproven derivative-overlap disclosure. Both are DERIVED
+            # reads, never folded into the prior (#6151) and never cached into
+            # the reliability cache (so a resolved contradiction is visible at
+            # the next read).
+            out = dict(resp)
+            try:
+                out["source_dissent"] = self._source_dissent_report(
+                    url, include_events=_vis is None)
+                out["derivative_disclosure"] = self._source_derivative_disclosures(url)
+            except Exception as exc:
+                _logger.warning("source inspection extras failed for %r: %s", url, exc)
+            return out
         interval = float(os.environ.get("TORTOISE_EP_REINHERIT_INTERVAL", "3600"))
 
         # Cache freshness check
@@ -91107,7 +91418,7 @@ class TortoiseSDK:
 
         if cached is not None:
             rel, comp = cached
-            return {"url": url, "reliability": rel, "components": comp, "cache": "fresh"}
+            return _with_source_inspection({"url": url, "reliability": rel, "components": comp, "cache": "fresh"})
 
         # Recompute from the single source of truth
         prior = self._compute_source_prior(url, visible_ids=_vis)
@@ -91144,12 +91455,12 @@ class TortoiseSDK:
                         "assessment_weighted_mean": weighted}
                 if _vis is None:
                     self._write_reliability_cache(url, weighted, comp, now)
-                return {"url": url, "reliability": weighted, "components": comp,
-                        "cache": "recomputed"}
+                return _with_source_inspection({"url": url, "reliability": weighted, "components": comp,
+                        "cache": "recomputed"})
             comp = {"tier": None, "reason": "untiered", "assessment_count": 0}
             if _vis is None:
                 self._write_reliability_cache(url, None, comp, now)
-            return {"url": url, "reliability": None, "components": comp, "cache": "miss"}
+            return _with_source_inspection({"url": url, "reliability": None, "components": comp, "cache": "miss"})
 
         mean = prior["alpha"] / (prior["alpha"] + prior["beta"])
         comp = {
@@ -91163,7 +91474,7 @@ class TortoiseSDK:
         }
         if _vis is None:
             self._write_reliability_cache(url, mean, comp, now)
-        return {"url": url, "reliability": mean, "components": comp, "cache": "recomputed"}
+        return _with_source_inspection({"url": url, "reliability": mean, "components": comp, "cache": "recomputed"})
 
     def _assess_source(self, url: str, assessor: str, score: float, rationale: str) -> dict:
         """Record an agent's assessment of a Source (issue #398 Task 5).

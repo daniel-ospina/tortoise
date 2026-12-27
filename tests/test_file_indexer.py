@@ -47,10 +47,12 @@ class TestSourceKindRegistry:
         assert SOURCE_KIND_DEFAULTS["agentSession"] is None
         assert resolve_source_tier("agentSession") is None  # NEUTRAL
 
-    def test_meeting_summary_registered_neutral(self):
+    def test_meeting_summary_tiered_per_ad4(self):
+        # AD-4 (2026-12-27): the downstream classifier summary is an
+        # operational capture with a differentiated T4 baseline (#17492).
         assert "meeting_summary" in SOURCE_KIND_DEFAULTS
-        assert SOURCE_KIND_DEFAULTS["meeting_summary"] is None
-        assert resolve_source_tier("meeting_summary") is None  # NEUTRAL
+        assert SOURCE_KIND_DEFAULTS["meeting_summary"] == "T4"
+        assert resolve_source_tier("meeting_summary") == "T4"
 
     def test_document_registered_neutral(self):
         # T2-merge note: ``document`` was already registered in
@@ -72,7 +74,7 @@ class TestSourceKindRegistry:
         before_a = SOURCE_KIND_DEFAULTS["agentSession"]
         before_m = SOURCE_KIND_DEFAULTS["meeting_summary"]
         register_source_kind_default("agentSession", None)
-        register_source_kind_default("meeting_summary", None)
+        register_source_kind_default("meeting_summary", before_m)
         assert SOURCE_KIND_DEFAULTS["agentSession"] is before_a
         assert SOURCE_KIND_DEFAULTS["meeting_summary"] is before_m
 

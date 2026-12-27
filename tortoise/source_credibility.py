@@ -13,10 +13,24 @@ docs/ep-source-credibility-experiment.md):
   - assessment_factor: per-source reliability modulation from agent assessments,
     k=1.0, clamped [0.1, 2.0]. Formula: 1 + k * sum_a (rep_a - 0.5) * (score_a - 0.5).
   - resolve_tier: precedence explicit credibilityTier > sourceKind tier-form > registry > None.
-  - SOURCE_KIND_DEFAULTS: T0-T4 identity + explicit None for ALL legacy kinds —
+  - SOURCE_KIND_DEFAULTS: T0-T4 identity + explicit None for legacy kinds —
     legacy type strings (github_issue, github_pr, slack_message, linear_card,
     linear_cycle, document) stay NEUTRAL until explicitly registered via
-    register_source_kind_default().
+    register_source_kind_default(). Per owner decision AD-4 (2026-12-27,
+    Tortoise 1a2b53767fc-48842326cafb) the operational meeting-capture kinds
+    carry differentiated baselines: meeting_transcript T2, meeting_minutes T3,
+    meeting_summary T4. `agentSession` stays NEUTRAL (its carrier/originator
+    weight is handled by session_support_pc, never a tier).
+  - Copy-aware evidence dependence (AD-3, INTEGRATION-ARCHITECTURE.md §6.1):
+    build_evidence_clusters() groups structurally linked copies into ONE
+    effective evidence cluster without inventing probabilistic copy weights;
+    suspected_derivative_overlaps() discloses unproven overlap candidates
+    (same speaker + narrow window + high text overlap, no structural link)
+    instead of silently collapsing them.
+  - source_dissent(): per-Source resolved-contradiction counters + calibration
+    readiness (Brier/ECE, #12072). Dissent is a source-level INSPECTION metric
+    and is never folded back into aggregate_prior() (contradiction stays EP's
+    factor domain — #6151).
 
 Ontology alignment: reliability is DERIVED at query time (v3.1 §2/§11 — derived,
 not stored; evaluations are Points with EP confidence). Decay is the §10-compliant
@@ -33,6 +47,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from datetime import datetime, timezone
 from typing import Iterable  # noqa: UP035
 
@@ -147,25 +162,17 @@ SOURCE_KIND_DEFAULTS: dict[str, str | None] = {
     "slack_message": None,
     "linear_card": None,
     "linear_cycle": None,   # #388: cycles are not cards — own kind, still neutral
-    # Meeting capture (#2726): raw first-hand `meeting_transcript` vs structured/
-    # mediated `meeting_minutes` — both operational captures, so NEUTRAL (None),
-    # matching `document` and the connector kinds. The tier question (#398: is a
-    # raw transcript first-hand T1 evidence and minutes a mediated T2/T3?) is
-    # intentionally left open — registering NEUTRAL changes no EP inheritance
-    # and is reversible via register_source_kind_default once decided.
-    # These — plus `agentSession` (#909 §4.3 #6) and `meeting_summary` (the
-    # index/classifier's classified-meeting sourceKind) — are registered HERE,
-    # the canonical registry, NOT in file_indexer's import-time block. A kind
-    # registered at another module's import time is visible only after that
-    # module is imported, so `extraction.sourceTypes` validation (and
-    # commit_schema's vocab) disagreed with itself across processes; owning
-    # every operational capture in one registry makes the set deterministic for
-    # all consumers. `meeting_summary` remains the kind the file_indexer
-    # classifier WRITES; registration ownership is independent of that.
+    # Operational meeting-capture kinds (#2726; AD-4 owner decision
+    # 1a2b53767fc-48842326cafb, 2026-12-27): differentiated T0-T4 baselines for
+    # messy-prose admission. Raw first-hand transcript outranks mediated
+    # minutes, which outranks a downstream classifier/index summary.
+    # `agentSession` STAYS NEUTRAL (its weight is session_support_pc's
+    # originator/carrier rule, never a tier); `document` and the connector /
+    # analytic / website kinds keep their separately recorded neutral defaults.
     "agentSession": None,
-    "meeting_summary": None,
-    "meeting_transcript": None,
-    "meeting_minutes": None,
+    "meeting_transcript": "T2",
+    "meeting_minutes": "T3",
+    "meeting_summary": "T4",
     # #16575: provider-neutral analytic-feed snapshot carrier. Machine-read
     # operational feeds inherit no credibility tier from their carrier (neutral
     # `None`); provider-specific kinds are registered dynamically via
@@ -365,12 +372,15 @@ def aggregate_prior(
     assertion or an originating ``agentSession`` (#398). An authored assertion
     is ONE body at ``AUTHOR_ASSERTION_WEAK_PC``, the same whoever wrote it (the
     declared word is a validated LABEL, not a strength — owner ruling
-    2026-10-12). Dissent is a SOURCE-LEVEL signal (one source contradicting
-    another), and **no such signal exists in the data today**: the only
-    ``Source -> Source`` relation in Ontology §3.4 is ``references`` (delivery),
-    so no caller supplies one and ``net == total_pc + extra_support_pc >= 0`` —
-    the positive-only prior. The shape is kept so that adding a dissent signal
-    later is a CALLER change, not a second aggregation function.
+    2026-10-12). Source-level dissent IS NOW POPULATED as a per-:Source
+    inspection metric by ``source_dissent()`` (resolved contradictions →
+    support/dissent counters + Brier/ECE calibration readiness, #12072), but it
+    is deliberately NOT supplied to ``extra_support_pc``: folding a NAND edge
+    into this prior double-counts EP's own factor (``phi_nand``) — the rejected
+    alternative recorded at ``docs/scoping-398-source-credibility.md``. The
+    difference SHAPE remains available for a caller that has a real source-level
+    signal, but no shipped caller supplies one, so ``net == total_pc +
+    extra_support_pc >= 0`` today.
 
     ⛔ This function does NOT read a NAND edge, and an EP contradiction is
     NEVER folded in here. Doing so double-counts EP's own factor
@@ -412,10 +422,9 @@ def aggregate_prior(
         mean_weight = sum(w for w, _pc in entries) / n
         total_pc += math.log2(n + 1.0) * decay_t * mean_weight * pc_base(tier)
 
-    # Supporters aggregate into one positive side; the difference shape is
-    # applied so a future source-level dissent input subtracts, but today the
-    # SDK supplies no dissent (see the docstring) and ``net`` is the support
-    # aggregate alone.
+    # Supporters aggregate into one positive side. The difference shape stays
+    # available for a real source-level signal, but source_dissent() is an
+    # inspection metric and is never folded in here (double-counts phi_nand).
     net = total_pc + float(extra_support_pc)
     return (1.0 + max(net, 0.0), 1.0 + max(-net, 0.0))
 
@@ -504,3 +513,424 @@ def derive_reliability(
         return max(0.0, min(1.0, weighted)), components
     components["reason"] = "untiered"
     return None, components
+
+
+# ── Copy-aware evidence dependence (AD-3, §6.1) ─────────────────────────────
+#
+# `INTEGRATION-ARCHITECTURE.md §6.1` forbids inferring dependence from semantic
+# similarity alone and forbids inventing probabilistic copy weights in EP. The
+# model here is therefore DETERMINISTIC and STRUCTURAL only:
+#
+#   * build_evidence_clusters collapses sources linked by an EXPLICIT structural
+#     provenance signal (same S0a identity, originEventId, originSourceUrl,
+#     email Message-ID / In-Reply-To / References, exact verbatim span hash,
+#     or a Source->Source references / wasDerivedFrom edge) into ONE effective
+#     evidence cluster. Every citation remains attached and visible.
+#   * suspected_derivative_overlaps DISCLOSES unproven candidates (same speaker
+#     + narrow time window + high text overlap, no structural link) with an
+#     explicit badge. It never collapses or re-weights them — §6.1's "disclose
+#     the uncertainty pending vet/adjudication".
+#   * source_dissent derives per-Source resolved-contradiction counters and
+#     calibration readiness (#12072). It is an INSPECTION metric and is never
+#     passed to aggregate_prior (contradiction stays EP's factor domain, #6151).
+
+DERIVATIVE_DISCLOSURE_BADGE: str = "possibly derivative — 1 likely origin"
+DERIVATIVE_MAX_WINDOW_HOURS: float = 24.0
+DERIVATIVE_MIN_OVERLAP: float = 0.8
+SOURCE_CALIBRATION_MIN_SAMPLES: int = 10
+
+
+def _normalize_identity(value) -> str:
+    """Normalize one structural identity value the way S0a normalizes a URL."""
+    from tortoise.source_identity import normalize_source_url
+
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return normalize_source_url(text)
+
+
+def _normalize_message_id(value) -> str:
+    """Normalize an email Message-ID: strip whitespace and angle brackets, fold case."""
+    if value is None or isinstance(value, bool):
+        return ""
+    return str(value).strip().strip("<>").strip().casefold()
+
+
+def _email_reference_list(value) -> list[str]:
+    """Coerce an email References value (list or whitespace/comma string) to ids."""
+    if value is None or isinstance(value, bool):
+        return []
+    if isinstance(value, str):
+        raw: list = value.replace(",", " ").split()
+    elif isinstance(value, (list, tuple, set)):
+        raw = list(value)
+    else:
+        raw = [value]
+    out: list[str] = []
+    for item in raw:
+        mid = _normalize_message_id(item)
+        if mid and mid not in out:
+            out.append(mid)
+    return out
+
+
+def _text_tokens(value) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", str(value or "").casefold()))
+
+
+def _text_overlap(left, right) -> float:
+    """Token-set Jaccard overlap in [0, 1] (0.0 when either side is empty)."""
+    a, b = _text_tokens(left), _text_tokens(right)
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def build_evidence_clusters(
+    records: Iterable[dict],
+    *,
+    links: Iterable = (),
+) -> list[dict]:
+    """Group structurally linked source records into effective evidence clusters.
+
+    Each record is a mapping with (all optional except ``url`` unless a unique
+    identity is supplied by the caller):
+
+      url, canonical_url, tier, source_date, ingested_at, factor,
+      origin_event_id, origin_source_url, message_id, in_reply_to,
+      email_references, span_hashes, speaker, text, source_kind
+
+    ``links`` are explicit Source->Source structural edges expressed as
+    ``(url_a, url_b)`` or ``(url_a, url_b, reason)``; both endpoints must be
+    records in ``records`` to join clusters.
+
+    Structural keys (union-find — transitive, deterministic, NO learned
+    weights): same S0a identity; same ``origin_event_id``; same
+    ``origin_source_url`` (and a copy's origin URL equals the origin source's
+    own URL); same normalized email Message-ID (own, In-Reply-To, or
+    References); a shared exact verbatim span hash (#2684); a graph
+    ``references``/``wasDerivedFrom`` link. A source with no identity receives
+    a unique per-row key so unknown-identity sources stay distinct.
+
+    Each returned cluster keeps the STRONGEST member (strongest tier, highest
+    factor, newest effective clock) and preserves EVERY member citation in
+    ``members``. That merge is order-independent by construction.
+    """
+    recs = [dict(r) for r in records]
+    # Deterministic order: ties resolve on url, so row ordering cannot change
+    # which representative is chosen.
+    order = sorted(range(len(recs)), key=lambda i: str(recs[i].get("url") or f"\x00{ i}"))
+    recs = [recs[i] for i in order]
+    n = len(recs)
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    edges: list[tuple[int, int, str]] = []
+    key_owner: dict[tuple, int] = {}
+
+    def register(key: tuple, idx: int, reason: str) -> None:
+        if key in key_owner:
+            prev = key_owner[key]
+            if prev != idx:
+                union(prev, idx)
+                edges.append((prev, idx, reason))
+        else:
+            key_owner[key] = idx
+
+    url_to_idx: dict[str, int] = {}
+    identity_to_idx: dict[str, int] = {}
+    for i, rec in enumerate(recs):
+        url = str(rec.get("url") or "")
+        if url:
+            url_to_idx[url] = i
+        ident = rec.get("canonical_url") or rec.get("url")
+        norm_ident = _normalize_identity(ident) if ident else ""
+        if norm_ident:
+            identity_to_idx.setdefault(norm_ident, i)
+            register(("identity", norm_ident), i, "same_source_identity")
+        else:
+            # No identity at all: keep DISTINCT (there is no key to collapse on).
+            register(("identity", f"\x00row:{i}"), i, "same_source_identity")
+
+    for i, rec in enumerate(recs):
+        origin_src = rec.get("origin_source_url")
+        if origin_src:
+            norm_origin = _normalize_identity(origin_src)
+            if norm_origin:
+                register(("identity", norm_origin), i, "origin_source_url")
+        origin_evt = rec.get("origin_event_id")
+        if origin_evt is not None and str(origin_evt).strip():
+            register(("origin_event", str(origin_evt).strip()), i, "origin_event_id")
+        mids: list[str] = []
+        own_mid = _normalize_message_id(rec.get("message_id"))
+        if own_mid:
+            mids.append(own_mid)
+        reply = _normalize_message_id(rec.get("in_reply_to"))
+        if reply:
+            mids.append(reply)
+        for mid in _email_reference_list(rec.get("email_references")):
+            if mid not in mids:
+                mids.append(mid)
+        for mid in mids:
+            register(("message_id", mid), i, "email_message_id")
+        span_hashes = rec.get("span_hashes") or ()
+        if isinstance(span_hashes, str):
+            span_hashes = [span_hashes]
+        for h in span_hashes:
+            if h:
+                register(("span_hash", str(h)), i, "verbatim_span_hash")
+
+    for link in links:
+        if isinstance(link, (tuple, list)):
+            if len(link) >= 3:
+                a_url, b_url, reason = str(link[0] or ""), str(link[1] or ""), str(link[2] or "")
+            elif len(link) == 2:
+                a_url, b_url, reason = str(link[0] or ""), str(link[1] or ""), "structural_link"
+            else:
+                continue
+        elif isinstance(link, dict):
+            a_url = str(link.get("from") or link.get("a") or "")
+            b_url = str(link.get("to") or link.get("b") or "")
+            reason = str(link.get("reason") or "structural_link")
+        else:
+            continue
+        ia = url_to_idx.get(a_url)
+        if ia is None:
+            ia = identity_to_idx.get(_normalize_identity(a_url))
+        ib = url_to_idx.get(b_url)
+        if ib is None:
+            ib = identity_to_idx.get(_normalize_identity(b_url))
+        if ia is None or ib is None or ia == ib:
+            continue
+        union(ia, ib)
+        edges.append((ia, ib, reason))
+
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+
+    clusters: list[dict] = []
+    for root in sorted(groups, key=lambda r: str(recs[groups[r][0]].get("url") or "")):
+        idxs = groups[root]
+        base = recs[idxs[0]]
+        tier = base.get("tier")
+        if tier not in _TIER_FORM:
+            tier = None
+        try:
+            factor = float(base.get("factor", 1.0) if base.get("factor") is not None else 1.0)
+        except (TypeError, ValueError):
+            factor = 1.0
+        source_date = base.get("source_date")
+        ingested_at = base.get("ingested_at")
+        best_clock = _parse_timestamp(source_date) or _parse_timestamp(ingested_at)
+        for i in idxs[1:]:
+            rec = recs[i]
+            cand_tier = rec.get("tier")
+            if cand_tier in _TIER_FORM and (
+                tier is None or pc_base(cand_tier) > pc_base(tier)
+            ):
+                tier = cand_tier
+            try:
+                cand_factor = float(rec.get("factor", 1.0) if rec.get("factor") is not None else 1.0)
+            except (TypeError, ValueError):
+                cand_factor = 1.0
+            if cand_factor > factor:
+                factor = cand_factor
+            cd, ci = rec.get("source_date"), rec.get("ingested_at")
+            cand_clock = _parse_timestamp(cd) or _parse_timestamp(ci)
+            if cand_clock is not None and (best_clock is None or cand_clock > best_clock):
+                source_date, ingested_at, best_clock = cd, ci, cand_clock
+        member_urls = sorted({
+            str(recs[i].get("url") or f"row:{i}") for i in idxs
+        })
+        cluster_set = set(idxs)
+        reasons = sorted({
+            why for (a, b, why) in edges
+            if why and a in cluster_set and b in cluster_set
+        })
+        clusters.append({
+            "url": member_urls[0],
+            "members": member_urls,
+            "tier": tier,
+            "source_date": source_date,
+            "ingested_at": ingested_at,
+            "factor": factor,
+            "link_reasons": reasons,
+            "structural": len(member_urls) > 1,
+            "records": [recs[i] for i in idxs],
+        })
+    return clusters
+
+
+def suspected_derivative_overlaps(
+    records: Iterable[dict],
+    *,
+    clusters: Iterable[dict] | None = None,
+    max_window_hours: float = DERIVATIVE_MAX_WINDOW_HOURS,
+    min_overlap: float = DERIVATIVE_MIN_OVERLAP,
+) -> list[dict]:
+    """Disclose statistically-suspicious derivative overlaps WITHOUT collapsing.
+
+    §6.1's conservative rule: when two DISTINCT evidence clusters share the
+    same speaker, lie within a narrow time window, and have high text overlap —
+    but have NO structural provenance link — the overlap is unproven. Return an
+    explicit disclosure badge for each such pair instead of merging them into
+    one cluster or silently counting them independent. EP weights are unchanged.
+
+    Each disclosure:
+      ``{"badge": "possibly derivative — 1 likely origin", "sources": [...],
+         "speaker": ..., "overlap": <jaccard>, "window_seconds": <delta>,
+         "likely_origin": <earlier source url>,
+         "likely_derivative": <later source url>}``
+    """
+    recs = [dict(r) for r in records]
+    if clusters is None:
+        clusters = build_evidence_clusters(recs)
+    cluster_of: dict[str, int] = {}
+    for ci, cl in enumerate(clusters):
+        for member in cl.get("members", ()):
+            cluster_of[str(member)] = ci
+    # Records without a url cannot be disclosed by citation; give them unique keys.
+    for i, rec in enumerate(recs):
+        key = str(rec.get("url") or f"\x00row:{i}")
+        cluster_of.setdefault(key, 10_000 + i)
+
+    window_s = max(0.0, float(max_window_hours)) * 3600.0
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for i in range(len(recs)):
+        for j in range(i + 1, len(recs)):
+            a, b = recs[i], recs[j]
+            url_a = str(a.get("url") or f"row:{i}")
+            url_b = str(b.get("url") or f"row:{j}")
+            if cluster_of.get(url_a, -1) == cluster_of.get(url_b, -1):
+                continue
+            speaker_a = str(a.get("speaker") or "").strip().casefold()
+            speaker_b = str(b.get("speaker") or "").strip().casefold()
+            if not speaker_a or speaker_a != speaker_b:
+                continue
+            ts_a = _parse_timestamp(a.get("source_date")) or _parse_timestamp(a.get("ingested_at"))
+            ts_b = _parse_timestamp(b.get("source_date")) or _parse_timestamp(b.get("ingested_at"))
+            if ts_a is None or ts_b is None:
+                continue
+            delta_s = abs((ts_a - ts_b).total_seconds())
+            if delta_s > window_s:
+                continue
+            text_a = a.get("text") or a.get("quote") or ""
+            text_b = b.get("text") or b.get("quote") or ""
+            overlap = _text_overlap(text_a, text_b)
+            if overlap < float(min_overlap):
+                continue
+            pair = tuple(sorted((url_a, url_b)))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            if ts_a <= ts_b:
+                origin_url, deriv_url = url_a, url_b
+            else:
+                origin_url, deriv_url = url_b, url_a
+            out.append({
+                "badge": DERIVATIVE_DISCLOSURE_BADGE,
+                "sources": list(pair),
+                "speaker": speaker_a,
+                "overlap": round(overlap, 4),
+                "window_seconds": round(delta_s, 3),
+                "likely_origin": origin_url,
+                "likely_derivative": deriv_url,
+            })
+    out.sort(key=lambda d: (d["sources"], d["speaker"]))
+    return out
+
+
+def source_dissent(
+    events: Iterable[dict],
+    *,
+    min_samples: int | None = None,
+) -> dict:
+    """Aggregate resolved-contradiction outcomes for one :Source (#12072).
+
+    ``events`` each carry:
+      * ``outcome``: ``"support"``/``"won"`` (the source's claim prevailed) or
+        ``"dissent"``/``"lost"`` (the source's claim was superseded/outdated);
+      * ``confidence``: optional predicted confidence in [0, 1] at resolution;
+      * optional ``point_id`` / ``counterpart_id`` for inspection.
+
+    Returns support/dissent counters, ``dissent_rate``, and calibration
+    readiness — Brier score + binned ECE (10 equal-width bins) over the samples
+    with a predicted confidence, plus `calibration_ready` when the sample count
+    reaches ``min_samples`` (default ``SOURCE_CALIBRATION_MIN_SAMPLES``).
+    This is INSPECTION data only; it is never folded into ``aggregate_prior``.
+    """
+    threshold = SOURCE_CALIBRATION_MIN_SAMPLES if min_samples is None else int(min_samples)
+    support = 0
+    dissent = 0
+    samples: list[tuple[float, int]] = []
+    events_out: list[dict] = []
+    for ev in events:
+        outcome = str(ev.get("outcome") or "").strip().casefold()
+        if outcome in ("support", "won"):
+            support += 1
+            y = 1
+        elif outcome in ("dissent", "lost"):
+            dissent += 1
+            y = 0
+        else:
+            continue
+        conf_raw = ev.get("confidence")
+        conf: float | None
+        try:
+            conf = float(conf_raw) if conf_raw is not None else None
+        except (TypeError, ValueError):
+            conf = None
+        if conf is not None and (math.isnan(conf) or math.isinf(conf)):
+            conf = None
+        if conf is not None:
+            conf = max(0.0, min(1.0, conf))
+            samples.append((conf, y))
+        events_out.append({
+            "outcome": "support" if y else "dissent",
+            "confidence": conf,
+            "point_id": ev.get("point_id"),
+            "counterpart_id": ev.get("counterpart_id"),
+        })
+    resolved = support + dissent
+    brier: float | None = None
+    ece: float | None = None
+    if samples:
+        brier = sum((c - y) ** 2 for c, y in samples) / len(samples)
+        bins: dict[int, list[tuple[float, int]]] = {}
+        for c, y in samples:
+            bucket = min(int(c * 10.0), 9)
+            bins.setdefault(bucket, []).append((c, y))
+        total = len(samples)
+        ece = 0.0
+        for rows in bins.values():
+            n_b = len(rows)
+            avg_conf = sum(c for c, _y in rows) / n_b
+            avg_acc = sum(y for _c, y in rows) / n_b
+            ece += (n_b / total) * abs(avg_acc - avg_conf)
+    return {
+        "support_count": support,
+        "dissent_count": dissent,
+        "resolved_count": resolved,
+        "dissent_rate": (dissent / resolved) if resolved else None,
+        "calibration": {
+            "sample_count": len(samples),
+            "brier_score": brier,
+            "ece": ece,
+        },
+        "calibration_ready": len(samples) >= threshold,
+        "min_calibration_samples": threshold,
+        "events": events_out,
+    }
