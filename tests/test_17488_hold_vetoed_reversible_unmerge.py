@@ -379,6 +379,21 @@ def test_unmerge_rest_restores_entities_edges_guard_and_consistency(
                 assert hidden_ref not in rv_un.text
         finally:
             smr._resolve_read_visibility = orig_vis
+    # Denied promotion authority on a repointed edge peer refuses BEFORE mutation.
+    class _DenyPeer:
+        def can_promote(self, entity_id: str) -> bool:
+            return entity_id != b_point
+
+    orig_promo = smr._resolve_promotion_authority
+    smr._resolve_promotion_authority = lambda _org: _DenyPeer()
+    try:
+        r_peer_denied = client.post(
+            f"/v1/sense-making/entities/{b_id}/unmerge",
+            json={"merge_id": merge_id},
+        )
+        assert r_peer_denied.status_code == 403, r_peer_denied.text
+    finally:
+        smr._resolve_promotion_authority = orig_promo
     sdk_v = seed_sdk()
     try:
         still = sdk_v._get_proj().g.ro_query(

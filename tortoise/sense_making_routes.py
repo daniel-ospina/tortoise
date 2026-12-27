@@ -4985,10 +4985,13 @@ async def post_unmerge_entity(
             for edge in pre_receipt.get("repointed_edges") or ():
                 if isinstance(edge, Mapping):
                     peer_id = edge.get("peer_id")
-                    if (isinstance(peer_id, str) and peer_id
-                            and not _admit_node(visibility, peer_id)):
-                        raise SenseMakingNotFoundError(
-                            f"Entity not found: {entity_id!r}")
+                    if isinstance(peer_id, str) and peer_id:
+                        if not _admit_node(visibility, peer_id):
+                            raise SenseMakingNotFoundError(
+                                f"Entity not found: {entity_id!r}")
+                        _require_promote_capability(
+                            scoped_org, capabilities, peer_id
+                        )
         try:
             rev = sdk._reverse_entity_merge(
                 merged_id=canonical, merge_id=merge_id
