@@ -480,8 +480,8 @@ _WEBSITE_SEED_EXECUTOR = ThreadPoolExecutor(
 
 # #16804: dedicated audit-event writer pool. Keeps sync audit appends off both
 # the loop's shared default `asyncio.to_thread` executor and the unrecoverable
-# `billing_notify` "telemetry" daemon pool, without dropping audit records on
-# saturation.
+# `billing_notify` daemon pool (its own `billing` lane since #5324), without
+# dropping audit records on saturation.
 _AUDIT_EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="tortoise-audit")
 
@@ -18308,11 +18308,12 @@ def _suspended_detail() -> dict:
 # the request path", so they move to a bounded control-plane pool — the #3060
 # pattern applied to the last two per-request tenants of the shared pool. They
 # get their OWN pool (``monitoring.CONTROL_PLANE_ABUSE_*``, ``pool="abuse"``)
-# rather than riding ``telemetry``: that pool also carries the UNRECOVERABLE
-# ``billing_notify`` (its ``WebhookEvent`` marker is already committed, so a
-# refused submission is a notification lost for good), and ``check_new_country``
+# rather than riding ``telemetry``: that pool carries best-effort request
+# telemetry and the UNRECOVERABLE ``billing_notify`` (its ``WebhookEvent``
+# marker is already committed, so a refused submission is a notification lost
+# for good — its own ``billing`` pool since #5324), and ``check_new_country``
 # does a PostgREST round trip on a cold geo cache (its lookup USED to span a
-# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall could have offered
+# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall must never offer
 # that round trip the capacity a billing notify needs. On their own pool the
 # hooks can only ever starve themselves.
 #
@@ -19393,11 +19394,21 @@ class _OffloadRefused:
 OFFLOAD_REFUSED = _OffloadRefused()
 
 #: Rate limit for the ``BILLING_NOTIFY_REFUSED`` ERROR floor (#4456 plan §4).
-#: The shared telemetry pool is reachable by any tenant, so ONE saturation
-#: refuses a notify per billing webhook for EVERY tenant — the repo already
-#: ruled against per-drop alert amplification (``operator_alert._log_shed``),
-#: so the ERROR line is shed-logged too. One line per window is enough to see
-#: the outage; the suppressed count is deliberately not carried.
+#: ONE saturation refuses a notify per billing webhook — and a refusal is a
+#: PERMANENT loss (the marker is already committed, so Stripe's retry sees
+#: ``is_first=False``), so this ERROR floor is the only record when the alert
+#: channel is absent. The repo ruled against per-drop alert amplification
+#: (``operator_alert._log_shed``), so it is shed-logged too: one line per
+#: window is enough to see the outage; the suppressed count is deliberately
+#: not carried.
+#:
+#: #5324 kept this floor even after the notify got its OWN pool: the pool
+#: removes the GENERIC-TELEMETRY driver (a PostgREST stall can no longer refuse
+#: a notify), but it is not a proof that refusal is unreachable — the lane can
+#: still refuse ITSELF (both notify workers wedged on a 15 s Resend/Telegram
+#: timeout, 64 queued). The refusal is narrower and now self-inflicted, which is
+#: exactly when an ERROR line is cheap; removing the detection would trade a
+#: one-line log for an invisible loss.
 _BILLING_REFUSED_LOG_INTERVAL_S = 60.0
 #: ``None`` = never logged (NOT ``0.0`` — ``time.monotonic()``'s reference
 #: point is undefined, so a fresh-boot clock would suppress every line).
@@ -19467,7 +19478,10 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
     ``unavailable`` factory and is the only sanctioned way onto that pool.
     Routing a registry read to ``"auth"`` here hands it the sign-in 503 copy
     (#3718). Or ``"org"`` (#7678) for the org-create lane's sequential gate
-    reads and provision write.
+    reads and provision write. Or ``"billing"`` (#5324) for the Stripe billing
+    notify — the one UNRECOVERABLE payload (its ``WebhookEvent`` marker is
+    committed before the notify runs), which must never share capacity with
+    generic best-effort telemetry.
 
     ``unavailable`` (#3669) overrides the fail-closed error FACTORY. The
     auth/REST lane keeps the repo-standard 503 ``control_plane_unavailable``;
@@ -68580,10 +68594,19 @@ async def webhooks_stripe(request: Request):
             # so a black-holed socket would delay uvicorn's shutdown — and a
             # notify would park one of the six workers the /health probe uses
             # (#3060; #4468 tracks the same residual
-            # on the capture-cost lane). The telemetry pool is a
+            # on the capture-cost lane). The #3498 named pool this rides is a
             # process-lifetime DAEMON pool with a bounded backlog, so a wedged
             # notify is abandoned at the seam's wait bound instead of
             # delaying shutdown, and it can never occupy an auth slot.
+            #
+            # #3498/#4456/#5324: the pool is the notify's OWN. #4456 put it on
+            # the shared telemetry pool for the #2850/#3060 reasons above; #5324
+            # split it out because that pool also carries ``update_last_used``,
+            # ``analytics_event``, ``github_repos_count`` and
+            # ``data_source_demand_read`` — a generic telemetry stall could
+            # therefore REFUSE this one UNRECOVERABLE payload (see
+            # ``CONTROL_PLANE_BILLING_WORKER_NAME``). The dedicated pool means
+            # only the billing-notify lane can refuse a billing notify.
             #
             # #4456 P1: the wait bound must NOT cancel a QUEUED submission.
             # ``wait_for`` cancels the awaitable, ``asyncio.wrap_future``
@@ -68611,7 +68634,7 @@ async def webhooks_stripe(request: Request):
                     lambda: notify_billing_event(
                         notify_kind, {"org_id": org_id, "tier": tier},
                         {"subscription_status": etype}),
-                    op="billing_notify", best_effort=True,
+                    op="billing_notify", best_effort=True, pool="billing",
                     cancel_on_timeout=False)
                 if result is OFFLOAD_REFUSED:
                     with suppress(Exception):
