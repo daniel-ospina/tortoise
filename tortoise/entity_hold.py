@@ -309,6 +309,7 @@ def _live_entity_target(
             row.get("status"),
             bool(row.get("outdated")),
             is_closed=row.get("isClosed"),
+            stage_slot=row.get("pipelineSlot"),
         ):
             raise ValueError(
                 f"Entity {current!r} is terminal — refusing to resolve a hold "
