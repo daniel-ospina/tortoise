@@ -338,6 +338,45 @@ def test_historical_insert_transfers_structural_edges_to_live_winner():
     assert late_counts == chrono_counts, (late_counts, chrono_counts)
 
 
+def _replay_snapshot(local: TortoiseSDK, ids: dict[str, str]) -> dict:
+    out = {}
+    for key, pid in ids.items():
+        props = _props(local, pid)
+        ef = sorted(
+            r[0] for r in local._get_proj().g.query(
+                "MATCH (:Point {id:$p})-[:extractedFrom]->(s:Source) "
+                "RETURN s.url", params={"p": pid},
+            ).result_set
+        )
+        out[key] = (props.get("status"), props.get("validTo"), ef)
+    out["edges"] = sorted(_corrects_edges(local, list(ids.values())))
+    return out
+
+
+def test_late_insert_live_and_journal_replay_converge(tmp_path):
+    """#17493 review P1: after a late historical insert, a journal rebuild
+    reproduces the same live winner, intervals, CORRECTS chain and edge
+    convergence (no edges stranded on superseded claims)."""
+    for order in (("jun", "mar", "feb", "jan"), ("jan", "mar", "jun", "feb")):
+        d = tmp_path / ("-".join(order))
+        d.mkdir()
+        logdir = d / "events"
+        logdir.mkdir()
+        local = TortoiseSDK(
+            db_path=str(d / "t.db"),
+            event_log_path=str(logdir / "events.jsonl"),
+        )
+        try:
+            proj = local._get_proj()
+            ids, _live, _warnings = _ingest_sequence(local, order)
+            _assert_converged(local, ids)
+            before = _replay_snapshot(local, ids)
+            proj.rebuild_all(str(logdir), confirm_destructive=True)
+            assert _replay_snapshot(local, ids) == before, order
+        finally:
+            local.close()
+
+
 def test_same_payload_out_of_order_pt_records_converge(sdk):
     """#17493 review P1: same-payload pt_ records are ordered by evidence time."""
     proj = sdk._get_proj()

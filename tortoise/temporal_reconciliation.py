@@ -286,6 +286,104 @@ def _terminalize_claim(
     )
 
 
+def _point_structural_descriptors(proj: Any, pid: str) -> list[tuple]:
+    """Capture a point's structural edge descriptors before a supersede
+    transfers them, mirroring the canonical door's 2b descriptor shape."""
+    from .projection.edges import (
+        DERIVABLE_STRUCTURAL_RELS,
+        DIRECT_EDGE_ATTR_KEYS,
+        ID_ADDRESSED_STRUCTURAL_RELS,
+        id_addressed_target,
+        stub_key,
+    )
+    from .sdk import SUPERSEDE_STRUCTURAL_RELS
+
+    out: list[tuple] = []
+    for rel in SUPERSEDE_STRUCTURAL_RELS:
+        rows = proj.g.query(
+            f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(target) "
+            "RETURN id(target), target.id, labels(target), "
+            "properties(target), properties(r)",
+            params={"old_id": pid},
+        ).result_set
+        for row in rows or ():
+            target_props = row[3] or {}
+            edge_props = {
+                k: v for k, v in (row[4] or {}).items()
+                if k in DIRECT_EDGE_ATTR_KEYS
+            }
+            if rel in DERIVABLE_STRUCTURAL_RELS:
+                keyed = stub_key(rel, target_props)
+            elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
+                keyed = id_addressed_target(row[2], target_props)
+            else:
+                keyed = None
+            if keyed is not None:
+                out.append((rel, keyed[0], keyed[1], edge_props))
+    return out
+
+
+def _emit_structural_hop_descriptors(
+    sdk: Any, descriptors: list[tuple], order: list[str],
+) -> None:
+    """Journal chronological hops so structural-edge replay reaches the live top.
+
+    A structural repoint descriptor's replay destination is
+    `point_succ[src]` (the immediate successor recorded by the last
+    PointSuperseded for that src). Re-inserting a claim can change an older
+    member's immediate successor, so descriptors must be re-stated hop by hop
+    from the oldest to the newest chain member; each hop deletes at its source
+    and merges at its destination, ending on the live winner.
+    """
+    if not descriptors or len(order) < 2:
+        return
+    for j in range(len(order) - 1):
+        hop_from, hop_to = order[j], order[j + 1]
+        for rel, label, key, attrs in descriptors:
+            sdk._emit_event(
+                "DirectEdgeRepoint",
+                id=f"{hop_from}->{hop_to}:{rel}:{key}:hop{j}:t17493",
+                src=hop_from,
+                tgt=key,
+                target_label=label,
+                edge_type=rel,
+                **attrs,
+            )
+
+
+def _reemit_supersede_chain(
+    sdk: Any, proj: Any, order: list[str], now: str,
+) -> None:
+    """Re-state every terminal chain member's PointSuperseded in chronological
+    (oldest→newest) seq order after an insertion. Operator-edge replay is
+    hop-by-hop in journal seq order and resolves destinations transitively;
+    restating the chain in order guarantees every transferred edge reaches the
+    live winner regardless of when a late claim was inserted.
+    """
+    for j in range(len(order) - 1):
+        node = order[j]
+        props = _node_props(proj, node)
+        if props is None or not _is_terminal(props):
+            continue
+        newer = order[j + 1]
+        ev_newer = evidence_instant(proj, newer)
+        valid_to = props.get("validTo")
+        precision = props.get("validToPrecision")
+        expired_at = str(props.get("expiredAt") or now)
+        recorded_ts = str(props.get("updatedAt") or now)
+        sdk._emit_event(
+            "PointSuperseded",
+            id=node,
+            new_id=newer,
+            valid_from=valid_to if valid_to is not None
+            else (ev_newer["value"] if ev_newer else None),
+            valid_to=valid_to,
+            valid_to_precision=precision,
+            expired_at=expired_at,
+            recorded_ts=recorded_ts,
+        )
+
+
 def _existing_chain_order(
     proj: Any, ids: list[str], edges: set[tuple[str, str]],
     props_by_id: dict[str, dict[str, Any]],
@@ -438,6 +536,8 @@ def reconcile_point_supersession(
     pending_live = [
         pid for pid in order[:-1] if not _is_terminal(props_by_id[pid])
     ]
+    from .projection import _live_write_scope
+
     for pid in pending_live:
         idx = order.index(pid)
         newer = order[idx + 1]
@@ -448,8 +548,9 @@ def reconcile_point_supersession(
         ):
             raise ValueError(_claim_class.supersede_refusal(
                 old_id=pid, new_id=newer))
-        _settle, _prob = evaluate_and_record_supersession(
-            sdk, pid, newer, label="Point")
+        with _live_write_scope("temporal_reconciliation"):
+            _settle, _prob = evaluate_and_record_supersession(
+                sdk, pid, newer, label="Point")
         if not _settle:
             return {
                 "handled": True,
@@ -461,8 +562,6 @@ def reconcile_point_supersession(
             }
 
     from datetime import datetime, timezone
-
-    from .projection import _live_write_scope
 
     now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
     changed: list[str] = []
@@ -481,13 +580,15 @@ def reconcile_point_supersession(
             ev_newer = evidence_instant(proj, newer, props_by_id[newer])
             if ev_newer is None:
                 return None
-            bound = ev_newer["value"]
-            precision = (
+            raw_precision = (
                 ev_newer["precision"] if ev_newer["field"] == "validFrom"
                 else None
             )
+            unknown_end = str(raw_precision or "").strip().lower() == "unknown"
+            precision = "unknown" if unknown_end else raw_precision
+            bound = None if unknown_end else ev_newer["value"]
             vf_kwarg = None
-            if newer == live_top and ev_newer["field"] != "validFrom":
+            if newer == live_top and ev_newer["field"] != "validFrom" and bound is not None:
                 raw = ev_newer["value"]
                 if isinstance(raw, str) and raw.strip():
                     vf_kwarg = raw
@@ -505,7 +606,7 @@ def reconcile_point_supersession(
             expired_at = str(exp_row[0][0]) if exp_row and exp_row[0][0] else now
             if newer != live_top or (
                 ev_newer["field"] != "validFrom" and vf_kwarg is None
-            ):
+            ) or unknown_end:
                 _emit_point_superseded(
                     sdk, pid, newer, bound=bound, precision=precision,
                     expired_at=expired_at, now=now,
@@ -528,11 +629,13 @@ def reconcile_point_supersession(
             ev_newer = evidence_instant(proj, newer, props_by_id[newer])
             if ev_newer is None:
                 return None
-            bound = ev_newer["value"]
-            precision = (
+            raw_precision = (
                 ev_newer["precision"] if ev_newer["field"] == "validFrom"
                 else None
             )
+            unknown_end = str(raw_precision or "").strip().lower() == "unknown"
+            precision = "unknown" if unknown_end else raw_precision
+            bound = None if unknown_end else ev_newer["value"]
             older_props = props_by_id[older]
             edge_ok = (newer, older) in existing_edges and not any(
                 src != newer and tgt == older for src, tgt in existing_edges
@@ -571,6 +674,12 @@ def reconcile_point_supersession(
                     "MERGE (a)-[:CORRECTS]->(b)",
                     params={"newer": newer, "older": older},
                 )
+        # Restate the chain chronologically, then journal hop descriptors for
+        # every structural edge now converged on the live winner so replay
+        # moves them through the final successor map to the same live top.
+        _reemit_supersede_chain(sdk, proj, order, now)
+        live_targets = _point_structural_descriptors(proj, live_top)
+        _emit_structural_hop_descriptors(sdk, live_targets, order)
 
     if changed:
         try:
@@ -580,7 +689,8 @@ def reconcile_point_supersession(
         except Exception:
             _logger.debug("temporal reconciliation EP invalidation failed", exc_info=True)
         try:
-            sdk._mark_dirty(changed)
+            with _live_write_scope("temporal_reconciliation"):
+                sdk._mark_dirty(changed)
         except Exception:
             _logger.debug("temporal reconciliation mark_dirty failed", exc_info=True)
 
