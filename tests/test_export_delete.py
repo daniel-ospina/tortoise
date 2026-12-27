@@ -931,6 +931,8 @@ class TestExportSupabase:
         assert event["actor_user_id"] == OWNER
         assert event["org_id"] == ORG_ID
         assert event["resource_type"] == "team"
+        assert event["detail"]["status"] == "allowed"
+        assert event["detail"]["reason"] == "allowed"
 
 
 # ═══════════════════════════════════════════════════════════════════════════

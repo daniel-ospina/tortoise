@@ -48,7 +48,8 @@ class _Env:
         self.private_key = private_key
 
     def token(self, user_id: str, *, email: str = "u@example.com",
-              email_verified: bool | None = None) -> str:
+              email_verified: bool | None = None,
+              auth_time: bool = True) -> str:
         now = int(time.time())
         payload = {
             "iss": _ISSUER,
@@ -56,10 +57,11 @@ class _Env:
             "sub": user_id,
             "email": email,
             "app_metadata": {"providers": ["email"]},
-            "auth_time": now,
             "iat": now,
             "exp": now + 3600,
         }
+        if auth_time:
+            payload["auth_time"] = now
         if email_verified is not None:
             payload["email_verified"] = email_verified
         return jwt_utils.mint_es256_token(
@@ -198,6 +200,30 @@ def test_anonymous_register_claim_then_owner_export_and_delete(reg_env):
         headers={"Authorization": f"Bearer {actor_token}"},
     )
     assert r.status_code == 410, (r.status_code, r.text)
+
+
+def test_owner_export_fails_closed_without_verified_reauth_timestamp(reg_env):
+    """A standard Supabase access token carries no ``auth_time`` claim.
+
+    On a lane with no GoTrue admin credentials the #17584 export step-up gate
+    cannot verify freshness, so it must fail closed with 403 REAUTH_REQUIRED.
+    """
+    email = f"reauth-missing-{uuid.uuid4().hex[:8]}@e2e.premise-labs.dev"
+    user_id = str(uuid.uuid4())
+    token = reg_env.token(user_id, email=email)
+    r = _register(reg_env.client, email, token=token)
+    assert r.status_code == 200, r.text
+    org_id = r.json()["org_id"]
+
+    no_reauth = reg_env.token(user_id, email=email, auth_time=False)
+    r = reg_env.client.get(
+        f"/v1/organizations/{org_id}/export",
+        headers={"Authorization": f"Bearer {no_reauth}"},
+    )
+    assert r.status_code == 403, (r.status_code, r.text)
+    body = r.json()
+    assert body["code"] == "REAUTH_REQUIRED"
+    assert body["max_age_seconds"] == 900
 
 
 def test_signed_in_register_is_owner_immediately_and_deletable(reg_env):

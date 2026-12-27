@@ -49311,8 +49311,9 @@ async def _export_reauth_at(user: dict):
     self-host), reads GoTrue's ``last_sign_in_at`` — the #1765 authority that
     advances only on a real sign-in, never on a silent token refresh. Without
     them (local/registry lane), reads the signed JWT's ``auth_time``/
-    ``reauth_at`` claim attached by verify_session_jwt. Never reads a request
-    header, query param or cookie.
+    ``reauth_at`` claim attached by verify_session_jwt; a standard Supabase
+    access token carries no such claim, so that lane fails closed unless it
+    supplies one. Never reads a request header, query param or cookie.
     """
     from tortoise.supabase_control import _service_key
 
@@ -49412,14 +49413,36 @@ async def export_org(
             ) from None
         raise
     await _bind_user_action_context(user, org_id, request)
-    from tortoise.ep_visibility import require_action
-    require_action("can_share_external")
+    from tortoise.ep_visibility import ActionDeniedError, require_action
+    try:
+        require_action("can_share_external")
+    except ActionDeniedError:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="share_external_denied")
+        raise
     if org_node is None:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="org_not_found")
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="org_deleted")
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
-    await _refuse_project_narrowed_session_route(
-        org_id, user.get("user_id"), request, "Organization export")
+    try:
+        await _refuse_project_narrowed_session_route(
+            org_id, user.get("user_id"), request, "Organization export")
+    except HTTPException:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="project_narrowed")
+        raise
 
     # #17584 — server-enforced step-up re-authentication before any payload read.
     reauth_at = await _export_reauth_at(user)
@@ -49437,7 +49460,14 @@ async def export_org(
     # tells the operator to RETRY a request that cannot succeed until a human repairs the row. The
     # same disambiguation the rest of this module uses: keep the typed refusal typed, and classify
     # only a genuine read failure as 500.
-    live = _org_graph_name(org_node, org_id)
+    try:
+        live = _org_graph_name(org_node, org_id)
+    except HTTPException:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="locator_refused")
+        raise
 
     if format in ("jsonld", "turtle"):
         # ⛔ RESOLUTION AND EXPORT IN ONE `try` (#15704 review). A record-reading rung
@@ -49642,15 +49672,34 @@ async def export_graph(
             ) from None
         raise
     await _bind_user_action_context(user, org_id, request)
-    from tortoise.ep_visibility import require_action
-    require_action("can_share_external")
+    from tortoise.ep_visibility import ActionDeniedError, require_action
+    try:
+        require_action("can_share_external")
+    except ActionDeniedError:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="share_external_denied")
+        raise
     if org_node is None:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="org_not_found")
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="org_deleted")
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
 
     namespace = await _resolve_graph_data_namespace(org_id, graph_id)
     if namespace is None:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="graph_not_found")
         raise HTTPException(status_code=404, detail="Unknown graph")
     _narrowed = await _session_project_narrowing_org(
         org_id, user.get("user_id"), request)
@@ -49660,6 +49709,11 @@ async def export_graph(
             from tortoise.key_permissions import can_read_graph
             _ns, _real = await _resolve_graph_data_target(org_id, graph_id)
             if not can_read_graph(_narrow_policy, _real or graph_id):
+                await _audit_export_refusal(
+                    request, user, org_id=org_id, graph_id=graph_id,
+                    operation="graph_export", resource_type="graph",
+                    resource_id=graph_id, fmt=format,
+                    reason="graph_scope_denied")
                 raise HTTPException(
                     status_code=403,
                     detail={"error_code": "GRAPH_SCOPE_DENIED",

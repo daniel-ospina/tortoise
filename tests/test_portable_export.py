@@ -2717,7 +2717,7 @@ def test_hosted_graph_export_defaults_to_the_tortoise_format(hosted_export_clien
     default path raising `UnboundLocalError` and answering 500 — the format most
     callers use (review P3, found while fixing the resolver scope, not by a test).
     """
-    tc, _fake, db_path, _audit = hosted_export_client
+    tc, _fake, db_path, audit_events = hosted_export_client
 
     sdk_custom = TortoiseSDK(db_path=db_path, namespace=f"{ORG_ID}_g-custom-2")
     custom_pt = sdk_custom._create_point("statement", "Default format knowledge")
@@ -2731,6 +2731,13 @@ def test_hosted_graph_export_defaults_to_the_tortoise_format(hosted_export_clien
     assert body["graph_id"] == "g-custom-2"
     assert any(p.get("id") == custom_pt["id"] for p in body["points"]), body["points"]
     assert r.headers["x-content-type-options"] == "nosniff"
+    assert any(
+        e["operation"] == "graph_export"
+        and e["detail"].get("format") == "tortoise"
+        and e["detail"].get("status") == "allowed"
+        and e["detail"].get("reason") == "allowed"
+        for e in audit_events
+    )
 
 
 def test_hosted_graph_export_classifies_a_resolver_fault(hosted_export_client, monkeypatch):
