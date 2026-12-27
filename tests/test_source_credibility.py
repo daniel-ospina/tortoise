@@ -208,24 +208,32 @@ class TestResolveTier:
             assert resolve_tier(bad, None) is None
             assert resolve_tier(None, bad) is None
 
-    def test_registry_defaults_identity_and_none_only(self):
-        """Legacy kinds must be None (neutral) — no auto-mapping (c=0.447)."""
-        assert all(v is None for k, v in SOURCE_KIND_DEFAULTS.items() if k not in TIER_PRIORS)
-        assert SOURCE_KIND_DEFAULTS["T0"] == "T0"
-        assert SOURCE_KIND_DEFAULTS["document"] is None
-
-    def test_meeting_capture_kinds_registered_neutral(self):
-        """#2726: both meeting-capture kinds resolve NEUTRAL (tier deferred).
-
-        Membership is asserted explicitly — ``.get()`` returns None for an
-        ABSENT key too, so the tier check alone cannot tell registered-NEUTRAL
-        from never-registered.
-        """
-        for kind in ("meeting_transcript", "meeting_minutes"):
+    def test_registry_defaults_identity_and_neutral_legacy_kinds(self):
+        """AD-4 tiers the operational meeting kinds; legacy/generic kinds stay
+        NEUTRAL (no auto-mapping for the generic `document` default)."""
+        for kind in ("document", "github_issue", "github_pr", "slack_message",
+                     "linear_card", "linear_cycle", "agentSession",
+                     "analytic_snapshot", "website"):
             assert kind in SOURCE_KIND_DEFAULTS
             assert SOURCE_KIND_DEFAULTS[kind] is None
             assert resolve_source_tier(kind) is None
-            assert resolve_tier(None, kind) is None
+        assert SOURCE_KIND_DEFAULTS["T0"] == "T0"
+
+    def test_meeting_capture_kinds_tiered_per_ad4(self):
+        """AD-4 (owner decision 1a2b53767fc-48842326cafb, 2026-12-27):
+        differentiated operational baselines — raw transcript > minutes >
+        downstream classifier summary."""
+        expected = {
+            "meeting_transcript": "T2",
+            "meeting_minutes": "T3",
+            "meeting_summary": "T4",
+        }
+        for kind, tier in expected.items():
+            assert kind in SOURCE_KIND_DEFAULTS
+            assert SOURCE_KIND_DEFAULTS[kind] == tier
+            assert resolve_source_tier(kind) == tier
+            assert resolve_tier(None, kind) == tier
+        assert pc_base("T2") > pc_base("T3") > pc_base("T4")
 
     def test_register_invalid_tier_raises(self):
         with pytest.raises(ValueError):

@@ -15766,6 +15766,11 @@ ROWED_BY_THIS_FOLD = (
     # pruning. Registered on `core` with its flat-default `durations:` row in
     # the same commit; listed here so the entry-rule pin sees it.
     "test_16914_min_scores.py",
+    # #15635 — connection-dispatch rung cache-split telemetry. A file this PR
+    # ADDS on `core` with its flat-default `durations:` row in the same commit;
+    # listed here so the entry-rule pin sees it and a later edit cannot drop
+    # its row silently.
+    "test_15635_connection_dispatch_spend_telemetry.py",
 )
 
 

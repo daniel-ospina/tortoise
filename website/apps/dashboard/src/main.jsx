@@ -5,6 +5,7 @@ import { parseMapHash, buildMapHash, savePendingMapHash, resolveInitialMapRoute 
 import { MapView } from './MapView.jsx'
 import { PermissionsPanel, withIssuedKey } from './PermissionsPanel.jsx'
 import { HostedConnectorsPanel } from './HostedConnectorsPanel.jsx'
+import { DocumentUpload } from './DocumentUpload.jsx'
 import {
   parseHostedConnectorReturn,
   peekHostedOAuthTx,
@@ -706,7 +707,7 @@ function SettingsTab(props) {
     // had (every per-graph affordance lived on the Graphs tab); the home needs
     // it for the graph selector. `packs` bundles the summary read + handlers so
     // the home renders ONE state and the App stays the single owner of it.
-    graphs, packs, permissions, hostedConnectors,
+    graphs, packs, permissions, hostedConnectors, orgId = '',
   } = props
   const settingsReposCount = displayedReposCount({
     reposLoaded: reposCount != null,
@@ -881,6 +882,9 @@ function SettingsTab(props) {
         <h3 id="settings-memory-heading" tabIndex={-1}>Data sources</h3>
         <p className="dim small">Choose what Tortoise should remember for this Organization. Session recording is allowed by default unless you switch it off here, and machines still opt in separately before sending sessions (<code>{CAPTURE_OPT_IN_LINE}</code>; on Pi, installing the extension is the opt-in).</p>
         <MemorySources {...memorySourcesProps} />
+        <div style={{ marginTop: '1.25rem' }}>
+          <DocumentUpload orgId={orgId} graphId={packs?.graphId || 'default'} graphs={graphs} />
+        </div>
         {hostedConnectors && <HostedConnectorsPanel key={hostedConnectors.orgId || 'org'} graphs={graphs} {...hostedConnectors} />}
       </section>
 
@@ -13613,6 +13617,7 @@ function claimIntentInFlight() {
             // #2728: the Configured-packs home (home 5). `graphs` is the prop
             // this tab never carried — the graph selector needs it.
             graphs={graphs}
+            orgId={currentOrgId}
             permissions={isOwnerAdmin ? {
               api, orgId: permissionsOrgId,
               members: membersStatus === 'ok' ? members : [],

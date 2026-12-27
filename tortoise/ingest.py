@@ -1409,6 +1409,7 @@ def main(argv=None) -> IngestOutcome:
             api.add_point(f"Resolved: {source_id}",
                           provenance(source_id, None, None, speaker="system",
                                      extracted_by=extractor.version),
+                          source_ref=source_id,
                           pointKind="resolution-event")
         points = fold(log.read_all())
         statements, operators = split(points)

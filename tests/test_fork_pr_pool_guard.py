@@ -156,6 +156,11 @@ LITERAL_POOL_JOBS = frozenset({
     # population; pinned here so the set cannot change silently.
     ("publish-selfhost.yml", "build-and-publish"),
     ("publish-selfhost.yml", "smoke"),
+    # #11193: the record backup/restore drill targets the IPv6-only Supabase direct
+    # host; GitHub-hosted ubuntu-latest has no outbound IPv6 (run 52112673146).
+    # `workflow_dispatch`-only, so no `pull_request` event reaches it and no fork
+    # PR code runs on the pool; pinned so the set cannot change silently.
+    ("record-backup.yml", "record-backup"),
 })
 
 #: Each guarded job's PRE-EXISTING predicate, by a substring that must survive — the

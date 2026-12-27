@@ -788,6 +788,11 @@ TEST_NO_REDIRECT_STEMS: tuple[str, ...] = (
     # class). Registered in all THREE homes — config/ci-surfaces.yml `carve_out:`,
     # this tuple, and tests/test_markers.py::test_no_redirect_stems_registry_exact.
     "test_16682_canonical_drift",
+    # #17489: canonical drift live-writer/normalization suite uses embedded
+    # `TortoiseSDK(db_path=…)` stores in namespace `team-17489`; registered in
+    # config/ci-surfaces.yml `carve_out:`, TEST_NO_REDIRECT_STEMS, and
+    # tests/test_markers.py::test_no_redirect_stems_registry_exact.
+    "test_17489_canonical_drift_live",
     # #16978: per-test embedded `TortoiseSDK(db_path=…)` stores under a fixed
     # `team-16978` namespace; a URI-set lane would redirect those constructions
     # onto the shared server graph (#5084 class). Registered in all THREE homes —

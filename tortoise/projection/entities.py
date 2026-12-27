@@ -2990,6 +2990,12 @@ class _EntityHandlers:
         # declared metadata
         "title", "format", "name", "team", "credibilityTier", "is_episodic",
         "sourcePath", "_searchText", "provenance_spans",
+        # copy-aware evidence dependence (#17492, AD-3): explicit origin
+        # coordinates + email provenance + per-source speaker for the
+        # derivative-overlap disclosure. Provenance metadata only — never a
+        # new ontology entity or belief mechanism (§6.1).
+        "originEventId", "originSourceUrl", "messageId", "inReplyTo",
+        "emailReferences", "speaker",
         # the session-capture writer (`sdk._materialize_session_source`)
         "sessionId", "capturedAt", "summary", "topics", "eventId",
         # the reliability cache (`sdk.get_source_reliability`) — an in-tree
@@ -3048,6 +3054,10 @@ class _EntityHandlers:
         "domain", "summary", "topics", "status", "embedding", "about_entities",
         "document_kind", "documentKind", "session_id", "event_id",
         "source_path",
+        # #17492 copy-aware evidence dependence provenance (AD-3): explicit
+        # structural origin coordinates + email headers + speaker.
+        "originEventId", "originSourceUrl", "messageId", "inReplyTo",
+        "emailReferences", "speaker",
     })
     # Lane L5 (#5097): the CAPTURE COMPLETION record's own props — admitted to
     # the `:Source` passthrough ONLY for a record that declares itself one
@@ -3617,6 +3627,11 @@ class _EntityHandlers:
         # to the derived `mitigation_strength` projection, so a rebuilt boost
         # would silently become a moderate dampening (the #5048 class).
         "mitigation_charge", "mitigation_magnitude",
+        # #16006: the source identity stamped by the shipped producers
+        # (extractor v1, docs miner, ingest). Stored on the Point node beside
+        # extractedFrom/provenanceSource; declared so replay's open-set
+        # passthrough persists it without a false undeclared-prop warning.
+        "source_ref",
     }) | frozenset(MONEY_VALUE_FIELDS) | frozenset(PERCENT_VALUE_FIELDS) \
         | frozenset(QUANTITY_VALUE_FIELDS)
     # #2782 / WS-C design (`docs/plans/2026-09-10-ws-c-numeric-normalization.md`)

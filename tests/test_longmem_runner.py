@@ -2233,12 +2233,19 @@ def test_annotate_hits_surfaces_the_verbatim_span_2684():
     annotated = _annotate_hits(raw, props, ["2025-06-02", "2025-06-16"])
     by_id = {h["id"]: h for h in annotated}
     assert (by_id["pt_v"]["span_start"], by_id["pt_v"]["span_end"]) == (12, 41)
+    # #2684: the span's CONTENT identity rides the same present-only surface
+    # (the grouping key a consumer derives without re-reading the raw turn).
+    from tortoise.commit_schema import span_content_hash
+    assert by_id["pt_v"]["span_hash"] == span_content_hash(
+        "the tea set cost 400 dollars")
     assert "span_start" not in by_id["pt_plain"]
     assert "span_end" not in by_id["pt_plain"]
+    assert "span_hash" not in by_id["pt_plain"]
     # the ASSEMBLY surfaces it WITH the point (Slice A's package copies the
     # kept anchor's keys) — the consumer re-fetches, never re-derives.
     packaged, _stats = package_evidence_pool(annotated)
     assert (packaged[0]["span_start"], packaged[0]["span_end"]) == (12, 41)
+    assert packaged[0]["span_hash"] == by_id["pt_v"]["span_hash"]
 
 
 def test_ingest_v2_carries_the_value_span_to_the_node_and_the_hit(tmp_path):

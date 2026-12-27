@@ -449,6 +449,10 @@ kill_timeout = 30
   # workspaces (`tier != 'free' AND backup_enabled = true`). Non-secret config,
   # versioned here and declared `fly-toml-env` in .github/scripts/fly-managed-secrets.txt.
   BACKUP_TEAM_SWEEP_ENABLED = "true"
+  # Owner decision (2026-12-27, #2319 / #9746): $0-extra R2 bucket-lock rules
+  # provisioned on `backups/` (1d) and `record-backups/` (3d). Non-secret config.
+  BACKUP_LOCK_ENABLED = "true"
+  BACKUP_LOCK_DAYS = "1"
   R2_ACCOUNT_ID = ""
   R2_ACCESS_KEY_ID = ""
   R2_SECRET_ACCESS_KEY = ""
@@ -689,6 +693,11 @@ kill_timeout = 30
   TORTOISE_USAGE_SIGNAL_PATH = "/data/usage/usage-signal.jsonl"
   TORTOISE_USAGE_SIGNAL_MAX_BYTES = "67108864"
   TORTOISE_PROJECTION_EVICTION_ARMED = "1"
+  # #17485 — the bounded write-admission window: a node created inside this many
+  # seconds is held out of the eviction candidate set (a probation, never a score
+  # input — `#13989`'s usage-recency order is unchanged). Code default is 1800 s;
+  # 0 disables it.
+  TORTOISE_PROJECTION_WRITE_GRACE_S = "1800"
   TORTOISE_RESIDENCY = "1"
   TORTOISE_RECORD_TEXT_LEG = "1"
   TORTOISE_GRAPH_FULLTEXT_INDEX = "1"

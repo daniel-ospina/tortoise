@@ -136,7 +136,6 @@ __all__ = [
     "FAMILY_MITIGATION",
     "FAMILY_NAND",
     "FAMILY_PART_OF",
-    "MAX_ESCALATE_CALLS_PER_CAPTURE",
     "MAX_STORE_PARENTS",
     "NEGATION_CUES",
     "NLI_CONTRADICTION",
@@ -407,28 +406,12 @@ MAX_PAIRS_PER_FAMILY = 24
 #: (``extractor_v2._STORE_PARENT_SCAN``) and this module ranks it.
 MAX_STORE_PARENTS = 12
 
-#: ``#15701``/``#15635``: the per-capture ceiling on the ESCALATE rung's calls
-#: (and, since ``#15834``, on Stage-2 confirmations — see below). ⛔ The default
-#: ladder is escalate-only, which is the MAXIMUM-network shape
-#: (``llm_choice.as_escalate`` — one call per ambiguous pair), so a batch with many
-#: ambiguous pairs would otherwise spend an unbounded number of paid calls on one
-#: capture. A refused escalation is ``held`` (writes nothing), never a guessed answer
-#: and never a silent drop: ``stats["escalate_budget_exhausted"]`` says the ceiling
-#: was reached.
-#: ⛔ IT IS SHARED, and the name understates it: `#15834` routes Stage-2 confirmations
-#: through :func:`_bounded_confirm` on the SAME budget dict, so this ceiling bounds
-#: escalate invocations AND confirm calls TOGETHER. The receipt's
-#: ``stats["escalate"]["ceiling"]["attempts"]`` is therefore the combined count and can
-#: be non-zero while the escalate rung itself made zero calls — do not read it as
-#: "escalate calls". Reporting the two separately is tracked as `#16103`.
-#: ⛔ THE ``jev`` / DECIDER RUNG IS **NOT** COUNTED HERE. Only :func:`_bounded_escalate`
-#: and :func:`_bounded_confirm` read this budget, so a capture whose ``decider`` is
-#: armed pays one call per ambiguous NLI pair with no ceiling from this constant. The
-#: order of magnitude: ``evals/claim-relations`` asks 78 pairs over its 83 cases, i.e.
-#: ~80 calls for a capture-sized population (each eval case is its own one-pair
-#: dispatch, so the figure is a population total, NOT one capture's spend).
-#: Do not read this constant as the bound on a capture's paid calls.
-MAX_ESCALATE_CALLS_PER_CAPTURE = 16
+#: ``#16069``: there is **no flat per-capture call ceiling** (``#4010`` forbids
+#: capture caps). Escalation and Stage-2 confirmation are batched multi-pair
+#: verification (5–15 pairs per structured call, ``llm_choice.BATCH_VERIFY_MIN`` /
+#: ``BATCH_VERIFY_MAX``), governed by the plan-backed ``DocumentBudget`` token
+#: allowance (``#16034``) and per-call HTTP timeouts. A budget/timeout stop marks
+#: each held verdict ``budget_exhausted: True`` so it never reads as a model decline.
 
 #: Function words excluded from every token comparison here — the same class
 #: ``#14691`` T5 had to exclude before ``the wholesale push`` stopped clearing a
@@ -1158,6 +1141,18 @@ def _existing_edges(embed_list: Mapping) -> set[tuple[str, str, str]]:
 # ── the closed choice, reused from stage 1's ladder ────────────────────────
 
 
+def _slot_exception_meta(exc: BaseException) -> dict:
+    """Per-verdict budget/timeout marker for a slot that raised (#16069)."""
+    try:
+        from .llm_choice import _is_budget_stop_exception
+
+        if _is_budget_stop_exception(exc):
+            return {"budget_exhausted": True}
+    except Exception:  # noqa: BLE001, RUF100 — optional dependency in tests
+        pass
+    return {}
+
+
 def _ask(
     item_id: str,
     text: str,
@@ -1166,8 +1161,13 @@ def _ask(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
+    escalate_text: str | None = None,
 ) -> tuple[str | None, str, dict]:
     """One closed decision, in ``#14398``'s order — ``(answer, rung, stats)``.
+
+    ``escalate_text`` lets a caller hand the escalate rung a different rendering
+    of the same item than the decider gets — the IMPL leg budgets its pair for
+    the seam's ``ITEM_MAX`` while the escalate chat model has no such cap.
 
     The rungs, and the reason the order is this one:
 
@@ -1285,25 +1285,33 @@ def _ask(
                         "unconfirmed_write_held": True,
                         "proposed_unconfirmed": answer,
                     }
+                meta: dict = {}
                 try:
-                    confirmed = confirm_fn(item_id, text, offered, answer)
+                    confirm_one = getattr(confirm_fn, "confirm_one", None)
+                    if callable(confirm_one):
+                        confirmed, meta = confirm_one(
+                            item_id, text, offered, answer)
+                    else:
+                        confirmed = confirm_fn(item_id, text, offered, answer)
                 except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
                     return None, "held", {
                         **stats,
+                        **_slot_exception_meta(exc),
                         "stage2_confirmed": False,
                         "stage1_proposed": answer,
                         "confirm_held": True,
                         "confirm_error": type(exc).__name__,
                     }
+                meta = meta if isinstance(meta, Mapping) else {}
                 if confirmed in offered:
                     return confirmed, "jev", {
-                        **stats,
+                        **stats, **meta,
                         "stage2_confirmed": True,
                         "stage1_proposed": answer,
                         "stage2_overridden": confirmed != answer,
                     }
                 return None, "held", {
-                    **stats,
+                    **stats, **meta,
                     "stage2_confirmed": False,
                     "stage1_proposed": answer,
                     "confirm_held": True,
@@ -1312,11 +1320,21 @@ def _ask(
     else:
         stats = {}
     if escalate is not None:
+        meta_e: dict = {}
         try:
-            answer = escalate(item_id, text, offered)
+            _ask_one = getattr(escalate, "ask_one", None)
+            _escalate_text = text if escalate_text is None else escalate_text
+            if callable(_ask_one):
+                answer, meta_e = _ask_one(item_id, _escalate_text, offered)
+            else:
+                answer = escalate(item_id, _escalate_text, offered)
         except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
-            stats = {**stats, "escalation_error": type(exc).__name__}
+            stats = {**stats, "escalation_error": type(exc).__name__,
+                     **_slot_exception_meta(exc)}
             answer = None
+            meta_e = {}
+        if isinstance(meta_e, Mapping) and meta_e:
+            stats = {**stats, **meta_e}
         if answer in offered:
             # ⛔ A slot that EXPLICITLY declares it does not confirm
             # (`as_escalate(confirm_on_write=False)`) is held, not trusted (#15834).
@@ -1340,6 +1358,294 @@ def _ask(
                 }
             return answer, "escalated", stats
     return None, "held", stats
+
+
+def _store_confirm_result(
+    results: list,
+    idx: int,
+    base_stats: Mapping | None,
+    proposed: str,
+    confirmed: str | None,
+    meta: Mapping | None,
+    offered: Sequence[str],
+) -> None:
+    """Record one Stage-2 outcome, preserving ``_ask``'s fail-closed keys."""
+    meta_d = dict(meta) if isinstance(meta, Mapping) else {}
+    stats_d = {**(base_stats or {}), **meta_d}
+    if confirmed in offered:
+        results[idx] = (confirmed, "jev", {
+            **stats_d,
+            "stage2_confirmed": True,
+            "stage1_proposed": proposed,
+            "stage2_overridden": confirmed != proposed,
+        })
+    elif meta_d.get("confirm_error"):
+        results[idx] = (None, "held", {
+            **stats_d,
+            "stage2_confirmed": False,
+            "stage1_proposed": proposed,
+            "confirm_held": True,
+            "confirm_error": meta_d["confirm_error"],
+        })
+    else:
+        results[idx] = (None, "held", {
+            **stats_d,
+            "stage2_confirmed": False,
+            "stage1_proposed": proposed,
+            "confirm_held": True,
+        })
+
+
+def _store_escalate_result(
+    results: list,
+    idx: int,
+    question: Mapping,
+    base_stats: Mapping | None,
+    answer: str | None,
+    meta: Mapping | None,
+    escalate: Callable[..., Any] | None,
+) -> None:
+    from .llm_choice import NLI_MUTATING_LABELS, _canonical_label, is_nli_choice
+
+    offered = list(question.get("offered") or ())
+    meta_d = dict(meta) if isinstance(meta, Mapping) else {}
+    stats_d = {**(base_stats or {}), **meta_d}
+    is_nli = is_nli_choice(offered)
+    if answer in offered:
+        if (is_nli
+                and _canonical_label(answer) in NLI_MUTATING_LABELS
+                and getattr(escalate, "confirms_on_write", None) is False):
+            results[idx] = (None, "held", {
+                **stats_d,
+                "escalate_unconfirmed_held": True,
+                "proposed_unconfirmed_escalate": answer,
+            })
+            return
+        results[idx] = (answer, "escalated", stats_d)
+        return
+    results[idx] = (None, "held", stats_d)
+
+
+def _ask_many(
+    questions: Sequence[Mapping],
+    *,
+    decider: Callable[..., Any] | None,
+    escalate: Callable[[str, str, Sequence[str]], str | None] | None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None,
+) -> list[tuple[str | None, str, dict]]:
+    """The ladder over a BATCH of NLI questions (#16069).
+
+    Batch-capable slots (``llm_choice.as_escalate`` / ``as_confirm``) verify 5–15
+    pairs per structured call; every other callable keeps the deterministic
+    single-pair path. Returns ``[(answer, rung, stats)]`` aligned to ``questions``.
+    """
+    from .batch_normalise import closed_choice
+    from .llm_choice import (
+        BATCH_VERIFY_MIN,
+        NLI_MUTATING_LABELS,
+        _canonical_label,
+        is_nli_choice,
+    )
+
+    n = len(questions)
+    results: list[tuple[str | None, str, dict] | None] = [None] * n
+    pending_escalate: list[tuple[int, Mapping, dict]] = []
+    pending_confirm: list[tuple[int, Mapping, str, dict, Any]] = []
+    budget_stopped = False
+
+    for idx, q in enumerate(questions):
+        offered = list(q.get("offered") or ())
+        item_id = str(q.get("item_id") or "")
+        text = str(q.get("text") or "")
+        is_nli = is_nli_choice(offered)
+        if decider is not None:
+            try:
+                if is_nli and getattr(decider, "nli_single_round", False):
+                    answer, stats = closed_choice(
+                        item_id, text, offered, decider, rounds=1, agree=1)
+                else:
+                    answer, stats = closed_choice(
+                        item_id, text, offered, decider)
+            except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+                answer, stats = None, {
+                    "error": type(exc).__name__,
+                    **_slot_exception_meta(exc),
+                }
+            if isinstance(stats, dict) and stats.get("error"):
+                stats = {**stats,
+                         "error": str(stats["error"]).split(":", 1)[0].strip()}
+            if answer is not None:
+                if (is_nli
+                        and _canonical_label(answer) in NLI_MUTATING_LABELS
+                        and not getattr(decider, "confirms_on_write", False)):
+                    confirm_fn = (
+                        confirm if confirm is not None
+                        else getattr(escalate, "confirm_write", None))
+                    if confirm_fn is None:
+                        if getattr(escalate, "confirms_on_write", None) is False:
+                            results[idx] = (None, "held", {
+                                **stats,
+                                "escalate_declined_confirm": True,
+                                "proposed_unconfirmed": answer,
+                            })
+                        else:
+                            results[idx] = (None, "held", {
+                                **stats,
+                                "unconfirmed_write_held": True,
+                                "proposed_unconfirmed": answer,
+                            })
+                    else:
+                        pending_confirm.append((idx, q, answer, stats, confirm_fn))
+                else:
+                    results[idx] = (answer, "jev", stats)
+            else:
+                pending_escalate.append((idx, q, stats))
+        else:
+            pending_escalate.append((idx, q, {}))
+
+    def _single_confirm(idx: int, q: Mapping, proposed: str,
+                        base_stats: Mapping, fn: Any) -> None:
+        offered = list(q.get("offered") or ())
+        meta: dict = {}
+        try:
+            one = getattr(fn, "confirm_one", None)
+            if callable(one):
+                confirmed, meta = one(str(q.get("item_id") or ""),
+                                      str(q.get("text") or ""),
+                                      offered, proposed)
+            else:
+                confirmed = fn(str(q.get("item_id") or ""),
+                               str(q.get("text") or ""), offered, proposed)
+        except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+            meta = {"confirm_error": type(exc).__name__,
+                    **_slot_exception_meta(exc)}
+            confirmed = None
+        _store_confirm_result(results, idx, base_stats, proposed, confirmed,
+                              meta, offered)
+
+    if pending_confirm:
+        fn = pending_confirm[0][4]
+        batch_fn = getattr(fn, "confirm_batch", None)
+        same_fn = all(item[4] is fn for item in pending_confirm)
+        if (callable(batch_fn) and same_fn
+                and len(pending_confirm) >= BATCH_VERIFY_MIN):
+            items = [(str(q.get("item_id") or ""), str(q.get("text") or ""),
+                      list(q.get("offered") or ()), proposed)
+                     for _idx, q, proposed, _stats, _fn in pending_confirm]
+            try:
+                batch_res = batch_fn(items)
+            except Exception:  # noqa: BLE001, RUF100 — fall back deterministically
+                batch_res = None
+            if isinstance(batch_res, Mapping):
+                for idx, q, proposed, base_stats, _fn in pending_confirm:
+                    offered = list(q.get("offered") or ())
+                    got = batch_res.get(str(q.get("item_id") or ""))
+                    if isinstance(got, (tuple, list)) and len(got) == 2:
+                        confirmed, meta = got
+                    else:
+                        confirmed, meta = got, {}
+                    _store_confirm_result(results, idx, base_stats, proposed,
+                                          confirmed, meta, offered)
+                    if results[idx][2].get("budget_exhausted"):
+                        budget_stopped = True
+            else:
+                for idx, q, proposed, base_stats, _fn in pending_confirm:
+                    if budget_stopped:
+                        results[idx] = (None, "held", {
+                            **(base_stats or {}),
+                            "budget_exhausted": True,
+                            "stage2_confirmed": False,
+                            "stage1_proposed": proposed,
+                            "confirm_held": True,
+                        })
+                        continue
+                    _single_confirm(idx, q, proposed, base_stats, _fn)
+                    if results[idx][2].get("budget_exhausted"):
+                        budget_stopped = True
+        else:
+            for idx, q, proposed, base_stats, _fn in pending_confirm:
+                if budget_stopped:
+                    results[idx] = (None, "held", {
+                        **(base_stats or {}),
+                        "budget_exhausted": True,
+                        "stage2_confirmed": False,
+                        "stage1_proposed": proposed,
+                        "confirm_held": True,
+                    })
+                    continue
+                _single_confirm(idx, q, proposed, base_stats, _fn)
+                if results[idx][2].get("budget_exhausted"):
+                    budget_stopped = True
+
+    def _single_escalate(idx: int, q: Mapping, base_stats: Mapping) -> None:
+        offered = list(q.get("offered") or ())
+        item_id = str(q.get("item_id") or "")
+        text = str(q.get("text") or "")
+        meta: dict = {}
+        try:
+            one = getattr(escalate, "ask_one", None)
+            if callable(one):
+                answer, meta = one(item_id, text, offered)
+            else:
+                answer = escalate(item_id, text, offered)
+        except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+            results[idx] = (None, "held", {
+                **(base_stats or {}),
+                "escalation_error": type(exc).__name__,
+                **_slot_exception_meta(exc),
+            })
+            return
+        _store_escalate_result(results, idx, q, base_stats, answer, meta,
+                               escalate)
+
+    if pending_escalate:
+        if escalate is None:
+            for idx, _q, base_stats in pending_escalate:
+                results[idx] = (None, "held", dict(base_stats or {}))
+        elif budget_stopped:
+            for idx, _q, base_stats in pending_escalate:
+                results[idx] = (None, "held", {
+                    **(base_stats or {}), "budget_exhausted": True})
+        else:
+            batch_fn = getattr(escalate, "ask_batch", None)
+            if (callable(batch_fn) and len(pending_escalate) >= BATCH_VERIFY_MIN):
+                items = [(str(q.get("item_id") or ""), str(q.get("text") or ""),
+                          list(q.get("offered") or ()))
+                         for _idx, q, _stats in pending_escalate]
+                try:
+                    batch_res = batch_fn(items)
+                except Exception:  # noqa: BLE001, RUF100 — fall back deterministically
+                    batch_res = None
+                if isinstance(batch_res, Mapping):
+                    for idx, q, base_stats in pending_escalate:
+                        got = batch_res.get(str(q.get("item_id") or ""))
+                        if isinstance(got, (tuple, list)) and len(got) == 2:
+                            answer, meta = got
+                        else:
+                            answer, meta = got, {}
+                        _store_escalate_result(results, idx, q, base_stats,
+                                               answer, meta, escalate)
+                else:
+                    for idx, q, base_stats in pending_escalate:
+                        if budget_stopped:
+                            results[idx] = (None, "held", {
+                                **(base_stats or {}),
+                                "budget_exhausted": True})
+                            continue
+                        _single_escalate(idx, q, base_stats)
+                        if results[idx][2].get("budget_exhausted"):
+                            budget_stopped = True
+            else:
+                for idx, q, base_stats in pending_escalate:
+                    if budget_stopped:
+                        results[idx] = (None, "held", {
+                            **(base_stats or {}), "budget_exhausted": True})
+                        continue
+                    _single_escalate(idx, q, base_stats)
+                    if results[idx][2].get("budget_exhausted"):
+                        budget_stopped = True
+
+    return [r if r is not None else (None, "held", {}) for r in results]
 
 
 # ── 1. part_of / hasPart — structural + document-context parent identification ─
@@ -5740,14 +6046,27 @@ def _dispatch_impl(
                 continue
             pairs += 1
             offered = ["supports", NONE]
+            pair_text, pair_truncated = _impl_pair_text(
+                a.get("content"), b.get("content"))
+            impl_extra: dict = {"similarity": round(sim, 3)}
             answer, rung, choice = _ask(
                 # ⛔ The id must identify the QUESTION: `b` is `points[j]`, not
                 # `points[i+1]` (the inner loop skips), so the old
                 # `f"impl:{i}->{i+1}"` named (0,1) for both (0,1) and (0,2) and a
                 # decider answering by id answered both.
-                f"impl:{i}->{j}",
-                f"A: {a.get('content')}\nB: {b.get('content')}",
-                offered, decider=decider, escalate=escalate)
+                f"impl:{i}->{j}", pair_text,
+                offered, decider=decider, escalate=escalate,
+                escalate_text=_impl_pair_full(
+                    a.get("content"), b.get("content")))
+            # Disclose truncation only when the seam actually read the cut pair:
+            # the escalate rung is handed the unbudgeted pair, so a verdict from
+            # it (or a held decision where no decider ran) was never cut.
+            trunc_note = ""
+            if pair_truncated and decider is not None and rung != "escalated":
+                impl_extra["truncated"] = True
+                stats["impl_pairs_truncated"] = (
+                    int(stats.get("impl_pairs_truncated") or 0) + 1)
+                trunc_note = "; pair truncated to fit the choice budget"
             if answer != "supports":
                 stats["held"] += 1
                 out.append(Connection(
@@ -5755,8 +6074,9 @@ def _dispatch_impl(
                     dst=str(b.get("content")), predicate="IMPL", band="held",
                     rung=rung,
                     evidence=("the entailment check returned "
-                              f"{answer or 'no answer'} (similarity {sim:.2f})"),
-                    choice=choice, extra={"similarity": round(sim, 3)}))
+                              f"{answer or 'no answer'} (similarity "
+                              f"{sim:.2f}){trunc_note}"),
+                    choice=choice, extra=impl_extra))
                 continue
             out.append(Connection(
                 family=FAMILY_IMPL, src=str(a.get("content")),
@@ -5764,9 +6084,8 @@ def _dispatch_impl(
                 rung=rung,
                 evidence=(f"entailment confirmed by the {rung} rung; same "
                           f"subject {sorted(shared_subject)}; similarity "
-                          f"{sim:.2f}"),
-                choice=choice, extra={"similarity": round(sim, 3),
-                                      "op_type": "IMPL"}))
+                          f"{sim:.2f}{trunc_note}"),
+                choice=choice, extra={**impl_extra, "op_type": "IMPL"}))
     return out
 
 
@@ -6398,7 +6717,8 @@ def triage_pairs(
                    "escalated": 0, "held": 0, "contradiction": 0,
                    "baseline_flags": 0, "baseline_misses": 0,
                    "pairs_truncated": 0, "cost_usd": 0.0}
-    verdicts: list[dict] = []
+    order: list[dict | None] = []
+    deferred: list[tuple[int, Mapping, Mapping, Mapping, list]] = []
     # Content pairs already asked, across EVERY scope (#14978 review NEW-1).
     asked: set[frozenset[str]] = set()
     # Pairs counted as REACHED per scope, so `pairs_truncated` stays the true
@@ -6443,13 +6763,31 @@ def triage_pairs(
                     continue
                 asked.add(pair_key)
                 stats["pairs"] += 1
-                verdicts.append(_triage_one(
+                collected: list = []
+                rec = _triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
-                    stats=stats, constraints=constraints, confirm=confirm))
+                    stats=stats, constraints=constraints, confirm=confirm,
+                    defer_to=collected)
+                if rec is None:
+                    deferred.append((len(order), scope, a, b, collected))
+                    order.append(None)
+                else:
+                    order.append(rec)
         # Pairs this scope NEVER REACHED — counted once, from the total. `capped`
         # covers every scope after the one that hit the cap too, because the guard
         # above sets it on the first pair it sees.
         stats["pairs_truncated"] += total_pairs - reached
+    if deferred:
+        questions = [item[4][0] for item in deferred]
+        answers = _ask_many(
+            questions, decider=decider, escalate=escalate, confirm=confirm)
+        for (pos, d_scope, d_a, d_b, _collected), answer in zip(
+                deferred, answers, strict=True):
+            order[pos] = _triage_one(
+                d_scope, d_a, d_b, decider=decider, escalate=escalate,
+                stats=stats, constraints=constraints, confirm=confirm,
+                precomputed=answer)
+    verdicts = [r for r in order if r is not None]
     return verdicts, stats
 
 
@@ -6939,15 +7277,61 @@ def _ordered_identity(text: object) -> str:
 def _one_line(value: Any) -> str:
     """Collapse ALL whitespace in one statement to single spaces.
 
-    ⛔ The A/B pair is joined with a newline and :func:`_nli_text` re-splits on it,
-    so a statement whose own text contains a line starting ``B: `` makes the
-    delimiter ambiguous — the split then lands INSIDE a statement (in A for a
-    first-anchor, in B for a last-anchor) and the judge is asked about a wrong
-    boundary. Flattening each side at the point the pair is built leaves exactly
-    one ``\\nB: `` in the text, which is the delimiter. Both sides are flattened
-    for the judge anyway, so nothing is lost.
+    ⛔ The NLI pair is joined with a newline and the seam splits it back on that
+    anchor, so a statement whose own text contains a line starting ``B: `` makes
+    the delimiter ambiguous — the split then lands INSIDE a statement and the
+    judge is asked about a wrong boundary. Flattening each side at the join
+    leaves exactly one ``\nB: `` in the text. Both sides are flattened for the
+    judge anyway, so nothing is lost. The IMPL join (:func:`_impl_pair_full`)
+    flattens the same way, ahead of the seam's own flatten of the whole pair.
     """
     return " ".join(str(value or "").split())
+
+
+def _impl_pair_full(a_value: Any, b_value: Any) -> str:
+    """Flatten both statements into the single ``A: …\nB: …`` pair, unbudgeted.
+
+    This is what the escalate rung reads: its chat model has no seam cap, so
+    budgeting here would shrink what the judge sees on that rung (#16099 review).
+    """
+    return f"A: {_one_line(a_value)}\nB: {_one_line(b_value)}"
+
+
+def _impl_pair_text(a_value: Any, b_value: Any) -> tuple[str, bool]:
+    """The IMPL pair budgeted to the seam's ``ITEM_MAX``.
+
+    ``classify_tail`` flattens each item at ``ITEM_MAX`` and truncates from the
+    right, so a long Statement A dropped Statement B entirely and the judge was
+    asked whether A entailed a B it never saw. Split the budget before
+    truncating: reserve a fair half for each side and lend any unused slack from
+    the shorter statement to the longer one, mirroring the NLI leg's budget
+    (:func:`s2_decision_seam._nli_text`). Returns ``(text, truncated)``;
+    ``text`` is at most ``ITEM_MAX``, so the seam cannot drop a side again.
+    """
+    from .s2_decision_seam import ITEM_MAX
+
+    a_flat = _one_line(a_value)
+    b_flat = _one_line(b_value)
+    prefix_a, prefix_b = "A: ", "\nB: "
+    full = f"{prefix_a}{a_flat}{prefix_b}{b_flat}"
+    if len(full) <= ITEM_MAX:
+        return full, False
+    avail = max(0, ITEM_MAX - len(prefix_a) - len(prefix_b))
+    half = avail // 2
+    if len(a_flat) <= half:
+        cap_a = len(a_flat)
+        cap_b = avail - cap_a
+    elif len(b_flat) <= avail - half:
+        cap_b = len(b_flat)
+        cap_a = avail - cap_b
+    else:
+        cap_a = half
+        cap_b = avail - cap_a
+    return (
+        f"{prefix_a}{a_flat[:cap_a].rstrip()}"
+        f"{prefix_b}{b_flat[:cap_b].rstrip()}",
+        True,
+    )
 
 
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
@@ -7019,7 +7403,9 @@ def _triage_one(
     stats: dict,
     constraints: Sequence[Any] | None = None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
-) -> dict:
+    defer_to: list | None = None,
+    precomputed: tuple[str | None, str, dict] | None = None,
+) -> dict | None:
     """One pair's verdict + the cosine baseline it is reported against.
 
     ⛔ **FIVE GUARDS, IN THIS ORDER, AND NOTHING ELSE DECIDES** — the lean seam that
@@ -7239,17 +7625,38 @@ def _triage_one(
     # guard 154 betas survive the fixture below, without it 61. ⛔ It looks redundant
     # beside `_nli_text`'s own `" ".join(...)` — it is not, because that flattening
     # runs AFTER the split.
-    answer, rung, choice = _ask(
-        f"nli:{a.get('section')}:{a.get('index')}-"
-        f"{b.get('section')}:{b.get('index')}",
+    item_id = (f"nli:{a.get('section')}:{a.get('index')}-"
+               f"{b.get('section')}:{b.get('index')}")
+    question_text = (
         f"A: {_one_line(a.get('content'))}\nB: {_one_line(b.get('content'))}\n\n"
-        f"Provenance: {provenance}",
-        list(TRIAGE_LABELS), decider=decider, escalate=escalate,
-        confirm=confirm)
+        f"Provenance: {provenance}")
+    if defer_to is not None:
+        defer_to.append({
+            "item_id": item_id,
+            "text": question_text,
+            "offered": list(TRIAGE_LABELS),
+            "provenance": provenance,
+        })
+        return None
+    if precomputed is not None:
+        answer, rung, choice = precomputed
+    else:
+        answer, rung, choice = _ask(
+            f"nli:{a.get('section')}:{a.get('index')}-"
+            f"{b.get('section')}:{b.get('index')}",
+            question_text, list(TRIAGE_LABELS),
+            decider=decider, escalate=escalate, confirm=confirm)
     record["choice"] = choice
     record["rung"] = rung
     if answer is None:
-        if choice.get("unconfirmed_write_held"):
+        if choice.get("budget_exhausted"):
+            held_evidence = (
+                "the budget/timeout cap held this verdict before a usable label "
+                "returned (budget_exhausted) — held rather than writing "
+                "unconfirmed (#16069)"
+            )
+            record["budget_exhausted"] = True
+        elif choice.get("unconfirmed_write_held"):
             held_evidence = (
                 f"the decider proposed {choice.get('proposed_unconfirmed')!r}, "
                 "which mutates the graph, and no Stage-2 confirm model was wired "
@@ -7275,6 +7682,11 @@ def _triage_one(
                 f"the decider proposed {choice.get('stage1_proposed')!r}, and "
                 "Stage-2 confirmation returned no usable label — held rather "
                 "than writing unconfirmed (#14198/#15834)"
+            )
+        elif choice.get("error") and not choice.get("budget_exhausted"):
+            held_evidence = (
+                f"the model rung failed ({choice.get('error')}) and returned no "
+                "usable label — held rather than guessed"
             )
         else:
             held_evidence = (
@@ -7489,64 +7901,93 @@ def veto_held_operators(
     return kept, refused
 
 
-def _bounded_confirm(
+def _observe_budget(budget: dict, result: Any) -> int | None:
+    meta: Any = None
+    model_calls: int | None = None
+    if isinstance(result, tuple) and len(result) == 2:
+        meta = result[1]
+    if isinstance(meta, Mapping):
+        if meta.get("budget_exhausted"):
+            budget["exhausted"] = True
+        if isinstance(meta.get("model_calls"), int):
+            model_calls = int(meta["model_calls"])
+    if isinstance(result, Mapping):
+        attr_calls = getattr(result, "model_calls", None)
+        if isinstance(attr_calls, int):
+            model_calls = attr_calls
+        for entry in result.values():
+            if (isinstance(entry, (tuple, list)) and len(entry) == 2
+                    and isinstance(entry[1], Mapping)
+                    and entry[1].get("budget_exhausted")):
+                budget["exhausted"] = True
+    return model_calls
+
+
+def _metered_invoke(fn: Any, budget: dict, *args: Any, **kwargs: Any) -> Any:
+    budget["calls"] = int(budget.get("calls") or 0) + 1
+    try:
+        result = fn(*args, **kwargs)
+    except Exception as exc:
+        budget["model_calls"] = int(budget.get("model_calls") or 0) + 1
+        if _slot_exception_meta(exc).get("budget_exhausted"):
+            budget["exhausted"] = True
+        raise
+    model_calls = _observe_budget(budget, result)
+    budget["model_calls"] = int(budget.get("model_calls") or 0) + (
+        model_calls if isinstance(model_calls, int) and model_calls >= 0 else 1)
+    return result
+
+
+def _metered_confirm(
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None,
     budget: dict,
 ) -> Callable[[str, str, Sequence[str], str], str | None] | None:
-    """Wrap a Stage-2 confirm callable behind the SAME per-capture ceiling (#15834).
+    """Count/meter a Stage-2 confirm slot WITHOUT any flat call cap (``#16069``).
 
-    A refused confirmation answers ``None``, which :func:`_ask` reads as
-    fail-closed ``held`` (never falling back to an unconfirmed Stage-1 write),
-    and ``budget["exhausted"]`` records the ceiling on the capture receipt.
+    The bound is the plan-backed ``DocumentBudget`` token allowance (``#16034``)
+    plus per-call HTTP timeouts; a budget/timeout stop is recorded as
+    ``budget["exhausted"]`` and as per-verdict ``budget_exhausted: True``.
     """
     if confirm is None:
         return None
 
-    def bounded(item_id: str, text: str, offered: Sequence[str],
+    def metered(item_id: str, text: str, offered: Sequence[str],
                 proposed: str) -> str | None:
-        used = int(budget.get("calls") or 0)
-        if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
-            budget["exhausted"] = True
-            return None
-        budget["calls"] = used + 1
-        return confirm(item_id, text, offered, proposed)
+        return _metered_invoke(confirm, budget, item_id, text, offered, proposed)
 
-    return bounded
+    for attr in ("confirm_one", "confirm_batch"):
+        sub = getattr(confirm, attr, None)
+        if callable(sub):
+            def _wrapped(*a: Any, _sub: Any = sub, **k: Any) -> Any:
+                return _metered_invoke(_sub, budget, *a, **k)
+            setattr(metered, attr, _wrapped)
+    return metered
 
 
-def _bounded_escalate(
+def _metered_escalate(
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     budget: dict,
 ) -> Callable[[str, str, Sequence[str]], str | None] | None:
-    """The caller's ``escalate`` rung behind the per-capture ceiling (``#15701``).
+    """Count/meter the ``escalate`` slot across families WITHOUT a call cap (#16069).
 
-    ⛔ Wrapping the SLOT — rather than threading a budget through four dispatch
-    functions and the triage — is what makes the ceiling hold ACROSS families: the
-    ladder is escalate-only by default, so without one shared counter a batch with
-    many ambiguous pairs pays one chat-model call per pair with no bound. A refused
-    escalation answers ``None``, which every caller already reads as "this rung did
-    not answer" → the decision is ``held`` (writes nothing), and
-    ``budget["exhausted"]`` says the ceiling — not the model — is why.
-
-    When ``escalate`` carries ``.confirm_write`` (:func:`llm_choice.as_escalate`),
-    the wrapper propagates it behind the SAME ``budget`` so Stage-2 confirmations
-    of ``decider`` proposals cannot exceed ``MAX_ESCALATE_CALLS_PER_CAPTURE``
-    either (``#15834``).
+    Preserves the slot's declared markers and its single/batch methods so wrapping
+    never erases ``confirms_on_write`` or the batched multi-pair verification path.
     """
     if escalate is None:
         return None
 
-    def bounded(item_id: str, text: str, offered: Sequence[str]) -> str | None:
-        used = int(budget.get("calls") or 0)
-        if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
-            budget["exhausted"] = True
-            return None
-        budget["calls"] = used + 1
-        return escalate(item_id, text, offered)
+    def metered(item_id: str, text: str, offered: Sequence[str]) -> str | None:
+        return _metered_invoke(escalate, budget, item_id, text, offered)
 
     raw_confirm = getattr(escalate, "confirm_write", None)
     if callable(raw_confirm):
-        bounded.confirm_write = _bounded_confirm(raw_confirm, budget)  # type: ignore[attr-defined]
+        metered.confirm_write = _metered_confirm(raw_confirm, budget)  # type: ignore[attr-defined]
+    for attr in ("ask_one", "ask_batch"):
+        sub = getattr(escalate, attr, None)
+        if callable(sub):
+            def _wrapped(*a: Any, _sub: Any = sub, **k: Any) -> Any:
+                return _metered_invoke(_sub, budget, *a, **k)
+            setattr(metered, attr, _wrapped)
     # ⛔ PROPAGATE THE TRI-STATE MARKER (#15834). Wrapping the slot must not silently
     # erase what it declares: `_ask` holds a mutating answer from a slot that
     # declares ``confirms_on_write is False``, and a wrapper that dropped the
@@ -7554,8 +7995,10 @@ def _bounded_escalate(
     # which is the one case the check exists to catch. Only copied when the slot
     # declares it, so a hand-rolled callable stays unmarked on purpose.
     if hasattr(escalate, "confirms_on_write"):
-        bounded.confirms_on_write = escalate.confirms_on_write  # type: ignore[attr-defined]
-    return bounded
+        metered.confirms_on_write = escalate.confirms_on_write  # type: ignore[attr-defined]
+    if hasattr(escalate, "nli_single_round"):
+        metered.nli_single_round = escalate.nli_single_round  # type: ignore[attr-defined]
+    return metered
 
 
 def _jev_totals(records: Iterable[Mapping]) -> dict:
@@ -7569,6 +8012,7 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
     """
     totals: dict = {"calls": 0, "rounds": 0, "cost_usd": 0.0,
                     "input_tokens": 0, "output_tokens": 0,
+                    "prompt_cache_hit_tokens": 0,
                     "attempted": 0, "cost_reported": False,
                     "calls_without_cost": 0,
                     "provider": None, "model": None}
@@ -7608,6 +8052,8 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         _rec_out = max(0, int(choice.get("output_tokens") or 0))
         totals["input_tokens"] += _rec_in
         totals["output_tokens"] += _rec_out
+        totals["prompt_cache_hit_tokens"] += max(
+            0, int(choice.get("prompt_cache_hit_tokens") or 0))
         charge = float(choice.get("cost_usd") or 0.0)
         totals["cost_usd"] += charge
         # ⛔ Honest accounting: a call whose charge was never reported is NOT a free
@@ -7698,18 +8144,19 @@ def dispatch_connections(
     """
     warnings: list[str] = []
     stored = normalise_store_entities(store_entities)
-    #: `#15701`/`#15635`: ONE escalation ceiling for the whole capture. The wrapped
-    #: rung is what every family and the NAND triage receive, so the bound holds
-    #: across them (`_bounded_escalate`).
-    escalate_budget: dict = {"calls": 0, "exhausted": False}
-    bounded_escalate = _bounded_escalate(escalate, escalate_budget)
-    bounded_confirm = _bounded_confirm(confirm, escalate_budget)
+    #: ``#16069``: no flat call cap (``#4010``); the metered slots count invocations
+    #: and surface a DocumentBudget/timeout stop as ``budget_exhausted``. Batched
+    #: multi-pair verification is attached to the slot methods and preserved here.
+    escalate_budget: dict = {"calls": 0, "model_calls": 0, "exhausted": False}
+    bounded_escalate = _metered_escalate(escalate, escalate_budget)
+    bounded_confirm = _metered_confirm(confirm, escalate_budget)
     stats: dict = {
         "entities": 0,
         "no_candidate": 0,
         "held": 0,
         "restatement": 0,
         "truncated": 0,
+        "impl_pairs_truncated": 0,
         "cost_usd": 0.0,
         "bands": {family: {"band": 0, "band_reuse": 0, "choice": 0, "held": 0,
                            "escalated": 0} for family in DECISION_TYPES},
@@ -8029,7 +8476,7 @@ def dispatch_connections(
     _own_tokened = bool(jev.get("input_tokens") or jev.get("output_tokens"))
     _nand_tokened = bool(_nand_jev.get("input_tokens") or _nand_jev.get("output_tokens"))
     for _key in ("calls", "rounds", "calls_without_cost", "attempted",
-                 "input_tokens", "output_tokens"):
+                 "input_tokens", "output_tokens", "prompt_cache_hit_tokens"):
         jev[_key] += _nand_jev[_key]
     if _nand_jev.get("cost_reported"):
         jev["cost_reported"] = True
@@ -8053,20 +8500,25 @@ def dispatch_connections(
         float(jev["cost_usd"]) + float(_nand_jev["cost_usd"]), 6)
     stats["jev"] = jev
     stats["cost_usd"] += float(jev["cost_usd"] or 0.0)
-    # ⛔ THE CEILING LIVES UNDER ITS OWN KEY (`#15701` review round 3). It counts
-    # INVOCATIONS of the rung — what a cap bounds — while the rung's own meter counts
-    # MODEL CALLS (`calls`, `attempted`), and `ask()` may spend a second call on the
-    # stage-2 confirm. Flat in one block the two read as one number (`calls: 5` beside
-    # `cap: 16` looks like a breach of a bound that held), so each keeps its own name.
+    _budget_exhausted = bool(escalate_budget.get("exhausted"))
+    if not _budget_exhausted:
+        for _rec in [c.as_record() for c in decisions] + list(nand_verdicts):
+            _choice = _rec.get("choice") if isinstance(_rec, Mapping) else None
+            if (_rec.get("budget_exhausted") if isinstance(_rec, Mapping) else False) or (
+                    isinstance(_choice, Mapping)
+                    and _choice.get("budget_exhausted")):
+                _budget_exhausted = True
+                break
     stats["escalate"] = {
         "ceiling": {
-            "attempts": int(escalate_budget.get("calls") or 0),
-            "cap": MAX_ESCALATE_CALLS_PER_CAPTURE,
-            "exhausted": bool(escalate_budget.get("exhausted")),
+            "attempts": int(escalate_budget.get("model_calls") or 0),
+            "slot_invocations": int(escalate_budget.get("calls") or 0),
+            "cap": None,
+            "enforced_by": "DocumentBudget+per-call HTTP timeout (#16069)",
+            "exhausted": _budget_exhausted,
         },
     }
-    stats["escalate_budget_exhausted"] = bool(
-        escalate_budget.get("exhausted"))
+    stats["escalate_budget_exhausted"] = _budget_exhausted
     stats["families"] = per_family
     return {
         "relations": relations,
