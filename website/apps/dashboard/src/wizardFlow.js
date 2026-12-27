@@ -118,6 +118,17 @@ export const WIZARD_ATTRIBUTION_OPTIONS = Object.freeze([
   { id: 'prefer_not_to_say', label: 'Prefer not to say' },
 ])
 
+// #17566: completion projection for the CURRENTLY SELECTED org. Never read
+// the session-latched `onboardingComplete` here: it flips true for one org and
+// stays true, which would suppress D8 for a switched-to pending org.
+export function attributionOrgCompleted({
+  onboarding = null, onboardingOrgId = '', currentOrgId = '',
+} = {}) {
+  if (!onboarding || !currentOrgId) return false
+  if (onboardingOrgId !== currentOrgId) return false
+  return onboarding.status === 'complete' || onboarding.onboarding_complete === true
+}
+
 // #17566: pure eligibility derivation for the D8 screen. It renders only at the
 // pre-fork point of a real selected org whose server status is still pending —
 // never on later steps (2–4), OAuth returns, completed setups, or a status

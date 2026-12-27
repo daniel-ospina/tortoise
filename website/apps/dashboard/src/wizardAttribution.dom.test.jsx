@@ -117,7 +117,7 @@ describe('WizardAttribution', () => {
 
     resolveSubmit(jsonResponse({ status: 'answered', created: true }))
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
-    expect(onDone).toHaveBeenCalledWith('answered')
+    expect(onDone).toHaveBeenCalledWith('answered', 'org-1')
   })
 
   test('Other reveals an optional 200-char single-line input and clears it when switching away', async () => {
@@ -181,7 +181,7 @@ describe('WizardAttribution', () => {
       question_version: 'd8_v1',
       attribution_source: 'prefer_not_to_say',
     })
-    expect(onAnswer).toHaveBeenCalledWith('answered')
+    expect(onAnswer).toHaveBeenCalledWith('answered', 'org-1')
 
     cleanup()
     const skipEnv = makeFetch({ submit: () => Promise.resolve(jsonResponse({ status: 'skipped', created: true })) })
@@ -196,7 +196,7 @@ describe('WizardAttribution', () => {
       question_version: 'd8_v1',
       skipped: true,
     })
-    expect(onSkip).toHaveBeenCalledWith('skipped')
+    expect(onSkip).toHaveBeenCalledWith('skipped', 'org-1')
   })
 
   test('a failed submit keeps the selection, announces the failure, and retries cleanly', async () => {
@@ -237,6 +237,41 @@ describe('WizardAttribution', () => {
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toMatch(/could not be saved/i)
     expect(onDone).not.toHaveBeenCalled()
+  })
+
+  test('a late submit from org A never acknowledges org B after unmount/remount or an org switch', async () => {
+    let resolveA
+    const pendingA = new Promise((resolve) => { resolveA = resolve })
+    const envA = makeFetch({ submit: () => pendingA })
+    const doneA = vi.fn()
+    const first = render(<WizardAttribution orgId="org-a" fetchImpl={envA.fetchImpl} onDone={doneA} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
+    expect(envA.attributionCalls()).toHaveLength(1)
+    first.unmount()
+
+    const envB = makeFetch()
+    const doneB = vi.fn()
+    render(<WizardAttribution orgId="org-b" fetchImpl={envB.fetchImpl} onDone={doneB} />)
+    await waitFor(() => expect(envB.calls.filter((c) => c.url.includes('/attribution/shown'))).toHaveLength(1))
+    resolveA(jsonResponse({ status: 'skipped', created: true }))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(doneA).not.toHaveBeenCalled()
+    expect(doneB).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Skip for now' }).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Continue' }).disabled).toBe(true)
+    cleanup()
+
+    let resolveC
+    const pendingC = new Promise((resolve) => { resolveC = resolve })
+    const envC = makeFetch({ submit: () => pendingC })
+    const doneC = vi.fn()
+    const { rerender } = render(<WizardAttribution orgId="org-c" fetchImpl={envC.fetchImpl} onDone={doneC} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
+    rerender(<WizardAttribution orgId="org-d" fetchImpl={envC.fetchImpl} onDone={doneC} />)
+    resolveC(jsonResponse({ status: 'skipped', created: true }))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(doneC).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Skip for now' }).disabled).toBe(false)
   })
 
   test('org switch discards the previous org selection/free text and records shown for the new org', async () => {
@@ -300,5 +335,10 @@ describe('WizardAttribution', () => {
     // the fetch effect is org-pinned and discards a stale response on switch
     expect(src).toContain('/v1/onboarding/attribution?org_id=')
     expect(src).toContain('if (orgIdRef.current !== orgId) return')
+    // completion comes from the selected org's live projection, never the
+    // session-latched onboardingComplete flag
+    expect(src).toMatch(/const wizardAttributionCompleted = attributionOrgCompleted\(\{/)
+    expect(src).toContain('setOnboardingOrgId(_teamAtCall)')
+    expect(src).toContain('if (!submittedOrgId || submittedOrgId !== orgIdRef.current) return')
   })
 })

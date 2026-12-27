@@ -18479,6 +18479,7 @@ from pydantic import (  # noqa: E402
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     ValidationError,
     field_validator,
     model_validator,
@@ -57017,7 +57018,7 @@ class OnboardingAttributionSubmitRequest(BaseModel):
 
     org_id: str
     question_version: str
-    skipped: bool | None = None
+    skipped: StrictBool | None = None
     attribution_source: str | None = None
     attribution_detail: str | None = None
     attribution_free_text: str | None = None

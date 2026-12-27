@@ -14,7 +14,7 @@ import {
   WIZARD_ATTRIBUTION_QUESTION, WIZARD_ATTRIBUTION_HELPER,
   WIZARD_ATTRIBUTION_OTHER_LABEL, WIZARD_ATTRIBUTION_QUESTION_VERSION,
   WIZARD_ATTRIBUTION_OPTIONS, WIZARD_ATTRIBUTION_FREE_TEXT_MAX,
-  attributionEligible, attributionAwaitingStatus,
+  attributionEligible, attributionAwaitingStatus, attributionOrgCompleted,
 } from './wizardFlow.js'
 
 test('#3513: FIVE human steps — data-sources at index 3, done at index 4', () => {
@@ -485,6 +485,30 @@ test('#17566 D8: attributionEligible is true only at the pre-fork point of a pen
   }
   // a response for a different org is discarded
   assert.equal(attributionEligible({ ...base, statusOrgId: 'org-2' }), false)
+})
+
+test('#17566 D8: completed org A does not suppress D8 for a switched-to pending org B', () => {
+  const a = {
+    onboarding: { status: 'active', onboarding_complete: true },
+    onboardingOrgId: 'org-a', currentOrgId: 'org-a',
+  }
+  assert.equal(attributionOrgCompleted(a), true)
+  // switch without reload: the live projection still belongs to A -> not completed for B
+  assert.equal(attributionOrgCompleted({ ...a, currentOrgId: 'org-b' }), false)
+  // B's pending projection lands (onboarding_complete false, no fork)
+  const b = {
+    onboarding: { status: 'active', onboarding_complete: false },
+    onboardingOrgId: 'org-b', currentOrgId: 'org-b',
+  }
+  assert.equal(attributionOrgCompleted(b), false)
+  const gate = { hasOrg: true, orgId: 'org-b', step: 1, completed: attributionOrgCompleted(b), oauthReturn: false }
+  // waiting state blocks the fork flash, then the pending GET renders D8 for B
+  assert.equal(attributionAwaitingStatus({ ...gate, statusOrgId: '', status: '' }), true)
+  assert.equal(attributionEligible({ ...gate, statusOrgId: 'org-b', status: 'pending' }), true)
+  // the graph-down sentinel never reads as complete
+  assert.equal(attributionOrgCompleted({
+    ...b, onboarding: { ...b.onboarding, onboarding_complete: 'unavailable' },
+  }), false)
 })
 
 test('#17566 D8: attributionAwaitingStatus holds the pre-fork area only while status loads', () => {

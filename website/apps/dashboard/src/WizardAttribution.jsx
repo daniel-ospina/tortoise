@@ -34,10 +34,27 @@ export function WizardAttribution({
   const otherId = useId()
   const headingRef = useRef(null)
   const shownForOrgRef = useRef('')
+  const mountedRef = useRef(true)
+  const activeOrgRef = useRef(orgId)
+  const submitSeqRef = useRef(0)
+  if (activeOrgRef.current !== orgId) {
+    activeOrgRef.current = orgId
+    submitSeqRef.current += 1
+  }
   const [selected, setSelected] = useState('')
   const [otherText, setOtherText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  // A submit belongs to the org it was issued for and to this mounted
+  // instance: unmount or an org change invalidates any in-flight response.
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      submitSeqRef.current += 1
+    }
+  }, [])
 
   // Switching organizations resets every control this screen owns (the parent
   // also keys the component by org, so this is belt-and-braces).
@@ -84,8 +101,13 @@ export function WizardAttribution({
   }
 
   async function commit(skip) {
-    if (busy) return
+    if (busy || !mountedRef.current) return
     if (!skip && !selected) return
+    const submittedOrgId = orgId
+    const submittedToken = ++submitSeqRef.current
+    const isCurrent = () => mountedRef.current
+      && activeOrgRef.current === submittedOrgId
+      && submitSeqRef.current === submittedToken
     setBusy(true)
     setError('')
     const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch : null)
@@ -110,7 +132,7 @@ export function WizardAttribution({
         }
     try {
       const res = await doFetch(
-        `${apiBase}/v1/onboarding/attribution?org_id=${encodeURIComponent(orgId)}`,
+        `${apiBase}/v1/onboarding/attribution?org_id=${encodeURIComponent(submittedOrgId)}`,
         {
           method: 'POST',
           credentials: 'same-origin',
@@ -118,6 +140,7 @@ export function WizardAttribution({
           body: JSON.stringify(payload),
         },
       )
+      if (!isCurrent()) return
       if (!res || !res.ok) {
         setError(attributionErrorMessage(res && res.status))
         setBusy(false)
@@ -125,12 +148,14 @@ export function WizardAttribution({
       }
       let out = null
       try { out = await res.json() } catch { out = null }
+      if (!isCurrent()) return
       const terminal = out && (out.status === 'answered' || out.status === 'skipped')
         ? out.status
         : (skip ? 'skipped' : 'answered')
       setBusy(false)
-      if (typeof onDone === 'function') onDone(terminal)
+      if (typeof onDone === 'function') onDone(terminal, submittedOrgId)
     } catch {
+      if (!isCurrent()) return
       setError('Could not save your answer right now — try again.')
       setBusy(false)
     }

@@ -338,6 +338,25 @@ class TestAttributionReadWrite:
         assert r.status_code == 422, r.text
         assert fake.tables.get("org_attribution", []) == []
 
+    @pytest.mark.parametrize("skipped_value", [
+        "yes", "true", "false", 1, 0, [], {},
+    ])
+    def test_non_boolean_skipped_rejected_strictly_and_org_stays_pending(
+            self, env, skipped_value):
+        client, fake, _uid, _mp = env
+        r = client.post(
+            "/v1/onboarding/attribution?org_id=org-1",
+            headers=_headers(),
+            json={"org_id": "org-1", "question_version": _Q,
+                  "skipped": skipped_value},
+        )
+        assert r.status_code == 422, r.text
+        assert fake.tables.get("org_attribution", []) == []
+        pending = client.get(
+            "/v1/onboarding/attribution?org_id=org-1", headers=_headers())
+        assert pending.status_code == 200
+        assert pending.json() == {"question_version": _Q, "status": "pending"}
+
     def test_valid_detail_forms_and_200_char_free_text_accepted(self, env):
         client, fake, _uid, _mp = env
         r = client.post(

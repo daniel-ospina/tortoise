@@ -92,7 +92,7 @@ import { MemberEmptyStateKeyNote, OwnerEmptyStateKeyNote, ownerCardProps, keyTab
   GRAPH_MISSING_BUILD_LEAD_IN, GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
 // #1997 (W1): the human onboarding steps — pure structure + copy + fork
 // options + org-name validation, node --test unit-tested (wizardFlow.test.js).
-import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, normalizeOrgName, orgNameCollisionPrefix, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkAnswerChangeable, attributionEligible, attributionAwaitingStatus } from './wizardFlow.js'
+import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, normalizeOrgName, orgNameCollisionPrefix, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkAnswerChangeable, attributionEligible, attributionAwaitingStatus, attributionOrgCompleted } from './wizardFlow.js'
 // #3513 (epic #1714 R1): the integration tile inventory + the grid's pure
 // presentation rules (order, the coming-soon bound, state-bearing aria-labels,
 // the monogram fallback). node --test unit-tested (integrationsGrid.test.js).
@@ -2235,6 +2235,7 @@ function claimIntentInFlight() {
   // panel share ONE implementation). Full onboarding state drives the three
   // toggles (issues / docs / sessions).
   const [onboarding, setOnboarding] = React.useState(null)
+  const [onboardingOrgId, setOnboardingOrgId] = React.useState('')
   const [onboardingLoading, setOnboardingLoading] = React.useState(true)
   const [issuesWantOn, setIssuesWantOn] = React.useState(false)  // on-but-not-connected (inline Connect shown)
   const [docsWantOn, setDocsWantOn] = React.useState(false)      // docs toggle-on reveals the Index-docs action
@@ -3411,8 +3412,11 @@ function claimIntentInFlight() {
   // area (no fork flash).
   const wizardAttributionOauthReturn =
     hostedOAuthReturnCtx?.surface === 'wizard' || Boolean(hostedConnectorReturn)
-  const wizardAttributionCompleted =
-    onboardingComplete === true || (onboarding && onboarding.status === 'complete')
+  const wizardAttributionCompleted = attributionOrgCompleted({
+    onboarding,
+    onboardingOrgId,
+    currentOrgId: currentOrgId || '',
+  })
   const wizardAttributionStatusForOrg =
     wizardAttributionOrgId && wizardAttributionOrgId === currentOrgId
       ? wizardAttributionStatus
@@ -3435,6 +3439,15 @@ function claimIntentInFlight() {
     completed: wizardAttributionCompleted,
     oauthReturn: wizardAttributionOauthReturn,
   })
+  // Completion callbacks read this at RESOLUTION time (the child's async
+  // closure captured an older onDone), so navigation away or a switch can
+  // never advance or rewind step 1 for a stale wizard instance.
+  const wizardAttributionNavigationRef = React.useRef({})
+  wizardAttributionNavigationRef.current = {
+    orgId: currentOrgId || '',
+    inWelcome: Boolean(welcomeMode && authed),
+    step: wizardStep,
+  }
 
   React.useEffect(() => {
     if (!(welcomeMode && authed)) return
@@ -4899,6 +4912,7 @@ function claimIntentInFlight() {
         onboardingStaleRef.current = false
         onboardingLatestRef.current = st.onboarding
         setOnboarding(st.onboarding)
+        setOnboardingOrgId(_teamAtCall)
         // ⛔ STRICTLY `=== true`. The graph-down arm serves
         // `onboarding_complete: "unavailable"` (`hosted_api.py` — "graph-down must
         // NEVER fabricate a completion verdict"), and this is the flag's ONLY writer,
@@ -6972,6 +6986,7 @@ function claimIntentInFlight() {
     setIssueAnalysisChoice(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
     setMemoryErrors((e) => (e.analysis ? { ...e, analysis: '' } : e))
     onboardingStaleRef.current = false  // #1893 (review P3): a failed-switch stale flag must not leak across logout
+    setOnboardingOrgId('')
     setReposLoadFailed(false)
     setReposLoaded(false)
     setReposList([])
@@ -11547,8 +11562,12 @@ function claimIntentInFlight() {
                 key={wizardAttributionOrgId}
                 orgId={wizardAttributionOrgId}
                 orgName={welcomeHasOrg && shownOrgName ? shownOrgName : ''}
-                onDone={(status) => {
-                  setWizardAttributionOrgId(orgIdRef.current || currentOrgId || '')
+                onDone={(status, submittedOrgId) => {
+                  if (!submittedOrgId || submittedOrgId !== orgIdRef.current) return
+                  const nav = wizardAttributionNavigationRef.current
+                  if (!nav.inWelcome || nav.orgId !== submittedOrgId) return
+                  if (nav.step !== 0 && nav.step !== 1) return
+                  setWizardAttributionOrgId(submittedOrgId)
                   setWizardAttributionStatus(status === 'skipped' ? 'skipped' : 'answered')
                   setWizardStep(1)
                 }}
