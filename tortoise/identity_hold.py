@@ -372,7 +372,8 @@ class HoldStore:
     def hold(self, kind: str, content: str, *, where: str = "",
              session_ref: str = "", operator: dict | None = None,
              ref: str | None = None,
-             scope_ids: Sequence[str] | None = None) -> dict[str, Any]:
+             scope_ids: Sequence[str] | None = None,
+             visible_ids: Collection[str] | None = None) -> dict[str, Any]:
         """Record an unresolved candidate as HELD. Idempotent, and never reopens.
 
         ``reopened`` is ``False`` for a key this store has already RESOLVED,
@@ -392,6 +393,32 @@ class HoldStore:
         with self._lock:
             existing = self._records.get(key)
             if existing is not None:
+                if visible_ids is not None:
+                    from .entity_visibility import filter_hold_record
+                    if not filter_hold_record(existing, visible_ids=visible_ids):
+                        # A hidden existing record must not leak its state,
+                        # minted_id or previous scope to this caller, nor be
+                        # mutated by it (#17495). Return a fresh-looking local
+                        # record without persisting over the hidden one.
+                        rec_synth: dict[str, Any] = {
+                            "key": key,
+                            "kind": kind,
+                            "content": str(content),
+                            "ref": str(ref or content),
+                            "where": where,
+                            "session_ref": session_ref,
+                            "operator": dict(operator or {}),
+                            "operators": [dict(operator)] if operator else [],
+                            "state": HOLD_PENDING,
+                            "minted_id": None,
+                            "runs_held": 1,
+                        }
+                        if scope_ids is not None:
+                            rec_synth["scope_ids"] = sorted({
+                                s for s in scope_ids
+                                if isinstance(s, str) and s
+                            })
+                        return {**rec_synth, "reopened": True}
                 if existing.get("state") == HOLD_RESOLVED:
                     return {**existing, "reopened": False,
                             "note": "already resolved — a resolved identity is never re-held"}
@@ -489,7 +516,8 @@ class HoldStore:
             return True
 
     def stale_claims(
-            self, min_idle: float | None = None) -> list[dict[str, Any]]:
+            self, min_idle: float | None = None, *,
+            visible_ids: Collection[str] | None = None) -> list[dict[str, Any]]:
         """CLAIMED records no live drain can still own — the reclaim population.
 
         A record is stale when its ``claimed_at`` is at least ``min_idle`` old, and
@@ -510,6 +538,10 @@ class HoldStore:
             for rec in self._records.values():
                 if rec.get("state") != HOLD_CLAIMED:
                     continue
+                if visible_ids is not None:
+                    from .entity_visibility import filter_hold_record
+                    if not filter_hold_record(rec, visible_ids=visible_ids):
+                        continue
                 try:
                     age = now - float(rec.get("claimed_at"))
                 except (TypeError, ValueError):
@@ -518,14 +550,17 @@ class HoldStore:
                     out.append(dict(rec))
         return out
 
-    def reclaim_stale(self, min_idle: float | None = None) -> list[str]:
+    def reclaim_stale(
+        self, min_idle: float | None = None, *,
+        visible_ids: Collection[str] | None = None,
+    ) -> list[str]:
         """Release every stale claim back to PENDING; returns the keys released.
 
         The reclaim half of the ``claimed`` state — call it BEFORE reading
         ``pending()``, or a crashed drain's item stays invisible for another run.
         """
         released: list[str] = []
-        for rec in self.stale_claims(min_idle):
+        for rec in self.stale_claims(min_idle, visible_ids=visible_ids):
             if self.release(rec["key"]):
                 released.append(rec["key"])
         return released

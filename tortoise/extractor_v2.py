@@ -5079,10 +5079,36 @@ def _entity_facts(graph, label: str, ids: list[str]) -> dict[str, tuple]:
     kind_prop = "objectKind" if label == "Object" else "subjectKind"
     rows = graph.query(
         f"MATCH (n:{label}) WHERE n.id IN $ids "
-        f"RETURN n.id, n.resolved_from, n.name, n.{kind_prop}, n.aliases",
+        f"RETURN n.id, n.resolved_from, n.name, n.{kind_prop}, n.aliases, "
+        "n.aliasSources",
         params={"ids": list(ids)}).result_set
-    return {str(r[0]): (r[1], r[2], r[3], r[4]) for r in rows
-            if r and r[0] is not None and str(r[0])}
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _vis = resolve_visible_ids()
+    except Exception:
+        _vis = frozenset()
+    out: dict[str, tuple] = {}
+    for r in rows:
+        if not r or r[0] is None or not str(r[0]):
+            continue
+        rid = str(r[0])
+        if _vis is not None:
+            if not is_id_visible(rid, _vis):
+                continue
+            try:
+                from .entity_visibility import filter_scoped_entity_payload
+                _f = filter_scoped_entity_payload(
+                    {"id": rid, "resolved_from": r[1], "aliases": r[4],
+                     "aliasSources": r[5]},
+                    visible_ids=_vis, entity=True,
+                )
+            except Exception:
+                continue
+            resolved, aliases = _f.get("resolved_from"), _f.get("aliases")
+            out[rid] = (resolved, r[2], r[3], aliases)
+        else:
+            out[rid] = (r[1], r[2], r[3], r[4])
+    return out
 
 
 def _absorb_spellings(folded_row: dict, row: dict, fact: tuple | None) -> None:
@@ -5876,7 +5902,8 @@ def _hold_scope_ids_for(embed_list: object, session_id: object,
 def _hold_endpoint(hold_store: object | None, held: list[dict], *,
                    content: str, where: str, session_ref: str,
                    operator: dict | None, ref: str | None = None,
-                   scope_ids: Sequence[str] | None = None) -> dict:
+                   scope_ids: Sequence[str] | None = None,
+                   visible_ids: object = None) -> dict:
     """Record ONE unresolved operator endpoint as HELD — with its edge (#10997).
 
     The record keeps the OPERATOR, not just the endpoint, because `#2552` says the
@@ -5928,7 +5955,7 @@ def _hold_endpoint(hold_store: object | None, held: list[dict], *,
         stored = hold_store.hold(
             _identity_hold.HOLD_ENDPOINT, content, where=where,
             session_ref=session_ref, operator=rec["operator"], ref=rec["ref"],
-            scope_ids=scope_ids)
+            scope_ids=scope_ids, visible_ids=visible_ids)
         rec["persisted"] = True
         rec["reopened"] = bool(stored.get("reopened"))
         # ⛔ AN ALREADY-RESOLVED KEY IS NOT A HOLD (#10997 review round 4, P2).
@@ -10482,12 +10509,17 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
     graph = getattr(get_proj(), "g", None)
     if graph is None:
         return {}
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _vis = resolve_visible_ids()
+    except Exception:
+        _vis = frozenset()
     out: dict[str, dict] = {}
     for label in ("Object", "Subject"):
         rows = graph.query(
             f"MATCH (n:{label}) WHERE n.id IN $ids RETURN n.id, "
             "n.resolved_from, n.dedup_reviewed, n.dedup_target_id, "
-            "n.dedup_rejected_targets, n.aliases, n.name",
+            "n.dedup_rejected_targets, n.aliases, n.aliasSources, n.name",
             params={"ids": ids}).result_set
         if not rows:
             continue
@@ -10495,14 +10527,9 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
         for row in rows:
             if not row or row[0] is None:
                 continue
-            reviewed = str(row[2] or "")
-            targets = [t for t in (row[4] or []) if t is not None] if isinstance(
-                row[4], (list, tuple)) else []
-            if row[3] is not None:
-                targets.append(row[3])
-            # `aliases` is undeclared-but-writable, so a caller may have stored a
-            # bare string (`update_entity(id, aliases="foo")` is reachable) — the
-            # same trap `apply_entity_merge` guards when it reads them back.
+            rid = str(row[0])
+            if _vis is not None and not is_id_visible(rid, _vis):
+                continue
             raw_aliases = row[5]
             if isinstance(raw_aliases, str):
                 alias_list = [raw_aliases]
@@ -10510,20 +10537,65 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
                 alias_list = [str(a) for a in raw_aliases if a is not None]
             else:
                 alias_list = []
-            out[str(row[0])] = {
-                "retired": bool(row[1]),
+            if _vis is not None:
+                try:
+                    from .entity_visibility import filter_scoped_entity_payload
+                    _f = filter_scoped_entity_payload(
+                        {
+                            "id": rid,
+                            "resolved_from": row[1],
+                            "dedup_reviewed": str(row[2] or ""),
+                            "dedup_target_id": row[3],
+                            "dedup_rejected_targets": row[4],
+                            "aliases": alias_list,
+                            "aliasSources": row[6],
+                            "name": row[7],
+                        },
+                        visible_ids=_vis, entity=True,
+                    )
+                except Exception:
+                    continue
+                reviewed = str(_f.get("dedup_reviewed") or "")
+                targets = [
+                    t for t in (_f.get("dedup_rejected_targets") or [])
+                    if t is not None
+                ] if isinstance(_f.get("dedup_rejected_targets"), (list, tuple)) else []
+                if _f.get("dedup_target_id") is not None:
+                    targets.append(_f.get("dedup_target_id"))
+                alias_list = [
+                    str(a) for a in (_f.get("aliases") or [])
+                    if a is not None
+                ] if isinstance(_f.get("aliases"), (list, tuple)) else []
+                retired = bool(_f.get("resolved_from"))
+                display_name = "" if _f.get("name") is None else str(_f.get("name"))
+            else:
+                reviewed = str(row[2] or "")
+                targets = [
+                    t for t in (row[4] or []) if t is not None
+                ] if isinstance(row[4], (list, tuple)) else []
+                if row[3] is not None:
+                    targets.append(row[3])
+                retired = bool(row[1])
+                display_name = "" if row[7] is None else str(row[7])
+            out[rid] = {
+                "retired": retired,
                 "dependents": 0,
                 "suppressed": reviewed == "reject" and not targets,
-                "name": "" if row[6] is None else str(row[6]),
+                "name": display_name,
                 "aliases": alias_list,
             }
         dep_rows = graph.query(
             f"MATCH (d:{label}) WHERE d.resolved_from IN $ids "
-            "RETURN d.resolved_from",
+            "RETURN d.resolved_from, d.id",
             params={"ids": present}).result_set
         for dep in dep_rows:
             if not dep or dep[0] is None:
                 continue
+            if _vis is not None:
+                dep_id = dep[1] if len(dep) > 1 else None
+                if not (isinstance(dep_id, str)
+                        and is_id_visible(dep_id, _vis)):
+                    continue
             key = str(dep[0])
             if key in out:
                 out[key]["dependents"] += 1
@@ -19459,7 +19531,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if _lookup != _failure_policy.LOOKUP_RESOLVED:
             rec = _hold_endpoint(hold_store, held, content=content, where=where,
                                  session_ref=session_id, operator=operator, ref=ref,
-                                 scope_ids=_hold_scope_ids)
+                                 scope_ids=_hold_scope_ids,
+                                 visible_ids=_hold_visible_ids)
             # ⛔ The store already RESOLVED this identity on an earlier run: the
             # ref is not ambiguous any more, it is KNOWN — wiring it to the id the
             # store recorded is the idempotent-consumer "return the recorded
@@ -19775,7 +19848,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # prevent, one state further along). This is the idle reclaim scan SQS and
         # Redis Streams converged on, bounded well above a live drain's own runtime.
         try:
-            _reclaimed = hold_store.reclaim_stale()
+            _reclaimed = hold_store.reclaim_stale(visible_ids=_hold_visible_ids)
         except Exception as exc:  # a reclaim sweep must not sink the whole run
             _reclaimed = []
             warnings.append(

@@ -48786,6 +48786,16 @@ class TortoiseSDK:
         proj = self._get_proj()
         out: dict[str, tuple[str, str]] = {}
         _replay_now = now_iso()
+        try:
+            from .ep_visibility import (
+                is_id_visible as _scope_id_visible,
+            )
+            from .ep_visibility import (
+                resolve_visible_ids as _scope_resolve_visible,
+            )
+            _scope_vis = _scope_resolve_visible()
+        except Exception:
+            _scope_vis = frozenset()
 
         class _CypherNum:
             """Numeric ordering key matching FalkorDB: exact int/int, double-cast mixed."""
@@ -49921,7 +49931,8 @@ class TortoiseSDK:
                         "  AND coalesce(n.outdated, false) = false "
                         "  AND coalesce(n.isClosed, false) = false "
                         "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
-                        "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from",
+                        "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
+                        "n.aliasSources",
                         params={"spellings": sp_list, "folded": fd_list},
                     ).result_set
                 else:
@@ -49934,9 +49945,35 @@ class TortoiseSDK:
                         "  AND coalesce(n.outdated, false) = false "
                         "  AND coalesce(n.isClosed, false) = false "
                         "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
-                        "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from",
+                        "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, "
+                        "n.aliasSources",
                         params={"spellings": sp_list, "folded": fd_list},
                     ).result_set
+
+                if _scope_vis is not None:
+                    from .entity_visibility import filter_scoped_entity_payload
+                    _scope_rows = []
+                    for _r in raw_ent_rows:
+                        _rid = _r[1] if len(_r) > 1 else None
+                        _rref = _r[5] if len(_r) > 5 else None
+                        if not (isinstance(_rid, str) and _rid
+                                and _scope_id_visible(_rid, _scope_vis)):
+                            continue
+                        if (_rref and not _scope_id_visible(
+                                str(_rref), _scope_vis)):
+                            continue
+                        _rf = filter_scoped_entity_payload(
+                            {"id": _rid, "resolved_from": _rref,
+                             "aliases": _r[4] if len(_r) > 4 else None,
+                             "aliasSources": _r[6] if len(_r) > 6 else None},
+                            visible_ids=_scope_vis, entity=True,
+                        )
+                        _scope_rows.append((
+                            _r[0], _r[1], _r[2], _r[3], _rf.get("aliases"),
+                            _rf.get("resolved_from"),
+                            _r[6] if len(_r) > 6 else None,
+                        ))
+                    raw_ent_rows = _scope_rows
 
                 hop_nodes = hop_nodes_by_label[ent_label]
                 fetched_hop_ids: set[str] = set()
@@ -49959,14 +49996,14 @@ class TortoiseSDK:
                         hrows = proj.g.ro_query(
                             "MATCH (n:Object) WHERE n.id IN $ids "
                             "RETURN n.id, n.resolved_from, n.status, n.outdated, "
-                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases",
+                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases, n.aliasSources",
                             params={"ids": unfetched},
                         ).result_set
                     else:
                         hrows = proj.g.ro_query(
                             "MATCH (n:Subject) WHERE n.id IN $ids "
                             "RETURN n.id, n.resolved_from, n.status, n.outdated, "
-                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases",
+                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases, n.aliasSources",
                             params={"ids": unfetched},
                         ).result_set
                     next_frontier: list[str] = []
@@ -49980,10 +50017,25 @@ class TortoiseSDK:
                         hname,
                         hcanon,
                         haliases,
+                        hsrc,
                     ) in hrows:
                         if not (isinstance(hid, str) and hid):
                             continue
                         nxt = str(href) if href else None
+                        if _scope_vis is not None:
+                            if not _scope_id_visible(hid, _scope_vis):
+                                continue
+                            if nxt and not _scope_id_visible(nxt, _scope_vis):
+                                continue
+                            from .entity_visibility import (
+                                filter_scoped_entity_payload as _scope_filter,
+                            )
+                            _hf = _scope_filter(
+                                {"id": hid, "resolved_from": href,
+                                 "aliases": haliases, "aliasSources": hsrc},
+                                visible_ids=_scope_vis, entity=True,
+                            )
+                            haliases = _hf.get("aliases")
                         hop_nodes[hid] = (
                             nxt,
                             hst,
@@ -49997,7 +50049,7 @@ class TortoiseSDK:
                         if nxt and nxt not in fetched_hop_ids:
                             next_frontier.append(nxt)
                     frontier = next_frontier
-                for _nid, _cid, _cname, _ccanon, _caliases, _cref in raw_ent_rows:
+                for _nid, _cid, _cname, _ccanon, _caliases, _cref, _csrc in raw_ent_rows:
                     if isinstance(_cid, str) and _cid and _cref and str(_cref) != _cid:
                         hop_nodes.setdefault(
                             _cid,
@@ -50008,7 +50060,7 @@ class TortoiseSDK:
                 by_canon = ent_by_canon[ent_label]
                 alias_owners = ent_alias_owners[ent_label]
 
-                for internal_nid, cid, cname, ccanon, caliases, cref in raw_ent_rows:
+                for internal_nid, cid, cname, ccanon, caliases, cref, _csrc in raw_ent_rows:
                     if cid is None:
                         tok = ("idless", f"{ent_label}:{int(internal_nid)}")
                         ent_token_resolved[tok] = tok
@@ -63121,19 +63173,38 @@ class TortoiseSDK:
         # `ro_query` — the vendor's READ verb, which the projection handle guards
         # exactly like `query` — keeps this leg out of the untyped-`.query(`
         # residue the surface ratchet counts (this read is new in #15700).
+        try:
+            from .ep_visibility import is_id_visible, resolve_visible_ids
+            _vis = resolve_visible_ids()
+        except Exception:
+            _vis = frozenset()
         rows = self._get_proj().g.ro_query(
             "MATCH (n:Point) WHERE " + " AND ".join(clauses)
             + " AND n.content IS NOT NULL"
-            + " RETURN n.id, n.content, n.content_hash, n.status, n.aliases"
+            + " RETURN n.id, n.content, n.content_hash, n.status, n.aliases, "
+            + "n.aliasSources"
             + " ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC LIMIT $limit",
             params=params,
         ).result_set
         out: list[dict] = []
-        for pid, row_content, content_hash, status, aliases in rows:
+        for pid, row_content, content_hash, status, aliases, alias_sources in rows:
             if not pid or not row_content:
                 continue
             if str(status or "").strip().lower() in _TERMINAL_STATUSES:
                 continue
+            if _vis is not None:
+                if not is_id_visible(str(pid), _vis):
+                    continue
+                try:
+                    from .entity_visibility import filter_scoped_entity_payload
+                    _pf = filter_scoped_entity_payload(
+                        {"id": str(pid), "aliases": aliases,
+                         "aliasSources": alias_sources},
+                        visible_ids=_vis, entity=True,
+                    )
+                    aliases = _pf.get("aliases")
+                except Exception:
+                    aliases = None
             alias_list = [str(a) for a in aliases if isinstance(a, str) and a.strip()] if isinstance(aliases, (list, tuple)) else []
             row_dict = {"id": str(pid), "content": str(row_content),
                         "content_hash": str(content_hash or ""),

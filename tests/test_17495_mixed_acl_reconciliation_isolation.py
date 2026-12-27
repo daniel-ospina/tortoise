@@ -2474,3 +2474,136 @@ def test_17495_round15_unprovenced_ext_and_hidden_review_state(mixed_env):
     raw_rej = _raw_props(sdk, "Object", cand_reject)
     assert hidden_ref in list(raw_rej.get("dedup_rejected_targets") or [])
 
+
+def test_17495_round16_hold_extractor_facts_claim_and_bundle(mixed_env, tmp_path):
+    """Round-16: hidden holds, extractor facts, claim aliases, bundle endpoints."""
+    import time
+
+    from tortoise.extractor_v2 import (
+        _entity_facts,
+        _entity_verdict_facts,
+        _hold_endpoint,
+    )
+    from tortoise.identity_hold import HoldStore, hold_key
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── Hidden resolved hold does not leak minted_id to a scoped run ──
+    store = HoldStore(tmp_path / "r16-holds.jsonl")
+    hold_content = "R16 held endpoint content"
+    key = hold_key("operator_endpoint", hold_content)
+    store.hold(
+        "operator_endpoint", hold_content, session_ref="private-r16",
+        scope_ids=["private-r16-src"],
+    )
+    assert store.claim(key)
+    store.confirm(key, "pt-hidden-r16")
+    scoped_hold = store.hold(
+        "operator_endpoint", hold_content, scope_ids=["public-r16-src"],
+        visible_ids=frozenset({"public-r16-src"}),
+    )
+    assert "pt-hidden-r16" not in json.dumps(scoped_hold, default=str)
+    assert not scoped_hold.get("already_resolved")
+    assert scoped_hold.get("state") != "resolved"
+    existing = store.get(key)
+    assert existing and existing.get("state") == "resolved"
+    assert existing.get("minted_id") == "pt-hidden-r16"
+
+    held: list[dict] = []
+    rec = _hold_endpoint(
+        store, held, content=hold_content, where="where", session_ref="sess",
+        operator={"op": "x"}, scope_ids=["public-r16-src"],
+        visible_ids=frozenset({"public-r16-src"}),
+    )
+    assert not rec.get("already_resolved")
+    assert "pt-hidden-r16" not in json.dumps(rec, default=str)
+    assert "pt-hidden-r16" not in json.dumps(held, default=str)
+
+    # Hidden stale claims are not reclaimed or counted for a scoped run.
+    store2 = HoldStore(tmp_path / "r16-stale.jsonl")
+    stale_content = "R16 stale claim content"
+    stale_key = hold_key("operator_endpoint", stale_content)
+    store2.hold(
+        "operator_endpoint", stale_content, scope_ids=["private-r16-src"],
+    )
+    assert store2.claim(stale_key)
+    store2._records[stale_key]["claimed_at"] = time.time() - 100000
+    assert store2.reclaim_stale(
+        visible_ids=frozenset({"public-r16-src"}),
+    ) == []
+    assert store2.get(stale_key)["state"] == "claimed"
+    assert store2.reclaim_stale() == [stale_key]
+
+    # ── Extractor S3/verdict facts filter aliases and review state ──
+    priv_url = "https://private.example.test/r16-extractor-17495"
+    sdk.register_source(
+        priv_url, "meeting_transcript", title="R16 private extractor source",
+        tier="T1", sourceDate=_days_ago(1),
+    )
+    facts_ent = sdk.create_entity(
+        "object", "R16 Facts Entity", objectKind="core:company",
+        aliases=["r16 public alias"],
+    )["node"]
+    facts_id = str(facts_ent["id"])
+    sdk.update_knowledge(
+        facts_id,
+        aliases=["r16 public alias", "r16 private alias"],
+        _provenance_source_url=priv_url,
+    )
+    hidden_reject = "obj-r16-hidden-reject-17495"
+    _graph_query(
+        g,
+        "MATCH (n:Object {id:$id}) SET n.dedup_reviewed='reject', "
+        "n.dedup_target_id=$h, n.dedup_rejected_targets=[$h]",
+        {"id": facts_id, "h": hidden_reject},
+    )
+    with ep_visibility_scope(frozenset({facts_id})):
+        facts = _entity_facts(g, "Object", [facts_id])
+        assert facts_id in facts
+        assert "r16 public alias" in list(facts[facts_id][3])
+        assert "r16 private alias" not in list(facts[facts_id][3])
+        vfacts = _entity_verdict_facts(sdk, [{"id": facts_id}])
+        assert facts_id in vfacts
+        vf = vfacts[facts_id]
+        assert "r16 public alias" in vf["aliases"]
+        assert "r16 private alias" not in vf["aliases"]
+        assert vf["suppressed"] is False
+        assert hidden_reject not in json.dumps(vf, default=str)
+
+    # ── Point claim candidates do not expose raw point aliases under scope ──
+    pt_id = "pt-r16-claim-visible-17495"
+    _graph_query(
+        g,
+        "MERGE (p:Point {id:$id}) SET p.content='R16 claim candidate visible', "
+        "p.pointKind='statement', p.status='live', p.is_operator=false, "
+        "p.aliases=['r16 private point alias'], "
+        "p._aliasText='r16 private point alias', "
+        "p.updatedAt='2026-12-01T00:00:00+00:00', "
+        "p.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": pt_id},
+    )
+    with ep_visibility_scope(frozenset({pt_id})):
+        scoped_rows = sdk._claim_candidate_rows("statement", limit=100)
+        row = next((r for r in scoped_rows if r.get("id") == pt_id), None)
+        assert row is not None
+        assert "aliases" not in row
+        assert "r16 private point alias" not in json.dumps(
+            scoped_rows, default=str,
+        )
+    owner_rows = sdk._claim_candidate_rows("statement", limit=100)
+    owner_row = next((r for r in owner_rows if r.get("id") == pt_id), None)
+    assert owner_row and "r16 private point alias" in owner_row.get("aliases", [])
+
+    # ── Bundle endpoint resolution must not match hidden aliases ──
+    bundle = {
+        "entities": [{
+            "ref": "e1", "type": "object", "name": "r16 private alias",
+        }],
+        "connections": [], "points": [], "sources": [],
+    }
+    with ep_visibility_scope(frozenset({facts_id})):
+        resolved = sdk._bundle_endpoint_identities(bundle, {"e1"})
+        assert resolved.get("e1") != ("id", facts_id)
+
