@@ -717,14 +717,14 @@ def _official_primary_status(official_state: Any) -> str | None:
 
 
 def _negated_status_word(text: str, match: Any, word: str) -> bool:
-    """True when the matched status word is negated anywhere in its clause."""
+    """True when the matched status word is negated in its own clause."""
     idx = match.group(0).lower().rfind(word.lower())
     if idx < 0:
         return False
     verb_pos = match.start() + idx
-    clause = text[max(0, verb_pos - 160):verb_pos].lower()
-    clause = re.split(r"[.!?;:\n]", clause)[-1]
-    return bool(re.search(r"\b(?:not|never|no\s+longer|without|\w+n't)\b", clause))
+    prefix = text[max(0, verb_pos - 80):verb_pos]
+    clause = _CLAUSE_BREAK_RE.split(prefix)[-1]
+    return bool(_NEGATION_RE.search(clause))
 
 
 def _is_renewal_date_postponement(text: str, match: Any) -> bool:
@@ -761,18 +761,29 @@ _NEGATION_RE = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE_BREAK_RE = re.compile(
-    r"[.,;\n]|\b(?:but|however|and|then|so|yet)\b", re.IGNORECASE,
+    r"[.,;\n]|\b(?:but|however|and|then|so)\b|(?<!not\s)\byet\b",
+    re.IGNORECASE,
 )
 _PARENTHETICAL_RE = re.compile(
     r",\s*(?:to\s+date|in\s+fact|so\s+far|actually|really|at\s+all|still|"
     r"as\s+of\s+now|by\s+then)\s*,",
     re.IGNORECASE,
 )
+_NO_EVIDENCE_RE = re.compile(
+    r"\bno\s+(?:indication|sign|evidence|reason|signal|hint|suggestion|proof|"
+    r"mention|word)\b",
+    re.IGNORECASE,
+)
+_MONTH_DAY_DATE_RE = (
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+    r"\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d{2}"
+)
 _DATE_CANDIDATE_RE = re.compile(
     r"\b20\d{2}-\d{2}-\d{2}(?!\d)"
     r"|\b20\d{2}-\d{2}(?!\d)"
     r"|\b20\d{2}\s*[-/ ]?\s*[Qq][1-4]\b"
     r"|\b[Qq][1-4]\s*(?:of\s+)?(?:FY\s*)?20\d{2}\b"
+    rf"|\b{_MONTH_DAY_DATE_RE}\b"
     r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
     r"\s+20\d{2}\b",
     re.IGNORECASE,
@@ -780,6 +791,7 @@ _DATE_CANDIDATE_RE = re.compile(
 _DATE_START_RE = re.compile(
     r"(?:20\d{2}-\d{2}(?:-\d{2})?|20\d{2}\s*[-/ ]?\s*[Qq][1-4]|"
     r"[Qq][1-4]\s*(?:of\s+)?(?:FY\s*)?20\d{2}|"
+    rf"{_MONTH_DAY_DATE_RE}|"
     r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+20\d{2})",
     re.IGNORECASE,
 )
@@ -795,12 +807,12 @@ _DATE_NEGATION_GAP_RE = re.compile(
 )
 
 
-def _match_is_negated(text: str, start: int, *, window: int = 60) -> bool:
+def _match_is_negated(text: str, start: int, *, window: int = 80) -> bool:
     """True when a negation precedes a match inside the same clause."""
     prefix = text[max(0, start - window): start]
     prefix = _PARENTHETICAL_RE.sub(" ", prefix)
     prefix = _CLAUSE_BREAK_RE.split(prefix)[-1]
-    return bool(_NEGATION_RE.search(prefix))
+    return bool(_NEGATION_RE.search(prefix) or _NO_EVIDENCE_RE.search(prefix))
 
 
 def _first_unnegated_match(
@@ -839,7 +851,16 @@ def _clip_date_window(window: str) -> str:
     if cut is not None:
         cuts.append(cut.start())
     for comma in re.finditer(r",", window):
-        rest = window[comma.end():]
+        before = window[: comma.start()]
+        after = window[comma.end():]
+        # A "Month Day, Year" date comma is not a clause boundary.
+        if re.search(
+            r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+            r"\.?\s+\d{1,2}(?:st|nd|rd|th)?$",
+            before, re.IGNORECASE,
+        ) and re.match(r"\s*20\d{2}\b", after):
+            continue
+        rest = after
         if not _starts_date_claim(rest):
             cuts.append(comma.start())
     for conj in re.finditer(r"\b(?:but|however|and)\b", window, re.I):

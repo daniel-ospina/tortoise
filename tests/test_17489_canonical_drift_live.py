@@ -1509,6 +1509,22 @@ def test_churn_pause_prose_requires_deal_like_official_state():
             "github-issue-acme-repo-42",
         )
         assert neg["verdict"] == "neutral", (text, neg)
+    # An earlier-clause negation must not suppress a later genuine claim.
+    for text in (
+        "We have not seen any issues and the ticket was closed",
+        "We haven't seen any regressions since the refactor and the issue was closed yesterday",
+        "Not only was it fixed but the issue was closed",
+    ):
+        claim = classify_signal_against_official(
+            {"content": text}, gh_official, gh_binding,
+            "github-issue-acme-repo-42",
+        )
+        assert claim["verdict"] == "contradicts", (text, claim)
+    reopened_claim = classify_signal_against_official(
+        {"content": "We have not seen issues and the issue was reopened"},
+        {"status": "closed"}, gh_binding, "github-issue-acme-repo-42",
+    )
+    assert reopened_claim["verdict"] == "contradicts", reopened_claim
 
     deal_official = {
         "status": "Negotiation",
@@ -1538,7 +1554,11 @@ def test_churn_pause_prose_requires_deal_like_official_state():
             {"content": text}, deal_official, deal_binding, "deal-1",
         )
         assert routine["verdict"] == "neutral", (text, routine)
-    for text in ("Acme paused the deal until Q4", "Deal is on hold"):
+    for text in (
+        "Acme paused the deal until Q4",
+        "Deal is on hold",
+        "The customer said no to the discount and the account is paused",
+    ):
         verdict = classify_signal_against_official(
             {"content": text},
             deal_official,
@@ -1547,6 +1567,35 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         )
         assert verdict["verdict"] == "contradicts", (text, verdict)
         assert "prose_churn_or_pause" in verdict["reasons"]
+    # "No evidence/sign/indication that ..." negates a churn/pause claim.
+    for text in (
+        "There is no indication whatsoever that the customer churned",
+        "We see no sign that the customer has churned",
+        "No evidence that the account was paused",
+        "There is no indication the deal is dead",
+    ):
+        negated = classify_signal_against_official(
+            {"content": text}, deal_official, deal_binding, "deal-1",
+        )
+        assert negated["verdict"] == "neutral", (text, negated)
+    # Month-name day dates participate in prose and official date comparison.
+    assert normalize_period_hint("September 30, 2026") == "2026-09-30"
+    for text in (
+        "The renewal is now September 30, 2027",
+        "Renewal moved to March 31, 2027",
+        "Renewal date is now Jan 15, 2027",
+    ):
+        month_date = classify_signal_against_official(
+            {"content": text}, deal_official, deal_binding, "deal-1",
+        )
+        assert month_date["verdict"] == "contradicts", (text, month_date)
+        assert "renewal_date_contradiction" in month_date["reasons"]
+    month_official = classify_signal_against_official(
+        {"content": "Renewal moved to 2027-01-15"},
+        {"status": "Negotiation", "renewalDate": "September 30, 2026"},
+        deal_binding, "deal-1",
+    )
+    assert month_official["verdict"] == "contradicts", month_official
     # Renewal-date postponement is clause-scoped: a compatible renewal date
     # confirms, while a real deal postponement in another clause still drifts.
     postponed = classify_signal_against_official(

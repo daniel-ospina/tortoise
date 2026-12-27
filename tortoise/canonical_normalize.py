@@ -547,6 +547,10 @@ _ISO_MONTH_RE = re.compile(r"\b(20\d{2})-(\d{2})\b")
 _MONTH_YEAR_RE = re.compile(
     r"\b(" + "|".join(_MONTHS) + r")\.?\s+(20\d{2})\b", re.IGNORECASE
 )
+_MONTH_DAY_YEAR_RE = re.compile(
+    r"\b(" + "|".join(_MONTHS) + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
 
 
 def normalize_period_hint(text: str) -> str | None:
@@ -573,6 +577,12 @@ def normalize_period_hint(text: str) -> str | None:
         else:
             quarter, year = groups[0], groups[1]
         return f"{year}-Q{quarter}"
+    m = _MONTH_DAY_YEAR_RE.search(raw)
+    if m:
+        month = _MONTHS.get(m.group(1).lower())
+        day = int(m.group(2))
+        if month and 1 <= day <= 31:
+            return f"{m.group(3)}-{month:02d}-{day:02d}"
     m = _MONTH_YEAR_RE.search(raw)
     if m:
         month = _MONTHS.get(m.group(1).lower())
