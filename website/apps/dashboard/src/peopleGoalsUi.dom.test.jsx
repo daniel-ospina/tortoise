@@ -731,4 +731,51 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     fireEvent.keyDown(goalCard, { key: ' ' })
     expect(await screen.findByRole('region', { name: 'Goal work items drill-down' })).toBeTruthy()
   })
+
+  test('a non-default graph deep link keeps its loaded goals when the graph list arrives', async () => {
+    const { fetchMock } = makeBaseFetch()
+    const spyFetch = vi.fn((url, init) => fetchMock(url, init))
+    const initialRoute = { kind: 'goals', id: null, graphId: 'g_eng' }
+    const { rerender } = render(
+      <MapView
+        orgId="org-17152-graph-list"
+        graphs={[]}
+        graphsStatus="loading"
+        fetchImpl={spyFetch}
+        initialRoute={initialRoute}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Goal Mind Map (2)' })).toBeTruthy())
+    rerender(
+      <MapView
+        orgId="org-17152-graph-list"
+        graphsStatus="ok"
+        graphs={[
+          { graph_id: 'g_eng', name: 'Engineering', is_default: false },
+          { graph_id: 'g_def', name: 'Default', is_default: true },
+        ]}
+        fetchImpl={spyFetch}
+        initialRoute={initialRoute}
+      />,
+    )
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.getByRole('button', { name: 'Goal Mind Map (2)' })).toBeTruthy()
+  })
+
+  test('inline owner picker in the Goal Mind Map offers people already owning goals', async () => {
+    const { fetchMock } = makeBaseFetch()
+    render(
+      <MapView
+        orgId="org-17152-owner-candidates"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Goal Mind Map (2)' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('article', { name: 'Orphan Goal' }))
+    const panel = await screen.findByRole('region', { name: 'Goal work items drill-down' })
+    fireEvent.click(within(panel).getAllByRole('button', { name: 'Edit owners' })[0])
+    const dlg = within(panel).getByRole('dialog', { name: 'Edit owners' })
+    expect(within(dlg).getByRole('button', { name: /Alice/ })).toBeTruthy()
+  })
 })

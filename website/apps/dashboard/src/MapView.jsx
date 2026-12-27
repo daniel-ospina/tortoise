@@ -1261,6 +1261,29 @@ export function MapView({
     graphId: resolvedGraphId || '',
     graphCount: orderedGraphs.length,
   })
+  // The graphs list resolves asynchronously after mount and can canonicalize
+  // the requested selector (`default` -> `g_…`, or a `stable_id` -> `default`);
+  // that is the same graph, so a deep-linked person must survive it. This effect
+  // runs on every graph-list change, but it must not wipe lens data unless the
+  // scope itself changed — wiping without a new `resolvedGraphId` would leave
+  // `lastRequestedKeyRef` matching, so the read effect would never refetch.
+  useEffect(() => {
+    const prevScope = prevPeopleScopeRef.current
+    const nextScope = {
+      orgId: orgId || '',
+      graphId: resolvedGraphId || '',
+      graphCount: orderedGraphs.length,
+    }
+    prevPeopleScopeRef.current = nextScope
+    const graphListResolved = prevScope.graphCount === 0 && nextScope.graphCount > 0
+    if (
+      prevScope.orgId === nextScope.orgId
+      && (prevScope.graphId === nextScope.graphId || graphListResolved)
+    ) {
+      return
+    }
+    setSelectedPersonId(null)
+  }, [orgId, resolvedGraphId, orderedGraphs.length])
   useEffect(() => {
     setGoals([])
     setGoalsTruncated(false)
@@ -1270,23 +1293,6 @@ export function MapView({
     lastFetchedFocusKeyRef.current = null
     setWorkData(null)
     setPeopleData(null)
-    const prevScope = prevPeopleScopeRef.current
-    const nextScope = {
-      orgId: orgId || '',
-      graphId: resolvedGraphId || '',
-      graphCount: orderedGraphs.length,
-    }
-    // The graphs list resolves asynchronously after mount and can canonicalize
-    // the requested selector (`default` -> `g_…`, or a `stable_id` -> `default`);
-    // that is the same graph, so a deep-linked person must survive it.
-    const graphListResolved = prevScope.graphCount === 0 && nextScope.graphCount > 0
-    if (
-      prevScope.orgId !== nextScope.orgId
-      || (prevScope.graphId !== nextScope.graphId && !graphListResolved)
-    ) {
-      setSelectedPersonId(null)
-    }
-    prevPeopleScopeRef.current = nextScope
     setSpineData(null)
     setDriftQueue(null)
     driftQueueFetchKeyRef.current = null
@@ -1322,7 +1328,7 @@ export function MapView({
     setUnavailableError('')
     setCreateGoalOpen(false)
     setFirstGoalTitle('')
-  }, [orgId, resolvedGraphId, orderedGraphs.length])
+  }, [orgId, resolvedGraphId])
 
   const syncRoute = useCallback((nextKind, nextId, nextGraph = resolvedGraphId, queryOverride = null, workOpts = null) => {
     if (typeof onNavigateHash !== 'function') return
@@ -2713,6 +2719,25 @@ export function MapView({
     goalEdges,
   ])
 
+  // The Goals lens never fetches the People overview, so the inline owner picker
+  // would open with zero candidates. Fall back to the owners already present on
+  // the loaded goals/cascade (remote search still covers everyone else).
+  const ownerPeopleCandidates = useMemo(() => {
+    if (Array.isArray(peopleData?.people) && peopleData.people.length > 0) return peopleData.people
+    const seen = new Map()
+    const add = (o) => {
+      if (!o?.id || seen.has(String(o.id))) return
+      seen.set(String(o.id), {
+        id: o.id,
+        title: o.title || o.name || o.id,
+        kind_label: o.kind_label || o.kind || '',
+      })
+    }
+    for (const g of goals || []) for (const o of g?.owners || []) add(o)
+    for (const n of cascade?.nodes || []) for (const o of n?.owners || []) add(o)
+    return [...seen.values()]
+  }, [peopleData, goals, cascade])
+
   const activeDriftItem = useMemo(() => {
     if (!driftDrawerOpen) return null
     if (driftDrawerEntityId) {
@@ -3669,7 +3694,7 @@ export function MapView({
           onLinkRelation={handleConnect}
           onUnlinkRelation={handleUnlinkRelation}
           onSearch={handleSearch}
-          availablePeople={peopleData?.people || []}
+          availablePeople={ownerPeopleCandidates}
           mutationRev={workMutationRev}
           includeDrafts={routeQuery.lifecycle === 'include_drafts' || routeQuery.lifecycle === 'all'}
         />
