@@ -12927,18 +12927,27 @@ def _wire_about_value(proj, source_id: str, value, rel: str, *,
                 if h.get("label") == target_label
             ]
             if hits:
+                _wired_any = False
+                _emit_failed = False
                 for h in hits:
                     tgt = ((h.get("properties") or {}).get("id")
                            or h.get("value") or value)
-                    sdk._record_structural_edge({
+                    _edge_rc = sdk._record_structural_edge({
                         "edge_type": rel,
                         "src": source_id,
                         "src_label": source_label,
                         "tgt": tgt,
                         "tgt_label": target_label,
                     })
-                sdk._mark_cache_skipped_write()
-                return True
+                    if _edge_rc is True:
+                        _wired_any = True
+                    else:
+                        _emit_failed = True
+                if _wired_any:
+                    sdk._mark_cache_skipped_write()
+                if _emit_failed:
+                    return False
+                return _wired_any
     if not isinstance(value, str):
         return False
     if _is_entity_id(value):
@@ -21624,6 +21633,15 @@ class TortoiseSDK:
 
         ev_b = event_id.encode("utf-8", errors="ignore")
         src_b = source_url.encode("utf-8", errors="ignore")
+        src_aliases = {source_url}
+        try:
+            _src_props = self._lookup_source_by_url_in_record(source_url)
+        except Exception:  # noqa: BLE001, RUF100
+            _src_props = None
+        if isinstance(_src_props, dict):
+            for _sk in (_src_props.get("id"), _src_props.get("url")):
+                if isinstance(_sk, str) and _sk:
+                    src_aliases.add(_sk)
         found = False
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
@@ -21636,6 +21654,11 @@ class TortoiseSDK:
             if not isinstance(ev, dict):
                 continue
             etype = ev.get("type")
+            if (etype in ("SourceCreated", "DocumentCreated")
+                    and ev.get("url") == source_url):
+                for _sk in (ev.get("id"), ev.get("url")):
+                    if isinstance(_sk, str) and _sk:
+                        src_aliases.add(_sk)
             if etype == "EventRecorded":
                 payload = ev.get("event") if isinstance(ev.get("event"), dict) else ev
                 eid = payload.get("eventId") or payload.get("id")
@@ -21647,7 +21670,8 @@ class TortoiseSDK:
             elif (
                 (etype == "DirectEdgeDeleted"
                  and ev.get("edge_type") == "references"
-                 and ev.get("tgt") == event_id)
+                 and ev.get("tgt") == event_id
+                 and ev.get("src") in src_aliases)
                 or (etype == "EntityMutated"
                     and ev.get("op") == "delete"
                     and ev.get("cache_tier") != "record_only"
@@ -24026,7 +24050,7 @@ class TortoiseSDK:
                 out.append(("Source", jid, dict(src)))
         return out
 
-    def _record_structural_edge(self, descriptor: dict) -> None:
+    def _record_structural_edge(self, descriptor: dict) -> bool | None:
         """Journal ONE structural edge as §4.4's flat `DirectEdgeCreated` (#9553).
 
         Bound on the projection by :meth:`_get_proj`; called by the structural
@@ -24071,7 +24095,7 @@ class TortoiseSDK:
         # live edge, no record, no log line).
         if not isinstance(rel, str) or not isinstance(src, str) \
                 or not isinstance(tgt, str):
-            return
+            return False
         if src == tgt:
             from .projection.edges import _RECORD_GAP_WARNED
 
@@ -24083,8 +24107,8 @@ class TortoiseSDK:
                     "(E2E-11.6), so a rebuild cannot re-create it. Declared at "
                     "`04-projection.md` §3 rather than dropped in silence (#9553).",
                     rel, src, tgt)
-            return
-        self._emit_event(
+            return False
+        return self._emit_event(
             "DirectEdgeCreated",
             id=f"{src}->{tgt}:{rel}",
             src=src,
@@ -78245,6 +78269,26 @@ class TortoiseSDK:
                 params={"id": id_val},
             ).result_set
             if not rows:
+                try:
+                    _rec_hits = self._lookup_nodes_by_label_in_record(
+                        [id_val], labels=(label,))
+                except Exception:  # noqa: BLE001, RUF100
+                    _rec_hits = {}
+                for (_rl, _rnid), _rp in (_rec_hits or {}).items():
+                    if not isinstance(_rp, dict):
+                        continue
+                    if id_val not in (
+                        _rnid, _rp.get("id"), _rp.get("eventId"),
+                        _rp.get("url"),
+                    ):
+                        continue
+                    rows = [(
+                        _rp.get("id") or _rnid,
+                        _rp.get("status"),
+                        _rp.get("supersededBy", _rp.get("superseded_by")),
+                    )]
+                    break
+            if not rows:
                 continue             # no row of this label is bound
             bound.append(label)
             dead_words = _SUPERSESSION_DEAD_SETS[label]
@@ -78301,6 +78345,23 @@ class TortoiseSDK:
                 "n.supersededBy AS succ",
                 params={"ids": list(point_ids)},
             ).result_set
+            if not rows:
+                try:
+                    _pt_rec_hits = self._lookup_nodes_by_label_in_record(
+                        list(point_ids), labels=("Point",))
+                except Exception:  # noqa: BLE001, RUF100
+                    _pt_rec_hits = {}
+                for (_pl, _pnid), _pp in (_pt_rec_hits or {}).items():
+                    if not isinstance(_pp, dict):
+                        continue
+                    if _pnid not in point_ids and _pp.get("id") not in point_ids:
+                        continue
+                    _pid = _pp.get("id") or _pnid
+                    _psucc = (
+                        _pp.get("supersededBy", _pp.get("superseded_by"))
+                        or self._record_corrects_successor(_pid)
+                    )
+                    rows.append((_pid, _pid, _pp.get("status"), _psucc))
             if rows:
                 bound.append("Point")
             # ⛔ THE VERDICT IS PER NODE, not per id (#12592 review P1): ids are
@@ -80242,9 +80303,15 @@ class TortoiseSDK:
                         for _lifecycle_id in _lifecycle_ids:
                             if (_lifecycle_id in _cold_pt_ids
                                     or _rec_pt_for_lifecycle is not None):
-                                self._journal_entity_mutation(
+                                _restatus_committed = self._journal_entity_mutation(
                                     "Point", _lifecycle_id, "restatus",
                                     state={"status": _status})
+                                if _restatus_committed is not True:
+                                    from .live_write import raise_write_not_landed
+                                    raise_write_not_landed(
+                                        _lifecycle_id,
+                                        getattr(proj, "graph_name", None),
+                                        [], operation="update_entity_restatus")
                                 self._mark_cache_skipped_write()
                                 _ue_point_status_updated = _status
                 # ⛔ #9649 review 13: drop EVERY key that renders as `status`,
@@ -93320,6 +93387,15 @@ class TortoiseSDK:
         if _cold_source_props is not None:
             _src_id = (_cold_source_props.get("id")
                        or _cold_source_props.get("url") or source_url)
+            _seed_props = {
+                k: v for k, v in _cold_source_props.items()
+                if k != "id" and v is not None
+            }
+            if _seed_props:
+                proj.g.query(
+                    "MATCH (s:Source {id:$sid}) SET s += $p",
+                    params={"sid": str(_src_id), "p": _seed_props},
+                )
             _src_hash = _cold_source_props.get("contentHash")
             if isinstance(_src_hash, str) and _src_hash.strip():
                 proj.g.query(
@@ -93437,14 +93513,19 @@ class TortoiseSDK:
             _anchor = (_sprops.get("contentHash")
                        if isinstance(_sprops, dict) else None)
         if isinstance(_anchor, str) and _anchor.strip():
-            self._emit_event(
+            _edge_emitted = self._emit_event(
                 "DirectEdgeCreated",
                 id=f"{_sval}->{_tval}:references",
                 source_version=_anchor,
                 **_ref_payload,
             )
         else:
-            self._record_structural_edge(_ref_payload)
+            _edge_emitted = self._record_structural_edge(_ref_payload)
+        if _edge_emitted is not True:
+            from .live_write import raise_write_not_landed
+            raise_write_not_landed(
+                str(_tval), getattr(proj, "graph_name", None), [],
+                operation="link_source_to_entity_references")
         self._mark_cache_skipped_write()
 
     def _ulid(self) -> str:

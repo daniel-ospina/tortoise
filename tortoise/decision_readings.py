@@ -868,15 +868,16 @@ def _write_pending(pending: list[dict], *, sdk, resolved: str,
                             or (_tprops.get("eventId")
                                 if _target_label == "Event" else None)
                             or option_id)
-                        sdk._record_structural_edge({
+                        _about_edge_rc = sdk._record_structural_edge({
                             "edge_type": rel,
                             "src": reading_id,
                             "src_label": "Event",
                             "tgt": str(_tgt),
                             "tgt_label": _target_label,
                         })
-                        sdk._mark_cache_skipped_write()
-                        _about_wired = True
+                        if _about_edge_rc is True:
+                            sdk._mark_cache_skipped_write()
+                            _about_wired = True
                 if not _about_wired:
                     _logger.warning(
                         "close reading %s for decision %s has NO %s link to its "

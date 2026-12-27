@@ -410,7 +410,9 @@ def test_cold_source_hot_target_provenance_references_recorded(journal_sdk):
     src_id = sdk._get_proj().g.query(
         "MATCH (s:Source {url:$url}) RETURN s.id LIMIT 1", params={"url": src_url},
     ).result_set[0][0]
-    sdk._update_entity(src_id, contentHash="h-hot-target")
+    sdk._update_entity(
+        src_id, contentHash="h-hot-target", title="Recorded Source Title",
+        sourceDate="2026-01-02")
     obj = sdk.create_entity(
         "object", "Hot provenance target", objectKind="core:concept",
         status="live")["node"]["id"]
@@ -429,10 +431,29 @@ def test_cold_source_hot_target_provenance_references_recorded(journal_sdk):
         os.path.dirname(sdk._event_log_path), confirm_destructive=True)
     rows = sdk._get_proj().g.query(
         "MATCH (s:Source {id:$sid})-[:references]->(o:Object {id:$oid}) "
-        "RETURN s.contentHash",
+        "RETURN s.contentHash, s.title, s.sourceDate",
         params={"sid": src_id, "oid": obj},
     ).result_set
     assert rows and rows[0][0] == "h-hot-target", rows
+    assert rows[0][1] == "Recorded Source Title", rows
+    assert rows[0][2] == "2026-01-02", rows
+
+
+def test_cold_superseded_status_still_requires_successor(journal_sdk):
+    sdk = journal_sdk
+    obj = sdk.create_entity(
+        "object", "Cold supersede object", objectKind="core:concept",
+        status="live")["node"]["id"]
+    pt = sdk._create_point("statement", "Cold supersede point", status="live")["id"]
+    _evict_from_falkor(sdk, [obj, pt])
+    with pytest.raises(ValueError):
+        sdk._update_entity(obj, status="superseded")
+    with pytest.raises(ValueError):
+        sdk._update_entity(pt, status="superseded")
+    rec_obj = sdk._lookup_nodes_in_record([obj], labels=("Object",))[obj][1]
+    rec_pt = sdk._lookup_nodes_in_record([pt], labels=("Point",))[pt][1]
+    assert rec_obj.get("status") == "live"
+    assert rec_pt.get("status") == "live"
 
 
 def test_cold_identity_and_padded_kind_guards_still_refuse(journal_sdk):
