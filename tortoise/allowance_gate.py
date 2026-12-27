@@ -263,7 +263,7 @@ from .quota import (
     OrgNotFoundError,
     QuotaCheckError,
     QuotaExceededError,
-    with_limit_contact,
+    limit_refusal,
 )
 
 _logger = logging.getLogger(__name__)
@@ -2981,8 +2981,8 @@ def _enforce_each_dimension(
             payload_used = int(used) if used.is_integer() else used
             payload_limit = (int(refuse_at) if float(refuse_at).is_integer()
                              else refuse_at)
-            raise QuotaExceededError(
-                with_limit_contact(f"{head}{note}"),
+            raise limit_refusal(
+                f"{head}{note}",
                 resource=dim.dimension, used=payload_used,
                 limit=payload_limit,
                 # Omitted (None) when the figure is exact, so `quota.py`'s

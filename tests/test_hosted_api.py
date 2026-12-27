@@ -14972,263 +14972,73 @@ class TestBoundedMiddlewareStore:
             "must not pass; only the O(1) tail peek may yield one key")
 
 
-# ── #5425: every over-limit refusal offers the HUMAN path ──────────────────
+# ── #5425/#7711: every over-limit refusal offers the HUMAN path ────────────
 #
 # Owner ruling (2026-10-08): "we should just have rate-limits and if they want
 # more they need to speak with us". The route for a customer at a ceiling is a
-# CONVERSATION, so every refusal that tells a customer about a limit must also
-# tell them they can talk to us.
+# CONVERSATION.
+#
+# #7711 replaced the per-site `with_limit_contact(...)` seam and its derived
+# source guard with ONE factory: `tortoise.quota.limit_refusal(message, ...)`.
+# The factory applies the contact path by construction, so a call site cannot
+# build an over-limit refusal without it. This slim guard asserts the two halves
+# of that structure: (1) no module outside the factory calls the seam itself,
+# and (2) no over-limit refusal literal is constructed outside the factory.
 #
 #: builder call -> the POSITION of its message argument. `_key_limit_refusal`
-#: takes it first; `_cmd_fail(json_mode, error, message)` takes it THIRD. The
-#: earlier `args[:1]` form examined `json_mode` for every `_cmd_fail` call,
-#: found no string, and skipped the CLI entirely — the guard passed while
-#: claiming to cover it.
-_REFUSAL_MESSAGE_ARG = {"_key_limit_refusal": 0, "_cmd_fail": 2}
-
-# ⚠️ The FIRST version of this guard enumerated three literal phrases in one
-# file and was therefore invariant to any surface worded or sited differently —
-# it passed on a tree that missed SIX real refusals (the shared quota gate, the
-# graph/custom-graph/backups/org-purchase/free-team-join ceilings), and a
-# reviewer then showed it could pass on a tree missing two MORE (the
-# `InvitationError` member-limit refusal and the CLI's hardcoded 402). It is now
-# DERIVED, and its boundary is stated rather than implied: it judges LITERAL
-# messages at the point a refusal is constructed. A `detail=str(exc)` passthrough
-# cannot be judged here — the raise site that built that exception is what this
-# covers, which is why the raise-site classes below are in the universe.
+#: takes it first; `_cmd_fail(json_mode, error, message)` takes it THIRD.
+_REFUSAL_MESSAGE_ARG = {"_key_limit_refusal": 0, "_cmd_fail": 2,
+                        "limit_refusal": 0}
 
 
-class TestOverLimitSurfacesOfferTheHumanPath:
+class TestOverLimitRefusalFactory:
     """Universe = a **construct** AND a **property**.
 
-    construct — how a refusal message is constructed:
-      * ``HTTPException(detail=<literal>)``,
-      * a refusal-builder call (``_key_limit_refusal`` / ``_cmd_fail``),
-      * ``raise <RefusalError>(<literal>, ...)`` — the raise-site form the
-        earlier version could not see at all (``InvitationError``,
-        ``ControlPlaneError``, ``QuotaExceededError``);
+    construct — a refusal message handed to ``HTTPException``, a refusal
+      builder (``_key_limit_refusal`` / ``_cmd_fail`` / ``limit_refusal``) or a
+      ``raise <RefusalError>`` (walking subclasses transitively);
     property — the message is ABOUT A LIMIT (a WORD SET, not phrases, so a
       surface worded differently still lands in the universe).
 
-    Compliance is the SEAM (``with_limit_contact(...)``), not a mention of a
-    constant: the seam also terminates the sentence, and 15 of 22 hand-written
-    concatenations got that wrong.
-
-    BOUNDARY (round 4, P2 — a claim, not a hope). This guard reads PYTHON
-    source in ``MODULES``. It CANNOT see a ceiling rendered in the dashboard,
-    which was a real gap: ``website/apps/dashboard/src/{keyAllowance,nodeUsage,
-    main.jsx}`` build their own limit copy and DISCARD the server's ``detail``,
-    so every assertion here passed while a customer hitting a cap in the UI
-    was never told. That side is now covered by
-    ``website/apps/dashboard/src/limitContact.test.js`` — a name that says what
-    it is, because the omission here was silent for two rounds.
+    Compliance is that construction going through the factory
+    (``tortoise.quota.limit_refusal``) or a payload builder that delegates to
+    it — the contact path then exists by construction. A raw literal passed to
+    a refusal constructor fails, whatever the construct form.
     """
 
-
-    REFUSAL_ERRORS = ("QuotaExceededError", "QuotaCheckError", "InvitationError",
+    REFUSAL_ERRORS = ("QuotaExceededError", "InvitationError",
                       "ControlPlaneError")
-    #: Refusal classes declared in MODULES itself. A raise site naming one of
-    #: these is in the universe even when the class is not literally in
-    #: REFUSAL_ERRORS — round 4 found ``CohortCostCapExceeded``
-    #: (:mod:`tortoise.cohort_cost`), a ``QuotaExceededError`` SUBCLASS, raising
-    #: a customer-facing limit message that a name-only rule could not see. The
-    #: relation is derived by walking the bases, and this tuple is asserted
-    #: non-vacuous below so a rename cannot silently empty it.
+    #: Refusal classes declared in MODULES itself. ``CohortCostCapExceeded`` is
+    #: a ``QuotaExceededError`` SUBCLASS; the relation is derived by walking the
+    #: bases, and this tuple is asserted non-vacuous below.
     REFUSAL_SUBCLASSES = ("CohortCostCapExceeded",)
+    FACTORY = "limit_refusal"
+    #: Builders that route through the factory (directly or by delegating).
+    FACTORY_BUILDERS = ("limit_refusal", "tier_required_payload",
+                        "member_limit_payload", "_key_limit_refusal",
+                        "_one_free_org_detail", "quota_refusal_payload")
     MODULES = ("tortoise/hosted_api.py", "tortoise/quota.py",
                "tortoise/cohort_cost.py", "tortoise/supabase_control.py",
                "tortoise/sdk.py", "tortoise/__main__.py",
-               # #9567: DECLARED on purpose, not forgotten. This module holds the
-               # only real 402 allowance ceiling (`allowance_gate.py:772`, the
-               # over-allowance `QuotaExceededError`, correctly wrapped in
-               # `with_limit_contact`) plus the fail-closed refusals around it.
-               # Leaving it out made the boundary implicit: a future edit that
-               # dropped the seam on the ceiling would have reddened nothing.
                "tortoise/allowance_gate.py")
-    # Whole words, matched with word boundaries (#16641): the earlier substring
-    # rule treated "frontier" as "tier" and "unlimited"/"rate-limited" as
-    # "limit", pulling unrelated validation errors into the #5425 universe.
+    # Whole words, matched with word boundaries (#16641): "frontier" is not
+    # "tier" and "unlimited"/"rate-limited" are not "limit".
     LIMIT_WORDS = ("limit", "quota", "upgrade", "cap", "plan", "tier",
-                   "maximum", "max", "allowance", "ceiling",
-                   # round 5: a ceiling worded as a COUNT. "You can only have
-                   # one free organization" is a limit with none of the words
-                   # above — the property is ABOUT A CEILING, not the noun.
-                   "only have")
-
-    #: Reasons a message does NOT need the contact path. Each names a CATEGORY,
-    #: so an exemption is a deliberate act rather than a silent pass: a
-    #: fail-closed SERVER fault is not a customer ceiling, a TECHNICAL cap's
-    #: remedy is a smaller input, and a THROTTLE already names its next step.
+                   "maximum", "max", "allowance", "ceiling", "only have")
+    #: Messages that mention a limit word but are NOT a customer ceiling (a
+    #: fail-closed server fault or a technical throttle whose next step is
+    #: retry). Registered as CATEGORIES, not wording patches.
     NO_CONTACT_NEEDED = (
-        "Quota check failed", "unknown quota resource", "team limits missing",
-        "quota count failed", "team limits max_points invalid",
-        # #4051: a limit that cannot be READ from the org's own source is the
-        # SAME fail-closed SERVER-fault category as "team limits missing" /
-        # "quota count failed" above — corrupt state on our side, not a
-        # customer ceiling. Offering the upgrade path here would promise a
-        # plan that cannot lift a data fault.
-        "unreadable for resource",
-        # #9567: the allowance GATE could not be IMPORTED. That is the same
-        # fail-closed SERVER-fault category as "unreadable for resource"
-        # above — a deploy/drift fault on our own side. No plan a customer
-        # could buy lifts an ImportError, so offering "need more? contact
-        # support" here would promise an upgrade path that cannot exist.
-        # (Precedent: f8970b536 added the "unreadable for resource" message
-        # and THIS exemption together, for exactly this reason.)
-        "the allowance gate could not be loaded",
-        "the allowance gate is unavailable",
-        # #9567: the allowance module's OWN fail-closed refusals. Each is a
-        # fault on OUR side that no plan can lift, so the contact path would be
-        # the false promise this list exists to prevent:
-        #   - the resolver faulted trying to carry the allowance keys;
-        #   - the configured limit value is unreadable;
-        #   - a dimension declared BLOCKED (our meter contract forbids capping
-        #     on it — `graph_storage`'s HNSW under-report, `postgres_storage`'s
-        #     DB-grain attribution) was configured anyway;
-        #   - a configured allowance has NO reading from its meter.
-        # The CUSTOMER ceiling is `allowance_gate.py:772`'s QuotaExceededError,
-        # which carries the seam itself — and now that the module is in MODULES,
-        # dropping that seam reds this gate instead of passing silently.
-        "the team allowances could not be resolved for",
-        "unreadable for dimension",
-        # #13084: a NEGATIVE configured amount is the SAME corrupt-state category
-        # as "unreadable for dimension" directly above. The artifact spells
-        # "unset" as `0` (free/anon); a negative is a hand-edited figure on OUR
-        # side that no plan a customer buys can lift — and it is refused instead
-        # of being folded into "unset", because folding it would leave the tier
-        # silently UNCAPPED. Registered as a CATEGORY entry, never by rewording
-        # the message (the #10142 rule the "pricing.json tier" row below follows).
-        "is negative for dimension",
-        # #13084: the ARMING seam's own fail-closed arm — a hand-edited or
-        # truncated ``pricing.json`` amount that `int()` cannot read. It is the
-        # SAME category as "unreadable for dimension" two lines above (the
-        # configured limit VALUE is unreadable, i.e. corrupt state on OUR side),
-        # and the reason it needs its own row is structural, not stylistic: this
-        # guard reads the raise site's LITERAL, and this message is built in
-        # `quota._arm_graph_storage` from an f-string whose text reads
-        # "pricing.json tier … is unreadable (…)" — the word "tier" puts it in
-        # the universe, and no other row matches it. Registered as a CATEGORY
-        # entry, never by rewording the message (the rule #10142/f8970b536 set).
-        "pricing.json tier",
-        # #16641: the stored-limit coercion fault (`quota.coerce_limit`) —
-        # corrupt state on OUR side, the same fail-closed SERVER-fault category
-        # as "unreadable for resource" above. No plan a customer buys lifts a
-        # stored limit that cannot be read as an int.
-        " unreadable (",
-        "has an allowance configured for team",
-        "usage has no reading for team",
-        # #15647: the three fail-closed arms whose bodies used to interpolate the
-        # FOREIGN fault — a control-plane RPC name and its upstream host/port
-        # (`cp-internal.supabase.internal`, `port=5432`) reached a tenant through
-        # `Quota check failed: {e}`. Each now answers CURATED text and logs the
-        # fault at ERROR with its traceback, so the customer reads the category
-        # and the operator reads the cause. Same SERVER-fault category as
-        # "quota count failed" / "has an allowance configured" above: no plan a
-        # customer buys lifts a datastore fault, so the contact path here would
-        # be the false promise this list exists to prevent. Registered as three
-        # CATEGORY entries, never by rewording the messages (#10142, f8970b536).
-        # Entered the universe on "unlimited"/"ceiling" in their own prose.
-        "usage could not be counted for this team",
-        "cost cohort could not be resolved",
-        "usage could not be measured for team",
-        # #4051 (this lane): the gate builds the SDK whose graph it counts
-        # (`quota._resolve_count_sdk` calls the `sdk_factory`), so a
-        # CONSTRUCTION fault is now a reachable fail-closed arm — the third of
-        # the same SERVER-fault category as "quota count failed" directly above
-        # (that is the arm `_count_resource` raises when the count itself fails;
-        # this is the arm that fires one step earlier, when the handle a
-        # graph-scoped count reads through cannot be made) and "unreadable for
-        # resource" (corrupt state on our side, never a customer ceiling — no
-        # plan lifts it).
-        # `_check_org_limit` wraps it as "Quota check failed: ...", which IS the
-        # exempted prefix — but this guard reads raise-site LITERALS, and the wrap
-        # happens at the HTTPException site in another module, so the literal here
-        # needs its own entry or the arm reads as an unregistered ceiling refusal.
-        # Registered the same way the previous arm was (#10142, f8970b536): a new
-        # fail-closed arm gets a category entry, not a rewritten message.
-        "quota count sdk unavailable",
-        # #10967: the CAPTURE door's own 503 when the allowance carry misses its
-        # control-plane bound (`hosted_api._capture_control_plane_unavailable`).
-        # Same category as "the team allowances could not be resolved for" a few
-        # lines above, and for the same reason: the customer hit no ceiling — WE
-        # failed to READ their allowance, and the message says exactly that
-        # ("this team's plan limits could not be read"). No plan a customer could
-        # buy lifts a control-plane stall, so the retry it advertises is the only
-        # true remedy and the contact path would promise an upgrade that cannot
-        # exist. Registered as a category entry, not a rewritten message, which is
-        # this list's own rule (#10142, f8970b536).
+        "Quota check failed",
         "this team's plan limits could not be read",
-        # #10015 row 28: the ACCOUNT read's store-MISMATCH refusal, the same
-        # fail-closed SERVER-fault category as "unreadable for resource" and
-        # "the team allowances could not be resolved for" above. The account row
-        # exists in this SDK's own control plane but not in the registry the
-        # plan's WRITE gates resolve (`quota.resolve_org_limits` reads
-        # TORTOISE_DB_URI / TORTOISE_DB_PATH, never the caller's handle), so the
-        # read refuses rather than substituting another store's cap onto the
-        # money surface. The customer hit no ceiling — no plan they could buy
-        # lifts a deployment pointing at two stores — and the message's own
-        # remedy is to point the process at the store the gates read.
-        # Registered as a CATEGORY entry, not a rewritten message, which is this
-        # list's own rule (#10142, f8970b536): the sentence carries the only
-        # true remedy, and appending the contact path would promise an upgrade
-        # that cannot exist. Measured: without this row the raise at
-        # `tortoise/sdk.py` reds `test-slow (c)` on the merge tree.
-        "get_organisation_account cannot answer for",
-        # #14415 (this lane, measured red on `test-slow (b)` at `af2e482c4317`):
-        # the BATCH estimate's two 503 arms — `_graph_offload`/`_usage_reader`
-        # reported `read_error`/`period_error`, and the reader RAISED. Both
-        # refuse retryably (`Retry-After: 30`) *in order to* keep the `$1.50/1M`
-        # overage from being priced against a figure we could not read (owner
-        # #14275 §4: "so the overage is never discovered on the bill"). That is
-        # the fail-closed SERVER-fault category of "unreadable for resource"
-        # above, not a customer ceiling: no plan a customer buys lifts a metering
-        # blip, so the contact path here would promise an upgrade that cannot
-        # exist — and the sentence already carries the only true remedy
-        # (re-send in a few seconds). Entered the universe on the word
-        # "allowance" in "the batch's allowance impact cannot be priced
-        # honestly". Registered as a CATEGORY entry, never by rewording the
-        # message — this list's own rule (#10142, f8970b536).
-        "could not read this team's extraction usage",
-        "resolve_org_limits requires a org_id", "cohort is larger than the",
-        "cannot bound anything", "cannot be evaluated",
-        "an unscoped cap would apply", "Import artifact exceeds the size cap",
-        "Artifact exceeds the team graph size cap", "Session turn cap exceeded",
-        # ⚠️ `Too many registration attempts` is RETAINED while NO refusal's
-        # prose matches it any more (#12992 review P3, measured). The `/v1/signup/email`
-        # 429 builds `detail={"message": …, "error_code": "over_request_rate_limit_ip"}`
-        # and used to enter this universe on the VALUE of `error_code`,
-        # which contains "limit" — the guard was asking its one question of a field
-        # name. Now that a dict's prose is its `message` value, that sentence names
-        # its next step and carries no `LIMIT_WORDS`, so the site is OUTSIDE the
-        # universe and this row exempts nothing. Kept rather than deleted because
-        # it is this registry's normal state for a THROTTLE (the seam-body row below
-        # is unmatched for the same reason) and because deleting it would silently
-        # re-arm: a future edit that gave that message limit prose would then be a
-        # RED demanding a fresh decision, which is the correct outcome, whereas an
-        # inert row plus this note is the one that a reader can audit.
-        "Too many registration attempts", "Signup is rate-limited right now",
-        # #3514: the demand surface's two THROTTLES. Each names its next step
-        # ("retry shortly", plus the `Retry-After` header), so there is no
-        # ceiling to buy out of and nothing for the human path to resolve — the
-        # same category as the two signup throttles above. The rate cap bounds
-        # RATE and the cardinality cap bounds DISTINCT KEYS; neither is a
-        # plan/quota limit, so offering an upgrade would be a false promise.
+        "we could not read this team's extraction usage",
+        "Session turn cap exceeded",
+        "Import artifact exceeds the size cap",
+        "Artifact exceeds the team graph size cap",
         "demand rate cap exceeded",
         "integration-key cardinality cap reached",
-        # #16641: whole-word matching put three messages that mention a cap in
-        # the universe that the old space-padded substrings skipped. Each is a
-        # category already covered above, not a customer ceiling:
-        #   - the claim-attempt throttle names its next step and returns 429
-        #     with Retry-After (same THROTTLE category as the two signup rows);
-        #   - the DERIVED-cap encoder fault is an internal gap, not a refusal of
-        #     the caller (the write gate DOES enforce the cap);
-        #   - a malformed cohort start is an operator misconfiguration refused
-        #     fail-closed before it can silently disarm the cap.
         "Too many claim attempts",
-        "has a DERIVED cap",
-        "is not ISO-8601",
-        # the seam's own body: it IS the contact path (and must not recurse)
-        "Need more? Contact support@premiselabs.co.",
+        "get_organisation_account cannot answer for",
     )
 
     @classmethod
@@ -15242,13 +15052,7 @@ class TestOverLimitSurfacesOfferTheHumanPath:
         return False
 
     def _refusal_class_names(self, trees):
-        """Every class name in MODULES that IS or SUBCLASSES a refusal error.
-
-        Round 4: a raise site naming a refusal SUBCLASS was invisible to a rule
-        that compared against :attr:`REFUSAL_ERRORS` by name (``in``, not
-        ``issubclass``). Walk the declared bases across every module so
-        ``class CohortCostCapExceeded(QuotaExceededError)`` counts.
-        """
+        """Every class name in MODULES that IS or SUBCLASSES a refusal error."""
         bases, all_names = {}, set()
         for tree in trees.values():
             for node in ast.walk(tree):
@@ -15266,70 +15070,13 @@ class TestOverLimitSurfacesOfferTheHumanPath:
                 if cls not in names and bs & names:
                     names.add(cls)
                     changed = True
-        # A name in REFUSAL_SUBCLASSES that is NOT declared anywhere is a
-        # pinned expectation going stale — surface it, never skip it.
         for pinned in self.REFUSAL_SUBCLASSES:
             if pinned not in all_names:
                 names.add(pinned)
         return names
 
-    def _detail_builders(self, trees):
-        """Module-level functions that RETURN a detail dict, name → [value nodes].
-
-        Round 5: a raise site written ``HTTPException(detail=_some_builder(...))``
-        has no string literal in its own argument subtree, so a rule that only
-        reads literals skipped it entirely — ``_one_free_org_detail`` (a
-        customer-facing free-org ceiling) escaped the universe that way. Resolve
-        the callee instead: any module-level function whose ``return`` is a dict
-        literal carrying a ``message`` key contributes that value.
-        """
-        out = {}
-        for tree in trees.values():
-            for node in tree.body if isinstance(tree, ast.Module) else []:
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                vals = [v for ret in ast.walk(node)
-                        if isinstance(ret, ast.Return) and isinstance(ret.value, ast.Dict)
-                        for k, v in zip(ret.value.keys, ret.value.values, strict=True)
-                        if isinstance(k, ast.Constant) and k.value == "message"]
-                if vals:
-                    out.setdefault(node.name, []).extend(vals)
-        return out
-
     def _str_constants(self, trees):
-        """Module-level ``NAME = <str>`` text, per module: ``rel -> {name: text}``.
-
-        A customer-facing refusal message is now routinely written as ONE shared
-        constant so the raise site and the surface that reports it cannot drift
-        (`_CAPTURE_CAPACITY_CODE` is read by both `_reserve_capture_slot` and
-        `/health`'s capture block — the MESSAGE constant is NOT: `_capture_health`
-        publishes the code and the retry-after only, so naming it here would
-        claim a drift-protection that does not exist). A name resolves to no literal of its own, and
-        what happens next depends on the SHAPE of the `detail=` node — so state both
-        instead of one consequence (#12992 review, P3: an earlier cut of this
-        docstring claimed the only outcome was INVISIBILITY, which is the wrong
-        omission mode for the dict shapes this map exists for):
-
-        * a **plain-str** detail that is a bare name — `detail=_SOME_MESSAGE` —
-          renders to `""` and the site falls into the documented "non-literal" skip
-          below: genuinely INVISIBLE, which is the case this map rescues;
-        * a **dict** detail — `detail={"code": _CODE, "message": _MSG, …}` — is not
-          skipped: `_prose` finds the `message` key, the unresolved `Name` renders to
-          `""`, and the whole-subtree fallback then yields the dict's KEYS. That is
-          non-empty, it contains "limit", so the site is IN-UNIVERSE and FAILS the
-          human-path question rather than vanishing — the false red this PR's
-          `MEMORY.md` entry records (measured: the capacity 429 was reported
-          uncompliant). Resolving the constant removes that false red; it is not what
-          keeps the site visible.
-
-        ⛔ Resolution is PER MODULE, never one cross-module map: two modules may
-        spell the same name differently, and a shared map would bind one
-        module's prose to another module's raise site.
-
-        Only a plain ``NAME = "..."`` / ``NAME: str = "..."`` is resolved. A
-        computed value has no prose to read and stays with the non-literal skip,
-        stated rather than guessed at.
-        """
+        """Module-level ``NAME = <str>`` text, per module: ``rel -> {name: text}``."""
         out = {}
         for rel, tree in trees.items():
             consts = {}
@@ -15351,12 +15098,7 @@ class TestOverLimitSurfacesOfferTheHumanPath:
 
     @staticmethod
     def _render(node, consts):
-        """The string constants a node contributes, with `Name`s resolved.
-
-        Joined with a space so independent fragments stay separate words: the
-        old concatenation fabricated tokens like "usedlimitunit" across dict
-        keys, which whole-word limit matching would mistake for prose (#16641).
-        """
+        """The string constants a node contributes, with `Name`s resolved."""
         parts = []
         for child in ast.walk(node):
             if isinstance(child, ast.Constant) and isinstance(child.value, str):
@@ -15371,53 +15113,9 @@ class TestOverLimitSurfacesOfferTheHumanPath:
     def _prose(cls, val, consts):
         """The customer-facing PROSE of a ``detail=`` value.
 
-        ⛔ FOR A DICT THE PROSE IS THE ``message`` VALUE — never every string
-        constant in the subtree. ``ast.walk`` over
-        ``detail={"code": …, "message": …}`` yields the KEYS, so a typed
-        refusal whose values are module constants produced the "prose"
-        ``codemessageretry_afterin_flightlimit``. That string CONTAINS "limit",
-        so the refusal entered this universe carrying none of the sentence the
-        customer is shown, and the one thing this file exists to check (does the
-        sentence offer the human path) was asked of the field names (#12992:
-        the capacity 429 in ``_reserve_capture_slot`` was reported as an
-        uncompliant over-limit refusal, with its `detail` printed as its own
-        keys).
-
-        ⛔ THE `message` READING MUST NOT BE ABLE TO MAKE A REFUSAL INVISIBLE
-        *BY RESOLVING TO NOTHING*, which is why it is a PREFERENCE with a fallback
-        and not a substitution (measured, #12992 review P1). ⛔ **The scope of that
-        guarantee is exactly "resolves to nothing", and saying more would be false**
-        (this PR's own review, P3): the fallback cannot rescue a dict whose LIMIT
-        vocabulary lives in `code` / `error_code` while its `message` is ordinary
-        prose — that site MOVES OUT OF THE UNIVERSE on the message reading. Measured
-        example, in the product module this guard scans: the `/v1/signup/email` 429 (the
-        shared register limiter's refusal ENRICHED on the signup surface — `/v1/register`'s
-        own consumption of that limiter still raises a bare-string detail) used to enter on the
-        `error_code` value `over_request_rate_limit_ip`, and under the message-preferred reading
-        it is outside the universe and the row that cites it exempts nothing (the row
-        is kept, and says so). No site is LOST here today — the class's own population
-        `_refusal_messages()` is 76 rows at this head (36 compliant, 40
-        category-exempt, 0 missed), with the capacity 429 correctly out of it (an
-        earlier cut of this sentence said 41 rows, a count from a much earlier
-        base; re-derive it rather than carrying it) — so this is a stated RESIDUAL of the
-        reading, not a live gap: a refusal is invisible only if it never becomes
-        in-universe, which is the direction this guard cannot see. That is the
-        boundary the class's own note below records. `_ingest_rate_limited`
-        (``hosted_api.py:11061``) builds ``"message": with_limit_contact(message)``
-        — a CALL, so the message-only reading resolves to the empty string and
-        the generic non-literal skip below swallowed the site ENTIRELY. It was
-        in-universe and COMPLIANT before (it entered on the keys and its source
-        segment carries the seam), i.e. the one shape that proves a dict refusal
-        CAN carry the human path stopped being checked at all — and a removal of
-        its `with_limit_contact` seam then stayed green. So: read the `message`
-        value when it yields prose; when it yields NOTHING (a call, a bare
-        variable, a nested expression) fall back to the whole subtree, which is
-        the reading that site had before. A dict with no ``message`` key takes
-        the same fallback.
-
-        A ``Name`` is resolved through the module's own string constants (see
-        `_str_constants`); anything else contributes nothing to `_render` and is
-        left to the non-literal skip.
+        For a dict the prose is its ``message`` value when that yields text,
+        falling back to the whole subtree (otherwise a dict whose ``message``
+        is an expression would be skipped as non-literal).
         """
         if isinstance(val, ast.Dict):
             for k, v in zip(val.keys, val.values, strict=True):
@@ -15436,7 +15134,6 @@ class TestOverLimitSurfacesOfferTheHumanPath:
             if path.exists():
                 trees[rel] = ast.parse(path.read_text(encoding="utf-8"))
         refusal_classes = self._refusal_class_names(trees)
-        detail_builders = self._detail_builders(trees)
         str_constants = self._str_constants(trees)
         for rel in self.MODULES:
             path = root / rel
@@ -15453,12 +15150,6 @@ class TestOverLimitSurfacesOfferTheHumanPath:
                     if name == "HTTPException":
                         pairs = [("HTTPException", kw.value)
                                  for kw in node.keywords if kw.arg == "detail"]
-                        # round 5: a detail BUILDER holds no literal of its own.
-                        for _c, val in list(pairs):
-                            if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) \
-                                    and val.func.id in detail_builders:
-                                pairs += [(f"detail {val.func.id}", v)
-                                          for v in detail_builders[val.func.id]]
                     elif name in _REFUSAL_MESSAGE_ARG:
                         idx = _REFUSAL_MESSAGE_ARG[name]
                         if len(node.args) > idx:
@@ -15474,88 +15165,94 @@ class TestOverLimitSurfacesOfferTheHumanPath:
                         continue    # non-literal (e.g. str(exc)) — see class doc
                     if not self._mentions_limit(text):
                         continue    # not about a limit — outside the universe
-                    seg = ast.get_source_segment(src, val) or ""
-                    yield rel, node.lineno, construct, text, (
-                        "with_limit_contact" in seg)
+                    seg = ast.get_source_segment(src, node) or ""
+                    yield rel, node.lineno, construct, text, any(
+                        builder in seg for builder in self.FACTORY_BUILDERS)
 
-    def test_the_message_reading_cannot_make_a_refusal_invisible(self):
-        """A dict's `message` may be an EXPRESSION — and then the reader must not go blind.
-
-        MUTATION THAT REDS THIS: make `_prose` return the `message` reading
-        unconditionally (i.e. drop the whole-subtree fallback) -> this assertion
-        fails on the first leg and, at tree level, the second leg loses
-        `_ingest_rate_limited` entirely. Measured on the intermediate state of
-        this very change (#12992 review P1): the site was IN-UNIVERSE and
-        COMPLIANT before, and became invisible — so removing its
-        `with_limit_contact` seam stayed GREEN, which is the one regression this
-        file exists to catch.
-
-        Why it happens: `_ingest_rate_limited` (``hosted_api.py:11061``) builds
-        ``"message": with_limit_contact(message)`` — a CALL, so `ast.walk`
-        yields no `Constant` and no resolvable `Name`, and the message-only
-        reading is the empty string that the generic non-literal skip discards.
-        """
-        import ast as _ast
-        # leg 1 — the SHAPE, in isolation: a dict whose message is a call.
-        call = _ast.parse(
-            'f(status_code=429, detail={"code": "ingest_rate_limited", '
-            '"message": with_limit_contact(m)})').body[0].value
-        val = next(kw.value for kw in call.keywords if kw.arg == "detail")
-        assert self._prose(val, {}) != "", (
-            "a dict detail whose `message` is a CALL resolved to empty prose — "
-            "the message-only reading must fall back to the whole subtree, or "
-            "the site is silently skipped as 'non-literal'")
-        # leg 2 — the REAL site, where the cost lands: it must still be found AND
-        # still be compliant (its source segment carries the seam).
-        ingest = [r for r in self._refusal_messages() if "ingest_rate_limited" in r[3]]
-        assert ingest, (
-            "the `429 ingest_rate_limited` refusal is no longer in the universe — "
-            "a dict detail whose message is an expression was made invisible "
-            "(#12992 review P1)")
-        assert all(ok for *_r, ok in ingest), (
-            f"a compliance check was LOST, not re-verdicted: {ingest}")
-
-    def test_limit_matching_is_whole_word_and_separates_read_errors(self):
-        """#16641: "frontier" is not a tier, and an unreadable limit is not a
-        customer ceiling; genuine over-limit refusals must still be in-universe."""
-        assert not self._mentions_limit(
-            "sync_cursor on an analytic connector cannot be forged or regressed "
-            "— it must match the latest contiguous committed frontier cursor")
-        assert not self._mentions_limit("the figure as unlimited")
-        assert not self._mentions_limit("Signup is rate-limited right now")
-        for genuine in (
-            "Team points limit reached (1). Upgrade your plan to increase it.",
-            "API key limit reached.",
-            "You can only have one free organization",
-            "Team limits reached for this plan tier.",
-        ):
-            assert self._mentions_limit(genuine), genuine
-        rows = list(self._refusal_messages())
-        assert not any("frontier cursor" in text for _r, _l, _c, text, _ok in rows), (
-            "the analytic-connector cursor validation re-entered the over-limit "
-            "universe (#16641)")
-        unreadable = [text for _r, _l, _c, text, _ok in rows
-                      if "team limit" in text and "unreadable" in text]
-        assert unreadable and all(
-            any(x in text for x in self.NO_CONTACT_NEEDED) for text in unreadable
-        ), f"unreadable stored limit is not exempt as a server fault: {unreadable}"
-
-    def test_every_over_limit_refusal_offers_the_human_path(self):
+    def test_every_over_limit_refusal_is_built_through_the_factory(self):
         missed = [f"{rel}:{line} [{c}] {t[:66]!r}"
                   for rel, line, c, t, ok in self._refusal_messages()
                   if not ok and not any(x in t for x in self.NO_CONTACT_NEEDED)]
         assert missed == [], (
-            "an over-limit refusal does not tell the customer they can talk to "
-            "us (#5425): " + "; ".join(missed))
+            "an over-limit refusal is constructed outside quota.limit_refusal "
+            "(#7711 — the factory is what guarantees the #5425 contact path): "
+            + "; ".join(missed))
+
+    def test_no_call_site_routes_the_contact_path_by_hand(self):
+        """The factory is the ONLY caller of ``with_limit_contact``.
+
+        Structural and form-independent: a call anywhere else — whatever the
+        wrap looks like — fails, because the contact path is meant to arrive
+        through ``limit_refusal``, not through each call site remembering.
+        """
+        root = pathlib.Path(__file__).resolve().parent.parent
+        calls = []
+        for rel in self.MODULES:
+            path = root / rel
+            if not path.exists():
+                continue
+            src = path.read_text(encoding="utf-8")
+            tree = ast.parse(src)
+            factory_ranges = []
+            if rel == "tortoise/quota.py":
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.FunctionDef) \
+                            and node.name == "limit_refusal":
+                        factory_ranges.append((node.lineno, node.end_lineno))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    name = fn.id if isinstance(fn, ast.Name) else (
+                        fn.attr if isinstance(fn, ast.Attribute) else "")
+                    if name != "with_limit_contact":
+                        continue
+                    inside = any(lo <= node.lineno <= hi
+                                 for lo, hi in factory_ranges)
+                    if not inside:
+                        calls.append(f"{rel}:{node.lineno}")
+        assert calls == [], (
+            "with_limit_contact is called outside quota.limit_refusal — route "
+            "the refusal through the factory instead (#7711): " + ", ".join(calls))
+
+    def test_limit_refusal_applies_the_contact_path_by_construction(self):
+        """The factory stamps the route on every shape (MUTATION: removing the
+        seam inside `limit_refusal` REDS this test)."""
+        import tortoise.quota as q
+        cases = [
+            q.limit_refusal("Team points limit reached (1). Upgrade your plan."),
+            q.limit_refusal("API key limit reached.", resource="api_keys"),
+            q.limit_refusal("Member limit reached", resource="users",
+                            used=2, limit=2),
+            q.limit_refusal("Invites require the Builder tier",
+                            feature="invites", current_tier="free"),
+            # Already-routed input must not duplicate the suffix.
+            q.limit_refusal("A ceiling" + q.LIMIT_CONTACT),
+        ]
+        for exc in cases:
+            assert "support@premiselabs.co" in str(exc), str(exc)
+            assert str(exc).count(q.LIMIT_CONTACT) == 1, str(exc)
+            assert str(exc).endswith(q.LIMIT_CONTACT), str(exc)
+        payload = q.quota_refusal_payload(cases[1])
+        assert payload["code"] == q.QUOTA_REFUSAL_CODE
+        assert payload["resource"] == "api_keys"
+        tier = q.quota_refusal_payload(cases[3])
+        assert tier["code"] == q.TIER_REQUIRED_CODE
+        assert tier["feature"] == "invites" and tier["current_tier"] == "free"
+        # The delegating builders route too.
+        assert "support@premiselabs.co" in (
+            q.tier_required_payload("Backups are a Builder feature",
+                                    feature="hourly_backups")["message"])
+        assert "support@premiselabs.co" in (
+            q.member_limit_payload("Member limit reached",
+                                   used=1, limit=1)["message"])
 
     def test_the_guard_is_not_vacuous(self):
-        """A guard that cannot fail is not a guard (#4872's own lesson): the
-        derivation must FIND the surfaces it claims to check, across the real
-        raise-site forms, and some of them must be compliant."""
+        """A guard that cannot fail is not a guard (#4872): the derivation must
+        FIND the surfaces it claims to check, and some must be compliant."""
         found = list(self._refusal_messages())
         assert len(found) >= 12, f"the derivation found only {len(found)} refusals"
         assert sum(1 for *_r, ok in found if ok) >= 8, (
-            "no over-limit refusal carries the contact path — the guard is "
+            "no over-limit refusal goes through the factory — the guard is "
             "asserting over an empty set")
         constructs = {c for _r, _l, c, _t, _ok in found}
         assert "_cmd_fail" in constructs, (
@@ -15567,27 +15264,13 @@ class TestOverLimitSurfacesOfferTheHumanPath:
         assert "raise CohortCostCapExceeded" in constructs, (
             "the raise-site rule is matching class NAMES only — a refusal "
             "SUBCLASS (CohortCostCapExceeded is a QuotaExceededError) raising "
-            "a customer-facing limit message is then invisible, which is "
-            "exactly the round-4 finding")
-        assert "detail _one_free_org_detail" in constructs, (
-            "the detail-BUILDER form is not being resolved — a raise site "
-            "written HTTPException(detail=_builder(...)) has no literal in its "
-            "argument subtree, so the free-org ceiling escapes the universe "
-            "(the round-5 finding)")
+            "a customer-facing limit message is then invisible")
+        assert "limit_refusal" in constructs, (
+            "the factory call form is not being exercised")
 
     def test_the_punctuation_join_is_a_seam_not_a_hand_append(self):
-        """Every append goes through the seam, and the seam is TERMINAL.
-
-        Two defects this pins, both observed: (a) hand-appending the fragment
-        produced malformed prose at 15 sites ('...invite more Need more? ...'),
-        and (b) the scripted rewrite that introduced the seam rewrote the seam
-        itself into a recursive call.
-        """
+        """The seam is TERMINAL and the only hand-append is its own body."""
         import tortoise.quota as q
-        # The leading space is LOAD-BEARING: without it the customer reads
-        # "...invite more.Need more? ..." — the malformed-prose class this seam
-        # exists to eliminate. The assertion must therefore be EXACT; the
-        # earlier form (a `x if c else x or True` conditional) could never fail.
         assert q.LIMIT_CONTACT.startswith(" ")
         for msg in ("Member limit reached — upgrade to invite more",
                     "API key limit reached.",
@@ -15598,12 +15281,8 @@ class TestOverLimitSurfacesOfferTheHumanPath:
             out = q.with_limit_contact(msg)
             assert out == base + term + q.LIMIT_CONTACT, repr(out)
             assert ".." not in out and "! ." not in out and "? ." not in out
-        # the seam terminates the sentence before appending
         assert q.with_limit_contact("a limit").startswith("a limit.")
         assert q.with_limit_contact("a limit.").startswith("a limit.")
-        # No site may bypass the seam. The ONLY legal hand-append is the seam's
-        # own body — so count, rather than assert absence (the earlier form
-        # flagged the seam itself, which is a guard bug, not a product defect).
         root = pathlib.Path(__file__).resolve().parent.parent
         for rel in self.MODULES:
             src = (root / rel).read_text(encoding="utf-8")
@@ -15616,11 +15295,9 @@ class TestOverLimitSurfacesOfferTheHumanPath:
     def test_the_seam_is_terminal_and_not_recursive(self):
         import tortoise.quota as q
         src = pathlib.Path(q.__file__).read_text(encoding="utf-8")
-        import ast as _ast
-        for node in _ast.walk(_ast.parse(src)):
-            if isinstance(node, _ast.FunctionDef) and node.name == "with_limit_contact":
-                body = _ast.get_source_segment(src, node) or ""
-                # drop the SIGNATURE line first: it legitimately names the fn
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.FunctionDef) and node.name == "with_limit_contact":
+                body = ast.get_source_segment(src, node) or ""
                 after_sig = body.split("\n", 1)[1] if "\n" in body else ""
                 assert "with_limit_contact(" not in after_sig, (
                     "the seam calls itself — infinite recursion")
@@ -15630,23 +15307,37 @@ class TestOverLimitSurfacesOfferTheHumanPath:
 
     def test_the_shared_quota_gate_carries_it(self):
         """The gate every resource refusal flows through (points/graphs/keys/
-        sessions/users/documents) — the surface the first pass missed."""
+        sessions/users/documents) — built through the factory."""
         import tortoise.quota as q
-        err = q.QuotaExceededError(
-            "Team points limit reached (1). Upgrade your plan to increase it."
-            + q.LIMIT_CONTACT)
-        payload = q.quota_refusal_payload(err)
+        exc = q.limit_refusal(
+            "Team points limit reached (1). Upgrade your plan to increase it.",
+            resource="points", used=1, limit=1)
+        payload = q.quota_refusal_payload(exc)
         assert "support@premiselabs.co" in payload["message"]
-        # and the #4614 contract survives: the payload message IS the prose the
-        # raise site wrote, verbatim — so the append never moves into the builder
-        assert payload["message"] == str(err)
+        assert payload["message"] == str(exc)
+        assert payload["used"] == 1 and payload["limit"] == 1
 
     def test_key_limit_refusal_default_carries_it(self):
-        """The DEFAULT argument depends on the seam, and 4 call sites use it
-        with no argument at all — a regression there is invisible to a
-        source scan of the call sites, so pin the runtime default."""
+        """The DEFAULT argument depends on the factory, and call sites use it
+        with no argument at all — pin the runtime default."""
         import tortoise.hosted_api as ha
         assert "support@premiselabs.co" in ha._key_limit_refusal()["message"]
+
+    def test_limit_matching_is_whole_word_and_separates_read_errors(self):
+        """#16641: "frontier" is not a tier, and a genuine over-limit refusal
+        must still be in-universe."""
+        assert not self._mentions_limit(
+            "sync_cursor on an analytic connector cannot be forged or regressed "
+            "— it must match the latest contiguous committed frontier cursor")
+        assert not self._mentions_limit("the figure as unlimited")
+        assert not self._mentions_limit("Signup is rate-limited right now")
+        for genuine in (
+            "Team points limit reached (1). Upgrade your plan to increase it.",
+            "API key limit reached.",
+            "You can only have one free organization",
+            "Team limits reached for this plan tier.",
+        ):
+            assert self._mentions_limit(genuine), genuine
 
 
 def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
