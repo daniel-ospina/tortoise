@@ -1608,7 +1608,8 @@ def merge_receipt_is_anchored(graph, receipt: dict) -> bool:
     own = _decode_merge_receipt(row[0])
     if (own is not None
             and str(own.get("merge_id")) == rec_merge_id
-            and str(own.get("merged_id")) == rec_merged_id):
+            and str(own.get("merged_id")) == rec_merged_id
+            and str(own.get("survivor_id")) == rec_survivor_id):
         return True
     actual_survivor = str(row[1] or "")
     if actual_survivor and rec_survivor_id and actual_survivor != rec_survivor_id:
@@ -1621,7 +1622,8 @@ def merge_receipt_is_anchored(graph, receipt: dict) -> bool:
             continue
         for item in _decode_merge_history(s_row[0]):
             if (str(item.get("merge_id")) == rec_merge_id
-                    and str(item.get("merged_id")) == rec_merged_id):
+                    and str(item.get("merged_id")) == rec_merged_id
+                    and str(item.get("survivor_id")) == rec_survivor_id):
                 return True
     return False
 
@@ -1663,20 +1665,33 @@ def get_merge_receipt(
             rows = graph.ro_query(
                 f"MATCH (n:{label}) "
                 "WHERE n.merge_receipt IS NOT NULL OR n.merge_history IS NOT NULL "
-                "RETURN n.merge_receipt, n.merge_history",
+                "RETURN coalesce(n.id, n.eventId, n.url), "
+                "n.merge_receipt, n.merge_history",
             ).result_set
-            for raw_rec, raw_hist in rows:
+            for node_id, raw_rec, raw_hist in rows:
                 rec = _decode_merge_receipt(raw_rec)
                 if (rec is not None and rec.get("merge_id") == merge_id
+                        and str(node_id) == str(rec.get("merged_id"))
                         and (merged_id is None
-                             or str(rec.get("merged_id")) == str(merged_id))):
+                             or str(rec.get("merged_id")) == str(merged_id))
+                        and merge_receipt_is_anchored(graph, rec)):
                     return rec
                 for item in reversed(_decode_merge_history(raw_hist)):
                     if (item.get("merge_id") == merge_id
+                            and str(node_id) == str(item.get("survivor_id"))
                             and (merged_id is None
-                                 or str(item.get("merged_id")) == str(merged_id))):
+                                 or str(item.get("merged_id")) == str(merged_id))
+                            and merge_receipt_is_anchored(graph, item)):
                         return item
     return None
+
+
+def _write_merge_provenance(sdk, entity_id: str, **props) -> dict:
+    """Write server-managed merge_receipt/merge_history through the internal door."""
+    writer = getattr(sdk, "_update_merge_provenance", None)
+    if writer is not None:
+        return writer(entity_id, **props)
+    return sdk.update_knowledge(entity_id, **props)
 
 
 def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
@@ -1918,7 +1933,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     }
     if merged_external_ids:
         survivor_props["externalIds"] = merged_external_ids
-    sdk.update_knowledge(survivor_id, **survivor_props)
+    _write_merge_provenance(sdk, survivor_id, **survivor_props)
     if repointed_edges:
         _repoint_entity_edges(
             graph, candidate_label, candidate_id, survivor_id,
@@ -1950,7 +1965,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # the fold's bounded walk, which grades cannot-answer).
     for dependent_id in dependents:
         sdk.update_knowledge(dependent_id, resolved_from=survivor_id)
-    sdk.update_knowledge(candidate_id, **_candidate_props)
+    _write_merge_provenance(sdk, candidate_id, **_candidate_props)
     if hasattr(sdk, "_emit_event"):
         sdk._emit_event("EntityMerged", id=merge_id, **receipt)
     out = {"survivor_id": survivor_id, "candidate_id": candidate_id,
@@ -2166,7 +2181,7 @@ def reverse_entity_merge(
     }
     if added_ext_keys:
         survivor_update["externalIds"] = remaining_ext if remaining_ext else None
-    sdk.update_knowledge(rec_survivor_id, **survivor_update)
+    _write_merge_provenance(sdk, rec_survivor_id, **survivor_update)
 
     # 2. Restore repointed incident edges back onto merged_id.
     repointed_edges = list(receipt.get("repointed_edges") or [])
@@ -2215,7 +2230,7 @@ def reverse_entity_merge(
     ):
         if clear_key in merged_props and merged_props[clear_key] is not None:
             merged_update[clear_key] = None
-    sdk.update_knowledge(rec_merged_id, **merged_update)
+    _write_merge_provenance(sdk, rec_merged_id, **merged_update)
 
     # 5. Emit EntityMergeReversed journal event for rebuild_all parity.
     reversal_event = {

@@ -33738,6 +33738,13 @@ class TortoiseSDK:
         spellings of the same ``validTo``, so two DIFFERENT values in one call are
         a conflict and are refused as well, rather than one of them being dropped.
         """
+        _internal_merge_keys = sorted(
+            k for k in props if k in ("merge_receipt", "merge_history"))
+        if _internal_merge_keys:
+            raise ValueError(
+                f"update_knowledge: {_internal_merge_keys} are internal merge "
+                "provenance and cannot be set directly — use approve_merge / "
+                "reverse_entity_merge")
         if annotation is not None:
             if not isinstance(annotation, dict):
                 raise ValueError(
@@ -83525,6 +83532,13 @@ class TortoiseSDK:
         _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _scope_denial = _published_cache_fold_denial()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
+        _internal_merge_keys = sorted(
+            k for k in props if k in ("merge_receipt", "merge_history"))
+        if _internal_merge_keys:
+            raise ValueError(
+                f"create_entity: {_internal_merge_keys} are internal merge "
+                "provenance and cannot be set directly — use approve_merge / "
+                "reverse_entity_merge")
         if "enforcement" in props and props["enforcement"] is not None:
             from .decide_wiring import normalize_enforcement
             props["enforcement"] = normalize_enforcement(
@@ -93422,6 +93436,10 @@ class TortoiseSDK:
             set(_drop_reserved_emit_props(props)) - _RESERVED_ACTOR_PROPS)
         return self._update_entity(id_val, _reserved_supplied=_reserved,
                                    **props)
+
+    def _update_merge_provenance(self, id_val: str, **props) -> dict:
+        """Internal writer for server-managed merge provenance properties."""
+        return self._update_entity_any(id_val, **props)
 
     def _delete_entity__svc(self, id_val: str) -> bool:
         """Delete any entity by ID. Implementation behind delete(id) — the
