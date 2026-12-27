@@ -6,6 +6,11 @@ namespace, which the SDK's ``registry`` namespace resolves to
 name meant a test-prefixed ``--uri`` auto-approved a DETACH+DELETE sweep of the
 shared registry graph — the bypass #5188 tracks.
 
+#5233 adds two ordering/consent pins: the guard runs on the SDK's NAME-ONLY
+derivation BEFORE ``_get_registry()`` (whose CREATE INDEX materializes an
+absent registry graph), and a Supabase-mode control plane refuses without
+opening anything (the #669 graph the flip deleted).
+
 These pins are HERMETIC: the SDK is faked, so no server is contacted and no
 sweep ever runs destructively. The regression shape is a test-prefixed URI
 path whose RESOLVED name is not test-prefixed (must refuse without ``--yes``),
@@ -34,33 +39,51 @@ if _GRAPH_SCRIPTS not in sys.path:
 import backfill_invite_ghost_members as backfill  # noqa: E402
 
 
-def _install_fake_sdk(monkeypatch, resolved_name: str) -> dict:
-    """Fake the registry SDK so the guard's INPUT is observable, no server."""
-    calls: dict = {}
+def _install_fake_sdk(monkeypatch, resolved_name: str, *,
+                      name_only: str | None = None,
+                      supabase: bool = False) -> dict:
+    """Fake the registry SDK so the guard's INPUT and ORDERING are observable.
+
+    ``name_only`` is what the NAME-ONLY derivation returns (defaults to
+    ``resolved_name``); ``resolved_name`` is what OPENING the graph returns. A
+    difference drives #5233's "guard approved X but the SDK resolved Y" refusal.
+    """
+    calls: dict = {"order": []}
 
     class _FakeSDK:
         def __init__(self, *args, **kwargs):
             calls["sdk_kwargs"] = kwargs
+            calls["order"].append("ctor")
+
+        def _registry_graph_name(self):
+            calls["order"].append("name_only")
+            return name_only if name_only is not None else resolved_name
 
         def _get_registry(self):
+            # the MATERIALIZING call (#5233): its CREATE INDEX brings an absent
+            # registry graph into existence
+            calls["get_registry"] = True
+            calls["order"].append("get_registry")
             return SimpleNamespace(name=resolved_name)
 
         # #12901 wave 2 PRIVATISED the door this script reaches:
         # `graph-scripts/backfill_invite_ghost_members.py` now calls
         # `sdk._sweep_invite_ghost_memberships(dry_run=...)`, so the fake must answer to
-        # that name — else the call raises AttributeError (:105) and the dry-run arm that
+        # that name — else the call raises AttributeError and the dry-run arm that
         # reads `sweep_dry_run` REDs; it does not pass vacuously.
         def _sweep_invite_ghost_memberships(self, *, dry_run=False):
-            # #12901 wave 2 PRIVATISED the public `sweep_invite_ghost_memberships`
-            # (sdk_retired.py); the script under test calls `_sweep_…`, so modelling
-            # the retired public name made this fake blind to the real caller.
             calls["sweep_dry_run"] = dry_run
+            calls["order"].append("sweep")
             return {"found": 0, "ghosts": 0, "deleted": 0}
 
         def close(self):
             calls["closed"] = True
+            calls["order"].append("close")
 
     monkeypatch.setattr("tortoise.sdk.TortoiseSDK", _FakeSDK)
+    if supabase:
+        import tortoise.supabase_control as sc
+        monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
     return calls
 
 
@@ -109,9 +132,72 @@ def test_test_prefixed_uri_does_not_auto_approve_the_shared_registry(monkeypatch
     assert exc is not None and exc.code == 1, out
     assert "Target graph is 'registry_control_plane'" in out
     # Non-destructive: the guard refused BEFORE the sweep, and it was fed the
-    # SDK-resolved name, never the test-prefixed URI path.
+    # SDK-resolved name, never the test-prefixed URI path. #5233: and before
+    # the MATERIALIZING call — a refused run must create no graph at all.
     assert "sweep_dry_run" not in calls
-    assert calls.get("closed") is True  # the finally still closes the SDK
+    assert calls.get("get_registry") is not True
+    assert calls["order"] == ["ctor", "name_only", "close"], calls["order"]
+
+
+def test_guard_reaches_the_sweep_only_after_the_materializing_call(monkeypatch):
+    """The converse of the refusal pin: when the guard PASSES, `_get_registry`
+    is reached — proving the ordering assertion above is non-vacuous."""
+    calls = _install_fake_sdk(monkeypatch, "test_ghost_backfill")
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    out, exc = _run_main(
+        monkeypatch,
+        ["--dry-run", "--uri", "docker://:falkordb@localhost:6379/whatever"])
+    assert exc is None, out
+    assert calls["order"] == ["ctor", "name_only", "get_registry", "sweep",
+                              "close"], calls["order"]
+
+
+def test_guard_approved_name_must_match_the_opened_graph(monkeypatch):
+    """#5233: the guard approves a NAME; the SDK opens a graph. If they differ,
+    refuse — never sweep a graph the operator did not consent to (#5188)."""
+    calls = _install_fake_sdk(monkeypatch, "registry_control_plane",
+                              name_only="test_ghost_backfill")
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["backfill_invite_ghost_members", "--dry-run", "--uri",
+         "docker://:falkordb@localhost:6379/whatever"])
+    out = io.StringIO()
+    with redirect_stdout(out):
+        rc = backfill.main()
+    assert rc == 1, out.getvalue()
+    assert "the guard approved 'test_ghost_backfill'" in out.getvalue()
+    assert "but the SDK resolved 'registry_control_plane'" in out.getvalue()
+    assert "sweep_dry_run" not in calls
+
+
+def test_supabase_mode_refuses_without_opening_anything(monkeypatch):
+    """#5233: a Supabase-mode control plane has no registry graph — opening the
+    namespace auto-creates the graph the #669 flip deleted. The refusal must run
+    BEFORE the SDK is even constructed."""
+    calls = _install_fake_sdk(monkeypatch, "registry_control_plane",
+                              supabase=True)
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    out, exc = _run_main(
+        monkeypatch,
+        ["--dry-run", "--uri", "docker://:falkordb@localhost:6379/whatever"])
+    assert exc is None, out
+    assert "Supabase" in out and "⛔" in out
+    assert calls["order"] == [], calls["order"]  # no SDK, no graph
+
+
+def test_undeterminable_control_plane_mode_fails_closed(monkeypatch):
+    """A broken `supabase_control` import must REFUSE, not proceed."""
+    monkeypatch.setitem(sys.modules, "tortoise.supabase_control", None)
+    refusal = backfill._supabase_lane_refusal()
+    assert refusal is not None and "could not be determined" in refusal
+
+
+def test_registry_mode_does_not_refuse(monkeypatch):
+    """The non-vacuous converse: a registry-mode control plane proceeds."""
+    import tortoise.supabase_control as sc
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: False)
+    assert backfill._supabase_lane_refusal() is None
 
 
 def test_resolved_test_prefixed_name_still_auto_approves(monkeypatch):

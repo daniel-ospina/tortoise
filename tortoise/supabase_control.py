@@ -389,6 +389,30 @@ def is_supabase_enabled() -> bool:
     return configured
 
 
+def registry_lane_refusal(detail: str = "nothing to clear") -> str | None:
+    """Refuse the FalkorDB registry graph when the control plane is Supabase.
+
+    The #669 resurrection guard: a Supabase-mode control plane has NO registry
+    graph — `registry_control_plane` is the graph the flip DELETED, and a
+    MATCH/CREATE INDEX on it auto-creates it. Opening it from a registry-only
+    sweep would resurrect a deliberately deleted production graph and then
+    report a meaningless "0 rows — graph is clean" about the graph it just
+    created. Returns the refusal reason, or None when the registry lane is the
+    active control plane. Callers fail closed on an import error themselves.
+    """
+    try:
+        enabled = is_supabase_enabled()
+    except Exception as exc:  # pragma: no cover - exercised via monkeypatch
+        return ("control plane mode could not be determined "
+                f"({type(exc).__name__}: {exc}) — refusing to open the "
+                "registry graph. Re-run once tortoise.supabase_control "
+                "imports.")
+    if enabled:
+        return ("control plane is Supabase — the registry graph does not exist "
+                f"({detail}). Refusing to open it; nothing to clear.")
+    return None
+
+
 _LOGIC_TREE_RESERVED = ',()"'
 
 
