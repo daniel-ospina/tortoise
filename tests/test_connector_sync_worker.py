@@ -31,6 +31,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 from cryptography.fernet import Fernet
 
@@ -74,7 +75,8 @@ class _RecordingSDK:
         self.sources: dict[str, dict] = {}
         self._lock = threading.Lock()
 
-    def write_knowledge_batch(self, bundle: dict, *, promotion_policy: str = "gated") -> dict:
+    def write_knowledge_batch(self, bundle: dict, *, granularity: str = "bulk",
+                              promotion_policy: str = "gated") -> dict:
         assert promotion_policy == "gated", "worker must use draft-by-default admission"
         created_points = 0
         created_sources = 0
@@ -82,6 +84,7 @@ class _RecordingSDK:
         point_ids: list[str] = []
         source_ids: list[str] = []
         refs: dict[str, dict] = {}
+        results: list[dict] = []
         with self._lock:
             for src in bundle.get("sources") or []:
                 url = src["url"]
@@ -90,10 +93,20 @@ class _RecordingSDK:
                         "id": f"src-{len(self.sources) + 1}",
                         "url": url,
                         "sourceKind": src["sourceKind"],
+                        "props": {k: v for k, v in src.items()
+                                  if k not in ("ref", "url", "sourceKind")},
                     }
                     created_sources += 1
+                    was_deduped = False
+                else:
+                    was_deduped = True
                 refs[src["ref"]] = self.sources[url]
                 source_ids.append(self.sources[url]["id"])
+                results.append({
+                    "section": "sources", "index": len(source_ids) - 1,
+                    "ref": src.get("ref"), "item": src,
+                    "result": self.sources[url], "deduped": was_deduped,
+                })
             for pt in bundle.get("points") or []:
                 key = (pt.get("kind"), pt["content"])
                 if key not in self.points:
@@ -108,12 +121,20 @@ class _RecordingSDK:
                         "source_kind": source["sourceKind"] if source else None,
                     }
                     created_points += 1
+                    was_deduped = False
                 else:
                     deduped_points += 1
                     self.points[key]["props"].update(pt.get("props") or {})
+                    was_deduped = True
                 point_ids.append(self.points[key]["id"])
+                results.append({
+                    "section": "points", "index": len(point_ids) - 1,
+                    "ref": pt.get("ref"), "item": pt,
+                    "result": {"id": self.points[key]["id"]},
+                    "deduped": was_deduped,
+                })
             self.batches.append(bundle)
-        return {
+        out = {
             "created": {
                 "points": created_points,
                 "sources": created_sources,
@@ -128,6 +149,9 @@ class _RecordingSDK:
             },
             "ids": {"points": point_ids, "sources": source_ids},
         }
+        if granularity == "granular":
+            out["results"] = results
+        return out
 
     def delete_knowledge(self, entity_id: str) -> bool:
         with self._lock:
@@ -964,7 +988,7 @@ def test_sdk_factory_binds_tenant_graph_and_point_props_carry_tenancy() -> None:
     assert pt["props"]["logicalSourceKey"] == "synthetic_feed:acct-a"
 
 
-def test_unregistered_source_type_is_retryable_not_parked() -> None:
+def test_worker_does_not_claim_source_types_it_cannot_run() -> None:
     cp = _cp()
     from tortoise.crypto import encrypt_token
 
@@ -977,9 +1001,7 @@ def test_unregistered_source_type_is_retryable_not_parked() -> None:
         adapters={"synthetic_feed": _StaticAdapter()}, clock=lambda: T0,
     )
     worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
-    outcome = worker.run_one(T0)
-    assert outcome is not None and outcome.status == "queued"
-    assert "no sync adapter registered for source_type 'github'" in (outcome.error or "")
+    assert worker.run_one(T0) is None
     assert _job_rows(cp)[0]["status"] == "queued"
     assert sdk.batches == []
 
@@ -1120,9 +1142,11 @@ def test_tombstone_landing_during_write_is_compensated() -> None:
     canonical_key = f"synthetic_feed:{CONN_A}"
 
     class _LateTombstoneSDK(_RecordingSDK):
-        def write_knowledge_batch(self, bundle, *, promotion_policy="gated"):
+        def write_knowledge_batch(self, bundle, *, granularity="bulk",
+                                  promotion_policy="gated"):
             result = super().write_knowledge_batch(
-                bundle, promotion_policy=promotion_policy)
+                bundle, granularity=granularity,
+                promotion_policy=promotion_policy)
             cp.tables.setdefault("connector_erasure_tombstones", []).append({
                 "id": "tomb-late", "org_id": ORG_A, "connector_id": CONN_A,
                 "logical_source_key": canonical_key,
@@ -1148,6 +1172,105 @@ def test_tombstone_landing_during_write_is_compensated() -> None:
     assert len(sdk.points) == 1
     survivor = next(iter(sdk.points.values()))
     assert survivor["props"]["externalCoordinate"] == "kept-coord"
+
+
+def test_tombstoned_coordinate_cleanup_deletes_prior_worker_residue() -> None:
+    cp = _cp()
+    canonical = f"synthetic_feed:{CONN_A}"
+    cp.tables["connector_erasure_tombstones"] = [{
+        "id": "tomb-1", "org_id": ORG_A, "connector_id": CONN_A,
+        "logical_source_key": canonical, "external_coordinate": "erased-coord",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    }]
+
+    class _Graph:
+        def ro_query(self, cypher, **kwargs):
+            assert "externalCoordinate" in cypher
+            return SimpleNamespace(result_set=[
+                ("old-worker-point", {
+                    "orgId": ORG_A, "connectorId": CONN_A,
+                    "logicalSourceKey": canonical,
+                }),
+                ("unrelated-point", {
+                    "orgId": "other-org", "connectorId": CONN_A,
+                    "logicalSourceKey": canonical,
+                }),
+            ])
+
+    class _CleanupSDK(_RecordingSDK):
+        def __init__(self):
+            super().__init__()
+            self.deleted: list[str] = []
+            self._proj = SimpleNamespace(g=_Graph())
+
+        def _get_proj(self):
+            return self._proj
+
+        def delete_knowledge(self, entity_id: str) -> bool:
+            self.deleted.append(entity_id)
+            return True
+
+    sdk = _CleanupSDK()
+    adapter = _StaticAdapter(
+        items=[_item("erased-coord"), _item("kept-coord")], cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert sdk.deleted == ["old-worker-point"]
+    assert outcome.items_withheld == 1
+    assert outcome.items_created == 1
+
+
+def test_tombstone_during_write_does_not_delete_deduped_existing_point() -> None:
+    cp = _cp()
+    canonical = f"synthetic_feed:{CONN_A}"
+
+    class _DedupTombstoneSDK(_RecordingSDK):
+        def __init__(self):
+            super().__init__()
+            self.deleted: list[str] = []
+            # Pre-existing point with the same kind/content (fold/dedup hit).
+            self.points[("statement", "existing content")] = {
+                "id": "pt-existing", "kind": "statement",
+                "content": "existing content", "status": "draft",
+                "props": {"externalCoordinate": "other-coord"},
+                "source_url": None, "source_kind": None,
+            }
+
+        def write_knowledge_batch(self, bundle, *, granularity="bulk",
+                                  promotion_policy="gated"):
+            result = super().write_knowledge_batch(
+                bundle, granularity=granularity,
+                promotion_policy=promotion_policy)
+            cp.tables.setdefault("connector_erasure_tombstones", []).append({
+                "id": "tomb-dedup", "org_id": ORG_A, "connector_id": CONN_A,
+                "logical_source_key": canonical,
+                "external_coordinate": "erased-dedup",
+                "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+            })
+            return result
+
+        def delete_knowledge(self, entity_id: str) -> bool:
+            self.deleted.append(entity_id)
+            return super().delete_knowledge(entity_id)
+
+    sdk = _DedupTombstoneSDK()
+    adapter = _StaticAdapter(
+        items=[_item("erased-dedup", content="existing content")],
+        cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert sdk.deleted == []
+    assert ("statement", "existing content") in sdk.points
 
 
 def test_sweep_only_enqueues_supported_source_types_and_missing_graph_dead_letters() -> None:
@@ -1401,6 +1524,7 @@ _RPC_CASTS = {
     "p_max_tenant_running": "integer",
     "p_retry_delay_seconds": "double precision",
     "p_retryable": "boolean",
+    "p_source_types": "text[]",
     "p_at": "timestamptz",
 }
 
@@ -1418,7 +1542,16 @@ class _PGliteCP:
         for idx, (key, value) in enumerate(body.items(), start=1):
             cast = _RPC_CASTS.get(key, "text")
             parts.append(f"{key} => ${idx}::{cast}")
-            if isinstance(value, (dict, list)):
+            if cast == "text[]":
+                if value is None:
+                    params.append(None)
+                else:
+                    elems = [
+                        '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
+                        for v in value
+                    ]
+                    params.append("{" + ",".join(elems) + "}")
+            elif isinstance(value, (dict, list)):
                 params.append(json.dumps(value))
             elif value is None:
                 params.append(None)

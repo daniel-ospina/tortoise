@@ -267,7 +267,8 @@ CREATE OR REPLACE FUNCTION public.claim_connector_sync_job(
     p_worker_id TEXT,
     p_lease_seconds INTEGER DEFAULT 120,
     p_at timestamptz DEFAULT now(),
-    p_max_tenant_running INTEGER DEFAULT 1
+    p_max_tenant_running INTEGER DEFAULT 1,
+    p_source_types TEXT[] DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -362,6 +363,14 @@ BEGIN
           FROM public.connector_sync_jobs j
          WHERE j.status = 'queued'
            AND j.available_at <= p_at
+           AND EXISTS (
+               SELECT 1
+                 FROM public.connectors c
+                WHERE c.id = j.connector_id
+                  AND c.org_id = j.org_id
+                  AND c.config_generation = j.config_generation
+                  AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
+           )
            AND (
                SELECT count(*)
                  FROM public.connector_sync_jobs r
@@ -398,6 +407,7 @@ BEGIN
            AND j.status = 'queued'
            AND j.available_at <= p_at
            AND c.config_generation = j.config_generation
+           AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
          ORDER BY j.available_at ASC, j.created_at ASC, j.job_id ASC
            FOR UPDATE OF j SKIP LOCKED
          LIMIT 1;
@@ -433,9 +443,9 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER)
+REVOKE ALL ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER, TEXT[])
     FROM public, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER)
+GRANT EXECUTE ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER, TEXT[])
     TO service_role;
 
 -- ── 3. Atomic completion: cursor advance + job done ─────────────────────────

@@ -271,20 +271,27 @@ def build_admission_bundle(
         src_ref = f"csrc-{idx}"
         pt_ref = f"cpt-{idx}"
         url = item.source_url or f"connector://{connector_id}/{coordinate}"
+        org_id = str(connector.get("org_id") or job.org_id)
+        logical_key = _canonical_logical_source_key(connector)
         sources.append({
             "ref": src_ref,
             "url": url,
             "sourceKind": item.source_kind or "document",
+            "externalCoordinate": coordinate,
+            "orgId": org_id,
+            "connectorId": connector_id,
+            "logicalSourceKey": logical_key,
+            "configGeneration": int(job.config_generation),
         })
         props: dict[str, Any] = dict(item.properties or {})
         props.update({
             "externalCoordinate": coordinate,
             "connectorId": connector_id,
             "configGeneration": int(job.config_generation),
-            "orgId": str(connector.get("org_id") or job.org_id),
+            "orgId": org_id,
             "graphId": connector.get("graph_id"),
             "admissionScope": connector.get("admission_scope") or "org:default",
-            "logicalSourceKey": _canonical_logical_source_key(connector),
+            "logicalSourceKey": logical_key,
             "sourceUrl": url,
         })
         if item.occurred_at:
@@ -554,6 +561,7 @@ class ConnectorSyncWorker:
             worker_id=self.worker_id,
             lease_seconds=self.lease_seconds,
             max_tenant_running=self.max_tenant_running,
+            source_types=sorted(self._adapters),
             now=_iso(when),
         )
         if not claim.get("claimed"):
@@ -899,6 +907,51 @@ class ConnectorSyncWorker:
             # Never persist the refused coordinate/PII in last_error/logs.
             raise SyncPermanentError("coordinate_refused") from None
 
+    def _cleanup_tombstoned_coordinate(
+        self,
+        sdk: Any,
+        *,
+        org_id: str,
+        connector_id: str,
+        logical_key: str,
+        coordinate: str,
+    ) -> int:
+        """Delete prior worker-admitted nodes for a newly tombstoned coordinate.
+
+        Covers the retry/crash path: a point written before a tombstone landed
+        (or before compensation could run) is cleaned up the next time the job
+        is processed, matched by its own org/connector/source-key props.
+        """
+        deleter = getattr(sdk, "delete_knowledge", None)
+        if not callable(deleter) or not callable(getattr(sdk, "_get_proj", None)):
+            return 0
+        try:
+            from tortoise.connectors.analytic_base import _sweep_coordinate_entities
+
+            rows = _sweep_coordinate_entities(sdk, coordinate)
+        except Exception as exc:
+            raise SyncRetryableError(
+                f"erasure_cleanup_query_failed: {type(exc).__name__}") from exc
+        deleted = 0
+        for node_id, props in rows:
+            if not isinstance(props, Mapping):
+                continue
+            if str(props.get("orgId") or "") != org_id:
+                continue
+            if str(props.get("connectorId") or "") != connector_id:
+                continue
+            node_key = props.get("logicalSourceKey")
+            if node_key is not None and str(node_key) != logical_key:
+                continue
+            try:
+                if deleter(node_id) is False:
+                    continue
+            except Exception as exc:
+                raise SyncRetryableError(
+                    f"erasure_cleanup_delete_failed: {type(exc).__name__}") from exc
+            deleted += 1
+        return deleted
+
     def _default_admit_items(
         self,
         job: SyncJob,
@@ -908,6 +961,8 @@ class ConnectorSyncWorker:
         if not items:
             return AdmissionReport()
         sdk = self._sdk_for(connector)
+        org_id = str(connector.get("org_id") or job.org_id)
+        connector_id = str(connector.get("id") or job.connector_id)
         logical_key = _canonical_logical_source_key(connector)
         kept: list[ConnectorSyncItem] = []
         seen: set[str] = set()
@@ -920,7 +975,11 @@ class ConnectorSyncWorker:
                 job=job, connector=connector,
                 coordinate=coordinate, logical_key=logical_key,
             ):
-                # Erased coordinates stay erased: never resurrect them.
+                # Erased coordinates stay erased: never resurrect them, and
+                # clean up any residue from a crashed earlier attempt.
+                self._cleanup_tombstoned_coordinate(
+                    sdk, org_id=org_id, connector_id=connector_id,
+                    logical_key=logical_key, coordinate=coordinate)
                 withheld += 1
                 continue
             seen.add(coordinate)
@@ -937,6 +996,9 @@ class ConnectorSyncWorker:
                 job=job, connector=connector,
                 coordinate=coordinate, logical_key=logical_key,
             ):
+                self._cleanup_tombstoned_coordinate(
+                    sdk, org_id=org_id, connector_id=connector_id,
+                    logical_key=logical_key, coordinate=coordinate)
                 withheld += 1
                 continue
             pre_written.append(item)
@@ -949,18 +1011,31 @@ class ConnectorSyncWorker:
             return AdmissionReport(withheld=withheld)
         # promotion_policy="gated" is the draft-by-default admission contract:
         # every point with no explicit status is born draft (AD-4).
-        report = sdk.write_knowledge_batch(bundle, promotion_policy="gated")
+        report = sdk.write_knowledge_batch(
+            bundle, granularity="granular", promotion_policy="gated")
         if not isinstance(report, Mapping) or not isinstance(report.get("created"), Mapping):
             raise SyncPermanentError("admission_door_invalid_result")
         created = report["created"]
         deduped = report.get("deduped")
         created_count = int(created.get("points") or 0)
 
+        results = report.get("results")
+        created_point_ids: dict[str, str] = {}
+        if isinstance(results, list):
+            for entry in results:
+                if not isinstance(entry, Mapping) or entry.get("section") != "points":
+                    continue
+                ref = entry.get("ref")
+                result = entry.get("result")
+                pid = result.get("id") if isinstance(result, Mapping) else None
+                if (ref and pid and not entry.get("deduped")):
+                    created_point_ids[str(ref)] = str(pid)
+
         # Post-write compensation: if a tombstone landed during the write, the
-        # coordinate must not survive as a live point. Delete the just-written
-        # nodes and report them as withheld instead of created.
+        # newly created point must not survive; delete ONLY points this write
+        # created (never a dedup/fold hit onto pre-existing knowledge).
         tombstoned_after = [
-            item for item in kept
+            (idx, item) for idx, item in enumerate(kept)
             if not self._coordinate_admitted(
                 job=job, connector=connector,
                 coordinate=(item.external_coordinate or "").strip(),
@@ -969,25 +1044,21 @@ class ConnectorSyncWorker:
         ]
         compensated = 0
         if tombstoned_after:
-            ids = report.get("ids")
-            point_ids = ids.get("points") if isinstance(ids, Mapping) else None
-            if not isinstance(point_ids, list) or len(point_ids) != len(kept):
-                raise SyncPermanentError("admission_door_missing_point_ids")
             deleter = getattr(sdk, "delete_knowledge", None)
             if not callable(deleter):
                 raise SyncPermanentError("admission_door_cannot_compensate_erasure")
-            id_by_coord = {
-                (item.external_coordinate or "").strip(): pid
-                for item, pid in zip(kept, point_ids, strict=True)
-            }
-            for item in tombstoned_after:
-                coord = (item.external_coordinate or "").strip()
-                pid = id_by_coord.get(coord)
-                if not pid:
-                    raise SyncPermanentError("admission_door_missing_point_ids")
-                if deleter(pid) is False:
-                    raise SyncRetryableError("erasure_compensation_failed")
-                compensated += 1
+            for idx, item in tombstoned_after:
+                pid = created_point_ids.get(f"cpt-{idx}")
+                if pid:
+                    if deleter(pid) is False:
+                        raise SyncRetryableError("erasure_compensation_failed")
+                    compensated += 1
+                # Clean any residue for this coordinate as well (covers a prior
+                # crashed compensation); this matches worker props only.
+                self._cleanup_tombstoned_coordinate(
+                    sdk, org_id=org_id, connector_id=connector_id,
+                    logical_key=logical_key,
+                    coordinate=(item.external_coordinate or "").strip())
             withheld += compensated
             created_count = max(0, created_count - compensated)
 

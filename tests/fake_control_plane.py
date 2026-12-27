@@ -944,11 +944,19 @@ class FakeControlPlane:
                         j["locked_until"] = None
                         j["updated_at"] = iso(now)
 
-            due = [
-                j for j in jobs
-                if j.get("status") == "queued"
-                and _as_dt(j.get("available_at")) <= now
-            ]
+            due = []
+            source_types = p.get("p_source_types")
+            allowed = set(source_types) if source_types is not None else None
+            for j in jobs:
+                if j.get("status") != "queued":
+                    continue
+                if _as_dt(j.get("available_at")) > now:
+                    continue
+                if allowed is not None:
+                    c = find_conn(j.get("org_id"), j.get("connector_id"))
+                    if c is None or str(c.get("source_type") or "") not in allowed:
+                        continue
+                due.append(j)
             orgs = sorted({j.get("org_id") for j in due})
             org_order = sorted(
                 orgs,

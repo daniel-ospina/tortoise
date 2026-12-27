@@ -54,13 +54,13 @@ DO $$ BEGIN
     has_table_privilege('service_role', 'public.connector_sync_jobs', 'INSERT') = true,
     '2639: service_role can insert');
   PERFORM tests.assert(
-    has_function_privilege('anon', 'public.claim_connector_sync_job(text, integer, timestamptz, integer)', 'EXECUTE') = false,
+    has_function_privilege('anon', 'public.claim_connector_sync_job(text, integer, timestamptz, integer, text[])', 'EXECUTE') = false,
     '2639: anon cannot execute claim RPC');
   PERFORM tests.assert(
     has_function_privilege('authenticated', 'public.enqueue_connector_sync_job(text, uuid, text, text, integer, timestamptz)', 'EXECUTE') = false,
     '2639: authenticated cannot execute enqueue RPC');
   PERFORM tests.assert(
-    has_function_privilege('service_role', 'public.claim_connector_sync_job(text, integer, timestamptz, integer)', 'EXECUTE') = true,
+    has_function_privilege('service_role', 'public.claim_connector_sync_job(text, integer, timestamptz, integer, text[])', 'EXECUTE') = true,
     '2639: service_role can execute claim RPC');
 END $$;
 
@@ -157,6 +157,9 @@ BEGIN
   PERFORM public.enqueue_connector_sync_job(
     'org-b-2639', 'bb000000-0000-0000-0000-000000000001'::uuid,
     'schedule', NULL, 5, '2026-01-01T00:00:12Z'::timestamptz);
+  -- Capability filter: a worker that only runs github does not claim org-b's linear job.
+  r := public.claim_connector_sync_job('cap-worker', 60, '2026-01-01T00:00:12Z'::timestamptz, 1, ARRAY['github']);
+  PERFORM tests.assert((r->>'claimed')::boolean = false, '2639: source-type filter skips unsupported job');
   r := public.claim_connector_sync_job('worker-2', 60, '2026-01-01T00:00:13Z'::timestamptz, 1);
   PERFORM tests.assert((r->>'claimed')::boolean = true, '2639: other tenant is not stalled by a busy tenant');
   j := r->'job';
