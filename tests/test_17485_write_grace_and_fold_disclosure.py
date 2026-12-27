@@ -76,10 +76,12 @@ class _Graph:
 
     name = ORG
 
-    def __init__(self, nodes: dict[str, object] | list[str] | set[str]) -> None:
+    def __init__(self, nodes: dict[str, object] | list[str] | set[str], *,
+                 created_at: dict[str, str] | None = None) -> None:
         self.nodes = dict.fromkeys(nodes, None)
         self.deleted: list[str] = []
         self.meta: dict[str, object] = {}
+        self.created_at = dict(created_at or {})
 
     def _ids(self) -> dict[str, int]:
         return {k: i + 1 for i, k in enumerate(sorted(self.nodes))}
@@ -145,7 +147,8 @@ class _Graph:
             start = int(params.get("start", 0))
             page = keys[start:start + int(params["limit"])]
             _R.result_set = [[[
-                [k, None, None, None, None] for k in page
+                [k, None, None, None, None, self.created_at.get(k)]
+                for k in page
             ]]]
             return _R()
         return _R()
@@ -188,7 +191,10 @@ def test_the_admission_window_is_server_owned_not_a_node_property():
     The update doors let a caller rewrite `createdAt`/`ingestedAt`; the window
     is the cache's own record, so only a server write enters it.
     """
-    graph = _Graph(["touched"])
+    # The node carries a FRESH createdAt; the scan returns it too, so a ranking
+    # that reads a node stamp would put it in the grace window.
+    graph = _Graph(["touched"],
+                   created_at={"touched": datetime.now(UTC).isoformat()})
     ranked = _rank(graph, write_grace_s=DEFAULT_WRITE_GRACE_S)
     assert [c.key for c in ranked] == ["touched"]
     assert ranked[0].first_written_at is None
@@ -340,14 +346,21 @@ def embedded_sdk(tmp_path):
         sdk.close()
 
 
-@pytest.mark.parametrize("kind", ["point", "object"])
-def test_a_denied_fold_is_disclosed_on_the_write_reply(embedded_sdk, kind):
+@pytest.mark.parametrize("kind,extra,label", [
+    ("point", {}, "Point"),
+    ("object", {}, "Object"),
+    ("subject", {}, "Subject"),
+    ("event", {"eventKind": "decision", "status": "live"}, "Event"),
+    ("document", {"documentKind": "note"}, "Source"),
+])
+def test_a_denied_fold_is_disclosed_on_the_write_reply(
+        embedded_sdk, kind, extra, label):
     """The MCP/REST reply must SAY record-only instead of a plain success."""
     sdk = embedded_sdk
     _publish_denial()
-    res = sdk.create_entity(kind, "Value Proposition under cap")
+    res = sdk.create_entity(kind, "Value Proposition under cap", **extra)
     node = res["node"]
-    assert res["cache_fold_denied"] is True
+    assert res["cache_fold_denied"] is True, res
     assert res["residency"] == "record-only"
     assert res["used_mb"] == 122
     assert res["limit_mb"] == pytest.approx(115.5)
@@ -356,13 +369,12 @@ def test_a_denied_fold_is_disclosed_on_the_write_reply(embedded_sdk, kind):
     # is the only one the graph holds.
     nid = node.get("id") or node.get("eventId")
     graph = sdk._get_proj().g
-    label = "Point" if kind == "point" else "Object"
     present = graph.query(
         f"MATCH (n:{label} {{id:$id}}) RETURN count(n)", {"id": nid}
     ).result_set[0][0]
     assert present == 0, "the denied write must be record-only (not in FalkorDB)"
 
-    normal = sdk.create_entity(kind, "Folded Value Proposition")
+    normal = sdk.create_entity(kind, "Folded Value Proposition", **extra)
     assert "cache_fold_denied" not in normal
     assert "residency" not in normal
     nid2 = normal["node"].get("id") or normal["node"].get("eventId")
@@ -526,16 +538,23 @@ def test_the_rest_point_response_carries_the_disclosure():
     import os as _os
 
     _os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
-    from tortoise.hosted_api import PointResponse, _point_response_payload
+    from tortoise.hosted_api import (
+        PointResponse,
+        _idempotent_point_result,
+        _point_response_payload,
+        _stored_point_disclosure,
+    )
 
-    denied = _point_response_payload({
-        "id": "pt-1", "content": "c", "pointKind": "statement",
-        "createdAt": "2026-12-26T00:00:00+00:00",
+    disclosure = {
         "residency": "record-only", "cache_fold_denied": True,
         "used_mb": 122, "limit_mb": 115.5,
         "cache_fold": {"dimension": "graph_storage", "used": 122.0,
                        "limit": 115.5},
-    })
+    }
+    denied = _point_response_payload({
+        "id": "pt-1", "content": "c", "pointKind": "statement",
+        "createdAt": "2026-12-26T00:00:00+00:00",
+    }, disclosure)
     assert denied["cache_fold_denied"] is True
     assert denied["residency"] == "record-only"
     assert denied["used_mb"] == 122
@@ -550,15 +569,37 @@ def test_the_rest_point_response_carries_the_disclosure():
     })
     assert set(folded) == {"id", "content", "kind", "created_at"}
 
-    # A tenant property named like a disclosure key is neither reported as the
-    # cache verdict nor able to break the response model.
+    # A tenant property named like a disclosure key — even ALL of them at once
+    # — is neither reported as the cache verdict nor able to break the model.
     tenant = _point_response_payload({
         "id": "pt-3", "content": "c", "pointKind": "statement",
         "createdAt": "2026-12-26T00:00:00+00:00",
-        "residency": "tenant-value", "used_mb": "not-a-number",
+        "residency": "record-only", "cache_fold_denied": True,
+        "cache_fold": {"dimension": "graph_storage"},
+        "used_mb": 122, "limit_mb": 115.5,
     })
     assert set(tenant) == {"id", "content", "kind", "created_at"}
     PointResponse(**tenant)
+
+    # The server-built idempotency record keeps the verdict on its own key, so
+    # a tenant spoof in the result bag cannot ride into the replay.
+    stored = _idempotent_point_result({
+        "id": "pt-4", "content": "c", "pointKind": "statement",
+        "createdAt": "2026-12-26T00:00:00+00:00",
+        "residency": "record-only", "cache_fold_denied": True,
+        "cache_fold": {"dimension": "graph_storage"},
+    }, disclosure)
+    assert _stored_point_disclosure(stored)["cache_fold_denied"] is True
+    spoofed_store = _idempotent_point_result({
+        "id": "pt-5", "content": "c", "pointKind": "statement",
+        "createdAt": "2026-12-26T00:00:00+00:00",
+        "residency": "record-only", "cache_fold_denied": True,
+        "cache_fold": {"dimension": "graph_storage"},
+    }, {})
+    assert _stored_point_disclosure(spoofed_store) == {}
+    replayed = _point_response_payload(
+        spoofed_store, _stored_point_disclosure(spoofed_store))
+    assert set(replayed) == {"id", "content", "kind", "created_at"}
 
 
 def test_the_point_door_discloses_a_denied_fold_without_polluting_the_node(
@@ -727,20 +768,35 @@ def test_a_retouch_does_not_extend_the_admission_window(embedded_sdk):
     """A re-touch inside the window never extends the clock; expiry forgets."""
     sdk = embedded_sdk
     pe.reset_write_admission_for_tests()
-    obj = sdk.create_entity("object", "Retouch Object 17485")["node"]["id"]
-    assert ("object", obj) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    ev = sdk.create_entity(
+        "event", "Retouch Event 17485", eventKind="decision",
+        status="live")["node"]["id"]
+    assert ("event", ev) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
 
-    # Age the entry to 60 s from expiry, then re-mention it: the clock must not
-    # reset to a full window.
+    # Re-create the SAME Event id: `EventRecorded` folds again and the
+    # projection funnel calls `note_recent_write` on the existing key. Age the
+    # entry to 60 s from expiry first: the clock must not reset to a full
+    # window, or deleting the no-retouch guard in `note_recent_write` would
+    # leave this test green.
     pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S - 60)
-    sdk.create_entity("object", "Retouch Object 17485")
+    again = sdk.create_entity(
+        "event", "Retouch Event 17485", eventKind="decision",
+        status="live", _server_id=ev)
+    assert again["node"]["id"] == ev
     pe.backdate_write_admission_for_tests(120)
-    assert ("object", obj) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S), (
+    assert ("event", ev) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S), (
         "a re-touch inside the window must not extend the admission clock")
 
+    # Direct re-admission on the same key also cannot re-stamp inside the
+    # window; only expiry forgets it.
+    pe.reset_write_admission_for_tests()
+    pe.note_recent_write("Point", "recreated")
+    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S - 60)
+    pe.note_recent_write("Point", "recreated")
+    pe.backdate_write_admission_for_tests(120)
+    assert ("point", "recreated") not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
     # Expired entries are forgotten, so a node re-created after eviction can be
     # admitted again (the window is bounded, never a permanent ban).
-    pe.note_recent_write("Point", "recreated")
     pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S * 10)
     assert pe.recent_write_keys(DEFAULT_WRITE_GRACE_S) == set()
     pe.note_recent_write("Point", "recreated")

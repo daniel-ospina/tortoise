@@ -2287,7 +2287,8 @@ def rank_from_usage_signal(
     # #17485 — the admission window comes from the server-owned registry, never
     # from a node property (which the update doors let a caller rewrite).
     grace_pairs = recent_write_keys(write_grace_s)
-    grace_stamp = datetime.now(UTC).isoformat() if grace_pairs else None
+    grace_stamp = ((now or datetime.now(UTC)).isoformat()
+                   if grace_pairs else None)
     altitude_registry = registry
     altitude_registry_resolved = registry is not None
     scan_stop = scan_deadline if scan_deadline is not None else deadline

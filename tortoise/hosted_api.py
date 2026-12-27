@@ -21378,11 +21378,46 @@ def _capture_cache_fold_disclosure(denial: Any) -> dict:
     }
 
 
-def _point_response_payload(result: dict) -> dict:
+def _cache_fold_disclosure_fields(source: Any) -> dict:
+    """Copy a complete, typed #17485 disclosure out of a SERVER-owned dict.
+
+    Tenant props reach a point's own result bag, so a property named
+    `cache_fold_denied` / `residency` / `cache_fold` must never be read as a
+    cache verdict: the disclosure travels on its own channel (the SDK's
+    `_cache_fold_disclosure_payload()` or the server-built idempotency record).
+    """
+    if not isinstance(source, dict):
+        return {}
+    if (source.get("cache_fold_denied") is not True
+            or source.get("residency") != "record-only"
+            or not isinstance(source.get("cache_fold"), dict)):
+        return {}
+    out: dict[str, Any] = {
+        "cache_fold_denied": True,
+        "residency": "record-only",
+        "cache_fold": source["cache_fold"],
+    }
+    for _key in ("used_mb", "limit_mb"):
+        _val = source.get(_key)
+        if isinstance(_val, (int, float)) and not isinstance(_val, bool):
+            out[_key] = _val
+    return out
+
+
+def _stored_point_disclosure(stored: Any) -> dict:
+    """The #17485 disclosure carried by a server-built idempotency record."""
+    if not isinstance(stored, dict):
+        return {}
+    return _cache_fold_disclosure_fields(stored.get("cache_fold_disclosure"))
+
+
+def _point_response_payload(result: dict, disclosure: Any = None) -> dict:
     """The POST /v1/points response shape, derived from an SDK write result.
 
     Shared by the fresh-write and idempotent-replay arms so a replay returns
     the same response fields without re-running quota/metering/audit side effects.
+    The #17485 disclosure is read ONLY from *disclosure* (a server-owned dict),
+    never from *result*'s property bag.
     """
     payload = {
         "id": result["id"],
@@ -21390,30 +21425,17 @@ def _point_response_payload(result: dict) -> dict:
         "kind": result.get("pointKind", result.get("kind", "")),
         "created_at": result.get("createdAt", result.get("created_at", "")),
     }
-    # #17485 — carry the record-only disclosure through the response projection.
-    # Only a COMPLETE, typed disclosure is copied: a tenant property that happens
-    # to be named `residency` / `used_mb` … (a point's own props reach `result`
-    # on a dedup hit) must neither be reported as the cache verdict nor fail
-    # `PointResponse` validation.
-    if (result.get("cache_fold_denied") is True
-            and result.get("residency") == "record-only"
-            and isinstance(result.get("cache_fold"), dict)):
-        payload["cache_fold_denied"] = True
-        payload["residency"] = "record-only"
-        payload["cache_fold"] = result["cache_fold"]
-        for _key in ("used_mb", "limit_mb"):
-            _val = result.get(_key)
-            if isinstance(_val, (int, float)) and not isinstance(_val, bool):
-                payload[_key] = _val
+    payload.update(_cache_fold_disclosure_fields(disclosure))
     return payload
 
 
-def _idempotent_point_result(result: dict) -> dict:
+def _idempotent_point_result(result: dict, disclosure: Any = None) -> dict:
     """The compact result persisted for keyed /v1/points replay.
 
     Drops bulky derived fields (the SDK result carries a 384-float embedding)
     while keeping every field the response projection and pending-edge
-    completion need.
+    completion need. The #17485 disclosure rides a dedicated server key so a
+    tenant prop can neither spoof nor collide with it on replay.
     """
     stored = {
         "id": result["id"],
@@ -21421,19 +21443,9 @@ def _idempotent_point_result(result: dict) -> dict:
         "pointKind": result.get("pointKind", result.get("kind", "")),
         "createdAt": result.get("createdAt", result.get("created_at", "")),
     }
-    # #17485 — keep the record-only disclosure so a keyed write and its replay
-    # answer the same body the unkeyed path does (complete, typed disclosure
-    # only — see `_point_response_payload`).
-    if (result.get("cache_fold_denied") is True
-            and result.get("residency") == "record-only"
-            and isinstance(result.get("cache_fold"), dict)):
-        stored["cache_fold_denied"] = True
-        stored["residency"] = "record-only"
-        stored["cache_fold"] = result["cache_fold"]
-        for _key in ("used_mb", "limit_mb"):
-            _val = result.get(_key)
-            if isinstance(_val, (int, float)) and not isinstance(_val, bool):
-                stored[_key] = _val
+    _fields = _cache_fold_disclosure_fields(disclosure)
+    if _fields:
+        stored["cache_fold_disclosure"] = _fields
     return stored
 
 
@@ -21507,7 +21519,8 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                         "message": "idempotency ledger unavailable — retry shortly"},
             ) from None
         if _replayed:
-            return _point_response_payload(_stored)
+            return _point_response_payload(
+                _stored, _stored_point_disclosure(_stored))
     _idem_pending = None
     _idem_owner = ""
     _event_loop = asyncio.get_running_loop()
@@ -21632,7 +21645,8 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                         "message": "idempotency ledger unavailable — retry shortly"},
             ) from None
         if _idem_state == "resolved":
-            return _point_response_payload(_idem_payload)
+            return _point_response_payload(
+                _idem_payload, _stored_point_disclosure(_idem_payload))
         if _idem_state == "acquired_pending":
             _idem_pending = _idem_payload
         else:
@@ -21672,7 +21686,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         # pinned call cannot freeze the event loop while it runs.
         # `_get_proj()` is inside the worker because its FIRST call opens the
         # projection.
-        def _create_point_only(_cache_fold) -> dict:
+        def _create_point_only(_cache_fold) -> tuple[dict, dict]:
             # #4032: forward the caller's confidence/authoredBy as props —
             # only when SUPPLIED (passing None would stamp a null property
             # onto a point that never asked for one). `sdk.create_point`
@@ -21733,9 +21747,11 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             if _ep.get_ep_write_hook() is not None and not point.get("folded_into") and point.get("id"):
                 _report_point(point["id"])
             # #17485 — disclose a record-only point instead of a plain success.
+            # Kept OUT of the point bag so a tenant property of the same name
+            # cannot be mistaken for the server's verdict.
             from tortoise.sdk import _cache_fold_disclosure_payload
 
-            return {**point, **_cache_fold_disclosure_payload()}
+            return point, _cache_fold_disclosure_payload()
 
         def _create_about_edge(out: dict) -> None:
             if not body.about_object:
@@ -21763,7 +21779,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         _write_gate = threading.Lock()
         _write_state = {"v": "scheduled"}
 
-        def _write_with_idem() -> tuple[dict, object, list] | None:
+        def _write_with_idem() -> tuple[dict, dict, object, list] | None:
             # Handshake with the cancellation path: if the request was
             # cancelled before this worker actually started, the claim has
             # already been released and this worker must NOT write.
@@ -21776,9 +21792,9 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # the thread may still commit the write. Ownership of any claim was
             # transferred to this worker before the await.
             if not _idem_key:
-                out = _create_point_only(cache_fold)
+                out, disclosure = _create_point_only(cache_fold)
                 _create_about_edge(out)
-                return out, cache_fold, list(sdk._dirty_roots)
+                return out, disclosure, cache_fold, list(sdk._dirty_roots)
             if _idem_pending is not None:
                 owner, partial_result, pending = _idem_pending
                 owner = str(owner)
@@ -21790,14 +21806,14 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                 _idem_store.confirm(_idem_fp, out, owner=owner)
                 # The completing retry runs the once-only post-write bookkeeping;
                 # the point id is the dirty root for the dream enqueue.
-                return out, None, [out["id"]]
+                return out, _stored_point_disclosure(out), None, [out["id"]]
             owner = _idem_owner
             try:
-                out = _create_point_only(cache_fold)
+                out, disclosure = _create_point_only(cache_fold)
             except BaseException:
                 _idem_store.release(_idem_fp, owner)
                 raise
-            stored = _idempotent_point_result(out)
+            stored = _idempotent_point_result(out, disclosure)
             if body.about_object:
                 try:
                     _create_about_edge(out)
@@ -21819,12 +21835,12 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                             "recorded for %s: %s", _idem_fp[:12], exc)
                     raise
             _idem_store.confirm(_idem_fp, stored, owner=owner)
-            return stored, cache_fold, list(sdk._dirty_roots)
+            return stored, disclosure, cache_fold, list(sdk._dirty_roots)
 
         _write_task = asyncio.ensure_future(
             _write_offload(_write_with_idem, op="write.create_point"))
         try:
-            result, _cache_fold, _dream_roots = await asyncio.shield(_write_task)
+            result, _disclosure, _cache_fold, _dream_roots = await asyncio.shield(_write_task)
         except (asyncio.CancelledError, HTTPException):
             # If the worker had NOT started yet (e.g. client disconnect, write
             # lane backlog refusal, or pre-start bound cancellation), release
@@ -21956,7 +21972,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # #308 (R1, delta 8): one Point created → one point_create event.
     await _abuse_record_points(request, org, 1)
 
-    return _point_response_payload(result)
+    return _point_response_payload(result, _disclosure)
 
 
 @app.get("/v1/events", dependencies=[Depends(_bounded_read_admission)])
