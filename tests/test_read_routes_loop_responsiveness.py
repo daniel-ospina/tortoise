@@ -3012,7 +3012,8 @@ def _occupy_workers(pool):
 
     def occupy():
         occupied.wait(timeout=10)
-        release.wait(timeout=15)
+        # The owning context releases every worker even if the request fails.
+        release.wait()
 
     blockers = [pool.submit(occupy) for _ in range(pool.workers)]
     try:
@@ -4092,6 +4093,83 @@ def test_the_cold_projection_open_rides_the_construction_lane(
         f"projection (events: {events!r}) — the cold open rides the read lane's "
         f"8 s bound instead of the construction lane's "
         f"graph_offload_timeout_s() allowance (#10602 cycle-2 P1)")
+
+
+def test_bounded_rest_read_handlers_do_not_submit_to_the_default_executor():
+    handlers = {handler for label, handler, _ in _BOUNDED_READ_CASES
+                if label in _READ_LANE_CASES}
+    handlers.update({"_ingest_target_row", "_offload_graph_metadata",
+                     "_apply_project_narrowing_to_org", "_graph_row_probe"})
+    bodies = {node.name: node for node in ast.parse(HOSTED_API.read_text()).body
+              if isinstance(node, ast.AsyncFunctionDef) and node.name in handlers}
+    assert bodies.keys() == handlers
+    assert [
+        (name, call.lineno) for name, body in bodies.items()
+        for call in ast.walk(body) if isinstance(call, ast.Call)
+        and _callee_name(call.func) in {"to_thread", "run_in_executor"}
+    ] == []
+
+
+@pytest.mark.parametrize("refuse", [False, True], ids=["occupied-default", "read-refusal"])
+def test_native_record_export_resolves_target_on_the_read_lane(
+    bounded_read_surface, monkeypatch, refuse,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import event_record
+
+    submissions = []
+    resolved = []
+    snapshots = []
+    record_id = "g_native_export"
+    real_call = ha.run_control_plane_call
+
+    def resolve(org_id):
+        resolved.append(org_id)
+        return record_id
+
+    def snapshot(graph_name, org_id, *, record_graph_id):
+        snapshots.append((org_id, record_graph_id))
+        return {}, [], [], [], []
+
+    async def record(fn, *, op, pool, **kwargs):
+        if op == "export_org.record_graph":
+            submissions.append((op, pool))
+            if refuse:
+                raise ha.ControlPlaneOffloadError("test capacity refusal", refused=True)
+        return await real_call(fn, op=op, pool=pool, **kwargs)
+
+    monkeypatch.setattr(event_record, "reads_from_record", lambda: True)
+    monkeypatch.setattr(ha, "_resolve_default_record_graph_id_sync", resolve)
+    monkeypatch.setattr(ha, "_export_graph_snapshot", snapshot)
+    monkeypatch.setattr(ha, "run_control_plane_call", record)
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        width = _default_executor_width()
+        blockers, occupied, release = _stall_the_default_executor(loop, width)
+        try:
+            async with asyncio.timeout(5):
+                while not occupied.is_set():
+                    await asyncio.sleep(0.01)
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                             base_url="http://test") as ac:
+                    return await ac.get(f"/v1/organizations/{TEST_ORG_ID}/export")
+        finally:
+            release.set()
+            await asyncio.gather(*blockers)
+
+    response = asyncio.run(exercise())
+    assert submissions == [("export_org.record_graph", "read")]
+    if refuse:
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["error_code"] == "graph_unavailable"
+        assert response.headers["Retry-After"] == str(
+            ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+        assert resolved == snapshots == []
+    else:
+        assert response.status_code == 200, response.text
+        assert resolved == [TEST_ORG_ID]
+        assert snapshots == [(TEST_ORG_ID, record_id)]
 
 
 def test_the_read_path_answers_while_the_default_executor_is_stalled(bounded_read_surface):
