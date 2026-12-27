@@ -19053,6 +19053,7 @@ class TortoiseSDK:
         # #16404: expose the read-only truth-store overlay provider to an EP
         # constructed directly on this projection as well as via `_get_ep`.
         self._proj._record_overlay_provider = self._record_scenario_overlay
+        self._proj._choice_set_truth_snapshot = self._choice_set_truth_snapshot
         return self._proj
 
     def _resolve_sdk_kind_concept_id(
@@ -21628,6 +21629,15 @@ class TortoiseSDK:
                 and self._has_unprojected_jsonl_writes()):
             return ("jsonl", None)
         return None
+
+    def _choice_set_truth_snapshot(self) -> dict | None:
+        """JSONL truth snapshot for choice-set cold fallback (#17511)."""
+        if self._pg_record_scope() is not None:
+            return None
+        if not (getattr(self, "_event_log_path", None)
+                and self._has_unprojected_jsonl_writes()):
+            return None
+        return self._journal_truth_snapshot()
 
     @contextlib.contextmanager
     def _truth_snapshot_scope(self):

@@ -471,6 +471,45 @@ def test_cold_choice_set_add_and_browse_use_record_fallback(
     assert set_id in overview["receipt"], overview["receipt"]
 
 
+def test_cold_choice_set_jsonl_fallback(journal_sdk):
+    """Journal-only cold choice sets resolve via the JSONL truth snapshot."""
+    sdk = journal_sdk
+    decision = sdk._create_event("jsonl cold decision", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "JSONL Option A", objectKind="core:concept",
+        status="draft",
+    )["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "JSONL Option B", objectKind="core:concept",
+        status="draft",
+    )["node"]["id"]
+    opt_c = sdk.create_entity(
+        "object", "JSONL Option C", objectKind="core:concept",
+        status="draft",
+    )["node"]["id"]
+    created = sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive",
+        source=decision, members=[opt_a, opt_b],
+    )
+    assert created["ok"], created
+    set_id = created["set_id"]
+
+    _evict_from_falkor(sdk, [decision, opt_a, opt_b])
+    sdk._mark_cache_skipped_write()
+
+    browsed = sdk._choice_set_read(read="browse")
+    assert browsed["ok"], browsed
+    assert set_id in browsed["receipt"], browsed["receipt"]
+
+    added = sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive",
+        source="jsonl cold decision", members=[opt_c],
+    )
+    assert added["ok"], added
+    assert added.get("set_id") == set_id
+    assert "source unresolved" not in added.get("receipt", "")
+
+
 def test_cold_membership_edge_failure_emits_no_journal(
     journal_sdk, monkeypatch,
 ):

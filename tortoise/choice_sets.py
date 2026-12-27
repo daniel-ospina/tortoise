@@ -561,6 +561,102 @@ _RECORD_NAME_FIELDS = {
 }
 
 
+def _jsonl_truth_snapshot(proj) -> dict | None:
+    provider = getattr(proj, "_choice_set_truth_snapshot", None)
+    if not callable(provider):
+        return None
+    return provider()
+
+
+def _jsonl_nodes_for_ids(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
+    """Resolve *ids* from the JSONL truth snapshot (#17511)."""
+    from .live import EPISTEMIC_LABELS
+
+    snapshot = _jsonl_truth_snapshot(proj)
+    if not snapshot:
+        return {}
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return {}
+    nodes = snapshot.get("nodes") or {}
+    labels = snapshot.get("labels") or {}
+    aliases = snapshot.get("aliases") or {}
+    wanted_set = set(wanted)
+    alias_map: dict[str, list[str]] = {}
+    for alias, canonical in aliases.items():
+        if isinstance(alias, str) and isinstance(canonical, str):
+            alias_map.setdefault(canonical, []).append(alias)
+    out: dict[str, NodeInfo] = {}
+    for key, props in nodes.items():
+        if not isinstance(props, dict):
+            continue
+        label = labels.get(key)
+        if label not in EPISTEMIC_LABELS:
+            continue
+        canonical = str(props.get("id") or props.get("eventId") or key)
+        node_aliases = [str(key), canonical, *alias_map.get(str(key), ())]
+        if label == "Event":
+            for alias_key in ("id", "eventId"):
+                value = props.get(alias_key)
+                if value:
+                    node_aliases.append(str(value))
+        if not (set(node_aliases) & wanted_set):
+            continue
+        info = NodeInfo(id=canonical, labels=(label,), props=dict(props))
+        for alias in node_aliases:
+            if alias == canonical or alias in wanted_set:
+                out.setdefault(alias, info)
+    return out
+
+
+def _jsonl_name_holders(proj, value: str) -> dict[str, NodeInfo]:
+    from .live import EPISTEMIC_LABELS
+
+    snapshot = _jsonl_truth_snapshot(proj)
+    if not snapshot:
+        return {}
+    needle = value.lower()
+    out: dict[str, NodeInfo] = {}
+    nodes = snapshot.get("nodes") or {}
+    labels = snapshot.get("labels") or {}
+    for key, props in nodes.items():
+        if not isinstance(props, dict):
+            continue
+        label = labels.get(key)
+        if label not in EPISTEMIC_LABELS:
+            continue
+        if not any(
+            isinstance(props.get(field), str)
+            and props[field].lower() == needle
+            for field in ("name", "content", "subject")
+        ):
+            continue
+        canonical = str(props.get("id") or props.get("eventId") or key)
+        out.setdefault(canonical, NodeInfo(
+            id=canonical, labels=(label,), props=dict(props)))
+    return out
+
+
+def _jsonl_anchors(proj, kind: str) -> list[tuple[str, dict]]:
+    snapshot = _jsonl_truth_snapshot(proj)
+    if not snapshot:
+        return []
+    needle = kind.lower()
+    out: list[tuple[str, dict]] = []
+    nodes = snapshot.get("nodes") or {}
+    labels = snapshot.get("labels") or {}
+    for key, props in nodes.items():
+        if not isinstance(props, dict) or labels.get(key) != "Subject":
+            continue
+        subject_kind = props.get("subjectKind")
+        if not (isinstance(subject_kind, str)
+                and needle in subject_kind.lower()):
+            continue
+        canonical = str(props.get("id") or key)
+        out.append((canonical, dict(props)))
+    return out
+
+
 def _record_name_holders(proj, value: str) -> dict[str, NodeInfo]:
     """Record-resident nodes matching *value* by name/content/subject (#17511)."""
     from . import record_serve
@@ -698,6 +794,10 @@ def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
     if missing:
         for alias, info in _record_nodes_for_ids(proj, missing).items():
             out.setdefault(alias, info)
+    missing = [i for i in wanted if i not in out]
+    if missing:
+        for alias, info in _jsonl_nodes_for_ids(proj, missing).items():
+            out.setdefault(alias, info)
     return out
 
 
@@ -804,6 +904,21 @@ def _source_edge_ids(proj, ids: Iterable[str]) -> set[str]:
     missing = [i for i in wanted if i not in found]
     if missing:
         found |= _record_source_edge_ids(proj, missing)
+    missing = [i for i in wanted if i not in found]
+    if missing:
+        snapshot = _jsonl_truth_snapshot(proj)
+        if snapshot:
+            wanted_set = set(missing)
+            aliases = snapshot.get("aliases") or {}
+            for edge in snapshot.get("edges") or ():
+                if edge.get("rel") != "hasMember":
+                    continue
+                src = edge.get("src")
+                if not isinstance(src, str):
+                    continue
+                candidates = {src, str(aliases.get(src) or src)}
+                if candidates & wanted_set:
+                    found |= candidates
     return found
 
 
@@ -1022,9 +1137,13 @@ def _resolve_reference(proj, token: str) -> tuple[str | None, bool]:
                             props=dict(props or {}))
             if _currency(node)[0]:
                 holders.setdefault(node.id, node)
-    for node_id, node in _record_name_holders(proj, value).items():
-        if _currency(node)[0]:
-            holders.setdefault(node_id, node)
+    for source_holders in (
+            _record_name_holders(proj, value),
+            _jsonl_name_holders(proj, value),
+    ):
+        for node_id, node in source_holders.items():
+            if _currency(node)[0]:
+                holders.setdefault(node_id, node)
     if len(holders) > 1:
         return None, True
     if holders:
@@ -1053,10 +1172,14 @@ def _resolve_anchor(proj) -> tuple[str | None, str | None]:
     ).result_set
     anchors = [(str(r[0]), dict(r[1] or {})) for r in rows or [] if r and r[0]]
     _seen_anchor_ids = {anchor_id for anchor_id, _props in anchors}
-    for anchor_id, props in _record_anchors(proj, _seed.ORG_ANCHOR_KIND):
-        if anchor_id not in _seen_anchor_ids:
-            _seen_anchor_ids.add(anchor_id)
-            anchors.append((anchor_id, props))
+    for extra_anchors in (
+            _record_anchors(proj, _seed.ORG_ANCHOR_KIND),
+            _jsonl_anchors(proj, _seed.ORG_ANCHOR_KIND),
+    ):
+        for anchor_id, props in extra_anchors:
+            if anchor_id not in _seen_anchor_ids:
+                _seen_anchor_ids.add(anchor_id)
+                anchors.append((anchor_id, props))
     if not anchors:
         return None, _refusal(
             REFUSAL_ANCHOR_ABSENT,
