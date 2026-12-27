@@ -613,6 +613,95 @@ def test_cold_membership_edge_failure_emits_no_journal(
     assert "MemberAdded" not in new_types, new_types
 
 
+def test_preexisting_member_edge_not_deleted_by_rollback(
+    journal_sdk, monkeypatch,
+):
+    """A pre-existing retired carrier edge survives a later member failure."""
+    sdk = journal_sdk
+    decision = sdk._create_event("cold preexisting decision", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "Preexisting A", objectKind="core:concept", status="draft",
+    )["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "Preexisting B", objectKind="core:concept", status="draft",
+    )["node"]["id"]
+    pg_nodes = {
+        ("Event", decision): {
+            "id": decision, "eventId": decision, "eventKind": "decision",
+            "name": "cold preexisting decision",
+        },
+        ("Object", opt_a): {
+            "id": opt_a, "name": "Preexisting A",
+            "objectKind": "core:concept", "status": "draft",
+        },
+        ("Object", opt_b): {
+            "id": opt_b, "name": "Preexisting B",
+            "objectKind": "core:concept", "status": "draft",
+        },
+    }
+
+    @contextlib.contextmanager
+    def _fake_choice_scope(_proj):
+        yield (_FakeConn(pg_nodes), "org-1", "graph-1")
+
+    monkeypatch.setattr(
+        choice_sets, "_pg_record_scope_for_proj", _fake_choice_scope)
+
+    def _fake_read_nodes_batch(conn, *, org_id, graph_id, label, keys, **kw):
+        return {
+            key: dict(props)
+            for (lbl, key), props in pg_nodes.items()
+            if lbl == label and key in set(keys)
+        }
+
+    monkeypatch.setattr(
+        record_serve, "read_nodes_batch", _fake_read_nodes_batch)
+    sdk._emit_event(
+        "DirectEdgeCreated",
+        id=f"{decision}->{opt_a}:hasMember",
+        src=decision, tgt=opt_a, edge_type="hasMember",
+        source_label="Event", target_label="Object",
+    )
+    sdk._mark_cache_skipped_write()
+    _evict_from_falkor(sdk, [decision])
+    real_fallback = sdk._create_structural_edge_with_denial
+    calls = 0
+
+    def _flaky_fallback(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return False
+        return real_fallback(*args, **kwargs)
+
+    monkeypatch.setattr(
+        sdk, "_create_structural_edge_with_denial", _flaky_fallback)
+    before = len(_journal_events(sdk))
+    with pytest.raises(RuntimeError, match="did not land"):
+        sdk._choice_set_write(
+            operation="add", word="mutuallyExclusive",
+            source=decision, members=[opt_a, opt_b],
+        )
+    new_events = _journal_events(sdk)[before:]
+    assert not any(
+        e.get("type") == "DirectEdgeDeleted"
+        and e.get("tgt") == opt_a
+        for e in new_events
+    ), new_events
+
+
+def test_jsonl_selected_count_discards_merged_sources(journal_sdk):
+    """PointsMerged removes the merged-away point from the selectedIn count."""
+    sdk = journal_sdk
+    evt = sdk._create_event("jsonl concluded decision", "decision")["id"]
+    option = sdk._create_point("statement", "merged option")["id"]
+    sdk.link_entities("selectedIn", option, evt)
+    sdk._mark_cache_skipped_write()
+    assert sdk._selected_count_in_record(evt) == 1
+    sdk._emit_event("PointsMerged", id=option, merge_ids=[option])
+    assert sdk._selected_count_in_record(evt) == 0
+
+
 def test_partial_member_edges_roll_back_before_journal(
     journal_sdk, monkeypatch,
 ):

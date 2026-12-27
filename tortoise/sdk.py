@@ -21593,6 +21593,11 @@ class TortoiseSDK:
                         and ev.get("id") in sources):
                     sources.discard(ev["id"])
                 continue
+            if etype == "PointsMerged":
+                for merged_id in ev.get("merge_ids") or ():
+                    if isinstance(merged_id, str):
+                        sources.discard(merged_id)
+                continue
             if ev.get("edge_type") != "selectedIn":
                 continue
             if etype == "DirectEdgeCreated":

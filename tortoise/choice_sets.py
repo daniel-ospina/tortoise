@@ -1689,6 +1689,30 @@ def _rollback_member_edges(sdk, proj, source: str, members: list[str]) -> None:
                 )
 
 
+def _member_edge_preexists(sdk, proj, source: str, member: str) -> bool:
+    """Whether a ``hasMember`` carrier edge already exists before this write."""
+    try:
+        rows = proj.g.ro_query(
+            "MATCH (s)-[:hasMember]->(m) "
+            "WHERE coalesce(s.id, s.eventId) = $s "
+            "AND coalesce(m.id, m.eventId) = $m "
+            "RETURN count(*) > 0",
+            params={"s": source, "m": member},
+        ).result_set
+        if rows and rows[0] and rows[0][0]:
+            return True
+    except Exception:  # noqa: BLE001, RUF100
+        pass
+    checker = getattr(sdk, "_has_edge_in_record", None)
+    if callable(checker):
+        try:
+            if checker(source, member, "hasMember"):
+                return True
+        except Exception:  # noqa: BLE001, RUF100
+            pass
+    return False
+
+
 def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
                         readd: set[str] | frozenset[str] = frozenset()) -> None:
     """Write the bare ``hasMember`` carrier edges before any journal records."""
@@ -1699,6 +1723,8 @@ def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
             if was_live and member not in readd:
                 continue
             if not was_live:
+                _preexisting = _member_edge_preexists(
+                    sdk, proj, state.source, member)
                 _created = proj.create_edge(state.source, member, "hasMember")
                 if not _created:
                     # #17511: an evicted/cold endpoint makes the cache MERGE miss;
@@ -1713,7 +1739,8 @@ def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
                     raise RuntimeError(
                         f"hasMember edge {state.source}->{member} did not land "
                         "in the cache or the truth store")
-                written.append(member)
+                if not _preexisting:
+                    written.append(member)
     except BaseException:
         if written:
             _rollback_member_edges(sdk, proj, state.source, written)
