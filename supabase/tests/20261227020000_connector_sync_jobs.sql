@@ -440,6 +440,88 @@ BEGIN
   PERFORM tests.assert((h->'by_org'->0->>'org_id') = 'org-b-2639', '2639: filtered org is org-b');
 END $$;
 
+-- ── 8. Dead-letter parking clears after a successful replay ────────────────
+DO $$
+DECLARE
+  r JSONB;
+  j JSONB;
+  v_job UUID;
+  v_token UUID;
+  v_conn UUID := 'aa000000-0000-0000-0000-000000000003'::uuid;
+BEGIN
+  -- Close the health-check queued job from §7 so this scenario only sees v_conn.
+  UPDATE public.connector_sync_jobs
+     SET status = 'done', finished_at = '2026-01-02T00:06:31Z'
+   WHERE org_id = 'org-b-2639' AND status = 'queued';
+
+  INSERT INTO public.connectors (id, org_id, source_type, config, graph_id, config_generation)
+  VALUES (v_conn, 'org-a-2639', 'notion', '{}'::jsonb, 'graph-a-2639', 1)
+  ON CONFLICT (id) DO NOTHING;
+
+  r := public.enqueue_connector_sync_job('org-a-2639', v_conn, 'manual', 'park-1', 1, '2026-01-03T00:00:00Z'::timestamptz);
+  PERFORM tests.assert((r->>'enqueued')::boolean = true, '2639: park-test job enqueued');
+  r := public.claim_connector_sync_job('worker-1', 60, '2026-01-03T00:00:01Z'::timestamptz, 1);
+  j := r->'job';
+  v_job := (j->>'job_id')::uuid;
+  v_token := (j->>'lock_token')::uuid;
+  r := public.fail_connector_sync_job('org-a-2639', v_conn, v_job, v_token, 'permanent', false, 0, '2026-01-03T00:00:02Z'::timestamptz);
+  PERFORM tests.assert((r->>'status') = 'dead_letter', '2639: park-test dead-lettered');
+
+  r := public.enqueue_connector_sync_job('org-a-2639', v_conn, 'schedule', NULL, 2, '2026-01-03T00:00:03Z'::timestamptz);
+  PERFORM tests.assert((r->>'reason') = 'dead_letter_parked', '2639: parked before replay');
+
+  r := public.enqueue_connector_sync_job('org-a-2639', v_conn, 'manual', 'park-replay', 2, '2026-01-03T00:00:04Z'::timestamptz);
+  PERFORM tests.assert((r->>'enqueued')::boolean = true, '2639: manual replay after dead-letter enqueues');
+  r := public.claim_connector_sync_job('worker-1', 60, '2026-01-03T00:00:05Z'::timestamptz, 1);
+  j := r->'job';
+  v_job := (j->>'job_id')::uuid;
+  v_token := (j->>'lock_token')::uuid;
+  r := public.complete_connector_sync_job('org-a-2639', v_conn, v_job, v_token, '{"page": 7}'::jsonb, NULL, '2026-01-03T00:00:06Z'::timestamptz);
+  PERFORM tests.assert((r->>'completed')::boolean = true, '2639: replay completes');
+
+  r := public.enqueue_connector_sync_job('org-a-2639', v_conn, 'schedule', NULL, 2, '2026-01-03T00:00:07Z'::timestamptz);
+  PERFORM tests.assert((r->>'enqueued')::boolean = true, '2639: schedule unparks after successful replay');
+END $$;
+
+-- ── 9. Cancelled stale job reports stale generation on old-token calls ──────
+DO $$
+DECLARE
+  r JSONB;
+  j JSONB;
+  v_job UUID;
+  v_token UUID;
+  v_conn UUID := 'aa000000-0000-0000-0000-000000000003'::uuid;
+BEGIN
+  -- Complete the schedule job from §8 first so the connecting state is clean.
+  r := public.claim_connector_sync_job('worker-1', 60, '2026-01-03T00:00:08Z'::timestamptz, 1);
+  PERFORM tests.assert((r->>'claimed')::boolean = true, '2639: §8 schedule job claimable');
+  j := r->'job';
+  r := public.complete_connector_sync_job('org-a-2639', v_conn, (j->>'job_id')::uuid, (j->>'lock_token')::uuid, '{"page": 8}'::jsonb, NULL, '2026-01-03T00:00:09Z'::timestamptz);
+  PERFORM tests.assert((r->>'completed')::boolean = true, '2639: §8 schedule job completes');
+
+  r := public.enqueue_connector_sync_job('org-a-2639', v_conn, 'manual', 'stale-cancel', 5, '2026-01-03T00:00:10Z'::timestamptz);
+  r := public.claim_connector_sync_job('worker-1', 60, '2026-01-03T00:00:11Z'::timestamptz, 1);
+  j := r->'job';
+  v_job := (j->>'job_id')::uuid;
+  v_token := (j->>'lock_token')::uuid;
+
+  UPDATE public.connectors SET config_generation = 2 WHERE id = v_conn;
+  -- Another worker's claim observes the rotation and cancels the stale job.
+  r := public.claim_connector_sync_job('worker-2', 60, '2026-01-03T00:00:12Z'::timestamptz, 1);
+  PERFORM tests.assert((r->>'cancelled_stale')::int = 1, '2639: stale running job cancelled by claim');
+
+  r := public.complete_connector_sync_job('org-a-2639', v_conn, v_job, v_token, '{"page": 99}'::jsonb, NULL, '2026-01-03T00:00:13Z'::timestamptz);
+  PERFORM tests.assert((r->>'completed')::boolean = false, '2639: old token cannot complete cancelled job');
+  PERFORM tests.assert((r->>'reason') = 'stale_config_generation', '2639: cancelled stale completes as stale reason');
+  r := public.fail_connector_sync_job('org-a-2639', v_conn, v_job, v_token, 'stale', false, 0, '2026-01-03T00:00:14Z'::timestamptz);
+  PERFORM tests.assert((r->>'failed')::boolean = true, '2639: old token fail reports failure');
+  PERFORM tests.assert((r->>'status') = 'cancelled', '2639: old token fail reports cancelled');
+  PERFORM tests.assert((r->>'reason') = 'stale_config_generation', '2639: old token fail reports stale reason');
+  PERFORM tests.assert(
+    (SELECT sync_cursor FROM public.connectors WHERE id = v_conn) = '{"page": 8}'::jsonb,
+    '2639: stale cancelled job did not advance cursor');
+END $$;
+
 -- ── Cleanup ─────────────────────────────────────────────────────────────────
 DELETE FROM public.connector_sync_jobs
  WHERE org_id IN ('org-a-2639', 'org-b-2639');
@@ -447,6 +529,7 @@ DELETE FROM public.connectors
  WHERE id IN (
    'aa000000-0000-0000-0000-000000000001'::uuid,
    'aa000000-0000-0000-0000-000000000002'::uuid,
+   'aa000000-0000-0000-0000-000000000003'::uuid,
    'bb000000-0000-0000-0000-000000000001'::uuid
  );
 DELETE FROM public.organizations WHERE id IN ('org-a-2639', 'org-b-2639');

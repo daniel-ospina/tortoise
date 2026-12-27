@@ -315,6 +315,7 @@ def test_enqueue_claim_complete_advances_cursor_and_emits_metrics() -> None:
     assert job["result"] == {
         "items_seen": 2, "items_admitted": 2,
         "items_created": 2, "items_deduped": 0,
+        "items_withheld": 0,
         "adapter_metrics": {"scanned": 2},
     }
     assert adapter.calls[0]["cursor"] is None
@@ -451,6 +452,16 @@ def test_retry_backoff_dead_letter_and_schedule_parking() -> None:
     # An explicit manual replay creates fresh work.
     replay = worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0 + timedelta(seconds=20))
     assert replay["enqueued"] is True
+    # Once a manual replay succeeds, the historical dead-letter no longer parks
+    # scheduled sweeps for this generation.
+    adapter.error = None
+    adapter.items = ()
+    adapter.cursor = {"page": 1}
+    replayed = worker.run_one(T0 + timedelta(seconds=20))
+    assert replayed is not None and replayed.status == "done"
+    unparked = worker.enqueue(
+        ORG_A, CONN_A, trigger="schedule", now=T0 + timedelta(seconds=25))
+    assert unparked["enqueued"] is True
 
 
 def test_permanent_failure_dead_letters_on_first_attempt() -> None:
@@ -950,6 +961,73 @@ def test_rotation_after_admission_cancels_without_cursor_advance() -> None:
     assert outcome.items_admitted == 1
     assert _connector(cp, CONN_A)["sync_cursor"] is None
     assert _job_rows(cp)[0]["status"] == "cancelled"
+
+
+def test_admission_enforces_tombstone_and_canonical_logical_source_key() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    canonical_key = f"synthetic_feed:{CONN_A}"
+    cp.tables["connector_erasure_tombstones"] = [{
+        "id": "tomb-1", "org_id": ORG_A, "connector_id": CONN_A,
+        "logical_source_key": canonical_key,
+        "external_coordinate": "erased-coord",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    }]
+    adapter = _StaticAdapter(
+        items=[_item("erased-coord"), _item("kept-coord")],
+        cursor={"page": 1},
+    )
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.items_withheld == 1
+    assert outcome.items_admitted == 1
+    assert outcome.items_created == 1
+    assert len(sdk.points) == 1
+    kept = next(iter(sdk.points.values()))
+    assert kept["props"]["externalCoordinate"] == "kept-coord"
+    assert kept["props"]["logicalSourceKey"] == canonical_key
+    assert _job_rows(cp)[0]["result"]["items_withheld"] == 1
+
+
+def test_cancelled_stale_job_completion_reports_stale_not_invalid_status() -> None:
+    cp = _cp()
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter()}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    claimed = sc.connector_sync_job_claim(
+        cp, worker_id="w1", lease_seconds=60, now=T0.isoformat())
+    assert claimed["claimed"] is True
+    token = claimed["job"]["lock_token"]
+    job_id = claimed["job"]["job_id"]
+    _connector(cp, CONN_A)["config_generation"] = 2
+    # Another worker's claim observes the rotation and cancels the stale job.
+    sweep = sc.connector_sync_job_claim(
+        cp, worker_id="w2", lease_seconds=60,
+        now=(T0 + timedelta(seconds=1)).isoformat())
+    assert sweep["claimed"] is False
+    assert sweep["cancelled_stale"] == 1
+
+    done = sc.connector_sync_job_complete(
+        cp, org_id=ORG_A, connector_id=CONN_A, job_id=job_id,
+        lock_token=token, new_cursor={"page": 9},
+        now=(T0 + timedelta(seconds=2)).isoformat())
+    assert done["completed"] is False
+    assert done["reason"] == "stale_config_generation"
+    failed = sc.connector_sync_job_fail(
+        cp, org_id=ORG_A, connector_id=CONN_A, job_id=job_id,
+        lock_token=token, error="stale", retryable=False,
+        retry_delay_seconds=0, now=(T0 + timedelta(seconds=2)).isoformat())
+    assert failed["failed"] is True
+    assert failed["status"] == "cancelled"
+    assert failed["reason"] == "stale_config_generation"
+    assert _connector(cp, CONN_A)["sync_cursor"] is None
 
 
 def test_idempotency_key_backfill_trigger_and_expired_lease_health() -> None:

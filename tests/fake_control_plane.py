@@ -824,13 +824,26 @@ class FakeControlPlane:
                     "config_generation": active.get("config_generation"),
                 }
             if trigger == "schedule":
-                parked = [
-                    j for j in jobs
-                    if j.get("org_id") == org_id
-                    and str(j.get("connector_id")) == str(connector_id)
-                    and j.get("status") == "dead_letter"
-                    and int(j.get("config_generation") or 0) == gen_of(conn)
-                ]
+                parked = []
+                for j in jobs:
+                    if not (
+                        j.get("org_id") == org_id
+                        and str(j.get("connector_id")) == str(connector_id)
+                        and j.get("status") == "dead_letter"
+                        and int(j.get("config_generation") or 0) == gen_of(conn)
+                    ):
+                        continue
+                    dead_at = j.get("finished_at") or j.get("updated_at") or ""
+                    later_done = any(
+                        d.get("org_id") == org_id
+                        and str(d.get("connector_id")) == str(connector_id)
+                        and int(d.get("config_generation") or 0) == gen_of(conn)
+                        and d.get("status") == "done"
+                        and (d.get("finished_at") or d.get("updated_at") or "") > dead_at
+                        for d in jobs
+                    )
+                    if not later_done:
+                        parked.append(j)
                 if parked:
                     parked.sort(
                         key=lambda j: (j.get("finished_at") or "", j.get("created_at") or ""),
@@ -1015,6 +1028,13 @@ class FakeControlPlane:
                     "reason": "job_not_found",
                 }
             token = p.get("p_lock_token")
+            if (job.get("status") == "cancelled"
+                    and job.get("last_error") == "stale_config_generation"):
+                return {
+                    "completed": False,
+                    "cursor_advanced": False,
+                    "reason": "stale_config_generation",
+                }
             if job.get("status") == "done":
                 if token is not None and job.get("lock_token") == str(token):
                     return {
@@ -1100,6 +1120,13 @@ class FakeControlPlane:
             )
             if job is None:
                 return {"failed": False, "reason": "job_not_found"}
+            if (job.get("status") == "cancelled"
+                    and job.get("last_error") == "stale_config_generation"):
+                return {
+                    "failed": True,
+                    "status": "cancelled",
+                    "reason": "stale_config_generation",
+                }
             if job.get("status") == "done":
                 return {"failed": False, "reason": "already_completed"}
             if job.get("status") != "running":

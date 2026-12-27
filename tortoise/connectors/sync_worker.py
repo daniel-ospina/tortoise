@@ -222,6 +222,17 @@ class AdmissionReport:
     submitted: int = 0
     created: int = 0
     deduped: int = 0
+    withheld: int = 0
+
+
+def _canonical_logical_source_key(connector: Mapping[str, Any]) -> str:
+    """Resolve the source key exactly as the erasure/tombstone scope does."""
+    stored = connector.get("logical_source_key")
+    if isinstance(stored, str) and stored.strip():
+        return stored.strip()
+    stype = str(connector.get("source_type") or "connector")
+    connector_id = str(connector.get("id") or "")
+    return f"{stype}:{connector_id}" if connector_id else ""
 
 
 
@@ -273,7 +284,7 @@ def build_admission_bundle(
             "orgId": str(connector.get("org_id") or job.org_id),
             "graphId": connector.get("graph_id"),
             "admissionScope": connector.get("admission_scope") or "org:default",
-            "logicalSourceKey": connector.get("logical_source_key") or "",
+            "logicalSourceKey": _canonical_logical_source_key(connector),
             "sourceUrl": url,
         })
         if item.occurred_at:
@@ -356,6 +367,7 @@ class SyncCycleOutcome:
     items_admitted: int = 0
     items_created: int = 0
     items_deduped: int = 0
+    items_withheld: int = 0
     cursor_advanced: bool = False
     retry_delay_seconds: int | None = None
     error: str | None = None
@@ -375,6 +387,7 @@ class SyncCycleOutcome:
             "items_admitted": self.items_admitted,
             "items_created": self.items_created,
             "items_deduped": self.items_deduped,
+            "items_withheld": self.items_withheld,
             "cursor_advanced": self.cursor_advanced,
             "retry_delay_seconds": self.retry_delay_seconds,
             "error": self.error,
@@ -648,6 +661,7 @@ class ConnectorSyncWorker:
                 "items_admitted": report.submitted,
                 "items_created": report.created,
                 "items_deduped": report.deduped,
+                "items_withheld": report.withheld,
             }
             if batch.metrics:
                 result["adapter_metrics"] = dict(batch.metrics)
@@ -675,6 +689,7 @@ class ConnectorSyncWorker:
                     items_admitted=report.submitted,
                     items_created=report.created,
                     items_deduped=report.deduped,
+                    items_withheld=report.withheld,
                     cursor_advanced=False,
                     error=reason,
                     duration_seconds=elapsed(),
@@ -691,6 +706,7 @@ class ConnectorSyncWorker:
                 items_admitted=report.submitted,
                 items_created=report.created,
                 items_deduped=report.deduped,
+                items_withheld=report.withheld,
                 cursor_advanced=bool(completed.get("cursor_advanced")),
                 duration_seconds=elapsed(),
                 adapter_metrics=dict(batch.metrics or {}),
@@ -836,10 +852,35 @@ class ConnectorSyncWorker:
     ) -> AdmissionReport:
         if not items:
             return AdmissionReport()
+        from tortoise.connectors.analytic_base import assert_coordinate_admitted
+
         sdk = self._sdk_for(connector)
-        bundle = build_admission_bundle(job=job, connector=connector, items=items)
+        org_id = str(connector.get("org_id") or job.org_id)
+        connector_id = str(connector.get("id") or job.connector_id)
+        logical_key = _canonical_logical_source_key(connector)
+        kept: list[ConnectorSyncItem] = []
+        withheld = 0
+        for item in items:
+            try:
+                admitted = assert_coordinate_admitted(
+                    self.cp,
+                    org_id=org_id,
+                    external_coordinate=item.external_coordinate,
+                    connector_id=connector_id,
+                    logical_source_key=logical_key,
+                )
+            except ValueError as exc:
+                raise SyncPermanentError(f"coordinate_refused: {exc}") from exc
+            if not admitted:
+                # Erased coordinates stay erased: never resurrect them.
+                withheld += 1
+                continue
+            kept.append(item)
+        if not kept:
+            return AdmissionReport(withheld=withheld)
+        bundle = build_admission_bundle(job=job, connector=connector, items=kept)
         if not bundle["points"]:
-            return AdmissionReport()
+            return AdmissionReport(withheld=withheld)
         # promotion_policy="gated" is the draft-by-default admission contract:
         # every point with no explicit status is born draft (AD-4).
         report = sdk.write_knowledge_batch(bundle, promotion_policy="gated")
@@ -852,6 +893,7 @@ class ConnectorSyncWorker:
             created=int(created.get("points") or 0),
             deduped=(int(deduped.get("points") or 0)
                      if isinstance(deduped, Mapping) else 0),
+            withheld=withheld,
         )
 
     def _emit_metric(self, payload: dict[str, Any]) -> None:

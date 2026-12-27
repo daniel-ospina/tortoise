@@ -174,12 +174,22 @@ BEGIN
     -- manual/backfill replay creates a fresh job.
     IF p_trigger = 'schedule' THEN
         SELECT * INTO v_existing
-          FROM public.connector_sync_jobs
-         WHERE connector_id = p_connector_id
-           AND org_id = p_org_id
-           AND status = 'dead_letter'
-           AND config_generation = v_conn.config_generation
-         ORDER BY finished_at DESC NULLS LAST, created_at DESC
+          FROM public.connector_sync_jobs j
+         WHERE j.connector_id = p_connector_id
+           AND j.org_id = p_org_id
+           AND j.status = 'dead_letter'
+           AND j.config_generation = v_conn.config_generation
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM public.connector_sync_jobs d
+                WHERE d.connector_id = j.connector_id
+                  AND d.org_id = j.org_id
+                  AND d.config_generation = j.config_generation
+                  AND d.status = 'done'
+                  AND COALESCE(d.finished_at, d.updated_at)
+                      > COALESCE(j.finished_at, j.updated_at)
+           )
+         ORDER BY j.finished_at DESC NULLS LAST, j.created_at DESC
          LIMIT 1;
         IF FOUND THEN
             RETURN jsonb_build_object(
@@ -477,6 +487,16 @@ BEGIN
         RETURN jsonb_build_object('completed', false, 'cursor_advanced', false, 'reason', 'job_not_found');
     END IF;
 
+    IF v_job.status = 'cancelled' AND v_job.last_error = 'stale_config_generation' THEN
+        -- Another worker's claim already cancelled this stale job and cleared
+        -- its lock_token; report the rotation as stale, not invalid status.
+        RETURN jsonb_build_object(
+            'completed', false,
+            'cursor_advanced', false,
+            'reason', 'stale_config_generation'
+        );
+    END IF;
+
     -- Idempotent retry of the SAME completion (network retry after the commit
     -- landed): return the receipt without advancing anything a second time.
     IF v_job.status = 'done' THEN
@@ -611,6 +631,13 @@ BEGIN
        FOR UPDATE;
     IF NOT FOUND THEN
         RETURN jsonb_build_object('failed', false, 'reason', 'job_not_found');
+    END IF;
+    IF v_job.status = 'cancelled' AND v_job.last_error = 'stale_config_generation' THEN
+        RETURN jsonb_build_object(
+            'failed', true,
+            'status', 'cancelled',
+            'reason', 'stale_config_generation'
+        );
     END IF;
     IF v_job.status = 'done' THEN
         RETURN jsonb_build_object('failed', false, 'reason', 'already_completed');
