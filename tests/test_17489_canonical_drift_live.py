@@ -672,13 +672,34 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
         assert close_only["verdict"] == "neutral"
 
         # A date in a later clause is not attributed to an earlier cue.
-        clause = classify_signal_against_official(
-            {"content": "Renewal date is unchanged; close date is 2027-01-15."},
-            {"status": "Negotiation", "renewalDate": "2026-09-30",
-             "closeDate": "2027-01-15"},
-            binding, deal_id,
-        )
-        assert clause["verdict"] != "contradicts"
+        for phrase in (
+            "Renewal date is unchanged; close date is 2027-01-15.",
+            "Renewal date is unchanged but the deal will close on 2027-01-15.",
+            "Renewal date is unchanged, closing on 2027-01-15.",
+            "Renewal date is unchanged and the deal is expected to close on 2027-01-15.",
+        ):
+            clause = classify_signal_against_official(
+                {"content": phrase},
+                {"status": "Negotiation", "renewalDate": "2026-09-30",
+                 "closeDate": "2027-01-15"},
+                binding, deal_id,
+            )
+            assert clause["verdict"] != "contradicts", (phrase, clause)
+
+        # Negated prose agrees with the official state and never contradicts it.
+        for phrase in (
+            "The customer has not signed the contract yet",
+            "We have not lost the deal yet",
+            "Deal is not closed lost",
+            "The customer will not churn",
+            "The account is not paused",
+            "This is not a churned customer",
+            "Renewal is not 2027-01-15",
+        ):
+            negated = classify_signal_against_official(
+                {"content": phrase}, official, binding, deal_id
+            )
+            assert negated["verdict"] != "contradicts", (phrase, negated)
 
         # ISO timestamps keep day granularity (not truncated to YYYY-MM).
         ts_wrong = classify_signal_against_official(
@@ -1317,6 +1338,29 @@ def test_multi_provider_sync_keeps_schema_binding_and_authority_unresolved():
     assert not any(c["kind"] == "field_dropped" for c in legacy_cards)
     assert json.loads(legacy_out["canonicalFieldSchema"])["s1"]["status"] == "active"
     assert json.loads(legacy_out["officialState"])["stage"] == "Negotiation"
+
+    # Provider identity is case-insensitive: the same provider syncing with a
+    # different casing is not treated as a foreign authority conflict.
+    case_out = canonical_schema.build_canonical_props(
+        props,
+        [{
+            "field_id": "fld_stage",
+            "label": "Deal Stage",
+            "value": "Proposal",
+            "value_type": "string",
+            "canonical_property": "stage",
+        }],
+        system="crm-a",
+        external_id="A1",
+        synced_at=_days_ago(0.5),
+    )
+    case_schema = json.loads(case_out["canonicalFieldSchema"])
+    assert "fld_stage" in case_schema
+    assert "crm-a:fld_stage" not in case_schema
+    assert case_schema["fld_stage"]["label"] == "Deal Stage"
+    assert json.loads(case_out["officialState"])["stage"] == "Proposal"
+    case_authority = json.loads(case_out["propertyAuthority"])
+    assert case_authority["stage"].get("unresolved") is not True
 
 
 def test_churn_pause_prose_requires_deal_like_official_state():

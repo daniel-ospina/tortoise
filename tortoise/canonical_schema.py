@@ -60,6 +60,11 @@ def _encode(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def _system_key(value: Any) -> str:
+    """Case-insensitive provider identity (display casing is preserved)."""
+    return str(value or "").strip().casefold()
+
+
 @dataclass(frozen=True)
 class CanonicalField:
     """One externally synced field, keyed by its immutable external field ID."""
@@ -163,7 +168,7 @@ def merge_property_authority(
             prior = merged[prop]
             prior_owner = str(prior.get("authority") or prior.get("system") or "").strip()
             same_field = (
-                prior_owner == owner
+                _system_key(prior_owner) == _system_key(owner)
                 and str(prior.get("fieldId") or "") == str(entry.get("fieldId") or "")
             )
             if same_field:
@@ -185,7 +190,7 @@ def merge_property_authority(
             entry_snapshot = dict(entry)
             already = any(
                 isinstance(c, Mapping)
-                and str(c.get("authority") or c.get("system") or "").strip() == owner
+                and _system_key(c.get("authority") or c.get("system")) == _system_key(owner)
                 and str(c.get("fieldId") or "") == str(entry_snapshot.get("fieldId") or "")
                 for c in candidates
             )
@@ -232,6 +237,7 @@ def reconcile_canonical_sync(
     """
     prev = dict(previous_props or {})
     sys_name = str(system or "").strip()
+    sys_key = _system_key(sys_name)
     detected_at = synced_at or _now_iso()
     previous_schema_raw = decode_json_prop(prev.get("canonicalFieldSchema"), {}) or {}
     previous_schema = (
@@ -256,6 +262,7 @@ def reconcile_canonical_sync(
         str(k): dict(v) for k, v in previous_schema.items() if isinstance(v, Mapping)
     }
 
+
     prior_authority_raw = decode_json_prop(prev.get("propertyAuthority"), {}) or {}
     prior_authority: Mapping[str, Any] = (
         prior_authority_raw if isinstance(prior_authority_raw, Mapping) else {}
@@ -273,18 +280,36 @@ def reconcile_canonical_sync(
 
     def _schema_key(field_id: str) -> str:
         meta = schema.get(field_id)
-        owner = _meta_system(meta) if meta is not None else ""
-        if meta is None or not owner or owner == sys_name:
-            return field_id
-        # Field IDs are provider-scoped; namespace a colliding ID by system.
-        return f"{sys_name}:{field_id}"
+        if meta is not None:
+            owner_key = _system_key(_meta_system(meta))
+            if not owner_key or owner_key == sys_key:
+                return field_id
+            # Plain key belongs to another provider: reuse an existing
+            # namespaced entry for this provider/field if present.
+            for key, entry in schema.items():
+                if (
+                    key != field_id
+                    and str(entry.get("fieldId") or key) == field_id
+                    and _system_key(_meta_system(entry)) == sys_key
+                ):
+                    return key
+            return f"{sys_key}:{field_id}"
+        # No plain entry: reuse a namespaced entry for this provider/field
+        # (e.g. created under a different surface casing).
+        for key, entry in schema.items():
+            if (
+                str(entry.get("fieldId") or key) == field_id
+                and _system_key(_meta_system(entry)) == sys_key
+            ):
+                return key
+        return field_id
 
     def _foreign_authority(prop: str) -> bool:
         entry = prior_authority.get(prop)
         if not isinstance(entry, Mapping):
             return False
         owner = str(entry.get("authority") or entry.get("system") or "").strip()
-        return bool(owner) and owner != sys_name
+        return bool(owner) and _system_key(owner) != sys_key
 
     merged_official: dict[str, Any] = dict(previous_official)
     synced_properties: dict[str, Any] = {}
@@ -295,8 +320,8 @@ def reconcile_canonical_sync(
     # Dropped fields: present in THIS system's schema but absent from this
     # partial sync. Another provider's fields are never dropped by our sync.
     for key, meta in list(schema.items()):
-        meta_system = _meta_system(meta)
-        if meta_system and meta_system != sys_name:
+        meta_system = _system_key(_meta_system(meta))
+        if meta_system and meta_system != sys_key:
             continue
         field_id = str(meta.get("fieldId") or key)
         if field_id not in incoming and meta.get("status") != "dropped":
@@ -500,7 +525,7 @@ def reconcile_canonical_sync(
     prior_external = str(
         prev.get("externalId") or prev.get("external_id") or ""
     ).strip()
-    binding_conflict = bool(prior_system) and prior_system != sys_name
+    binding_conflict = bool(prior_system) and _system_key(prior_system) != sys_key
     effective_system = prior_system if binding_conflict else sys_name
     effective_external = (
         prior_external if binding_conflict and prior_external else external_id

@@ -563,7 +563,7 @@ def _match_stage_mention(remainder: str, stage_values: list[str]) -> str | None:
     return None
 _RENEWAL_CUE_RE = re.compile(
     r"\b(?:renewal(?:\s+date)?|renews?|contract\s+(?:end|expires?|expiration)|"
-    r"expires?|close\s+date|closes)\b",
+    r"expires?|expected\s+close|close(?:\s+date)?|closes|closing)\b",
     re.IGNORECASE,
 )
 _DATE_LIKE_STAGE_RE = re.compile(
@@ -708,8 +708,7 @@ def _negated_closed(text: str, match: Any) -> bool:
 
 
 def _is_renewal_date_postponement(text: str, match: Any) -> bool:
-    """"postponed/deferred" inside a renewal-date clause is a date shift,
-    not a deal churn/pause contradiction; the date comparison owns it."""
+    """postponed/deferred in a renewal-date clause is a date shift, not churn."""
     if not re.search(r"\b(?:deferred|postponed)\b", match.group(0), re.IGNORECASE):
         return False
     for cue in _RENEWAL_CUE_RE.finditer(text):
@@ -718,6 +717,35 @@ def _is_renewal_date_postponement(text: str, match: Any) -> bool:
     return False
 
 
+_NEGATION_RE = re.compile(
+    r"\b(?:not|never|isn't|isnt|aren't|arent|wasn't|wasnt|weren't|werent|"
+    r"hasn't|hasnt|haven't|havent|hadn't|hadnt|won't|wont|cannot|can't|cant|"
+    r"no)\b|n't\b",
+    re.IGNORECASE,
+)
+_CLAUSE_BREAK_RE = re.compile(r"[.;\n]")
+_DATE_TOKEN_START_RE = re.compile(
+    r"\d|\b(?:q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
+    r"nov(?:ember)?|dec(?:ember)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _match_is_negated(text: str, start: int, *, window: int = 40) -> bool:
+    """True when a negation precedes a match inside the same clause."""
+    prefix = text[max(0, start - window): start]
+    prefix = _CLAUSE_BREAK_RE.split(prefix)[-1]
+    return bool(_NEGATION_RE.search(prefix))
+
+
+def _first_unnegated_match(
+    pattern: re.Pattern[str], text: str,
+) -> re.Match[str] | None:
+    for match in pattern.finditer(text):
+        if not _match_is_negated(text, match.start()):
+            return match
+    return None
 def _prose_text(sig_props: Mapping[str, Any]) -> str:
     parts: list[str] = []
     seen: set[str] = set()
@@ -930,7 +958,9 @@ def classify_signal_against_official(
         # not a churn event, and pause wording needs deal/customer context.
         deal_like = _is_deal_like_official_state(official_state)
         deal_context = bool(_DEAL_CONTEXT_RE.search(text))
-        churn_event = _CHURN_EVENT_RE.search(text) if deal_like else None
+        churn_event = (
+            _first_unnegated_match(_CHURN_EVENT_RE, text) if deal_like else None
+        )
         churn_noun_match = None
         if (
             deal_like
@@ -938,9 +968,11 @@ def classify_signal_against_official(
             and deal_context
             and not _CHURN_METRIC_RE.search(text)
         ):
-            churn_noun_match = _CHURN_NOUN_RE.search(text)
+            churn_noun_match = _first_unnegated_match(_CHURN_NOUN_RE, text)
         churn_match = churn_event or churn_noun_match
-        pause_match = _PAUSE_RE.search(text) if deal_like else None
+        pause_match = (
+            _first_unnegated_match(_PAUSE_RE, text) if deal_like else None
+        )
         if pause_match and _is_renewal_date_postponement(text, pause_match):
             pause_match = None
         if churn_match or pause_match:
@@ -959,10 +991,10 @@ def classify_signal_against_official(
                 )
 
         # 1b. Status prose (closed/reopened) against official open/closed state.
-        closed_prose = _CLOSED_PROSE_RE.search(text)
+        closed_prose = _first_unnegated_match(_CLOSED_PROSE_RE, text)
         if closed_prose and _negated_closed(text, closed_prose):
             closed_prose = None
-        reopened_prose = _REOPENED_PROSE_RE.search(text)
+        reopened_prose = _first_unnegated_match(_REOPENED_PROSE_RE, text)
         if closed_prose or reopened_prose:
             says_closed = bool(closed_prose) and not reopened_prose
             says_reopened = bool(reopened_prose) and not closed_prose
@@ -1012,8 +1044,8 @@ def classify_signal_against_official(
                     )
 
         # 2. Explicit closed-lost / closed-won stage prose.
-        lost_match = _LOST_STAGE_RE.search(text)
-        won_match = _WON_STAGE_RE.search(text)
+        lost_match = _first_unnegated_match(_LOST_STAGE_RE, text)
+        won_match = _first_unnegated_match(_WON_STAGE_RE, text)
         if lost_match or won_match:
             target = "lost" if lost_match else "won"
             matched = (lost_match or won_match).group(0)
@@ -1140,7 +1172,11 @@ def classify_signal_against_official(
             cue_hints: list[tuple[str, str]] = []
             for idx, match in enumerate(date_cues):
                 cue_text = match.group(0).lower()
-                cue_kind = "close" if "close" in cue_text else "renewal"
+                cue_kind = (
+                    "close"
+                    if "close" in cue_text or cue_text.startswith("clos")
+                    else "renewal"
+                )
                 next_start = (
                     date_cues[idx + 1].start()
                     if idx + 1 < len(date_cues) else len(text)
@@ -1149,8 +1185,14 @@ def classify_signal_against_official(
                 # Stop at a clause boundary so a later clause's date is not
                 # attributed to this cue.
                 window = re.split(
-                    r"(?:[;\n]|\.\s)", window, maxsplit=1
+                    r"(?:[;\n]|\.\s|\bbut\b|\bhowever\b)", window, maxsplit=1
                 )[0]
+                neg = _NEGATION_RE.search(window)
+                date_token = _DATE_TOKEN_START_RE.search(window)
+                if neg is not None and (
+                    date_token is None or neg.start() < date_token.start()
+                ):
+                    continue
                 hint = normalize_period_hint(window)
                 if hint:
                     cue_hints.append((cue_kind, hint))
