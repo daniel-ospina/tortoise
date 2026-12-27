@@ -576,6 +576,89 @@ def in_write_grace(created_at: Any, now: datetime | None = None, *,
     return age_s < grace_s
 
 
+#: #17485 — THE CACHE'S OWN ADMISSION WINDOW: the keys written through this
+#: process inside the grace window. ⛔ It is a SERVER-OWNED record, never a node
+#: property: `createdAt`/`ingestedAt` are caller-writable through the update
+#: doors, so a node stamp could be refreshed every window and the node pinned for
+#: ever. Bounded in size and pruned by age (window-local cache state, the same
+#: notion W-TinyLFU's admission window keeps).
+_ADMISSION_LOCK = threading.Lock()
+_ADMISSION_RECENT: dict[tuple[str, str], float] = {}
+ADMISSION_MAX_KEYS = 50_000
+
+
+def note_recent_write(label: Any, key: Any) -> None:
+    """Record that *key* of *label* was just written (the admission window)."""
+    if not isinstance(key, str) or not key:
+        return
+    family = _family(label)
+    if not family:
+        return
+    now = time.monotonic()
+    with _ADMISSION_LOCK:
+        if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
+            cutoff = now - max(DEFAULT_WRITE_GRACE_S, 60.0) * 2
+            for stale in [k for k, t in _ADMISSION_RECENT.items() if t < cutoff]:
+                _ADMISSION_RECENT.pop(stale, None)
+            if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
+                _ADMISSION_RECENT.clear()
+        _ADMISSION_RECENT[(family, key)] = now
+
+
+#: creation event type -> (eviction label family, key extractor name)
+_CREATION_EVENT_LABELS: Mapping[str, tuple[str, str]] = {
+    "PointAdded": ("Point", "id"),
+    "OperatorAdded": ("Point", "id"),
+    "ObjectRegistered": ("Object", "id"),
+    "SubjectRegistered": ("Subject", "id"),
+    "EventRecorded": ("Event", "id"),
+    "SourceCreated": ("Source", "url"),
+    "DocumentCreated": ("Source", "url"),
+    "SourceVersioned": ("Source", "url"),
+}
+
+
+def note_event_write(event: Mapping[str, Any]) -> None:
+    """Feed the admission window from a folded creation event (#17485).
+
+    Called from the projection's write funnel, so the window is server-owned:
+    no node property and no caller payload can extend it.
+    """
+    if not isinstance(event, Mapping):
+        return
+    mapped = _CREATION_EVENT_LABELS.get(str(event.get("type") or ""))
+    if mapped is None:
+        return
+    label, how = mapped
+    point = event.get("point")
+    key: Any = None
+    if isinstance(point, Mapping):
+        key = point.get("id") if how == "id" else (point.get("url") or point.get("id"))
+    if not key and how == "url":
+        key = event.get("url") or event.get("id")
+    if not key and how == "id":
+        key = event.get("id") or event.get("eventId")
+    if isinstance(key, str) and key:
+        note_recent_write(label, key)
+
+
+def recent_write_keys(window_s: float, *, now: float | None = None) -> set[
+        tuple[str, str]]:
+    """The ``(family, key)`` pairs inside the admission window right now."""
+    if window_s is None or window_s <= 0:
+        return set()
+    reference = time.monotonic() if now is None else float(now)
+    cutoff = reference - float(window_s)
+    with _ADMISSION_LOCK:
+        return {k for k, t in _ADMISSION_RECENT.items() if t >= cutoff}
+
+
+def reset_write_admission_for_tests() -> None:
+    """Clear the admission window (tests only)."""
+    with _ADMISSION_LOCK:
+        _ADMISSION_RECENT.clear()
+
+
 def rank(folded: LedgerFold, *, now: datetime | None = None,
          half_life_days: float = HALF_LIFE_DAYS,
          tenant: str | None = None,
@@ -710,6 +793,9 @@ class MakeRoomReport:
     skipped_unclassified: int = 0
     #: #17485 — ranked keys held by the bounded write-admission window.
     grace_held: int = 0
+    #: #17485 — candidates the selector chose in this pass (0 = none outside
+    #: the window, which is the only case the scan cursor may skip the page).
+    selected: int = 0
     passes: int = 0
     compacted_fulltext_labels: list[str] = field(default_factory=list)
     reason: str | None = None
@@ -738,6 +824,7 @@ class MakeRoomReport:
             "considered": self.considered,
             "skipped_unclassified": self.skipped_unclassified,
             "grace_held": self.grace_held,
+            "selected": self.selected,
             "passes": self.passes,
             "compacted_fulltext_labels": list(self.compacted_fulltext_labels),
             "reason": self.reason,
@@ -1489,6 +1576,7 @@ def make_room(
                         "working set, already attempted, or pinned")
                 break
             report.passes = pass_no
+            report.selected += len(chosen)
             # Each statement binds a single property, n.{key_prop} = r.key.
             # The executor's contract stays one key property per call; the caller
             # supplies it per label.
@@ -1919,18 +2007,17 @@ def _scan_label(
     *,
     deadline: float | None = None,
     chunk_size: int = SCAN_PAGE_CHUNK,
-) -> tuple[list[tuple[str, tuple[Any, ...], str | None]], int, bool]:
-    """A BOUNDED read of resident keys + kind candidates + creation stamp for ONE label.
+) -> tuple[list[tuple[str, tuple[Any, ...]]], int, bool]:
+    """A BOUNDED read of resident keys + kind candidates for ONE label.
 
     ⛔ ``label`` is the graph's REAL label; ``key_prop_for`` resolves the label's
     own identity property, because reading one property and deleting on another
     is the two halves of the identity disagreeing. The kind candidates feed the
     altitude multiplier (`#16668`) — read from the node's own properties, never
-    persisted as an altitude column. The creation stamp (`createdAt`, the write
-    door's own UTC create stamp) feeds the bounded admission window (#17485).
-    ALL candidates travel in one pair list so a null never truncates the page,
-    and the caller resolves them in order with the label's SKOS scheme
-    (`genreConceptId`, `documentKind`, `kindConceptId`, label-specific raw kind).
+    persisted as an altitude column. ALL candidates travel in one pair list so
+    a null never truncates the page, and the caller resolves them in order with
+    the label's SKOS scheme (`genreConceptId`, `documentKind`, `kindConceptId`,
+    label-specific raw kind).
 
     A fake/older reply carrying only the key column is accepted: kinds default
     to ``()`` (altitude booster 1.0), so existing callers stay valid.
@@ -1964,7 +2051,7 @@ def _scan_label(
         cleaned = raw.strip()
         return cleaned or None
 
-    entries: list[tuple[str, tuple[Any, ...], str | None]] = []
+    entries: list[tuple[str, tuple[Any, ...]]] = []
     scanned = 0
     exhausted = False
     while scanned < target:
@@ -1983,14 +2070,7 @@ def _scan_label(
             f"WITH n SKIP $start LIMIT $limit "
             f"RETURN collect([n.{quoted_prop}, n.genreConceptId, n.documentKind, "
             f"n.kindConceptId, coalesce(n.objectKind, n.subjectKind, n.pointKind, "
-            f"n.eventKind, n.sourceKind), "
-            # #17485 — the node's own create stamp: Points/Objects/Subjects carry
-            # `createdAt`, a document Source carries `ingestedAt` (its WRITE
-            # instant, which must win: an ingested document can carry its
-            # publication date in `createdAt`), an Event (a decision) carries
-            # `startedAt`. Absent everywhere -> no stamp -> the bounded admission
-            # window does not hold it (fail-safe).
-            f"coalesce(n.ingestedAt, n.createdAt, n.startedAt)])",
+            f"n.eventKind, n.sourceKind)])",
             {"start": cursor, "limit": step},
         )
         rows = getattr(result, "result_set", None) or []
@@ -2008,12 +2088,10 @@ def _scan_label(
             else None
         )
         for index, item in enumerate(page):
-            created: str | None = None
             if isinstance(item, (list, tuple)):
                 value = item[0] if item else None
                 # Candidate list: genreConceptId, documentKind, kindConceptId, raw.
                 raw_kinds = tuple(item[1:5]) if len(item) > 1 else ()
-                created = _text(item[5]) if len(item) > 5 else None
             else:
                 value = item
                 legacy = (
@@ -2035,8 +2113,7 @@ def _scan_label(
             if not isinstance(value, str) or not value:
                 continue
             # Preserve positions (None included): the resolver maps index to scheme.
-            entries.append((
-                value, tuple(_text(raw) for raw in raw_kinds), created))
+            entries.append((value, tuple(_text(raw) for raw in raw_kinds)))
         scanned += len(page)
         if len(page) < step:
             # A short page is the tail of the label, so the cursor resets. An
@@ -2070,6 +2147,7 @@ def rank_from_usage_signal(
     scan_deadline: float | None = None,
     scan_offsets: dict[str, int] | None = None,
     registry: Any = None,
+    write_grace_s: float = 0.0,
 ) -> list[ScoredKey]:
     """Rank the RESIDENT keys of *graph* by the sanctioned usage signal.
 
@@ -2176,6 +2254,10 @@ def rank_from_usage_signal(
     scored: list[ScoredKey] = []
     remaining = int(scan_limit)
     offsets = {} if scan_offsets is None else scan_offsets.copy()
+    # #17485 — the admission window comes from the server-owned registry, never
+    # from a node property (which the update doors let a caller rewrite).
+    grace_pairs = recent_write_keys(write_grace_s)
+    grace_stamp = datetime.now(UTC).isoformat() if grace_pairs else None
     altitude_registry = registry
     altitude_registry_resolved = registry is not None
     scan_stop = scan_deadline if scan_deadline is not None else deadline
@@ -2215,7 +2297,7 @@ def rank_from_usage_signal(
             family = _family(label)
             boost, classified = booster_for(family)
             scored_before = len(scored)
-            for key, raw_kind, created_at in page_entries:
+            for key, raw_kind in page_entries:
                 # Scoring a fetched page (heat + altitude resolution) is part of
                 # the bounded rank phase too: a slow host must not spend the
                 # eviction reserve here after the scan sub-deadline passed.
@@ -2253,10 +2335,10 @@ def rank_from_usage_signal(
                     # is the ranking contract's (a recency stamp), not a claim
                     # about which artifact produced it.
                     last_read_at=last,
-                    # #17485: the node's own create stamp (never the ledger,
-                    # which is a measurement and not a product input). Feeds the
-                    # bounded admission window only — never the score.
-                    first_written_at=created_at,
+                    # #17485: in the server-owned admission window -> a fresh
+                    # stamp, so `in_write_grace` holds it. Never the score.
+                    first_written_at=(grace_stamp
+                                      if (family, key) in grace_pairs else None),
                     read_count=int(getattr(entry, "serve_count", 0) or 0),
                 ))
             if expired:
@@ -3294,7 +3376,7 @@ def _run_production_pass(
         ranked = rank_from_usage_signal(
             handle, usage, tenant=org_id, scan_limit=5000 // len(names),
             deadline=rank_deadline, scan_deadline=scan_deadline,
-            scan_offsets=next_pages)
+            scan_offsets=next_pages, write_grace_s=write_grace_seconds())
         if not ranked:
             # A successful page may contain only malformed keys. A refused
             # ranking or a failed scan publishes no new offsets.
@@ -3366,7 +3448,7 @@ def _run_production_pass(
             # because the scan positions may have shifted.
             _NEXT_CANDIDATE.pop(key, None)
             if not report.removed:
-                if report.grace_held and report.examined == 0:
+                if report.grace_held and not report.selected:
                     # #17485 — every cold candidate in this scan window is inside
                     # the write-admission window. Advance the resident-scan cursor
                     # so an aged cold key on a later page stays reachable instead

@@ -15368,6 +15368,22 @@ def _merge_cache_fold_disclosure(out: dict, disclosure: dict) -> dict:
     return {**out, **disclosure}
 
 
+def _note_written(label: str, key: object) -> None:
+    """Feed the cache's ADMISSION WINDOW (#17485) — never fails a write.
+
+    The registration is server-owned (kept by `projection_eviction`), so it
+    cannot be extended by a caller-editable node property.
+    """
+    try:
+        from .projection_eviction import note_recent_write
+    except Exception:  # noqa: BLE001, RUF100
+        return
+    try:
+        note_recent_write(label, key)
+    except Exception:  # noqa: BLE001, RUF100
+        return
+
+
 def _cache_fold_disclosure_payload() -> dict:
     """#17485 — LOUD residency disclosure for a write whose cache fold was SKIPPED.
 
@@ -27649,7 +27665,9 @@ class TortoiseSDK:
                 _extra["source_change_notices"] = _source_change_notices
             if _repaired_from_record:
                 _extra["folded_into"] = pid
+            _note_written("Point", pid)
             return _with_end_receipt({**_snapshot, **_extra}, _end_receipt)
+        _note_written("Point", pid)
         return _with_end_receipt(_snapshot, _end_receipt)
     # ── Resolution helper (Issue #52) ──
 
@@ -41079,6 +41097,7 @@ class TortoiseSDK:
             if _record_committed is True:
                 self._mark_cache_skipped_write()
             raise
+        _note_written("Point", pid)
         # Dreaming (#85): new edges change propagation — mark all inputs dirty.
         if not _skip_mark_dirty:
             self._mark_dirty(inputs)
@@ -90147,6 +90166,10 @@ class TortoiseSDK:
                     _initial_doc_guard_url=_initial_doc_guard_url,
                     _initial_doc_guard_metered=_initial_doc_guard_metered,
                 )
+                _note_written(
+                    "Source",
+                    (result.get("url") or result.get("id"))
+                    if isinstance(result, dict) else url)
             _src_eff_denial = (
                 _src_denial if _src_denial is not None
                 else _published_cache_fold_denial()

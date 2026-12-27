@@ -64,14 +64,20 @@ def _usage(*served: tuple[str, str]) -> UsageReading:
         unresolved_skips=0, offset=0, replayed=False, stale=False)
 
 
+@pytest.fixture(autouse=True)
+def _clean_admission_window():
+    pe.reset_write_admission_for_tests()
+    yield
+    pe.reset_write_admission_for_tests()
+
+
 class _Graph:
-    """A resident graph with a creation stamp per key (the scan's own column)."""
+    """A resident graph of Point keys, answering the eviction scan/deletes."""
 
     name = ORG
 
-    def __init__(self, nodes: dict[str, str | None]) -> None:
-        # key -> createdAt (None = no stamp, legacy node)
-        self.nodes = dict(nodes)
+    def __init__(self, nodes: dict[str, object] | list[str] | set[str]) -> None:
+        self.nodes = dict.fromkeys(nodes, None)
         self.deleted: list[str] = []
         self.meta: dict[str, object] = {}
 
@@ -139,35 +145,31 @@ class _Graph:
             start = int(params.get("start", 0))
             page = keys[start:start + int(params["limit"])]
             _R.result_set = [[[
-                [k, None, None, None, None, self.nodes[k]] for k in page
+                [k, None, None, None, None] for k in page
             ]]]
             return _R()
         return _R()
 
 
-def _rank(graph: _Graph) -> list:
+def _rank(graph: _Graph, write_grace_s: float = 0.0) -> list:
     return rank_from_usage_signal(
-        graph, _usage(("Point", "hot")), tenant=ORG, scan_limit=500)
+        graph, _usage(("Point", "hot")), tenant=ORG, scan_limit=500,
+        write_grace_s=write_grace_s)
 
 
 def test_a_just_written_node_is_held_while_aged_cold_nodes_leave():
     """The acceptance property: a 101 %-cap sweep evicts aged cold nodes only."""
-    graph = _Graph({
-        # aged, never served — the population that MUST leave
-        "old-1": _ago(200), "old-2": _ago(120), "old-3": _ago(90),
-        # served one minute ago — the working set
-        "hot": _ago(90),
-        # written in this session, never served: creation stamps = NOW
-        "vp": NOW.isoformat(), "goal": NOW.isoformat(),
-        "decision": NOW.isoformat(), "opt-a": NOW.isoformat(),
-        "opt-b": NOW.isoformat(),
-    })
+    graph = _Graph(["old-1", "old-2", "old-3", "hot",
+                    "vp", "goal", "decision", "opt-a", "opt-b"])
+    # The cache's own admission window: the five just-written keys.
+    for fresh in ("vp", "goal", "decision", "opt-a", "opt-b"):
+        pe.note_recent_write("Point", fresh)
     before = graph.reading().total_mb  # 9 nodes * 10 MB = 90 MB
     report = make_room(
         graph, target_mb=before - 3 * MB_PER_NODE,
         measure=graph.reading,
         record_probe=lambda c: True,
-        ranked=_rank(graph), now=NOW,
+        ranked=_rank(graph, write_grace_s=DEFAULT_WRITE_GRACE_S),
         hot_floor=pe.PRODUCTION_HOT_FLOOR,
         batch=10, max_passes=4,
         write_grace_s=DEFAULT_WRITE_GRACE_S,
@@ -178,6 +180,22 @@ def test_a_just_written_node_is_held_while_aged_cold_nodes_leave():
     for fresh in ("vp", "goal", "decision", "opt-a", "opt-b", "hot"):
         assert fresh in graph.nodes, f"{fresh} must survive its write session"
     assert report.grace_held == 5, report.as_dict()
+
+
+def test_the_admission_window_is_server_owned_not_a_node_property():
+    """A `createdAt` on the node cannot put it in the window (#17485).
+
+    The update doors let a caller rewrite `createdAt`/`ingestedAt`; the window
+    is the cache's own record, so only a server write enters it.
+    """
+    graph = _Graph(["touched"])
+    ranked = _rank(graph, write_grace_s=DEFAULT_WRITE_GRACE_S)
+    assert [c.key for c in ranked] == ["touched"]
+    assert ranked[0].first_written_at is None
+
+    pe.note_recent_write("Point", "touched")
+    ranked = _rank(graph, write_grace_s=DEFAULT_WRITE_GRACE_S)
+    assert ranked[0].first_written_at is not None
 
 
 def test_the_admission_window_expires_so_aged_nodes_still_leave():
@@ -196,7 +214,7 @@ def test_the_admission_window_expires_so_aged_nodes_still_leave():
                       first_written_at=created.isoformat())
     aged = ScoredKey(label="point", key="aged", score=0.01, heat=0.0,
                      booster=1.0, classified=True,
-                     first_written_at=_ago(120))
+                     first_written_at=None)
     assert [c.key for c in select([aged, fresh], batch=10,
                                   write_grace_s=3600, now=NOW)] == ["aged"]
     assert {c.key for c in select([aged, fresh], batch=10,
@@ -220,10 +238,12 @@ def test_the_window_is_read_from_the_env_and_can_be_disabled(monkeypatch):
 
 
 def test_select_reports_a_window_hold_not_a_pass_bound(monkeypatch):
-    graph = _Graph({"fresh": NOW.isoformat()})
+    graph = _Graph(["fresh"])
+    pe.note_recent_write("Point", "fresh")
     report = make_room(
         graph, target_mb=0.0, measure=graph.reading,
-        record_probe=lambda c: True, ranked=_rank(graph), now=NOW,
+        record_probe=lambda c: True,
+        ranked=_rank(graph, write_grace_s=1800.0),
         hot_floor=pe.PRODUCTION_HOT_FLOOR, batch=10, max_passes=2,
         write_grace_s=1800.0, dry_run=False)
     assert graph.deleted == []
@@ -236,7 +256,7 @@ def test_a_spent_deadline_reports_its_deletions_instead_of_raising():
     The pass had already deleted nodes and the gate was never told to re-read
     its meter, so the write stayed denied. It must come back as a report.
     """
-    graph = _Graph({"cold-a": _ago(100), "cold-b": _ago(90)})
+    graph = _Graph(["cold-a", "cold-b"])
     refreshed: list[bool] = []
 
     class _Probe:
@@ -350,6 +370,14 @@ def test_a_sweep_at_the_cap_keeps_the_active_decision_session_usable(embedded_sd
 
     sdk = embedded_sdk
     now = datetime.now(UTC)
+    # Aged cold nodes are written first, then the server-owned admission window
+    # is cleared to simulate their having been written long ago; the active
+    # session's writes below enter the window.
+    aged_iso = (now - timedelta(days=200)).isoformat()
+    aged = [sdk._create_point("statement", f"Aged cold {i}",
+                              createdAt=aged_iso)["id"] for i in range(8)]
+    pe.reset_write_admission_for_tests()
+
     vp = sdk.create_entity("object", "Value Proposition 17485")["node"]["id"]
     goal = sdk.create_entity("object", "Delivery Goal 17485")["node"]["id"]
     decision = sdk.create_entity(
@@ -364,10 +392,6 @@ def test_a_sweep_at_the_cap_keeps_the_active_decision_session_usable(embedded_sd
     assert sdk._choice_set_write(
         operation="add", word="mutuallyExclusive", source=decision,
         members=opts)["ok"]
-
-    aged_iso = (now - timedelta(days=200)).isoformat()
-    aged = [sdk._create_point("statement", f"Aged cold {i}",
-                              createdAt=aged_iso)["id"] for i in range(8)]
 
     graph = sdk._get_proj().g
 
@@ -387,7 +411,8 @@ def test_a_sweep_at_the_cap_keeps_the_active_decision_session_usable(embedded_sd
         graph, target_mb=before - (len(aged) - 1) * MB_PER_NODE, measure=measure,
         record_probe=lambda c: True,
         ranked=rank_from_usage_signal(graph, _usage(("Point", "served-hot")),
-                                      tenant=ORG, scan_limit=500),
+                                      tenant=ORG, scan_limit=500,
+                                      write_grace_s=DEFAULT_WRITE_GRACE_S),
         hot_floor=pe.PRODUCTION_HOT_FLOOR, batch=20, max_passes=4,
         write_grace_s=DEFAULT_WRITE_GRACE_S, dry_run=False)
 
@@ -598,7 +623,7 @@ def test_a_composite_door_discloses_a_nested_skipped_fold(embedded_sdk):
 
 def test_a_backend_timeout_is_not_reported_as_budget_exhaustion():
     """Only the eviction deadline class is a "wall-time budget" report."""
-    graph = _Graph({"cold-a": _ago(100), "cold-b": _ago(90)})
+    graph = _Graph(["cold-a", "cold-b"])
     calls = {"n": 0}
 
     def measure():
