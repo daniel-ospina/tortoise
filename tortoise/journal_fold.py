@@ -209,6 +209,7 @@ class EndpointLookup:
     alias_value: str | None = None
     raw: str | None = None
     pin: str | None = None
+    legacy_fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -710,6 +711,7 @@ class JournalFoldState:
             alias_value=al_val,
             raw=raw_id,
             pin=pin,
+            legacy_fallback=(props is None and pin is None),
         )
 
     def to_snapshot(self) -> dict:
@@ -1432,6 +1434,8 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                 "rel": rel_str, "src": src_key, "tgt": tgt_key,
                 "src_label": src_lbl, "tgt_label": tgt_lbl, "idx": idx,
             }, ev)
+            state.edges[key]["raw_src"] = src
+            state.edges[key]["raw_tgt"] = tgt
             record_at_terminal = bool(src_lbl == "Point" and src_key in state.point_succ)
             if record_at_terminal:
                 state.replayed_at_terminal.add((src_key, norm_rel, (tgt_lbl, tgt_key)))

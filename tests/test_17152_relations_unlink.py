@@ -881,7 +881,9 @@ def test_17152_r3_typed_updates_alias_cleanup_repoint_and_mutation_coverage(tmp_
         monkeypatch.setattr(ph_sdk, "_has_unprojected_jsonl_writes", lambda: True)
         assert ph_sdk._journal_truth_snapshot()["edges"] == []
         ph_sdk._get_proj().rebuild_all(str(ph_dir), confirm_destructive=True)
-        assert ph_sdk._get_proj().g.ro_query("MATCH ()-[r:aboutAction]->() RETURN count(r)").result_set[0][0] == 0
+        assert ph_sdk._get_proj().g.ro_query(
+            "MATCH ()-[r:ownedBy|aboutAction]->() RETURN count(r)"
+        ).result_set[0][0] == 0
     finally:
         ph_sdk.close()
 

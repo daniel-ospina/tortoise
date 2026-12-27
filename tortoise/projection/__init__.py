@@ -22251,9 +22251,11 @@ class FalkorProjection(
                 if ep is None:
                     return None
                 lbls = (
-                    (ep.label,)
-                    if ep.label in allowed_edge_lbls
-                    else allowed_edge_lbls
+                    allowed_edge_lbls
+                    if ep.legacy_fallback
+                    else ((ep.label,)
+                          if ep.label in allowed_edge_lbls
+                          else allowed_edge_lbls)
                 )
                 id_gids: set[int] = set()
                 id_vals: list[str] = []
@@ -22282,17 +22284,31 @@ class FalkorProjection(
                     return next(iter(id_gids))
                 alias_gids: set[int] = set()
                 if ep.alias_field and ep.alias_value:
-                    for _lbl in lbls:
-                        if alias_prop_by_label.get(_lbl) != ep.alias_field:
-                            continue
-                        rows = self.g.query(
-                            f"MATCH (p:{_lbl} {{{ep.alias_field}:$v}}) "
-                            "RETURN ID(p) LIMIT 2",
-                            params={"v": ep.alias_value},
-                        ).result_set
-                        for r in rows or ():
-                            if r and r[0] is not None:
-                                alias_gids.add(int(r[0]))
+                    _alias_queries = (
+                        (_lbl, ep.alias_field) for _lbl in lbls
+                        if alias_prop_by_label.get(_lbl) == ep.alias_field
+                    )
+                elif ep.legacy_fallback:
+                    _alias_queries = (
+                        (_lbl, _prop)
+                        for _lbl, _prop in (
+                            ("Event", "eventId"),
+                            ("Subject", "url"),
+                            ("Source", "url"),
+                        )
+                    )
+                else:
+                    _alias_queries = ()
+                _alias_val = ep.alias_value or ep.id_value or ep.key
+                for _lbl, _aprop in _alias_queries:
+                    rows = self.g.query(
+                        f"MATCH (p:{_lbl} {{{_aprop}:$v}}) "
+                        "RETURN ID(p) LIMIT 2",
+                        params={"v": _alias_val},
+                    ).result_set
+                    for r in rows or ():
+                        if r and r[0] is not None:
+                            alias_gids.add(int(r[0]))
                 if len(alias_gids) > 1:
                     logger.warning(
                         "rebuild: ambiguous direct edge alias %r skipped",

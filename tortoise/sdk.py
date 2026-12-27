@@ -21517,11 +21517,16 @@ class TortoiseSDK:
                      else alias_targets.get(tgt_id, ()))
         for ed in snap.get("edges") or ():
             ed_rel = "access" if ed.get("rel") == "uses" else ed.get("rel")
-            if (ed_rel == _want_rel
-                    and ((ed.get("src_label"), ed.get("src")) in src_typed
-                         or (not src_resolved and ed.get("src") == src_id))
-                    and ((ed.get("tgt_label"), ed.get("tgt")) in tgt_typed
-                         or (not tgt_resolved and ed.get("tgt") == tgt_id))):
+            if ed_rel != _want_rel:
+                continue
+            if (
+                (ed.get("raw_src") == src_id
+                 or (ed.get("src_label"), ed.get("src")) in src_typed
+                 or (not src_resolved and ed.get("src") == src_id))
+                and (ed.get("raw_tgt") == tgt_id
+                     or (ed.get("tgt_label"), ed.get("tgt")) in tgt_typed
+                     or (not tgt_resolved and ed.get("tgt") == tgt_id))
+            ):
                 return True
         return False
 
@@ -21623,6 +21628,8 @@ class TortoiseSDK:
                     continue
                 for tkey in targets or ():
                     out.setdefault(tkey, set()).add(tok)
+        for tkey in list(out):
+            out[tkey].add(tkey[1])
         return out
 
     def _record_decision_lookup(self, decision: str) -> dict | None:
