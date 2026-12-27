@@ -15452,10 +15452,10 @@ def _raise_cache_fold_quota_exceeded(denial) -> None:
     unaddressable endpoint): skipping the cache there would drop the write
     while reporting success, which #13829 forbids.
     """
-    from .quota import QuotaExceededError, with_limit_contact
+    from .quota import limit_refusal
 
-    raise QuotaExceededError(
-        with_limit_contact(denial.detail),
+    raise limit_refusal(
+        denial.detail,
         resource=denial.dimension,
         used=(int(denial.used)
               if float(denial.used).is_integer()
@@ -27322,9 +27322,9 @@ class TortoiseSDK:
         # COMPARED so `quota_refusal_payload`'s shape and the prose are the same
         # ones the protective arm produces (`_safe` -> `ERR_QUOTA`).
         if _cache_denial is not None and _record_committed is not True:
-            from .quota import QuotaExceededError, with_limit_contact
-            raise QuotaExceededError(
-                with_limit_contact(_cache_denial.detail),
+            from .quota import limit_refusal
+            raise limit_refusal(
+                _cache_denial.detail,
                 resource=_cache_denial.dimension,
                 used=(int(_cache_denial.used)
                       if float(_cache_denial.used).is_integer()
@@ -74767,9 +74767,10 @@ class TortoiseSDK:
                 params={"tid": org_id},
             ).result_set[0][0]
             if count >= max_users:
-                from tortoise.quota import with_limit_contact  # #5425
-                raise ControlPlaneError(with_limit_contact(
-                    f"Team at max users ({max_users}). Upgrade to add more."))
+                from tortoise.quota import limit_refusal  # #7711
+                raise ControlPlaneError(str(limit_refusal(
+                    f"Team at max users ({max_users}). Upgrade to add more.",
+                    resource="users")))
 
         mid = ulid()
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
@@ -75415,11 +75416,12 @@ class TortoiseSDK:
             # A private HTTP-layer exception must never escape a public SDK method as
             # itself; a cap refusal is a control-plane answer, in the same class the
             # registry arm raises when the org is missing.
-            from tortoise.quota import with_limit_contact  # #5425
-            raise ControlPlaneError(with_limit_contact(
+            from tortoise.quota import limit_refusal  # #7711
+            raise ControlPlaneError(str(limit_refusal(
                 f"Team {org_id!r} is at its API-key cap (max_api_keys), so nothing was "
                 "minted. Rotate: mint the replacement first, then revoke the old "
-                "credential (row 36) — revoking frees the slot.")) from exc
+                "credential (row 36) — revoking frees the slot.",
+                resource="api_keys"))) from exc
         return {
             "id": minted["id"],
             "key_prefix": minted["key_prefix"],
