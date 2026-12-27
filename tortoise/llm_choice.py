@@ -853,13 +853,17 @@ def _confirm_user(text: str, labels: Sequence[str], proposed: str) -> str:
     — a confirmation that says something else, or nothing, replaces or voids it.
     """
     untrusted = frame_untrusted("STATEMENTS", str(text))
-    return ("Labels: " + ", ".join(labels) + "\n\n" + untrusted
-            + f"\n\nThe fast pass proposed `{proposed}`. Confirm or correct it.\n"
+    labels_block = frame_untrusted(
+        "OFFERED-LABELS", "\n".join(str(label) for label in labels))
+    proposed_block = frame_untrusted("PROPOSED-LABEL", str(proposed))
+    return (labels_block + "\n\n" + untrusted + "\n\n" + proposed_block
+            + "\n\nThe fast pass proposed the label in the PROPOSED-LABEL "
+            "block above. Confirm or correct it.\n"
             "Answer in exactly four lines:\n"
             "REASON: <one short sentence>\n"
             "NEWER: <A, B, or NONE>\n"
             "KIND: <explicit_reversal, implicit_contradiction, or none>\n"
-            "LABEL: <one label from the list>")
+            "LABEL: <one label from the OFFERED-LABELS block>")
 
 
 def _note_confirm_outcome(
@@ -1298,8 +1302,11 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
         # A one-element choice is not a choice; the caller already has the answer.
         return None
     untrusted = frame_untrusted("STATEMENTS", str(text))
-    user = ("Labels: " + ", ".join(labels) + "\n\n" + untrusted
-            + "\n\nAnswer with exactly one label from the list, and nothing else.")
+    labels_block = frame_untrusted(
+        "OFFERED-LABELS", "\n".join(str(label) for label in labels))
+    user = (labels_block + "\n\n" + untrusted
+            + "\n\nAnswer with exactly one label from the OFFERED-LABELS "
+              "block, and nothing else.")
     nli = is_nli_choice(labels)
     shape = str(item_id or "").split(":", 1)[0]
     grounded_choice = not nli and shape in _CHOICE_SHAPES

@@ -16800,6 +16800,27 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
     for row in rows or ():
         if len(row) >= 2 and isinstance(row[0], str) and isinstance(row[1], dict):
             by_id[row[0]] = dict(row[1])
+    def _search_terms(text: str) -> set[str] | None:
+        terms = {
+            t.casefold()
+            for t in _re.findall(r"[^\W_]+", text, flags=_re.UNICODE)
+            if t
+        }
+        try:
+            from .sparse import or_query_terms as _or_query_terms
+            _oq, _ = _or_query_terms(text, keep_numeric=True)
+            terms.update(
+                str(t).casefold() for t in (_oq or ()) if t
+            )
+        except Exception:
+            return None
+        return terms
+
+    expanded_query = _search_terms(query_text)
+    if expanded_query is None:
+        # Tokenization failure must fail closed, not degrade to regex-only
+        # comparison (which misses hidden identifier composites) (#17495).
+        return []
     out: list[str] = []
     for eid in clean_ids:
         props = by_id.get(eid)
@@ -16811,6 +16832,8 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
         visible_text = " ".join(str(x) for x in (
             props.get("name") or "",
             props.get("canonical_name") or "",
+            props.get("content") or "",
+            props.get("title") or "",
             *(aliases if isinstance(aliases, list) else []),
         )).casefold()
         raw_aliases = props.get("aliases")
@@ -16828,31 +16851,12 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
             if q_raw and q_raw in visible_text:
                 out.append(eid)
             continue
-        # Fail closed on any query token that occurs only in hidden alias text
-        # (including non-Latin tokens mixed with ASCII). Compare TOKENS, not
-        # substrings: a hidden alias token that is a substring of a visible word
-        # (e.g. "nation" inside "international") must not authorize a hit.
-        def _search_terms(text: str) -> set[str]:
-            terms = {
-                t.casefold()
-                for t in _re.findall(r"[^\W_]+", text, flags=_re.UNICODE)
-                if t
-            }
-            try:
-                from .sparse import or_query_terms as _or_query_terms
-                _oq, _ = _or_query_terms(text, keep_numeric=True)
-                terms.update(
-                    str(t).casefold() for t in (_oq or ()) if t
-                )
-            except Exception:
-                pass
-            return terms
-
         visible_tokens = _search_terms(visible_text)
         full_tokens = _search_terms(full_alias_text)
+        if visible_tokens is None or full_tokens is None:
+            continue
         hidden_tokens = full_tokens - visible_tokens
-        query_tokens = set(tokens) | _search_terms(query_text)
-        if any(t in hidden_tokens for t in query_tokens):
+        if any(t in hidden_tokens for t in expanded_query):
             continue
         out.append(eid)
     return out
@@ -70090,6 +70094,10 @@ class TortoiseSDK:
                                 ]
                     except Exception:
                         result_ids = []
+                if result_ids and query:
+                    result_ids = _filter_scoped_entity_search_ids(
+                        graph, "Point", result_ids, query, _vis_ids,
+                    )
             elif entity_type in ("object", "subject"):
                 result_ids = [
                     cid for cid in result_ids
