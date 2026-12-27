@@ -6544,6 +6544,12 @@ surfaces:
   # (the #1349/#2938 silent-drop class). Registered in `core` rather than a
   # narrower surface on purpose: there is no source path for "the schedule".
   - test_prod_csp_monitor.py
+  # #4377: the external integration monitors (`.github/workflows/external-monitors.yml`
+  # + `.github/scripts/external-monitors.py`) are only observable on a schedule, so
+  # the subject under test is the WORKFLOW wiring plus the stdlib probe script.
+  # Both select `core`: a `.github`-only diff falls through to the full matrix, and
+  # a `tests/`-only diff to this file needs this row (the #4762 registration shape).
+  - test_external_monitors.py
   # #7856: half this file's subject is the `goalState` declaration in
   # `tortoise/projection/entities.py` (`_POINT_DECLARED_PROPS` — it suppresses
   # the replay passthrough's false drift warning). An `entities.py`-only change
@@ -18466,6 +18472,9 @@ durations:
   # no model call). `tools/ci_timing.py --refresh-durations` replaces it from
   # the first push-to-main junit sweep. No local seconds or case count quoted.
   test_17072_sense_making_decisions_timeout.py: 2.0
+  test_external_monitors.py: 2.0  # new in #4377, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_reap_local_test_graphs.py: 2.0  # new in #17469, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_memory_injection_feedback_17224.py: 2.0  # new in #17266, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge

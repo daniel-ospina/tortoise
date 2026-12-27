@@ -3246,15 +3246,16 @@ on a `*/5 * * * *` cron **intent** (measured delivery is ~15 min; see §7.5a).
   `*/30`) + `.github/scripts/availability-liveness.sh`, harness `bash .github/scripts/availability-liveness.test.sh`
   (the `Availability pager liveness check (#4573)` step of the same CI job). It is a separate workflow on purpose — see §7.8a.
 
-**Three production targets (#3628, #10892).** The watchdog drives THREE
-surfaces, as three steps of the same job: the Fly API probe (§7.1a), the
-Cloudflare Pages auth surface probe (§7.1b) and the served-request liveness
-probe (§7.1c). They alert **independently** (each step runs even if another
+**Four production targets (#3628, #10892, #4377).** The watchdog drives FOUR
+surfaces, as four steps of the same job: the Fly API probe (§7.1a), the
+Cloudflare Pages auth surface probe (§7.1b), the served-request liveness
+probe (§7.1c) and the readiness probe (§7.1d). They alert **independently** (each step runs even if another
 failed) and each files its **own** incident, keyed by its own host label — no
 two share an issue. Only the Fly API target is restartable; the auth target is
 **hard-disarmed** from the restart leg because it has no Fly machine (§7.4), and
-the liveness target is hard-disarmed because it IS that machine — a second
-restart arm would spend `MAX_RESTARTS_PER_HOUR` twice on one wedged machine.
+the liveness and readiness targets are hard-disarmed because they ARE that
+machine — a second restart arm would spend `MAX_RESTARTS_PER_HOUR` twice on one
+wedged machine.
 
 > **The `PROD DOWN` path has never fired; `PROD DEGRADED` fired once.**
 > `gh issue list --state all --search '"[monitor] PROD DOWN" in:title'` returns
@@ -3366,6 +3367,28 @@ during a machine restart or a deploy rollout, because this arm's 35 s tolerance
 fires before the primary probe's 95 s budget — is stated under §7.8 Known
 limits.
 
+#### 7.1d The readiness target (#4377)
+
+The fourth step probes `GET https://api.premiselabs.co/health/ready`. It exists
+because the primary API probe's `401` is emitted before any I/O and `/liveness`
+does no I/O of its own — so a dead FalkorDB data plane or Supabase control
+plane between deploys stayed **GREEN**. `/health/ready` ANDs both planes and used
+to be polled only by the deploy gate (`deploy-health-gate.sh` phase 3).
+
+| | Value | Why |
+|---|---|---|
+| `PROBE_EXPECT_STATUS` | `200` | Healthy is `200` and nothing else: `000`/`5xx` are DOWN (a `503` is the not-ready answer — a plane is down), and an answered `404`/`3xx` is UNEXPECTED → `PROD DEGRADED` |
+| `PROBE_TIMEOUT_S` | `15` | The server's declared worst case is 11.6 s (both plane coordinators run SEQUENTIALLY: `DB_PROBE_HARD_TIMEOUT` 5.6 s + `CONTROL_PLANE_HARD_TIMEOUT` 6.0 s; the deploy gate derives 13 s from the same constants). 15 s binds the whole two-plane call above it |
+| `PROBE_HOST_LABEL` | `api.premiselabs.co (readiness)` | Own dedupe key, so a green primary/liveness probe cannot close a red readiness incident |
+| `HEARTBEAT_EMIT` | `0` | Exactly one step per job emits the rolling heartbeat |
+
+**Machine-backed, but never restartable.** Same Fly machine as the primary API
+probe, which owns the restart arm (`MAX_RESTARTS_PER_HOUR` is per incident
+ledger). `disarmed:no_machine` here likewise does **not** mean "no machine":
+check the machine and the primary incident. The same accepted residual as §7.1c
+applies — a restart or deploy rollout can page here before the primary probe's
+95 s budget absorbs it.
+
 ### 7.2 How to read a failure
 
 1. **The workflow run goes RED** — that is the alert (enable GitHub Actions
@@ -3373,7 +3396,7 @@ limits.
 2. **One GitHub issue** appears (or an existing one gets a comment):
    `[monitor] PROD DOWN — api.premiselabs.co is not answering the availability
    probe` (or `PROD DEGRADED` for the UNEXPECTED class), labelled `auto-filed`.
-   Each of the **three** production targets files its **own** incident, titled by
+   Each of the **four** production targets files its **own** incident, titled by
    its own host — so read the title before you conclude anything about the API:
 
    | target | title host | what a DOWN means |
@@ -3381,6 +3404,7 @@ limits.
    | API (default) | `api.premiselabs.co` | the API machine is not answering (§7.1a) |
    | Pages auth | `app.premiselabs.co` | the Pages auth surface is not answering (§7.1b) |
    | served-request liveness | `api.premiselabs.co (served request)` | the API accepts TCP but a request that must be **served** did not answer inside 5 s (§7.1c) |
+   | readiness | `api.premiselabs.co (readiness)` | the app answers but a data/control plane is not ready (a `503`, or no answer inside 15 s) (§7.1d) |
 
    ⚠️ The liveness incident is the one that fires when the API's Fly checks are
    still green — that combination is the whole point of #10892, so do not dismiss
@@ -3502,7 +3526,7 @@ Three further safeguards worth knowing:
 | Secret | Needed for | If missing |
 |---|---|---|
 | `FLY_API_TOKEN` | the automated restart of the **Fly API** target — **not** the Pages auth step, which is hard-disarmed regardless | **Already exists** (used by `deploy-hosted.yml`). If absent, the restart leg is skipped, the log says so, and the incident **body** (plus any comment that is not throttled away) names the secret — **alerting still works** |
-| `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` | transition paging (**optional**) **and** the sustained-incident escalation leg (**required once an incident is sustained**) | A transition page is skipped with a log line. A **sustained** incident's escalation is **fail-closed**: the run FAILS with `escalation REQUIRED and NOT DELIVERED`, nothing is stamped as delivered, and the incident body records `escalate_state=failed` — a broken pager is never rendered as “all clear”. Every one of the three probe steps gets them at STEP level |
+| `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` | transition paging (**optional**) **and** the sustained-incident escalation leg (**required once an incident is sustained**) | A transition page is skipped with a log line. A **sustained** incident's escalation is **fail-closed**: the run FAILS with `escalation REQUIRED and NOT DELIVERED`, nothing is stamped as delivered, and the incident body records `escalate_state=failed` — a broken pager is never rendered as “all clear”. Every one of the four probe steps gets them at STEP level |
 | `ESCALATION_CHAT_ID` | **optional** recipient override for the sustained-escalation leg only (restart / failed-restart / cap / INCONCLUSIVE pages keep going to `TELEGRAM_CHAT_ID`) | Defaults to `TELEGRAM_CHAT_ID`, so point it at an on-call group without moving any existing page |
 
 `GITHUB_TOKEN` is supplied by Actions and needs `issues: write` (granted in the
@@ -3694,11 +3718,12 @@ machinery (§7, §7.7). Two consequences:
    and sends on-call to check a Pages deploy during a machine outage, which is
    the #10892 misdirection itself.
 
-**All three targets are probed on every run**, drills included: the auth and
-liveness steps always use their production URLs and are hard-disarmed from the
-restart leg — the auth one because it has no Fly machine behind it, the
-liveness one because it IS that machine and a second restart arm would spend
-`MAX_RESTARTS_PER_HOUR` twice on one wedged machine (§6.4.2). Note the auth
+**All four targets are probed on every run**, drills included: the auth,
+liveness and readiness steps always use their production URLs and are
+hard-disarmed from the restart leg — the auth one because it has no Fly machine
+behind it, the liveness and readiness ones because they ARE that machine and a
+second restart arm would spend `MAX_RESTARTS_PER_HOUR` twice on one wedged
+machine (§6.4.2). Note the auth
 probe is **not** side-effect-free — asserting the PKCE header means the GET must
 reach `/auth/start`, which **writes an `auth_flows` row** (one per run). That row
 used to leak: the table's only deletion paths ran on flow *completion*, which an
@@ -3810,11 +3835,12 @@ tracked as **#5798**.
 
 ### 7.8 Known limits
 
-- **Three probes, still narrow.** The API probe checks ONE route
+- **Four probes, still narrow.** The API probe checks ONE route
   (`/v1/organizations`) and only its no-auth branch; the auth probe checks ONE
   route (`/auth/start`) and asserts 302 + the PKCE header; the liveness probe
   checks ONE route (`/liveness`) and asserts only that a request which does no
-  I/O of its own returns `200` inside 5 s. An outage that leaves a probed route
+  I/O of its own returns `200` inside 5 s; the readiness probe checks ONE route
+  (`/health/ready`) and asserts `200` (both planes ready) inside 15 s. An outage that leaves a probed route
   answering as expected while other routes fail reads as UP (green) — and so
   does an auth-leg break that rejects every *real* token (the probe sends none).
   Together they cover the paths where a silent outage is worst, not the whole
@@ -3832,8 +3858,9 @@ tracked as **#5798**.
 - **A *total* runner-side network failure is INCONCLUSIVE, not DOWN** (the
   `CONTROL_URL` check) — **on the restartable Fly API target only.** The control
   probe is consulted inside the restart decision
-  (its own `if ! control_ok` guard), so the TWO hard-disarmed arms — the Pages
-  auth surface and the served-request liveness surface — never reach it: a total
+  (its own `if ! control_ok` guard), so the hard-disarmed arms — the Pages
+  auth surface, the served-request liveness surface and the readiness surface —
+  never reach it: a total
   runner-side egress failure pages them as `PROD DOWN`/`PROD DEGRADED` (a TRUE
   alert about the runner, not the app), and the case is disambiguated by the
   primary probe's OWN verdict and by the run being RED. The control probe is not
@@ -4041,6 +4068,27 @@ tracked as **#5798**.
 - Only one machine exists, so any restart is a (multi-minute) outage by itself
   — there is no failover. A restart is therefore always the *last* automated
   resort, gated on a trustworthy verdict (see the egress control).
+
+### 7.9 External integration monitors (#4377)
+
+`.github/workflows/external-monitors.yml` (daily `37 6 * * *` + manual
+`workflow_dispatch`) runs two side-effect-free probes that no CI lane observes,
+the other half of #4367 (drift with no code change is a monitor's job):
+
+| job | what it asserts | red means |
+|---|---|---|
+| `email-key` | `GET https://api.resend.com/domains` with the hosted `RESEND_API_KEY` answers 2xx, or 401 `restricted_api_key` (the key is recorded sending-restricted, `docs/scoping-310-stripe-billing.md` 2026-08-08, and Resend answers that for a VALID sending key on a management endpoint); sends NO email; prints no key material | the key is missing or refused — a revoked key would otherwise only show up as a swallowed warning when a real send fails (`tortoise/email_notify.py`) |
+| `blog` | the deployed public contract on `https://premiselabs.co`: site root, blog SSR index, an article from the index (JSON-LD), RSS feed, blog sitemap, and the sitemap `robots.txt` advertises | the public site/blog drifted between deploys (cert/DNS/purge/SSR) — `verify-blog` runs only on a deploy and is `continue-on-error: true` |
+
+- **Script:** `.github/scripts/external-monitors.py` (stdlib only; metadata-only
+  output; `--attempts 2 --sleep 10` by default).
+- **Signal:** a failing job is RED and its failure arm files/updates ONE issue
+  per monitor through `auto-file-issue.sh` (`email-key-monitor: …` /
+  `blog-monitor: …`, stable title as the dedupe key); a green run closes the
+  ledger. `workflow_dispatch` re-runs both against production.
+- **Not probed here:** the LLM provider key — the no-provider `200` is a
+  deliberate owner ruling (#3892, §4.6) and its failure path is a chosen `200`;
+  Stripe route/price/webhook drift is also not covered by this workflow.
 
 ## 8. Deploy Gates — the `SKIP_*` bypass convention and the Fly secret-provenance gate (#4126)
 
