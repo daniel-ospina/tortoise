@@ -69,6 +69,28 @@ class TestDedupAlwaysPersistsHash:
         assert p2.get("baseline_source") == p1.get("baseline_source")
         assert p2.get("credibility") == "T0"  # first word wins
 
+    def test_dedup_hit_never_reassigns_connector_provenance(self, sdk):
+        """A content collision must not transfer an owned point to another connector."""
+        content = "Shared content owned by connector A"
+        p1 = sdk._create_point(
+            "statement", content, dedup=True,
+            externalCoordinate="coord-a", connectorId="conn-a",
+            logicalSourceKey="feed:conn-a", orgId="org-1",
+            admissionScope="org:default", configGeneration=1,
+        )
+        p2 = sdk._create_point(
+            "statement", content, dedup=True,
+            externalCoordinate="coord-b", connectorId="conn-b",
+            logicalSourceKey="feed:conn-b", orgId="org-1",
+            admissionScope="org:default", configGeneration=2,
+        )
+        assert p2["id"] == p1["id"]
+        stored = sdk._get_point(p1["id"])
+        assert stored["connectorId"] == "conn-a"
+        assert stored["logicalSourceKey"] == "feed:conn-a"
+        assert stored["externalCoordinate"] == "coord-a"
+        assert stored["configGeneration"] == 1
+
 
 class TestDedupHitAppliesAuthoredBaseline:
     """Issue #7980 — an authored ``credibility`` is a WRITE, never a silent drop.

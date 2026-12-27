@@ -123,7 +123,24 @@ class _RecordingSDK:
                     was_deduped = False
                 else:
                     deduped_points += 1
-                    self.points[key]["props"].update(pt.get("props") or {})
+                    incoming_props = pt.get("props") or {}
+                    existing_props = self.points[key]["props"]
+                    inc_identity = (
+                        incoming_props.get("connectorId"),
+                        incoming_props.get("logicalSourceKey"),
+                        incoming_props.get("externalCoordinate"),
+                    )
+                    if any(inc_identity):
+                        existing_identity = (
+                            existing_props.get("connectorId"),
+                            existing_props.get("logicalSourceKey"),
+                            existing_props.get("externalCoordinate"),
+                        )
+                        if tuple(str(v or "") for v in existing_identity) == \
+                                tuple(str(v or "") for v in inc_identity):
+                            existing_props.update(incoming_props)
+                    else:
+                        existing_props.update(incoming_props)
                     was_deduped = True
                 point_ids.append(self.points[key]["id"])
                 results.append({
@@ -1344,6 +1361,43 @@ def test_partial_write_failure_keeps_ledger_for_erasure_cleanup() -> None:
     assert created_key not in sdk.points
     assert ("statement", "statement for coord-2") in sdk.points
     assert cp.tables["connector_sync_admitted_points"] == []
+
+
+def test_dedup_hit_does_not_reassign_existing_connector_provenance() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    sdk.points[("statement", "statement for coord-1")] = {
+        "id": "pt-existing-other-connector",
+        "kind": "statement",
+        "content": "statement for coord-1",
+        "status": "draft",
+        "props": {
+            "connectorId": "other-connector",
+            "logicalSourceKey": "synthetic_feed:other",
+            "externalCoordinate": "other-coord",
+            "orgId": "other-org",
+            "admissionScope": "org:default",
+        },
+        "source_url": None,
+        "source_kind": None,
+    }
+    adapter = _StaticAdapter(items=[_item("coord-1")], cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.items_deduped == 1
+    assert outcome.items_admitted == 1
+    assert outcome.items_created == 0
+    existing = sdk.points[("statement", "statement for coord-1")]
+    assert existing["id"] == "pt-existing-other-connector"
+    assert existing["props"]["connectorId"] == "other-connector"
+    assert existing["props"]["logicalSourceKey"] == "synthetic_feed:other"
+    assert existing["props"]["externalCoordinate"] == "other-coord"
+    assert "configGeneration" not in existing["props"]
 
 
 def test_worker_rejects_invalid_configuration() -> None:

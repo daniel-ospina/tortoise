@@ -1079,6 +1079,8 @@ class ConnectorSyncWorker:
             raise SyncPermanentError("admission_door_invalid_result")
         created = report["created"]
         deduped = report.get("deduped")
+        if not isinstance(deduped, Mapping):
+            deduped = {}
         created_count = int(created.get("points") or 0)
 
         results = report.get("results")
