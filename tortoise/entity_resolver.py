@@ -1602,7 +1602,8 @@ def get_merge_receipt(
             return None
         receipt = _decode_merge_receipt(row[0])
         if receipt is not None and (
-            merge_id is None or receipt.get("merge_id") == merge_id
+            str(receipt.get("merged_id")) == str(merged_id)
+            and (merge_id is None or receipt.get("merge_id") == merge_id)
         ):
             return receipt
         resolved_from = row[1]
@@ -2031,11 +2032,30 @@ def reverse_entity_merge(
                 f"{rec_survivor_id!r}) was already reversed — refusing "
                 "duplicate reversal")
 
-    has_merge_link = (
-        str(merged_props.get("resolved_from") or "") == rec_survivor_id
-        or str(merged_props.get("mergedInto") or "") == rec_survivor_id
-        or merged_props.get("dedup_reviewed") == "merge"
+    actual_survivor = str(
+        merged_props.get("resolved_from")
+        or merged_props.get("mergedInto")
+        or ""
     )
+    if actual_survivor:
+        if actual_survivor != rec_survivor_id:
+            raise ValueError(
+                f"Entity {rec_merged_id!r} is merged into "
+                f"{actual_survivor!r}, not receipt survivor "
+                f"{rec_survivor_id!r} — refusing to reverse merge "
+                f"{rec_merge_id!r}")
+        has_merge_link = True
+    else:
+        # Legacy merges without a resolved_from/mergedInto pointer must have a
+        # matching survivor merge_history entry, not merely dedup_reviewed.
+        has_merge_link = (
+            merged_props.get("dedup_reviewed") == "merge"
+            and any(
+                str(item.get("merge_id")) == rec_merge_id
+                and str(item.get("merged_id")) == rec_merged_id
+                for item in history
+            )
+        )
     if not has_merge_link:
         raise ValueError(
             f"Entity {rec_merged_id!r} is no longer merged into "

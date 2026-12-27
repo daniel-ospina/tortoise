@@ -1507,3 +1507,83 @@ def test_hold_resolution_refuses_pipeline_terminal_candidate(rest_env):
         assert not (row[1] or [])
     finally:
         sdk2.close()
+
+
+def test_unmerge_accepts_survivor_addressed_request(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    surv = sdk.create_entity(
+        "object", "Survivor Addressed Core", objectKind="core:plan"
+    )["node"]["id"]
+    cand = sdk.create_entity(
+        "object", "Survivor Addressed Variant", objectKind="core:plan"
+    )["node"]["id"]
+    merged = sdk.approve_merge(cand, action="merge", target_id=surv)
+    merge_id = merged["merge_id"]
+    sdk.close()
+
+    r = client.post(
+        f"/v1/sense-making/entities/{surv}/unmerge",
+        json={"merge_id": merge_id},
+    )
+    assert r.status_code == 200, r.text
+    rev = r.json()
+    assert rev["reversed"] is True
+    assert rev["merged_id"] == cand
+    assert rev["survivor_id"] == surv
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        row = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from",
+            params={"id": cand},
+        ).result_set[0]
+        assert row[0] is None
+    finally:
+        sdk2.close()
+
+
+def test_unmerge_refuses_forged_receipt_naming_attacker_survivor(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    surv = sdk.create_entity(
+        "object", "Forged Survivor Real", objectKind="core:plan"
+    )["node"]["id"]
+    victim = sdk.create_entity(
+        "object", "Forged Survivor Victim", objectKind="core:plan"
+    )["node"]["id"]
+    attacker = sdk.create_entity(
+        "object", "Forged Survivor Attacker", objectKind="core:plan"
+    )["node"]["id"]
+    sdk.update_knowledge(victim, resolved_from=surv, dedup_reviewed="merge")
+    forged = {
+        "merge_id": "em-forged-surv-17488",
+        "merged_id": victim,
+        "merged_label": "Object",
+        "survivor_id": attacker,
+        "prior_merged_status": "live",
+        "added_aliases": [],
+        "added_external_ids": [],
+        "repointed_edges": [],
+        "repointed_dependents": [],
+    }
+    sdk.update_knowledge(attacker, merge_receipt=json.dumps(forged))
+    sdk.close()
+
+    r = client.post(
+        f"/v1/sense-making/entities/{attacker}/unmerge",
+        json={"merge_id": "em-forged-surv-17488"},
+    )
+    assert r.status_code >= 400, r.text
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        row = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from, "
+            "n.never_merge_with",
+            params={"id": victim},
+        ).result_set[0]
+        assert row[0] == surv
+        assert attacker not in (row[1] or [])
+    finally:
+        sdk2.close()
