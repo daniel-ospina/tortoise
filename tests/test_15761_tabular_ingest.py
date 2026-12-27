@@ -559,13 +559,15 @@ def test_tabular_refusals_are_named_and_never_silent(monkeypatch, tmp_path):
         assert isinstance(oversized, ms._SafeError), oversized
         assert oversized["code"] == ms.ERR_QUOTA
 
-        # Unsupported tabular extensions are named, not silently mishandled.
+        # A legacy workbook with unreadable bytes is refused BY NAME (#17486):
+        # the legacy/OpenDocument extensions are supported now, so the refusal
+        # must describe the file, not tell the caller to re-save it.
         legacy = ms.tortoise_ingest_knowledge(
             content_base64=base64.b64encode(b"anything").decode(),
             filename="legacy.xls",
         )
         assert isinstance(legacy, ms._SafeError), legacy
-        assert ".xlsx" in legacy["error"], legacy["error"]
+        assert ".xls workbook" in legacy["error"], legacy["error"]
 
         # Argument-shape refusals: a dropped argument is never accepted+ignored.
         no_filename = ms.tortoise_ingest_knowledge(content_base64="QUJD")
@@ -648,7 +650,9 @@ def test_tabular_filename_helpers():
     assert is_tabular_filename("dir/report.xlsx")
     assert not is_tabular_filename("notes.md")
     assert not is_tabular_filename(None)
-    assert unsupported_tabular_reason("old.xls") is not None
+    for name in ("old.xls", "macro.xlsm", "binary.xlsb", "model.ods"):
+        assert is_tabular_filename(name)
+        assert unsupported_tabular_reason(name) is None
     assert unsupported_tabular_reason("a.csv") is None
 
 

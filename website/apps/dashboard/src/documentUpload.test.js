@@ -1,0 +1,85 @@
+// #17486: pure helpers for the Dashboard document upload door.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  MAX_UPLOAD_BYTES,
+  SOURCE_KIND_OPTIONS,
+  defaultSourceKindForFilename,
+  defaultTitleForFilename,
+  sourcesEndpoint,
+  summarizeUploadResult,
+  uploadDocument,
+  uploadEndpoint,
+  uploadErrorMessage,
+  validateUploadFile,
+} from './documentUpload.js'
+
+test('#17486: file classification selects the right source kind and title', () => {
+  assert.equal(defaultSourceKindForFilename('standup.vtt'), 'meeting_transcript')
+  assert.equal(defaultSourceKindForFilename('standup.SRT'), 'meeting_transcript')
+  assert.equal(defaultSourceKindForFilename('model.xls'), 'spreadsheet')
+  assert.equal(defaultSourceKindForFilename('model.ods'), 'spreadsheet')
+  assert.equal(defaultSourceKindForFilename('report.pdf'), 'document')
+  assert.equal(defaultTitleForFilename('dir/Q3 report.pdf'), 'Q3 report')
+  assert.ok(SOURCE_KIND_OPTIONS.some((o) => o.value === 'meeting_transcript'))
+})
+
+test('#17486: validation rejects unsupported, empty and oversized files', () => {
+  assert.equal(validateUploadFile({ name: 'plan.xls', size: 1200 }), null)
+  assert.match(validateUploadFile({ name: 'script.exe', size: 12 }), /Unsupported file type/)
+  assert.match(validateUploadFile({ name: 'empty.pdf', size: 0 }), /empty/)
+  assert.match(
+    validateUploadFile({ name: 'huge.pdf', size: MAX_UPLOAD_BYTES + 1 }),
+    /upload limit is 10 MB/,
+  )
+})
+
+test('#17486: endpoint carries graph and org, and refusals map to actionable copy', () => {
+  assert.equal(
+    uploadEndpoint({ orgId: 'org 1', graphId: 'g/1' }),
+    '/api/v1/graphs/g%2F1/documents?org_id=org+1',
+  )
+  assert.equal(sourcesEndpoint({ orgId: 'org1', graphId: 'g1', limit: 5 }),
+    '/api/v1/graphs/g1/documents?org_id=org1&limit=5')
+  assert.match(
+    uploadErrorMessage({ detail: { reason: 'scanned_pdf_no_text' } }, 422),
+    /scan/,
+  )
+  assert.match(
+    uploadErrorMessage({ detail: { reason: 'pdf_ocr_page_limit' } }, 422),
+    /OCR page limit/,
+  )
+  assert.match(uploadErrorMessage({ detail: { message: 'typed refusal' } }, 422), /typed refusal/)
+  assert.match(uploadErrorMessage(null, 403), /permission/)
+  assert.match(uploadErrorMessage(null, 429), /busy/)
+})
+
+test('#17486: uploadDocument posts base64 JSON and reports progress', async () => {
+  class FakeXhr {
+    constructor() { this.headers = {}; this.upload = {} }
+    open(method, url) { this.method = method; this.url = url }
+    setRequestHeader(k, v) { this.headers[k] = v }
+    send(body) {
+      this.body = JSON.parse(body)
+      this.upload.onprogress?.({ lengthComputable: true, loaded: 5, total: 10 })
+      this.status = 200
+      this.responseText = JSON.stringify({
+        title: 'Standup', source_url: 'urn:tortoise:doc:x', status: 'extracted',
+        points: 2, point_ids: ['p1', 'p2'], document: { format: 'vtt' },
+      })
+      this.onload()
+    }
+  }
+  const file = new File(['WEBVTT\n'], 'standup.vtt', { type: 'text/vtt' })
+  Object.defineProperty(file, 'size', { value: 12 })
+  const progress = []
+  const result = await uploadDocument({
+    file, title: 'Standup', sourceKind: 'meeting_transcript', sourceDate: '2026-09-15',
+    orgId: 'org1', graphId: 'g1', xhrImpl: FakeXhr, onProgress: (p) => progress.push(p),
+  })
+  assert.equal(progress.at(-1), 100)
+  assert.equal(result.points, 2)
+  const summary = summarizeUploadResult(result)
+  assert.deepEqual(summary.pointIds, ['p1', 'p2'])
+  assert.equal(summary.format, 'vtt')
+})

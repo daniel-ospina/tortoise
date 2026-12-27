@@ -38,7 +38,7 @@ COPY pyproject.toml .
 # extra (Dockerfile.hosted installs it too, line 86). Without it the
 # RECOMMENDED `docker compose up -d` path validates a target and then fails
 # every run at the first upload instead of producing an archive.
-RUN pip install --no-cache-dir '.[embeddings]' '.[backups]' \
+RUN pip install --no-cache-dir '.[embeddings]' '.[backups]' '.[ocr]' \
     && pip install --no-cache-dir -e . --no-deps
 
 # NOTE: unlike Dockerfile.hosted (which bakes the embedding model at build

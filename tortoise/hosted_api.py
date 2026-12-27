@@ -8128,6 +8128,9 @@ _APP_BODY_CAP_EXEMPT_REGEXES = (
     # `TORTOISE_BATCH_MAX_INLINE_BYTES` at call time) — exempting here is what
     # keeps that bound reachable instead of a dead setting.
     re.compile(r"^/v1/graphs/[^/]+/ingest/?$"),
+    # #17486: dashboard document upload — base64 inflates by 4/3 and the
+    # handler owns the larger streaming cap (`_document_upload_wire_cap`).
+    re.compile(r"^/v1/graphs/[^/]+/documents/?$"),
     re.compile(r"^/webhooks/stripe/?$"),              # _STRIPE_WEBHOOK_MAX_BYTES (1 MiB)
     re.compile(r"^/v1/organizations/[^/]+/import/?$"),  # _IMPORT_MAX_BYTES (64 MiB)
 )
@@ -10726,6 +10729,9 @@ _WAIT_BOUND_LONG_ROUTES = (
     # awaits the whole restore/commit)
     re.compile(r"^/v1/organizations/[^/]+/import/?$"),
     re.compile(r"^/v1/sessions/commit/?$"),
+    # #17486: dashboard document upload — parse (+ OCR / LLM extraction) can
+    # outlast the bound, so a refusal here is not plane-failure evidence.
+    re.compile(r"^/v1/graphs/[^/]+/documents/?$"),
     re.compile(r"^/v1/packs/manifests/?$"),
     re.compile(r"^/webhooks/stripe/?$"),
     # whole-graph operations (a full dump, or a whole-graph rebuild)
@@ -18471,6 +18477,7 @@ async def _check_turnstile(request: Request, body: dict) -> None:
 # ── Pydantic Models ───────────────────────────────────────────────
 
 from pydantic import (  # noqa: E402
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -44152,6 +44159,46 @@ def _ingest_wire_cap() -> tuple[int, str]:
     )
 
 
+def _document_upload_wire_cap() -> tuple[int, str]:
+    """The wire cap for `POST /v1/graphs/{graph_id}/documents` (#17486).
+
+    Sized from the document arm's own decoded bound (base64 inflates 4/3 plus
+    envelope room), and resolved at CALL time like `_ingest_wire_cap` so a
+    retuned parser bound cannot leave a stale 413 copy behind.
+    """
+    from tortoise.document_ingest import MAX_INGEST_BINARY_BYTES
+
+    cap = MAX_INGEST_BINARY_BYTES * 4 // 3 + 64 * 1024
+    shown = f"{cap // (1024 * 1024)} MiB"
+    return cap, (
+        f"document upload body exceeds the size cap ({shown}); the decoded "
+        "file must stay within the document ingestion bound"
+    )
+
+
+class DocumentIngestRequest(BaseModel):
+    """`POST /v1/graphs/{graph_id}/documents` body (#17486).
+
+    One file per request: filename + base64 bytes + the optional metadata the
+    Dashboard collects (title, sourceKind, sourceDate, source url/domain).
+    Extra fields are refused so a caller cannot smuggle a tenant or target.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(validation_alias=AliasChoices("filename", "name"))
+    content_base64: str = Field(
+        validation_alias=AliasChoices("content_base64", "contentBase64"))
+    title: str | None = None
+    source_url: str | None = Field(
+        default=None, validation_alias=AliasChoices("source_url", "sourceUrl"))
+    source_kind: str | None = Field(
+        default=None, validation_alias=AliasChoices("source_kind", "sourceKind"))
+    source_date: str | None = Field(
+        default=None, validation_alias=AliasChoices("source_date", "sourceDate"))
+    domain: str | None = None
+
+
 class GraphIngest(BaseModel):
     """POST /v1/graphs/{graph_id}/ingest body (#14919) — the bundle triple.
 
@@ -44678,6 +44725,173 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     # tenant is the pair the FK holds (never the displayed sentinel).
     return {**(result or {}), "target_graph_id": real_id,
             "target_namespace": namespace}
+
+
+@app.post("/v1/graphs/{graph_id}/documents")
+async def ingest_document_upload(
+    graph_id: str,
+    request: Request,
+    org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
+):
+    """#17486: upload ONE document/transcript/spreadsheet into a named graph.
+
+    The REST twin of `tortoise_ingest_knowledge(content_base64=…)` that the
+    Dashboard's drag-and-drop upload uses. It runs the SAME SDK ingestion door
+    (parsing, #4911 secret scrubbing, `contentHash` idempotency, `:Source`
+    registration, extraction with `extractedFrom` provenance) — no second
+    pipeline. Writes are tenant-bound through `_resolve_ingest_target` exactly
+    like `POST /v1/graphs/{graph_id}/ingest`.
+
+    Response: the SDK receipt (`source_url`, `title`, `status`, `points`,
+    `point_ids`, `document`/`tabular_metadata`, `capture_redactions`, …) plus
+    `target_graph_id`/`target_namespace`. A named parser refusal keeps its
+    `reason` (`scanned_pdf_no_text`, `pdf_ocr_page_limit`, …) and files NOTHING.
+    """
+    _require_scope(org, "graphs:write", "document ingest", skip_policy_target=True)
+    org_id = org.get("org_id")
+    if not org_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    cap, cap_detail = _document_upload_wire_cap()
+    raw = await _read_capped_body(request, cap, cap_detail)
+    try:
+        body = DocumentIngestRequest.model_validate(_json.loads(raw or b"{}"))
+    except ValidationError as exc:
+        fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
+                         if err.get("loc")})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_DOCUMENT_BODY",
+                "message": (f"the document upload body is not valid "
+                            f"({', '.join(fields) or 'body'})"),
+                "fix": ("send {\"filename\": \"report.pdf\", "
+                        "\"content_base64\": \"<base64>\", \"title\": …, "
+                        "\"source_kind\": …, \"source_date\": …} — the graph "
+                        "is the URL path and the tenant is the credential"),
+            }) from None
+    except ValueError:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_DOCUMENT_BODY",
+                "message": "the document upload body is not valid JSON",
+                "fix": "send a JSON object with filename and content_base64",
+            }) from None
+
+    real_id, namespace = await _resolve_ingest_target(org_id, graph_id, org)
+    target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+    sdk = await _data_sdk_offloaded(target_org)
+    await _check_org_limit_off_loop(org, "points", sdk=sdk)
+
+    from tortoise.document_ingest import DocumentIngestError
+    from tortoise.tabular_ingest import TabularIngestError
+
+    def _write() -> dict:
+        return sdk.ingest_knowledge(
+            content_base64=body.content_base64,
+            filename=body.filename,
+            title=body.title,
+            source_url=body.source_url,
+            source_kind=body.source_kind,
+            date=body.source_date,
+            domain=body.domain,
+        )
+
+    try:
+        result = await _graph_offload(_write, op="document_ingest")
+    except (DocumentIngestError, TabularIngestError) as exc:
+        quota = getattr(exc, "code", None) == "ERR_QUOTA"
+        detail: dict = {
+            "error_code": ("DOCUMENT_INGEST_QUOTA" if quota
+                           else "DOCUMENT_INGEST_REFUSED"),
+            "message": str(exc)[:600],
+            "fix": ("split the file or use a smaller export" if quota else
+                    "fix the file named in the message and re-upload — nothing "
+                    "was filed"),
+        }
+        reason = getattr(exc, "reason", None)
+        if reason:
+            detail["reason"] = reason
+        raise HTTPException(status_code=413 if quota else 422,
+                            detail=detail) from None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "DOCUMENT_INGEST_REFUSED",
+                "message": str(exc)[:600],
+                "fix": ("fix the file named in the message and re-upload — "
+                        "nothing was filed"),
+            }) from None
+
+    created_points = int((result or {}).get("points") or 0)
+    try:
+        await _async_record_write_op(org, nodes_written=created_points)
+    except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
+        _alert_unmetered("document_ingest_op", org_id, e)
+    await _abuse_record_points(request, org, created_points)
+    await _async_audit(
+        request, org_id, "document_ingest",
+        resource_type="graph", resource_id=real_id,
+        detail={"source_url": (result or {}).get("source_url"),
+                "filename": body.filename,
+                "status": (result or {}).get("status"),
+                "points": created_points},
+    )
+    return {**(result or {}), "target_graph_id": real_id,
+            "target_namespace": namespace}
+
+
+@app.get("/v1/graphs/{graph_id}/documents")
+async def list_documents(
+    graph_id: str,
+    limit: int = Query(50, ge=1, le=200),
+    org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
+):
+    """#17486: list document `:Source` nodes (the upload/source picker read).
+
+    `GET /v1/sources` deliberately serves the provenance-Source partition
+    (`documentKind IS NULL`, D10/#5082), so a document upload is invisible there
+    by design. This companion route answers the question the Dashboard's
+    Sources list asks: which documents exist in this graph, with their title,
+    kind/date metadata and extracted-claim count — never their raw text (D30).
+    """
+    _require_scope(org, "graphs:read", "list_documents", skip_policy_target=True)
+    org_id = org.get("org_id")
+    if not org_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    real_id, namespace = await _resolve_ingest_target(
+        org_id, graph_id, org, require_write=False)
+    target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+    sdk = await _data_sdk_offloaded(target_org, attach_projection=True)
+
+    def _read():
+        return sdk._get_proj().g.ro_query(
+            "MATCH (s:Source) WHERE s.documentKind IS NOT NULL "
+            "OPTIONAL MATCH (p:Point)-[:extractedFrom]->(s) "
+            "RETURN s.url, s.title, s.sourceKind, s.sourceDate, "
+            "s.documentKind, count(p) AS points, "
+            "coalesce(s.ingestedAt, s.createdAt, '') AS sort "
+            "ORDER BY sort DESC, s.url ASC "
+            "LIMIT $limit",
+            params={"limit": limit},
+        ).result_set
+
+    rows = await _read_offload(_read, op="list_documents")
+    documents = [
+        {
+            "url": row[0],
+            "title": row[1] or "",
+            "source_kind": row[2] or "document",
+            "source_date": row[3],
+            "document_kind": row[4] or "",
+            "points": int(row[5] or 0),
+        }
+        for row in rows
+    ]
+    return {"documents": documents, "count": len(documents),
+            "target_graph_id": real_id, "target_namespace": namespace}
 
 
 # ── #2304 trash surface (delete = quarantine → restore within grace) ───────

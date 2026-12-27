@@ -715,6 +715,9 @@ class TestMiddlewareScopeIsExact:
         # #14919: the REST ingest route reads its body through the handler-side
         # cap, so the middleware must not pre-read (and buffer) it first.
         "/v1/graphs/{graph_id}/ingest": "ingest_graph_bundle",
+        # #17486: the Dashboard document upload route carries base64 bytes and
+        # reads its own larger cap (`_document_upload_wire_cap`).
+        "/v1/graphs/{graph_id}/documents": "ingest_document_upload",
     }
 
     #: Path families exempt wholesale because the mounted sub-app still owns
