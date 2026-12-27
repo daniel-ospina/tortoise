@@ -8,6 +8,8 @@ const KIND_ALIASES = {
   goal: 'goals',
   goals: 'goals',
   work: 'work',
+  people: 'people',
+  'people-roles': 'people',
   spine: 'spine',
   'business-spine': 'spine',
   decision: 'decisions',
@@ -18,7 +20,7 @@ const KIND_ALIASES = {
   index: 'index',
 }
 
-const OPTIONAL_ID_KINDS = new Set(['goals', 'work', 'spine', 'decisions', 'data-model'])
+const OPTIONAL_ID_KINDS = new Set(['goals', 'work', 'people', 'spine', 'decisions', 'data-model'])
 
 export function normalizeMapKind(kind) {
   if (typeof kind !== 'string') return null

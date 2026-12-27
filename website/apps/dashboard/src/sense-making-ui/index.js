@@ -1,6 +1,8 @@
 import './tokens.css'
 
 export { GoalCascadeMap } from './GoalCascadeMap.jsx'
+export { PeopleGoalsGraph } from './PeopleGoalsGraph.jsx'
+export { GoalWorkBranchPanel, InlineOwnerEditor, InlineTitleEditor } from './GraphInlineEditors.jsx'
 export { DecisionArgumentGraph } from './DecisionArgumentGraph.jsx'
 export { WorkCascadeView } from './WorkCascadeView.jsx'
 export { WorkTimelineView } from './WorkTimelineView.jsx'
@@ -27,9 +29,12 @@ export {
   layoutDecisionGraph,
   layoutEntityNeighborhood,
   layoutGoalCascade,
+  layoutGoalMindMapOrg,
   layoutGoalsOverview,
   layoutModelBlueprint,
   layoutModelInstances,
+  layoutPeopleGoalsGraph,
+  layoutPersonFocusMindMap,
 } from './layoutEngine.js'
 export {
   CREDIBILITY_TIERS,
