@@ -37374,6 +37374,49 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         if record is not None and record.status == "fully_written":
             return _commit_response(payload, duplicate=True, warnings=warnings)
 
+        # #11713: a supplied classification must never overwrite a stored kind
+        # of another kind on the same name, and two same-name classifications
+        # of different kinds must not collapse onto one id by payload order.
+        # Plan the holds BEFORE plan_commit / budget adjudication / the
+        # ambiguity preflight so a held entity is never budgeted, metered,
+        # counted as created, or made the subject of a pre-write refusal.
+        from tortoise.entity_identity import kind_conflict_holds as _kind_conflict_holds
+        from tortoise.kind_fallbacks import writable_kind as _writable_kind
+
+        _kind_refs = []
+        for _ent in payload.entities:
+            _rk = _writable_kind(_ent.kind) or ""
+            _kind_refs.append({
+                "name": str(_ent.name).strip(),
+                "kind": _rk,
+                "label": "Subject" if _is_subject_kind(_rk) else "Object",
+            })
+        _kind_holds = _kind_conflict_holds(proj.g, _kind_refs)
+        if _kind_holds:
+            _kept = []
+            for _ei, _ent in enumerate(payload.entities):
+                _kc = _kind_holds.get(_ei)
+                if _kc is None:
+                    _kept.append(_ent)
+                    continue
+                _exc = (_kc.get("existing") or [{}])[0]
+                warnings.append({
+                    "code": "entity_kind_conflict_held",
+                    "name": str(_ent.name),
+                    "kind": _kc.get("kind"),
+                    "existing_id": _exc.get("id"),
+                    "existing_kind": _exc.get("kind"),
+                    "sibling_kinds": list(_kc.get("sibling_kinds") or ()),
+                    "message": (
+                        f"entity '{_ent.name}' was emitted as {_kc.get('kind')!r} "
+                        f"but a same-name entity of another kind exists "
+                        f"({(_exc.get('kind') or ', '.join(_kc.get('sibling_kinds') or ())) or 'different kind'!r}) "
+                        "— HELD, not reclassified or split (#11713)"
+                    ),
+                    "advisory": True,
+                })
+            payload.entities = _kept
+
         # [3] L2 reconciliation IN MEMORY (W-3 [3]) + budget adjudication on the
         # reconciled net-new delta — computed BEFORE any write (the ceiling check
         # must count net-new, which only the reconciliation knows).

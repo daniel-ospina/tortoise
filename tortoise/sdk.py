@@ -28255,6 +28255,8 @@ class TortoiseSDK:
                 "stats": {},
                 "warnings": [],
                 "capture_redactions": 0,
+                "held": [],
+                "resolution_held": [],
                 # #15138: the block is ALWAYS present on every receipt this
                 # lane can return, and this gate produced nothing — which is
                 # the `empty` reading, not a missing measurement.
@@ -28328,6 +28330,8 @@ class TortoiseSDK:
                 # distinguishable from 'this lane never ran the control'")
                 # has to hold on every receipt this lane can return.
                 "capture_redactions": 0,
+                "held": [],
+                "resolution_held": [],
                 # #15138: same always-present block, same `empty` reading.
                 "filing": _capture_filing_block(None, session_id, [], {}),
                 # Deliberately NO report_url on this gate (review second-

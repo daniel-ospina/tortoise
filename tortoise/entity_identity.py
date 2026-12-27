@@ -759,14 +759,19 @@ def live_holder_kinds(g, label: str, name: str) -> list[dict]:
                 fid = rid
             if fid not in final_ids:
                 final_ids.append(fid)
-        # The hop's survivor must pass the SAME live predicate as the initial
-        # carriers: `resolve_or_mint` drops a survivor it finds terminal, so a
-        # terminal survivor is NOT a live holder (retaining it here yielded a
-        # false hold AND a false `matching` holder that let a real conflicting
-        # holder through).
+        # The hop's survivor must pass the SAME live predicate the writer's
+        # merge-collapse applies (`_collapse_resolved_holders`: the ENTITY
+        # terminal vocabulary, no `outdated` flag — not the Point vocabulary the
+        # initial carrier query uses). Retaining a terminal survivor yielded a
+        # false hold, and a false `matching` holder could mask a real conflict.
+        _entity_live = _terminal_excluded(
+            "n.status",
+            ("superseded", "deprecated", "archived", "retracted"),
+            include_outdated_flag=False,
+        )
         live_rows = g.query(
             f"MATCH (n:{label}) WHERE n.id IN $ids "
-            f"AND {_terminal_excluded('n.status')} "
+            f"AND {_entity_live} "
             f"RETURN n.id, n.name, n.{kind_prop}",
             params={"ids": [fid for fid in final_ids if fid]},
         ).result_set
@@ -806,16 +811,46 @@ def kind_conflict_holds(g, refs) -> dict[int, dict]:
         if not isinstance(ref, dict):
             continue
         name = str(ref.get("name") or "").strip()
-        kind = ref.get("kind")
+        kind = str(ref.get("kind") or "").strip()
         label = str(ref.get("label") or "Object")
-        if not name or not is_specific_kind(kind):
+        # A BLANK kind is a bare re-create (the #9572 path): it writes no
+        # discriminator, so it can neither conflict nor be overwritten.
+        if not name or not kind:
             continue
         key = (label, normalize_entity_name(name) or name)
-        groups.setdefault(key, []).append((i, name, str(kind)))
+        groups.setdefault(key, []).append((i, name, kind))
     for (label, _key), members in groups.items():
-        holders = live_holder_kinds(g, label, members[0][1])
-        sibling_kinds = sorted({bare_kind(k) for _, _, k in members})
+        # Union the holder lookup over EVERY distinct raw spelling in the
+        # group, not just the first: two members may fold to one key while a
+        # legacy raw-name row matches only one of the spellings, and using the
+        # first would make the verdict depend on payload order.
+        holders: list[dict] = []
+        _seen_holders: set[tuple] = set()
+        for _spelling in dict.fromkeys(_m for _, _m, _ in members):
+            for _h in live_holder_kinds(g, label, _spelling):
+                _hk = (_h.get("id"), _h.get("name"), _h.get("kind"))
+                if _hk in _seen_holders:
+                    continue
+                _seen_holders.add(_hk)
+                holders.append(_h)
+        sibling_kinds = sorted({bare_kind(k) for _, _, k in members
+                                if is_specific_kind(k)})
         for i, _name, kind in members:
+            if not is_specific_kind(kind):
+                # An unstated payload kind (`other`/`unknown`/...) must not
+                # overwrite a specific stored kind or a same-name specific
+                # sibling — hold it instead (it never competes with a specific
+                # sibling, so the specific one still writes order-independently).
+                specific_holders = [
+                    h for h in holders if is_specific_kind(h.get("kind"))
+                ]
+                if specific_holders or sibling_kinds:
+                    out[i] = {
+                        "kind": kind,
+                        "existing": specific_holders,
+                        "sibling_kinds": sibling_kinds,
+                    }
+                continue
             conflicting = [
                 h for h in holders if kinds_conflict(h.get("kind"), kind)
             ]

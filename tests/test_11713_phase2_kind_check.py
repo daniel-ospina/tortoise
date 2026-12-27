@@ -287,6 +287,80 @@ def test_explicit_reclassification_through_create_entity_is_preserved(sdk):
     assert second["node"]["subjectKind"] == "core:naturalPerson"
 
 
+def test_kind_conflict_holds_unions_spellings_across_payload_orders(sdk):
+    """A legacy raw-name holder must be found whichever spelling is first."""
+    from tortoise.entity_identity import kind_conflict_holds
+
+    name = _uniq("Legacy")
+    upper = name.upper()
+    g = sdk._get_proj().g
+    g.query(
+        "MERGE (s:Subject {id:$id}) SET s.name=$n, "
+        "s.subjectKind='core:organization'",
+        params={"id": uuid.uuid4().hex[:10], "n": upper})
+    refs = [
+        {"name": name, "kind": "core:naturalPerson", "label": "Subject"},
+        {"name": upper, "kind": "core:naturalPerson", "label": "Subject"},
+    ]
+    fwd = kind_conflict_holds(g, refs)
+    rev = kind_conflict_holds(g, list(reversed(refs)))
+    assert set(fwd) == {0, 1}, fwd
+    assert set(rev) == {0, 1}, rev
+
+
+def test_kind_conflict_holds_matches_the_writer_survivor_vocabulary(sdk):
+    """A live carrier hopping to a survivor is compared with the ENTITY
+    terminal vocabulary the writer's merge-collapse uses: `outdated` is live
+    there, `superseded` is terminal."""
+    from tortoise.entity_identity import kind_conflict_holds
+
+    g = sdk._get_proj().g
+    for status, should_conflict in (("outdated", True), ("superseded", False)):
+        name = _uniq(f"Hop{status}")
+        surv_id = uuid.uuid4().hex[:10]
+        g.query(
+            "MERGE (n:Subject {id:$id}) SET n.name=$n, "
+            "n.subjectKind='core:naturalPerson', n.status=$st",
+            params={"id": surv_id, "n": name, "st": status})
+        g.query(
+            "MERGE (c:Subject {id:$id}) SET c.name=$n, "
+            "c.subjectKind='core:naturalPerson', c.resolved_from=$rf",
+            params={"id": uuid.uuid4().hex[:10], "n": name, "rf": surv_id})
+        holds = kind_conflict_holds(g, [{
+            "name": name, "kind": "core:organization", "label": "Subject"}])
+        assert bool(holds) is should_conflict, (status, holds)
+
+
+def test_kind_conflict_holds_unstated_payload_kind_cannot_overwrite(sdk):
+    """A payload `other` must not overwrite a specific stored/sibling kind and
+    must not make the specific one's survival depend on payload order."""
+    from tortoise.entity_identity import kind_conflict_holds
+
+    g = sdk._get_proj().g
+    name = _uniq("Unstated")
+    refs = [
+        {"name": name, "kind": "core:standard", "label": "Object"},
+        {"name": name, "kind": "other", "label": "Object"},
+    ]
+    fwd = kind_conflict_holds(g, refs)
+    rev = kind_conflict_holds(g, list(reversed(refs)))
+    assert set(fwd) == {1}, fwd
+    assert set(rev) == {0}, rev
+    # An existing specific holder is protected from a payload `other`.
+    g.query(
+        "MERGE (o:Object {id:$id}) SET o.name=$n, o.objectKind='core:standard'",
+        params={"id": uuid.uuid4().hex[:10], "n": name})
+    assert 0 in kind_conflict_holds(g, [
+        {"name": name, "kind": "other", "label": "Object"}])
+
+
+def test_early_capture_receipts_carry_held_keys(sdk):
+    for conversation, session_id in (([[{"role": "user", "content": "x"}]], "   "),
+                                     ([], "s-empty")):
+        receipt = sdk._capture_session(conversation, session_id=session_id)
+        assert "held" in receipt and "resolution_held" in receipt, receipt
+
+
 # ── hosted commit write path (same shared guard) ─────────────────────────
 
 
@@ -334,6 +408,10 @@ def test_hosted_commit_holds_kind_conflict_without_reclassifying():
             # The held entity is never written, so it must not be counted as a
             # created node (only the one point was created).
             assert body["nodes_created"] == 1, body
+            sess_rows = sdk._get_proj().g.query(
+                "MATCH (s:Session {id:$sid}) RETURN s.value_nodes_created",
+                params={"sid": raw["session_id"]}).result_set
+            assert sess_rows and int(sess_rows[0][0]) == 1, sess_rows
             rows = sdk._get_proj().g.query(
                 "MATCH (s:Subject {name:$n}) RETURN s.id, s.subjectKind",
                 params={"n": name}).result_set
