@@ -722,3 +722,37 @@ def test_repoint_pre_delete_does_not_attach_to_event_reincarnation():
             "summary": "B"}},
     ])
     assert all(e["rel"] != "aboutAction" for e in structural.edges.values())
+
+
+def test_unpinned_ambiguous_id_state_op_refreshes_live_alias():
+    state = fold_events([
+        {"type": "ObjectRegistered", "id": "amb_u", "name": "Obj U",
+         "objectKind": "core:goal"},
+        {"type": "SubjectAdded", "id": "amb_u", "url": "https://old",
+         "name": "Subj U", "subjectKind": "naturalPerson"},
+        {"type": "SubjectAdded", "id": "amb_t", "name": "Subj T",
+         "subjectKind": "naturalPerson"},
+        {"type": "EntityMutated", "op": "revise", "id": "amb_u",
+         "state": {"url": "https://new"}},
+        {"type": "DirectEdgeCreated", "src": "https://new", "tgt": "amb_t",
+         "source_label": "Subject", "target_label": "Subject",
+         "edge_type": "ownedBy"},
+    ])
+    assert state.typed_nodes[("Subject", "amb_u")]["url"] == "https://new"
+    assert any(e["rel"] == "ownedBy" for e in state.edges.values())
+
+
+def test_cross_label_dead_window_raw_edge_does_not_attach_to_new_label():
+    state = fold_events([
+        _pt("b"),
+        {"type": "ObjectRegistered", "id": "q", "name": "Obj Q",
+         "objectKind": "core:goal"},
+        {"type": "EntityMutated", "op": "delete", "label": "Object",
+         "id": "q"},
+        {"type": "DirectEdgeCreated", "src": "q", "tgt": "b",
+         "edge_type": "ownedBy"},
+        _pt("q"),
+    ])
+    assert all(e["rel"] != "ownedBy" for e in state.edges.values())
+    assert all(not (op.kind == "create" and op.payload["rel"] == "ownedBy")
+               for op in state.direct_edge_ops)

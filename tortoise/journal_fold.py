@@ -510,8 +510,7 @@ class JournalFoldState:
                     for blbl in ALLOWED_EDGE_LABELS:
                         self.last_deleted_typed[(blbl, nid)] = cur_seq
                         self.last_deleted_label_ids[(blbl, nid)] = cur_seq
-            if pinned_label is None:
-                self.last_deleted_raw[nid] = cur_seq
+            self.last_deleted_raw[nid] = cur_seq
         affected_keys = {k for _lbl, k in drop_typed}
         for tkey in drop_typed:
             dlbl, dk = tkey
@@ -738,6 +737,11 @@ class JournalFoldState:
         _tok = id_val if isinstance(id_val, str) and id_val else raw_id
         if ev_seq < self.last_deleted_label_ids.get((tkey[0], _tok), -1):
             return True
+        _birth = self.birth_seq.get(tkey)
+        _raw_del = self.last_deleted_raw.get(raw_id, -1)
+        if (_birth is not None and _raw_del >= 0
+                and _raw_del < ev_seq < _birth):
+            return True
         return (
             ev_seq < self.last_deleted_typed.get(tkey, -1)
             or self._absent_between_incarnations(ev_seq, tkey)
@@ -745,7 +749,7 @@ class JournalFoldState:
                 allow_raw
                 and lbl_hint is None
                 and tkey not in self.typed_nodes
-                and ev_seq < self.last_deleted_raw.get(raw_id, -1)
+                and ev_seq < _raw_del
             )
         )
 
@@ -888,13 +892,21 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
                     id_hits.update(state.live_id.get((_lbl, nid), ()))
                 if len(id_hits) == 1:
                     target = next(iter(id_hits))
-                elif not id_hits:
-                    al_hits = set()
-                    for _lbl in ("Event", "Source"):
-                        al_hits.update(state.live_alias.get((_lbl, nid), ()))
-                    target = next(iter(al_hits)) if len(al_hits) == 1 else None
                 else:
                     target = None
+                    if not id_hits:
+                        for _lbl in ("Event", "Source"):
+                            _ah = state.live_alias.get((_lbl, nid), ())
+                            if _ah:
+                                if len(_ah) == 1:
+                                    target = next(iter(_ah))
+                                break
+                    if target is None:
+                        ord_list = state.live_order.get(nid)
+                        if ord_list:
+                            _cand = (ord_list[-1], nid)
+                            if _cand in state.live_tokens:
+                                target = _cand
             if target is not None and target in state.live_tokens:
                 cur_id, cur_al = state.live_tokens[target]
                 new_id = cur_id
