@@ -783,7 +783,7 @@ def test_concurrent_workers_process_each_job_exactly_once() -> None:
 
     def _run(worker_num: int) -> None:
         worker = ConnectorSyncWorker(
-            cp, sdk=sdk, worker_id=f"w-{worker_num}",
+            cp, sdk_factory=lambda **_: sdk, worker_id=f"w-{worker_num}",
             adapters={"synthetic_feed": _SlowAdapter()},
             clock=lambda: T0,
         )
@@ -1725,6 +1725,61 @@ def test_cursor_embedding_erased_coordinate_dead_letters_without_advance() -> No
     assert outcome is not None and outcome.status == "dead_letter"
     assert "erased_cursor_tombstoned" in (outcome.error or "")
     assert _connector(cp, CONN_A)["sync_cursor"] is None
+
+
+def test_cursor_hyphen_adjacent_tombstone_dead_letters() -> None:
+    cp = _cp()
+    canonical = f"synthetic_feed:{CONN_A}"
+    cp.tables.setdefault("connector_erasure_tombstones", []).append({
+        "id": "tomb-cursor-hyphen", "org_id": ORG_A,
+        "connector_id": CONN_A, "logical_source_key": canonical,
+        "external_coordinate": "acct:2", "reason": "gdpr_erasure",
+        "erased_at": T0.isoformat(),
+    })
+    adapter = _StaticAdapter(
+        items=[_item("coord-1")],
+        cursor={"page_token": "cursor-acct:2"})
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "dead_letter"
+    assert "erased_cursor_tombstoned" in (outcome.error or "")
+
+
+def test_adapter_reserved_properties_are_filtered() -> None:
+    job = _make_job()
+    connector = {"id": CONN_A, "org_id": ORG_A, "graph_id": "g1",
+                 "logical_source_key": f"synthetic_feed:{CONN_A}"}
+    item = ConnectorSyncItem(
+        external_coordinate="coord-1", content="kept content",
+        properties={"status": "open", "sourcePath": "/secret",
+                    "providerStage": "closed-won"},
+    )
+    bundle = build_admission_bundle(
+        job=job, connector=connector, items=[item])
+    props = bundle["points"][0]["props"]
+    assert "status" not in props and "sourcePath" not in props
+    assert props["providerStage"] == "closed-won"
+
+
+def test_prune_terminal_jobs_removes_old_done_rows() -> None:
+    cp = _cp()
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=(), cursor={"page": 1})},
+        clock=lambda: T0, job_retention_days=7,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    out = worker.run_one(T0)
+    assert out is not None and out.status == "done"
+    future = T0 + timedelta(days=8)
+    pruned = worker.prune_terminal_jobs(future)
+    assert pruned["deleted"] == 1
+    assert _job_rows(cp) == []
 
 
 def test_cursor_embedding_erased_numeric_suffix_dead_letters() -> None:

@@ -520,7 +520,7 @@ def _cursor_matches_tombstone(cursor: object, tokens: set[str]) -> bool:
     numbers = list(_numbers(cursor))
     for tok in tokens:
         pat = re.compile(
-            rf"(?<![A-Za-z0-9_-]){re.escape(tok)}(?![A-Za-z0-9_-])"
+            rf"(?<![A-Za-z0-9_]){re.escape(tok)}(?![A-Za-z0-9_])"
         )
         if any(pat.search(text) for text in texts):
             return True
@@ -1424,6 +1424,31 @@ class FakeControlPlane:
             self.tables["connector_sync_admitted_points"] = kept
             return {"cleared": cleared}
 
+        if fn == "prune_connector_sync_jobs":
+            before_raw = p.get("p_before")
+            before = _as_dt(before_raw) if before_raw is not None else now
+            if before is None:
+                before = now
+            org_filter = p.get("p_org_id")
+            kept = []
+            deleted = 0
+            for j in jobs:
+                finished = _as_dt(j.get("finished_at") or j.get("updated_at"))
+                if (j.get("status") in ("done", "dead_letter", "cancelled")
+                        and finished is not None and finished < before
+                        and (org_filter is None or j.get("org_id") == org_filter)):
+                    deleted += 1
+                else:
+                    kept.append(j)
+            self.tables["connector_sync_jobs"] = kept
+            idem = self.tables.get("connector_sync_idempotency_keys", [])
+            if idem:
+                kept_ids = {str(j.get("job_id")) for j in kept}
+                self.tables["connector_sync_idempotency_keys"] = [
+                    k for k in idem if str(k.get("job_id")) in kept_ids
+                ]
+            return {"deleted": deleted}
+
         if fn == "connector_sync_queue_health":
             org_filter = p.get("p_org_id")
             scoped = [
@@ -1554,6 +1579,7 @@ class FakeControlPlane:
             "list_connector_sync_admitted_points",
             "delete_connector_sync_admitted_point",
             "clear_connector_sync_job_admissions",
+            "prune_connector_sync_jobs",
             "connector_sync_queue_health",
         ):
             with self._patch_lock:

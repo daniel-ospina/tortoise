@@ -64,7 +64,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
@@ -101,6 +101,14 @@ DEFAULT_BACKOFF_BASE_SECONDS = 30.0
 DEFAULT_BACKOFF_CAP_SECONDS = 3600.0
 DEFAULT_BACKOFF_JITTER = 0.2
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
+DEFAULT_JOB_RETENTION_DAYS = 30
+_ADMISSION_RESERVED_PROP_KEYS = frozenset({
+    "status", "sourcePath", "id", "key", "kind", "ref", "extractedFrom",
+    "batch_id", "is_episodic", "context", "outdated", "evidence_fold",
+    "sourceUrl", "externalCoordinate", "connectorId", "configGeneration",
+    "orgId", "graphId", "admissionScope", "logicalSourceKey",
+    "occurredAt", "credibility", "pointKind",
+})
 DEFAULT_SWEEP_INTERVAL_SECONDS = 60.0
 DEFAULT_MAX_TENANT_RUNNING = 1
 
@@ -289,7 +297,12 @@ def build_admission_bundle(
             "url": url,
             "sourceKind": item.source_kind or "document",
         })
-        props: dict[str, Any] = dict(item.properties or {})
+        props: dict[str, Any] = {
+            k: v for k, v in dict(item.properties or {}).items()
+            if isinstance(k, str)
+            and k not in _ADMISSION_RESERVED_PROP_KEYS
+            and not k.startswith("_")
+        }
         props.update({
             "externalCoordinate": coordinate,
             "connectorId": connector_id,
@@ -445,6 +458,7 @@ class ConnectorSyncWorker:
         backoff_jitter: float = DEFAULT_BACKOFF_JITTER,
         max_tenant_running: int = DEFAULT_MAX_TENANT_RUNNING,
         heartbeat_interval_seconds: float | None = None,
+        job_retention_days: int = DEFAULT_JOB_RETENTION_DAYS,
     ) -> None:
         self.cp = cp
         self.sdk = sdk
@@ -473,6 +487,10 @@ class ConnectorSyncWorker:
                 and heartbeat_interval_seconds >= lease_seconds):
             raise ValueError(
                 "heartbeat_interval_seconds must be smaller than lease_seconds")
+        if (isinstance(job_retention_days, bool)
+                or not isinstance(job_retention_days, int)
+                or job_retention_days < 0):
+            raise ValueError("job_retention_days must be a non-negative int")
         self.worker_id = worker_id or (
             f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         )
@@ -487,6 +505,8 @@ class ConnectorSyncWorker:
         self.backoff_cap_seconds = float(backoff_cap_seconds)
         self.backoff_jitter = float(backoff_jitter)
         self.max_tenant_running = int(max_tenant_running)
+        self.job_retention_days = int(job_retention_days)
+        self._single_sdk_scope: tuple[str, str] | None = None
         self.heartbeat_interval_seconds = (
             float(heartbeat_interval_seconds)
             if heartbeat_interval_seconds is not None
@@ -547,6 +567,12 @@ class ConnectorSyncWorker:
         })
         return result
 
+    def prune_terminal_jobs(self, now: datetime | None = None) -> dict[str, Any]:
+        when = _as_utc(now) if now is not None else _as_utc(self._clock())
+        cutoff = when - timedelta(days=self.job_retention_days)
+        return sc.connector_sync_prune_jobs(
+            self.cp, before=_iso(cutoff))
+
     def sweep_due(self, now: datetime | None = None) -> list[dict[str, Any]]:
         """Enqueue scheduled sync jobs for sync-eligible connectors.
 
@@ -555,6 +581,10 @@ class ConnectorSyncWorker:
         instead of stacking duplicate work.
         """
         when = _as_utc(now) if now is not None else _as_utc(self._clock())
+        try:
+            self.prune_terminal_jobs(when)
+        except Exception as exc:
+            _logger.warning("connector_sync prune failed: %s", exc)
         supported = set(self._adapters)
         results: list[dict[str, Any]] = []
         for connector in sc.connector_list_by_sync_eligible(self.cp):
@@ -1023,6 +1053,14 @@ class ConnectorSyncWorker:
             )
         if self.sdk is None:
             raise SyncPermanentError("no_admission_door_configured")
+        scope = (
+            str(connector.get("org_id") or ""),
+            str(connector.get("graph_id") or ""),
+        )
+        if self._single_sdk_scope is None:
+            self._single_sdk_scope = scope
+        elif self._single_sdk_scope != scope:
+            raise SyncPermanentError("sdk_scope_mismatch")
         return self.sdk
 
     def _cursor_hits_tombstone(
@@ -1033,8 +1071,8 @@ class ConnectorSyncWorker:
         cursor: Mapping[str, Any],
     ) -> bool:
         from tortoise.connectors.analytic_base import (
-            _contains_any,
             _erase_tokens,
+            _key_scrub_patterns,
         )
 
         def _scalar_texts(node: Any):
@@ -1092,7 +1130,8 @@ class ConnectorSyncWorker:
             if not coord:
                 continue
             tokens = _erase_tokens(coord, ())
-            if any(_contains_any(text, tokens) for text in texts):
+            patterns = _key_scrub_patterns(tokens)
+            if any(pat.search(text) for text in texts for pat in patterns):
                 return True
             for token in tokens:
                 if len(token) > 200 or not numeric_re.fullmatch(token):
@@ -1260,7 +1299,7 @@ class ConnectorSyncWorker:
             report = sdk.write_knowledge_batch(
                 bundle, granularity="granular", promotion_policy="gated")
         except Exception as exc:
-            from tortoise.exceptions import BundleValidationError
+            from tortoise.exceptions import BundleValidationError, Phase2Error
 
             if isinstance(exc, BundleValidationError):
                 # Phase-1 validation aborted before any graph write: drop the
@@ -1277,6 +1316,8 @@ class ConnectorSyncWorker:
                             "admission ledger validation cleanup failed "
                             "job=%s", job.job_id, exc_info=True)
                 raise SyncPermanentError("admission_bundle_invalid") from None
+            if isinstance(exc, (Phase2Error, ValueError)):
+                raise SyncPermanentError("admission_validation_failed") from None
             # KEEP the pre-recorded ledger rows: the write is non-transactional
             # and may have created some pre-minted ids before raising. A never-
             # created id is harmless (delete_knowledge returns False and the row

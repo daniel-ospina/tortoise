@@ -655,23 +655,23 @@ BEGIN
                         WHERE x.txt <> ''
                           AND (
                               x.txt ~ (
-                                  '(^|[^A-Za-z0-9_-])'
+                                  '(^|[^A-Za-z0-9_])'
                                   || regexp_replace(
                                       t.external_coordinate,
                                       '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
                                   )
-                                  || '($|[^A-Za-z0-9_-])'
+                                  || '($|[^A-Za-z0-9_])'
                               )
                               OR (
                                   position(':' in t.external_coordinate) > 0
                                   AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) >= 4
                                   AND x.txt ~ (
-                                      '(^|[^A-Za-z0-9_-])'
+                                      '(^|[^A-Za-z0-9_])'
                                       || regexp_replace(
                                           reverse(split_part(reverse(t.external_coordinate), ':', 1)),
                                           '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
                                       )
-                                      || '($|[^A-Za-z0-9_-])'
+                                      || '($|[^A-Za-z0-9_])'
                                   )
                               )
                           )
@@ -1118,6 +1118,32 @@ GRANT EXECUTE ON FUNCTION public.clear_connector_sync_job_admissions(UUID)
     TO service_role;
 
 -- ── 5. Structured health / lag / error metrics ──────────────────────────────
+
+CREATE OR REPLACE FUNCTION public.prune_connector_sync_jobs(
+    p_before timestamptz DEFAULT now(),
+    p_org_id TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_deleted INTEGER := 0;
+BEGIN
+    DELETE FROM public.connector_sync_jobs
+     WHERE status IN ('done', 'dead_letter', 'cancelled')
+       AND COALESCE(finished_at, updated_at) < p_before
+       AND (p_org_id IS NULL OR org_id = p_org_id);
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+    RETURN jsonb_build_object('deleted', v_deleted);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.prune_connector_sync_jobs(timestamptz, TEXT)
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.prune_connector_sync_jobs(timestamptz, TEXT)
+    TO service_role;
 
 CREATE OR REPLACE FUNCTION public.connector_sync_queue_health(
     p_org_id TEXT DEFAULT NULL,

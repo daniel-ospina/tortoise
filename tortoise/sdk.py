@@ -26536,7 +26536,11 @@ class TortoiseSDK:
                 _incoming_prov = _collect_incoming_prov(props)
                 if _incoming_prov:
                     _existing_owner = self._get_point(pid)
-                    _same_owner = all(
+                    _existing_has_identity = any(
+                        str(_existing_owner.get(_pk) or "")
+                        for _pk in _identity_keys
+                    )
+                    _same_owner = _existing_has_identity and all(
                         str(_existing_owner.get(_pk) or "")
                         == str(_incoming_prov.get(_pk) or "")
                         for _pk in _identity_keys

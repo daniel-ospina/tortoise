@@ -260,6 +260,17 @@ class TestDedupAlwaysPersistsHash:
         assert stored_aliased["externalCoordinate"] == "coord-a8"
         assert stored_aliased["admissionScope"] == "org:default"
 
+        # Unowned existing point must not acquire incoming scope provenance.
+        unowned = sdk._create_point(
+            "statement", "Unowned scope point", dedup=True)
+        sdk._create_point(
+            "statement", "Unowned scope point", dedup=True,
+            admissionScope="public", logicalSourceKey="feed:foreign",
+        )
+        stored_unowned = sdk._get_point(unowned["id"])
+        assert stored_unowned.get("admissionScope") is None
+        assert stored_unowned.get("logicalSourceKey") is None
+
     def test_dedup_hit_never_reassigns_connector_provenance(self, sdk):
         """A content collision must not transfer an owned point to another connector."""
         content = "Shared content owned by connector A"

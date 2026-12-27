@@ -4107,6 +4107,12 @@ def connector_sync_queue_health(cp, *, org_id: str | None = None,
     return _connector_sync_rpc(cp, "connector_sync_queue_health", body)
 
 
+def connector_sync_prune_jobs(cp, *, before: str,
+                              org_id: str | None = None) -> dict:
+    body: dict = {"p_before": before, "p_org_id": org_id}
+    return _connector_sync_rpc(cp, "prune_connector_sync_jobs", body)
+
+
 # ── Analytic-feed staging (migration 20261217020000, #16575) ───────────────
 #
 # Shared Postgres staging bridge for provider-neutral analytic feeds. Strictly
