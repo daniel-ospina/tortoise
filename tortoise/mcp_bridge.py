@@ -1423,6 +1423,10 @@ def _inject_graph_argument(payload: Any, connection: Connection) -> Any:
         arguments = {}
     if not isinstance(arguments, dict) or "graph" in arguments:
         return payload
+    if tool_name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        _inner = arguments.get("arguments")
+        if isinstance(_inner, dict) and "graph" in _inner:
+            return payload
     new_arguments = dict(arguments)
     new_arguments["graph"] = graph
     new_params = dict(params)

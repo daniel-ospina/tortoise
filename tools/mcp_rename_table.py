@@ -606,6 +606,14 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="verify only; do not write")
     args = ap.parse_args()
+    try:
+        from tortoise.mcp_v2 import CORE_TOOLS as _V2_CORE
+        from tortoise.tool_registry import TOOL_REGISTRY as _TR
+        if tuple(t.name for t in _TR) == tuple(_V2_CORE):
+            print("RETIRED (#17543 MCP v2 clean break): this Phase-0 bridge/rename table targets the pre-v2 112-tool surface and is superseded by MCP v2; no legacy drift gate applies.")
+            return 0
+    except Exception:
+        pass
 
     raw = _registry_rows()
 

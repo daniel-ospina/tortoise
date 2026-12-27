@@ -3041,11 +3041,12 @@ def _take_graph_argument(name: str,
     ref = top_ref if has_top else nested_ref
     check_name = name
     if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
-        _inner = arguments.get("arguments")
-        if isinstance(_inner, dict) and isinstance(_inner.get("name"), str):
-            check_name = _inner["name"]
-        elif isinstance(arguments.get("name"), str):
+        if isinstance(arguments.get("name"), str):
             check_name = arguments["name"]
+        else:
+            _inner = arguments.get("arguments")
+            if isinstance(_inner, dict) and isinstance(_inner.get("name"), str):
+                check_name = _inner["name"]
     if check_name in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED:
         raise ToolError(
             f"`{check_name}` does not take a `graph` argument — it targets the "
@@ -15615,8 +15616,14 @@ if not getattr(mcp, "_mcp_v2_transform_registered", False):
 
 # ── Read-only tortoise:// MCP Resources (human @-mentions, AD-6g) ────────────
 def _read_resource_scoped(tool_name: str):
-    """Scope + read-meter a data-bearing resource like the equivalent tool read."""
+    """Scope, transport-gate, resolve-target and read-meter a data resource."""
+    from tortoise import mcp_v2 as _v2
+    gate = _v2._transport_gate()
+    if gate is not None:
+        raise PermissionError(str(gate.get("error", "authentication required")))
     _enforce_mcp_tool_scope(tool_name)
+    plan = _mcp_auth.plan_graph_target(None, writes=False)
+    _mcp_auth.use_graph_target(plan)
     maybe_record_mcp_read(
         tool_name, _current_org_id.get(), _current_org_limits.get())
 

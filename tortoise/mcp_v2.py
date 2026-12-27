@@ -310,8 +310,17 @@ def tortoise_search(query: str | None = None,
             out["results"] = page
         if "result" in out:
             out["result"] = page
-        out["total"] = len(cleaned)
-        out["hasMore"] = offset + limit < len(cleaned)
+        _server_total = out.get("total") if isinstance(out.get("total"), int) else None
+        _window_cap = min(2000, max(offset + limit, limit * 4, 200))
+        _saturated = len(rows_in) >= _window_cap
+        _total = max(len(cleaned), _server_total or 0)
+        if _saturated and _server_total is None:
+            _total = max(_total, offset + limit + 1)
+        out["total"] = _total
+        out["hasMore"] = (
+            offset + limit < len(cleaned)
+            or (_saturated and (_server_total is None or offset + limit < _server_total))
+        )
         if "count" in out:
             out["count"] = len(page)
         return out
