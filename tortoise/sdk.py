@@ -21553,6 +21553,65 @@ class TortoiseSDK:
                 exists = False
         return exists
 
+    def _selected_count_in_record(self, decision_id: str) -> int:
+        """Count distinct ``selectedIn`` sources in the truth store (#17511)."""
+        if not isinstance(decision_id, str) or not decision_id:
+            return 0
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT count(DISTINCT src_key) FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type = 'selectedIn' AND tgt_key = %s",
+                    (org_id, graph_id, decision_id),
+                )
+                row = cur.fetchone()
+                return int(row[0] or 0) if row else 0
+        if (not getattr(self, "_event_log_path", None)
+                or not self._has_unprojected_jsonl_writes()):
+            return 0
+        import json as _json
+
+        sources: set[str] = set()
+        for raw_bytes in self._iter_journal_lines():
+            raw_b = raw_bytes.strip()
+            if not raw_b:
+                continue
+            try:
+                ev = _json.loads(raw_b)
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            if not isinstance(ev, dict) or ev.get("edge_type") != "selectedIn":
+                continue
+            etype = ev.get("type")
+            if etype == "DirectEdgeCreated":
+                if ev.get("tgt") == decision_id and isinstance(ev.get("src"), str):
+                    sources.add(ev["src"])
+            elif etype == "DirectEdgeDeleted":
+                if ev.get("tgt") == decision_id and isinstance(ev.get("src"), str):
+                    sources.discard(ev["src"])
+            elif etype == "DirectEdgeRepoint":
+                if ev.get("delete_only"):
+                    if (ev.get("tgt") == decision_id
+                            and isinstance(ev.get("src"), str)):
+                        sources.discard(ev["src"])
+                    if (ev.get("old_tgt") == decision_id
+                            and isinstance(ev.get("old_src"), str)):
+                        sources.discard(ev["old_src"])
+                else:
+                    if (ev.get("old_tgt") == decision_id
+                            and isinstance(ev.get("old_src"), str)):
+                        sources.discard(ev["old_src"])
+                    if (ev.get("tgt") == decision_id
+                            and isinstance(ev.get("src"), str)):
+                        sources.add(ev["src"])
+            elif (etype == "EntityMutated" and ev.get("op") == "delete"
+                    and ev.get("id") in sources):
+                sources.discard(ev["id"])
+        return len(sources)
+
     # ── #16404: read-only truth-store decision / scenario hydration ──
 
     def _truth_store_source(self):
@@ -79249,9 +79308,17 @@ class TortoiseSDK:
                         "status": _ev_rec.get("status"),
                     }
             if _stored is not None:
+                _sel_count = _selected_count(proj.g, id_val)
+                if _sel_count == 0:
+                    from .lifecycle_vocabulary import names_a_decision
+                    _ev_kind = _stored.get("eventKind")
+                    if _ev_kind is None and isinstance(props, dict):
+                        _ev_kind = props.get("eventKind")
+                    if names_a_decision(_ev_kind):
+                        _sel_count = self._selected_count_in_record(id_val)
                 refuse_event_lifecycle_state(
                     props, door="update_entity", stored=_stored,
-                    selected_count=_selected_count(proj.g, id_val))
+                    selected_count=_sel_count)
             # (`stored` carries the WORD too: a delta declaring only
             # `endedAt` is judged against the node's real status.)
         # ⛔ No `props` surgery here on purpose. The word arm accepts the four

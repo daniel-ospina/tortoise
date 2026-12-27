@@ -1439,7 +1439,12 @@ def _write_membership(sdk, proj, state: SetState, members: list[str], *,
                 # so the carrier edge and its DirectEdgeCreated still land.
                 _fallback = getattr(sdk, "_create_structural_edge_with_denial", None)
                 if callable(_fallback):
-                    _fallback(state.source, member, "hasMember")
+                    _created = bool(
+                        _fallback(state.source, member, "hasMember"))
+            if not _created:
+                raise RuntimeError(
+                    f"hasMember edge {state.source}->{member} did not land "
+                    "in the cache or the truth store")
         if initial_snapshots is not None:
             ids = list(initial_snapshots.get(member, ()))
         else:

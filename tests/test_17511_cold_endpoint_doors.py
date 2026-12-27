@@ -84,24 +84,30 @@ def journal_sdk(tmp_path):
 
 
 class _FakeConn:
-    def __init__(self, pg_nodes=None):
+    def __init__(self, pg_nodes=None, selected_sources=None):
         self.tenant_org_id = None
         self._pg_nodes = pg_nodes
+        self._selected_sources = selected_sources or {}
 
     def cursor(self):
-        return _FakeCursor(self._pg_nodes)
+        return _FakeCursor(self._pg_nodes, self._selected_sources)
 
     def close(self):
         return None
 
 
 class _FakeCursor:
-    def __init__(self, pg_nodes=None):
+    def __init__(self, pg_nodes=None, selected_sources=None):
         self._pg_nodes = pg_nodes
+        self._selected_sources = selected_sources or {}
         self._rows: list = []
 
     def execute(self, sql: str, params=()):
         self._rows = []
+        if "count(DISTINCT src_key) FROM public.relation" in sql and params:
+            decision_id = params[-1]
+            self._rows = [(len(self._selected_sources.get(decision_id, ())),)]
+            return
         if self._pg_nodes and "FROM public.source" in sql and params:
             candidates = set(params[-3] if len(params) >= 3 else params[-1])
             for (lbl, key), props in self._pg_nodes.items():
@@ -126,13 +132,13 @@ class _FakeCursor:
         return None
 
 
-def _install_fake_pg(monkeypatch, sdk, pg_nodes):
+def _install_fake_pg(monkeypatch, sdk, pg_nodes, *, selected_sources=None):
     """Wire a fake Postgres record lookup onto *sdk* (door 1 / door 2)."""
     monkeypatch.setattr(sdk, "_pg_record_scope", lambda: ("org-1", "graph-1"))
 
     @contextlib.contextmanager
     def _fake_open_pg():
-        yield _FakeConn(pg_nodes)
+        yield _FakeConn(pg_nodes, selected_sources)
 
     monkeypatch.setattr(sdk, "_open_pg_record", _fake_open_pg)
     monkeypatch.setattr(
@@ -251,6 +257,35 @@ def test_cold_guard_parity_refusals(journal_sdk, monkeypatch):
         sdk.update_knowledge(pt, pointKind="\u2003statement\u2003")
     with pytest.raises(TypeError, match="content must be a str"):
         sdk.update_knowledge(pt, content=5)
+    assert len(_journal_events(sdk)) == before
+
+
+def test_cold_decision_with_selection_cannot_be_called_off(
+    journal_sdk, monkeypatch,
+):
+    """A cold decision's record-held selectedIn edges still block deprecation."""
+    sdk = journal_sdk
+    evt = sdk._create_event("concluded decision", "decision")["id"]
+    option = sdk._create_point("statement", "chosen option")["id"]
+    pg_nodes = {
+        ("Event", evt): {
+            "id": evt, "eventId": evt, "eventKind": "decision",
+            "status": "live", "endedAt": "2026-12-20T00:00:00Z",
+        },
+        ("Point", option): {
+            "id": option, "content": "chosen option",
+            "pointKind": "statement",
+        },
+    }
+    _install_fake_pg(
+        monkeypatch, sdk, pg_nodes,
+        selected_sources={evt: {option}},
+    )
+    _evict_from_falkor(sdk, [evt])
+    before = len(_journal_events(sdk))
+
+    with pytest.raises(ValueError, match="already SELECTED"):
+        sdk.update_knowledge(evt, status="deprecated")
     assert len(_journal_events(sdk)) == before
 
 
