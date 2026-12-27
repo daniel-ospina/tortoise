@@ -1062,6 +1062,12 @@ def _apply_clarify_action(
             "result": res,
         }
 
+    if kind == "entity_hold":
+        # #17488: held entity disambiguation needs an explicit human choice
+        # (Merge vs Keep Separate); batch-accept must never guess an identity.
+        raise ValueError(
+            "entity_hold items require explicit resolution: merge or keep_separate")
+
     raise ValueError(f"Unsupported Clarify item kind: {kind!r}")
 
 

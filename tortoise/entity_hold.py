@@ -1,0 +1,490 @@
+"""Durable HOLD_VETOED entity disambiguation queue + ``never_merge`` guard (#17488).
+
+The extractor (§4.4 I1) holds every entity mention whose identity is unresolved
+instead of asserting it ``new`` — but before this module a held mention was only
+reported on the run result and dropped when the run ended.  This module gives
+that hold a durable home in the graph (the same ``:ConsolidationClarify`` queue
+the human Clarify surface reads) and the two explicit resolutions a reviewer
+can choose:
+
+* **Merge** — the mention IS the existing candidate entity: the rendering is
+  recorded as an alias on that entity so a later capture binds it directly.
+* **Keep Separate** — the mention is a DISTINCT entity: a node is created for
+  it and a symmetric ``never_merge`` pair guard is written between the two so
+  the automatic resolver and the dedup scan never re-propose the pair.
+
+Unmerge (``POST /v1/sense-making/entities/{id}/unmerge``) uses the same
+symmetric guard writer after ``reverse_entity_merge`` restores the merged node.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any, Iterable, Mapping, Sequence
+
+from .entity_resolver import normalize_entity_name
+
+HOLD_ITEM_KIND = "entity_hold"
+_NEVER_MERGE_PROP = "never_merge_with"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()  # noqa: UP017
+
+
+def _norm_mention(value: object) -> str:
+    return normalize_entity_name(value or "")
+
+
+def _as_id_list(raw: object) -> list[str]:
+    """Normalise a stored id-list property (list, tuple, or JSON string)."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            return [text]
+        raw = parsed if isinstance(parsed, list) else ([parsed] if parsed else [])
+    if isinstance(raw, (list, tuple, set)):
+        out: list[str] = []
+        for item in raw:
+            if item is None:
+                continue
+            s = str(item).strip()
+            if s and s not in out:
+                out.append(s)
+        return out
+    s = str(raw).strip()
+    return [s] if s else []
+
+
+def locate_mention(
+    mention: str,
+    source_turns: Sequence[str] | None = None,
+    narrative: str = "",
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Find the source quote and character span for a held mention."""
+    needle = str(mention or "").strip()
+    if not needle:
+        return None, None
+    variants = {needle.casefold()}
+    folded = _norm_mention(needle)
+    if folded:
+        variants.add(folded)
+    for idx, text in enumerate(source_turns or ()):
+        if not isinstance(text, str) or not text:
+            continue
+        low = text.casefold()
+        pos = -1
+        for v in variants:
+            pos = low.find(v)
+            if pos >= 0:
+                break
+        if pos < 0:
+            continue
+        end = pos + len(needle)
+        quote = text[max(0, pos - 60):min(len(text), end + 60)].strip()
+        return quote, {
+            "start": pos,
+            "end": end,
+            "turn_index": idx,
+            "text_length": len(text),
+            "source": "session",
+        }
+    if isinstance(narrative, str) and narrative:
+        low = narrative.casefold()
+        pos = -1
+        for v in variants:
+            pos = low.find(v)
+            if pos >= 0:
+                break
+        if pos >= 0:
+            end = pos + len(needle)
+            quote = narrative[max(0, pos - 60):min(len(narrative), end + 60)].strip()
+            return quote, {
+                "start": pos,
+                "end": end,
+                "turn_index": None,
+                "text_length": len(narrative),
+                "source": "narrative",
+            }
+    return None, None
+
+
+def _candidates_of(rec: Mapping[str, Any]) -> list[dict[str, str]]:
+    raw = rec.get("candidates")
+    out: list[dict[str, str]] = []
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, Mapping) and item.get("id"):
+                out.append({
+                    "id": str(item.get("id") or ""),
+                    "name": str(item.get("name") or ""),
+                    "kind": str(item.get("kind") or ""),
+                })
+    elif isinstance(raw, Mapping):
+        raw = [raw]
+        for item in raw:
+            if isinstance(item, Mapping) and item.get("id"):
+                out.append({
+                    "id": str(item.get("id") or ""),
+                    "name": str(item.get("name") or ""),
+                    "kind": str(item.get("kind") or ""),
+                })
+    if not out and rec.get("candidate_id"):
+        out.append({
+            "id": str(rec.get("candidate_id") or ""),
+            "name": str(rec.get("candidate_name") or ""),
+            "kind": str(rec.get("candidate_kind") or ""),
+        })
+    return [c for c in out if c["id"]]
+
+
+def _hold_key(mention: str, kind: str, candidates: list[dict[str, str]]) -> str:
+    ids = ",".join(sorted(c["id"] for c in candidates))
+    return f"{_norm_mention(mention)}|{kind or ''}|{ids}"
+
+
+def persist_entity_holds(
+    sdk: Any,
+    held: Iterable[Mapping[str, Any]],
+    *,
+    session_id: str | None = None,
+    story_arc: str = "",
+    source_turns: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Persist held entity mentions as durable Clarify queue items.
+
+    Idempotent per ``(mention, kind, candidate ids)``: re-ingesting the same
+    mention re-uses its item id and never reopens a resolved/dismissed/snoozed
+    item (``_upsert_clarify_item`` owns that policy).
+    """
+    from .memory_consolidation import (
+        _stable_clarify_id,
+        _upsert_clarify_item,
+        compute_voi,
+    )
+
+    proj = sdk._get_proj()
+    now_iso = _now_iso()
+    persisted: list[dict[str, Any]] = []
+    for rec in held or ():
+        if not isinstance(rec, Mapping):
+            continue
+        mention = str(rec.get("name") or "").strip()
+        if not mention:
+            continue
+        mention_kind = str(rec.get("kind") or "").strip()
+        candidates = _candidates_of(rec)
+        quote, span = locate_mention(mention, source_turns, story_arc)
+        if rec.get("quote") is not None and quote is None:
+            quote = rec.get("quote")
+            span = rec.get("span")
+        reason = str(rec.get("reason") or "vetoed")
+        target = candidates[0] if candidates else None
+        if target and target.get("name"):
+            summary = f'Is "{mention}" the same entity as "{target["name"]}"?'
+        elif candidates:
+            summary = f'Is "{mention}" the same entity as an existing entity?'
+        else:
+            summary = f'Should "{mention}" be added as a new entity?'
+        payload: dict[str, Any] = {
+            "mention": mention,
+            "mention_kind": mention_kind,
+            "hold_reason": reason,
+            "vetoes": list(rec.get("vetoes") or []),
+            "candidates": candidates,
+            "candidate_id": target["id"] if target else None,
+            "candidate_name": target["name"] if target else None,
+            "source_quote": quote,
+            "source_span": span,
+            "session_id": session_id,
+        }
+        entity_ids = [c["id"] for c in candidates]
+        item_id = _stable_clarify_id(
+            HOLD_ITEM_KIND, _hold_key(mention, mention_kind, candidates))
+        confidence = 0.5
+        impact = 0.8
+        try:
+            item_dict, active = _upsert_clarify_item(
+                proj,
+                item_id=item_id,
+                kind=HOLD_ITEM_KIND,
+                summary=summary,
+                confidence=confidence,
+                impact=impact,
+                voi_score=compute_voi(impact, confidence),
+                entity_ids=entity_ids,
+                source_ids=[],
+                payload=payload,
+                pattern_key=f"{HOLD_ITEM_KIND}:{reason}",
+                now_iso=now_iso,
+            )
+            persisted.append({
+                "id": item_id,
+                "mention": mention,
+                "active": active,
+                "item": item_dict,
+            })
+        except Exception as exc:  # noqa: BLE001 — never break extraction
+            persisted.append({
+                "id": item_id,
+                "mention": mention,
+                "active": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+    return {
+        "count": sum(1 for r in persisted if "error" not in r),
+        "item_kind": HOLD_ITEM_KIND,
+        "items": persisted,
+    }
+
+
+def _entity_row(sdk: Any, entity_id: str) -> dict[str, Any] | None:
+    g = sdk._get_proj().g
+    for label in ("Object", "Subject"):
+        rows = g.query(
+            f"MATCH (n:{label} {{id: $id}}) RETURN properties(n), labels(n)",
+            params={"id": str(entity_id)},
+        ).result_set
+        if rows:
+            props = dict(rows[0][0] or {})
+            props["_label"] = label
+            return props
+    return None
+
+
+def write_never_merge_guard(
+    sdk: Any,
+    first_id: str,
+    second_id: str,
+    *,
+    reason: str = "",
+    actor_id: str | None = None,
+) -> dict[str, Any]:
+    """Write a SYMMETRIC never-merge pair guard between two entities.
+
+    Stored on both entities as ``never_merge_with`` plus the existing
+    ``dedup_reviewed='reject'`` / ``dedup_rejected_targets`` verdict so both
+    the dedup queue (``entity_resolver._pair_reviewed``) and the blocker
+    (``entity_blocking``) refuse to re-pair them.
+    """
+    a_id = str(first_id or "").strip()
+    b_id = str(second_id or "").strip()
+    if not a_id or not b_id or a_id == b_id:
+        raise ValueError("never_merge guard needs two distinct entity ids")
+    a_row = _entity_row(sdk, a_id)
+    b_row = _entity_row(sdk, b_id)
+    if a_row is None:
+        raise ValueError(f"No entity {a_id!r}")
+    if b_row is None:
+        raise ValueError(f"No entity {b_id!r}")
+    now_iso = _now_iso()
+    for this_id, other_id, row in ((a_id, b_id, a_row), (b_id, a_id, b_row)):
+        guarded = _as_id_list(row.get(_NEVER_MERGE_PROP))
+        if other_id not in guarded:
+            guarded.append(other_id)
+        rejected = _as_id_list(row.get("dedup_rejected_targets"))
+        if other_id not in rejected:
+            rejected.append(other_id)
+        props: dict[str, Any] = {
+            _NEVER_MERGE_PROP: guarded,
+            "dedup_rejected_targets": rejected,
+            "dedup_reviewed": "reject",
+            "dedup_target_id": other_id,
+            "reviewed": True,
+        }
+        sdk.update_knowledge(this_id, **props)
+    return {
+        "guarded": True,
+        "pair": [a_id, b_id],
+        "never_merge_with": {a_id: _as_id_list(a_row.get(_NEVER_MERGE_PROP)) + [b_id],
+                             b_id: _as_id_list(b_row.get(_NEVER_MERGE_PROP)) + [a_id]},
+        "reason": reason or "keep_separate",
+        "actor_id": actor_id,
+        "recorded_at": now_iso,
+    }
+
+
+def _mark_hold_resolved(
+    proj: Any,
+    item_id: str,
+    *,
+    action: str,
+    resolved_entity_id: str | None,
+    actor_id: str | None,
+    now_iso: str,
+    guard: dict[str, Any] | None = None,
+) -> None:
+    proj.g.query(
+        "MATCH (c:ConsolidationClarify {id: $cid}) "
+        "SET c.status = 'accepted', "
+        "    c.resolvedAction = $action, "
+        "    c.resolvedAt = $now_iso, "
+        "    c.resolvedEntityId = $resolved_entity_id, "
+        "    c.acceptedBy = $actor_id, "
+        "    c.updatedAt = $now_iso, "
+        "    c.resolutionGuardJson = $guard_json",
+        params={
+            "cid": item_id,
+            "action": action,
+            "now_iso": now_iso,
+            "resolved_entity_id": resolved_entity_id,
+            "actor_id": actor_id or "",
+            "guard_json": json.dumps(guard or {}),
+        },
+    )
+
+
+def _load_hold_item(sdk: Any, item_id: str, *, visibility: Any = None) -> dict[str, Any]:
+    from .memory_consolidation import _load_visible_clarify_item
+
+    proj = sdk._get_proj()
+    item = _load_visible_clarify_item(proj, item_id, visibility=visibility)
+    if str(item.get("kind") or "") != HOLD_ITEM_KIND:
+        raise ValueError(
+            f"Clarify item {item_id!r} is kind {item.get('kind')!r}, not "
+            f"{HOLD_ITEM_KIND!r}")
+    if str(item.get("status") or "open") != "open":
+        raise ValueError(
+            f"Entity hold {item_id!r} is already {item.get('status')!r}")
+    return item
+
+
+def resolve_entity_hold_merge(
+    sdk: Any,
+    item_id: str,
+    *,
+    target_id: str | None = None,
+    visibility: Any = None,
+    actor_id: str | None = None,
+) -> dict[str, Any]:
+    """Resolve a held mention as the SAME entity as one of its candidates."""
+    from .alias_policy import entity_alias_key, union_entity_aliases
+
+    proj = sdk._get_proj()
+    item = _load_hold_item(sdk, item_id, visibility=visibility)
+    payload = item.get("payload") or {}
+    mention = str(payload.get("mention") or item.get("summary") or "").strip()
+    if not mention:
+        raise ValueError("entity hold carries no mention spelling")
+    candidates = _candidates_of(payload)
+    candidate_ids = [c["id"] for c in candidates]
+    chosen = str(target_id or (candidate_ids[0] if candidate_ids else "")).strip()
+    if not chosen:
+        raise ValueError(
+            "entity hold has no candidate entity to merge into; use Keep Separate")
+    if candidate_ids and chosen not in candidate_ids and target_id is None:
+        raise ValueError("no candidate target for merge")
+    row = _entity_row(sdk, chosen)
+    if row is None:
+        raise ValueError(f"No entity {chosen!r}")
+    existing_aliases = row.get("aliases")
+    if isinstance(existing_aliases, str):
+        existing_aliases = [existing_aliases]
+    elif not isinstance(existing_aliases, (list, tuple)):
+        existing_aliases = []
+    pre_keys = {entity_alias_key(a) for a in existing_aliases if a}
+    alias_list = union_entity_aliases(
+        list(existing_aliases),
+        [mention],
+        canonical_name=str(row.get("name") or ""),
+        filter_generic=False,
+    )
+    added = [a for a in alias_list if entity_alias_key(a) not in pre_keys]
+    if added:
+        sdk.update_knowledge(chosen, aliases=alias_list)
+    now_iso = _now_iso()
+    _mark_hold_resolved(
+        proj,
+        item_id,
+        action="merge",
+        resolved_entity_id=chosen,
+        actor_id=actor_id,
+        now_iso=now_iso,
+    )
+    return {
+        "item_id": item_id,
+        "action": "merge",
+        "status": "accepted",
+        "target_id": chosen,
+        "mention": mention,
+        "added_aliases": added,
+        "aliases": alias_list,
+        "resolved_at": now_iso,
+    }
+
+
+def resolve_entity_hold_keep_separate(
+    sdk: Any,
+    item_id: str,
+    *,
+    visibility: Any = None,
+    actor_id: str | None = None,
+) -> dict[str, Any]:
+    """Resolve a held mention as a DISTINCT entity and guard the pair."""
+    from .subject_binding import is_subject_kind
+
+    proj = sdk._get_proj()
+    item = _load_hold_item(sdk, item_id, visibility=visibility)
+    payload = item.get("payload") or {}
+    mention = str(payload.get("mention") or "").strip()
+    if not mention:
+        raise ValueError("entity hold carries no mention spelling")
+    mention_kind = str(payload.get("mention_kind") or "").strip()
+    candidates = _candidates_of(payload)
+    candidate_ids = [c["id"] for c in candidates]
+    is_subject = is_subject_kind(mention_kind)
+    props: dict[str, Any] = {}
+    if mention_kind:
+        props["subjectKind" if is_subject else "objectKind"] = mention_kind
+    created = sdk.create_entity(
+        "subject" if is_subject else "object",
+        mention,
+        is_episodic=False,
+        **props,
+    )
+    node = (created or {}).get("node") or {}
+    entity_id = str(node.get("id") or "")
+    if not entity_id:
+        raise ValueError(f"could not create distinct entity for {mention!r}")
+    if entity_id in candidate_ids:
+        raise ValueError(
+            f"created entity {entity_id!r} is one of the hold's candidates — "
+            "refusing a self-guard")
+    guards = []
+    for cid in candidate_ids:
+        guards.append(write_never_merge_guard(
+            sdk, entity_id, cid, reason="keep_separate", actor_id=actor_id))
+    now_iso = _now_iso()
+    _mark_hold_resolved(
+        proj,
+        item_id,
+        action="keep_separate",
+        resolved_entity_id=entity_id,
+        actor_id=actor_id,
+        now_iso=now_iso,
+        guard={"never_merge_with": candidate_ids},
+    )
+    return {
+        "item_id": item_id,
+        "action": "keep_separate",
+        "status": "accepted",
+        "entity_id": entity_id,
+        "mention": mention,
+        "mention_kind": mention_kind,
+        "guarded_pairs": [g["pair"] for g in guards],
+        "never_merge_with": candidate_ids,
+        "resolved_at": now_iso,
+    }
+
+
+def never_merge_guarded_pair(sdk: Any, first_id: str, second_id: str) -> bool:
+    row = _entity_row(sdk, first_id)
+    if row is None:
+        return False
+    return str(second_id) in _as_id_list(row.get(_NEVER_MERGE_PROP))

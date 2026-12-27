@@ -219,6 +219,7 @@ _ENTITY_READ_PROPS: tuple[str, ...] = (
     "driftRestoredAt", "driftRestoredBy", "driftRestoreReason",
     "driftLastSyncAt", "driftLastSyncSource",
     "driftWritebackAt", "driftWritebackBy", "driftWritebackIntent", "driftWritebackMode",
+    "merge_receipt", "merge_history",
 )
 
 _SAFE_SCALAR_PROP_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -5373,6 +5374,32 @@ def entity_history_and_sources(
     )
     entity = {**entity, "grounding": grounding_payload}
 
+    # #17488: merge provenance receipts for the reversible-Unmerge surface.
+    from .entity_resolver import _decode_merge_history, _decode_merge_receipt
+
+    merge_receipts: list[dict[str, Any]] = []
+    current_receipt = _decode_merge_receipt(raw_props.get("merge_receipt"))
+    if current_receipt is not None:
+        merge_receipts.append({**current_receipt, "role": "merged"})
+    for _rec in _decode_merge_history(raw_props.get("merge_history")):
+        if current_receipt and _rec.get("merge_id") == current_receipt.get("merge_id"):
+            continue
+        merge_receipts.append({**_rec, "role": "survivor"})
+    can_unmerge = any(
+        isinstance(r, Mapping)
+        and not r.get("reversed")
+        and r.get("merge_id")
+        and r.get("merged_id")
+        and r.get("survivor_id")
+        for r in merge_receipts
+    )
+    merge_info = {
+        "receipts": merge_receipts,
+        "current_receipt": current_receipt,
+        "can_unmerge": bool(can_unmerge),
+    }
+    entity["merge"] = merge_info
+
     return {
         "entity": entity,
         "grounding": grounding_payload,
@@ -5385,6 +5412,7 @@ def entity_history_and_sources(
         "confidence_history_unavailable": confidence_history_unavailable,
         "confidence_history_note": confidence_history_note,
         "supersession": supersession_state,
+        "merge": merge_info,
     }
 
 
