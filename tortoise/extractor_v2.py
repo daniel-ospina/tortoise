@@ -26790,6 +26790,14 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         # but the arithmetic here must never turn a malformed count into a price.
         prompt = max(0, int(raw.get("input_tokens") or 0))
         completion = max(0, int(raw.get("output_tokens") or 0))
+        # `input_tokens` includes the cached portion; the producer reports that
+        # split so a warm rung is priced at the cache rate, not the miss rate
+        # (#15635). An inconsistent split (hit > prompt) falls back to no cache
+        # information rather than pricing a negative miss.
+        hit = max(0, int(raw.get("prompt_cache_hit_tokens") or 0))
+        if hit > prompt:
+            hit = 0
+        miss = max(0, prompt - hit)
         charge = raw.get("cost_usd_incl_nand", raw.get("cost_usd"))
         try:
             charge_usd = None if charge is None else float(charge)
@@ -26824,7 +26832,7 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         if not charge_known and (prompt or completion):
             table_usd, _entry = price_tokens(
                 provider, model, prompt_tokens=prompt,
-                completion_tokens=completion)
+                completion_tokens=completion, cache_hit_tokens=hit)
             if table_usd is not None:
                 charge_usd = table_usd
                 priced_from_table = succeeded
@@ -26837,8 +26845,8 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         bucket["calls"] = calls
         bucket["prompt_tokens"] = prompt
         bucket["completion_tokens"] = completion
-        bucket["prompt_cache_hit_tokens"] = 0
-        bucket["prompt_cache_miss_tokens"] = prompt
+        bucket["prompt_cache_hit_tokens"] = hit
+        bucket["prompt_cache_miss_tokens"] = miss
         bucket["cost_usd"] = round(float(charge_usd or 0.0), 6)
         bucket["calls_without_cost"] = unpriced
         bucket["calls_priced_from_table"] = priced_from_table
@@ -26855,8 +26863,8 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
                 "calls": calls,
                 "prompt_tokens": prompt,
                 "completion_tokens": completion,
-                "prompt_cache_hit_tokens": 0,
-                "prompt_cache_miss_tokens": prompt,
+                "prompt_cache_hit_tokens": hit,
+                "prompt_cache_miss_tokens": miss,
                 "cost_usd": float(charge_usd or 0.0),
                 "calls_without_cost": unpriced,
                 "calls_priced_from_table": priced_from_table,

@@ -559,6 +559,9 @@ def _majority_choice(
                    # returned. Without them the rung was unrepricable by
                    # construction and `cost_reported` could never be inferred.
                    "input_tokens": 0, "output_tokens": 0,
+                   # `#15635`: the cached portion of this rung's input tokens, so
+                   # the session roll-up prices warm reads at the cache rate.
+                   "prompt_cache_hit_tokens": 0,
                    # `attempted`/`failed` are the rung's ASKED-but-answered-nothing
                    # population: a decider whose every call failed reported `calls: 0`
                    # and vanished from the session spend row, reading as "never asked"
@@ -639,6 +642,8 @@ def _majority_choice(
         stats["cost_usd"] += round_charge
         stats["input_tokens"] += max(0, int(sub.get("input_tokens") or 0))
         stats["output_tokens"] += max(0, int(sub.get("output_tokens") or 0))
+        stats["prompt_cache_hit_tokens"] += max(
+            0, int(sub.get("prompt_cache_hit_tokens") or 0))
         stats["attempted"] += round_attempted
         stats["failed"] += round_failed
         if sub.get("cost_reported"):

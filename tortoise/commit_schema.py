@@ -591,6 +591,60 @@ def validate_span(span_start: object, span_end: object) -> None:
         )
 
 
+def span_content_hash(text: object) -> str:
+    """#2684: the CONTENT IDENTITY of a verbatim span.
+
+    THE ONE HOME for the rule, like ``validate_span`` for the address half.
+
+    A span's ADDRESS (``source_turn_id`` + ``span_start``/``span_end``) is
+    turn-local: the same sentence quoted into a meeting transcript and a CRM
+    note lands at different offsets in different turns, so the address alone
+    cannot tell a consumer those two points are the same evidence (#17492's
+    echo-chamber grouping). This is the address-independent identity — a
+    SHA-256 over the span's own words, normalised the way the verbatim anchor
+    already matches them: whitespace runs collapsed, lowercased
+    (``extractor_v2._verbatim_span_in_turn`` matches ``\\s+``-joined tokens
+    case-insensitively, so a quote that anchors in two sources differs only
+    by case/whitespace).
+
+    ⛔ Derived from the TEXT the span addresses, never from offsets or a turn
+    id — including either would make two copies in different turns hash
+    differently, which is the only thing this identity exists to detect.
+    Punctuation is NOT normalised: the anchor requires it to match, so a
+    differing stop mark is a different verbatim span (conservative).
+    A caller holding a ``Point`` passes its stored ``quote``: for an
+    extractor-anchored point that is the addressed text's own tokens (the
+    anchor matched the quote inside the turn, whitespace/case only), so the
+    hash of the quote equals the hash of ``turn_text[span_start:span_end]``.
+    """
+    return content_hash(" ".join(str(text or "").split()).lower())
+
+
+def verbatim_span_hash(quote: object, span_start: object,
+                       span_end: object) -> str | None:
+    """#2684: the span content identity (``span_content_hash``) of a point
+    that CARRIES a valid span address, or ``None`` otherwise.
+
+    The presence gate IS ``validate_span``'s address rule: a half pair, a
+    non-integer offset, a bool, an out-of-range offset, an inverted pair or a
+    zero-length span is NOT an address, so it carries no identity (the states
+    the write doors refuse are exactly the ones this refuses to hash). The
+    addressed text must also be non-empty. A quote with NO span is a
+    paraphrase the overlap band resolved — never a verbatim address — so it
+    has no span identity, rather than hashing to a value a genuinely spanned
+    point could collide with.
+    """
+    if quote is None or not str(quote).strip():
+        return None
+    try:
+        validate_span(span_start, span_end)
+    except ValueError:
+        return None
+    if span_start is None:
+        return None
+    return span_content_hash(quote)
+
+
 def validate_validity_window(valid_from: object, valid_to: object) -> None:
     """#5374: a Point's validity window must be well-formed when it is ordered.
 

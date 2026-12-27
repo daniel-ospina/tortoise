@@ -661,7 +661,6 @@ _GATED_WRITERS = {
     ("tortoise/projection/edges.py", "create_edge"),
     ("tortoise/projection/edges.py", "create_about_edge"),
     ("tortoise/projection/edges.py", "_create_edges"),
-    ("tortoise/projection/__init__.py", "_replay_created_edge"),
 }
 
 _NON_CYPHER_GATED_WRITERS = {

@@ -179,6 +179,10 @@ _SYSTEM_NLI_FAST = (
     "`now`, `no longer`, `moved to`, `switched to`, `migrated to`, `relocated to`, "
     "`raised to`, `revised to`, `stopped using`, `reverted to`, `changed to`, "
     "`updated to`, `corrected`, or it replaces a prior assumption (`was believed to be X`). "
+    "Different dated editions of the same standing record/document (e.g. a 2024 lease "
+    "and a 2026 lease, even when the newer says `now`) are distinct impersonal "
+    "records, NOT one source updating its own claim — their disagreement is "
+    "`contradiction`, never `replacement`. "
     "Denials of change (e.g. `there has been no change`, `the change was never made`, "
     "`we do not think it is no longer in effect`), filling in a detail, confirming a "
     "fact, dropping a hedge, two incompatible bare statements with no update cue, or a "
@@ -199,7 +203,9 @@ _SYSTEM_NLI_FAST = (
     "holders for an exclusive ownership slot, a current status or departure (such as "
     "leaving the company) that structurally rules out holding an active internal "
     "ownership/responsibility (`contradiction`, NOT `replacement`), two impersonal "
-    "official records disagreeing on one slot, the same speaker contradicting "
+    "official records disagreeing on one ongoing slot — including differently dated "
+    "editions of the same standing record or document (e.g. a 2024 lease vs a 2026 "
+    "lease disagreeing on a licence limit or office location) — the same speaker contradicting "
     "themselves, or an outdated assumption (`was believed to be X`) disproved by "
     "current reality, in either order.\n"
     "- `entailment`: B restates, confirms, paraphrases, hardens or continues A "
@@ -207,9 +213,13 @@ _SYSTEM_NLI_FAST = (
     "- `neutral`: A and B can both be true together — options or hedges "
     "(`could`/`might`/`probably`/`we think`/`we believe`), subjective taste or "
     "aesthetics, multi-valued actions or targets, different scopes, subsets, "
-    "entities/funds, or time periods (separate fiscal years, quarters, or dates; "
-    "distinct categories within ONE fund's % allocation target still compete in that "
-    "fund's 100% pool), "
+    "entities/funds, or period-scoped facts from separate time periods (e.g. FY2024 "
+    "vs FY2025 revenue, Q1 vs Q2 churn; distinct categories within ONE fund's % "
+    "allocation target still compete in that fund's 100% pool — and two dated "
+    "editions of the same standing record/document, such as a 2024 lease and a 2026 "
+    "lease disagreeing on an ongoing factual slot like a licence limit or office "
+    "location, are NOT separate time periods: they are competing impersonal official "
+    "records and stay `contradiction`), "
     "an explicitly draft/proposed/tentative plan (`draft`, `proposed`, `tentative`) "
     "versus an approved target or policy (an unqualified/active plan exceeding a cap "
     "is NOT neutral), partial allocations, within-cap totals (demand <= capacity or "
@@ -251,9 +261,14 @@ _SYSTEM_NLI_CONFIRM_REASONED = (
     "LABEL: <one label from the offered set>\n"
     "Rules to check:\n"
     "1. Compatible both-true means `neutral` or `entailment`: different scopes, "
-    "non-competing subsets, entities/funds, or time periods (separate fiscal years, "
-    "quarters, or dates — distinct categories/asset classes within ONE fund's "
-    "percentage allocation target DO share that same 100% pool); an explicitly "
+    "non-competing subsets, entities/funds, or period-scoped facts from separate "
+    "time periods (e.g. FY2024 vs FY2025 revenue, Q1 vs Q2 churn — distinct "
+    "categories/asset classes within ONE fund's percentage allocation target DO "
+    "share that same 100% pool); two dated editions of the same standing "
+    "record/document (e.g. a 2024 lease vs a 2026 lease) disagreeing on an ongoing "
+    "factual slot (licence limit, office location) are NOT separate time periods — "
+    "they are competing impersonal official records, so keep `contradiction` (Rule "
+    "2), not `neutral` and not `replacement`; an explicitly "
     "draft/proposed/tentative plan (`draft`, `proposed`, "
     "`tentative`) versus an approved target or policy (an unqualified/active plan "
     "whose sum exceeds an approved cap is NOT compatible); partial allocations, "
@@ -267,7 +282,9 @@ _SYSTEM_NLI_CONFIRM_REASONED = (
     "qualifications; agreeing on the same direction or conclusion.\n"
     "2. Witness versus official record: different people or parties reporting "
     "different claims, or one report/record against an unattributed world fact, is "
-    "`neutral`; two IMPERSONAL official records disagreeing on one factual slot, or "
+    "`neutral`; two IMPERSONAL official records disagreeing on one factual slot "
+    "(including differently dated editions of the same standing record/lease — "
+    "distinct records, not one speaker updating its own claim), or "
     "the exact same speaker contradicting themselves with no update marker, KEEPS "
     "`contradiction`.\n"
     "3. Update DIRECTION, either order: the `NEWER:` line names which side carries "
@@ -277,12 +294,19 @@ _SYSTEM_NLI_CONFIRM_REASONED = (
     "`changed`, `no longer`, `reverted`, `updated`) may sit on EITHER side: if A "
     "carries the update marker and B is plain and unmarked from the same source, the "
     "update already happened and A is the newer state — `NEWER: A`, and NEVER "
-    "`replacement`: answer `neutral`. `replacement` is valid ONLY when `NEWER: B`.\n"
+    "`replacement`: answer `neutral` (this same-source rule does not apply to "
+    "differently dated editions of a standing record — distinct impersonal records "
+    "stay `contradiction` with `NEWER: NONE`). `replacement` is valid ONLY when `NEWER: B`.\n"
     "4. Replacement versus contradiction (the `KIND:` line): classify the pair as "
     "`explicit_reversal` when B explicitly states an update, correction, migration, "
     "relocation, raise, revision, stop, or reversal replacing A's slot/value for the "
-    "same source (never a negated update like `no change`, `the change was never made`, "
-    "or `we do not think it is no longer in effect`); `implicit_contradiction` when A "
+    "same source (one continuing speaker/party updating its own prior claim; never a "
+    "negated update like `no change`, `the change was never made`, or `we do not "
+    "think it is no longer in effect`); differently dated editions of a standing "
+    "record (e.g. a 2024 lease vs a 2026 lease, even when the newer says `now`) are "
+    "distinct impersonal records, so their disagreement is `implicit_contradiction` "
+    "with `NEWER: NONE` and `LABEL: contradiction`, NOT `replacement`; "
+    "`implicit_contradiction` when A "
     "and B state incompatible facts/values with no explicit reversal on B (stays "
     "competing evidence `contradiction`, never `replacement`); or `none` when neither "
     "reversal nor contradiction applies (`neutral`/`entailment`, or reversed `NEWER: A`). "
@@ -505,6 +529,24 @@ def _record_call(stats: dict | None, model: Any, counter: str) -> None:
                              + int(getattr(model, "last_prompt_tokens", 0) or 0))
     stats["output_tokens"] = (int(stats.get("output_tokens") or 0)
                               + int(getattr(model, "last_completion_tokens", 0) or 0))
+    # ⛔ `last_prompt_tokens` INCLUDES the cached portion, so the split has to
+    # ride beside it or the dispatch roll-up bills every read at the miss rate
+    # (#15635).
+    _raw_hit = getattr(model, "last_cache_hit_tokens", 0)
+    try:
+        _hit = (0 if isinstance(_raw_hit, bool)
+                else int(_raw_hit or 0))
+    except (TypeError, ValueError, OverflowError):
+        _hit = 0
+    # ⛔ Clamp against THIS call's prompt: a provider reporting more cache hits
+    # than it reported prompt tokens contradicts itself (see
+    # `_accumulate_call_cost`). Unclamped, one bad row poisons the rung
+    # aggregate and the roll-up's clamp zeroes every valid warm read (#15635).
+    if _hit > max(0, int(getattr(model, "last_prompt_tokens", 0) or 0)):
+        _hit = 0
+    if _hit > 0:
+        stats["prompt_cache_hit_tokens"] = (
+            int(stats.get("prompt_cache_hit_tokens") or 0) + _hit)
     # The SERVED identity, so a caller can price the tokens it just counted against
     # ``token_rates``' committed table (a route that reports no charge is priced there,
     # not guessed here).

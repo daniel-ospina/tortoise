@@ -3617,6 +3617,11 @@ class _EntityHandlers:
         # to the derived `mitigation_strength` projection, so a rebuilt boost
         # would silently become a moderate dampening (the #5048 class).
         "mitigation_charge", "mitigation_magnitude",
+        # #16006: the source identity stamped by the shipped producers
+        # (extractor v1, docs miner, ingest). Stored on the Point node beside
+        # extractedFrom/provenanceSource; declared so replay's open-set
+        # passthrough persists it without a false undeclared-prop warning.
+        "source_ref",
     }) | frozenset(MONEY_VALUE_FIELDS) | frozenset(PERCENT_VALUE_FIELDS) \
         | frozenset(QUANTITY_VALUE_FIELDS)
     # #2782 / WS-C design (`docs/plans/2026-09-10-ws-c-numeric-normalization.md`)
