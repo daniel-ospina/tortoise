@@ -8732,13 +8732,14 @@ def _install_capture_seam(args, install_capture) -> int:
         if result.changed:
             print(
                 f"Cursor memory is installed in {cursor_root / 'hooks.json'}: "
-                "the sessionEnd capture hook, plus the sessionStart hook that "
-                "injects the cold-context digest as Cursor's "
-                "`additional_context` (sessionStart is Cursor's only context-"
-                "injection seam — its per-turn beforeSubmitPrompt event can "
-                "observe/block a prompt but cannot inject). Grok Build CLI "
+                "the sessionEnd capture hook, the sessionStart hook that injects "
+                "the cold-context digest as Cursor's `additional_context`, and "
+                "the throttled postToolUse hook that injects mid-turn context "
+                "as `additional_context` (the per-turn beforeSubmitPrompt has "
+                "no injection field — it can only observe/block a prompt). "
+                "Grok Build CLI "
                 f"matcher-group hooks are registered in {grok_reg_path} "
-                "pointing at the same installed scripts.")
+                "pointing at the same installed sessionStart/sessionEnd scripts.")
         # #2122: BOTH hooks miss a HOSTED cloud-agent session — not just capture.
         # HOSTED per #11810: a Self-Hosted Machines worker fires project hooks (plus
         # team/enterprise-managed hooks on Enterprise), so the unscoped version of
@@ -8786,7 +8787,7 @@ def _install_capture_seam(args, install_capture) -> int:
         # hooks reach their workers. That is the same defect the PR removes, one
         # level down.
         print(
-            f"Both Cursor hooks are registered in "
+            f"All three Cursor hooks are registered in "
             f"{cursor_root / 'hooks.json'}, the USER-level file, which a "
             "hosted Cursor cloud agent VM cannot read. So a session running "
             "in a hosted cloud agent VM is NOT captured and is NOT injected: "
