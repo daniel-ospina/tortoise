@@ -515,21 +515,22 @@ class TestOperationalSourceReliability:
 
 class TestReviewRegressions:
     def test_neutral_origin_bridges_tiered_copies(self, sdk):
-        """Review P1: structural connectivity passes through a neutral origin."""
-        _source(sdk, "https://origin-neutral.example", tier=None)
-        _source(sdk, "https://copy1.example", tier="T4")
-        _source(sdk, "https://copy2.example", tier="T4")
+        """Review P1: structural connectivity passes through a neutral origin.
+
+        Copy1 points at the neutral origin's URL; copy2 shares the neutral
+        origin's originEventId; only the neutral record itself carries both
+        keys. No derivation edge is involved, so this isolates the neutral-record
+        recording fix from the derivation-component bridge.
+        """
+        sdk.register_source("https://origin-neutral.example", "document",
+                            originEventId="evt-bridge")
+        _source(sdk, "https://copy1.example", tier="T4",
+                originSourceUrl="https://origin-neutral.example")
+        _source(sdk, "https://copy2.example", tier="T4", originEventId="evt-bridge")
         p = sdk._create_point(
             "statement", "Bridged claim", status="live",
-            extractedFrom="https://origin-neutral.example")["id"]
-        sdk._get_proj().g.query(
-            "MATCH (o:Source {url:$o}), (c1:Source {url:$c1}), (c2:Source {url:$c2}) "
-            "CREATE (c1)-[:wasDerivedFrom]->(o) CREATE (c2)-[:wasDerivedFrom]->(o)",
-            params={"o": "https://origin-neutral.example",
-                    "c1": "https://copy1.example",
-                    "c2": "https://copy2.example"},
-        )
-        sdk._get_proj()._link_source(p, "https://copy1.example")
+            extractedFrom="https://copy1.example")["id"]
+        sdk._get_proj()._link_source(p, "https://origin-neutral.example")
         sdk._get_proj()._link_source(p, "https://copy2.example")
         _inherit(sdk)
         assert _alpha(sdk, p) == pytest.approx(TIER_PRIORS["T4"][0])
@@ -549,10 +550,12 @@ class TestReviewRegressions:
         assert len(evidence["citations"]) == 2
 
     def test_derivative_text_prefers_claim_quote_over_source_summary(self, sdk):
+        # Two DIFFERENT source summaries (low overlap), ONE shared claim quote.
+        # Summary-first would yield no disclosure; quote-first must yield one.
         _source(sdk, "https://s1.example", tier="T2", speaker="Alice",
-                date=FRESH, summary="Alice status update")
+                date=FRESH, summary="weekly pipeline status update")
         _source(sdk, "https://s2.example", tier="T2", speaker="Alice",
-                date=LATER, summary="Alice status update")
+                date=LATER, summary="quarterly budget review notes")
         p = sdk._create_point(
             "statement", "we approved two million for q3", status="live",
             extractedFrom="https://s1.example",
@@ -562,7 +565,7 @@ class TestReviewRegressions:
         _inherit(sdk)
         evidence = sdk._provenance(p)["evidence_sources"]
         assert evidence["derivative_disclosures"], (
-            "the claim quote (not the generic source summary) must drive overlap")
+            "the claim quote (not a differing source summary) must drive overlap")
 
     def test_visibility_scoped_source_reliability_and_provenance_omit_extras(self, sdk):
         from tortoise.ep_visibility import ep_visibility_scope
