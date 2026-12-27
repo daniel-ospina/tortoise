@@ -997,6 +997,17 @@ def _cursor_layout() -> HarnessLayout:
                 # flipping capture.harnesses.cursor=false gates the probe.
                 capability="both",
             ),
+            HookScriptSpec(
+                "tortoise-post-tool-use.sh", "postToolUse", None,
+                "hooks/tortoise-post-tool-use.sh",
+                source_subdir="cursor-hooks", source_name="post-tool-use.sh",
+                # #8109: throttled/capped per-tool-result injection seam
+                # (`additional_context`); Cursor-only (not mapped in Grok's
+                # companion event_map) and optional on upgrade so an explicit
+                # uninstall is preserved.
+                capability="inject",
+                optional_on_upgrade=True,
+            ),
         ),
     )
 

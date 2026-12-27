@@ -7156,8 +7156,9 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # without updating this table (the pre-existing main red tracked by #15876);
 # claude was left at 15 while the shipped scripts carried 16.
 # #2124 then moved claude 16→17 (the Devin seam: `TORTOISE_INJECT=0` no longer
-# short-circuits the user-turn spool for devin), so claude is pinned to 17 here.
-_EXPECTED_INSTALL_CONTRACT = {"claude": 17, "codex": 8, "cursor": 13,
+# short-circuits the user-turn spool for devin), and #8109 moved cursor 13→14
+# (the throttled `postToolUse` additional_context seam).
+_EXPECTED_INSTALL_CONTRACT = {"claude": 17, "codex": 8, "cursor": 14,
                              # #15607: the Antigravity seam's FIRST generation —
                              # both of its scripts carry the same number (the
                              # pair is graded as one contract, like Cursor's).
