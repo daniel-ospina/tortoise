@@ -17864,7 +17864,8 @@ async def _carry_allowances_off_loop(org: dict, resource: str, *,
 
 async def _check_org_limit_off_loop(org: dict, resource: str, *,
                                     op: str = "check_org_limit.points",
-                                    sdk=None, unavailable=None,
+                                    slot_credit: int = 0, sdk=None,
+                                    unavailable=None,
                                     truth_carried: bool = False):
     """``_check_org_limit`` for an ``async def`` door — each read on ITS lane.
 
@@ -17948,8 +17949,9 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     # write lane) runs in yet another submission, and `_capture_session_impl`
     # re-publishes it into the request context for the folds that ride there.
     return await _graph_offload(
-        lambda: _check_org_limit(carried, resource, sdk=sdk,
-                                 truth_carried=truth_carried), op=op)
+        lambda: _check_org_limit(carried, resource, slot_credit=slot_credit,
+                                 sdk=sdk, truth_carried=truth_carried),
+        op=op)
 
 
 def _check_capture_limits(carried: dict, *, sdk=None,
@@ -29131,7 +29133,8 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
                     read_scope_mode=_c_mode, read_graph_ids=_c_ids,
                 )
             else:
-                _check_org_limit(org, "api_keys")
+                await _check_org_limit_off_loop(
+                    org, "api_keys", op="check_org_limit.api_keys")
                 _assert_child_within_issuer(
                     issuer_policy, graph_id=None, scopes=[],
                     read_scope_mode="legacy", read_graph_ids=[],
@@ -29603,7 +29606,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     # Both gates are credited, so at N/N `N-1 >= N` is false and the 1-for-1
     # rotation mints. The credit is sound only because `occupies` above proved
     # the displaced row is counted exactly once.
-    _check_org_limit(org, "api_keys", slot_credit=1)
+    await _check_org_limit_off_loop(
+        org, "api_keys", op="check_org_limit.api_keys", slot_credit=1)
     try:
         minted = _mint_key(
             org["org_id"], graph_id=target_graph, scopes=final_scopes,

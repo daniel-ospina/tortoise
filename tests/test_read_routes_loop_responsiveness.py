@@ -2152,6 +2152,74 @@ def test_graph_io_is_offloaded():
         f"add them to the residual with a tracking note (#3718, #4660)")
 
 
+#: #4451 — the data-plane pre-write helpers that must not run on the loop.
+#: Mirrors `test_health_ready_nonblocking.py::test_no_new_on_loop_control_plane_helper_calls`:
+#: a residual site is allowlisted by (async body, callee), and the allowlist is
+#: asserted in BOTH directions so a new on-loop call fails and a stale entry
+#: fails.
+_DATA_PLANE_HELPER_CALLEES = frozenset({"_data_sdk", "_check_org_limit"})
+#: Empty after the #4451 burn-down: every `_data_sdk` call runs inside
+#: `_data_sdk_offloaded`'s offload boundary, and every `_check_org_limit` call
+#: runs inside `_check_org_limit_off_loop` or a sync helper on a worker.
+_ON_LOOP_DATA_PLANE_HELPER_RESIDUAL: frozenset[tuple[str, str]] = frozenset()
+
+
+def _on_loop_dataplane_helper_calls() -> set[tuple[str, str]]:
+    offenders: set[tuple[str, str]] = set()
+    tree = ast.parse(HOSTED_API.read_text())
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.AsyncFunctionDef):
+            continue
+        nested_names = {
+            sub.name for sub in ast.walk(node)
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and sub is not node
+        }
+        on_loop_nested = _nested_defs_invoked_on_loop(
+            node, nested_names, _OFFLOAD_BOUNDARY_CALLEES)
+
+        def visit(current: ast.AST) -> None:
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                    ast.ClassDef)):
+                if getattr(current, "name", None) in on_loop_nested:
+                    for stmt in current.body:
+                        visit(stmt)
+                return
+            if isinstance(current, ast.Call):
+                if _callee_name(current.func) in _OFFLOAD_BOUNDARY_CALLEES:
+                    for child in _offload_boundary_eager_children(current):
+                        visit(child)
+                    return
+                name = _callee_name(current.func)
+                if name in _DATA_PLANE_HELPER_CALLEES:
+                    offenders.add((node.name, name))
+            for child in ast.iter_child_nodes(current):
+                visit(child)
+
+        for stmt in getattr(node, "body", []):
+            visit(stmt)
+    return offenders
+
+
+def test_no_on_loop_dataplane_helper_calls():
+    """#4451: on-loop `_data_sdk` / `_check_org_limit` calls fail CI.
+
+    Both callees are synchronous blocking FalkorDB work in embedded mode; the
+    async doors must route through `_data_sdk_offloaded` /
+    `_check_org_limit_off_loop` (or a worker-owned closure).
+    """
+    offenders = _on_loop_dataplane_helper_calls()
+    new = offenders - _ON_LOOP_DATA_PLANE_HELPER_RESIDUAL
+    assert not new, (
+        "on-loop data-plane helper call(s) in async body (function, callee): "
+        f"{sorted(new)} — route them through _data_sdk_offloaded / "
+        "_check_org_limit_off_loop, or declare the site in "
+        "_ON_LOOP_DATA_PLANE_HELPER_RESIDUAL with a reason (#4451)")
+    assert offenders >= _ON_LOOP_DATA_PLANE_HELPER_RESIDUAL, (
+        "a declared on-loop data-plane helper residual no longer exists — "
+        "delete its entry (#4451)")
+
+
 def test_on_loop_sdk_construction_residual_is_named_head_on():
     """#4660: the class the pin was blind to is now DECLARED, not silent.
 

@@ -943,6 +943,35 @@ def test_the_points_door_carries_the_allowance_on_the_control_plane_lane(
                     ("graph", "check_org_limit.points")], seen
 
 
+def test_the_off_loop_gate_forwards_slot_credit_to_the_sync_helper(monkeypatch):
+    """#4451: the off-loop twin forwards `slot_credit` (the rotate door's
+    released-slot credit) to `_check_org_limit`."""
+    import asyncio
+
+    import tortoise.hosted_api as ha
+
+    seen: dict[str, object] = {}
+
+    async def _carry(org_dict, _resource, **_kw):
+        return dict(org_dict)
+
+    async def _graph(fn, *, op, **_kw):
+        return fn()
+
+    def _gate(carried, resource, *, slot_credit=0, sdk=None,
+              truth_carried=False):
+        seen.update(resource=resource, slot_credit=slot_credit, sdk=sdk)
+        return None
+
+    monkeypatch.setattr(ha, "_carry_allowances_off_loop", _carry)
+    monkeypatch.setattr(ha, "_graph_offload", _graph)
+    monkeypatch.setattr(ha, "_check_org_limit", _gate)
+
+    asyncio.run(ha._check_org_limit_off_loop(
+        _rest_org(), "api_keys", slot_credit=1))
+    assert seen == {"resource": "api_keys", "slot_credit": 1, "sdk": None}
+
+
 def test_the_capture_door_carries_the_allowance_on_the_control_plane_lane(
         monkeypatch):
     """The CAPTURE door's (#10133) carry rides the control-plane pool; its
