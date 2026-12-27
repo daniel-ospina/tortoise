@@ -2557,6 +2557,7 @@ export function MapView({
     async (receipt) => {
       const mergedId = receipt?.merged_id
       if (!mergedId || !receipt?.merge_id) return
+      const seq = ++historySeqRef.current
       setUnmergeBusy(true)
       setHistoryNotice('')
       try {
@@ -2564,8 +2565,10 @@ export function MapView({
         const focusId = receipt.survivor_id || historyState.data?.entity?.id || mergedId
         if (focusId) {
           const data = await api.getEntityHistory(focusId)
+          if (historySeqRef.current !== seq) return
           setHistoryState({ data, loading: false, error: '' })
         }
+        if (historySeqRef.current !== seq) return
         setHistoryNotice('Entity unmerged and restored.')
       } catch {
         // Error banner handled by runWrite
