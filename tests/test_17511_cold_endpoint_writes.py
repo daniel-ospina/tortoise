@@ -1,0 +1,301 @@
+"""#17511 — cold/evicted endpoint writes must not silently no-op.
+
+Covers the four cold-endpoint paths recorded on the issue:
+
+1. ``update_knowledge`` (``_update_entity``) property updates on evicted
+   Objects/Events (status, endedAt) persist to the truth store.
+2. Provenance ``references`` with ``entity_label`` on a cold target writes a
+   record carrier instead of returning a silent no-op.
+3. ``tortoise_choices(source=<cold source>, ...)`` resolves the cold source and
+   ``graph_overview(section="choices")`` does not omit its cold choice set.
+4. ``selectedIn`` on a cold Decision still writes its close readings.
+"""
+from __future__ import annotations
+
+import json
+import os
+from contextlib import closing
+
+import pytest
+
+from tortoise.allowance_gate import clear_cache_fold_denial
+from tortoise.sdk import TortoiseSDK
+
+RECORD_DB_ENV = "TEST_RECORD_DB_URI"
+
+
+def _evict_from_falkor(sdk: TortoiseSDK, ids: list[str]) -> None:
+    """Delete *ids* ONLY from the derived FalkorDB cache (simulating eviction)."""
+    proj = sdk._get_proj()
+    for label in ("Point", "Subject", "Object", "Event", "Source"):
+        if label == "Source":
+            proj.g.query(
+                "MATCH (n:Source) WHERE n.id IN $ids OR n.url IN $ids DETACH DELETE n",
+                params={"ids": list(ids)},
+            )
+        elif label == "Event":
+            proj.g.query(
+                "MATCH (n:Event) WHERE n.id IN $ids OR n.eventId IN $ids DETACH DELETE n",
+                params={"ids": list(ids)},
+            )
+        else:
+            proj.g.query(
+                f"MATCH (n:{label}) WHERE n.id IN $ids DETACH DELETE n",
+                params={"ids": list(ids)},
+            )
+
+
+def _journal_events(sdk: TortoiseSDK) -> list[dict]:
+    with open(sdk._event_log_path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+@pytest.fixture()
+def journal_sdk(tmp_path):
+    clear_cache_fold_denial()
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "test_17511.db"),
+        event_log_path=str(events / "events.jsonl"),
+    )
+    try:
+        yield sdk
+    finally:
+        clear_cache_fold_denial()
+        sdk.close()
+
+
+def _cold_setup(sdk: TortoiseSDK) -> dict:
+    obj = sdk.create_entity(
+        "object", "Cold plan object", objectKind="core:plan", status="draft"
+    )["node"]["id"]
+    ev = sdk._create_event("Cold decision event", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "Cold option A", objectKind="core:concept", status="live"
+    )["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "Cold option B", objectKind="core:concept", status="live"
+    )["node"]["id"]
+    return {"obj": obj, "ev": ev, "opt_a": opt_a, "opt_b": opt_b}
+
+
+def test_cold_property_updates_persist_and_preserve_tags(journal_sdk):
+    sdk = journal_sdk
+    world = _cold_setup(sdk)
+    obj, ev = world["obj"], world["ev"]
+    sdk._update_entity(obj, tags=["Keep This Tag"])
+    _evict_from_falkor(sdk, [obj, ev])
+
+    obj_res = sdk._update_entity(obj, status="live")
+    assert obj_res.get("status") == "live", obj_res
+    ev_stamp = "2026-12-27T12:00:00+00:00"
+    ev_res = sdk._update_entity(ev, endedAt=ev_stamp)
+    assert ev_res.get("endedAt") == ev_stamp, ev_res
+
+    mutations = [
+        e for e in _journal_events(sdk) if e.get("type") == "EntityMutated"
+    ]
+    assert any(
+        e.get("label") == "Object" and e.get("id") == obj
+        and (e.get("state") or {}).get("status") == "live"
+        for e in mutations
+    ), mutations
+    assert any(
+        e.get("label") == "Event" and e.get("id") == ev
+        and (e.get("state") or {}).get("endedAt") == ev_stamp
+        for e in mutations
+    ), mutations
+
+    rec_obj = sdk._lookup_nodes_in_record([obj], labels=("Object",)).get(obj)
+    assert rec_obj is not None and rec_obj[1].get("status") == "live"
+    assert rec_obj[1].get("tags") == ["Keep This Tag"]
+    rec_ev = sdk._lookup_nodes_in_record([ev], labels=("Event",)).get(ev)
+    assert rec_ev is not None and rec_ev[1].get("endedAt") == ev_stamp
+
+
+def test_cold_provenance_references_writes_record_carrier(journal_sdk):
+    sdk = journal_sdk
+    world = _cold_setup(sdk)
+    source = sdk.register_source("https://17511.test/prov-src", sourceKind="document")
+    src_url = source["url"]
+    src_id = sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$url}) RETURN s.id LIMIT 1", params={"url": src_url},
+    ).result_set[0][0]
+    obj = world["obj"]
+    _evict_from_falkor(sdk, [src_url, src_id, obj])
+
+    result = sdk.link_entities("references", src_url, obj, entity_label="Object")
+    assert result is None
+    assert sdk._has_edge_in_record(src_id, obj, "references") is True
+    kinds = [
+        (e.get("edge_type"), e.get("src"), e.get("tgt"))
+        for e in _journal_events(sdk) if e.get("type") == "DirectEdgeCreated"
+    ]
+    assert ("references", src_id, obj) in kinds, kinds
+
+
+def test_cold_choice_set_write_and_browse(journal_sdk):
+    sdk = journal_sdk
+    world = _cold_setup(sdk)
+    dec, opt_a, opt_b = world["ev"], world["opt_a"], world["opt_b"]
+    _evict_from_falkor(sdk, [dec, opt_a, opt_b])
+
+    res = sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive", source=dec,
+        members=[opt_a, opt_b],
+    )
+    assert res.get("ok") is True, res
+    assert "set created" in res.get("receipt", ""), res
+
+    browse = sdk.graph_overview(section="choices", read="browse")
+    assert browse.get("ok") is True, browse
+    assert any(
+        "Cold decision event" in line and "2 members" in line
+        for line in browse.get("lines") or []
+    ), browse
+
+    competitors = sdk.graph_overview(
+        section="choices", read="competitors", source=dec)
+    assert competitors.get("ok") is True, competitors
+    assert "2 competitors" in competitors.get("receipt", ""), competitors
+    assert "Cold option A" in competitors.get("receipt", ""), competitors
+
+    decision_read = sdk.graph_overview(
+        section="choices", read="decision", decision=dec)
+    assert decision_read.get("ok") is True, decision_read
+    assert "alternatives: 2" in decision_read.get("receipt", ""), decision_read
+
+
+def test_cold_selected_in_writes_close_readings(journal_sdk):
+    sdk = journal_sdk
+    world = _cold_setup(sdk)
+    dec, opt_a, opt_b = world["ev"], world["opt_a"], world["opt_b"]
+    _evict_from_falkor(sdk, [dec, opt_a, opt_b])
+    assert sdk.link_entities("consideredIn", opt_a, dec)["created"] is True
+    assert sdk.link_entities("consideredIn", opt_b, dec)["created"] is True
+
+    sel = sdk.link_entities("selectedIn", opt_a, dec)
+    assert sel["created"] is True, sel
+    assert sel["close_readings"]["reason"] != "decision_not_resident", sel
+    assert sel["close_readings"]["written"] == 2, sel["close_readings"]
+    assert "error" not in sel["close_readings"], sel["close_readings"]
+    assert sel["close_readings"]["unlinked"] == [], sel["close_readings"]
+
+    readings = [
+        e for e in _journal_events(sdk)
+        if e.get("type") == "EventRecorded"
+        and (e.get("event") or e).get("eventKind") == "decisionReading"
+    ]
+    assert len(readings) == 2, readings
+    for ev in readings:
+        inner = ev.get("event") or ev
+        rid = inner.get("eventId") or inner.get("id")
+        option = inner.get("optionId")
+        assert option in (opt_a, opt_b)
+        assert sdk._has_edge_in_record(rid, option, "aboutObject", force=True)
+
+
+def test_postgres_record_cold_endpoint_parity(tmp_path, monkeypatch):
+    """The same four cold-endpoint paths against a real Postgres truth store."""
+    dsn = os.environ.get(RECORD_DB_ENV)
+    if not dsn:
+        pytest.skip(f"{RECORD_DB_ENV} not set — no Postgres record for this lane")
+    psycopg2 = pytest.importorskip(
+        "psycopg2", reason="psycopg2-binary is the record's driver")
+
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _new_tenant,
+        _seed_tenant,
+    )
+    from tortoise import record_writer
+    from tortoise.record_writer import use_record_tenant
+
+    tenant = _new_tenant()
+    with closing(psycopg2.connect(dsn)) as admin:
+        admin.autocommit = True
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+
+    monkeypatch.setenv(record_writer.RECORD_DSN_ENV, _app_role_dsn(dsn))
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", "record")
+    clear_cache_fold_denial()
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "test_17511_pg.db"),
+        event_log_path=str(events / "events.jsonl"),
+        graph_name="test_17511_" + tenant[1].replace("-", "_"),
+    )
+    try:
+        with use_record_tenant(*tenant):
+            obj = sdk.create_entity(
+                "object", "PG cold object", objectKind="core:plan",
+                status="draft")["node"]["id"]
+            ev = sdk._create_event("PG cold event", "decision")["id"]
+            dec_choice = sdk._create_event("PG cold choice decision", "decision")["id"]
+            opt_a = sdk.create_entity(
+                "object", "PG option A", objectKind="core:concept",
+                status="live")["node"]["id"]
+            opt_b = sdk.create_entity(
+                "object", "PG option B", objectKind="core:concept",
+                status="live")["node"]["id"]
+            source = sdk.register_source(
+                "https://17511.test/pg-src", sourceKind="document")
+            src_url = source["url"]
+            src_id = sdk._get_proj().g.query(
+                "MATCH (s:Source {url:$url}) RETURN s.id LIMIT 1",
+                params={"url": src_url},
+            ).result_set[0][0]
+            _evict_from_falkor(sdk, [
+                obj, ev, dec_choice, opt_a, opt_b, src_url, src_id,
+            ])
+
+            # 1. cold property updates
+            assert sdk._update_entity(obj, status="live").get("status") == "live"
+            stamp = "2026-12-27T12:00:00+00:00"
+            assert sdk._update_entity(ev, endedAt=stamp).get("endedAt") == stamp
+            assert sdk._lookup_nodes_in_record(
+                [obj], labels=("Object",))[obj][1].get("status") == "live"
+
+            # 2. provenance references on cold endpoints
+            assert sdk.link_entities(
+                "references", src_url, obj, entity_label="Object") is None
+            assert sdk._has_edge_in_record(src_id, obj, "references") is True
+
+            # 3. cold choice set write + browse
+            res = sdk._choice_set_write(
+                operation="add", word="mutuallyExclusive", source=dec_choice,
+                members=[opt_a, opt_b],
+            )
+            assert res.get("ok") is True, res
+            browse = sdk.graph_overview(section="choices", read="browse")
+            assert any(
+                "PG cold choice decision" in line and "2 members" in line
+                for line in browse.get("lines") or []
+            ), browse
+
+            # 4. selectedIn on a cold decision writes close readings
+            assert sdk.link_entities("consideredIn", opt_a, dec_choice)["created"] is True
+            assert sdk.link_entities("consideredIn", opt_b, dec_choice)["created"] is True
+            sel = sdk.link_entities("selectedIn", opt_a, dec_choice)
+            assert sel["close_readings"]["reason"] is None, sel
+            assert sel["close_readings"]["written"] == 2, sel["close_readings"]
+            assert sel["close_readings"]["unlinked"] == [], sel["close_readings"]
+
+        with closing(psycopg2.connect(dsn)) as check, check.cursor() as cur:
+            cur.execute(
+                "SELECT rel_type, src_key, tgt_key FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s",
+                tenant,
+            )
+            rows = set(cur.fetchall())
+        assert ("references", src_id, obj) in rows
+        assert ("hasMember", dec_choice, opt_a) in rows
+        assert ("hasMember", dec_choice, opt_b) in rows
+        assert ("selectedIn", opt_a, dec_choice) in rows
+    finally:
+        sdk.close()
+        clear_cache_fold_denial()

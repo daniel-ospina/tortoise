@@ -12877,7 +12877,8 @@ def _wire_point_about_entities(proj, source_id: str, names) -> int:
     return written
 
 
-def _wire_about_value(proj, source_id: str, value, rel: str) -> bool:
+def _wire_about_value(proj, source_id: str, value, rel: str, *,
+                      sdk=None, source_label: str = "Event") -> bool:
     """Wire ONE ``about*`` prop of a freshly-written Event; True iff an edge
     was created.
 
@@ -12918,6 +12919,26 @@ def _wire_about_value(proj, source_id: str, value, rel: str) -> bool:
     target_label = STRUCTURAL_REL_LABELS.get(rel)
     if proj.create_about_edge(source_id, value, rel, target_label=target_label):
         return True
+    if sdk is not None and isinstance(value, str) and target_label:
+        resolver = getattr(sdk, "_resolve_entity_in_record", None)
+        if callable(resolver):
+            hits = [
+                h for h in resolver(value)
+                if h.get("label") == target_label
+            ]
+            if hits:
+                for h in hits:
+                    tgt = ((h.get("properties") or {}).get("id")
+                           or h.get("value") or value)
+                    sdk._record_structural_edge({
+                        "edge_type": rel,
+                        "src": source_id,
+                        "src_label": source_label,
+                        "tgt": tgt,
+                        "tgt_label": target_label,
+                    })
+                sdk._mark_cache_skipped_write()
+                return True
     if not isinstance(value, str):
         return False
     if _is_entity_id(value):
@@ -21493,8 +21514,14 @@ class TortoiseSDK:
             "properties": props,
         }]
 
-    def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str) -> bool:
-        """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
+    def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *,
+                            force: bool = False) -> bool:
+        """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385).
+
+        ``force`` bypasses the unprojected-JSONL-writes gate for a caller that
+        already knows the cache endpoint is cold (so an ordinary hot write does
+        not pay a journal scan merely because this predicate was asked).
+        """
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
@@ -21508,7 +21535,7 @@ class TortoiseSDK:
                 )
                 return bool(cur.fetchone())
         if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+                or (not force and not self._has_unprojected_jsonl_writes())):
             return False
         import json as _json
 
@@ -21531,6 +21558,11 @@ class TortoiseSDK:
                     and ev.get("src") == src_id
                     and ev.get("tgt") == tgt_id):
                 exists = True
+            elif (etype == "DirectEdgeDeleted"
+                    and ev.get("edge_type") == edge_type
+                    and ev.get("src") == src_id
+                    and ev.get("tgt") == tgt_id):
+                exists = False
             elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == edge_type:
                 if ev.get("delete_only"):
                     if (ev.get("src") == src_id and ev.get("tgt") == tgt_id) or (
@@ -21947,9 +21979,17 @@ class TortoiseSDK:
                 }
         return None
 
-    def _truth_store_participation(self, decision_id: str) -> dict | None:
-        """Read-only derived participation facts from the truth store (#16404)."""
+    def _truth_store_participation(self, decision_id: str, *,
+                                   force: bool = False) -> dict | None:
+        """Read-only derived participation facts from the truth store (#16404).
+
+        ``force`` lets a caller whose derived-cache answer is empty consult the
+        configured journal even when no cache-skipped write was recorded — the
+        exact evicted-endpoint case (#17511).
+        """
         source = self._truth_store_source()
+        if source is None and force and getattr(self, "_event_log_path", None):
+            source = ("jsonl", None)
         if source is None:
             return None
         kind, scope = source
@@ -33176,15 +33216,6 @@ class TortoiseSDK:
                     "skipped": [],
                     "as_of": None,
                     "reason": "cache_fold_declined",
-                    "unlinked": [],
-                    "provenance_unlinked": [],
-                }
-            elif not _ev_resident:
-                _selection_echo["close_readings"] = {
-                    "written": 0,
-                    "skipped": [],
-                    "as_of": None,
-                    "reason": "decision_not_resident",
                     "unlinked": [],
                     "provenance_unlinked": [],
                 }
@@ -81847,13 +81878,14 @@ class TortoiseSDK:
             _evicted_updated = False
             _evicted_result: dict | None = None
             if (not _matched_labels
-                    and _has_tags_prop
+                    and (_props_base or _has_tags_prop)
                     and (self._pg_record_scope() is not None
-                         or self._has_unprojected_jsonl_writes())):
-                # #16498: an entity evicted from FalkorDB can still exist in the
-                # truth store (Postgres / unprojected journal). Resolve & commit
-                # SKOS Concepts + EntityTagged/EntityUntagged (and the entity's
-                # property revision using full kind/belief parity) against the
+                         or self._has_unprojected_jsonl_writes()
+                         or bool(getattr(self, "_event_log_path", None)))):
+                # #16498/#17511: an entity evicted from FalkorDB can still exist
+                # in the truth store (Postgres / journal). Resolve & commit
+                # SKOS Concepts + EntityTagged/EntityUntagged and the entity's
+                # property revision using full kind/belief parity against the
                 # truth store without stranding FalkorDB nodes, refusing loudly
                 # if the record write does not land, while keeping genuinely
                 # non-existent IDs clean.
@@ -81865,7 +81897,7 @@ class TortoiseSDK:
                     # Read prior TAGGED rows BEFORE committing entity mutations
                     # so a transient record read error aborts cleanly pre-commit.
                     _ev_prior: set[str] = set()
-                    if isinstance(_ev_tags, (list, tuple)):
+                    if _has_tags_prop and isinstance(_ev_tags, (list, tuple)):
                         _ev_prior = self._read_prior_tag_cids(
                             proj, _tlbl, _tjid, fallback_tags=_tbase.get("tags"),
                         )
@@ -82032,12 +82064,12 @@ class TortoiseSDK:
                                     [], operation="update_entity",
                                 )
                         _ev_applied_props = _ev_lp
-                    if isinstance(_ev_tags, (list, tuple)):
+                    if _has_tags_prop and isinstance(_ev_tags, (list, tuple)):
                         _ev_sync = self._plan_entity_tag_sync(
                             _ev_tags, concept_map=_ev_cmap, prior_cids=_ev_prior,
                         )
                         self._emit_entity_tag_edge_events(_tlbl, _tjid, _ev_sync)
-                    tag_target_found = True
+                        tag_target_found = True
                     _evicted_updated = True
                     if _evicted_result is None:
                         _ev_out = dict(_tbase)
@@ -83710,7 +83742,8 @@ class TortoiseSDK:
                         if isinstance(_rel_or_link, dict):
                             proj.wire_about_link(eid, _rel_or_link, _val)
                         else:
-                            _wire_about_value(proj, eid, _val, _rel_or_link)
+                            _wire_about_value(
+                                proj, eid, _val, _rel_or_link, sdk=self)
                 if not _else_repair_rejected and (_about_entity_targets or _about_idless_probes):
                     self._wire_event_about_entities(
                         proj, eid, _about_entity_targets, _about_idless_probes,
@@ -92942,7 +92975,75 @@ class TortoiseSDK:
         # read-then-write decision here would be a race, and the value is only
         # honoured ON CREATE, so existence is not ours to predict.
         self._refuse_unapproved_kind("sourceKind", source_kind)
-        proj.link_source_to_entity(source_url, entity_id, entity_label, source_kind)
+        _created = proj.link_source_to_entity(
+            source_url, entity_id, entity_label, source_kind)
+        if _created:
+            return
+        if (self._pg_record_scope() is None
+                and not getattr(self, "_event_log_path", None)):
+            return
+        self._carry_provenance_references_record(
+            proj, source_url, entity_id, entity_label)
+
+    def _carry_provenance_references_record(self, proj, source_url: str,
+                                             entity_id: str,
+                                             entity_label: str) -> None:
+        """Record-carrier fallback for provenance ``references`` on cold endpoints (#17511)."""
+        _lbl = "Source" if entity_label == "Document" else entity_label
+        _sprops = (
+            self._lookup_nodes_in_record([source_url], labels=("Source",))
+            .get(source_url, (None, None))[1]
+        )
+        if _sprops is None:
+            _sprops = self._lookup_source_by_url_in_record(source_url)
+        if isinstance(_sprops, dict) and _sprops:
+            _sval = _sprops.get("id") or _sprops.get("url") or source_url
+        else:
+            _shits = [
+                h for h in proj._resolve_entity(
+                    source_url, by_id=True, by_eventId=True, by_url=True)
+                if h.get("label") == "Source"
+            ]
+            if not _shits:
+                return
+            _sh = _shits[0]
+            _sval = ((_sh.get("properties") or {}).get("id")
+                     or _sh.get("value") or source_url)
+        _thit = self._lookup_nodes_in_record(
+            [entity_id], labels=(_lbl,)).get(entity_id)
+        _tprops = _thit[1] if _thit is not None else None
+        if _tprops is None and _lbl == "Source":
+            _tprops = self._lookup_source_by_url_in_record(entity_id)
+        if isinstance(_tprops, dict) and _tprops:
+            if _lbl == "Event":
+                _tval = (_tprops.get("id") or _tprops.get("eventId")
+                         or entity_id)
+            elif _lbl == "Source":
+                _tval = _tprops.get("id") or _tprops.get("url") or entity_id
+            else:
+                _tval = _tprops.get("id") or entity_id
+        else:
+            _thits = [
+                h for h in proj._resolve_entity(
+                    entity_id, by_id=True, by_eventId=True, by_url=True)
+                if h.get("label") == _lbl
+            ]
+            if not _thits:
+                return
+            _th = _thits[0]
+            _tval = ((_th.get("properties") or {}).get("id")
+                     or _th.get("value") or entity_id)
+        if not _sval or not _tval or str(_sval) == str(_tval):
+            return
+        self._record_structural_edge({
+            "edge_type": "references",
+            "src": str(_sval),
+            "src_label": "Source",
+            "tgt": str(_tval),
+            "tgt_label": _lbl,
+        })
+        self._mark_cache_skipped_write()
+
     def _ulid(self) -> str:
         from .ids import ulid as _ulid
         return _ulid()

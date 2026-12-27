@@ -308,6 +308,17 @@ def _option_labels(sdk, option_ids: list[str]) -> dict[str, list[str]]:
         node_id, label = row[0], row[1]
         if isinstance(node_id, str) and node_id:
             found.setdefault(node_id, []).append(str(label))
+    missing = [i for i in ids if i not in found]
+    lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+    if missing and callable(lookup):
+        hits = lookup(missing, labels=tuple(_EPISTEMIC_LABELS))
+        for rid, (rlabel, _rprops) in hits.items():
+            if isinstance(rid, str) and rid and isinstance(rlabel, str):
+                found.setdefault(rid, []).append(rlabel)
+                for k in (_rprops.get("id"), _rprops.get("eventId")):
+                    if (isinstance(k, str) and k and k in ids
+                            and rlabel not in found.setdefault(k, [])):
+                        found[k].append(rlabel)
     return found
 
 
@@ -451,9 +462,29 @@ def _about_linked(sdk, reading_id: str, option_id: str) -> bool:
         params={"r": reading_id, "o": option_id},
     ).result_set
     try:
-        return bool(rows and int(rows[0][0] or 0))
+        if bool(rows and int(rows[0][0] or 0)):
+            return True
     except (TypeError, ValueError):
-        return False
+        pass
+    proj = sdk._get_proj()
+    option_resident = any(
+        h.get("label") in _EPISTEMIC_LABELS
+        for h in proj._resolve_entity(
+            option_id, by_id=True, by_eventId=True, by_url=True)
+    )
+    if not option_resident:
+        lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+        cold = (
+            callable(lookup)
+            and lookup([option_id], labels=_EPISTEMIC_LABELS).get(option_id)
+            is not None
+        )
+        has_edge = getattr(sdk, "_has_edge_in_record", None)
+        if cold and callable(has_edge):
+            for _label, rel in _ABOUT_REL_BY_LABEL:
+                if has_edge(reading_id, option_id, rel, force=True):
+                    return True
+    return False
 
 
 def _unlinked_options(sdk, recorded: dict[str, str]) -> list[str]:
@@ -537,6 +568,19 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
         "RETURN coalesce(d.id, d.eventId), d.eventKind, d.endedAt LIMIT 1",
         params={"d": decision_id},
     ).result_set
+    if not found:
+        lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+        if callable(lookup):
+            hit = lookup([decision_id], labels=("Event",)).get(decision_id)
+            if hit is not None:
+                _lbl, _props = hit
+                _did = (_props.get("id") or _props.get("eventId")
+                        or decision_id)
+                found = [[
+                    _did,
+                    _props.get("eventKind"),
+                    _props.get("endedAt"),
+                ]]
     if not found:
         raise ValueError(
             f"close_readings: {decision_id!r} names no Event. A close reading "

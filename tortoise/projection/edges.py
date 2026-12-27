@@ -3482,7 +3482,7 @@ class _EdgeHandlers:
             )
 
     def link_source_to_entity(self, source_url: str, entity_id: str, entity_label: str,
-                              source_kind: str = "document", *, document_id: str | None = None) -> None:
+                              source_kind: str = "document", *, document_id: str | None = None) -> bool:
         """Create Source → Entity references edge (Ontology v3.1 §3.4).
 
         Auto-creates the Source node if it doesn't exist (MERGE + ON CREATE SET)
@@ -3608,7 +3608,7 @@ class _EdgeHandlers:
         from tortoise.projection import _log_identity_skip, _writable_id
         if not _writable_id(key) or not _writable_id(sid):
             _log_identity_skip("Source link", key or sid, "id/url (MERGE key)")
-            return
+            return False
         source_kind = pinned_kind.raw_or(source_kind)
         _sk_cid = pinned_kind.concept
         if not _sk_cid and isinstance(source_kind, str) and source_kind.strip():
@@ -3676,19 +3676,22 @@ class _EdgeHandlers:
         # ignore it, the direction `_count_about_out`'s ``wired`` count errs away
         # from for the same reason.
         if entity_label == "Source" and sid == entity_ident:
-            return
+            return False
         if _is_derivation:
-            self.g.query(
+            _edge_res = self.g.query(
                 f"MATCH (s:Source {{id:$sid}}), (e:{entity_label} {key_clause}) "
-                f"MERGE (s)-[r:references]->(e) " + _DERIVATION_ANCHOR_SET,
+                f"MERGE (s)-[r:references]->(e) " + _DERIVATION_ANCHOR_SET
+                + " RETURN count(r) > 0",
                 params={"sid": sid, "eid": entity_id},
             )
         else:
-            self.g.query(
+            _edge_res = self.g.query(
                 f"MATCH (s:Source {{id:$sid}}), (e:{entity_label} {key_clause}) "
-                f"MERGE (s)-[:references]->(e)",
+                f"MERGE (s)-[:references]->(e) RETURN count(*) > 0",
                 params={"sid": sid, "eid": entity_id},
             )
+        _edge_rows = getattr(_edge_res, "result_set", None) or ()
+        return bool(_edge_rows and _edge_rows[0] and _edge_rows[0][0])
 
     def link_source_to_event(self, source_key: str, event_id: str) -> None:
         """MERGE ``(Source {url})-[:references]->(Event {eventId})`` — the

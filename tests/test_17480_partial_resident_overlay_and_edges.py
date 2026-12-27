@@ -352,14 +352,16 @@ def test_selected_in_on_evicted_decision_without_cache_denial_concludes_and_heal
     assert sdk.link_entities("consideredIn", opt_b, dec_id)["created"] is True
 
     # Selecting opt_a (already in record menu): concludes decision in record,
-    # does NOT falsely echo added_to_menu, and cleanly reports non-resident close_readings.
+    # does NOT falsely echo added_to_menu, and writes close readings on the cold
+    # decision (#17511 — previously skipped with decision_not_resident).
     sel_a = sdk.link_entities("selectedIn", opt_a, dec_id)
     assert sel_a["created"] is True, sel_a
     assert sel_a.get("concluded", {}).get("endedAt"), sel_a
     assert "added_to_menu" not in sel_a, (
         f"consideredIn was already in truth store; menu self-heal duplicated it: {sel_a}"
     )
-    assert sel_a["close_readings"]["reason"] == "decision_not_resident"
+    assert sel_a["close_readings"]["reason"] is None
+    assert sel_a["close_readings"]["written"] == 2
     assert "error" not in sel_a["close_readings"]
 
     # Truth store now holds selectedIn + endedAt -> rank_options reflects selection & rejection.

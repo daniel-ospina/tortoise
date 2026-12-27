@@ -456,12 +456,12 @@ def _bounds_live_whole(proj, states: list[SetState], nodes: dict, load, planned:
 
 # ── the walk ───────────────────────────────────────────────────────────────
 
-def _successors_map(proj, successors: dict[str, str] | None
+def _successors_map(sdk, proj, successors: dict[str, str] | None
                     ) -> dict[str, str]:
     """Resolve the caller's ``{part: successor}`` to ``{part id: successor id}``."""
     out: dict[str, str] = {}
     for part, successor in (successors or {}).items():
-        part_id, ambiguous = _resolve_reference(proj, part)
+        part_id, ambiguous = _resolve_reference(sdk, proj, part)
         if part_id is None:
             raise CascadeRefused(_refusal(
                 REFUSAL_ENTITY_UNRESOLVED,
@@ -469,7 +469,8 @@ def _successors_map(proj, successors: dict[str, str] | None
                 + ("more than one entity" if ambiguous else "no entity"),
                 "pass the part's id as the key, or drop it and let the part end "
                 "`deprecated`"))
-        successor_id, successor_ambiguous = _resolve_reference(proj, successor)
+        successor_id, successor_ambiguous = _resolve_reference(
+            sdk, proj, successor)
         if successor_id is None:
             raise CascadeRefused(_refusal(
                 REFUSAL_ENTITY_UNRESOLVED,
@@ -539,7 +540,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             "`update_knowledge(<id>, status=\"live\")` — un-ending does not "
             "cascade, by design"))
 
-    root_id, ambiguous = _resolve_reference(proj, entity)
+    root_id, ambiguous = _resolve_reference(sdk, proj, entity)
     if root_id is None:
         raise CascadeRefused(_refusal(
             REFUSAL_ENTITY_UNRESOLVED if not ambiguous else REFUSAL_ENTITY_AMBIGUOUS,
@@ -547,7 +548,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
             + ("more than one entity" if ambiguous else "no entity"),
             "pass the entity's id (or a name that matches exactly one entity)"))
 
-    nodes = read_nodes(proj, [root_id])
+    nodes = read_nodes(proj, [root_id], sdk=sdk)
     root_node = nodes.get(root_id)
     if not _is_structure(root_node):
         raise CascadeRefused(_refusal(
@@ -567,14 +568,15 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
                 "this call names none",
                 "pass `successor=<the id that replaced it>` — or use "
                 "`deprecated`, which is the ending that means nothing replaced it"))
-        root_successor, successor_ambiguous = _resolve_reference(proj, successor)
+        root_successor, successor_ambiguous = _resolve_reference(
+            sdk, proj, successor)
         if root_successor is None:
             raise CascadeRefused(_refusal(
                 REFUSAL_ENTITY_UNRESOLVED,
                 f"`successor` {successor!r} matched "
                 + ("more than one entity" if successor_ambiguous else "no entity"),
                 "name the replacement by id"))
-    successors_by_id = _successors_map(proj, successors)
+    successors_by_id = _successors_map(sdk, proj, successors)
 
     sets = fold_journal(read_journal(proj))
     has_part = _has_part_sets(sets)
@@ -582,7 +584,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
     def load(ids: Iterable[str]) -> None:
         missing = [i for i in dict.fromkeys(ids) if i and i not in nodes]
         if missing:
-            nodes.update(read_nodes(proj, missing))
+            nodes.update(read_nodes(proj, missing, sdk=sdk))
 
     planned: dict[str, CascadeRow] = {}
     if _currency(root_node)[0]:
@@ -867,7 +869,7 @@ def _build_plan(sdk, entity: str, *, word: str | None = None,
     planned_ids = {row.id for row in rows}
     impacts, operators, mitigations, mitigations_by_operator = _impacts(
         sdk, planned_ids)
-    arguments = _referenced_arguments(proj, planned_ids, nodes)
+    arguments = _referenced_arguments(sdk, proj, planned_ids, nodes)
     digest = _digest(root_id, requested, rows, impacts, mitigations)
     spared_rows = tuple(sorted(
         ((part, rendered, reason) for part, (rendered, reason) in spared.items()
@@ -946,7 +948,7 @@ def _impacts(sdk, planned_ids: set[str]
             # input to `desired_pairs` (a draft renders but prices no pairs,
             # §6.3). It is NOT the set the source arm discloses — it drops drafts
             # and would under-report what still renders.
-            after = [m for m in _current_member_ids(proj, state)
+            after = [m for m in _current_member_ids(sdk, proj, state)
                      if m not in planned_ids]
         if source_ending:
             # ⛔ The disclosed count is the POST-CASCADE render set, taken from the
@@ -964,7 +966,7 @@ def _impacts(sdk, planned_ids: set[str]
             # ⛔ The split is TAKEN from `_member_buckets`, never re-implemented:
             # a second copy of the browse arithmetic drifts the moment the read
             # gains a bucket, and an under-reported count is exactly that drift.
-            rendered, _hidden = _member_buckets(proj, state)
+            rendered, _hidden = _member_buckets(sdk, proj, state)
             disclosed = tuple(m for m in rendered if m not in planned_ids)
             ending = tuple(m for m in rendered if m in planned_ids)
         else:
@@ -985,7 +987,7 @@ def _impacts(sdk, planned_ids: set[str]
             tuple(sorted(mitigations)), tuple(sorted(per_operator.items())))
 
 
-def _referenced_arguments(proj, planned_ids: set[str], nodes: dict
+def _referenced_arguments(sdk, proj, planned_ids: set[str], nodes: dict
                           ) -> tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...]:
     """Points that ARGUE about an ending entity — never ended, only reported.
 
@@ -1010,7 +1012,7 @@ def _referenced_arguments(proj, planned_ids: set[str], nodes: dict
             by_node.setdefault(str(node_id), []).append(str(point_id))
     load = [p for points in by_node.values() for p in points if p not in nodes]
     if load:
-        nodes.update(read_nodes(proj, load))
+        nodes.update(read_nodes(proj, load, sdk=sdk))
     out = []
     for node_id, points in sorted(by_node.items()):
         if not points:
@@ -1280,7 +1282,7 @@ def apply_cascade(sdk, entity: str, *, word: str | None = None,
     # ⛔ VERIFY the promise: every coupling the preview named must be GONE. A
     # preview whose number does not match what happened is decorative (#15195's
     # verification row), so a survivor is reported, never rounded away.
-    still_there = read_nodes(proj, plan.operators)
+    still_there = read_nodes(proj, plan.operators, sdk=sdk)
     survivors = [op_id for op_id in plan.operators if op_id in still_there]
     removed = len(plan.operators) - len(survivors)
     gone = {op_id for op_id in plan.operators if op_id not in still_there}

@@ -1304,7 +1304,7 @@ def test_hidden_members_are_bucketed_by_the_word_that_hid_them(lane):
     # bypassed the cascade) folds as `retired`, never as a live member with no node.
     ghost = lane.point("a ghost")
     lane.write(operation="add", word="mutuallyExclusive", source=me, members=[ghost])
-    lane.cypher("MATCH (n:Point {id:$id}) DETACH DELETE n", id=ghost)
+    lane.sdk._delete_point(ghost)
     receipt = lane.read(read="competitors", source=me)["receipt"]
     # Both hidden members are still counted, each by the word that hid it — the
     # journal's `retired` for the ghost, `closed` for the position end.

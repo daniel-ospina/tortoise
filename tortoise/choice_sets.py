@@ -448,7 +448,7 @@ class NodeInfo:
         return self.id
 
 
-def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
+def read_nodes(proj, ids: Iterable[str], *, sdk=None) -> dict[str, NodeInfo]:
     """``{id: NodeInfo}`` for every id that resolves to an epistemic node.
 
     ID-ANCHORED per label (``live.epistemic_label_queries``), not a label-less
@@ -498,10 +498,33 @@ def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
                         aliases.append(str(value))
             for alias in aliases:
                 out.setdefault(alias, info)
+    if sdk is not None:
+        missing = [i for i in wanted if i not in out]
+        lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+        if missing and callable(lookup):
+            hits = lookup(missing, labels=tuple(EPISTEMIC_LABELS))
+            for rid, (rlabel, rprops) in hits.items():
+                if not isinstance(rid, str) or not rid or not rlabel:
+                    continue
+                props = dict(rprops or {})
+                canonical = str(
+                    props.get("id")
+                    or (props.get("eventId") if rlabel == "Event" else None)
+                    or rid)
+                info = NodeInfo(id=canonical, labels=(str(rlabel),), props=props)
+                aliases = [str(rid), canonical]
+                if rlabel == "Event":
+                    for key in ("id", "eventId"):
+                        val = props.get(key)
+                        if isinstance(val, str) and val:
+                            aliases.append(val)
+                for alias in aliases:
+                    if alias in wanted or alias == str(rid):
+                        out.setdefault(alias, info)
     return out
 
 
-def _canonical_ids(proj, ids: Iterable[str]) -> list[str]:
+def _canonical_ids(proj, ids: Iterable[str], *, sdk=None) -> list[str]:
     """Map each alias (e.g. an Event's ``eventId``) to its canonical id.
 
     Unresolvable ids are kept verbatim so a missing id still misses the fold.
@@ -509,7 +532,7 @@ def _canonical_ids(proj, ids: Iterable[str]) -> list[str]:
     wanted = [i for i in dict.fromkeys(ids) if i]
     if not wanted:
         return []
-    nodes = read_nodes(proj, wanted)
+    nodes = read_nodes(proj, wanted, sdk=sdk)
     return list(dict.fromkeys(
         nodes[i].id if i in nodes else i for i in wanted))
 
@@ -773,7 +796,7 @@ LABEL_DELETE = "deleting"
 LABEL_MERGE = "merging into"
 
 
-def _resolve_reference(proj, token: str) -> tuple[str | None, bool]:
+def _resolve_reference(sdk, proj, token: str) -> tuple[str | None, bool]:
     """Resolve an entity reference (id OR name) to ONE id.
 
     Returns ``(id, ambiguous)``. ``(None, False)`` = nothing matched;
@@ -795,9 +818,20 @@ def _resolve_reference(proj, token: str) -> tuple[str | None, bool]:
         return None, False
     value = token.strip()
     # 1. an exact ID is unambiguous even when its carrier is terminal.
-    by_id = read_nodes(proj, [value])
+    by_id = read_nodes(proj, [value], sdk=sdk)
     if value in by_id:
         return by_id[value].id, False
+    lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+    if callable(lookup):
+        hit = lookup([value], labels=tuple(EPISTEMIC_LABELS)).get(value)
+        if hit is not None:
+            rlabel, rprops = hit
+            rprops = dict(rprops or {})
+            canonical = str(
+                rprops.get("id")
+                or (rprops.get("eventId") if rlabel == "Event" else None)
+                or value)
+            return canonical, False
     # 2. a NAME over current holders — `name` for an Object/Subject, `content`
     #    for a Point claim, `subject` for an Event.
     holders: dict[str, NodeInfo] = {}
@@ -1099,7 +1133,7 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
         pair_nodes = dict(nodes) if nodes is not None else {}
         missing_nodes = [nid for nid in (a, b) if nid not in pair_nodes]
         if missing_nodes:
-            pair_nodes.update(read_nodes(proj, missing_nodes))
+            pair_nodes.update(read_nodes(proj, missing_nodes, sdk=sdk))
         still_missing = [nid for nid in (a, b) if nid not in pair_nodes]
         if still_missing and hasattr(sdk, "_lookup_nodes_in_record"):
             for rid, (rlabel, rprops) in sdk._lookup_nodes_in_record(
@@ -1302,12 +1336,32 @@ def _existing_sets_for(sets: dict[str, SetState], source: str,
             if s.source == source and s.word == word and s.live]
 
 
-def _resolvable(proj, states: Iterable[SetState]) -> list[SetState]:
+def _resolvable(sdk, proj, states: Iterable[SetState]) -> list[SetState]:
     """Filter to sets passing BOTH arms of §6.1's resolvability predicate."""
     candidates = [s for s in states if s.live]
     if not candidates:
         return []
     edges = _source_edge_ids(proj, [s.source for s in candidates])
+    cold = [s for s in candidates if s.source not in edges]
+    has_edge = getattr(sdk, "_has_edge_in_record", None)
+    lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+    if cold and callable(has_edge) and callable(lookup):
+        resident = read_nodes(proj, [s.source for s in cold])
+        for state in cold:
+            if state.source in resident:
+                continue
+            hit = lookup(
+                [state.source],
+                labels=("Point", "Subject", "Object", "Event", "Source"),
+            ).get(state.source)
+            if hit is None:
+                continue
+            if any(
+                has_edge(state.source, member, "hasMember", force=True)
+                for member in state.live
+                if isinstance(member, str) and member
+            ):
+                edges.add(state.source)
     return [s for s in candidates if s.source in edges]
 
 
@@ -1329,7 +1383,11 @@ def _write_membership(sdk, proj, state: SetState, members: list[str], *,
             already += 1
             continue
         if not was_live:
-            proj.create_edge(state.source, member, "hasMember")
+            writer = getattr(sdk, "_create_structural_edge_with_denial", None)
+            if callable(writer):
+                writer(state.source, member, "hasMember")
+            else:
+                proj.create_edge(state.source, member, "hasMember")
         if initial_snapshots is not None:
             ids = list(initial_snapshots.get(member, ()))
         else:
@@ -1541,7 +1599,7 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
             return {"ok": False, "receipt": refusal}
         source_id = anchor
     else:
-        source_id, ambiguous = _resolve_reference(proj, source)
+        source_id, ambiguous = _resolve_reference(sdk, proj, source)
         if ambiguous:
             return {"ok": False, "receipt": _refusal(
                 REFUSAL_SOURCE_UNRESOLVED,
@@ -1555,7 +1613,7 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
                 "pass an entity id, omit `source` to use the seeded "
                 "organisation anchor, or address the set with `set`")}
 
-    nodes = read_nodes(proj, [source_id])
+    nodes = read_nodes(proj, [source_id], sdk=sdk)
     source_node = nodes.get(source_id)
     bucket = _bucket_of(source_node)
     refusal = _grammar_refusal(bucket, charge, word, source_node)
@@ -1568,7 +1626,7 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
     # `setCreated` record with live members, resolvable or not, so its own list is
     # the fold's live sets.
     live_sets = _existing_sets_for(sets, source_id, word)
-    candidates = _resolvable(proj, live_sets)
+    candidates = _resolvable(sdk, proj, live_sets)
     if len(candidates) > 1:
         return {"ok": False,
                 "receipt": _ambiguous_set(candidates, operation)}
@@ -1600,7 +1658,7 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
     unresolved: list[str] = []
     resolved: list[str] = []
     for token in members or ():
-        member_id, ambiguous = _resolve_reference(proj, token)
+        member_id, ambiguous = _resolve_reference(sdk, proj, token)
         if member_id is None or ambiguous:
             unresolved.append(token)
             continue
@@ -1618,7 +1676,7 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
         # sets.
         return {"ok": False, "receipt": _member_lines(unresolved)}
 
-    member_kinds = read_nodes(proj, resolved)
+    member_kinds = read_nodes(proj, resolved, sdk=sdk)
     refusal = _member_kind_refusal(bucket, word, source_node, member_kinds)
     if refusal:
         return {"ok": False, "receipt": refusal}
@@ -1704,7 +1762,7 @@ def _member_kind_refusal(bucket: str, word: str, source_node: NodeInfo | None,
         "exclusion sources there, never at the product")
 
 
-def _coopetition_notice(proj, sets: dict[str, SetState], source: str,
+def _coopetition_notice(sdk, proj, sets: dict[str, SetState], source: str,
                         members: Iterable[str]) -> list[str]:
     """``<member> is also in <word> · N sets over it`` (§6.3, §9).
 
@@ -1712,11 +1770,11 @@ def _coopetition_notice(proj, sets: dict[str, SetState], source: str,
     source — ``add`` and ``merge`` included, not only creation — and it is
     APPENDED after the write's own standard line, never instead of it.
     """
-    nodes = read_nodes(proj, members)
+    nodes = read_nodes(proj, members, sdk=sdk)
     out: list[str] = []
     for member in dict.fromkeys(members):
         peers = [s for s in _resolvable(
-            proj, (s for s in sets.values()
+            sdk, proj, (s for s in sets.values()
                    if s.source == source and member in s.live))]
         if len(peers) < 2:
             continue
@@ -1739,7 +1797,7 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
 
     # ── the pre-flight, over EXACTLY the pairs this write will create ──────
     new_members = [m for m in resolved if m not in state.live]
-    nodes = read_nodes(proj, list(state.live) + new_members + [source_id])
+    nodes = read_nodes(proj, list(state.live) + new_members + [source_id], sdk=sdk)
     priceable = [m for m in list(state.live) + new_members
                  if _priceable(nodes.get(m))]
     desired = ([] if not _priceable(nodes.get(source_id)) else
@@ -1805,7 +1863,7 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
         ))
     if unresolved:
         lines.append(_member_lines(unresolved))
-    lines.extend(_coopetition_notice(proj, sets, source_id, resolved))
+    lines.extend(_coopetition_notice(sdk, proj, sets, source_id, resolved))
     return {"ok": True, "receipt": "\n".join(lines),
             "set_id": state.set_id}
 
@@ -1817,7 +1875,7 @@ def _retire(sdk, proj, state: SetState, retire: list[str] | None,
 
     if retire is not None and not isinstance(retire, list):
         raise SchemaUsageError("`retire` must be a list of member ids")
-    wanted = _canonical_ids(proj, retire or ())
+    wanted = _canonical_ids(proj, retire or (), sdk=sdk)
     targets = [m for m in wanted if m in state.live]
     removed = 0
     lost: set[str] = set()
@@ -1868,14 +1926,14 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
     minting = not candidates
     state = (SetState(set_id=_set_id(sdk), source=source_id, word=word,
                       charge=charge) if minting else candidates[0])
-    retire_ids = _canonical_ids(proj, retire or ())
+    retire_ids = _canonical_ids(proj, retire or (), sdk=sdk)
     retire_targets = [m for m in retire_ids if m in state.live]
     new_members = [m for m in resolved if m not in state.live]
     readded = set(retire_targets) & set(resolved)
 
     # The pre-flight runs BEFORE any journal record, edge or operator, over the
     # pairs this write will CREATE — the same priceable projection expansion uses.
-    nodes = read_nodes(proj, list(state.live) + new_members + [source_id])
+    nodes = read_nodes(proj, list(state.live) + new_members + [source_id], sdk=sdk)
     priceable = [
         m for m in dict.fromkeys(list(state.live) + resolved)
         if (m not in retire_targets or m in readded)
@@ -1980,7 +2038,7 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
         ))
     if unresolved:
         lines.append(_member_lines(unresolved))
-    lines.extend(_coopetition_notice(proj, sets, source_id, resolved))
+    lines.extend(_coopetition_notice(sdk, proj, sets, source_id, resolved))
     return {"ok": True, "receipt": "\n".join(lines), "set_id": state.set_id}
 
 
@@ -2031,9 +2089,10 @@ def read_choices(sdk, *, read: str, source: str | None = None,
             f"the graph could not be read ({type(exc).__name__}: {exc})",
             "retry; persistent = outage")}
     if read == "competitors":
-        return _read_competitors(proj, sets, source, set_id, "mutuallyExclusive")
+        return _read_competitors(
+            sdk, proj, sets, source, set_id, "mutuallyExclusive")
     if read == "participants":
-        return _read_participants(proj, sets, source, set_id)
+        return _read_participants(sdk, proj, sets, source, set_id)
     return _read_decision(sdk, proj, sets, decision, set_id)
 
 
@@ -2066,7 +2125,7 @@ def _read_browse(sdk) -> dict:
             'word="mutuallyExclusive")'), "lines": []}
     proj = sdk._get_proj()
     sets = fold_journal(read_journal(proj))
-    resolvable = _resolvable(proj, sets.values())
+    resolvable = _resolvable(sdk, proj, sets.values())
     if vis is not None:
         resolvable = [s for s in resolvable if is_id_visible(s.source, vis)]
     if not resolvable:
@@ -2075,12 +2134,12 @@ def _read_browse(sdk) -> dict:
             'set(operation="add", source=<your product>, members=[…], '
             'word="mutuallyExclusive")'), "lines": []}
     resolvable.sort(key=lambda s: (s.word, s.source, s.set_id))
-    nodes = read_nodes(proj, [s.source for s in resolvable])
+    nodes = read_nodes(proj, [s.source for s in resolvable], sdk=sdk)
     members_all = [
         m for s in resolvable for m in s.live
         if vis is None or is_id_visible(m, vis)
     ]
-    member_nodes = read_nodes(proj, members_all)
+    member_nodes = read_nodes(proj, members_all, sdk=sdk)
     lines: list[str] = []
     total = 0
     for state in resolvable:
@@ -2101,7 +2160,7 @@ def _read_browse(sdk) -> dict:
     return {"ok": True, "receipt": "\n".join(lines), "lines": lines}
 
 
-def _addressed_set(proj, sets: dict[str, SetState], source: str | None,
+def _addressed_set(sdk, proj, sets: dict[str, SetState], source: str | None,
                    set_id: str | None, word: str) -> tuple[SetState | None, str | None]:
     """The one set a read addresses — by ``set`` (word-tested) or by ``(source, word)``."""
     if set_id is not None:
@@ -2112,7 +2171,7 @@ def _addressed_set(proj, sets: dict[str, SetState], source: str | None,
             return None, refusal
         source_id = anchor
     else:
-        source_id, ambiguous = _resolve_reference(proj, source)
+        source_id, ambiguous = _resolve_reference(sdk, proj, source)
         if ambiguous or source_id is None:
             return None, _refusal(
                 REFUSAL_SOURCE_UNRESOLVED,
@@ -2120,7 +2179,8 @@ def _addressed_set(proj, sets: dict[str, SetState], source: str | None,
                 f"{'2+ entities' if ambiguous else 'no entity'}",
                 "pass an entity id, omit `source` to use the seeded "
                 "organisation anchor, or address the set with `set`")
-    candidates = _resolvable(proj, _existing_sets_for(sets, source_id, word))
+    candidates = _resolvable(
+        sdk, proj, _existing_sets_for(sets, source_id, word))
     if len(candidates) > 1:
         return None, _ambiguous_set(candidates, "read")
     if not candidates:
@@ -2144,6 +2204,7 @@ def _hidden_clause(hidden: dict[str, int]) -> str | None:
 
 
 def _member_buckets(
+    sdk,
     proj,
     state: SetState,
     *,
@@ -2163,7 +2224,7 @@ def _member_buckets(
         [m for m in state.live if is_id_visible(m, vis)]
         if vis is not None else list(state.live)
     )
-    nodes = read_nodes(proj, live_members)
+    nodes = read_nodes(proj, live_members, sdk=sdk)
     current: list[str] = []
     hidden: dict[str, int] = {}
     for member in live_members:
@@ -2180,13 +2241,13 @@ def _member_buckets(
     return current, hidden
 
 
-def _read_competitors(proj, sets: dict[str, SetState], source: str | None,
+def _read_competitors(sdk, proj, sets: dict[str, SetState], source: str | None,
                       set_id: str | None, word: str) -> dict:
     """``N competitors`` + one line per competitor with its shared-set count."""
     from .ep_visibility import is_id_visible, resolve_visible_ids
 
     vis = resolve_visible_ids()
-    state, refusal = _addressed_set(proj, sets, source, set_id, word)
+    state, refusal = _addressed_set(sdk, proj, sets, source, set_id, word)
     if refusal:
         return {"ok": False, "receipt": refusal}
     if state is None:
@@ -2196,8 +2257,8 @@ def _read_competitors(proj, sets: dict[str, SetState], source: str | None,
         if set_id is not None:
             return {"ok": False, "receipt": _unknown_set(set_id, word)}
         return {"ok": True, "receipt": "0 competitors", "lines": []}
-    current, hidden = _member_buckets(proj, state, vis=vis)
-    nodes = read_nodes(proj, current)
+    current, hidden = _member_buckets(sdk, proj, state, vis=vis)
+    nodes = read_nodes(proj, current, sdk=sdk)
     lines = [f"{len(current)} {_plural(len(current), 'competitor')}"]
     for member in current:
         # §3: "the number of live sets whose membership contains BOTH" — including
@@ -2209,7 +2270,7 @@ def _read_competitors(proj, sets: dict[str, SetState], source: str | None,
         # elsewhere (`participants` is sourced by a MARKET) needs us in its
         # membership. Either way the member must be live in it.
         shared = [s for s in _resolvable(
-            proj, (s for s in sets.values()
+            sdk, proj, (s for s in sets.values()
                    if (vis is None or is_id_visible(s.source, vis))
                    and (s.source == state.source or state.source in s.live)
                    and member in s.live))]
@@ -2217,7 +2278,7 @@ def _read_competitors(proj, sets: dict[str, SetState], source: str | None,
         if not shared:
             lines.append(f"{shown} · shares 0 sets with us")
             continue
-        listed = ", ".join(f"{s.word} ({_display(s.source, nodes, proj)})"
+        listed = ", ".join(f"{s.word} ({_display(s.source, nodes, proj, sdk=sdk)})"
                            for s in shared)
         lines.append(f"{shown} · shares {len(shared)} "
                      f"{_plural(len(shared), 'set')} with us: {listed}")
@@ -2227,14 +2288,14 @@ def _read_competitors(proj, sets: dict[str, SetState], source: str | None,
     return {"ok": True, "receipt": "\n".join(lines), "lines": lines}
 
 
-def _display(node_id: str, nodes: dict[str, NodeInfo], proj) -> str:
+def _display(node_id: str, nodes: dict[str, NodeInfo], proj, *, sdk=None) -> str:
     node = nodes.get(node_id)
     if node is None:
-        node = read_nodes(proj, [node_id]).get(node_id)
+        node = read_nodes(proj, [node_id], sdk=sdk).get(node_id)
     return node.display if node else node_id
 
 
-def _read_participants(proj, sets: dict[str, SetState], source: str | None,
+def _read_participants(sdk, proj, sets: dict[str, SetState], source: str | None,
                        set_id: str | None) -> dict:
     """``N candidates · not competitors`` + ``<member> · in <the set's word> (<source>)``.
 
@@ -2244,7 +2305,7 @@ def _read_participants(proj, sets: dict[str, SetState], source: str | None,
     from .ep_visibility import is_id_visible, resolve_visible_ids
 
     vis = resolve_visible_ids()
-    state, refusal = _addressed_set(proj, sets, source, set_id, "hasMember")
+    state, refusal = _addressed_set(sdk, proj, sets, source, set_id, "hasMember")
     if refusal:
         return {"ok": False, "receipt": refusal}
     if state is None:
@@ -2255,9 +2316,9 @@ def _read_participants(proj, sets: dict[str, SetState], source: str | None,
             return {"ok": False, "receipt": _unknown_set(set_id, "hasMember")}
         return {"ok": True, "receipt": "0 candidates · not competitors",
                 "lines": []}
-    current, hidden = _member_buckets(proj, state, vis=vis)
-    nodes = read_nodes(proj, current)
-    source_node = read_nodes(proj, [state.source]).get(state.source)
+    current, hidden = _member_buckets(sdk, proj, state, vis=vis)
+    nodes = read_nodes(proj, current, sdk=sdk)
+    source_node = read_nodes(proj, [state.source], sdk=sdk).get(state.source)
     shown_source = source_node.display if source_node else state.source
     lines = [f"{len(current)} candidates · not competitors"]
     for member in current:
@@ -2293,7 +2354,7 @@ def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
         if vis is not None and not is_id_visible(decision_id, vis):
             return {"ok": False, "receipt": _unknown_set(set_id, "mutuallyExclusive")}
     else:
-        decision_id, ambiguous = _resolve_reference(proj, decision or "")
+        decision_id, ambiguous = _resolve_reference(sdk, proj, decision or "")
         if ambiguous or decision_id is None or (
             vis is not None and not is_id_visible(decision_id, vis)
         ):
@@ -2310,7 +2371,7 @@ def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
         m for m in derived["selected"]
         if vis is None or is_id_visible(m, vis)
     ]
-    alternatives = [s for s in _resolvable(proj, _existing_sets_for(
+    alternatives = [s for s in _resolvable(sdk, proj, _existing_sets_for(
         sets, decision_id, "mutuallyExclusive"))]
     if len(alternatives) > 1:
         return {"ok": False, "receipt": _ambiguous_set(alternatives, "read")}
@@ -2319,7 +2380,8 @@ def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
     option_members: list[str] = []
     hidden: dict[str, int] = {}
     if option_state is not None:
-        option_members, hidden = _member_buckets(proj, option_state, vis=vis)
+        option_members, hidden = _member_buckets(
+            sdk, proj, option_state, vis=vis)
     else:
         # ⛔ NO exclusion set: the MENU is still the alternatives. Reading only a
         # set would answer `0 alternatives` for a decision that plainly weighed
@@ -2328,11 +2390,11 @@ def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
             m for m in derived["roles"]
             if vis is None or is_id_visible(m, vis)
         ]
-        nodes_menu = read_nodes(proj, menu)
+        nodes_menu = read_nodes(proj, menu, sdk=sdk)
         option_members = [m for m in menu
                           if m in nodes_menu and _priceable(nodes_menu[m])]
 
-    nodes = read_nodes(proj, option_members + selected_members)
+    nodes = read_nodes(proj, option_members + selected_members, sdk=sdk)
     charge = (option_state.charge if option_state
               else WORD_CHARGES["mutuallyExclusive"])
     head = f"alternatives: {len(option_members)} ({charge.lower()})"
@@ -2372,7 +2434,7 @@ def delete_cascade(sdk, node_id: str) -> str | None:
     from .projection import _cache_write_authorized
 
     proj = sdk._get_proj()
-    node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
+    node_id = _canonical_ids(proj, [node_id], sdk=sdk)[0] if node_id else node_id
     sets = fold_journal(read_journal(proj))
     as_member = [s for s in sets.values() if node_id in s.live]
     as_source = [s for s in sets.values() if s.source == node_id]
@@ -2413,7 +2475,7 @@ def delete_cascade(sdk, node_id: str) -> str | None:
         for state in touched:
             if state.source != node_id:
                 _record_snapshots(sdk, proj, state)
-    nodes = read_nodes(proj, [node_id])
+    nodes = read_nodes(proj, [node_id], sdk=sdk)
     node = nodes.get(node_id)
     kind = (node.labels[0].lower() if node and node.labels else "entity")
     parts: list[str] = []
@@ -2445,7 +2507,7 @@ def rederive_for_currency(sdk, node_id: str,
     from .projection import _cache_write_authorized
 
     proj = sdk._get_proj()
-    node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
+    node_id = _canonical_ids(proj, [node_id], sdk=sdk)[0] if node_id else node_id
     sets = fold_journal(read_journal(proj))
     members_of = [s for s in sets.values() if node_id in s.live]
     sources_of = [s for s in sets.values() if s.source == node_id]
@@ -2460,8 +2522,9 @@ def rederive_for_currency(sdk, node_id: str,
         touched.setdefault(state.set_id, state)
     with _cache_write_authorized(WRITE_LANE):
         for state in touched.values():
-            current = _current_member_ids(proj, state)
-            state_nodes = read_nodes(proj, [state.source, *current])
+            current = _current_member_ids(sdk, proj, state)
+            state_nodes = read_nodes(
+                proj, [state.source, *current], sdk=sdk)
             desired = desired_pairs(state, current)
             own = set(state.inventory)
             have = owned_pair_index(proj, state)
@@ -2495,16 +2558,16 @@ def rederive_for_currency(sdk, node_id: str,
                     label=_op_label(verb, node_id))
 
 
-def _current_member_ids(proj, state: SetState) -> list[str]:
+def _current_member_ids(sdk, proj, state: SetState) -> list[str]:
     """The set's live fold members that are CURRENT — the pair projection's input.
 
     A non-current SOURCE projects NO pairs (§6.1): the set's operators are deleted
     and counted, while its memberships still render.
     """
-    source_node = read_nodes(proj, [state.source]).get(state.source)
+    source_node = read_nodes(proj, [state.source], sdk=sdk).get(state.source)
     if not _priceable(source_node):
         return []
-    nodes = read_nodes(proj, list(state.live))
+    nodes = read_nodes(proj, list(state.live), sdk=sdk)
     return [m for m in state.live
             if m in nodes and _priceable(nodes[m])]
 
@@ -2526,7 +2589,7 @@ def rename_note(sdk, node_id: str) -> str | None:
     """
     try:
         proj = sdk._get_proj()
-        node_id = _canonical_ids(proj, [node_id])[0] if node_id else node_id
+        node_id = _canonical_ids(proj, [node_id], sdk=sdk)[0] if node_id else node_id
         sets = fold_journal(read_journal(proj))
     except Exception:  # a bookkeeping read must never fail an update
         return None
