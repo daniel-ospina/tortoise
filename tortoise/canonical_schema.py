@@ -231,6 +231,7 @@ def reconcile_canonical_sync(
         and the violating value is discarded while other fields still sync.
     """
     prev = dict(previous_props or {})
+    sys_name = str(system or "").strip()
     detected_at = synced_at or _now_iso()
     previous_schema_raw = decode_json_prop(prev.get("canonicalFieldSchema"), {}) or {}
     previous_schema = (
@@ -254,14 +255,40 @@ def reconcile_canonical_sync(
     schema: dict[str, dict[str, Any]] = {
         str(k): dict(v) for k, v in previous_schema.items() if isinstance(v, Mapping)
     }
+
+    def _schema_key(field_id: str) -> str:
+        meta = schema.get(field_id)
+        owner = str((meta or {}).get("system") or "").strip()
+        if meta is None or not owner or owner == sys_name:
+            return field_id
+        # Field IDs are provider-scoped; namespace a colliding ID by system.
+        return f"{sys_name}:{field_id}"
+
+    prior_authority_raw = decode_json_prop(prev.get("propertyAuthority"), {}) or {}
+    prior_authority: Mapping[str, Any] = (
+        prior_authority_raw if isinstance(prior_authority_raw, Mapping) else {}
+    )
+
+    def _foreign_authority(prop: str) -> bool:
+        entry = prior_authority.get(prop)
+        if not isinstance(entry, Mapping):
+            return False
+        owner = str(entry.get("authority") or entry.get("system") or "").strip()
+        return bool(owner) and owner != sys_name
+
     merged_official: dict[str, Any] = dict(previous_official)
     synced_properties: dict[str, Any] = {}
     resolved_props: dict[str, str] = {}
     discarded_props: set[str] = set()
     events: list[dict[str, Any]] = []
 
-    # Dropped fields: present in schema but absent from this partial sync.
-    for field_id, meta in list(schema.items()):
+    # Dropped fields: present in THIS system's schema but absent from this
+    # partial sync. Another provider's fields are never dropped by our sync.
+    for key, meta in list(schema.items()):
+        meta_system = str(meta.get("system") or "").strip()
+        if meta_system and meta_system != sys_name:
+            continue
+        field_id = str(meta.get("fieldId") or key)
         if field_id not in incoming and meta.get("status") != "dropped":
             meta["status"] = "dropped"
             meta["droppedAt"] = detected_at
@@ -280,7 +307,8 @@ def reconcile_canonical_sync(
             meta["status"] = "active"
 
     for field_id, fld in incoming.items():
-        prior_meta = schema.get(field_id)
+        schema_key = _schema_key(field_id)
+        prior_meta = schema.get(schema_key)
         # An immutable field ID binds to its canonical property across display
         # label renames: the prior binding wins when the field ID already
         # exists (D4 Option F), so a renamed label cannot fork the state key.
@@ -292,7 +320,9 @@ def reconcile_canonical_sync(
         )
         resolved_props[field_id] = prop
         if prior_meta is None:
-            schema[field_id] = {
+            schema[schema_key] = {
+                "system": sys_name,
+                "fieldId": field_id,
                 "label": fld.label,
                 "type": fld.value_type,
                 "canonicalProperty": prop,
@@ -308,6 +338,10 @@ def reconcile_canonical_sync(
                 "detail": "New upstream field bound by immutable field ID.",
             })
         else:
+            if not prior_meta.get("system"):
+                # Adopt a legacy (system-less) entry into this system's scope.
+                prior_meta["system"] = sys_name
+            prior_meta.setdefault("fieldId", field_id)
             meta_changed = False
             prior_label = prior_meta.get("label")
             if prior_label and prior_label != fld.label:
@@ -365,15 +399,20 @@ def reconcile_canonical_sync(
         ):
             discarded_props.add(prop)
             continue
+        if _foreign_authority(prop):
+            # Another provider owns this property; keep its value and let the
+            # authority merge report the conflict as unresolved (§3.2).
+            discarded_props.add(prop)
+            continue
         merged_official[prop] = fld.value
         synced_properties[prop] = fld.value
 
     if official_state is not None:
         # Explicitly supplied official state (from the connector) merges on top,
-        # while preserving prior values for dropped fields and discarding any
-        # value whose field type changed in this sync.
+        # while preserving prior values for dropped or foreign-owned fields and
+        # discarding any value whose field type changed in this sync.
         for key, value in official_state.items():
-            if key in discarded_props:
+            if key in discarded_props or _foreign_authority(key):
                 continue
             merged_official[key] = value
 
@@ -427,6 +466,18 @@ def reconcile_canonical_sync(
         new_cards.append(card)
     all_cards = [*existing_cards, *new_cards][-50:]
 
+    prior_system = str(
+        prev.get("canonicalSystem") or prev.get("canonical_system") or ""
+    ).strip()
+    prior_external = str(
+        prev.get("externalId") or prev.get("external_id") or ""
+    ).strip()
+    binding_conflict = bool(prior_system) and prior_system != sys_name
+    effective_system = prior_system if binding_conflict else sys_name
+    effective_external = (
+        prior_external if binding_conflict and prior_external else external_id
+    )
+
     return {
         "official_state": merged_official,
         "official_state_json": _encode(merged_official),
@@ -440,8 +491,9 @@ def reconcile_canonical_sync(
         "events": events,
         "synced_properties": synced_properties,
         "last_synced_at": detected_at,
-        "system": system,
-        "external_id": external_id,
+        "system": effective_system,
+        "external_id": effective_external,
+        "binding_conflict": binding_conflict,
     }
 
 
@@ -466,8 +518,8 @@ def build_canonical_props(
         official_state=official_state,
     )
     return {
-        "canonicalSystem": system,
-        "externalId": external_id,
+        "canonicalSystem": reconciled["system"],
+        "externalId": reconciled["external_id"],
         "lastSyncedAt": reconciled["last_synced_at"],
         "officialState": reconciled["official_state_json"],
         "propertyAuthority": reconciled["property_authority_json"],
@@ -551,8 +603,8 @@ def apply_canonical_sync(
         official_state=official_state,
     )
     updates = {
-        "canonicalSystem": system,
-        "externalId": external_id,
+        "canonicalSystem": reconciled["system"],
+        "externalId": reconciled["external_id"],
         "lastSyncedAt": reconciled["last_synced_at"],
         "officialState": reconciled["official_state_json"],
         "propertyAuthority": reconciled["property_authority_json"],

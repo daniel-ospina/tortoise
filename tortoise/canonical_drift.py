@@ -461,15 +461,24 @@ _CHURN_METRIC_RE = re.compile(
 )
 _PAUSE_RE = re.compile(
     r"\b(paused?|pausing|on hold|put(?:ting)? (?:it |the deal )?on hold|"
-    r"cancell?ed|cancel(?:l)?ing|terminated|terminating|stalled?|shelved|"
+    r"cancell?ed|cancel(?:l)?ing|terminated|terminating|stall(?:ed|ing)?|shelved|"
     r"deferred|postponed)\b",
     re.IGNORECASE,
 )
 _DEAL_CONTEXT_RE = re.compile(
-    r"\b(deal|contract|renewal|account|customer|subscription|plan|agreement|"
-    r"opportunity|revenue|q[1-4])\b",
+    r"\b(deal|contract|renewal|account|customer|subscription|agreement|"
+    r"opportunity|revenue|proposal|invoice)\b",
     re.IGNORECASE,
 )
+#: Official-state stage values that identify a customer/deal relationship.
+#: Churn/pause/timeline prose is only a contradiction against such a binding —
+#: generic statuses (e.g. a GitHub issue's ``open``) do not make ordinary
+#: engineering prose a churn event.
+_DEAL_LIKE_STAGES = {
+    "discovery", "qualified", "proposal", "negotiation", "contract",
+    "signed", "onboarding", "customer", "trial", "demo", "committed",
+    "won", "lost", "active",
+} | _NEGATIVE_OFFICIAL_STAGES
 _LOST_STAGE_RE = re.compile(
     r"\b(closed[\s_-]*lost|lost the deal|deal lost|deal is lost)\b",
     re.IGNORECASE,
@@ -719,6 +728,18 @@ def _official_date_targets(official_state: Any) -> list[tuple[str, str]]:
     return out
 
 
+def _is_deal_like_official_state(official_state: Any) -> bool:
+    """True when the official state describes a customer/deal lifecycle."""
+    if _official_money_targets(official_state):
+        return True
+    if _official_date_targets(official_state):
+        return True
+    return any(
+        stage in _DEAL_LIKE_STAGES
+        for stage in _official_stage_values(official_state)
+    )
+
+
 def _semantic_triage_result(
     payload: Mapping[str, Any],
     budget: dict[str, Any] | None,
@@ -728,8 +749,6 @@ def _semantic_triage_result(
         return None
     if budget is None:
         budget = _new_triage_budget()
-    if int(budget.get("used", 0)) >= int(budget.get("limit", 0)):
-        return None
     cache = budget.setdefault("cache", {})
     cache_key = json.dumps(
         [payload.get("signal_text"), payload.get("official_state"),
@@ -738,6 +757,8 @@ def _semantic_triage_result(
     )
     if cache_key in cache:
         return cache[cache_key]
+    if int(budget.get("used", 0)) >= int(budget.get("limit", 0)):
+        return None
     budget["used"] = int(budget.get("used", 0)) + 1
     try:
         raw = fn(dict(payload))
@@ -847,20 +868,24 @@ def classify_signal_against_official(
         ) and not positive_closing
         active_like = bool(stage_values) and not official_negative
 
-        # 1. Churn / pause / cancel prose. Bare "churn" (a metric noun) needs
-        # deal context and is not a churn-rate/report mention; churn-event
-        # phrasing ("churned", "won't renew") is itself an event.
+        # 1. Churn / pause / cancel prose. Only a deal-like official state can
+        # be contradicted by churn/pause wording; a bare "churn" metric noun is
+        # not a churn event, and pause wording needs deal/customer context.
+        deal_like = _is_deal_like_official_state(official_state)
         deal_context = bool(_DEAL_CONTEXT_RE.search(text))
-        churn_event = _CHURN_EVENT_RE.search(text)
+        churn_event = _CHURN_EVENT_RE.search(text) if deal_like else None
         churn_noun_match = None
         if (
-            not churn_event
+            deal_like
+            and not churn_event
             and deal_context
             and not _CHURN_METRIC_RE.search(text)
         ):
             churn_noun_match = _CHURN_NOUN_RE.search(text)
         churn_match = churn_event or churn_noun_match
-        pause_match = _PAUSE_RE.search(text) if deal_context else None
+        pause_match = (
+            _PAUSE_RE.search(text) if deal_like and deal_context else None
+        )
         if churn_match or pause_match:
             matched = (churn_match or pause_match).group(0)
             if active_like or not stage_values:
@@ -1455,6 +1480,11 @@ def evaluate_entity_drift(
         if not _is_visible_to_caller(sig_id, visibility=visibility, vis_set=vis_set):
             continue
         props = sig.get("props") if isinstance(sig.get("props"), Mapping) else {}
+        sig_ts = _parse_ts(sig.get("observed_at"))
+        # Fresher-than-sync gate runs BEFORE classification so a stale signal
+        # never spends the bounded semantic-triage budget.
+        if last_synced_dt is not None and (sig_ts is None or sig_ts <= last_synced_dt):
+            continue
         classification = classify_signal_against_official(
             props,
             binding.get("official_state"),
@@ -1463,14 +1493,6 @@ def evaluate_entity_drift(
             triage_budget=triage_budget,
         )
         if classification["verdict"] != "contradicts":
-            continue
-        sig_ts = _parse_ts(sig.get("observed_at"))
-        # Fresher-than-sync gate: a signal observed at or before the last sync
-        # is already incorporated into that sync and cannot drive drift. A
-        # signal with no parseable observation time cannot be shown to be
-        # fresher than the sync either, so it is excluded (never treated as
-        # "now").
-        if last_synced_dt is not None and (sig_ts is None or sig_ts <= last_synced_dt):
             continue
         if sig_ts is not None:
             age_days: float | None = max(

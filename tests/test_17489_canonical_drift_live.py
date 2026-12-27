@@ -1175,3 +1175,108 @@ def test_analytic_connector_base_stamps_canonical_state(live_env, tmp_path):
         assert json.loads(rebuilt["officialState"])["mrr"] == "$10k/mo"
     finally:
         logged.close()
+
+
+# ── 6. Multi-provider schema isolation + prose churn precision ───────────────
+def test_multi_provider_sync_keeps_schema_binding_and_authority_unresolved():
+    fields_a = [
+        {
+            "field_id": "fld_stage",
+            "label": "Stage",
+            "value": "Negotiation",
+            "value_type": "string",
+            "canonical_property": "stage",
+        },
+        {
+            "field_id": "fld_owner",
+            "label": "Owner",
+            "value": "alice",
+            "value_type": "string",
+            "canonical_property": "owner",
+        },
+    ]
+    props = canonical_schema.build_canonical_props(
+        None, fields_a, system="CRM-A", external_id="A1", synced_at=_days_ago(2),
+    )
+    fields_b = [
+        {
+            "field_id": "b_status",
+            "label": "Status",
+            "value": "active",
+            "value_type": "string",
+            "canonical_property": "status",
+        },
+        {
+            "field_id": "b_stage",
+            "label": "Stage",
+            "value": "Proposal",
+            "value_type": "string",
+            "canonical_property": "stage",
+        },
+    ]
+    out = canonical_schema.build_canonical_props(
+        props, fields_b, system="CRM-B", external_id="B1", synced_at=_days_ago(1),
+    )
+    # A second provider never marks the first provider's fields dropped and
+    # never flips the entity-level binding.
+    schema = json.loads(out["canonicalFieldSchema"])
+    assert schema["fld_stage"]["status"] == "active"
+    assert schema["fld_owner"]["status"] == "active"
+    assert schema["b_status"]["status"] == "active"
+    assert out["canonicalSystem"] == "CRM-A"
+    assert out["externalId"] == "A1"
+    cards = json.loads(out["driftHealthCards"])
+    assert not any(c["kind"] == "field_dropped" for c in cards)
+    # Different properties merge; the conflicting property keeps CRM-A's value
+    # and is reported unresolved (arrival order never decides).
+    official = json.loads(out["officialState"])
+    assert official["status"] == "active"
+    assert official["owner"] == "alice"
+    assert official["stage"] == "Negotiation"
+    authority = json.loads(out["propertyAuthority"])
+    assert authority["stage"].get("unresolved") is True
+    assert len(authority["stage"]["candidates"]) == 2
+
+
+def test_churn_pause_prose_requires_deal_like_official_state():
+    gh_binding = {
+        "system_key": "github",
+        "system_name": "GitHub",
+        "external_id": "acme/repo#42",
+    }
+    gh_official = {
+        "status": "open",
+        "title": "Bug",
+        "repo": "acme/repo",
+        "number": 42,
+    }
+    for text in (
+        "Bug: deferred jobs not retried in Q1",
+        "The plan was postponed after review",
+        "Cache churned under load and retried",
+        "Add test for expired certificate; it will not renew automatically",
+        "Fix: subscription cancelled event not emitted",
+    ):
+        verdict = classify_signal_against_official(
+            {"content": text},
+            gh_official,
+            gh_binding,
+            "github-issue-acme-repo-42",
+        )
+        assert verdict["verdict"] == "neutral", (text, verdict)
+
+    deal_official = {
+        "status": "Negotiation",
+        "stage": "Negotiation",
+        "amount": "$50k/yr",
+        "renewalDate": "2026-09-30",
+    }
+    deal_binding = {"system_key": "crm", "system_name": "CRM", "external_id": "DEAL-1"}
+    verdict = classify_signal_against_official(
+        {"content": "Acme paused the deal until Q4"},
+        deal_official,
+        deal_binding,
+        "deal-1",
+    )
+    assert verdict["verdict"] == "contradicts"
+    assert "prose_churn_or_pause" in verdict["reasons"]
