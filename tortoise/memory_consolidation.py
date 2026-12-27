@@ -786,6 +786,11 @@ def _upsert_clarify_item(
                     "skipped_existing": True,
                 }, False
 
+    now_dt = _parse_iso(now_iso)
+    stale_before = (
+        (now_dt - timedelta(seconds=300)).isoformat()
+        if now_dt is not None else (now_iso or "")
+    )
     _graph_query(
         proj.g,
         "MERGE (c:ConsolidationClarify {id: $cid}) "
@@ -798,7 +803,10 @@ def _upsert_clarify_item(
         "    c.sourceIdsJson = $source_ids_json, "
         "    c.payloadJson = $payload_json, "
         "    c.patternKey = $pattern_key, "
-        "    c.status = coalesce(c.status, 'open'), "
+        "    c.status = CASE "
+        "        WHEN c.status = 'resolving' AND (c.updatedAt IS NULL "
+        "             OR c.updatedAt = '' OR c.updatedAt < $stale_before) "
+        "        THEN 'open' ELSE coalesce(c.status, 'open') END, "
         "    c.snoozedUntil = coalesce(c.snoozedUntil, ''), "
         "    c.createdAt = coalesce(c.createdAt, $now_iso), "
         "    c.updatedAt = $now_iso",
@@ -814,6 +822,7 @@ def _upsert_clarify_item(
             "payload_json": json.dumps(payload),
             "pattern_key": pattern_key,
             "now_iso": now_iso,
+            "stale_before": stale_before,
         },
     )
     return {

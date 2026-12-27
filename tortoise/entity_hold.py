@@ -21,13 +21,16 @@ from __future__ import annotations
 import contextlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 from .entity_resolver import normalize_entity_name
 
 HOLD_ITEM_KIND = "entity_hold"
 _NEVER_MERGE_PROP = "never_merge_with"
+#: A ``resolving`` claim older than this is reclaimed so a crashed worker can
+#: never strand a hold out of the queue forever (#17488).
+RESOLVING_LEASE_SECONDS = 300
 
 
 def _now_iso() -> str:
@@ -341,14 +344,37 @@ def write_never_merge_guard(
     }
 
 
+def _is_stale_resolving(item: Mapping[str, Any]) -> bool:
+    if str(item.get("status") or "") != "resolving":
+        return False
+    updated = str(item.get("updated_at") or "")
+    if not updated:
+        return True
+    try:
+        ref = datetime.fromisoformat(updated.replace("Z", "+00:00"))
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=UTC)
+    except Exception:
+        return True
+    return (datetime.now(UTC) - ref).total_seconds() >= RESOLVING_LEASE_SECONDS
+
+
 def _claim_hold(proj: Any, item_id: str) -> None:
-    """Atomically claim an open hold so concurrent resolutions cannot both apply."""
+    """Atomically claim an open (or stale-resolving) hold before resolving it."""
+    now = datetime.now(UTC)
+    now_iso = now.isoformat()
+    stale_before = (now - timedelta(seconds=RESOLVING_LEASE_SECONDS)).isoformat()
     rows = proj.g.query(
         "MATCH (c:ConsolidationClarify {id: $cid}) "
         "WHERE coalesce(c.status, 'open') = 'open' "
+        "   OR (c.status = 'resolving' AND (c.updatedAt IS NULL "
+        "       OR c.updatedAt = '' OR c.updatedAt < $stale_before)) "
         "SET c.status = 'resolving', c.updatedAt = $now_iso "
         "RETURN count(c)",
-        params={"cid": item_id, "now_iso": _now_iso()},
+        params={
+            "cid": item_id, "now_iso": now_iso,
+            "stale_before": stale_before,
+        },
     ).result_set
     if not rows or int(rows[0][0] or 0) == 0:
         raise ValueError(f"Entity hold {item_id!r} is already being resolved")
@@ -397,7 +423,8 @@ def _load_hold_item(sdk: Any, item_id: str, *, visibility: Any = None) -> dict[s
         raise ValueError(
             f"Clarify item {item_id!r} is kind {item.get('kind')!r}, not "
             f"{HOLD_ITEM_KIND!r}")
-    if str(item.get("status") or "open") != "open":
+    if (str(item.get("status") or "open") != "open"
+            and not _is_stale_resolving(item)):
         raise ValueError(
             f"Entity hold {item_id!r} is already {item.get('status')!r}")
     if visibility is not None:
