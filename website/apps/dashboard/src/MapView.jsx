@@ -1256,7 +1256,7 @@ export function MapView({
   // previous graph's goals/decisions so its options are not selectable while
   // the new graph is loading (picking one would request a foreign id under
   // the new graph and 404), and drop graph-scoped errors from the old one.
-  const prevPeopleScopeRef = useRef(`${orgId || ''}|${resolvedGraphId || ''}`)
+  const prevPeopleScopeRef = useRef({ orgId: orgId || '', graphId: resolvedGraphId || '' })
   useEffect(() => {
     setGoals([])
     setGoalsTruncated(false)
@@ -1266,11 +1266,18 @@ export function MapView({
     lastFetchedFocusKeyRef.current = null
     setWorkData(null)
     setPeopleData(null)
-    const scopeKey = `${orgId || ''}|${resolvedGraphId || ''}`
-    if (prevPeopleScopeRef.current !== scopeKey) {
-      prevPeopleScopeRef.current = scopeKey
+    const prevScope = prevPeopleScopeRef.current
+    const nextScope = { orgId: orgId || '', graphId: resolvedGraphId || '' }
+    // Registry mode resolves the default graph's `g_…` id after mount; that is
+    // the same scope, so a deep-linked person must survive the resolution.
+    const initialGraphResolution = prevScope.graphId === 'default' && nextScope.graphId !== 'default'
+    if (
+      prevScope.orgId !== nextScope.orgId
+      || (prevScope.graphId !== nextScope.graphId && !initialGraphResolution)
+    ) {
       setSelectedPersonId(null)
     }
+    prevPeopleScopeRef.current = nextScope
     setSpineData(null)
     setDriftQueue(null)
     driftQueueFetchKeyRef.current = null

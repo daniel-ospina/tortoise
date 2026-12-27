@@ -637,4 +637,76 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     await waitFor(() => expect(onRetractEntity).toHaveBeenCalledTimes(1))
     expect(onRetractEntity).toHaveBeenCalledWith('solo-1')
   })
+
+  test('P1-3: deep-linked person survives async default-graph resolution (registry mode)', async () => {
+    const { fetchMock } = makeBaseFetch()
+    const base = {
+      orgId: 'org-17152-async',
+      fetchImpl: fetchMock,
+      initialRoute: { kind: 'people', id: 'p-alice', graphId: 'default' },
+    }
+    const { rerender } = render(<MapView {...base} graphs={[]} graphsStatus="loading" />)
+    rerender(
+      <MapView
+        {...base}
+        graphs={[{ graph_id: 'g_registry', stable_id: 'default', name: 'Default', is_default: true }]}
+        graphsStatus="ok"
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+    expect(screen.queryByText('People → Goals Graph')).toBeNull()
+  })
+
+  test('P2-8: retracting a goal closes the drill-down panel once the goal leaves the payload', async () => {
+    const onRetractEntity = vi.fn(async () => ({ ok: true }))
+    const onGetGoalWorkItems = vi.fn(async (gid) => ({
+      goal_id: gid,
+      goal: { id: gid, title: 'Reliability 2027', kind_label: 'Goal', status: 'active' },
+      owners: [{ id: 'p-alice', title: 'Alice', predicate: 'ownedBy' }],
+      open: { items: [], total: 0, has_more: false },
+      closed: { items: [], total: 0, has_more: false },
+    }))
+    const props = { canWrite: true, onRetractEntity, onGetGoalWorkItems }
+    const { rerender } = render(
+      <PeopleGoalsGraph peopleData={makePeopleOverviewPayload()} {...props} />,
+    )
+    fireEvent.click(screen.getByRole('article', { name: 'Reliability 2027' }))
+    const panel = await screen.findByRole('region', { name: 'Goal work items drill-down' })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Retract' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Confirm retract' }))
+    await waitFor(() => expect(onRetractEntity).toHaveBeenCalledWith('g-1'))
+
+    const reloaded = makePeopleOverviewPayload()
+    reloaded.goals = reloaded.goals.filter((g) => g.id !== 'g-1')
+    rerender(<PeopleGoalsGraph peopleData={reloaded} mutationRev={1} {...props} />)
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Goal work items drill-down' })).toBeNull(),
+    )
+  })
+
+  test('P2-9: People & Roles cards are keyboard-activatable with Enter and Space', async () => {
+    const { fetchMock } = makeBaseFetch()
+    render(
+      <MapView
+        orgId="org-17152-kbd"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: 'People & Roles' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'People & Roles' }))
+    await waitFor(() => expect(screen.getByText('People → Goals Graph')).toBeTruthy())
+
+    const aliceCard = screen.getByRole('article', { name: 'Alice' })
+    expect(aliceCard.tabIndex).toBe(0)
+    fireEvent.keyDown(aliceCard, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: '← Full graph' }))
+    await waitFor(() => expect(screen.getByText('People → Goals Graph')).toBeTruthy())
+    const goalCard = screen.getByRole('article', { name: 'Reliability 2027' })
+    expect(goalCard.tabIndex).toBe(0)
+    fireEvent.keyDown(goalCard, { key: ' ' })
+    expect(await screen.findByRole('region', { name: 'Goal work items drill-down' })).toBeTruthy()
+  })
 })

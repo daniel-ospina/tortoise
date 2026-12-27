@@ -101,20 +101,38 @@ export function PeopleGoalsGraph({
     })
   }, [isFocus, peopleData?.person, ownedGoals, directWorkItems, delegatedAgents, people, goals, ownershipEdges, goalEdges, unownedGoalIds])
 
+  // The selected goal is held by id so a reload (retract/inline edit) cannot
+  // leave the drill-down mounted on a goal that no longer exists.
+  const selectedGoalNode = useMemo(
+    () => (selectedGoal ? layout.nodes.find((n) => n.id === selectedGoal.id) || null : null),
+    [selectedGoal, layout.nodes],
+  )
+  useEffect(() => {
+    if (selectedGoal && !selectedGoalNode) setSelectedGoal(null)
+  }, [selectedGoal, selectedGoalNode])
+
   const focusLineage = useMemo(() => {
     if (pickMode?.active) return null
-    const activeId = hoveredNodeId || selectedGoal?.id || null
+    const activeId = hoveredNodeId || selectedGoalNode?.id || null
     if (!activeId) return null
     return computeLineage(activeId, layout.edges)
-  }, [pickMode?.active, hoveredNodeId, selectedGoal?.id, layout.edges])
+  }, [pickMode?.active, hoveredNodeId, selectedGoalNode?.id, layout.edges])
 
   const hasFocusDimming = Boolean(focusLineage && focusLineage.nodeIds.size > 0)
-  const inspectorOpen = Boolean(externalInspector || selectedGoal)
+  const inspectorOpen = Boolean(externalInspector || selectedGoalNode)
   const availablePeople = isFocus ? [peopleData.person] : people
+
+  function handleNodeKeyDown(ev, activate) {
+    if (ev.target !== ev.currentTarget) return
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault()
+      activate()
+    }
+  }
 
   function renderOverviewNode(node) {
     const isDimmed = hasFocusDimming && !focusLineage.nodeIds.has(node.id)
-    const isSelected = Boolean(selectedGoal && selectedGoal.id === node.id)
+    const isSelected = Boolean(selectedGoalNode && selectedGoalNode.id === node.id)
     const pickDisabled = Boolean(pickMode?.active && pickMode.disabledIds?.has(node.id))
     const pickEligible = Boolean(pickMode?.active && !pickDisabled && !node.isUnownedGap)
 
@@ -156,6 +174,7 @@ export function PeopleGoalsGraph({
           key={node.id}
           className={`sm-node sm-tone-accent ${isDimmed ? 'sm-dimmed' : ''} ${pickDisabled ? 'sm-pick-off' : ''} ${pickEligible ? 'sm-pick-target' : ''}`}
           aria-label={sanitizeDisplayText(node.title, 'Person')}
+          tabIndex={0}
           style={{
             left: `${node.x}px`,
             top: `${node.y}px`,
@@ -172,6 +191,13 @@ export function PeopleGoalsGraph({
             }
             onSelectPerson?.(node.id)
           }}
+          onKeyDown={(ev) => handleNodeKeyDown(ev, () => {
+            if (pickMode?.active) {
+              if (!pickDisabled) pickMode.onPick?.(node)
+              return
+            }
+            onSelectPerson?.(node.id)
+          })}
         >
           <div className="sm-node-top">
             <span className="sm-kicker">{node.kind_label || 'Person'}</span>
@@ -229,6 +255,7 @@ export function PeopleGoalsGraph({
         key={node.id}
         className={`sm-node sm-tone-dim ${node.is_draft ? 'sm-node-draft' : ''} ${isSelected ? 'selected' : ''} ${isDimmed ? 'sm-dimmed' : ''} ${pickDisabled ? 'sm-pick-off' : ''} ${pickEligible ? 'sm-pick-target' : ''}`}
         aria-label={sanitizeDisplayText(node.title, 'Goal')}
+        tabIndex={0}
         style={{
           left: `${node.x}px`,
           top: `${node.y}px`,
@@ -245,6 +272,13 @@ export function PeopleGoalsGraph({
           }
           setSelectedGoal((prev) => (prev?.id === node.id ? null : node))
         }}
+        onKeyDown={(ev) => handleNodeKeyDown(ev, () => {
+          if (pickMode?.active) {
+            if (!pickDisabled) pickMode.onPick?.(node)
+            return
+          }
+          setSelectedGoal((prev) => (prev?.id === node.id ? null : node))
+        })}
       >
         <div className="sm-node-top">
           <span className="sm-kicker">{node.kind_label || 'Goal'}</span>
@@ -309,7 +343,7 @@ export function PeopleGoalsGraph({
 
   function renderFocusNode(node) {
     const isDimmed = hasFocusDimming && !focusLineage.nodeIds.has(node.id)
-    const isSelected = Boolean(selectedGoal && selectedGoal.id === node.id)
+    const isSelected = Boolean(selectedGoalNode && selectedGoalNode.id === node.id)
     const pickActive = Boolean(pickMode?.active)
     const pickDisabled = Boolean(pickActive && pickMode.disabledIds?.has(node.id))
     const pickEligible = Boolean(pickActive && !pickDisabled)
@@ -318,12 +352,27 @@ export function PeopleGoalsGraph({
     const isRoot = Boolean(node.isPersonRoot)
     const isAgent = Boolean(node.isAgentNode)
     const toneClass = isRoot ? 'sm-node-root focal sm-tone-accent' : isAgent ? 'sm-tone-warn' : isGoal ? 'sm-tone-good' : 'sm-tone-dim'
+    const activateNode = () => {
+      if (pickActive) {
+        if (!pickDisabled) pickMode.onPick?.(node)
+        return
+      }
+      if (isGoal) {
+        setSelectedGoal((prev) => (prev?.id === node.id ? null : node))
+      } else if (isAgent) {
+        onSelectPerson?.(node.id)
+      } else if (!isRoot && typeof onOpenEntity === 'function') {
+        onOpenEntity(node.id)
+      }
+    }
+    const keyboardInteractive = pickActive || isGoal || isAgent || (!isRoot && typeof onOpenEntity === 'function')
 
     return (
       <article
         key={node.id}
         className={`sm-node ${toneClass} ${isSelected ? 'selected' : ''} ${isDimmed ? 'sm-dimmed' : ''} ${pickDisabled ? 'sm-pick-off' : ''} ${pickEligible ? 'sm-pick-target' : ''}`}
         aria-label={isRoot ? 'Focused person' : sanitizeDisplayText(node.title, 'Item')}
+        tabIndex={keyboardInteractive ? 0 : undefined}
         style={{
           left: `${node.x}px`,
           top: `${node.y}px`,
@@ -334,18 +383,9 @@ export function PeopleGoalsGraph({
         onMouseLeave={() => setHoveredNodeId((cur) => (cur === node.id ? null : cur))}
         onClick={(ev) => {
           ev.stopPropagation()
-          if (pickActive) {
-            if (!pickDisabled) pickMode.onPick?.(node)
-            return
-          }
-          if (isGoal) {
-            setSelectedGoal((prev) => (prev?.id === node.id ? null : node))
-          } else if (isAgent) {
-            onSelectPerson?.(node.id)
-          } else if (!isRoot && typeof onOpenEntity === 'function') {
-            onOpenEntity(node.id)
-          }
+          activateNode()
         }}
+        onKeyDown={(ev) => handleNodeKeyDown(ev, activateNode)}
       >
         <div className="sm-node-top">
           <span className="sm-kicker">
@@ -559,10 +599,10 @@ export function PeopleGoalsGraph({
 
         {inspectorOpen && (
           <aside className="sm-inspector" aria-label="Inspector panel">
-            {externalInspector || (selectedGoal ? (
+            {externalInspector || (selectedGoalNode ? (
               <GoalWorkBranchPanel
-                key={selectedGoal.id}
-                goal={selectedGoal}
+                key={selectedGoalNode.id}
+                goal={selectedGoalNode}
                 canWrite={canWrite}
                 availablePeople={availablePeople}
                 mutationRev={mutationRev}
