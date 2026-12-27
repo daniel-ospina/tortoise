@@ -1195,14 +1195,19 @@ class TestImpl:
         from tortoise.s2_decision_seam import ITEM_MAX
 
         short = "Support costs doubled, which is why enterprise pricing has to rise."
-        long = ("pricing support cost pressure " * 60).strip()
+        # A marker past the symmetric half-split (~296 chars) only survives when
+        # the shorter side lends its unused budget to the longer one.
+        marker = "SLACK_LENT_TAIL_MARKER"
+        long = ("x" * 420) + marker + ("y" * 420)
         long_first, truncated = _impl_pair_text(long, short)
         assert truncated is True
         assert len(long_first) <= ITEM_MAX
+        assert marker in long_first
         assert long_first.endswith(f"\nB: {short}")
         short_first, truncated = _impl_pair_text(short, long)
         assert truncated is True
         assert len(short_first) <= ITEM_MAX
+        assert marker in short_first
         assert short_first.startswith(f"A: {short}\nB: ")
 
     def test_both_sides_over_budget_records_truncation_on_the_receipt(
@@ -1224,6 +1229,14 @@ class TestImpl:
         sent = decider.calls[0][0][1]
         assert "A: " in sent and "B: " in sent
         assert len(sent) <= 600
+        # The held path must disclose truncation too, not only an answered one.
+        held_out = dispatch_connections(batch, decider=StubDecider({}))
+        held_decision = next(d for d in held_out["decisions"]
+                             if d["family"] == "impl")
+        assert held_decision["band"] == "held"
+        assert held_decision.get("truncated") is True
+        assert "truncated" in held_decision["evidence"]
+        assert held_out["stats"]["impl_pairs_truncated"] == 1
 
 
 # ── the invariants that hold over ANY batch ──────────────────────────────
