@@ -18878,6 +18878,7 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
     "session_capture_receipt_antigravity": None,
+    "session_capture_receipt_devin": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -18887,6 +18888,7 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
     "session_capture_last_error_antigravity": None,
+    "session_capture_last_error_devin": None,
     "install_probe_claude": None,
     "install_probe_codex": None,
     "install_probe_cursor": None,
@@ -18894,6 +18896,7 @@ DEFAULT_ONBOARDING_STATE = {
     "install_probe_openclaw": None,
     "install_probe_hermes": None,
     "install_probe_antigravity": None,
+    "install_probe_devin": None,
     # #14958 / #15764: server-visible timestamp written when `tortoise record off`
     # removes a local recorder so Settings → Memory sources stops offering STOP
     # permanently while preserving historical session_capture_receipt_<h>.
@@ -18904,6 +18907,7 @@ DEFAULT_ONBOARDING_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    "record_off_devin": None,
     # #16076 (Slice 2a): scope-aware install probe. Server-owned map of
     # {harness: {"global": ts | None, "workspaces": {wid: ts}}} — the
     # scope-aware complement to the install_probe_<h> / record_off_<h> pair.
@@ -30472,6 +30476,12 @@ _SESSION_HARNESS_VALUES = frozenset({
     # derived receipt/last-error keys are registered in both onboarding-state
     # dicts and the PATCH model below.
     "antigravity",
+    # #2124: the Devin CLI seam — `tortoise install devin` tells users to import
+    # the hook spool with `tortoise sessions import --harness devin`, which POSTs
+    # this value verbatim. Without the member the request 422s at the model
+    # boundary (permanent, so the capture is lost rather than deferred), and the
+    # import half of the two-way seam is unreachable however correctly it parsed.
+    "devin",
 })
 
 # #3516 §B / #3515 piece 8: which producer captured a session — 'hook' (the
@@ -54278,6 +54288,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
     "session_capture_receipt_antigravity": None,
+    "session_capture_receipt_devin": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -54287,6 +54298,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
     "session_capture_last_error_antigravity": None,
+    "session_capture_last_error_devin": None,
     "install_probe_claude": None,          # Task 14: harness + timestamp, no content
     "install_probe_codex": None,
     "install_probe_cursor": None,
@@ -54294,6 +54306,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "install_probe_openclaw": None,
     "install_probe_hermes": None,
     "install_probe_antigravity": None,
+    "install_probe_devin": None,
     "record_off_claude": None,             # #14958 / #15764: local record-off timestamp
     "record_off_codex": None,
     "record_off_cursor": None,
@@ -54301,6 +54314,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    "record_off_devin": None,
     # #16076 (Slice 2a): server-owned scope-aware probe map. NOT prefixed
     # install_probe_ (see DEFAULT_ONBOARDING_STATE) so the install_probe_<h>
     # harness derivation stays intact.
@@ -56398,6 +56412,11 @@ class OnboardingStatePatchRequest(BaseModel):
     session_capture_receipt_antigravity: str | None = None
     session_capture_last_error_antigravity: str | None = None
     install_probe_antigravity: str | None = None
+    # #2124: the Devin CLI seam — the same four fields the other vocabulary
+    # members carry, so the derived server-owned keys have PATCH fields.
+    session_capture_receipt_devin: str | None = None
+    session_capture_last_error_devin: str | None = None
+    install_probe_devin: str | None = None
     record_off_claude: str | None = None
     record_off_codex: str | None = None
     record_off_cursor: str | None = None
@@ -56405,6 +56424,7 @@ class OnboardingStatePatchRequest(BaseModel):
     record_off_openclaw: str | None = None
     record_off_hermes: str | None = None
     record_off_antigravity: str | None = None
+    record_off_devin: str | None = None
     # #16076 (Slice 2a): server-owned scope-aware probe map — registered so
     # the key round-trips through the PATCH surface (its 403 refusal is
     # exercised by test_capture_verification_keys_not_client_writable).

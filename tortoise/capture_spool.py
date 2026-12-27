@@ -3626,6 +3626,8 @@ SESSION_HARNESSES = frozenset({
     # so the turns are neither stored nor spooled and the session is lost
     # rather than deferred (the OpenClaw/Hermes lesson, in one place).
     "antigravity",
+    # #2124: the Devin CLI seam, the same requirement as above.
+    "devin",
 })
 
 #: The CLI alias `sessions import --harness desktop` resolves to the canonical

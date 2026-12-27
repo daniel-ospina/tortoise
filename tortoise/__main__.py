@@ -9388,8 +9388,9 @@ def _install_read_hook_impl(args) -> int:
         # standalone file is the seam that survives that compat toggle being
         # turned off.
         print("  tortoise install devin   → <dir>/.devin/hooks.v1.json "
-              "(UserPromptSubmit → volunteer-turn.sh devin; Claude-hooks "
-              "output contract)")
+              "(UserPromptSubmit → volunteer-turn.sh devin + Stop → "
+              "devin-hooks/capture-stop.sh spooling to ~/.tortoise/devin-turns/; "
+              "import with `tortoise sessions import --harness devin <file>`)")
         print(f"  tortoise install pi      → "
               f"{_display_pi_ext_dir()}/{_pi_capture_extension_name()} "
               f"(capture) + "
@@ -9571,12 +9572,42 @@ def _install_read_hook_impl(args) -> int:
     # path below is shared — one code path, two document shapes.
     wrapped = harness in ("codex", "claude", "gemini")
     event_name = "BeforeAgent" if harness == "gemini" else "UserPromptSubmit"
+    devin_stop_script = Path(__file__).resolve().parent / "devin-hooks" / "capture-stop.sh"
+    if harness == "devin" and not devin_stop_script.is_file() and not uninstall:
+        print(f"capture-stop.sh not found at {devin_stop_script} — cannot "
+              "install the Devin Stop capture hook", file=_sys.stderr)
+        return 1
+    devin_stop_cmd = _shlex.quote(str(devin_stop_script)) if devin_stop_script.is_file() else ""
+    devin_stop_reg = (
+        [{"hooks": [{"type": "command", "command": devin_stop_cmd}]}]
+        if harness == "devin" and devin_stop_cmd
+        else None
+    )
+
+    def _is_our_devin_stop(entry) -> bool:
+        """Positively ours: the exact shipped command, or a structurally matching
+        entry whose embedded path is verifiably dead — the same ownership rule
+        `_entry_is_ours` applies to volunteer-turn.sh (#2383)."""
+        cmd_d = _cmd_dict(entry)
+        if cmd_d is None:
+            return False
+        try:
+            toks = _shlex.split(cmd_d["command"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        if devin_stop_cmd and toks == _shlex.split(devin_stop_cmd):
+            return True
+        return (len(toks) == 1 and toks[0].endswith("capture-stop.sh")
+                and not Path(toks[0]).exists())
 
     def _document(entries) -> dict:
         """The on-disk document carrying ``entries`` for this harness."""
         if wrapped:
             return {"hooks": {event_name: entries}}
-        return {event_name: entries}
+        doc = {event_name: entries}
+        if devin_stop_reg is not None:
+            doc["Stop"] = devin_stop_reg
+        return doc
 
     # ── Root-shape guard (#7807): a ``--dir`` ROOT that is not a real
     #    directory — a regular FILE, a symlink to a file, or a DANGLING
@@ -10599,6 +10630,15 @@ def _install_read_hook_impl(args) -> int:
             # broad marker also matches a user wrapper and another product's
             # live hook, which install deliberately leaves untouched.
             deletable = [e for e in ups if _entry_is_ours(e)]
+            # #2124: `install devin` registers BOTH the read hook and the Stop
+            # capture hook in one unit, so uninstall must remove both — leaving
+            # Stop behind kept capturing assistant turns after the user was
+            # told the seam was uninstalled.
+            stop_entries = hooks.get("Stop") if harness == "devin" else None
+            stop_deletable = (
+                [e for e in stop_entries if _is_our_devin_stop(e)]
+                if isinstance(stop_entries, list) else []
+            )
             if not deletable:
                 if ours:
                     print(f"{target} has volunteer-turn.sh registration(s) "
@@ -10606,21 +10646,34 @@ def _install_read_hook_impl(args) -> int:
                           "remove them (a wrapper, a foreign hook, or a "
                           "malformed entry). Remove the entry manually if "
                           "you want it gone.", file=_sys.stderr)
+                    if stop_deletable:
+                        print(f"The Devin Stop capture registration in "
+                              f"{target} was also left in place — remove it "
+                              "manually if you want it gone.", file=_sys.stderr)
                     return 1
-                # #2383: nothing of ours present — never rewrite the file
-                # and claim "Uninstalled".
-                print(f"No volunteer-turn.sh registration in {target} — "
-                      "nothing to remove.")
-                return 0
-            remaining = [e for e in ups if e not in deletable]
-            if remaining:
-                hooks[event_name] = remaining
-            else:
-                hooks.pop(event_name, None)
+                if not stop_deletable:
+                    # #2383: nothing of ours present — never rewrite the file
+                    # and claim "Uninstalled".
+                    print(f"No volunteer-turn.sh registration in {target} — "
+                          "nothing to remove.")
+                    return 0
+            if deletable:
+                remaining = [e for e in ups if e not in deletable]
+                if remaining:
+                    hooks[event_name] = remaining
+                else:
+                    hooks.pop(event_name, None)
             if wrapped:
                 existing_json["hooks"] = hooks
                 if not hooks:
                     existing_json.pop("hooks", None)
+            if stop_deletable:
+                stop_remaining = [e for e in stop_entries
+                                  if e not in stop_deletable]
+                if stop_remaining:
+                    hooks["Stop"] = stop_remaining
+                else:
+                    hooks.pop("Stop", None)
             # Unwrapped (devin): ``hooks`` IS ``existing_json``, already
             # updated in place.  Assigning ``existing_json["hooks"] =
             # hooks`` here would self-reference the dict (json.dumps then
@@ -10628,7 +10681,8 @@ def _install_read_hook_impl(args) -> int:
             # emptied document is left as ``{}`` and the FILE is never
             # deleted — we did not necessarily create it.
             out = _json.dumps(existing_json, indent=2) + "\n"
-            # `deletable` is non-empty, so this run WILL rewrite the document —
+            # `deletable` or `stop_deletable` is non-empty, so this run WILL
+            # rewrite the document —
             # THAT is the operation the guard protects, so it lives here, after
             # the ownership read has established the write will happen
             # (#11588 review cycle 11). Pre-guarding `target` refused a run that
@@ -10646,7 +10700,11 @@ def _install_read_hook_impl(args) -> int:
                 # #3918: atomic write-back — a failed uninstall must leave the
                 # registration intact, never a truncated document.
                 _atomic_write_text(target, out)
-                print(f"Uninstalled volunteer-turn.sh from {target}")
+                if deletable:
+                    print(f"Uninstalled volunteer-turn.sh from {target}")
+                if stop_deletable:
+                    print(f"Removed {len(stop_deletable)} Devin Stop capture "
+                          f"registration(s) from {target}")
             return 0
         # Merge: append our registration under event_name only when no
         # volunteer-turn.sh entry is present (idempotent — wrapper-aware).
@@ -10708,6 +10766,30 @@ def _install_read_hook_impl(args) -> int:
                       "volunteer-turn.sh registration(s) untouched in "
                       f"{target} (wrapped, not structurally ours, or a "
                       "different product's hook)", file=_sys.stderr)
+        if devin_stop_reg is not None:
+            stop_entries = hooks.get("Stop")
+            if stop_entries is not None and not isinstance(stop_entries, list):
+                print(f"{target} exists but its Stop entries are not a list — "
+                      "refusing to touch it. Merge manually.", file=_sys.stderr)
+                return 1
+            stop_entries = stop_entries or []
+            our_stops = [e for e in stop_entries
+                         if _is_our_devin_stop(e)]
+            if not our_stops:
+                stop_entries.append(devin_stop_reg[0])
+                existing_json["Stop"] = stop_entries
+            else:
+                for e in our_stops:
+                    cmd_d = _cmd_dict(e)
+                    if cmd_d is None:
+                        continue
+                    try:
+                        toks = _shlex.split(cmd_d["command"])
+                    except ValueError:
+                        toks = []
+                    if (len(toks) == 1 and toks[0].endswith("capture-stop.sh")
+                            and not Path(toks[0]).exists()):
+                        cmd_d["command"] = devin_stop_cmd
         out = _json.dumps(existing_json, indent=2) + "\n"
         if dry:
             print(f"[dry-run] would merge into {target}:")
@@ -10781,6 +10863,10 @@ def _install_read_hook_impl(args) -> int:
                     "registration: `tortoise install claude --uninstall` "
                     "removes the claude one, or disable "
                     "read_config_from.claude in the Devin user config.")
+            if devin_stop_reg is not None:
+                print("Devin CLI capture spools turns to ~/.tortoise/devin-turns/ "
+                      "(UserPromptSubmit + Stop hooks). Import sessions with "
+                      "`tortoise sessions import --harness devin <file>`.")
         if harness == "gemini":
             print("Gemini CLI loads project hooks from .gemini/settings.json "
                   "(BeforeAgent, timeout in milliseconds). Import sessions "
@@ -22620,9 +22706,10 @@ def main(argv: list[str] | None = None) -> int:
              "removed (a user wrapper or a foreign hook is refused, not "
              "deleted). What happens to the CAPTURE seam is per harness: Pi "
              "keeps its capture hook (this verb only unregisters the read "
-             "hook), while Hermes has no separate capture switch, so its "
-             "`install hermes --uninstall` removes both the plugin and the "
-             "`mcp_servers.tortoise` entry")
+             "hook), Devin exposes no separate recorder verb so `install devin "
+             "--uninstall` removes its Stop capture hook too, while Hermes has "
+             "no separate capture switch, so its `install hermes --uninstall` "
+             "removes both the plugin and the `mcp_servers.tortoise` entry")
     # #15545: Hermes' `mcp_servers` entry is written with `auth: oauth` (no
     # credential at all) unless the user hands the installer a key. When they
     # do, the token goes to `$HERMES_HOME/.env` and config.yaml carries only a
