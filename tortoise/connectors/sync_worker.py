@@ -877,6 +877,28 @@ class ConnectorSyncWorker:
             raise SyncPermanentError("no_admission_door_configured")
         return self.sdk
 
+    def _coordinate_admitted(
+        self,
+        *,
+        job: SyncJob,
+        connector: Mapping[str, Any],
+        coordinate: str,
+        logical_key: str,
+    ) -> bool:
+        from tortoise.connectors.analytic_base import assert_coordinate_admitted
+
+        try:
+            return bool(assert_coordinate_admitted(
+                self.cp,
+                org_id=str(connector.get("org_id") or job.org_id),
+                external_coordinate=coordinate,
+                connector_id=str(connector.get("id") or job.connector_id),
+                logical_source_key=logical_key,
+            ))
+        except ValueError:
+            # Never persist the refused coordinate/PII in last_error/logs.
+            raise SyncPermanentError("coordinate_refused") from None
+
     def _default_admit_items(
         self,
         job: SyncJob,
@@ -885,34 +907,43 @@ class ConnectorSyncWorker:
     ) -> AdmissionReport:
         if not items:
             return AdmissionReport()
-        from tortoise.connectors.analytic_base import assert_coordinate_admitted
-
         sdk = self._sdk_for(connector)
-        org_id = str(connector.get("org_id") or job.org_id)
-        connector_id = str(connector.get("id") or job.connector_id)
         logical_key = _canonical_logical_source_key(connector)
         kept: list[ConnectorSyncItem] = []
+        seen: set[str] = set()
         withheld = 0
         for item in items:
             coordinate = (item.external_coordinate or "").strip()
-            try:
-                admitted = assert_coordinate_admitted(
-                    self.cp,
-                    org_id=org_id,
-                    external_coordinate=coordinate,
-                    connector_id=connector_id,
-                    logical_source_key=logical_key,
-                )
-            except ValueError:
-                # Never persist the refused coordinate/PII in last_error/logs.
-                raise SyncPermanentError("coordinate_refused") from None
-            if not admitted:
+            if coordinate in seen:
+                continue
+            if not self._coordinate_admitted(
+                job=job, connector=connector,
+                coordinate=coordinate, logical_key=logical_key,
+            ):
                 # Erased coordinates stay erased: never resurrect them.
                 withheld += 1
                 continue
+            seen.add(coordinate)
             kept.append(item)
         if not kept:
             return AdmissionReport(withheld=withheld)
+
+        # Re-check immediately before writing (closes the common tombstone
+        # window); the post-write check below compensates the residual race.
+        pre_written: list[ConnectorSyncItem] = []
+        for item in kept:
+            coordinate = (item.external_coordinate or "").strip()
+            if not self._coordinate_admitted(
+                job=job, connector=connector,
+                coordinate=coordinate, logical_key=logical_key,
+            ):
+                withheld += 1
+                continue
+            pre_written.append(item)
+        kept = pre_written
+        if not kept:
+            return AdmissionReport(withheld=withheld)
+
         bundle = build_admission_bundle(job=job, connector=connector, items=kept)
         if not bundle["points"]:
             return AdmissionReport(withheld=withheld)
@@ -923,9 +954,46 @@ class ConnectorSyncWorker:
             raise SyncPermanentError("admission_door_invalid_result")
         created = report["created"]
         deduped = report.get("deduped")
+        created_count = int(created.get("points") or 0)
+
+        # Post-write compensation: if a tombstone landed during the write, the
+        # coordinate must not survive as a live point. Delete the just-written
+        # nodes and report them as withheld instead of created.
+        tombstoned_after = [
+            item for item in kept
+            if not self._coordinate_admitted(
+                job=job, connector=connector,
+                coordinate=(item.external_coordinate or "").strip(),
+                logical_key=logical_key,
+            )
+        ]
+        compensated = 0
+        if tombstoned_after:
+            ids = report.get("ids")
+            point_ids = ids.get("points") if isinstance(ids, Mapping) else None
+            if not isinstance(point_ids, list) or len(point_ids) != len(kept):
+                raise SyncPermanentError("admission_door_missing_point_ids")
+            deleter = getattr(sdk, "delete_knowledge", None)
+            if not callable(deleter):
+                raise SyncPermanentError("admission_door_cannot_compensate_erasure")
+            id_by_coord = {
+                (item.external_coordinate or "").strip(): pid
+                for item, pid in zip(kept, point_ids, strict=True)
+            }
+            for item in tombstoned_after:
+                coord = (item.external_coordinate or "").strip()
+                pid = id_by_coord.get(coord)
+                if not pid:
+                    raise SyncPermanentError("admission_door_missing_point_ids")
+                if deleter(pid) is False:
+                    raise SyncRetryableError("erasure_compensation_failed")
+                compensated += 1
+            withheld += compensated
+            created_count = max(0, created_count - compensated)
+
         return AdmissionReport(
             submitted=len(bundle["points"]),
-            created=int(created.get("points") or 0),
+            created=created_count,
             deduped=(int(deduped.get("points") or 0)
                      if isinstance(deduped, Mapping) else 0),
             withheld=withheld,

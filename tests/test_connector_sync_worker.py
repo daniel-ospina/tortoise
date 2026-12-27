@@ -79,6 +79,8 @@ class _RecordingSDK:
         created_points = 0
         created_sources = 0
         deduped_points = 0
+        point_ids: list[str] = []
+        source_ids: list[str] = []
         refs: dict[str, dict] = {}
         with self._lock:
             for src in bundle.get("sources") or []:
@@ -91,6 +93,7 @@ class _RecordingSDK:
                     }
                     created_sources += 1
                 refs[src["ref"]] = self.sources[url]
+                source_ids.append(self.sources[url]["id"])
             for pt in bundle.get("points") or []:
                 key = (pt.get("kind"), pt["content"])
                 if key not in self.points:
@@ -108,6 +111,7 @@ class _RecordingSDK:
                 else:
                     deduped_points += 1
                     self.points[key]["props"].update(pt.get("props") or {})
+                point_ids.append(self.points[key]["id"])
             self.batches.append(bundle)
         return {
             "created": {
@@ -122,7 +126,16 @@ class _RecordingSDK:
                 "entities": 0,
                 "connections": 0,
             },
+            "ids": {"points": point_ids, "sources": source_ids},
         }
+
+    def delete_knowledge(self, entity_id: str) -> bool:
+        with self._lock:
+            for key, pt in list(self.points.items()):
+                if pt["id"] == entity_id:
+                    del self.points[key]
+                    return True
+        return False
 
 
 class _StaticAdapter:
@@ -1100,6 +1113,41 @@ def test_pii_coordinate_and_cursor_refusals_do_not_leak_pii() -> None:
     assert secret_coord not in (outcome2.error or "")
     assert _connector(cp, CONN_A)["sync_cursor"] is None
     assert secret_coord not in json.dumps(_job_rows(cp)[1])
+
+
+def test_tombstone_landing_during_write_is_compensated() -> None:
+    cp = _cp()
+    canonical_key = f"synthetic_feed:{CONN_A}"
+
+    class _LateTombstoneSDK(_RecordingSDK):
+        def write_knowledge_batch(self, bundle, *, promotion_policy="gated"):
+            result = super().write_knowledge_batch(
+                bundle, promotion_policy=promotion_policy)
+            cp.tables.setdefault("connector_erasure_tombstones", []).append({
+                "id": "tomb-late", "org_id": ORG_A, "connector_id": CONN_A,
+                "logical_source_key": canonical_key,
+                "external_coordinate": "erased-during-write",
+                "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+            })
+            return result
+
+    sdk = _LateTombstoneSDK()
+    adapter = _StaticAdapter(
+        items=[_item("erased-during-write"), _item("kept-coord")],
+        cursor={"page": 1},
+    )
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.items_withheld == 1
+    assert outcome.items_created == 1
+    assert len(sdk.points) == 1
+    survivor = next(iter(sdk.points.values()))
+    assert survivor["props"]["externalCoordinate"] == "kept-coord"
 
 
 def test_sweep_only_enqueues_supported_source_types_and_missing_graph_dead_letters() -> None:
