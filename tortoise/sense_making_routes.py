@@ -4900,8 +4900,16 @@ async def post_entity_hold_snooze(
     )
 
     def _do(sdk):
-        from .memory_consolidation import DEFAULT_SNOOZE_DAYS, snooze_clarify_item
+        from .memory_consolidation import (
+            DEFAULT_SNOOZE_DAYS,
+            _load_visible_clarify_item,
+            snooze_clarify_item,
+        )
 
+        item = _load_visible_clarify_item(sdk._get_proj(), item_id, visibility=visibility)
+        if str(item.get("kind") or "") != "entity_hold":
+            raise ValueError(
+                f"Clarify item {item_id!r} is not an entity_hold")
         days = int(req.days) if req is not None else DEFAULT_SNOOZE_DAYS
         mute = bool(req.mute) if req is not None else False
         res = snooze_clarify_item(

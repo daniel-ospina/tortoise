@@ -28,12 +28,15 @@ import tortoise.sense_making_routes as smr
 from tortoise import extractor_v2 as v2
 from tortoise.consistency import check_consistency
 from tortoise.entity_hold import persist_entity_holds, write_never_merge_guard
-from tortoise.memory_consolidation import _is_clarify_item_visible
 from tortoise.entity_resolver import entity_candidates
 from tortoise.hosted_api import (
     TortoiseSDK,
     app,
     get_current_org_session_ungated,
+)
+from tortoise.memory_consolidation import (
+    _is_clarify_item_visible,
+    run_consolidation_cycle,
 )
 
 
@@ -795,5 +798,93 @@ def test_ref_less_hold_is_visible_under_visibility_policy(rest_env):
         item_hidden = _hydrate_clarify_row(rows[with_cand])
         assert _is_clarify_item_visible(item_ghost, visibility=policy) is True
         assert _is_clarify_item_visible(item_hidden, visibility=policy) is False
+    finally:
+        sdk.close()
+
+
+def test_same_spelling_hold_merge_records_kind_acceptance(rest_env, monkeypatch):
+    """Merging a same-spelling kind conflict must actually resolve re-ingest."""
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    cand = sdk.create_entity(
+        "object", "billing v9 ledger", objectKind="core:plan"
+    )["node"]["id"]
+    item_id = persist_entity_holds(
+        sdk,
+        [{
+            "name": "billing v9 ledger",
+            "kind": "core:project",
+            "reason": "vetoed",
+            "candidates": [
+                {"id": cand, "name": "billing v9 ledger", "kind": "core:plan"}],
+        }],
+        session_id="s-same-merge",
+    )["items"][0]["id"]
+    sdk.close()
+
+    r = client.post(
+        f"/v1/sense-making/entity-holds/{item_id}/merge", json={}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["added_aliases"] == []
+    assert r.json()["accepted_kind"]
+    assert _open_hold_items(client) == []
+
+    # The kind acceptance is durable: re-ingest resolves to the candidate.
+    sdk2 = seed_sdk()
+    try:
+        out = _run_hold_extraction(
+            sdk2, monkeypatch,
+            mention="billing v9 ledger", kind="core:project",
+            search_entities=[
+                {"id": cand, "name": "billing v9 ledger", "kind": "core:plan"}],
+            session_id="s-same-merge-2",
+            turns=[{"role": "user", "content": "billing v9 ledger project view"}],
+        )
+        assert out.get("resolution_held") in (None, [])
+        assert out["resolution"][0]["resolves_to"] == cand
+    finally:
+        sdk2.close()
+
+
+def test_never_merge_guard_blocks_merge_execution_and_clarify_proposal(rest_env):
+    """A recorded Keep-Separate/Unmerge pair is refused by merge + the queue."""
+    _client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    try:
+        primary = sdk.create_entity(
+            "object", "Acme Billing Cloud", objectKind="product",
+            description="Automated enterprise billing platform",
+        )["node"]["id"]
+        dup = sdk.create_entity(
+            "object", "Acme Billing Cloud Platform", objectKind="product",
+            description="Enterprise billing cloud duplicate entry",
+        )["node"]["id"]
+        sdk.register_source("https://docs.acme.test/billing-spec", "T1")
+        sdk.register_source("https://crm.acme.test/enterprise-deals", "T2")
+        sdk.link_entities(
+            "references", "https://docs.acme.test/billing-spec", primary,
+            entity_label="Object")
+        sdk.link_entities(
+            "references", "https://crm.acme.test/enterprise-deals", primary,
+            entity_label="Object")
+
+        before = run_consolidation_cycle(sdk, dry_run=True)
+        pair = {primary, dup}
+        assert any(
+            it["kind"] == "merge_entities" and set(it["entity_ids"]) == pair
+            for it in before["clarify_items"]
+        ), before["clarify_items"]
+
+        assert write_never_merge_guard(sdk, primary, dup)["guarded"] is True
+
+        after = run_consolidation_cycle(sdk, dry_run=True)
+        assert not any(
+            it["kind"] == "merge_entities" and set(it["entity_ids"]) == pair
+            for it in after["clarify_items"]
+        ), after["clarify_items"]
+
+        with pytest.raises(ValueError):
+            sdk.approve_merge(dup, action="merge", target_id=primary)
     finally:
         sdk.close()

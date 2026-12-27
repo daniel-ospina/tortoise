@@ -2548,6 +2548,45 @@ def run_retrospective_reconciliation(
 run_reconciliation_pass = run_retrospective_reconciliation
 
 
+def _pair_guard_blocked(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """True when a reviewer recorded ``a`` and ``b`` as NOT a merge pair (#17488).
+
+    The never-merge guard (Keep Separate / Unmerge) and the older per-pair
+    reject verdict both suppress the pair here — the Clarify producer must not
+    re-offer a pair a human already answered.
+    """
+
+    def _ids(raw: object) -> set[str]:
+        if raw is None:
+            return set()
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return set()
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                return {text}
+            raw = parsed if isinstance(parsed, list) else [parsed]
+        if isinstance(raw, (list, tuple, set)):
+            return {str(x).strip() for x in raw
+                    if x is not None and str(x).strip()}
+        return {str(raw).strip()}
+
+    for side, other in ((a, b), (b, a)):
+        props = side.get("props") if isinstance(side.get("props"), Mapping) else {}
+        other_id = str(other.get("id") or "")
+        if other_id and (
+                other_id in _ids(props.get("never_merge_with"))
+                or other_id in _ids(props.get("dedup_rejected_targets"))):
+            return True
+        if (other_id
+                and str(props.get("dedup_reviewed") or "") == "reject"
+                and str(props.get("dedup_target_id") or "") == other_id):
+            return True
+    return False
+
+
 def run_consolidation_cycle(
     sdk: Any,
     *,
@@ -2679,6 +2718,8 @@ def run_consolidation_cycle(
             nbr_bonus = min(0.20, 0.10 * shared_nbrs)
             sim = min(1.0, max(tok_sim, 0.72 if prefix_match else 0.0) + nbr_bonus)
             if sim < 0.55:
+                continue
+            if _pair_guard_blocked(a, b):
                 continue
 
             pair_key = tuple(sorted((a["id"], b["id"])))

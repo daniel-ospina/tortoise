@@ -120,6 +120,7 @@ half.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 
@@ -357,7 +358,7 @@ class BlockIndex:
     ``Subject`` that share a key can never be paired by this index alone.
     """
 
-    __slots__ = ("_blocks", "_keys", "_members", "_oversized", "_excluded")
+    __slots__ = ("_blocks", "_excluded", "_keys", "_members", "_oversized")
 
     def __init__(self) -> None:
         self._blocks: dict[tuple[str, str], list[str]] = {}
@@ -424,7 +425,13 @@ class BlockIndex:
             for field in ("never_merge_with", "dedup_rejected_targets"):
                 raw = row.get(field)
                 if isinstance(raw, str):
-                    raw = [raw]
+                    # The property may be stored as a JSON-encoded list; a bare
+                    # string is a single id.
+                    try:
+                        parsed = json.loads(raw)
+                        raw = parsed if isinstance(parsed, list) else [parsed]
+                    except Exception:
+                        raw = [raw]
                 if isinstance(raw, (list, tuple, set)):
                     for other in raw:
                         if other is not None and row_id:

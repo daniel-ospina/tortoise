@@ -17,6 +17,13 @@ function resolveItemCanWrite(item, fallbackCanWrite) {
   return Boolean(fallbackCanWrite)
 }
 
+function resolveItemCanPromote(item, fallbackCanWrite) {
+  if (typeof item?.capabilities?.can_promote === 'boolean') {
+    return item.capabilities.can_promote
+  }
+  return resolveItemCanWrite(item, fallbackCanWrite)
+}
+
 function resolveItemCanAccept(item, fallbackCanWrite) {
   if (!resolveItemCanWrite(item, fallbackCanWrite)) return false
   if (item?.kind === 'entity_hold') return false
@@ -116,6 +123,7 @@ export function ClarifyDrawer({
             const kindLabel = clarifyKindLabel(item.kind)
             const confBadge = clarifyConfidenceBadge(item.confidence)
             const itemCanWrite = resolveItemCanWrite(item, canWrite)
+            const itemCanPromote = resolveItemCanPromote(item, canWrite)
             const itemCanAccept = resolveItemCanAccept(item, canWrite)
             const primaryEntityId =
               Array.isArray(item.entity_ids) && typeof item.entity_ids[0] === 'string' && item.entity_ids[0].trim()
@@ -141,7 +149,7 @@ export function ClarifyDrawer({
                 <p className="sm-clarify-summary">{summaryText}</p>
 
                 <div className="sm-pill-group sm-clarify-actions">
-                  {item.kind === 'entity_hold' && itemCanWrite && typeof onResolveHoldMerge === 'function' && (
+                  {item.kind === 'entity_hold' && itemCanWrite && itemCanPromote && typeof onResolveHoldMerge === 'function' && (
                     holdCandidates.length > 1 ? (
                       holdCandidates.map((cand) => (
                         <button
@@ -165,7 +173,7 @@ export function ClarifyDrawer({
                       </button>
                     )
                   )}
-                  {item.kind === 'entity_hold' && itemCanWrite && typeof onResolveHoldKeepSeparate === 'function' && (
+                  {item.kind === 'entity_hold' && itemCanWrite && itemCanPromote && typeof onResolveHoldKeepSeparate === 'function' && (
                     <button
                       type="button"
                       className="sm-btn sm-btn-xs"
