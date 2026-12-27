@@ -508,36 +508,39 @@ paying team with real data, any customer storing regulated or high-value
 content, or any published SLA/RPO that assumes regional redundancy. Flip = §(c)
 provisioning + §Verify step 4.
 
-### (b) Bucket-lock immutability — ADOPTED (prefix `backups/`, Age 3 days, 1..6 bound)
+### (b) Bucket-lock immutability — ADOPTED (prefixes `backups/` 1d + `record-backups/` 3d, code bound 1..6)
 
 **Adopted (live 2026-12-27, #2319 / #9746):** two prefix-scoped R2 bucket-lock
 rules (NEVER the whole bucket — the sweep rewrites `ops/*` state/heartbeat
 objects in place, and `quarantine/*` stays unlocked): `backups/` at Age
 **1 day** (`86400s`, $0 extra storage — matches the existing 24h hourly window;
-code config stays bounded 1..6 with code default `3`) and `record-backups/` at
-Age **3 days** (`259200s`, $0 extra storage — well inside the 14-day record
-retention; `prune_record_backups` is lock-tolerant and keeps manifests until
-their dump deletes).
+code config stays bounded 1..6 with code default `3`, production
+`BACKUP_LOCK_DAYS=1`) and `record-backups/` at Age **3 days** (`259200s`, $0
+extra storage — inside the 14-artifact record retention; `prune_record_backups`
+is lock-tolerant and keeps manifests until their dump deletes).
 
 Why the window:
 
 - **Protection:** the lock blocks delete/overwrite within the window. The
-  recovery-critical archives (hourly, RPO ≤2h) are ≤24h old — 3 days keeps the
-  newest ~3 days of archives intact even against a key-holder who deletes
-  everything older. Dumps never overwrite (unique keys), so only deletion is
-  the live threat.
+  recovery-critical graph archives (hourly, RPO ≤2h) are ≤24h old — the 1-day
+  `backups/` rule matches that window (and adds $0 storage, since the hourly
+  sweep already retains 24h). Record artifacts sit under `record-backups/` with
+  a 3-day rule. Dumps never overwrite (unique keys), so only deletion is the
+  live threat.
 - **Purge-erasure honesty (#2304):** a deleted custom graph's backup artifacts
   must be physically erasable when the purge runs (≥7-day trash grace after
   the graph DELETE; the newest artifact is ≤~1h old at delete). At purge time
   artifacts are ≥7 days old, so any lock ≤6 days has expired — the **1..6-day
   bound is enforced in config** (a ≥7-day lock would stamp purged rows while
-  locked artifacts persist — dishonest erasure). Default 3 keeps a 4-day margin.
-- **Prune compatibility:** the prune (keep_hourly=24) deletes day-bucket losers
-  from ~25h old — younger than any useful lock window — so the prune is
-  **lock-tolerant**: a locked object is skipped + logged and retried after the
-  window; the pool never wedges. Transient over-retention is bounded (~2 extra
-  days of hourly dumps ≈ ≤48 objects/pool while locked objects age out); pools
-  converge back to the ~35-object budget. Full-history immutability (lock ≥ the
+  locked artifacts persist — dishonest erasure). The shipped windows (1 day
+  graph, 3 days record) each leave ≥4 days of margin.
+- **Prune compatibility:** the graph prune (keep_hourly=24) deletes day-bucket
+  losers from ~25h old, just past the 1-day `backups/` lock; the record prune
+  keeps the newest 14 artifacts. `prune_record_backups` is **lock-tolerant**: a
+  locked delete is skipped + logged (no traceback) and retried after the
+  window, so the pool never wedges and manifests are never orphaned (the
+  manifest stays until its dump deletes). Transient over-retention converges
+  back once locked objects age out. Full-history immutability (lock ≥ the
   4-week horizon) is **rejected** — it would break the erasure obligation.
 
 Mechanics that matter (Cloudflare docs, 2026):
@@ -558,9 +561,9 @@ Mechanics that matter (Cloudflare docs, 2026):
 
 | Knob | Documented value | Enforced |
 |---|---|---|
-| `BACKUP_LOCK_ENABLED` | `true` ONLY after the rule is provisioned | `backup_config.py` (parsed when sweep enabled) |
-| `BACKUP_LOCK_DAYS` | `3` (allowed **1..6** — must stay < the 7-day #2304 grace) | `backup_config.py` ConfigError out of range; drift test `test_backup_config.py` |
-| rule prefix | `backups/` (module constant `_LOCK_PREFIX`) | code + docs |
+| `BACKUP_LOCK_ENABLED` | `true` ONLY after the lock rules are provisioned | `backup_config.py` (parsed when sweep enabled) |
+| `BACKUP_LOCK_DAYS` | `1` in production (`fly.toml`); allowed **1..6** — must stay < the 7-day #2304 grace; code default `3` | `backup_config.py` ConfigError out of range; drift test `test_backup_config.py` |
+| rule prefixes | `backups/` (1d, checked via `_LOCK_PREFIX`) and `record-backups/` (3d, live rule — verified by the runbook rule-list/REST steps) | code + docs |
 | `CF_API_TOKEN` | optional; R2-scoped (Account → Cloudflare R2 → Edit) | live verification only when present; else `unverifiable` |
 | `BACKUP_MIRROR_ENABLED` | `true` only with the four creds below | ConfigError when true + missing creds |
 | `R2_MIRROR_ACCOUNT_ID/_ACCESS_KEY_ID/_SECRET_ACCESS_KEY/_BUCKET` | second store's own account/region + bucket | required-when-enabled |
@@ -575,7 +578,9 @@ Mechanics that matter (Cloudflare docs, 2026):
 2. **Lock health check** — `POST /v1/internal/backups/verify-lock` (internal
    key; optional body `{account_id, bucket}` to check a different store, e.g.
    the mirror) reads the Cloudflare REST lock rules and compares the strictest
-   retention covering `backups/` against `BACKUP_LOCK_DAYS`. `GET
+   retention covering `backups/` against `BACKUP_LOCK_DAYS`. It does NOT check
+   `record-backups/` — verify that rule via the runbook's rule-list/REST steps.
+   `GET
    /v1/internal/backups/status` carries a `lock` block with the same result
    when `BACKUP_LOCK_ENABLED` is set. Statuses: `verified` | `drift` |
    `absent` | `unverifiable`. Unreachable / no token → `unverifiable` with a
@@ -594,12 +599,15 @@ Mechanics that matter (Cloudflare docs, 2026):
 ### Provisioning (console / Wrangler / REST — there is NO S3 path)
 
 Console (simplest): R2 → `tortoise-backups` → **Settings** → **Bucket lock
-rules** → Add rule: prefix `backups/`, retention **3 days** (or your chosen
-`BACKUP_LOCK_DAYS`), save. Apply the same rule to the mirror bucket.
+rules** → Add two prefix-scoped rules: `backups/` retention **1 day**
+(production `BACKUP_LOCK_DAYS=1`; or your chosen bounded value) and
+`record-backups/` retention **3 days**, save. Apply both rules to the mirror
+bucket.
 
 Wrangler (CLI):
 
-    npx wrangler r2 bucket lock add tortoise-backups --prefix backups/ --retention-days 3
+    npx wrangler r2 bucket lock add tortoise-backups --prefix backups/ --retention-days 1
+    npx wrangler r2 bucket lock add tortoise-backups --prefix record-backups/ --retention-days 3
     # flags per `npx wrangler r2 bucket lock add --help`; verify by listing:
     npx wrangler r2 bucket lock list tortoise-backups
 
@@ -607,10 +615,11 @@ REST (exact — the PUT body shape from the Cloudflare docs):
 
     curl -X PUT "https://api.cloudflare.com/client/v4/accounts/<R2_ACCOUNT_ID>/r2/buckets/tortoise-backups/lock" \
       -H "Authorization: Bearer <CF_API_TOKEN>" -H "Content-Type: application/json" \
-      -d '{"rules":[{"id":"backups-lock-3d","enabled":true,"prefix":"backups/","condition":{"type":"Age","maxAgeSeconds":259200}}]}'
+      -d '{"rules":[{"id":"backups-lock-1d","enabled":true,"prefix":"backups/","condition":{"type":"Age","maxAgeSeconds":86400}},{"id":"record-backups-lock-3d","enabled":true,"prefix":"record-backups/","condition":{"type":"Age","maxAgeSeconds":259200}}]}'
 
-(3 days = 259200 s. The API token needs Account → Cloudflare R2 → Edit;
-jurisdiction-restricted buckets require the `cf-r2-jurisdiction` header.)
+(1 day = 86400 s, 3 days = 259200 s. `ops/*` and `quarantine/*` stay unlocked.
+The API token needs Account → Cloudflare R2 → Edit; jurisdiction-restricted
+buckets require the `cf-r2-jurisdiction` header.)
 
 ### Verify (operator runbook)
 
@@ -619,9 +628,13 @@ jurisdiction-restricted buckets require the `cf-r2-jurisdiction` header.)
    `status:unverifiable` — verify with (2)/(3) instead.
 2. Live drift check: `curl -m 60 -sS -X POST -H "Authorization: Bearer $FASTAPI_INTERNAL_KEY" \
    $API/v1/internal/backups/verify-lock` → expect `"status":"verified"`
-   (`drift`/`absent` = the rule is missing or shorter than `BACKUP_LOCK_DAYS`).
+   (`drift`/`absent` = the `backups/` rule is missing or shorter than
+   `BACKUP_LOCK_DAYS`). This endpoint checks `backups/` only — it does NOT check
+   `record-backups/`.
 3. Rule-list check (no app/token needed): `npx wrangler r2 bucket lock list
-   tortoise-backups` — confirm the `backups/` rule with the expected days.
+   tortoise-backups` — confirm BOTH the `backups/` rule (1 day = 86400s) and
+   the `record-backups/` rule (3 days = 259200s); this is the verification path
+   for `record-backups/`, which no app endpoint checks.
 4. Mirror adoption: provision the second store (own account/region), set
    `R2_MIRROR_*` + `BACKUP_MIRROR_ENABLED=true` on Fly (`fly secrets set`),
    then one-time backfill of existing history:
@@ -630,11 +643,11 @@ jurisdiction-restricted buckets require the `cf-r2-jurisdiction` header.)
    default — it never propagates primary deletions; the sweep keeps the mirror
    fresh afterwards). Verify a mirrored archive read-back hash matches its
    manifest.
-5. Block-in-window drill: with a test object under `backups/`, `aws s3api
-   delete-object --bucket $R2_BUCKET --key <test-key>` fails while locked;
-   confirm the sweep prune logs "bucket-locked … skipping" for in-window
-   objects and still prunes the rest, and that an in-window object is pruned
-   normally once the window passes.
+5. Block-in-window drill: with a test object under `backups/` (and optionally
+   `record-backups/`), `aws s3api delete-object --bucket $R2_BUCKET --key
+   <test-key>` fails while locked; confirm the sweep prune logs "bucket-locked …
+   skipping" for in-window objects and still prunes the rest, and that an
+   in-window object is pruned normally once the window passes.
 6. Mirror check: `curl -m 60 -sS -X POST -H "Authorization: Bearer $FASTAPI_INTERNAL_KEY" \
    -H "Content-Type: application/json" \
    $API/v1/internal/backups/verify-lock -d '{"account_id":"<R2_MIRROR_ACCOUNT_ID>","bucket":"<R2_MIRROR_BUCKET>"}'`

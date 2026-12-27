@@ -622,7 +622,8 @@ recovery point. A deployment may hold both, and holding the dump is what makes t
 - **Bucket-lock immutability.** Both archive prefixes are covered by live $0-extra-storage R2
   bucket-lock rules (`docs/ops/registry-backup-dr.md` §#2319; owner decision 2026-12-27, #9746):
   `backups/` (**1 day**, matching the existing 24-hour hourly graph window) and `record-backups/`
-  (**3 days**, well inside the 14-day record retention). `ops/*` and `quarantine/*` remain unlocked.
+  (**3 days**, inside the 14-artifact record retention; the prune tolerates locked deletes until
+  objects age out). `ops/*` and `quarantine/*` remain unlocked.
   `prune_record_backups` tolerates locked deletes cleanly without orphaning manifests.
 - **Key rotation.** The artifact is encrypted with the same key as the graph archives and restores
   through the same candidate chain (active + retained previous, #2318) — so a rotation does not strand
