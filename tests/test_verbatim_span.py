@@ -338,3 +338,54 @@ def test_commit_path_supersede_carries_the_span_to_the_node(sdk):
     assert rec.action == "supersede", rec
     assert rec.supersede_id == point_content_id("p99 was 480 ms")  # pt_<sha>
     assert _span_on_node(sdk, rec.supersede_id) == [7, 30]
+
+
+# ── the content-identity half (#2684 → the cross-source grouping key) ────
+
+
+def test_span_content_hash_is_the_words_not_the_address():
+    """#2684: the span's CONTENT IDENTITY is derived from the addressed words
+    under the verbatim anchor's own normalisation (whitespace runs collapsed,
+    case folded) — so two copies of one quoted sentence in different sources
+    hash the same, and a differing value never does."""
+    from tortoise.commit_schema import span_content_hash
+
+    a = span_content_hash("We shipped 300 units in March.")
+    b = span_content_hash("  we shipped   300 units\nin march.  ")
+    assert a == b
+    assert a != span_content_hash("We shipped 400 units in March.")
+    # Punctuation is content, like the anchor that produced the span.
+    assert a != span_content_hash("We shipped 300 units in March")
+
+
+def test_verbatim_span_hash_is_none_without_a_span_address():
+    """Presence gate: a quote with NO span is a paraphrase the overlap band
+    resolved, never a verbatim span — it has no span identity to group on."""
+    from tortoise.commit_schema import span_content_hash, verbatim_span_hash
+
+    assert verbatim_span_hash("some quote", None, None) is None
+    assert verbatim_span_hash("some quote", 3, None) is None      # half a span
+    assert verbatim_span_hash("some quote", None, 9) is None
+    assert verbatim_span_hash("some quote", True, 9) is None      # bool is not an offset
+    assert verbatim_span_hash("", 3, 9) is None                   # nothing addressed
+    assert verbatim_span_hash("some quote", 3, 9) == span_content_hash("some quote")
+
+
+def test_the_extractor_span_addresses_the_quote_it_hashes():
+    """Contract coherence: the span the extractor stamps addresses the point's
+    own verbatim quote, so hashing the quote equals hashing the addressed
+    source text — the hash a consumer derives from the node is the source's."""
+    from tortoise.commit_schema import span_content_hash
+    from tortoise.extractor_v2 import execute_embed
+
+    turn = "ok so my 5K best is 27:12, split 3:20 over 5k"
+    edus = [{"index": 0, "role": "user", "text": turn}]
+    payload = {"entities": [], "events": [], "operators": [],
+               "points": [{"content": "the user's 5K best is 27:12",
+                           "pointKind": "statement",
+                           "quote": "my 5K best is 27:12"}]}
+    out = execute_embed(payload, {}, session_id="s1", edus=edus)
+    pt = out["payload"]["points"][0]
+    addressed = turn[pt["span_start"]:pt["span_end"]]
+    assert addressed == "my 5K best is 27:12"
+    assert span_content_hash(addressed) == span_content_hash(pt["quote"])

@@ -103,6 +103,7 @@ from datetime import datetime
 from typing import Any
 
 from tortoise import search_engine
+from tortoise.commit_schema import verbatim_span_hash  # #2684: span content identity
 from tortoise.coverage_loop import (  # C3-1 (#2519, #2567): product loop rules
     DEFAULT_LOOP_GUARD_WINDOW as _LOOP_WINDOW,
 )
@@ -958,7 +959,8 @@ def _annotate_hits(hits: list[dict], props: dict, dates: list[str]) -> list[dict
             # carries it), never from ``point_props_for_hits`` (which does
             # not fetch it). Additive key — the annotated key set is 21 (18
             # + the #2350 precision/end-state triple, added below), or 23 when
-            # the point carries a verbatim span (#2684, added below).
+            # the point carries a verbatim span (#2684, added below), +1 more
+            # when that span's quote is non-empty (the ``span_hash``).
             "status": h.get("status") or "",
             # E6 (#1538) D7: promoted validity-window fields — additive,
             # only when present (undated hits render no [valid …] marker).
@@ -1005,6 +1007,16 @@ def _annotate_hits(hits: list[dict], props: dict, dates: list[str]) -> list[dict
         if p.get("span_start") is not None and p.get("span_end") is not None:
             entry["span_start"] = p["span_start"]
             entry["span_end"] = p["span_end"]
+            # #2684: the span's CONTENT identity (same words, any turn) —
+            # what lets the package collapse two copies of one quoted
+            # sentence from different sources and lets a consumer group
+            # them without re-reading the raw turn. Present-only, like the
+            # offsets: derived here from the stored quote by the ONE home
+            # `commit_schema.verbatim_span_hash`).
+            _span_hash = verbatim_span_hash(
+                p.get("quote"), p["span_start"], p["span_end"])
+            if _span_hash is not None:
+                entry["span_hash"] = _span_hash
         annotated.append(entry)
     return annotated
 
