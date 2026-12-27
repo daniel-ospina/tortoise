@@ -17579,6 +17579,11 @@ def _query_point_dedup_hit(
     return row[0] if row and isinstance(row[0], str) else None
 
 
+#: #17492 AD-3 derivation-neighborhood walk bounds (per cited-URL set).
+_SOURCE_DERIVATION_MAX_HOPS = 3
+_SOURCE_DERIVATION_MAX_NODES = 2000
+
+
 class TortoiseSDK:
     """Layer 1 facade for Tortoise epistemic graph interaction.
 
@@ -60699,9 +60704,12 @@ class TortoiseSDK:
             lands — Task 5).
           - Positive-only: NAND contradiction is EP's factor domain — inheritance
             never folds negative pseudo-counts (double-count guard). The
-            aggregate's difference SHAPE is retained for a future source-level
-            dissent signal, but no such signal exists today, so the against-side
-            is never populated from a NAND edge (#6151 rejected alternative).
+            aggregate's difference SHAPE is retained for a source-level dissent
+            signal, which IS populated as an inspection metric by
+            ``source_dissent()`` (per-Source resolved-contradiction counters +
+            Brier/ECE calibration readiness, #12072) but is deliberately NOT
+            folded into this prior (would double-count ``phi_nand``; #6151). No
+            caller supplies it here, so the against-side stays unpopulated.
           - The author's declared word (#398, owner ruling 2026-10-12) is a
             SUPPORTER in this same aggregate: ONE evidence body at the weakest
             registered weight, the SAME whoever wrote it. The word is a
@@ -91072,7 +91080,8 @@ class TortoiseSDK:
             sources, each ``(a_url, b_url, type)``.
           - ``derivation_components``: cited source url → connected-component
             key for copies bridged through non-attached derivation origins
-            (bounded 3-hop neighborhood walk, 2000-node cap).
+            (bounded _SOURCE_DERIVATION_MAX_HOPS walk / _SOURCE_DERIVATION_MAX_NODES
+            cap; each frontier query is LIMIT-bounded too).
         """
         if not urls:
             return {}, [], {}
@@ -91109,15 +91118,13 @@ class TortoiseSDK:
         adjacency: dict[str, set[str]] = {}
         seen_nodes: set[str] = set(url_set)
         frontier: set[str] = set(url_set)
-        _MAX_DERIVATION_HOPS = 3
-        _MAX_DERIVATION_NODES = 2000
-        for _depth in range(_MAX_DERIVATION_HOPS):
-            if not frontier or len(seen_nodes) >= _MAX_DERIVATION_NODES:
+        for _depth in range(_SOURCE_DERIVATION_MAX_HOPS):
+            if not frontier or len(seen_nodes) >= _SOURCE_DERIVATION_MAX_NODES:
                 break
             edge_rows = g.ro_query(
                 "MATCH (a:Source)-[:wasDerivedFrom]->(b:Source) "
                 "WHERE a.url IN $urls OR b.url IN $urls "
-                "RETURN a.url, b.url",
+                "RETURN a.url, b.url LIMIT 2000",
                 params={"urls": sorted(frontier)},
             ).result_set
             new_nodes: set[str] = set()
@@ -91128,6 +91135,8 @@ class TortoiseSDK:
                 adjacency.setdefault(b_url, set()).add(a_url)
                 for node in (a_url, b_url):
                     if node not in seen_nodes:
+                        if len(seen_nodes) >= _SOURCE_DERIVATION_MAX_NODES:
+                            break
                         seen_nodes.add(node)
                         new_nodes.add(node)
                 if a_url in url_set and b_url in url_set:
@@ -91135,6 +91144,8 @@ class TortoiseSDK:
                     if key not in seen_links:
                         seen_links.add(key)
                         links.append(key)
+                if len(seen_nodes) >= _SOURCE_DERIVATION_MAX_NODES:
+                    break
             frontier = new_nodes
         # Assign every cited URL its derivation connected-component id so ANY
         # subset of copies (e.g. A and C when B is attached to another Point)
@@ -94058,9 +94069,10 @@ class TortoiseSDK:
             text,
             title=(title or filename),
             source_url=source_url,
-            # `sourceKind` is set-on-create only: transcripts register under the
-            # meeting-transcript kind (neutral tier, #2726) and keep the
-            # document genre axis; a caller that named its own kind keeps it.
+            # `sourceKind` is set-on-create only: transcripts register under
+            # the `meeting_transcript` kind (AD-4 baseline T2, #17492; #2726)
+            # and keep the document genre axis; a caller that named its own
+            # kind keeps it.
             source_kind=(source_kind or ("meeting_transcript" if is_transcript
                                         else "document")),
             document_kind=("transcript" if is_transcript else None),

@@ -1080,9 +1080,11 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 > a Document (`documentKind: transcript` for the
 > raw `meeting_transcript` capture; `documentKind: meetingNotes` for structured
 > `meeting_minutes`) whose provenance Source carries the matching `sourceKind`
-> (`meeting_transcript` / `meeting_minutes` — §4.6/§5). Both Source kinds
-> register NEUTRAL (no credibility inheritance); the tier question is left open
-> (§5).
+> (`meeting_transcript` / `meeting_minutes` / `meeting_summary` — §4.6/§5).
+> Per owner-approved AD-4 (#17492, 2026-12-27) these operational meeting kinds
+> carry differentiated baselines: `meeting_transcript` T2, `meeting_minutes`
+> T3, `meeting_summary` T4; `agentSession` and legacy generic kinds stay
+> neutral (§5).
 
 ```
 

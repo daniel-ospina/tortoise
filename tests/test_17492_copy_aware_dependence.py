@@ -655,3 +655,41 @@ class TestReviewCycle3Regressions:
         evidence = sdk._provenance(p)["evidence_sources"]
         assert evidence["effective_independent_count"] == 1
         assert _alpha(sdk, other) == pytest.approx(TIER_PRIORS["T4"][0])
+
+
+class TestReviewCycle4Regressions:
+    def test_derivation_walk_bounds_are_configurable_and_enforced(self, sdk, monkeypatch):
+        """Review P3: the derivation bridge walk is hop/node bounded."""
+        import tortoise.sdk as sdk_mod
+
+        _source(sdk, "https://origin.example", tier=None)
+        _source(sdk, "https://mid.example", tier=None)
+        _source(sdk, "https://copy-a.example", tier="T4")
+        _source(sdk, "https://copy-c.example", tier="T4")
+        sdk._get_proj().g.query(
+            "MATCH (o:Source {url:$o}), (m:Source {url:$m}), "
+            "(a:Source {url:$a}), (c:Source {url:$c}) "
+            "CREATE (a)-[:wasDerivedFrom]->(m) CREATE (m)-[:wasDerivedFrom]->(o) "
+            "CREATE (c)-[:wasDerivedFrom]->(o)",
+            params={"o": "https://origin.example", "m": "https://mid.example",
+                    "a": "https://copy-a.example", "c": "https://copy-c.example"},
+        )
+        p = sdk._create_point(
+            "statement", "Hop-bounded bridge", status="live",
+            extractedFrom="https://copy-a.example")["id"]
+        sdk._get_proj()._link_source(p, "https://copy-c.example")
+        _inherit(sdk)
+        assert _alpha(sdk, p) == pytest.approx(TIER_PRIORS["T4"][0])
+
+        # Shrink the hop bound: A->mid->origin <-C needs 2 hops, so 1 keeps
+        # them separate; the node cap also suppresses bridging.
+        monkeypatch.setattr(sdk_mod, "_SOURCE_DERIVATION_MAX_HOPS", 1)
+        sdk._apply_source_inheritance(
+            recency_decay=1.0, recompute_interval=0, point_ids=[p])
+        assert _alpha(sdk, p) > TIER_PRIORS["T4"][0]
+
+        monkeypatch.setattr(sdk_mod, "_SOURCE_DERIVATION_MAX_HOPS", 3)
+        monkeypatch.setattr(sdk_mod, "_SOURCE_DERIVATION_MAX_NODES", 1)
+        sdk._apply_source_inheritance(
+            recency_decay=1.0, recompute_interval=0, point_ids=[p])
+        assert _alpha(sdk, p) > TIER_PRIORS["T4"][0]
