@@ -2015,9 +2015,9 @@ def test_17495_round10_merge_provenance_and_search_tokens(mixed_env):
         rec["id"]: set(rec.get("sources") or [])
         for rec in json.loads(raw_surv2.get("externalIdSources", "[]") or "[]")
     }
-    assert cand2_id in _ext_map2.get(new_ext, set())
+    assert new_ext not in _ext_map2
     with ep_visibility_scope(frozenset({surv2_id, cand2_id} | pub_ids)):
-        assert new_ext in json.dumps(
+        assert new_ext not in json.dumps(
             sdk.get_entity(surv2_id), default=str,
         )
 
@@ -2392,4 +2392,85 @@ def test_17495_round14_onboarding_alias_guard_and_review_state(mixed_env):
         {p.get("candidate_id"), p.get("existing_id")} == {pair_a, pair_b}
         for p in pairs
     )
+
+
+def test_17495_round15_unprovenced_ext_and_hidden_review_state(mixed_env):
+    """Round-15: merge does not expose unprovenced candidate ext ids or verdicts."""
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── Candidate external ID with absent provenance stays withheld after merge ──
+    cand = sdk.create_entity(
+        "object", "R15 Cand Ext 17495", objectKind="core:company",
+        externalIds=[{"provider": "crm", "id": "R15-HIDDEN-EXT-17495"}],
+    )["node"]
+    cand_id = str(cand["id"])
+    _graph_query(
+        g,
+        "MATCH (n:Object {id:$id}) SET n.externalIdSources = NULL",
+        {"id": cand_id},
+    )
+    surv = sdk.create_entity(
+        "object", "R15 Surv Ext 17495", objectKind="core:company",
+    )["node"]
+    surv_id = str(surv["id"])
+    apply_entity_merge(sdk, cand_id, surv_id, method="exact", similarity=1.0)
+    with ep_visibility_scope(frozenset({surv_id, cand_id})):
+        assert "R15-HIDDEN-EXT-17495" not in json.dumps(
+            sdk.get_entity(surv_id), default=str,
+        )
+    raw_surv = _raw_props(sdk, "Object", surv_id)
+    assert "R15-HIDDEN-EXT-17495" not in json.loads(
+        raw_surv.get("externalIdSources", "[]") or "[]",
+    ).__str__()
+
+    # ── Hidden merge verdict cannot leak through errors/responses ──
+    hidden_ref = "obj-r15-hidden-ref-17495"
+    cand_merge = "obj-r15-merge-verdict-17495"
+    visible_target = "obj-r15-visible-target-17495"
+    _graph_query(
+        g,
+        "MERGE (h:Object {id:$hid}) SET h.name='R15 Hidden Ref', "
+        "h.canonical_name='r15 hidden ref', "
+        "h.objectKind='core:company', h.status='live', "
+        "h.createdAt='2026-12-01T00:00:00+00:00' "
+        "MERGE (c:Object {id:$cid}) SET c.name='R15 Merge Verdict', "
+        "c.canonical_name='r15 merge verdict', "
+        "c.objectKind='core:company', c.status='live', "
+        "c.dedup_reviewed='merge', c.resolved_from=$hid, "
+        "c.createdAt='2026-12-01T00:01:00+00:00' "
+        "MERGE (t:Object {id:$tid}) SET t.name='R15 Visible Target', "
+        "t.canonical_name='r15 visible target', "
+        "t.objectKind='core:company', t.status='live', "
+        "t.createdAt='2026-12-01T00:02:00+00:00'",
+        {"hid": hidden_ref, "cid": cand_merge, "tid": visible_target},
+    )
+    with ep_visibility_scope(frozenset({cand_merge, visible_target})):
+        with pytest.raises(ValueError) as err_hidden_merge:
+            sdk.approve_merge(
+                cand_merge, action="merge", target_id=visible_target,
+            )
+        msg = str(err_hidden_merge.value)
+        assert hidden_ref not in msg
+        assert "already reviewed as 'merge'" not in msg
+
+    # Hidden reject verdict idempotency does not report already_reviewed or leak target.
+    cand_reject = "obj-r15-reject-verdict-17495"
+    _graph_query(
+        g,
+        "MERGE (c:Object {id:$cid}) SET c.name='R15 Reject Verdict', "
+        "c.canonical_name='r15 reject verdict', "
+        "c.objectKind='core:company', c.status='live', "
+        "c.dedup_reviewed='reject', c.dedup_target_id=$hid, "
+        "c.dedup_rejected_targets=[$hid], "
+        "c.createdAt='2026-12-01T00:01:00+00:00'",
+        {"cid": cand_reject, "hid": hidden_ref},
+    )
+    with ep_visibility_scope(frozenset({cand_reject})):
+        reject_out = sdk.approve_merge(cand_reject, action="reject")
+        assert not reject_out.get("already_reviewed")
+        assert hidden_ref not in json.dumps(reject_out, default=str)
+    raw_rej = _raw_props(sdk, "Object", cand_reject)
+    assert hidden_ref in list(raw_rej.get("dedup_rejected_targets") or [])
 

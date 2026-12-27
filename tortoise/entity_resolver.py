@@ -2007,12 +2007,18 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
             continue
         alias_updates[alias] = candidate_scope_ids
     ext_updates: dict[tuple[str, str], list[str]] = {}
+    _candidate_ext_keys = {
+        (str(r.get("provider")).strip().lower(), str(r.get("id")).strip())
+        for r in _decode_external_ids(candidate_external_ids_raw)
+        if isinstance(r, dict) and r.get("provider") and r.get("id")
+    }
     for rec in added_external_ids:
         _provider, _ext_id = rec.get("provider"), rec.get("id")
         if not isinstance(_provider, str) or not isinstance(_ext_id, str):
             continue
         _ek = (_provider.strip().lower(), _ext_id.strip())
-        if _ek in survivor_ext_keys or _ek in _candidate_ext_sources:
+        if (_ek in survivor_ext_keys or _ek in _candidate_ext_sources
+                or _ek in _candidate_ext_keys):
             continue
         ext_updates[(_provider, _ext_id)] = candidate_scope_ids
     survivor_alias_sources = merge_alias_source_map(

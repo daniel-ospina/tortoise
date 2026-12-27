@@ -40685,7 +40685,7 @@ class TortoiseSDK:
 
         _labels, raw_props = row
         from .entity_visibility import filter_scoped_entity_payload
-        from .ep_visibility import resolve_visible_ids
+        from .ep_visibility import is_id_visible, resolve_visible_ids
 
         _vis = resolve_visible_ids()
         _raw_props_map = dict(raw_props or {})
@@ -40694,8 +40694,41 @@ class TortoiseSDK:
         )
         # The refusal guard reads the RAW verdict: the scoped payload withholds
         # dedup_reviewed (hidden-pair existence), but a visible already-reviewed
-        # pair must still refuse a verdict overwrite (#17495).
+        # pair must still refuse a verdict overwrite (#17495). Outward-facing
+        # verdict names/idempotency use the VISIBLE verdict only.
         reviewed = str(_raw_props_map.get("dedup_reviewed") or "")
+        if _vis is None:
+            visible_reviewed = reviewed
+        else:
+            visible_reviewed = ""
+            if reviewed == "merge":
+                _vrefs = [
+                    _raw_props_map.get(_k)
+                    for _k in (
+                        "resolved_from", "resolvedFrom", "mergedInto",
+                        "merged_into", "supersededBy", "superseded_by",
+                    )
+                    if _raw_props_map.get(_k) is not None
+                ]
+                if (
+                    any(is_id_visible(str(r), _vis) for r in _vrefs)
+                    or props.get("resolved_from")
+                    or props.get("mergedInto")
+                    or props.get("merged_into")
+                ):
+                    visible_reviewed = "merge"
+            elif reviewed == "reject":
+                if (
+                    props.get("dedup_rejected_targets")
+                    or props.get("dedup_target_id")
+                    or (
+                        _raw_props_map.get("dedup_target_id") is None
+                        and not _raw_props_map.get("dedup_rejected_targets")
+                    )
+                ):
+                    visible_reviewed = "reject"
+            else:
+                visible_reviewed = reviewed
         # ⛔ #12047 review F1: a REJECT verdict is PAIR-scoped, so "the candidate
         # is already rejected" is NOT the same question as "THIS pair is already
         # rejected". The queue's suppression filter (`_pair_reviewed`) suppresses
@@ -40706,7 +40739,7 @@ class TortoiseSDK:
         # un-rejectable. The MERGE arm keeps the plain early return (a merge is
         # final for the candidate); the reject arm decides below, once the pair
         # is known.
-        if reviewed == action and action != "reject":
+        if visible_reviewed == action and action != "reject":
             return {"candidate_id": candidate_id, "action": action,
                     "candidate_type": "entity", "already_reviewed": True,
                     "survived_id": props.get("resolved_from"),
@@ -40715,6 +40748,10 @@ class TortoiseSDK:
             # A verdict is a decision, not a toggle: flip-flopping one candidate
             # between merge and reject would leave the survivor's alias written
             # by the merge and the node rejected by the second call.
+            if _vis is not None and visible_reviewed != "merge":
+                raise ValueError(
+                    f"Entity {candidate_id!r} cannot be re-reviewed — refusing "
+                    f"to overwrite a prior entity verdict")
             raise ValueError(
                 f"Entity {candidate_id!r} was already reviewed as {reviewed!r} — "
                 f"refusing to overwrite that verdict with {action!r}")
@@ -40793,7 +40830,7 @@ class TortoiseSDK:
             )
             if raw_scalar is not None and str(raw_scalar) not in prior_targets:
                 prior_targets.append(str(raw_scalar))
-            if reviewed == "reject" and (
+            if visible_reviewed == "reject" and (
                     target_id is None or str(target_id) in prior_targets):
                 # Already answered: either there is no pair left to act on (the
                 # earlier rejection named no survivor — an ambiguous set — or the
@@ -40950,7 +40987,7 @@ class TortoiseSDK:
                 f"Entity {candidate_id!r} has no ambiguity pair on the current "
                 f"graph — nothing to merge (re-list the queue to see the "
                 f"candidates that exist now)")
-        if reviewed:
+        if visible_reviewed:
             # #12047 review F1: the flip refusal is PAIR-scoped, like the filter
             # that decides what the queue offers. A `reject` records the survivor
             # it was decided against (`dedup_target_id` / `dedup_rejected_targets`)
@@ -40967,9 +41004,9 @@ class TortoiseSDK:
                 rejected.add(str(prior_target))
             if not rejected or str(pair["survivor_id"]) in rejected:
                 raise ValueError(
-                    f"Entity {candidate_id!r} was already reviewed as {reviewed!r} "
-                    f"against {prior_target!r} — refusing to overwrite that "
-                    f"verdict with 'merge' onto the same survivor")
+                    f"Entity {candidate_id!r} was already reviewed as "
+                    f"{visible_reviewed!r} against {prior_target!r} — refusing "
+                    "to overwrite that verdict with 'merge' onto the same survivor")
         result = apply_entity_merge(
             self, candidate_id, pair["survivor_id"],
             method=pair["method"], similarity=pair["similarity"],
