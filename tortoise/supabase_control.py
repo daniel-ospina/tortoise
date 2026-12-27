@@ -4051,7 +4051,9 @@ def connector_sync_jobs_scrub(cp, *, org_id: str, scrub, key_scrub=None) -> int:
         if isinstance(key, str):
             scrubbed = key_scrub(key)
             if scrubbed != key:
-                patch["idempotency_key"] = scrubbed
+                # Clear rather than rewrite the key so scrubbing can never
+                # collide with another retained delivery key.
+                patch["idempotency_key"] = None
         if not patch:
             continue
         _cp_rows(
@@ -4081,10 +4083,9 @@ def connector_sync_idempotency_keys_scrub(cp, *, org_id: str, scrub) -> int:
         if scrubbed == key:
             continue
         _cp_rows(
-            cp, "connector_sync_idempotency_keys", method="PATCH",
+            cp, "connector_sync_idempotency_keys", method="DELETE",
             filters=[("org_id", "eq", org_id),
                      ("id", "eq", row.get("id"))],
-            json_body={"idempotency_key": scrubbed},
         )
         changed += 1
     return changed

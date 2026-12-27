@@ -3300,7 +3300,7 @@ def _erase_tokens(external_coordinate: str,
 def _token_boundary_patterns(tokens: set[str]) -> list[re.Pattern[str]]:
     ordered = sorted((t for t in tokens if t), key=len, reverse=True)
     return [
-        re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(tok)}(?![A-Za-z0-9_-])")
+        re.compile(rf"(?<![A-Za-z0-9_]){re.escape(tok)}(?![A-Za-z0-9_])")
         for tok in ordered
     ]
 
@@ -3365,22 +3365,7 @@ def _lookup_entity_scope_props(sdk: Any, entity_id: str) -> dict[str, Any] | Non
     return None
 
 
-def _sweep_sources_matching_tokens(sdk: Any, tokens: Iterable[str]) -> set[str]:
-    """Source ids whose URL still contains any erased token."""
-    found: set[str] = set()
-    for token in sorted({t for t in tokens if isinstance(t, str) and t}):
-        rows = sdk._get_proj().g.ro_query(
-            "MATCH (n:Source) WHERE n.url CONTAINS $token RETURN n.id",
-            params={"token": token},
-        ).result_set
-        for row in rows:
-            if row and row[0]:
-                found.add(str(row[0]))
-    return found
-
-
 def _sweep_coordinate_entities(sdk: Any, external_coordinate: str) -> list[tuple[str, dict[str, Any]]]:
-    """Static-literal sweep across all five canonical labels for ``externalCoordinate``."""
     rows = sdk._get_proj().g.ro_query(
         "MATCH (n:Point) WHERE n.externalCoordinate = $coord RETURN n.id, properties(n) "
         "UNION ALL MATCH (n:Subject) WHERE n.externalCoordinate = $coord RETURN n.id, properties(n) "
@@ -3647,17 +3632,6 @@ def erase_customer_pii(
                 ws, rs, entity_id=entity_id, operation="erase_graph_entity")
             if deleted:
                 report.graph_entities_deleted += 1
-        # :Source nodes have no tenancy props; remove any whose URL still
-        # carries an erased token (e.g. adapter-supplied source URLs).
-        for source_id in sorted(_sweep_sources_matching_tokens(sdk, tokens)):
-            ws = []
-            rs = []
-            with _strict_write_scope(ws, rs):
-                deleted = sdk._delete_entity(source_id)
-            _assert_write_landed(
-                ws, rs, entity_id=source_id, operation="erase_graph_source")
-            if deleted:
-                report.graph_entities_deleted += 1
 
     if record_redact_cb is not None:
         record_redact_cb(external_coordinate)
@@ -3687,17 +3661,11 @@ def erase_customer_pii(
         else:
             raise RuntimeError(
                 f"failed to scrub connector {connector_id!r} buffers after CAS retries")
-        def _key_scrub(value: str) -> str:
-            out = value
-            for tok in sorted((t for t in tokens if t), key=len, reverse=True):
-                out = out.replace(tok, ERASED_MARKER)
-            return out
-
         sc.connector_sync_jobs_scrub(
             cp, org_id=org_id, scrub=lambda value: _scrub(value, tokens),
-            key_scrub=_key_scrub)
+            key_scrub=lambda value: _scrub(value, tokens))
         sc.connector_sync_idempotency_keys_scrub(
-            cp, org_id=org_id, scrub=_key_scrub)
+            cp, org_id=org_id, scrub=lambda value: _scrub(value, tokens))
 
     # ── surface 5: dead-letter buffer + vector index ──────────────────────
     if dead_letter_buffer is not None:

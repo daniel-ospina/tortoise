@@ -1610,7 +1610,7 @@ def test_erasure_scrubs_queue_ledger_and_job_payloads() -> None:
     assert "coord-pii" not in json.dumps(ledger)
     assert "coord-pii" not in (job.get("last_error") or "")
     assert "coord-pii" not in json.dumps(job.get("result"))
-    assert "coord-pii" not in str(job.get("idempotency_key"))
+    assert job.get("idempotency_key") is None
     keys = cp.tables["connector_sync_idempotency_keys"]
     assert all("coord-pii" not in str(k.get("idempotency_key")) for k in keys)
 
@@ -1670,30 +1670,6 @@ def test_run_forever_survives_transient_control_plane_errors() -> None:
     assert iterations == 2
 
 
-def test_erasure_deletes_source_nodes_with_erased_token(sdk_factory) -> None:
-    from tortoise.connectors.analytic_base import erase_customer_pii
-
-    cp = _cp()
-    sdk = sdk_factory()
-    sdk.write_knowledge_batch({
-        "sources": [{
-            "url": "https://source.example.test/coord-pii",
-            "sourceKind": "document",
-        }],
-    })
-    before = sdk._get_proj().g.ro_query(
-        "MATCH (s:Source) WHERE s.url CONTAINS 'coord-pii' RETURN s.id"
-    ).result_set
-    assert before
-    erase_customer_pii(
-        cp, sdk=sdk, org_id=ORG_A, connector_id=CONN_A,
-        external_coordinate="coord-pii")
-    after = sdk._get_proj().g.ro_query(
-        "MATCH (s:Source) WHERE s.url CONTAINS 'coord-pii' RETURN s.id"
-    ).result_set
-    assert not after
-
-
 def test_build_admission_bundle_hashes_coordinate_source_url() -> None:
     job = SyncJob(
         job_id="j1", org_id=ORG_A, connector_id=CONN_A, trigger="manual",
@@ -1707,6 +1683,13 @@ def test_build_admission_bundle_hashes_coordinate_source_url() -> None:
     source_url = bundle["sources"][0]["url"]
     assert source_url.startswith("connector://")
     assert "coord-pii" not in source_url
+    safe = build_admission_bundle(
+        job=job, connector=connector,
+        items=[ConnectorSyncItem(
+            external_coordinate="coord-pii", content="safe url",
+            source_url="https://source.example.test/other")])
+    assert safe["sources"][0]["url"].startswith("connector://")
+    assert "source.example.test" not in safe["sources"][0]["url"]
 
 
 def test_enqueue_does_not_coalesce_onto_stale_generation_queued_job() -> None:
@@ -2131,13 +2114,13 @@ def test_pglite_worker_end_to_end_state_cursor_and_draft_admission(sdk_factory) 
             assert status == "draft"
             assert cid == conn_id
             assert coord in ("acct:item:1", "acct:item:2")
-            assert src_url.startswith("https://crm.example.test/")
+            assert src_url.startswith("connector://")
         assert {r[0] for r in point_rows} == {
             "Acme Corp signed an annual contract",
             "Acme Corp expanded to 40 seats",
         }
         source_rows = g.ro_query(
-            "MATCH (s:Source) WHERE s.url STARTS WITH 'https://crm.example.test/' "
+            "MATCH (s:Source) WHERE s.url STARTS WITH 'connector://' "
             "RETURN s.url, s.sourceKind"
         ).result_set
         assert len(source_rows) == 2

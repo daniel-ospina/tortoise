@@ -275,12 +275,10 @@ def build_admission_bundle(
         # undeclared tenancy props on Source rows; the default URL hashes the
         # coordinate so no raw coordinate/PII is embedded in a source URL.
         coord_hash = hashlib.sha256(coordinate.encode("utf-8")).hexdigest()[:16]
-        default_url = f"connector://{connector_id}/{coord_hash}"
-        raw_url = (item.source_url or "").strip()
-        # Never persist an adapter URL that embeds the raw coordinate: a :Source
-        # node has no tenancy props for erasure scope, so the identifier would
-        # survive graph erasure. Fall back to the hashed connector URL.
-        url = raw_url if raw_url and coordinate not in raw_url else default_url
+        # Always use the hashed connector URL: adapter-supplied URLs may embed
+        # the coordinate (raw, encoded, or partial) and :Source nodes have no
+        # tenancy props for erasure scope, so the identifier would survive.
+        url = f"connector://{connector_id}/{coord_hash}"
         org_id = str(connector.get("org_id") or job.org_id)
         logical_key = _canonical_logical_source_key(connector)
         sources.append({
