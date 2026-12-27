@@ -3197,3 +3197,15 @@ def test_dump_record_hashes_the_file_without_reading_it_whole(tmp_path, monkeypa
     facts = rb.dump_record(DSN, tmp_path / "o.dump", run=runner)
     assert facts["bytes"] == len(b"PGDUMP-CUSTOM-FORMAT")
     assert facts["sha256"]
+
+
+def test_record_backup_workflow_uses_ipv6_capable_self_hosted_runner():
+    """#11193: direct Supabase host is IPv6-only; keep workflow dispatch-only."""
+    import yaml
+
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "record-backup.yml"
+    data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    on_block = data.get("on") if "on" in data else data.get(True)
+    assert list(on_block.keys()) == ["workflow_dispatch"], on_block
+    job = data["jobs"]["record-backup"]
+    assert job["runs-on"] == ["self-hosted", "self-hosted-x64"], job["runs-on"]

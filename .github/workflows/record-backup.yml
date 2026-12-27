@@ -39,15 +39,34 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install PostgreSQL 17 client tools
+      - name: Ensure PostgreSQL 17 client tools (no sudo on self-hosted runners)
+        if: inputs.mode != 'verify-dsn'
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-common ca-certificates curl
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y -qq postgresql-client-17
-          pg_dump --version
-          pg_restore --version
+          if command -v pg_dump >/dev/null 2>&1 && pg_dump --version | grep -qE ' 17\.'; then
+            pg_dump --version
+            pg_restore --version
+            exit 0
+          fi
+          docker pull -q pgvector/pgvector:pg17 >/dev/null
+          SHIM_DIR="${RUNNER_TEMP}/pg17-bin"
+          mkdir -p "$SHIM_DIR"
+          for tool in pg_dump pg_restore psql; do
+            {
+              printf "%s\n" "#!/usr/bin/env bash"
+              printf "%s\n" "set -euo pipefail"
+              printf "%s\n" "# Forward PG* via bare -e NAME so credentials never appear in docker argv."
+              printf "exec docker run --rm -i --network host -v /tmp:/tmp -v %q:%q -v \"\$PWD:\$PWD\" -w \"\$PWD\" \\\n" "$RUNNER_TEMP" "$RUNNER_TEMP"
+              printf "%s\n" "  -e PGHOST -e PGHOSTADDR -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE \\"
+              printf "%s\n" "  -e PGSSLMODE -e PGSSLCERT -e PGSSLKEY -e PGSSLROOTCERT -e PGSSLCRL \\"
+              printf "%s\n" "  -e PGCONNECT_TIMEOUT -e PGOPTIONS \\"
+              printf "  pgvector/pgvector:pg17 %s \"\$@\"\n" "$tool"
+            } > "${SHIM_DIR}/${tool}"
+            chmod +x "${SHIM_DIR}/${tool}"
+          done
+          echo "$SHIM_DIR" >> "$GITHUB_PATH"
+          "${SHIM_DIR}/pg_dump" --version
+          "${SHIM_DIR}/pg_restore" --version
 
       - name: Install Tortoise backup dependencies
         run: |
