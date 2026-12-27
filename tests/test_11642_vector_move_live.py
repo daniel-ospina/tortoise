@@ -28,6 +28,9 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import closing
+from random import Random
+from uuid import uuid4
 
 import pytest
 
@@ -567,6 +570,28 @@ def test_a_superseded_object_is_excluded_by_the_CARRIER_fold(tenant):
         "o_13422_current", "o_13422_super"], opt_in
 
 
+def test_halfvec_folded_search_ranks_survivors_across_rounds(tenant, monkeypatch):
+    def embedding(y, z):
+        return json.dumps([1.0, y, z] + [0.0] * (DIM - 3))
+
+    # A0 and the B rows fill the first 64 halfvec candidates after the
+    # superseded rows. Only A0 survives the first 32-row rerank and fold.
+    for i in range(31):
+        _seed_semantic(tenant, "Object", f"old{i}", embedding=_vec(0), superseded_by="A0")
+    _seed_semantic(tenant, "Object", "A0", embedding=embedding(0.7072974, 0.6589158))
+    for i in range(32):
+        _seed_semantic(tenant, "Object", f"B{i}", embedding=embedding(0.7073000, 0.6589180))
+    # Both second-round neighbors beat A0 at float32 precision.
+    _seed_semantic(tenant, "Object", "C0", embedding=embedding(0.8574154, 0.4463798))
+    _seed_semantic(tenant, "Object", "C1", embedding=embedding(0.8574174, 0.4463808))
+
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_HALFVEC", "0")
+    expected = _search_vec("object", limit=2)
+    assert [key for key, _, _ in expected] == ["C0", "C1"]
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_HALFVEC", "1")
+    assert _search_vec("object", limit=2) == expected
+
+
 def test_an_archived_object_is_excluded_by_the_records_JOURNAL_fold(tenant):
     """⛔ THE WORD THE TWO-VALUE SQL VIEW CANNOT EXPRESS (`#13335`).
 
@@ -894,3 +919,197 @@ def test_the_migration_pass_releases_a_parked_handle_before_it_applies_DDL(tenan
         "the pass's `CREATE POLICY` takes AccessExclusive on those same tables "
         "— which is the `DeadlockDetected` that reds the whole "
         "`test_12894_record_cursor_live.py` module (#13466)")
+
+
+def test_halfvec_index_accepts_all_float32_writes(schema, point_rows):
+    """#5004 inputs must survive maintaining both HNSW indexes during expand."""
+    for key, pair in (("large", [70000.0, 1.0]), ("huge", [1e30, 0.0]),
+                      ("zero", [0.0, 0.0])):
+        point_rows(key, embedding=json.dumps(pair + [0.0] * (DIM - 2)))
+    point_rows("missing", embedding=None)
+    with schema.cursor() as cur:
+        cur.execute(
+            "SELECT id, embedding_vec IS NOT NULL, "
+            "public.record_embedding_halfvec(embedding_vec)::public.vector::real[] "
+            "FROM public.point WHERE org_id=%s AND graph_id=%s", (ORG, GRAPH))
+        values = {key: (present, vector) for key, present, vector in cur.fetchall()}
+    assert values["missing"] == (False, None)
+    assert values["zero"] == (True, [0.0] * DIM)
+    assert values["huge"] == (True, _unit(0))
+    assert values["large"][1][:2] == pytest.approx([1.0, 1 / 70000], abs=1e-7)
+
+
+def test_halfvec_concurrent_build_with_parallel_workers():
+    """A serial or temporary-table build cannot expose parallel-unsafe helpers."""
+    from tortoise.record_writer import _release_pooled_connections
+
+    # Concurrent validation waits for old snapshots, including parked reads.
+    _release_pooled_connections()
+    table = f"halfvec_build_{uuid4().hex}"
+    index = f"{table}_hnsw"
+    with closing(_conn()) as conn, conn.cursor() as cur:
+        cur.execute("SET max_parallel_maintenance_workers = 2")
+        cur.execute("SET min_parallel_table_scan_size = 0")
+        cur.execute("SET maintenance_work_mem = '32MB'")  # fits Docker's default /dev/shm
+        cur.execute("SET client_min_messages = debug1")
+        cur.execute(f"CREATE TABLE public.{table} (embedding_vec public.vector(384)) "
+                    "WITH (parallel_workers = 2)")
+        try:
+            cur.execute(
+                f"INSERT INTO public.{table} "
+                "SELECT array_prepend(i::real, array_fill(1::real, ARRAY[383]))::public.vector "
+                "FROM generate_series(1, 9000) i")
+            assert cur.rowcount == 9000
+            cur.execute("SELECT pg_relation_size(%s::regclass)", (f"public.{table}",))
+            assert cur.fetchone()[0] > 8 * 1024 * 1024
+            cur.execute(
+                f"CREATE INDEX CONCURRENTLY {index} ON public.{table} USING hnsw "
+                "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+                "public.halfvec_cosine_ops)")
+            assert any("worker processed" in message and "processed 0 " not in message
+                       for message in conn.notices), conn.notices
+            cur.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = %s::regclass",
+                        (f"public.{index}",))
+            assert cur.fetchone() == (True,)
+            cur.execute("SET enable_seqscan = off")
+            cur.execute(
+                f"EXPLAIN (COSTS OFF) SELECT embedding_vec FROM public.{table} "
+                "ORDER BY public.record_embedding_halfvec(embedding_vec)::public.halfvec(384) "
+                "<=> %s::public.halfvec(384) LIMIT 10", (_vec(0),))
+            plan = "\n".join(row[0] for row in cur.fetchall())
+            assert f"Index Scan using {index}" in plan, plan
+        finally:
+            cur.execute(f"DROP TABLE public.{table}")
+
+
+@pytest.fixture()
+def indexed_cursor(monkeypatch):
+    """Run the production query as the tenant, even on tiny test populations."""
+    import psycopg2
+
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise.record_projection import scope_connection
+
+    monkeypatch.delenv("TORTOISE_RECORD_VECTOR_HALFVEC", raising=False)
+    dsn = _app_role_dsn(os.environ[RECORD_DB_ENV])
+    with closing(psycopg2.connect(dsn)) as conn, scope_connection(conn, ORG) as cur:
+        cur.execute("SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname=current_user")
+        assert cur.fetchone() == ("tortoise_record_app", False)
+        # Discourage the tenant btree + sort and sequential scans on tiny tables.
+        cur.execute("SET LOCAL enable_sort = off")
+        cur.execute("SET LOCAL enable_seqscan = off")
+        cur.execute("SET LOCAL jit = off")
+        cur.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+        yield cur
+
+
+def _indexed_points(cur, query, k, *, halfvec=None):
+    sql, params = record_vector.knn_statement(
+        "point", record_vector._Scope(ORG, GRAPH), query, k, halfvec=halfvec)
+    index = ("idx_point_embedding_vec_hnsw" if halfvec is False
+             else "idx_point_embedding_vec_halfvec_hnsw")
+    cur.execute("EXPLAIN (ANALYZE, COSTS OFF) " + sql, params)
+    plan = "\n".join(row[0] for row in cur.fetchall())
+    assert f"Index Scan using {index}" in plan, plan
+    cur.execute(sql, params)
+    return cur.fetchall()
+
+
+def _exact_points(cur, query, k):
+    # Adding zero makes the order ineligible for either approximate index.
+    cur.execute(
+        "SELECT id, (embedding_vec <=> %s::public.vector) + 0 AS distance, created_at "
+        "FROM public.point WHERE org_id=%s AND graph_id=%s AND status IS NULL "
+        "AND embedding_vec IS NOT NULL ORDER BY distance LIMIT %s",
+        (json.dumps(query), ORG, GRAPH, k))
+    return cur.fetchall()
+
+
+def test_halfvec_index_plan_and_exact_rerank(point_rows, indexed_cursor):
+    """Plan the served statement under RLS and compare it to a full float32 sort."""
+    # These first two round to the same halfvec. Only the f32 rerank can
+    # distinguish them. A terminal row closer than either must be filtered.
+    for i, y in enumerate((0.5002, 0.5001, 0.6, 0.7, 0.8, 0.9)):
+        point_rows(f"p{i}", embedding=json.dumps([1.0, y] + [0.0] * (DIM - 2)),
+                   created_at=f"2026-01-0{i + 1}")
+    point_rows("hidden", embedding=_vec(0), status="retracted")
+    expected = _exact_points(indexed_cursor, _unit(0), 2)
+    assert [r[0] for r in expected] == ["p1", "p0"]
+    assert _indexed_points(indexed_cursor, _unit(0), 2) == expected
+    assert _search_vec(limit=2) == expected
+
+
+def test_halfvec_preserves_close_float32_ranking(point_rows, indexed_cursor):
+    # Rounding both operands to unit float32 vectors can reverse this order.
+    query = [1.0] * DIM
+    point_rows("closer", embedding=json.dumps([1.027, *query[1:]]))
+    point_rows("farther", embedding=json.dumps([0.946, *query[1:]]))
+
+    expected = _indexed_points(indexed_cursor, query, 1, halfvec=False)
+    assert [key for key, _, _ in expected] == ["closer"]
+    assert _indexed_points(indexed_cursor, query, 1) == expected
+
+
+@pytest.mark.parametrize("scale", [1e38, 1e-38])
+def test_halfvec_reranks_extreme_float32_vectors(point_rows, indexed_cursor, scale):
+    aligned = [scale] + [0.0] * (DIM - 1)
+    point_rows("aligned", embedding=json.dumps(aligned))
+    point_rows("competitor", embedding=json.dumps([1.0, 1.0] + [0.0] * (DIM - 2)))
+
+    for query in (_unit(0), aligned):
+        rows = _indexed_points(indexed_cursor, query, 1)
+        assert [(key, distance) for key, distance, _ in rows] == [("aligned", 0.0)]
+
+
+def test_halfvec_retrieves_underflow_and_overflow_vectors(point_rows, indexed_cursor):
+    for key, scale in (("tiny", 1e-9), ("large", 70000.0), ("zero", 0.0)):
+        point_rows(key, embedding=json.dumps([scale] + [0.0] * (DIM - 1)))
+    point_rows("orthogonal", embedding=_vec(1))
+    point_rows("missing", embedding=None)
+
+    rows = _indexed_points(indexed_cursor, _unit(0), 2)
+    assert {key for key, _, _ in rows} == {"tiny", "large"}
+    assert [distance for _, distance, _ in rows] == pytest.approx([0.0, 0.0], abs=1e-7)
+
+
+def test_halfvec_recall_at_ten_matches_float32_hnsw(tenant, indexed_cursor):
+    """Compare both indexed readers to exact cosine on 20 mixed-scale clusters."""
+    from psycopg2.extras import execute_values
+
+    # Perturb every coordinate around a fixed centroid. Orthogonal basis
+    # vectors would tie across clusters, making HNSW traversal unstable.
+    rng = Random(17475)
+    queries = []
+    rows = []
+    scales = (1e-8, 1.0, 50000.0, 0.01)
+    for cluster in range(20):
+        query = [rng.uniform(-1, 1) for _ in range(DIM)]
+        queries.append(query)
+        for member in range(20):
+            scale = scales[member % len(scales)]
+            vector = [scale * (x + rng.uniform(-0.5, 0.5)) for x in query]
+            key = f"c{cluster}_m{member}"
+            rows.append((ORG, GRAPH, key, key, json.dumps(vector)))
+
+    # Batch the same two inserts as point_rows to avoid 800 round trips.
+    with tenant.cursor() as cur:
+        execute_values(cur, "INSERT INTO public.node_identity "
+                       "(org_id, graph_id, node_label, node_key) VALUES %s",
+                       [(ORG, GRAPH, "Point", row[2]) for row in rows])
+        execute_values(cur, "INSERT INTO public.point "
+                       "(org_id, graph_id, node_key, id, embedding) VALUES %s", rows)
+
+    k = 10
+    half_hits = full_hits = 0
+    for query in queries:
+        truth = {row[0] for row in _exact_points(indexed_cursor, query, k)}
+        assert len(truth) == k
+        half = _indexed_points(indexed_cursor, query, k)
+        full = _indexed_points(indexed_cursor, query, k, halfvec=False)
+        half_hits += len(truth.intersection(row[0] for row in half))
+        full_hits += len(truth.intersection(row[0] for row in full))
+
+    half_recall = half_hits / (len(queries) * k)
+    full_recall = full_hits / (len(queries) * k)
+    assert half_recall >= 0.95
+    assert abs(half_recall - full_recall) <= 0.02

@@ -841,6 +841,13 @@ _STATE_KEY_TABLE: dict[str, tuple[str, object]] = {
     "session_capture_receipt_antigravity": ("session_capture_receipt_antigravity", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_antigravity": ("session_capture_last_error_antigravity", "2026-08-25T00:00:00Z"),
     "install_probe_antigravity": ("install_probe_antigravity", "2026-08-25T00:00:00Z"),
+    # #2124: Devin CLI joins the session vocabulary so `sessions import
+    # --harness devin` reaches the store; its derived capture keys need PATCH
+    # fields here (the coverage guard below reds when one is missing).
+    "session_capture_receipt_devin": ("session_capture_receipt_devin", "2026-08-25T00:00:00Z"),
+    "session_capture_last_error_devin": ("session_capture_last_error_devin", "2026-08-25T00:00:00Z"),
+    "install_probe_devin": ("install_probe_devin", "2026-08-25T00:00:00Z"),
+    "record_off_devin": ("record_off_devin", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude": ("session_capture_last_error_claude", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude-desktop": ("session_capture_last_error_claude_desktop", "2026-08-25T00:00:00Z"),
     "session_capture_last_error_claude-web": ("session_capture_last_error_claude_web", "2026-08-25T00:00:00Z"),
@@ -1515,7 +1522,7 @@ def test_cross_surface_harness_vocab_contract():
     }
     assert frozenset({
         "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
-        "openclaw", "hermes", "antigravity",
+        "openclaw", "hermes", "antigravity", "devin",
     }) == _SESSION_HARNESS_VALUES
 
     # 2. the WIZARD contract (#2936). The client declares only the EXCEPTIONS

@@ -203,6 +203,8 @@ RECORD_MIGRATIONS = [
     "20261225080000_record_session_parent_correlation.sql",
     # #17402 — Bounded lexical search RPCs for point/object/event.
     "20261225090000_record_lexical_bounded_all.sql",
+    # #17475 — additive halfvec HNSW indexes alongside the float32 indexes.
+    "20261226010000_record_embedding_halfvec_hnsw.sql",
 ]
 DSN = os.environ.get(
     "CAPSTONE_PG_DSN", "postgresql://postgres:cap@127.0.0.1:15499/capstone")

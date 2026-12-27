@@ -17657,17 +17657,12 @@ def _check_org_limit(org: dict, resource: str, *,
       ``tortoise/allowance_gate.py``) — so its fill rides the loop's default
       executor rather than a substrate pool. Naming it here is deliberate: the
       exception is real, and a reader who assumes "every door" must not;
-    * TWO async doors run this function INLINE, with no offload at all, and they
-      are the worst cases rather than exceptions: ``create_api_key``
-      (``_check_org_limit(org, "api_keys")``) and ``rotate_api_key``
-      (``_check_org_limit(org, "api_keys", slot_credit=1)``). ``api_keys`` is
-      NOT in ``ALLOWANCE_GATED_RESOURCES``, so no CARRY runs — but on capped
-      tiers (where ``max_api_keys`` is an int rather than ``None``/unlimited)
-      the COUNT runs inline, which
-      is a PostgREST ``active_api_keys`` read or a registry
-      ``MATCH (k:APIKey …)`` on the single uvicorn worker. PRE-EXISTING, one
-      root, filed once with both sites as **#10954** — not absorbed into a
-      capture-door repair.
+    * the KEY doors ``create_api_key`` and ``rotate_api_key`` also ride
+      ``_check_org_limit_off_loop`` (``api_keys``, with ``slot_credit=1`` on
+      rotate — #4451, closing #10954's inline pair). ``api_keys`` is NOT in
+      ``ALLOWANCE_GATED_RESOURCES``, so no CARRY read runs, and the count is
+      submitted to its substrate's lane (the control-plane pool in Supabase
+      mode, the graph pool in registry/self-host mode);
 
     Both of the fill's fail-closed faults (a resolver fault, and the gate's
     loud import-time drift) are mapped to this function's documented
@@ -17834,7 +17829,20 @@ async def _carry_allowances_off_loop(org: dict, resource: str, *,
     from tortoise.supabase_control import is_supabase_enabled
 
     try:
-        if is_supabase_enabled():
+        from tortoise.allowance_gate import ALLOWANCE_GATED_RESOURCES
+        gated = resource in ALLOWANCE_GATED_RESOURCES
+    except Exception:
+        # `_carry_allowances` owns the loud import-drift refusal; fall through
+        # so the fault maps at its one construction site.
+        gated = True
+
+    try:
+        if not gated:
+            # Nothing to resolve: only `_carry_allowances`'s import-drift check
+            # applies (a module import, no I/O), so no pool submission — and no
+            # new fail-closed 503 path on a gate that reads nothing.
+            org = _carry_allowances(org, resource)
+        elif is_supabase_enabled():
             # Supabase mode → the PostgREST lane (_orgs_row_fail_soft's httpx
             # ladder is a control-plane read, not a graph one).
             org = await _cp_offload(
@@ -17864,17 +17872,17 @@ async def _carry_allowances_off_loop(org: dict, resource: str, *,
 
 async def _check_org_limit_off_loop(org: dict, resource: str, *,
                                     op: str = "check_org_limit.points",
-                                    sdk=None, unavailable=None,
+                                    slot_credit: int = 0, sdk=None,
+                                    unavailable=None,
                                     truth_carried: bool = False):
     """``_check_org_limit`` for an ``async def`` door — each read on ITS lane.
 
-    ``unavailable`` (#10967) reaches the CARRY only (``_carry_allowances_off_loop``,
-    and through it ``_cp_offload``): the count half rides ``_graph_offload``,
-    which passes its own ``_graph_unavailable`` unconditionally because a graph
-    bound miss is a graph-capacity fact, not a control-plane one. Of the two
-    reads this seam submits, only the CARRY's own submission is a control-plane
-    read whose copy could name the wrong dependency — which is why only the
-    carry takes a factory.
+    ``unavailable`` (#10967) reaches every CONTROL-PLANE submission this seam
+    makes: the CARRY (``_carry_allowances_off_loop``) and, in Supabase mode for
+    a registry-scoped resource, the count too (a PostgREST read there). A count
+    on ``_graph_offload`` keeps that wrapper's own ``_graph_unavailable``
+    unconditionally, because a graph bound miss is a graph-capacity fact, not a
+    control-plane one.
 
     ⚠️ ⛔ That is a property of those two reads, NOT of the pools they run on.
     For ``resource="sessions"`` a THIRD, CONTROL-PLANE read — the
@@ -17893,7 +17901,10 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     * the allowance CARRY is a CONTROL-PLANE read (``quota.resolve_org_limits``
       → ``_orgs_row_fail_soft``'s PostgREST ladder in Supabase mode; the
       registry ``Team`` query in self-host mode);
-    * the count itself is a GRAPH read (a per-org ``MATCH … count``).
+    * the count itself is a GRAPH read (a per-org ``MATCH … count``) — except
+      for a REGISTRY-SCOPED resource (``api_keys``/``users``/``graphs``) in
+      Supabase mode, whose count is a PostgREST control-plane read
+      (`quota._count_resource`).
 
     ⛔ Before #9567 review round 12 the points doors submitted
     ``_check_org_limit`` — carry and all — through ``_graph_offload``. A
@@ -17914,9 +17925,18 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
       graph connection (#3718) — routing it to the auth pool would be the same
       inversion in the other direction.
 
-    The count then rides ``_graph_offload`` alone, and it is told the fill is
-    DONE (``CARRIED_MARKER_KEY``) so a resolver LOOKUP MISS — the one carried
-    state that adds no key — is not resolved a second time on the graph lane.
+    The count then rides the pool ITS OWN substrate names — ``_graph_offload``
+    for tenant-graph resources (and for any resource in registry/self-host mode,
+    where the registry IS the graph connection), ``_cp_offload`` for a
+    registry-scoped resource (``api_keys``/``users``/``graphs``) in Supabase
+    mode, whose count is a PostgREST read (`quota._count_resource`) and must not
+    run on the graph pool (#4451). It is told the fill is DONE
+    (``CARRIED_MARKER_KEY``) so a resolver LOOKUP MISS — the one carried state
+    that adds no key — is not resolved a second time on the count lane.
+
+    A resource outside ``ALLOWANCE_GATED_RESOURCES`` has no carry to read, so
+    the carry is not submitted to any pool (only `_carry_allowances`'s
+    import-drift check runs, inline and I/O-free).
 
     Both of the fill's fail-closed faults keep the SAME public body as the sync
     sibling (``_raise_quota_check_failed``), so a PostgREST fault on a points
@@ -17941,15 +17961,26 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     """
     carried = await _carry_allowances_off_loop(org, resource, op=op,
                                               unavailable=unavailable)
-    # #13134: the gate runs inside `_graph_offload`, i.e. under a COPY of this
-    # context — a `CacheFoldDenial` it sets there cannot reach this caller, and a
-    # verdict left inside the copy cannot leak out either. So the value is
+    # #13134: the gate runs inside the offload submission, i.e. under a COPY of
+    # this context — a `CacheFoldDenial` it sets there cannot reach this caller,
+    # and a verdict left inside the copy cannot leak out either. So the value is
     # RETURNED and handed on as DATA; the fold that must honour it (the capture
     # write lane) runs in yet another submission, and `_capture_session_impl`
     # re-publishes it into the request context for the folds that ride there.
+    from tortoise.quota import REGISTRY_SCOPED_RESOURCES
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if resource in REGISTRY_SCOPED_RESOURCES and is_supabase_enabled():
+        # A registry-scoped count is a PostgREST control-plane read in Supabase
+        # mode (`quota._count_resource`) — not a graph-pool read (#4451).
+        return await _cp_offload(
+            lambda: _check_org_limit(carried, resource, slot_credit=slot_credit,
+                                     sdk=sdk, truth_carried=truth_carried),
+            op=op, unavailable=unavailable)
     return await _graph_offload(
-        lambda: _check_org_limit(carried, resource, sdk=sdk,
-                                 truth_carried=truth_carried), op=op)
+        lambda: _check_org_limit(carried, resource, slot_credit=slot_credit,
+                                 sdk=sdk, truth_carried=truth_carried),
+        op=op)
 
 
 def _check_capture_limits(carried: dict, *, sdk=None,
@@ -18878,6 +18909,7 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
     "session_capture_receipt_antigravity": None,
+    "session_capture_receipt_devin": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -18887,6 +18919,7 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
     "session_capture_last_error_antigravity": None,
+    "session_capture_last_error_devin": None,
     "install_probe_claude": None,
     "install_probe_codex": None,
     "install_probe_cursor": None,
@@ -18894,6 +18927,7 @@ DEFAULT_ONBOARDING_STATE = {
     "install_probe_openclaw": None,
     "install_probe_hermes": None,
     "install_probe_antigravity": None,
+    "install_probe_devin": None,
     # #14958 / #15764: server-visible timestamp written when `tortoise record off`
     # removes a local recorder so Settings → Memory sources stops offering STOP
     # permanently while preserving historical session_capture_receipt_<h>.
@@ -18904,6 +18938,7 @@ DEFAULT_ONBOARDING_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    "record_off_devin": None,
     # #16076 (Slice 2a): scope-aware install probe. Server-owned map of
     # {harness: {"global": ts | None, "workspaces": {wid: ts}}} — the
     # scope-aware complement to the install_probe_<h> / record_off_<h> pair.
@@ -29131,7 +29166,8 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
                     read_scope_mode=_c_mode, read_graph_ids=_c_ids,
                 )
             else:
-                _check_org_limit(org, "api_keys")
+                await _check_org_limit_off_loop(
+                    org, "api_keys", op="check_org_limit.api_keys")
                 _assert_child_within_issuer(
                     issuer_policy, graph_id=None, scopes=[],
                     read_scope_mode="legacy", read_graph_ids=[],
@@ -29603,7 +29639,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     # Both gates are credited, so at N/N `N-1 >= N` is false and the 1-for-1
     # rotation mints. The credit is sound only because `occupies` above proved
     # the displaced row is counted exactly once.
-    _check_org_limit(org, "api_keys", slot_credit=1)
+    await _check_org_limit_off_loop(
+        org, "api_keys", op="check_org_limit.api_keys", slot_credit=1)
     try:
         minted = _mint_key(
             org["org_id"], graph_id=target_graph, scopes=final_scopes,
@@ -30472,6 +30509,12 @@ _SESSION_HARNESS_VALUES = frozenset({
     # derived receipt/last-error keys are registered in both onboarding-state
     # dicts and the PATCH model below.
     "antigravity",
+    # #2124: the Devin CLI seam — `tortoise install devin` tells users to import
+    # the hook spool with `tortoise sessions import --harness devin`, which POSTs
+    # this value verbatim. Without the member the request 422s at the model
+    # boundary (permanent, so the capture is lost rather than deferred), and the
+    # import half of the two-way seam is unreachable however correctly it parsed.
+    "devin",
 })
 
 # #3516 §B / #3515 piece 8: which producer captured a session — 'hook' (the
@@ -54278,6 +54321,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
     "session_capture_receipt_antigravity": None,
+    "session_capture_receipt_devin": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -54287,6 +54331,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
     "session_capture_last_error_antigravity": None,
+    "session_capture_last_error_devin": None,
     "install_probe_claude": None,          # Task 14: harness + timestamp, no content
     "install_probe_codex": None,
     "install_probe_cursor": None,
@@ -54294,6 +54339,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "install_probe_openclaw": None,
     "install_probe_hermes": None,
     "install_probe_antigravity": None,
+    "install_probe_devin": None,
     "record_off_claude": None,             # #14958 / #15764: local record-off timestamp
     "record_off_codex": None,
     "record_off_cursor": None,
@@ -54301,6 +54347,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    "record_off_devin": None,
     # #16076 (Slice 2a): server-owned scope-aware probe map. NOT prefixed
     # install_probe_ (see DEFAULT_ONBOARDING_STATE) so the install_probe_<h>
     # harness derivation stays intact.
@@ -56398,6 +56445,11 @@ class OnboardingStatePatchRequest(BaseModel):
     session_capture_receipt_antigravity: str | None = None
     session_capture_last_error_antigravity: str | None = None
     install_probe_antigravity: str | None = None
+    # #2124: the Devin CLI seam — the same four fields the other vocabulary
+    # members carry, so the derived server-owned keys have PATCH fields.
+    session_capture_receipt_devin: str | None = None
+    session_capture_last_error_devin: str | None = None
+    install_probe_devin: str | None = None
     record_off_claude: str | None = None
     record_off_codex: str | None = None
     record_off_cursor: str | None = None
@@ -56405,6 +56457,7 @@ class OnboardingStatePatchRequest(BaseModel):
     record_off_openclaw: str | None = None
     record_off_hermes: str | None = None
     record_off_antigravity: str | None = None
+    record_off_devin: str | None = None
     # #16076 (Slice 2a): server-owned scope-aware probe map — registered so
     # the key round-trips through the PATCH surface (its 403 refusal is
     # exercised by test_capture_verification_keys_not_client_writable).
@@ -70771,3 +70824,53 @@ app.include_router(_sense_making_router)
 from tortoise.website_seed_routes import router as _website_seed_router  # noqa: E402
 
 app.include_router(_website_seed_router)
+
+
+# ── #17449: uncertainty-aware marketing:talkingPoint portfolio read ───────────
+# End-of-module route so the module's existing line-number census above this
+# point is unchanged (see the end-of-module note in this file).
+@app.get("/v1/talking-points")
+async def list_talking_points(
+    since: str | None = None,
+    status: str | None = None,
+    tag: str | None = None,
+    graph_id: str | None = None,
+    org: dict = Depends(get_current_org_gated),  # noqa: B008
+):
+    """Read the marketing:talkingPoint strategy portfolio (`tortoise.talking_points.v1`).
+
+    Optional ``since`` is a strict ISO-8601 invalidation cursor; ``status`` and
+    ``tag`` filter the portfolio. ``graph_id`` (when supplied) must match the
+    graph the SDK actually opened. Invalid cursors/filters return 400 and a
+    mismatched ``graph_id`` returns 403.
+    """
+    from tortoise.talking_points import (
+        InvalidISO8601Error,
+        TalkingPointContractError,
+        TalkingPointScopeError,
+        poll_talking_points,
+    )
+
+    _require_scope(org, "graphs:read", "list_talking_points")
+    if graph_id is not None and not graph_id.strip():
+        raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
+    try:
+        sdk = await _data_sdk_offloaded(org, attach_projection=True)
+    except HTTPException:
+        raise
+    except _ProjectionOpenError as exc:
+        raise _graph_unavailable(exc) from exc
+    try:
+        return await _read_offload(
+            lambda: poll_talking_points(
+                sdk, since=since, status=status, tags=[tag] if tag else None,
+                graph_id=graph_id,
+            ),
+            op="list_talking_points",
+        )
+    except TalkingPointScopeError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (InvalidISO8601Error, TalkingPointContractError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        sdk.close()

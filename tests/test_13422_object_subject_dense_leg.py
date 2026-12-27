@@ -1206,6 +1206,25 @@ def test_candidate_postfold_expands_across_rounds_and_excludes_seen_ids(monkeypa
     assert set(excluded_arg) == {f"o1_{i}" for i in range(32)}
 
 
+def test_candidate_postfold_breaks_cross_round_ties_before_trimming(monkeypatch):
+    terminal = [(f"dead{i}", 0.0, None) for i in range(31)]
+    first = [*terminal, ("z", 0.2, "2026-01-01")]
+    second = [
+        ("nearest", 0.1, None),
+        ("a", 0.2, "2026-01-02"),
+        ("b", 0.2, "2026-01-02"),
+        ("zero", float("nan"), "2026-01-03"),
+    ]
+    statements = _stub_candidate_db(
+        monkeypatch, batches=[first, second],
+        fold_fn=lambda *_a, **_k: {row[0] for row in terminal})
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 2, record_dsn="postgresql://localhost/record")
+    assert hits == [second[0], second[2]]
+    assert sum("<=>" in sql for sql, _ in statements) == 2
+
+
 def test_candidate_postfold_raises_shortfall_when_hnsw_stops_short(monkeypatch):
     """A short HNSW batch while more vector-bearing rows exist raises VectorShortfall."""
     short_batch = [("obj_0", 0.1, None), ("obj_1", 0.2, None)]

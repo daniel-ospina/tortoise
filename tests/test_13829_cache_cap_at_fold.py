@@ -2947,8 +2947,8 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
         ("_capture_session_impl", "_check_capture_limits_off_loop", ""): "_capture_truth_carried",
     }
     assert rest_fail_closed == {
-        ("create_api_key", "_check_org_limit", "'api_keys'"),
-        ("rotate_api_key", "_check_org_limit", "'api_keys'"),
+        ("create_api_key", "_check_org_limit_off_loop", "'api_keys'"),
+        ("rotate_api_key", "_check_org_limit_off_loop", "'api_keys'"),
         ("commit_session", "_check_org_limit", "'points'"),
         ("ingest_graph_bundle", "_check_org_limit_off_loop", "'points'"),
         ("public_demo", "_check_org_limit", "'points'"),
