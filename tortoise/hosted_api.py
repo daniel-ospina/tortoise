@@ -12145,7 +12145,9 @@ async def _async_audit(
     # #1081 review P2-1: the durable sweeper queries audit_events by
     # ip_address — record the REAL client IP (state.client_ip set by
     # ClientIPMiddleware), never the Fly proxy IP (request.client.host).
-    ip = getattr(request.state, "client_ip", None) or (request.client.host if request.client else None)
+    client = getattr(request, "client", None)
+    ip = getattr(getattr(request, "state", None), "client_ip", None) or (
+        client.host if client else None)
     # #2104 (#2260 follow-up): _async_audit is reached from the MCP-tool
     # capture path with a fabricated request stand-in
     # (types.SimpleNamespace(state=…, client=None) — NO .headers). A bare
@@ -49305,14 +49307,16 @@ def _export_audit_reauth_at(value):
 async def _export_reauth_at(user: dict):
     """Resolve the server-verified re-authentication timestamp for an export.
 
-    Hosted mode reads GoTrue's ``last_sign_in_at`` (the #1765 authority — it
-    advances only on a real sign-in, never on a silent token refresh).
-    Registry/self-host mode reads the signed JWT's ``auth_time`` claim. Never
-    reads a request header, query param or cookie.
+    With GoTrue admin credentials configured (hosted and Supabase-auth
+    self-host), reads GoTrue's ``last_sign_in_at`` — the #1765 authority that
+    advances only on a real sign-in, never on a silent token refresh. Without
+    them (local/registry lane), reads the signed JWT's ``auth_time``/
+    ``reauth_at`` claim attached by verify_session_jwt. Never reads a request
+    header, query param or cookie.
     """
-    from tortoise.supabase_control import is_supabase_enabled
+    from tortoise.supabase_control import _service_key
 
-    if is_supabase_enabled():
+    if os.environ.get("SUPABASE_URL", "").strip() and _service_key():
         admin = await _identity_admin_user_off_loop(user.get("user_id") or "")
         if not isinstance(admin, dict):
             return None

@@ -178,6 +178,9 @@ def _seed_registry(db_path: str, *, suspended: bool = False, org_id: str = "reg-
 def reg_client(monkeypatch):
     """Registry-mode TestClient (TORTOISE_CONTROL_PLANE=registry) + temp DB."""
     monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "registry")
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_KEY", raising=False)
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = os.path.join(tmpdir, "susp-reg.db")
         with patched_tortoise_sdk(db_path), TestClient(app) as tc:

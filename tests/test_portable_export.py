@@ -63,7 +63,7 @@ from tests._http_fixtures import (
 )
 from tests._verdict import verdict_client
 from tests.fake_control_plane import FakeControlPlane
-from tests.test_supabase_control import FREE_TEAM, _membership_row
+from tests.test_supabase_control import FREE_TEAM, TOKEN, _key_row, _membership_row
 
 ORG_ID = "org-export-001"
 OWNER_UID = "00000000-0000-4000-8000-000000000001"
@@ -1128,10 +1128,11 @@ def test_hosted_export_forbids_non_owner_with_typed_code(hosted_export_client):
 
 
 def test_hosted_export_refuses_api_key_and_agent_tokens(hosted_export_client):
-    """#17584: export is session-only — API keys / agent tokens are refused."""
-    tc, _fake, _db_path, _audit = hosted_export_client
+    """#17584: export is session-only — a VALID API key and agent tokens are refused."""
+    tc, fake, _db_path, _audit = hosted_export_client
+    fake.seed("api_keys", [_key_row(org_id=ORG_ID, id="key-export-1")])
     app.dependency_overrides.pop(get_current_user, None)
-    for token in ("tt_live_secret", "oat_agent_token", "st_agent_token"):
+    for token in (TOKEN, "oat_agent_token", "st_agent_token"):
         r = tc.get(
             f"/v1/organizations/{ORG_ID}/export",
             headers={

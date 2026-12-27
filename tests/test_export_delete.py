@@ -602,6 +602,9 @@ def reg_client(monkeypatch):
     """
     quiesce_testclient_background_work(monkeypatch)
     monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "registry")
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_KEY", raising=False)
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = os.path.join(tmpdir, "export.db")
         # #2127: shared helper (see sb_client) — the anchor is created pinned
