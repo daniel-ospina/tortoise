@@ -2145,6 +2145,7 @@ def read_points_listing(
     filters: Mapping[str, Any] | None = None,
     include_retracted: bool = False,
     include_operators: bool = False,
+    include_legacy_kind: bool = False,
     offset: int = 0,
     limit: int | None = 50,
     cur: Any = None,
@@ -2216,6 +2217,9 @@ def read_points_listing(
             if kcids_list:
                 k_preds.append("p.kind_concept_id = ANY(%s)")
                 params.append(kcids_list)
+            if include_legacy_kind and kinds_list:
+                k_preds.append("p.props ->> 'kind' = ANY(%s)")
+                params.append(kinds_list)
             conditions.append(
                 k_preds[0] if len(k_preds) == 1 else f"({' OR '.join(k_preds)})"
             )

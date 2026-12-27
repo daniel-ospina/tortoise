@@ -385,6 +385,7 @@ class _FakePgCursor:
         vis = None
         kinds = None
         kcids = None
+        legacy_kinds = None
         if "coalesce(p.status, '') <> ALL(%s)" in sql:
             excluded = set(params[idx])
             idx += 1
@@ -396,6 +397,9 @@ class _FakePgCursor:
             idx += 1
         if "p.kind_concept_id = ANY(%s)" in sql:
             kcids = set(params[idx])
+            idx += 1
+        if "p.props ->> 'kind' = ANY(%s)" in sql:
+            legacy_kinds = set(params[idx])
             idx += 1
         remaining = list(params[idx:])
         limit = None
@@ -421,10 +425,14 @@ class _FakePgCursor:
                 continue
             if vis is not None and row["node_key"] not in vis:
                 continue
-            if kinds is not None or kcids is not None:
+            if (kinds is not None or kcids is not None
+                    or legacy_kinds is not None):
                 ok = ((kinds is not None and row.get("point_kind") in kinds)
                       or (kcids is not None
-                          and row.get("kind_concept_id") in kcids))
+                          and row.get("kind_concept_id") in kcids)
+                      or (legacy_kinds is not None
+                          and (row.get("props") or {}).get("kind")
+                          in legacy_kinds))
                 if not ok:
                     continue
             out.append(dict(row))
@@ -610,3 +618,150 @@ def test_record_served_reads_see_updated_knowledge_immediately(
         monkeypatch.setattr(sdk, "close", real_close)
         real_close()
         clear_cache_fold_denial()
+
+
+# ── 4. Cycle 1 review regressions ───────────────────────────────────────────
+
+
+def test_interleaved_points_share_graph_wide_monotonic_clock(
+    tmp_path, monkeypatch,
+):
+    import tortoise.sdk as sdk_mod
+
+    sdk = _sdk(tmp_path, "interleaved")
+    try:
+        seed = "2026-01-01T00:00:00Z"
+        a = sdk.create_entity(
+            "point", "Point A", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-a", updatedAt=seed, updated_at=seed,
+            tags=["a"],
+        )["node"]["id"]
+        b = sdk.create_entity(
+            "point", "Point B", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-b", updatedAt=seed, updated_at=seed,
+            tags=["b"],
+        )["node"]["id"]
+        clock = ["2027-01-01T00:00:00.100000+00:00"]
+        monkeypatch.setattr(sdk_mod, "_now_iso", lambda: clock[0])
+
+        out_a1 = sdk.update_knowledge(a, tags=["a", "1"])
+        out_a2 = sdk.update_knowledge(a, tags=["a", "2"])
+        assert _parse(out_a2["updatedAt"]) > _parse(out_a1["updatedAt"])
+        cursor = poll_talking_points(sdk)["cursor"]
+        assert cursor == out_a2["updatedAt"]
+
+        # Wall clock advances only within the ORIGINAL second.
+        clock[0] = "2027-01-01T00:00:00.200000+00:00"
+        out_b = sdk.update_knowledge(b, tags=["b", "1"])
+        assert _parse(out_b["updatedAt"]) > _parse(cursor)
+        assert out_b["updatedAt"] > cursor
+        delta = poll_talking_points(sdk, since=cursor)
+        assert "tp-b" in {i["talking_point_id"] for i in delta["items"]}
+
+        # An invalidation on the other interleaved point also clears it.
+        clock[0] = "2027-01-01T00:00:00.300000+00:00"
+        out_inv = sdk.update_knowledge(a, invalid_at="2099-01-01T00:00:00Z")
+        assert _parse(out_inv["updatedAt"]) > _parse(out_b["updatedAt"])
+        assert out_inv["updatedAt"] > out_b["updatedAt"]
+        delta2 = poll_talking_points(sdk, since=out_b["updatedAt"])
+        assert "tp-a" in {i["talking_point_id"] for i in delta2["items"]}
+    finally:
+        sdk.close()
+
+
+def test_record_served_operator_visibility_filters_before_paging(
+    tmp_path, monkeypatch,
+):
+    from tortoise import ep_visibility
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    store = _FakePgStore("org-17570", "graph-17570")
+    monkeypatch.delenv(record_serve.RECORD_SERVE_ENV, raising=False)
+    monkeypatch.delenv("TORTOISE_RECORD_DSN", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    clear_cache_fold_denial()
+    sdk = _sdk(tmp_path, "recordop")
+    try:
+        op_props = dict(
+            createdAt="2026-01-01T00:00:00Z", pointKind="operator",
+            is_operator=True, op_type="AND", content="op",
+        )
+        store.seed_from_props("a", op_props)
+        store.seed_from_props("b", op_props)
+        monkeypatch.setenv(record_serve.RECORD_SERVE_ENV, record_serve.MODE_RECORD)
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://fake/fake")
+        monkeypatch.setattr(record_serve, "open_record", store.open_connection)
+        sdk._record_tenant = (store.org_id, store.graph_id)
+        monkeypatch.setattr(
+            ep_visibility, "operator_visible_endpoints",
+            lambda graph, op_ids, visible_ids: ({"b"}, {}),
+        )
+        with ep_visibility_scope(frozenset({"a", "b"})):
+            page = sdk.list_knowledge(point_kind="operator", limit=1)
+        assert [r["id"] for r in page["results"]] == ["a"]
+        assert page["total"] == 1
+        assert page["hasMore"] is False
+
+        def _topology_unavailable(graph, op_ids, visible_ids):
+            raise RuntimeError("topology unavailable")
+
+        monkeypatch.setattr(
+            ep_visibility, "operator_visible_endpoints", _topology_unavailable,
+        )
+        with ep_visibility_scope(frozenset({"a", "b"})):
+            hidden = sdk.list_knowledge(point_kind="operator", limit=1)
+        assert hidden == {"results": [], "total": 0, "hasMore": False}
+    finally:
+        sdk.close()
+        clear_cache_fold_denial()
+
+
+def test_record_served_talking_points_include_legacy_kind_prop(
+    tmp_path, monkeypatch,
+):
+    store = _FakePgStore("org-17570", "graph-17570")
+    monkeypatch.delenv(record_serve.RECORD_SERVE_ENV, raising=False)
+    monkeypatch.delenv("TORTOISE_RECORD_DSN", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    clear_cache_fold_denial()
+    sdk = _sdk(tmp_path, "recordlegacy")
+    try:
+        store.seed_from_props("legacy", dict(
+            kind="marketing:talkingPoint",
+            talkingPointId="legacy",
+            content="Legacy",
+            updatedAt="2026-01-01T00:00:00Z",
+            tags=["test"],
+        ))
+        monkeypatch.setenv(record_serve.RECORD_SERVE_ENV, record_serve.MODE_RECORD)
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://fake/fake")
+        monkeypatch.setattr(record_serve, "open_record", store.open_connection)
+        sdk._record_tenant = (store.org_id, store.graph_id)
+        items = read_talking_points(sdk)
+        assert [i["talking_point_id"] for i in items] == ["legacy"]
+        assert items[0]["statement"] == "Legacy"
+        assert items[0]["tags"] == ["test"]
+        assert items[0]["updated_at"] == "2026-01-01T00:00:00Z"
+    finally:
+        sdk.close()
+        clear_cache_fold_denial()
+
+
+def test_mint_monotonic_updated_at_mixed_offsets_lexical_and_chronological():
+    from tortoise.sdk import _mint_monotonic_updated_at
+
+    stamps = ["2099-01-01T00:00:00Z", "2099-01-01T09:00:00+10:00"]
+    minted = _mint_monotonic_updated_at(stamps, now="2098-01-01T00:00:00Z")
+    for stamp in stamps:
+        assert minted > stamp
+        assert _parse(minted) > _parse(stamp)
+
+    mixed = [
+        "2099-01-01T09:00:00+10:00",
+        "2098-12-31T23:00:00-01:00",
+        "2099-01-01T09:00:00Z",
+    ]
+    minted_mixed = _mint_monotonic_updated_at(mixed, now="2099-01-01T00:00:00Z")
+    for stamp in mixed:
+        assert minted_mixed > stamp
+        assert _parse(minted_mixed) > _parse(stamp)

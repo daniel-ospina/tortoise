@@ -21028,6 +21028,21 @@ class TortoiseSDK:
                     stamps.append(_v)
         return stamps, legacy, is_point
 
+    def _mutation_clock_scope(self) -> str:
+        """Scope key for the graph/tenant-wide updatedAt water mark."""
+        _pg = self._pg_record_scope()
+        if _pg is not None:
+            return f"pg:{_pg[0]}:{_pg[1]}"
+        return (
+            f"graph:{self._db_uri or self._db_path}:"
+            f"{self._namespace or ''}:{self._graph_name or ''}"
+        )
+
+    def _mint_updated_at_for(self, previous) -> str:
+        """Mint an updatedAt strictly above *previous* and the graph water mark."""
+        return _mint_graph_monotonic_updated_at(
+            self._mutation_clock_scope(), previous)
+
     @staticmethod
     @contextlib.contextmanager
     def _open_pg_record():
@@ -36387,7 +36402,7 @@ class TortoiseSDK:
         # raises (structural failure — would orphan an outdated point).
         self._assert_lifecycle_guard(
             corrected_by_id, method="invalidation", role="corrector")
-        now = _mint_monotonic_updated_at(
+        now = self._mint_updated_at_for(
             self._mutation_clock_previous(id)[0])
         # #2350 (E-prec): 'unknown' closes the window WITHOUT a fabricated
         # validTo — the closed-unknown state (utopia's ``valid_to_precision``
@@ -37245,7 +37260,7 @@ class TortoiseSDK:
             old_id = str.__str__(old_id)
         if issubclass(type(new_id), str):
             new_id = str.__str__(new_id)
-        now = _mint_monotonic_updated_at(
+        now = self._mint_updated_at_for(
             self._mutation_clock_previous(old_id)[0])
 
         # #432/#2498: the SHARED transition guard — old point must exist, be
@@ -39030,7 +39045,7 @@ class TortoiseSDK:
         # → `:Source.updatedAt`), so the producer must mint the instant once —
         # a second read here, and a third at replay, made live/rebuild/fold
         # hold three different stamps for one retraction.
-        _now = _mint_monotonic_updated_at(
+        _now = self._mint_updated_at_for(
             self._mutation_clock_previous(id)[0])
         # #4282: refuse an INVERTED window BEFORE any mutation (the same shared
         # guard `invalidate_point` / `supersede_point` use, #5358) — a retraction
@@ -42455,10 +42470,40 @@ class TortoiseSDK:
                            tenant_id=_sdk_read_tenant_id(self))
         return [strip_internal_ep_props(p, visible_ids=_vis) for p in points]
 
+    def _endpoint_visible_ids(
+        self, _vis, op_clauses: list[str],
+    ) -> tuple[object, bool]:
+        """Apply operator endpoint visibility to a caller's visible scope.
+
+        Returns ``(effective_visible_ids, hide_operators)``. Operator-inclusive
+        kinds probe endpoint topology; when it cannot be verified the caller
+        must hide operator rows fail-closed. Applies before counting/paging on
+        both the cache and record paths so hidden operators cannot consume
+        page slots or inflate totals.
+        """
+        if _vis is None or op_clauses:
+            return _vis, False
+        try:
+            graph = self._get_proj().g
+        except Exception:  # noqa: BLE001, RUF100
+            return _vis, True
+        if graph is None:
+            return _vis, True
+        try:
+            from .ep_visibility import operator_visible_endpoints
+            _ops_hidden, _ = operator_visible_endpoints(
+                graph, sorted(_vis), _vis,
+            )
+        except Exception:  # noqa: BLE001, RUF100
+            return _vis, True
+        if _ops_hidden:
+            return _vis - set(_ops_hidden), False
+        return _vis, False
+
     def _read_points_listing_record(
         self, conn, cur, org_id: str, graph_id: str, *,
         kind: str | None, filters: dict, include_retracted: bool,
-        skip: int, limit: int, visible_ids,
+        skip: int, limit: int, visible_ids, include_operators: bool,
     ):
         """Record-served ``_paginated_query`` (``TORTOISE_RECORD_SERVE``)."""
         from . import record_serve
@@ -42492,7 +42537,7 @@ class TortoiseSDK:
             kind_concept_ids=kcids,
             filters=filters,
             include_retracted=include_retracted or "status" in filters,
-            include_operators=not bool(self._operator_scope_clauses(kind)),
+            include_operators=include_operators,
             offset=skip,
             limit=limit,
             cur=cur,
@@ -42532,7 +42577,6 @@ class TortoiseSDK:
         from .ep_visibility import (
             filter_visible_operator_rows,
             is_id_visible,
-            operator_visible_endpoints,
             resolve_visible_ids,
         )
         _vis = resolve_visible_ids()
@@ -42541,12 +42585,19 @@ class TortoiseSDK:
         for _fk in filters:
             from .security import validate_filter_key
             validate_filter_key(_fk)
+        _op_clauses = self._operator_scope_clauses(kind)
+        _effective_vis, _hide_operators = self._endpoint_visible_ids(
+            _vis, _op_clauses,
+        )
         _record_served, _record_page, _record_fallback = self._record_serve_skos_read(
             "_paginated_query",
             lambda conn, cur, org_id, graph_id: self._read_points_listing_record(
                 conn, cur, org_id, graph_id, kind=kind, filters=filters,
                 include_retracted=include_retracted, skip=skip, limit=limit,
-                visible_ids=_vis,
+                visible_ids=_effective_vis,
+                include_operators=(
+                    not bool(_op_clauses) and not _hide_operators
+                ),
             ),
         )
         if _record_served:
@@ -42554,31 +42605,20 @@ class TortoiseSDK:
             _ledger_record("Point", _rows_out, kind="lookup",
                            tenant_id=_sdk_read_tenant_id(self))
             _results = [
-                _drop_vector_props(r, visible_ids=_vis) for r in _rows_out
+                _drop_vector_props(r, visible_ids=_effective_vis)
+                for r in _rows_out
             ]
             if _vis is not None:
                 _results = [
                     r for r in _results
-                    if is_id_visible(r.get("id"), _vis)
+                    if is_id_visible(r.get("id"), _effective_vis)
                 ]
-                if any(
-                    isinstance(r, dict) and (r.get("is_operator") or r.get("op_type"))
-                    for r in _results
-                ):
-                    try:
-                        _vis_graph = self._get_proj().g
-                        _results = filter_visible_operator_rows(
-                            _vis_graph, _results, _vis,
-                        )
-                    except Exception:  # noqa: BLE001, RUF100 — fail closed
-                        _results = []
             return {
                 "results": _results,
                 "total": _total,
                 "hasMore": skip + limit < _total,
             }
         proj = self._get_proj()
-        _op_clauses = self._operator_scope_clauses(kind)
         clauses = list(_op_clauses)
         params: dict[str, Any] = {}
         # #1391: terminal-status exclusion — skipped when the caller explicitly
@@ -42618,38 +42658,19 @@ class TortoiseSDK:
             validate_filter_key(key)
             clauses.append(_property_filter_clause(key))
             params[key] = val
-        _effective_vis = _vis
         if _vis is not None:
             if len(_vis) == 0:
                 return {"results": [], "total": 0, "hasMore": False}
-            if not _op_clauses:
-                try:
-                    _op_probe = proj.g.ro_query(
-                        "MATCH (o:Point) "
-                        "WHERE o.id IN $ids "
-                        "  AND (o.is_operator = true OR o.op_type IS NOT NULL) "
-                        "RETURN o.id",
-                        params={"ids": sorted(_vis)},
-                    ).result_set
-                    _cand_ops = [
-                        str(r[0]) for r in (_op_probe or ()) if r and r[0]
-                    ]
-                    if _cand_ops:
-                        _ops_hidden, _ = operator_visible_endpoints(
-                            proj.g, _cand_ops, _vis,
-                        )
-                        if _ops_hidden:
-                            _effective_vis = _vis - _ops_hidden
-                except Exception:
-                    clauses.append(
-                        "(n.is_operator IS NULL OR n.is_operator = false) "
-                        "AND n.op_type IS NULL"
-                    )
-                if len(_effective_vis) == 0:
-                    if _record_fallback is not None:
-                        from .record_serve import note_fallback
-                        note_fallback(_record_fallback)
-                    return {"results": [], "total": 0, "hasMore": False}
+            if _hide_operators:
+                clauses.append(
+                    "(n.is_operator IS NULL OR n.is_operator = false) "
+                    "AND n.op_type IS NULL"
+                )
+            if len(_effective_vis) == 0:
+                if _record_fallback is not None:
+                    from .record_serve import note_fallback
+                    note_fallback(_record_fallback)
+                return {"results": [], "total": 0, "hasMore": False}
             _vis_param = "_ep_vis_ids"
             while _vis_param in params:
                 _vis_param += "_"
@@ -79308,7 +79329,7 @@ class TortoiseSDK:
             if not _ue_clock_cache:
                 _prev, _legacy, _ = self._mutation_clock_previous(id_val)
                 _ue_clock_cache.append(
-                    (_mint_monotonic_updated_at(_prev), _legacy))
+                    (self._mint_updated_at_for(_prev), _legacy))
             return _ue_clock_cache[0]
         # #16297 review 2/4 (TOCTOU): the reading-value guard reads the stored
         # Event here and the commit runs at the foot of this method — the window
@@ -96282,31 +96303,49 @@ def _mint_monotonic_updated_at(previous: str | list[str] | tuple[str, ...] | Non
         s for s in ([previous] if isinstance(previous, str) else list(previous or ()))
         if isinstance(s, str) and s.strip()
     ]
-    candidate_text = now or _now_iso()
-    candidate_dt = _parse(candidate_text)
-    if candidate_dt is None:
-        candidate_dt = _parse(_now_iso())
-        assert candidate_dt is not None
-    base_dt = None
-    style_prev = None
+    parsed: list[tuple[str, datetime, datetime]] = []
     for s in stamps:
         dt = _parse(s)
         if dt is None:
             continue
+        parsed.append((s.strip(), dt, dt.replace(tzinfo=None)))
+
+    candidate_dt = _parse(now or _now_iso())
+    if candidate_dt is None:
+        candidate_dt = _parse(_now_iso())
+        assert candidate_dt is not None
+
+    base_dt = None
+    style_prev = None
+    wall_bound = None
+    for raw, dt, wall in parsed:
         if base_dt is None or dt > base_dt:
             base_dt = dt
-            style_prev = s.strip()
+            style_prev = raw
+        if wall_bound is None or wall > wall_bound:
+            wall_bound = wall
+
+    is_z = bool(style_prev) and style_prev[-1] in ("Z", "z")
+    style_dt = _parse(style_prev) if style_prev is not None else None
+    render_tz = UTC if (style_prev is None or is_z) else (
+        style_dt.tzinfo if style_dt else UTC)
+
     if base_dt is not None and candidate_dt <= base_dt:
         candidate_dt = base_dt + timedelta(seconds=1)
 
+    if wall_bound is not None:
+        candidate_wall = candidate_dt.astimezone(render_tz).replace(tzinfo=None)
+        if candidate_wall <= wall_bound:
+            # Rendering in a fixed offset makes ISO text order follow wall time;
+            # one whole second past every written wall time clears the textual
+            # bound even when the prior stamp used a different offset.
+            needed = (wall_bound + timedelta(seconds=1)).replace(tzinfo=render_tz)
+            needed_utc = needed.astimezone(UTC)
+            if needed_utc > candidate_dt:
+                candidate_dt = needed_utc
+
     def _render(dt):
-        if style_prev is None:
-            return dt.astimezone(UTC).isoformat()
-        style_dt = _parse(style_prev)
-        style = style_prev
-        is_z = style.endswith("Z") or style.endswith("z")
-        tz = UTC if is_z else (style_dt.tzinfo if style_dt else UTC)
-        rendered_dt = dt.astimezone(tz)
+        rendered_dt = dt.astimezone(render_tz)
         spec = "microseconds" if rendered_dt.microsecond else "seconds"
         text = rendered_dt.isoformat(timespec=spec)
         if is_z and text.endswith("+00:00"):
@@ -96314,19 +96353,45 @@ def _mint_monotonic_updated_at(previous: str | list[str] | tuple[str, ...] | Non
         return text
 
     candidate = _render(candidate_dt)
-    # Bump by whole seconds until the rendered text (and parsed instant) is
-    # strictly after EVERY previous stamp.
-    for _ in range(10000):
-        parsed_ok = all(
-            (_parse(s) is None or candidate_dt > _parse(s))
-            for s in stamps
+    chrono_ok = all(candidate_dt > dt for _, dt, _ in parsed)
+    text_ok = all(candidate > raw for raw, _, _ in parsed)
+    if not (chrono_ok and text_ok):
+        raise ValueError(
+            "minted updatedAt failed the monotonic bound: "
+            f"candidate={candidate!r} against {stamps!r}"
         )
-        text_ok = all(candidate > s for s in stamps)
-        if parsed_ok and text_ok:
-            return candidate
-        candidate_dt = candidate_dt + timedelta(seconds=1)
-        candidate = _render(candidate_dt)
     return candidate
+
+
+_updated_at_watermark_guard = threading.Lock()
+_updated_at_watermarks: dict[str, str] = {}
+
+
+def _mint_graph_monotonic_updated_at(
+    scope: str,
+    previous: str | list[str] | tuple[str, ...] | None = None,
+    *,
+    now: str | None = None,
+) -> str:
+    """Mint an ``updatedAt`` strictly above every stamp in the graph/tenant.
+
+    ``GET /v1/talking-points`` publishes the portfolio maximum as its cursor
+    and drops smaller timestamps, so a later mutation on ANY point in the graph
+    must sort strictly above that cursor. The per-graph water mark is advanced
+    under one lock rather than re-read from every row on each write.
+    """
+    with _updated_at_watermark_guard:
+        stamps: list[str] = []
+        if isinstance(previous, str):
+            stamps.append(previous)
+        elif previous:
+            stamps.extend(previous)
+        watermark = _updated_at_watermarks.get(scope)
+        if watermark is not None:
+            stamps.append(watermark)
+        minted = _mint_monotonic_updated_at(stamps, now=now)
+        _updated_at_watermarks[scope] = minted
+        return minted
 
 
 def _bump_instant(value: str) -> str:

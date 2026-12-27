@@ -569,6 +569,7 @@ def read_talking_points(
                 expanded_kinds=[MARKETING_TALKING_POINT_KIND],
                 include_retracted=True,
                 include_operators=False,
+                include_legacy_kind=True,
                 offset=0,
                 limit=None,
                 cur=cur,
