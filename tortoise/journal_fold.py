@@ -256,6 +256,7 @@ class JournalFoldState:
     point_succ: dict[str, str] = field(default_factory=dict)
     supersede_last: dict[str, tuple[int, dict]] = field(default_factory=dict)
     last_deleted_typed: dict[tuple[str, str], int] = field(default_factory=dict)
+    last_deleted_label_ids: dict[tuple[str, str], int] = field(default_factory=dict)
     last_deleted_raw: dict[str, int] = field(default_factory=dict)
     ever_registered_ids: set[str] = field(default_factory=set)
     ever_deleted_ids: set[str] = field(default_factory=set)
@@ -489,6 +490,11 @@ class JournalFoldState:
         if cur_seq >= 0:
             for tkey in drop_typed:
                 self.last_deleted_typed[tkey] = cur_seq
+            if pinned_label is not None:
+                self.last_deleted_label_ids[(pinned_label, nid)] = cur_seq
+            else:
+                for blbl in ALLOWED_EDGE_LABELS:
+                    self.last_deleted_label_ids[(blbl, nid)] = cur_seq
             # A resolved delete tombstones the dropped storage key(s) only:
             # the raw id may be another node's storage key (an Event's eventId
             # vs a surviving Event's canonical key), and fanning the raw id out
@@ -718,6 +724,13 @@ class JournalFoldState:
         self, ev_seq: int, tkey: tuple[str, str], raw_id: str,
         lbl_hint: str | None, *, allow_raw: bool,
     ) -> bool:
+        id_val, _al = self.indexed_tokens.get(tkey, (None, None))
+        _tokens = {raw_id}
+        if isinstance(id_val, str) and id_val:
+            _tokens.add(id_val)
+        for _tok in _tokens:
+            if ev_seq < self.last_deleted_label_ids.get((tkey[0], _tok), -1):
+                return True
         return (
             ev_seq < self.last_deleted_typed.get(tkey, -1)
             or self._absent_between_incarnations(ev_seq, tkey)
@@ -778,13 +791,20 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
         eid = src_ev.get("id")
         ev_id = src_ev.get("eventId")
         id_val = eid if isinstance(eid, str) and eid else (ev_id if isinstance(ev_id, str) and ev_id else None)
+        ckey = None
+        prev_al = None
+        if id_val is not None:
+            hits = state.live_id.get(("Event", id_val))
+            if hits and len(hits) == 1:
+                tk = next(iter(hits))
+                ckey = tk[1]
+                prev = state.live_tokens.get(tk)
+                prev_al = prev[1] if prev else None
+        if ev_id is None and prev_al:
+            ev_id = prev_al
         al_val = ev_id if isinstance(ev_id, str) and ev_id else id_val
         if id_val is not None or al_val is not None:
-            ckey = al_val or id_val
-            if id_val is not None:
-                hits = state.live_id.get(("Event", id_val))
-                if hits and len(hits) == 1:
-                    ckey = next(iter(hits))[1]
+            ckey = ckey or al_val or id_val
             state._set_live(("Event", ckey), id_val, al_val)
     elif etype in ("DocumentCreated", "SourceCreated"):
         raw_id = ev.get("id") if isinstance(ev.get("id"), str) and ev.get("id") else None
@@ -1050,15 +1070,20 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
         src_ev = (ev.get("event")
                   if isinstance(ev.get("event"), dict) else ev)
         eid = src_ev.get("id") or src_ev.get("eventId")
-        ev_id = src_ev.get("eventId") or eid
+        ev_id = src_ev.get("eventId")
+        existing_key = None
+        if isinstance(eid, str) and eid:
+            id_hits = state.by_label_id.get(("Event", eid))
+            if id_hits and len(id_hits) == 1:
+                existing_key = next(iter(id_hits))[1]
+        if ev_id is None and existing_key is not None:
+            _prev = state.typed_nodes.get(("Event", existing_key)) or {}
+            ev_id = _prev.get("eventId") or existing_key
+        if ev_id is None:
+            ev_id = eid
         if isinstance(eid, str) or isinstance(ev_id, str):
-            canonical = ev_id if isinstance(ev_id, str) else eid
-            if isinstance(eid, str) and eid:
-                id_hits = state.by_label_id.get(("Event", eid))
-                if id_hits and len(id_hits) == 1:
-                    existing_key = next(iter(id_hits))[1]
-                    if canonical not in state.typed_nodes:
-                        canonical = existing_key
+            canonical = existing_key if existing_key is not None else (
+                ev_id if isinstance(ev_id, str) else eid)
             props = {k: v for k, v in src_ev.items() if k not in envelope}
             props["id"] = eid or canonical
             props["eventId"] = ev_id or canonical
@@ -1069,6 +1094,8 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
         sid = ev.get("id") or ev.get("url")
         if isinstance(sid, str) and sid:
             props = {k: v for k, v in ev.items() if k not in envelope}
+            if "documentKind" not in props and "document_kind" in props:
+                props["documentKind"] = props["document_kind"]
             props.setdefault("id", sid)
             state._merge_node(
                 sid, "Source", props,
@@ -1535,12 +1562,38 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                     tgt_hit = None
                 _mint_hit = None
                 if (tgt_hit is None and rel_str == "aboutSubject"
-                        and isinstance(tgt, str) and tgt):
-                    _mint_hit = ("Subject", tgt)
+                        and isinstance(tgt, str) and _writable_id_value(tgt)):
+                    _name_hits = [
+                        (lbl, k)
+                        for (lbl, k), pr in state.typed_nodes.items()
+                        if lbl == "Subject" and pr.get("name") == tgt
+                    ]
+                    if not _name_hits:
+                        _mint_hit = ("Subject", tgt)
                 elif (tgt_hit is None and rel_str == "extractedFrom"
-                      and isinstance(tgt, str) and tgt):
-                    from .source_identity import deterministic_source_id
-                    _mint_hit = ("Source", deterministic_source_id(tgt))
+                      and isinstance(tgt, str) and tgt.strip()
+                      and _writable_id_value(tgt)):
+                    from .source_identity import (
+                        deterministic_source_id,
+                        normalize_source_url,
+                    )
+                    _canon = normalize_source_url(tgt)
+                    _src_hits = []
+                    for (lbl, k), pr in state.typed_nodes.items():
+                        if lbl != "Source":
+                            continue
+                        _u = pr.get("url")
+                        _cu = pr.get("canonicalUrl")
+                        if ((isinstance(_u, str)
+                             and normalize_source_url(_u) == _canon)
+                                or (isinstance(_cu, str)
+                                    and normalize_source_url(_cu) == _canon)):
+                            _src_hits.append((lbl, k))
+                    if len(_src_hits) == 1:
+                        _mint_hit = _src_hits[0]
+                    elif not _src_hits:
+                        _mint_hit = (
+                            "Source", deterministic_source_id(tgt))
                 _edge_tgt = tgt_hit if tgt_hit is not None else _mint_hit
                 if not _is_terminal_point(src):
                     continue

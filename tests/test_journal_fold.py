@@ -489,3 +489,92 @@ def test_event_reregistration_same_id_omitted_event_id_merges():
     assert len(event_keys) == 1
     assert state.typed_nodes[event_keys[0]]["summary"] == "B"
     assert any(e["rel"] == "ownedBy" for e in state.edges.values())
+
+
+def test_document_created_snake_document_kind_keeps_about_document_edge():
+    state = fold_events([
+        _pt("a"), _pt("c"),
+        {"type": "DocumentCreated", "id": "doc1", "url": "https://doc",
+         "title": "D", "document_kind": "report"},
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "doc1",
+         "target_label": "Source", "edge_type": "aboutDocument"},
+    ])
+    assert any(
+        e["rel"] == "aboutDocument" and e["src"] == "c"
+        and e["tgt"] == "doc1" and e["tgt_label"] == "Source"
+        for e in state.edges.values()
+    )
+
+
+def test_structural_mint_respects_ambiguity_and_unwritable_targets():
+    base = [_pt("a"), _pt("c"),
+            {"type": "PointSuperseded", "id": "a", "new_id": "c"}]
+    ambiguous = fold_events([
+        {"type": "SubjectAdded", "id": "s1", "name": "Same",
+         "subjectKind": "naturalPerson"},
+        {"type": "SubjectAdded", "id": "s2", "name": "Same",
+         "subjectKind": "naturalPerson"},
+        *base,
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "Same",
+         "target_label": "Subject", "edge_type": "aboutSubject"},
+    ])
+    assert all(e["rel"] != "aboutSubject" for e in ambiguous.edges.values())
+    blank = fold_events([
+        *base,
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "   ",
+         "target_label": "Source", "edge_type": "extractedFrom"},
+    ])
+    assert all(e["rel"] != "extractedFrom" for e in blank.edges.values())
+    canonical = fold_events([
+        {"type": "SourceCreated", "id": "src_1",
+         "url": "https://example.com/a/b", "title": "S"},
+        *base,
+        {"type": "DirectEdgeRepoint", "src": "a",
+         "tgt": "https://example.com/a/b/", "target_label": "Source",
+         "edge_type": "extractedFrom"},
+    ])
+    assert any(e["rel"] == "extractedFrom" and e["tgt"] == "src_1"
+               for e in canonical.edges.values())
+
+
+def test_event_omitted_event_id_preserves_alias_and_storage_key():
+    state = fold_events([
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventKind": "decision", "summary": "B"}},
+        _pt("b"),
+        {"type": "DirectEdgeCreated", "src": "shared", "tgt": "b",
+         "source_label": "Event", "target_label": "Point",
+         "edge_type": "ownedBy"},
+    ])
+    assert len([k for k in state.typed_nodes if k[0] == "Event"]) == 1
+    assert ("Event", "shared") in state.typed_nodes
+    assert any(e["rel"] == "ownedBy" for e in state.edges.values())
+
+
+def test_event_hard_delete_tombstone_suppresses_pre_delete_edge_after_recreate():
+    state = fold_events([
+        _pt("b"),
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "DirectEdgeCreated", "src": "e1", "tgt": "b",
+         "source_label": "Event", "target_label": "Point",
+         "edge_type": "ownedBy"},
+        {"type": "EntityMutated", "op": "delete", "label": "Event",
+         "id": "e1"},
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "newkey", "eventKind": "decision",
+            "summary": "B"}},
+        {"type": "DirectEdgeRepoint", "src": "e1", "tgt": "b",
+         "source_label": "Event", "target_label": "Point",
+         "edge_type": "IMPL"},
+    ])
+    edges = {(e["rel"], e["src"], e["tgt"]) for e in state.edges.values()}
+    assert all(rel != "ownedBy" for rel, _s, _t in edges)
+    assert ("IMPL", "newkey", "b") in edges
+    assert all(not (op.kind == "create" and op.payload["rel"] == "ownedBy")
+               for op in state.direct_edge_ops)
