@@ -1166,8 +1166,13 @@ def _ask(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
+    escalate_text: str | None = None,
 ) -> tuple[str | None, str, dict]:
     """One closed decision, in ``#14398``'s order — ``(answer, rung, stats)``.
+
+    ``escalate_text`` lets a caller hand the escalate rung a different rendering
+    of the same item than the decider gets — the IMPL leg budgets its pair for
+    the seam's ``ITEM_MAX`` while the escalate chat model has no such cap.
 
     The rungs, and the reason the order is this one:
 
@@ -1313,7 +1318,9 @@ def _ask(
         stats = {}
     if escalate is not None:
         try:
-            answer = escalate(item_id, text, offered)
+            answer = escalate(item_id,
+                              text if escalate_text is None else escalate_text,
+                              offered)
         except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
             stats = {**stats, "escalation_error": type(exc).__name__}
             answer = None
@@ -5740,14 +5747,27 @@ def _dispatch_impl(
                 continue
             pairs += 1
             offered = ["supports", NONE]
+            pair_text, pair_truncated = _impl_pair_text(
+                a.get("content"), b.get("content"))
+            impl_extra: dict = {"similarity": round(sim, 3)}
             answer, rung, choice = _ask(
                 # ⛔ The id must identify the QUESTION: `b` is `points[j]`, not
                 # `points[i+1]` (the inner loop skips), so the old
                 # `f"impl:{i}->{i+1}"` named (0,1) for both (0,1) and (0,2) and a
                 # decider answering by id answered both.
-                f"impl:{i}->{j}",
-                f"A: {a.get('content')}\nB: {b.get('content')}",
-                offered, decider=decider, escalate=escalate)
+                f"impl:{i}->{j}", pair_text,
+                offered, decider=decider, escalate=escalate,
+                escalate_text=_impl_pair_full(
+                    a.get("content"), b.get("content")))
+            # Disclose truncation only when the seam actually read the cut pair:
+            # the escalate rung is handed the unbudgeted pair, so a verdict from
+            # it (or a held decision where no decider ran) was never cut.
+            trunc_note = ""
+            if pair_truncated and decider is not None and rung != "escalated":
+                impl_extra["truncated"] = True
+                stats["impl_pairs_truncated"] = (
+                    int(stats.get("impl_pairs_truncated") or 0) + 1)
+                trunc_note = "; pair truncated to fit the choice budget"
             if answer != "supports":
                 stats["held"] += 1
                 out.append(Connection(
@@ -5755,8 +5775,9 @@ def _dispatch_impl(
                     dst=str(b.get("content")), predicate="IMPL", band="held",
                     rung=rung,
                     evidence=("the entailment check returned "
-                              f"{answer or 'no answer'} (similarity {sim:.2f})"),
-                    choice=choice, extra={"similarity": round(sim, 3)}))
+                              f"{answer or 'no answer'} (similarity "
+                              f"{sim:.2f}){trunc_note}"),
+                    choice=choice, extra=impl_extra))
                 continue
             out.append(Connection(
                 family=FAMILY_IMPL, src=str(a.get("content")),
@@ -5764,9 +5785,8 @@ def _dispatch_impl(
                 rung=rung,
                 evidence=(f"entailment confirmed by the {rung} rung; same "
                           f"subject {sorted(shared_subject)}; similarity "
-                          f"{sim:.2f}"),
-                choice=choice, extra={"similarity": round(sim, 3),
-                                      "op_type": "IMPL"}))
+                          f"{sim:.2f}{trunc_note}"),
+                choice=choice, extra={**impl_extra, "op_type": "IMPL"}))
     return out
 
 
@@ -6939,15 +6959,61 @@ def _ordered_identity(text: object) -> str:
 def _one_line(value: Any) -> str:
     """Collapse ALL whitespace in one statement to single spaces.
 
-    ⛔ The A/B pair is joined with a newline and :func:`_nli_text` re-splits on it,
-    so a statement whose own text contains a line starting ``B: `` makes the
-    delimiter ambiguous — the split then lands INSIDE a statement (in A for a
-    first-anchor, in B for a last-anchor) and the judge is asked about a wrong
-    boundary. Flattening each side at the point the pair is built leaves exactly
-    one ``\\nB: `` in the text, which is the delimiter. Both sides are flattened
-    for the judge anyway, so nothing is lost.
+    ⛔ The NLI pair is joined with a newline and the seam splits it back on that
+    anchor, so a statement whose own text contains a line starting ``B: `` makes
+    the delimiter ambiguous — the split then lands INSIDE a statement and the
+    judge is asked about a wrong boundary. Flattening each side at the join
+    leaves exactly one ``\nB: `` in the text. Both sides are flattened for the
+    judge anyway, so nothing is lost. The IMPL join (:func:`_impl_pair_full`)
+    flattens the same way, ahead of the seam's own flatten of the whole pair.
     """
     return " ".join(str(value or "").split())
+
+
+def _impl_pair_full(a_value: Any, b_value: Any) -> str:
+    """Flatten both statements into the single ``A: …\nB: …`` pair, unbudgeted.
+
+    This is what the escalate rung reads: its chat model has no seam cap, so
+    budgeting here would shrink what the judge sees on that rung (#16099 review).
+    """
+    return f"A: {_one_line(a_value)}\nB: {_one_line(b_value)}"
+
+
+def _impl_pair_text(a_value: Any, b_value: Any) -> tuple[str, bool]:
+    """The IMPL pair budgeted to the seam's ``ITEM_MAX``.
+
+    ``classify_tail`` flattens each item at ``ITEM_MAX`` and truncates from the
+    right, so a long Statement A dropped Statement B entirely and the judge was
+    asked whether A entailed a B it never saw. Split the budget before
+    truncating: reserve a fair half for each side and lend any unused slack from
+    the shorter statement to the longer one, mirroring the NLI leg's budget
+    (:func:`s2_decision_seam._nli_text`). Returns ``(text, truncated)``;
+    ``text`` is at most ``ITEM_MAX``, so the seam cannot drop a side again.
+    """
+    from .s2_decision_seam import ITEM_MAX
+
+    a_flat = _one_line(a_value)
+    b_flat = _one_line(b_value)
+    prefix_a, prefix_b = "A: ", "\nB: "
+    full = f"{prefix_a}{a_flat}{prefix_b}{b_flat}"
+    if len(full) <= ITEM_MAX:
+        return full, False
+    avail = max(0, ITEM_MAX - len(prefix_a) - len(prefix_b))
+    half = avail // 2
+    if len(a_flat) <= half:
+        cap_a = len(a_flat)
+        cap_b = avail - cap_a
+    elif len(b_flat) <= avail - half:
+        cap_b = len(b_flat)
+        cap_a = avail - cap_b
+    else:
+        cap_a = half
+        cap_b = avail - cap_a
+    return (
+        f"{prefix_a}{a_flat[:cap_a].rstrip()}"
+        f"{prefix_b}{b_flat[:cap_b].rstrip()}",
+        True,
+    )
 
 
 def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
@@ -7713,6 +7779,7 @@ def dispatch_connections(
         "held": 0,
         "restatement": 0,
         "truncated": 0,
+        "impl_pairs_truncated": 0,
         "cost_usd": 0.0,
         "bands": {family: {"band": 0, "band_reuse": 0, "choice": 0, "held": 0,
                            "escalated": 0} for family in DECISION_TYPES},
