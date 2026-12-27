@@ -16829,12 +16829,13 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
                 out.append(eid)
             continue
         # Fail closed on any query token that occurs only in hidden alias text
-        # (including non-Latin tokens mixed with ASCII); a visible occurrence
-        # is an authorized match.
-        if any(
-            t in full_alias_text and t not in visible_text
-            for t in tokens
-        ):
+        # (including non-Latin tokens mixed with ASCII). Compare TOKENS, not
+        # substrings: a hidden alias token that is a substring of a visible word
+        # (e.g. "nation" inside "international") must not authorize a hit.
+        visible_tokens = set(_re.findall(r"[^\W_]+", visible_text, flags=_re.UNICODE))
+        full_tokens = set(_re.findall(r"[^\W_]+", full_alias_text, flags=_re.UNICODE))
+        hidden_tokens = full_tokens - visible_tokens
+        if any(t in hidden_tokens for t in tokens):
             continue
         out.append(eid)
     return out

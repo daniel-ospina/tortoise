@@ -1999,19 +1999,29 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     }
     for alias in added_aliases:
         _ak = alias_key(alias)
-        if _ak in _existing_alias_sources or _ak in _candidate_alias_sources:
+        if (_ak in _existing_alias_sources or _ak in _candidate_alias_sources
+                or _ak in pre_alias_keys):
             continue
         if _ak in _candidate_alias_keys:
             continue
         alias_updates[alias] = candidate_scope_ids
     ext_updates: dict[tuple[str, str], list[str]] = {}
+    for rec in added_external_ids:
+        _provider, _ext_id = rec.get("provider"), rec.get("id")
+        if not isinstance(_provider, str) or not isinstance(_ext_id, str):
+            continue
+        _ek = (_provider.strip().lower(), _ext_id.strip())
+        if _ek in survivor_ext_keys or _ek in _candidate_ext_sources:
+            continue
+        ext_updates[(_provider, _ext_id)] = candidate_scope_ids
     survivor_alias_sources = merge_alias_source_map(
         survivor_alias_sources_raw, alias_updates)
     # Carry candidate-entry provenance for entries the candidate contributes.
     _kept_alias_keys = {alias_key(a) for a in alias_list if isinstance(a, str)}
     for rec in parse_alias_sources(candidate_alias_sources_raw):
         _ak = alias_key(rec.get("alias"))
-        if _ak in _kept_alias_keys and _ak not in _existing_alias_sources:
+        if (_ak in _kept_alias_keys and _ak not in _existing_alias_sources
+                and _ak not in pre_alias_keys):
             survivor_alias_sources = merge_alias_source_map(
                 survivor_alias_sources, {rec["alias"]: rec["sources"]})
     survivor_external_sources = merge_external_id_source_map(
@@ -2022,7 +2032,8 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     }
     for rec in parse_external_id_sources(candidate_external_sources_raw):
         _rk = (str(rec.get("provider")).strip().lower(), str(rec.get("id")).strip())
-        if _rk not in _existing_ext_records:
+        if (_rk not in _existing_ext_records
+                and _rk not in survivor_ext_keys):
             survivor_external_sources = merge_external_id_source_map(
                 survivor_external_sources, {(rec["provider"], rec["id"]): rec["sources"]})
     repointed_edges = (

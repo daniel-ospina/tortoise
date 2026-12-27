@@ -1927,3 +1927,121 @@ def test_17495_round9_target_errors_snake_refs_and_rehold(mixed_env, tmp_path):
         "total"] == 0
     assert len(store.pending()) == 1
 
+
+def test_17495_round10_merge_provenance_and_search_tokens(mixed_env):
+    """Round-10: survivor provenance not overwritten; alias token membership."""
+    from tortoise.entity_resolver import apply_entity_merge
+    from tortoise.sdk import _filter_scoped_entity_search_ids
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── Candidate provenance must not expose a pre-existing unprovenced
+    #    survivor alias/externalId ──
+    pub_url = "https://public.example.test/round10-17495"
+    sdk.register_source(
+        pub_url, "document", title="Public round10 source",
+        tier="T2", sourceDate=_days_ago(2),
+    )
+    pub_ids = _source_identities(sdk, pub_url)
+    hidden_alias = "R10 Hidden Survivor Share"
+    hidden_ext = "R10-HIDDEN-EXT"
+    survivor_id = "obj-r10-hidden-survivor-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name='R10 Survivor 17495', "
+        "n.canonical_name='r10 survivor 17495', "
+        "n.objectKind='core:company', n.status='live', "
+        "n.aliases=[$alias], n.externalIds=$ext, "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {
+            "id": survivor_id, "alias": hidden_alias,
+            "ext": json.dumps([{"provider": "crm", "id": hidden_ext}]),
+        },
+    )
+    _link_source_to_entity(sdk, pub_url, survivor_id)
+    candidate = sdk.create_entity(
+        "object", "R10 Visible Candidate 17495", objectKind="core:company",
+        aliases=[hidden_alias],
+        externalIds=[{"provider": "crm", "id": hidden_ext}],
+    )["node"]
+    candidate_id = str(candidate["id"])
+    _link_source_to_entity(sdk, pub_url, candidate_id)
+    vis_merge = frozenset({survivor_id, candidate_id} | pub_ids)
+    with ep_visibility_scope(vis_merge):
+        apply_entity_merge(
+            sdk, candidate_id, survivor_id, method="exact", similarity=1.0,
+        )
+        ent = sdk.get_entity(survivor_id)
+        assert hidden_alias not in ent.get("aliases", [])
+        assert hidden_ext not in json.dumps(ent)
+    raw_survivor = _raw_props(sdk, "Object", survivor_id)
+    alias_map = {
+        rec["alias"]: rec["sources"]
+        for rec in json.loads(raw_survivor.get("aliasSources", "[]") or "[]")
+    }
+    assert hidden_alias not in alias_map
+    ext_map = {
+        rec["id"]: rec["sources"]
+        for rec in json.loads(raw_survivor.get("externalIdSources", "[]") or "[]")
+    }
+    assert hidden_ext not in ext_map
+
+    # A genuinely new candidate externalId with absent candidate provenance is
+    # attributed to the candidate scope (not over-hidden).
+    new_ext = "R10-NEW-EXT"
+    cand2 = sdk.create_entity(
+        "object", "R10 Ext Candidate 17495", objectKind="core:company",
+        externalIds=[{"provider": "crm", "id": new_ext}],
+    )["node"]
+    cand2_id = str(cand2["id"])
+    _link_source_to_entity(sdk, pub_url, cand2_id)
+    _graph_query(
+        g,
+        "MATCH (n:Object {id:$id}) SET n.externalIdSources = NULL",
+        {"id": cand2_id},
+    )
+    surv2 = sdk.create_entity(
+        "object", "R10 Ext Survivor 17495", objectKind="core:company",
+    )["node"]
+    surv2_id = str(surv2["id"])
+    _link_source_to_entity(sdk, pub_url, surv2_id)
+    apply_entity_merge(
+        sdk, cand2_id, surv2_id, method="exact", similarity=1.0,
+    )
+    raw_surv2 = _raw_props(sdk, "Object", surv2_id)
+    _ext_map2 = {
+        rec["id"]: set(rec.get("sources") or [])
+        for rec in json.loads(raw_surv2.get("externalIdSources", "[]") or "[]")
+    }
+    assert cand2_id in _ext_map2.get(new_ext, set())
+    with ep_visibility_scope(frozenset({surv2_id, cand2_id} | pub_ids)):
+        assert new_ext in json.dumps(
+            sdk.get_entity(surv2_id), default=str,
+        )
+
+    # ── Search filter compares tokens, not substrings ──
+    visible_search = sdk.create_entity(
+        "object", "Acme International R10", objectKind="core:company",
+    )["node"]
+    visible_search_id = str(visible_search["id"])
+    hidden_search = sdk.create_entity(
+        "object", "R10 Hidden Alias Owner", objectKind="core:company",
+        aliases=["nation"],
+    )["node"]
+    hidden_search_id = str(hidden_search["id"])
+    apply_entity_merge(
+        sdk, hidden_search_id, visible_search_id,
+        method="exact", similarity=1.0,
+    )
+    with ep_visibility_scope(frozenset({visible_search_id})):
+        assert _filter_scoped_entity_search_ids(
+            g, "Object", [visible_search_id], "nation",
+            frozenset({visible_search_id}),
+        ) == []
+        assert _filter_scoped_entity_search_ids(
+            g, "Object", [visible_search_id], "acme international",
+            frozenset({visible_search_id}),
+        ) == [visible_search_id]
+
