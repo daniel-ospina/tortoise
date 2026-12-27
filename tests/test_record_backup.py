@@ -3229,3 +3229,27 @@ def test_record_backup_workflow_does_not_require_sudo():
             if not line.lstrip().startswith("#")
         )
         assert "sudo" not in script, step.get("name")
+
+
+def test_record_backup_drill_tunes_postgres_and_defers_hnsw_indexes():
+    """#11193: bulk COPY must finish inside timeout without incremental HNSW builds."""
+    import yaml
+
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "record-backup.yml"
+    data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    job = data["jobs"]["record-backup"]
+    assert job["timeout-minutes"] >= 90, job["timeout-minutes"]
+    drill = next(
+        st for st in job["steps"]
+        if "disposable PostgreSQL 17 restore drill" in st.get("name", "")
+    )
+    script = drill["run"]
+    for flag in ("--shm-size=2g", "shared_buffers=2GB", "synchronous_commit=off"):
+        assert flag in script, flag
+    idx_save = script.index("pg_get_indexdef")
+    idx_drop = script.index("DROP INDEX")
+    idx_restore = script.index("python -m tortoise record-backup --reset-scratch")
+    idx_rebuild = script.index("psql -U postgres -d record_drill -v ON_ERROR_STOP=1 -q < \"$HNSW_RESTORE_SQL\"")
+    assert idx_save < idx_drop < idx_restore < idx_rebuild, (
+        idx_save, idx_drop, idx_restore, idx_rebuild
+    )

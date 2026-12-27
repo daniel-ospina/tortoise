@@ -29,7 +29,7 @@ jobs:
     # GitHub-hosted Azure ubuntu-latest lacks outbound IPv6 (#11193). This
     # workflow is workflow_dispatch-only (no fork-PR surface).
     runs-on: [self-hosted, self-hosted-x64]
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -167,6 +167,7 @@ jobs:
           set -euo pipefail
           # Workdir under RUNNER_TEMP so the container can see the dump even when
           # the self-hosted runner has a private /tmp (PrivateTmp=yes, #15267).
+          trap 'rm -rf "$RUNNER_TEMP/record-backup-work" 2>/dev/null || true' EXIT
           mkdir -p "$RUNNER_TEMP/record-backup-work"
           python -m tortoise record-backup --workdir "$RUNNER_TEMP/record-backup-work"
 
@@ -183,16 +184,31 @@ jobs:
           set -euo pipefail
           CID="record-drill-pg17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           PG_PW="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+          HNSW_RESTORE_SQL="$RUNNER_TEMP/record-drill-hnsw-indexes.sql"
           cleanup() {
             docker rm -f "$CID" >/dev/null 2>&1 || true
+            rm -rf "$RUNNER_TEMP/record-backup-work" "$HNSW_RESTORE_SQL" 2>/dev/null || true
           }
           trap cleanup EXIT
 
+          # Disposable drill target tuned for bulk COPY + post-load HNSW builds
+          # (no durability needed for a throwaway scratch container).
           docker run -d --name "$CID" \
+            --shm-size=2g \
             -e "POSTGRES_PASSWORD=$PG_PW" \
             -e "POSTGRES_DB=record_drill" \
             -p "127.0.0.1::5432" \
-            pgvector/pgvector:pg17 >/dev/null
+            pgvector/pgvector:pg17 \
+            -c shared_buffers=2GB \
+            -c maintenance_work_mem=1GB \
+            -c work_mem=64MB \
+            -c max_wal_size=8GB \
+            -c checkpoint_timeout=30min \
+            -c synchronous_commit=off \
+            -c fsync=off \
+            -c full_page_writes=off \
+            -c autovacuum=off \
+            -c max_parallel_maintenance_workers=4 >/dev/null
 
           PORT="$(docker port "$CID" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
           for _ in $(seq 1 60); do
@@ -251,5 +267,42 @@ jobs:
                   sys.exit(1)
           PY
 
+          # Defer HNSW vector index maintenance until after bulk COPY; all PK,
+          # unique, FK, check constraints, and triggers stay active during restore.
+          docker exec "$CID" psql -U postgres -d record_drill -Atq -c "
+            SELECT pg_get_indexdef(i.indexrelid) || ';'
+            FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_am am ON am.oid = c.relam
+            WHERE n.nspname = 'public' AND am.amname = 'hnsw'
+            ORDER BY c.relname;
+          " > "$HNSW_RESTORE_SQL"
+          HNSW_COUNT="$(wc -l < "$HNSW_RESTORE_SQL" | tr -d ' ')"
+          echo "Deferring ${HNSW_COUNT} HNSW index(es) until after pg_restore bulk load"
+          test "$HNSW_COUNT" -ge 1
+          DROP_SQL="$(docker exec "$CID" psql -U postgres -d record_drill -Atq -c "
+            SELECT 'DROP INDEX public.' || quote_ident(c.relname) || ';'
+            FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_am am ON am.oid = c.relam
+            WHERE n.nspname = 'public' AND am.amname = 'hnsw'
+            ORDER BY c.relname;
+          ")"
+          printf "%s\n" "$DROP_SQL" | docker exec -i "$CID" psql -U postgres -d record_drill -v ON_ERROR_STOP=1 -q
+
           mkdir -p "$RUNNER_TEMP/record-backup-work"
           python -m tortoise record-backup --reset-scratch --workdir "$RUNNER_TEMP/record-backup-work"
+
+          docker exec -i "$CID" psql -U postgres -d record_drill -v ON_ERROR_STOP=1 -q < "$HNSW_RESTORE_SQL"
+          HNSW_VALID="$(docker exec "$CID" psql -U postgres -d record_drill -Atq -c "
+            SELECT count(*) || ',' || count(*) FILTER (WHERE i.indisvalid)
+            FROM pg_index i
+            JOIN pg_class c ON c.oid = i.indexrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_am am ON am.oid = c.relam
+            WHERE n.nspname = 'public' AND am.amname = 'hnsw';
+          ")"
+          echo "Rebuilt HNSW indexes (total,valid): ${HNSW_VALID}"
+          test "$HNSW_VALID" = "${HNSW_COUNT},${HNSW_COUNT}"
