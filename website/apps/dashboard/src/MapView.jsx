@@ -12,6 +12,7 @@ import {
   GoalCascadeMap,
   HistoryDrawer,
   MapFocusBar,
+  PeopleGoalsGraph,
   ProjectionStatusBanner,
   WorkCascadeView,
   WorkTimelineView,
@@ -35,6 +36,7 @@ function isStructuredDecision(d) {
 function modeForInitialRoute(route) {
   const norm = normalizeMapKind(route?.kind)
   if (norm === 'spine') return 'spine'
+  if (norm === 'people') return 'people'
   if (norm === 'decisions') return 'decision'
   if (norm === 'work') return 'work'
   if (norm === 'data-model') return 'model'
@@ -101,6 +103,7 @@ function targetKey(
   neighborFilterKey,
   includeLoggedNotes,
   routeQueryKey,
+  personId = '',
 ) {
   return [
     orgId || '',
@@ -119,6 +122,7 @@ function targetKey(
     neighborFilterKey || '',
     includeLoggedNotes ? '1' : '0',
     routeQueryKey || '',
+    personId || '',
   ].join('|')
 }
 
@@ -177,6 +181,12 @@ export function MapView({
   const [selectedWorkId, setSelectedWorkId] = useState(
     initialNormKind === 'work' ? (initialRoute.id || null) : null,
   )
+  const [selectedPersonId, setSelectedPersonId] = useState(
+    initialNormKind === 'people' ? (initialRoute.id || null) : null,
+  )
+  const [peopleData, setPeopleData] = useState(null)
+  const [loadingMorePeopleWork, setLoadingMorePeopleWork] = useState(false)
+  const peopleWorkMoreSeqRef = useRef(0)
   const [selectedSpineId, setSelectedSpineId] = useState(
     initialNormKind === 'spine' ? (initialRoute.id || null) : null,
   )
@@ -409,6 +419,7 @@ export function MapView({
       setSelectedSpineId(initialId || null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
+      setSelectedPersonId(null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
       setSelectedModelKind(null)
@@ -418,6 +429,7 @@ export function MapView({
       setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
+      setSelectedPersonId(null)
       setSelectedEntityId(null)
       setSelectedModelKind(null)
     } else if (initialKind === 'work') {
@@ -433,6 +445,16 @@ export function MapView({
       setSelectedWorkId(initialId || null)
       setSelectedSpineId(null)
       setSelectedGoalId(null)
+      setSelectedPersonId(null)
+      setSelectedDecisionId(null)
+      setSelectedEntityId(null)
+      setSelectedModelKind(null)
+    } else if (initialKind === 'people') {
+      setMode('people')
+      setSelectedPersonId(initialId || null)
+      setSelectedSpineId(null)
+      setSelectedGoalId(null)
+      setSelectedWorkId(null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
       setSelectedModelKind(null)
@@ -442,6 +464,7 @@ export function MapView({
       setSelectedGoalId(initialId || null)
       setSelectedSpineId(null)
       setSelectedWorkId(null)
+      setSelectedPersonId(null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
       setSelectedModelKind(null)
@@ -452,6 +475,7 @@ export function MapView({
       setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
+      setSelectedPersonId(null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
     } else if (initialKind === 'entity' && initialId) {
@@ -461,6 +485,7 @@ export function MapView({
       setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
+      setSelectedPersonId(null)
       setSelectedDecisionId(null)
       setSelectedModelKind(null)
     } else {
@@ -469,6 +494,7 @@ export function MapView({
       setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
+      setSelectedPersonId(null)
       setSelectedDecisionId(null)
       setSelectedEntityId(null)
       setSelectedModelKind(null)
@@ -571,6 +597,7 @@ export function MapView({
       neighborFilterKey,
       includeLoggedNotes,
       routeQueryKey,
+      mode === 'people' ? (selectedPersonId || '') : '',
     )
     const seq = ++loadSeqRef.current
     const isCurrent = () => loadSeqRef.current === seq && isScopeCurrent()
@@ -613,6 +640,7 @@ export function MapView({
           setSelectedSpineId(null)
           setSelectedGoalId(null)
           setSelectedWorkId(null)
+          setSelectedPersonId(null)
           setSelectedEntityId(null)
           setSelectedModelKind(null)
         }
@@ -662,6 +690,7 @@ export function MapView({
           setSelectedGoalId(targetGid)
           setSelectedSpineId(null)
           setSelectedWorkId(null)
+          setSelectedPersonId(null)
           setSelectedDecisionId(null)
           setSelectedEntityId(null)
           setSelectedModelKind(null)
@@ -727,6 +756,7 @@ export function MapView({
         setSelectedSpineId(null)
         setSelectedGoalId(null)
         setSelectedWorkId(null)
+        setSelectedPersonId(null)
         setSelectedDecisionId(null)
         setSelectedEntityId(null)
         setSelectedModelKind(null)
@@ -926,6 +956,35 @@ export function MapView({
           setWorkData(null)
           setActionError(workErr?.message || 'Could not load work cascade.')
         }
+      } else if (mode === 'people') {
+        setCascade(null)
+        setDecisionGraph(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
+        try {
+          const pRes = await api.getPeopleGoals({
+            personId: selectedPersonId || null,
+            ...focusParams,
+            includeDrafts: includeFocusDrafts,
+            includeCompleted: routeQuery.lifecycle === 'all',
+            limit: 100,
+            workLimit: 5,
+            workOffset: 0,
+          })
+          if (!isCurrent()) return
+          setPeopleData(pRes)
+          if (typeof pRes?.capabilities?.can_write === 'boolean') {
+            setCanWrite(pRes.capabilities.can_write)
+          }
+        } catch (peopleErr) {
+          if (!isCurrent()) return
+          setPeopleData(null)
+          if (peopleErr?.status === 403 || peopleErr?.status === 404) {
+            setUnavailableError('Requested person or team is not found or unavailable in this graph.')
+          } else {
+            setActionError(peopleErr?.message || 'Could not load people and roles.')
+          }
+        }
       } else if (mode === 'decision') {
         const autoCandidate =
           structuredDecisions[0]?.decision_id ||
@@ -1029,6 +1088,7 @@ export function MapView({
     resolvedGraphId,
     mode,
     selectedGoalId,
+    selectedPersonId,
     workView,
     workGroupBy,
     workCollectionKey,
@@ -1081,6 +1141,7 @@ export function MapView({
       neighborFilterKey,
       includeLoggedNotes,
       routeQueryKey,
+      mode === 'people' ? (selectedPersonId || '') : '',
     )
     if (autoSelectedTargetRef.current && autoSelectedTargetRef.current === currentKey) {
       autoSelectedTargetRef.current = null
@@ -1101,6 +1162,7 @@ export function MapView({
     resolvedGraphId,
     mode,
     selectedGoalId,
+    selectedPersonId,
     workView,
     workGroupBy,
     spineFilterKey,
@@ -1195,6 +1257,34 @@ export function MapView({
   // previous graph's goals/decisions so its options are not selectable while
   // the new graph is loading (picking one would request a foreign id under
   // the new graph and 404), and drop graph-scoped errors from the old one.
+  const prevPeopleScopeRef = useRef({
+    orgId: orgId || '',
+    graphId: resolvedGraphId || '',
+    graphCount: orderedGraphs.length,
+  })
+  // The graphs list resolves asynchronously after mount and can canonicalize
+  // the requested selector (`default` -> `g_…`, or a `stable_id` -> `default`);
+  // that is the same graph, so a deep-linked person must survive it. This effect
+  // runs on every graph-list change, but it must not wipe lens data unless the
+  // scope itself changed — wiping without a new `resolvedGraphId` would leave
+  // `lastRequestedKeyRef` matching, so the read effect would never refetch.
+  useEffect(() => {
+    const prevScope = prevPeopleScopeRef.current
+    const nextScope = {
+      orgId: orgId || '',
+      graphId: resolvedGraphId || '',
+      graphCount: orderedGraphs.length,
+    }
+    prevPeopleScopeRef.current = nextScope
+    const graphListResolved = prevScope.graphCount === 0 && nextScope.graphCount > 0
+    if (
+      prevScope.orgId === nextScope.orgId
+      && (prevScope.graphId === nextScope.graphId || graphListResolved)
+    ) {
+      return
+    }
+    setSelectedPersonId(null)
+  }, [orgId, resolvedGraphId, orderedGraphs.length])
   useEffect(() => {
     setGoals([])
     setGoalsTruncated(false)
@@ -1203,6 +1293,7 @@ export function MapView({
     loadedWorkCollectionKeyRef.current = null
     lastFetchedFocusKeyRef.current = null
     setWorkData(null)
+    setPeopleData(null)
     setSpineData(null)
     setDriftQueue(null)
     driftQueueFetchKeyRef.current = null
@@ -1271,6 +1362,8 @@ export function MapView({
     loadedWorkCollectionKeyRef.current = null
     lastFetchedFocusKeyRef.current = null
     setWorkData(null)
+    setPeopleData(null)
+    setSelectedPersonId(null)
     setSpineData(null)
     setDriftQueue(null)
     driftQueueFetchKeyRef.current = null
@@ -1322,6 +1415,7 @@ export function MapView({
     setSelectedSpineId(null)
     setSelectedGoalId(null)
     setSelectedWorkId(null)
+    setSelectedPersonId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     setSelectedModelKind(null)
@@ -1347,6 +1441,7 @@ export function MapView({
     setSelectedSpineId(null)
     setSelectedGoalId(null)
     setSelectedWorkId(null)
+    setSelectedPersonId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     setSelectedModelKind(null)
@@ -1408,31 +1503,35 @@ export function MapView({
     const activeKind =
       mode === 'spine'
         ? 'spine'
-        : mode === 'decision'
-          ? 'decisions'
-          : mode === 'work'
-            ? 'work'
-            : mode === 'entity'
-              ? 'entity'
-              : mode === 'model'
-                ? 'data-model'
-                : cascade
-                  ? 'goals'
-                  : 'index'
+        : mode === 'people'
+          ? 'people'
+          : mode === 'decision'
+            ? 'decisions'
+            : mode === 'work'
+              ? 'work'
+              : mode === 'entity'
+                ? 'entity'
+                : mode === 'model'
+                  ? 'data-model'
+                  : cascade
+                    ? 'goals'
+                    : 'index'
     const activeId =
       mode === 'spine'
         ? selectedSpineId
-        : mode === 'decision'
-          ? selectedDecisionId
-          : mode === 'work'
-            ? selectedWorkId
-            : mode === 'entity'
-              ? selectedEntityId
-              : mode === 'model'
-                ? selectedModelKind
-                : selectedGoalId
+        : mode === 'people'
+          ? selectedPersonId
+          : mode === 'decision'
+            ? selectedDecisionId
+            : mode === 'work'
+              ? selectedWorkId
+              : mode === 'entity'
+                ? selectedEntityId
+                : mode === 'model'
+                  ? selectedModelKind
+                  : selectedGoalId
     return { activeKind, activeId }
-  }, [mode, cascade, selectedSpineId, selectedDecisionId, selectedWorkId, selectedEntityId, selectedModelKind, selectedGoalId])
+  }, [mode, cascade, selectedSpineId, selectedPersonId, selectedDecisionId, selectedWorkId, selectedEntityId, selectedModelKind, selectedGoalId])
 
   const handleFocusFilterChange = useCallback(
     (partial) => {
@@ -1466,6 +1565,7 @@ export function MapView({
     setMode('spine')
     setSelectedSpineId(spineId || null)
     setSelectedWorkId(null)
+    setSelectedPersonId(null)
     setSelectedGoalId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
@@ -1492,6 +1592,7 @@ export function MapView({
     setWorkGroupBy(targetGroup)
     setSelectedWorkId(workId || null)
     setSelectedSpineId(null)
+    setSelectedPersonId(null)
     setSelectedGoalId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
@@ -1701,6 +1802,68 @@ export function MapView({
   const handleSearch = useCallback((q, opts) => api.search(q, opts), [api])
   const handleFetchCandidates = useCallback((req) => api.getCandidates(req), [api])
   const handleConnect = useCallback((body) => runWrite(() => api.linkRelation(body)), [api, runWrite])
+  const handleUnlinkRelation = useCallback((body) => runWrite(() => api.unlinkRelation(body)), [api, runWrite])
+  const handleGetGoalWorkItems = useCallback((gid, opts) => api.getGoalWorkItems(gid, opts), [api])
+  const handleOpenPeople = useCallback((personId = null) => {
+    autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
+    lastRequestedKeyRef.current = null
+    setMode('people')
+    setSelectedPersonId(personId || null)
+    setSelectedSpineId(null)
+    setSelectedGoalId(null)
+    setSelectedWorkId(null)
+    setSelectedDecisionId(null)
+    setSelectedEntityId(null)
+    setSelectedModelKind(null)
+    syncRoute('people', personId || null, resolvedGraphId)
+  }, [syncRoute, resolvedGraphId])
+  useEffect(() => {
+    peopleWorkMoreSeqRef.current += 1
+    setLoadingMorePeopleWork(false)
+  }, [mode, selectedPersonId, orgId, resolvedGraphId])
+  const handleLoadMoreDirectWork = useCallback(async () => {
+    if (mode !== 'people' || !selectedPersonId || loadingMorePeopleWork) return
+    const cur = peopleData?.direct_work_items
+    if (!cur?.has_more) return
+    const seq = loadSeqRef.current
+    const moreSeq = ++peopleWorkMoreSeqRef.current
+    const reqPersonId = selectedPersonId
+    const existing = Array.isArray(cur.items) ? cur.items : []
+    setLoadingMorePeopleWork(true)
+    try {
+      const nextRes = await api.getPeopleGoals({
+        personId: reqPersonId,
+        product: routeQuery.product,
+        segment: routeQuery.segment,
+        owner: routeQuery.owner,
+        lifecycle: routeQuery.lifecycle,
+        includeDrafts: routeQuery.lifecycle === 'include_drafts' || routeQuery.lifecycle === 'all',
+        includeCompleted: routeQuery.lifecycle === 'all',
+        workLimit: 5,
+        workOffset: existing.length,
+      })
+      if (loadSeqRef.current !== seq || peopleWorkMoreSeqRef.current !== moreSeq) return
+      setPeopleData((prev) => {
+        if (!prev || prev.mode !== 'focus' || prev.person?.id !== reqPersonId) return prev
+        const prevItems = Array.isArray(prev.direct_work_items?.items) ? prev.direct_work_items.items : []
+        const seen = new Set(prevItems.map((it) => it?.id))
+        const appended = (nextRes?.direct_work_items?.items || []).filter((it) => it?.id && !seen.has(it.id))
+        return {
+          ...prev,
+          direct_work_items: {
+            ...(nextRes?.direct_work_items || prev.direct_work_items),
+            items: [...prevItems, ...appended],
+          },
+        }
+      })
+    } catch (err) {
+      if (loadSeqRef.current !== seq || peopleWorkMoreSeqRef.current !== moreSeq) return
+      setActionError(err?.message || 'Could not load more direct work items.')
+    } finally {
+      if (peopleWorkMoreSeqRef.current === moreSeq) setLoadingMorePeopleWork(false)
+    }
+  }, [api, mode, selectedPersonId, loadingMorePeopleWork, peopleData, routeQuery.product, routeQuery.segment, routeQuery.owner, routeQuery.lifecycle])
   const handleMitigate = useCallback((body) => runWrite(() => api.mitigateRelation(body)), [api, runWrite])
   const handleCloseConnect = useCallback(() => {
     setConnectState(null)
@@ -1717,6 +1880,7 @@ export function MapView({
     setModelInstances(null)
     setSelectedGoalId(null)
     setSelectedWorkId(null)
+    setSelectedPersonId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     syncRoute('data-model', null)
@@ -1730,6 +1894,7 @@ export function MapView({
     setModelViewPref('instances')
     setSelectedGoalId(null)
     setSelectedWorkId(null)
+    setSelectedPersonId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     syncRoute('data-model', slug || 'all')
@@ -1743,6 +1908,7 @@ export function MapView({
     setModelViewPref('instances')
     setSelectedGoalId(null)
     setSelectedWorkId(null)
+    setSelectedPersonId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     syncRoute('data-model', 'all')
@@ -1757,6 +1923,7 @@ export function MapView({
     setSelectedEntityId(entityId)
     setSelectedGoalId(null)
     setSelectedWorkId(null)
+    setSelectedPersonId(null)
     setSelectedDecisionId(null)
     setSelectedModelKind(null)
     syncRoute('entity', entityId)
@@ -1770,6 +1937,7 @@ export function MapView({
     setMode('goal')
     setSelectedGoalId(goalId)
     setSelectedWorkId(null)
+    setSelectedPersonId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     setSelectedModelKind(null)
@@ -1784,6 +1952,7 @@ export function MapView({
     setSelectedDecisionId(decisionId)
     setSelectedGoalId(null)
     setSelectedWorkId(null)
+    setSelectedPersonId(null)
     setSelectedEntityId(null)
     setSelectedModelKind(null)
     syncRoute('decisions', decisionId)
@@ -2358,15 +2527,17 @@ export function MapView({
     const targetId =
       mode === 'spine'
         ? selectedSpineId
-        : mode === 'goal'
-          ? selectedGoalId
-          : mode === 'work'
-            ? selectedWorkId
-            : mode === 'decision'
-              ? selectedDecisionId
-              : mode === 'entity'
-                ? selectedEntityId
-                : null
+        : mode === 'people'
+          ? selectedPersonId
+          : mode === 'goal'
+            ? selectedGoalId
+            : mode === 'work'
+              ? selectedWorkId
+              : mode === 'decision'
+                ? selectedDecisionId
+                : mode === 'entity'
+                  ? selectedEntityId
+                  : null
 
     if (routeQuery.drawer === 'clarify') {
       supersessionDrawerOpenedRef.current = null
@@ -2444,6 +2615,7 @@ export function MapView({
     routeQuery.drawer,
     mode,
     selectedSpineId,
+    selectedPersonId,
     selectedGoalId,
     selectedWorkId,
     selectedDecisionId,
@@ -2482,8 +2654,10 @@ export function MapView({
     totalModelEntities === 0 &&
     totalWorkItems === 0 &&
     Number(spineData?.total_count || 0) === 0 &&
+    Number(peopleData?.summary?.people_count || 0) === 0 &&
     mode !== 'model' &&
     mode !== 'work' &&
+    mode !== 'people' &&
     mode !== 'spine' &&
     !unavailableError &&
     !actionError
@@ -2500,10 +2674,12 @@ export function MapView({
     (Boolean(modelInstances) || (!shouldExpectInstances && Boolean(blueprint)))
   const hasEntityCanvas = mode === 'entity' && Boolean(entityNeighborhood)
   const hasWorkView = mode === 'work' && workDataMatchesView
+  const hasPeopleCanvas = mode === 'people' && Boolean(peopleData)
   const hasSpineView = mode === 'spine' && Boolean(spineData)
   const hasSpatialCanvas =
     (mode === 'goal' && (Boolean(cascade) || isAllGoalsOverview)) ||
     (mode === 'decision' && Boolean(decisionGraph)) ||
+    hasPeopleCanvas ||
     hasModelCanvas ||
     hasEntityCanvas
   const hasActiveLensCanvas = hasSpatialCanvas || hasWorkView || hasSpineView
@@ -2517,11 +2693,59 @@ export function MapView({
     }
     const activeEdges = mode === 'decision'
       ? (decisionGraph?.edges || [])
-      : mode === 'entity'
-        ? (entityNeighborhood?.edges || [])
-        : mode === 'model'
-          ? (modelInstances?.edges || [])
-          : (cascade?.edges || (isAllGoalsOverview ? goalEdges : []))
+      : mode === 'people'
+        ? (peopleData?.mode === 'focus' && peopleData?.person?.id
+          ? (() => {
+            const pid = peopleData.person.id
+            const derived = []
+            const addOwners = (node) => {
+              if (!node?.id) return
+              for (const o of node.owners || []) {
+                if (o?.id) derived.push({ from_id: o.id, to_id: node.id, predicate: 'ownedBy' })
+              }
+            }
+            for (const g of peopleData.owned_goals || []) {
+              if (!g?.id) continue
+              derived.push({ from_id: pid, to_id: g.id, predicate: 'ownedBy' })
+              addOwners(g)
+              for (const sg of g.sub_goals || []) {
+                if (sg?.id) {
+                  derived.push({ from_id: g.id, to_id: sg.id, predicate: 'hasPart' })
+                  addOwners(sg)
+                }
+              }
+              for (const wi of g.open_work_items || []) {
+                if (wi?.id) {
+                  derived.push({ from_id: g.id, to_id: wi.id, predicate: 'hasPart' })
+                  addOwners(wi)
+                }
+              }
+            }
+            for (const dw of peopleData.direct_work_items?.items || []) {
+              if (dw?.id) {
+                derived.push({ from_id: pid, to_id: dw.id, predicate: 'ownedBy' })
+                addOwners(dw)
+              }
+            }
+            for (const ag of peopleData.delegated_agents || []) {
+              if (!ag?.id) continue
+              derived.push({ from_id: pid, to_id: ag.id, predicate: 'managedBy' })
+              addOwners(ag)
+              for (const aw of ag.active_work_items || []) {
+                if (aw?.id) {
+                  derived.push({ from_id: ag.id, to_id: aw.id, predicate: 'ownedBy' })
+                  addOwners(aw)
+                }
+              }
+            }
+            return derived
+          })()
+          : [...(peopleData?.ownership_edges || []), ...(peopleData?.goal_edges || [])])
+        : mode === 'entity'
+          ? (entityNeighborhood?.edges || [])
+          : mode === 'model'
+            ? (modelInstances?.edges || [])
+            : (cascade?.edges || (isAllGoalsOverview ? goalEdges : []))
     return {
       active: true,
       sourceId: connectState.fromEntity.id,
@@ -2539,12 +2763,38 @@ export function MapView({
     hasSpatialCanvas,
     mode,
     decisionGraph?.edges,
+    peopleData?.mode,
+    peopleData?.person?.id,
+    peopleData?.owned_goals,
+    peopleData?.direct_work_items?.items,
+    peopleData?.delegated_agents,
+    peopleData?.ownership_edges,
+    peopleData?.goal_edges,
     entityNeighborhood?.edges,
     modelInstances?.edges,
     cascade?.edges,
     isAllGoalsOverview,
     goalEdges,
   ])
+
+  // The Goals lens never fetches the People overview, so the inline owner picker
+  // would open with zero candidates. Fall back to the owners already present on
+  // the loaded goals/cascade (remote search still covers everyone else).
+  const ownerPeopleCandidates = useMemo(() => {
+    if (Array.isArray(peopleData?.people) && peopleData.people.length > 0) return peopleData.people
+    const seen = new Map()
+    const add = (o) => {
+      if (!o?.id || seen.has(String(o.id))) return
+      seen.set(String(o.id), {
+        id: o.id,
+        title: o.title || o.name || o.id,
+        kind_label: o.kind_label || o.kind || '',
+      })
+    }
+    for (const g of goals || []) for (const o of g?.owners || []) add(o)
+    for (const n of cascade?.nodes || []) for (const o of n?.owners || []) add(o)
+    return [...seen.values()]
+  }, [peopleData, goals, cascade])
 
   const activeDriftItem = useMemo(() => {
     if (!driftDrawerOpen) return null
@@ -2556,13 +2806,15 @@ export function MapView({
         ? selectedEntityId
         : mode === 'spine'
           ? selectedSpineId
-          : mode === 'goal'
-            ? selectedGoalId
-            : mode === 'work'
-              ? selectedWorkId
-              : mode === 'decision'
-                ? selectedDecisionId
-                : null
+          : mode === 'people'
+            ? selectedPersonId
+            : mode === 'goal'
+              ? selectedGoalId
+              : mode === 'work'
+                ? selectedWorkId
+                : mode === 'decision'
+                  ? selectedDecisionId
+                  : null
     if (contextualId && driftByEntityId.has(contextualId)) {
       return driftByEntityId.get(contextualId)
     }
@@ -2575,6 +2827,7 @@ export function MapView({
     mode,
     selectedEntityId,
     selectedSpineId,
+    selectedPersonId,
     selectedGoalId,
     selectedWorkId,
     selectedDecisionId,
@@ -2710,6 +2963,7 @@ export function MapView({
   const selectedDecisionObj = decisions.find((d) => (d.decision_id || d.id) === selectedDecisionId) || null
   const activeProjectionStatus = useMemo(() => {
     if (mode === 'spine') return spineData?.projection_status || null
+    if (mode === 'people') return peopleData?.projection_status || null
     if (mode === 'work') return workData?.projection_status || null
     if (mode === 'decision') {
       return decisionGraph ? decisionGraph.projection_status : listProjectionStatus.decisions
@@ -2724,6 +2978,7 @@ export function MapView({
   }, [
     mode,
     spineData,
+    peopleData,
     workData,
     decisionGraph,
     modelInstances,
@@ -2736,7 +2991,9 @@ export function MapView({
   const currentFocusLabel =
     mode === 'spine'
       ? 'Business Map'
-      : mode === 'goal'
+      : mode === 'people'
+        ? (peopleData?.mode === 'focus' ? (peopleData?.person?.title || 'Person Focus') : 'People & Roles')
+        : mode === 'goal'
         ? selectedGoalObj?.title || (isAllGoalsOverview ? `All goals (${goals.length})` : cascade?.root?.title || '')
         : mode === 'work'
           ? focusedWorkItem?.title || (workView === 'timeline' ? 'Work Timeline' : 'Work Cascade')
@@ -2758,7 +3015,7 @@ export function MapView({
     (mode === 'decision' && Boolean(selectedDecisionId || decisionGraph))
   const showFocusBar =
     !isDetailView &&
-    (mode === 'spine' || mode === 'goal' || mode === 'work' || mode === 'decision') &&
+    (mode === 'spine' || mode === 'goal' || mode === 'work' || (mode === 'people' && !selectedPersonId) || mode === 'decision') &&
     !graphsPending &&
     (graphHasAnyItems || hasActiveFocusFilters)
 
@@ -2838,6 +3095,14 @@ export function MapView({
                   }}
                 >
                   Goals &amp; Work
+                </button>
+                <button
+                  type="button"
+                  className={`sm-seg-btn ${mode === 'people' ? 'active' : ''}`}
+                  aria-pressed={mode === 'people'}
+                  onClick={() => handleOpenPeople(null)}
+                >
+                  People &amp; Roles
                 </button>
                 <button
                   type="button"
@@ -2950,7 +3215,7 @@ export function MapView({
                 }
               }}
             >
-              Strategy Map ({goals.length})
+              Goal Mind Map ({goals.length})
             </button>
             <button
               type="button"
@@ -3386,6 +3651,46 @@ export function MapView({
         </div>
       )}
 
+      {mode === 'people' && peopleData && !unavailableError && (
+        <PeopleGoalsGraph
+          peopleData={peopleData}
+          canWrite={canWrite}
+          externalInspector={externalInspector}
+          pickMode={pickMode}
+          includeDrafts={routeQuery.lifecycle === 'include_drafts' || routeQuery.lifecycle === 'all'}
+          mutationRev={workMutationRev}
+          loadingMoreDirectWork={loadingMorePeopleWork}
+          onSelectPerson={handleOpenPeople}
+          onBackToOverview={() => handleOpenPeople(null)}
+          onLoadMoreDirectWork={handleLoadMoreDirectWork}
+          onGetGoalWorkItems={handleGetGoalWorkItems}
+          onZoomGoal={handleOpenGoal}
+          onOpenEntity={handleOpenEntity}
+          onOpenHistory={handleOpenHistory}
+          onOpenConnect={(fromEntity, opts = {}) => {
+            setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            setClarifyDrawerOpen(false)
+            setClarifyNotice('')
+            setClarifyError('')
+            if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') clearDrawerQuery()
+            setConnectState({
+              fromEntity,
+              toEntity: opts.toEntity || null,
+              contextView: opts.contextView || null,
+              defaultPredicate: opts.defaultPredicate || null,
+            })
+          }}
+          onPatchEntity={(eid, body) => runWrite(() => api.patchEntity(eid, body))}
+          onLinkRelation={handleConnect}
+          onUnlinkRelation={handleUnlinkRelation}
+          onSearch={handleSearch}
+          onPromoteEntity={(eid, body = {}) => runWrite(() => api.promoteEntity(eid, body))}
+          onRetractEntity={(eid, body = {}) => runWrite(() => api.retractEntity(eid, body), { clearWorkSelectionId: eid })}
+        />
+      )}
+
       {mode === 'goal' && (cascade || isAllGoalsOverview) && (
         <GoalCascadeMap
           cascade={cascade}
@@ -3442,6 +3747,14 @@ export function MapView({
           onBulkPlaceGoals={handleBulkPlaceGoals}
           onMarkTopLevelGoals={handleMarkTopLevelGoals}
           onOpenDataSources={onOpenDataSources}
+          onGetGoalWorkItems={handleGetGoalWorkItems}
+          onOpenPerson={handleOpenPeople}
+          onLinkRelation={handleConnect}
+          onUnlinkRelation={handleUnlinkRelation}
+          onSearch={handleSearch}
+          availablePeople={ownerPeopleCandidates}
+          mutationRev={workMutationRev}
+          includeDrafts={routeQuery.lifecycle === 'include_drafts' || routeQuery.lifecycle === 'all'}
         />
       )}
 

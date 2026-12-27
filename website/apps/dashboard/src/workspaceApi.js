@@ -213,6 +213,51 @@ export function createWorkspaceApi({
       requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}`, {
         params: { depth, include_drafts: 'true' },
       }),
+    getGoalWorkItems: (
+      goalId,
+      {
+        openLimit = 5,
+        openOffset = 0,
+        closedLimit = 5,
+        closedOffset = 0,
+        includeDrafts = false,
+      } = {},
+    ) =>
+      requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}/work`, {
+        params: {
+          open_limit: openLimit,
+          open_offset: openOffset,
+          closed_limit: closedLimit,
+          closed_offset: closedOffset,
+          include_drafts: includeDrafts ? 'true' : undefined,
+        },
+      }),
+    getPeopleGoals: ({
+      personId = null,
+      product = null,
+      segment = null,
+      owner = null,
+      lifecycle = null,
+      includeDrafts = false,
+      includeCompleted = false,
+      limit = 100,
+      workLimit = 5,
+      workOffset = 0,
+    } = {}) =>
+      requestJson('/sense-making/people', {
+        params: {
+          person_id: personId || undefined,
+          product,
+          segment,
+          owner,
+          lifecycle,
+          include_drafts: includeDrafts ? 'true' : undefined,
+          include_completed: includeCompleted ? 'true' : undefined,
+          limit,
+          work_limit: workLimit,
+          work_offset: workOffset,
+        },
+      }),
     getWorkCascade: ({
       groupBy = 'goal',
       view = 'cascade',
@@ -410,6 +455,7 @@ export function createWorkspaceApi({
         body,
       }),
     linkRelation: (body) => requestJson('/relations/link', { method: 'POST', body }),
+    unlinkRelation: (body) => requestJson('/relations/unlink', { method: 'POST', body }),
     createGoalTarget: (goalId, body) =>
       requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}/targets`, { method: 'POST', body }),
     patchEntity: (entityId, body) =>
