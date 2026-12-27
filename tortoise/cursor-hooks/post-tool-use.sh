@@ -3,14 +3,16 @@
 # Tortoise mid-turn memory injection for Cursor — postToolUse hook (#8109).
 #
 # Verified against cursor.com/docs/agent/hooks:
-#   - Input (stdin JSON): {session_id, transcript_path, cwd, hook_event_name,
-#     tool_name, tool_input, tool_output}
+#   - Input (stdin JSON): {conversation_id, transcript_path, cwd, hook_event_name,
+#     tool_name, tool_input, tool_output} (session_id/sessionId accepted too)
 #   - Output (stdout JSON): {"additional_context": "<text>"} (EXACT single
 #     snake_case key; Cursor's validator rejects unknown sibling keys)
 #
 # Noise-budget controls (answering #8109's open questions):
-#   1. Self-referential tool filter: skips `tortoise_*` / `mcp_tortoise_*` tools.
-#   2. Minimum signal gate: skips empty/trivial tool inputs/outputs (<24 chars).
+#   1. Self-referential tool filter: skips `tortoise_*` / `mcp_tortoise_*` /
+#      `MCP:tortoise_*` tools.
+#   2. Minimum signal gate: skips empty/trivial tool inputs/outputs (<24 chars of
+#      extracted content, not a long tool-name alone).
 #   3. Per-session cooldown (default 30s), hard per-session cap (default 3
 #      injections), and signal-hash dedupe stored in 0600 JSON under
 #      `$TORTOISE_CURSOR_POST_TOOL_STATE_DIR` (default `~/.tortoise/cursor-post-tool/`).
@@ -30,9 +32,29 @@ case "${TORTOISE_VOLUNTEER_DISABLE:-}" in
   1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) exit 0 ;;
 esac
 
-# ── Interpreter guard (#4848) ─────────────────────────────────────────────
+# BEGIN tortoise-interp-guard (#4848)
+#
+# A capture seam must never hand the `tortoise` package to an interpreter that
+# cannot import it. `python3` on a stock macOS box is 3.9 while the package
+# needs 3.12+ (`datetime.UTC`, `tortoise/quota.py`), so a source tree holding
+# `tortoise/` but no `.venv` used to be ACCEPTED on that test alone and then
+# run under the ambient interpreter — dying with
+# `ImportError: cannot import name 'UTC' from 'datetime'`, an error that names
+# nothing near the missing venv, at rc 0, so the only trace was a breadcrumb
+# nobody read. EXISTENCE IS NOT USABILITY (#4848): every candidate this seam is
+# about to EXECUTE is probed first, and an unusable one is SKIPPED so the
+# resolution loop can still reach a later, runnable candidate.
+#
+# The floor travels as ARGV to the probe, so the check and the refusal text
+# cannot disagree and one edit moves both. `PYTHON_BIN` in the ENVIRONMENT is an
+# explicit operator override and is honoured as-is — never probed, never
+# second-guessed.
 _TORTOISE_MIN_PY="3.12"
 
+# 0 when "$1" is an interpreter that can run this package, 1 otherwise.
+# An unanswerable probe (missing, not executable, a python 2, a shell script
+# wearing the name `python3`) is a REFUSAL: for an interpreter the seam is about
+# to execute, "cannot tell" is not "yes".
 _tortoise_py_qualifies() {
   if [ -z "${1:-}" ] || [ ! -x "$1" ]; then
     return 1
@@ -42,6 +64,12 @@ raise SystemExit(0 if sys.version_info >= tuple(int(p) for p in sys.argv[1].spli
     "$_TORTOISE_MIN_PY" >/dev/null 2>&1
 }
 
+# The interpreter a console script names on its `#!` line, or nothing when the
+# script is not python at all. A console script is only as usable as that
+# interpreter: a stale venv's `bin/tortoise` still names one that no longer
+# exists, and accepting it runs into `bad interpreter` — the same silent
+# no-capture, one layer down. UNKNOWN (a `#!/bin/sh` wrapper, an unreadable
+# file) is NOT a refusal: this guard only judges what it can see.
 _tortoise_script_interp() {
   local first rest cmd
   if [ -z "${1:-}" ] || [ ! -f "$1" ] || [ ! -r "$1" ]; then
@@ -58,6 +86,7 @@ _tortoise_script_interp() {
   cmd="${rest%%[[:space:]]*}"
   case "$cmd" in
     */env | env)
+      # `#!/usr/bin/env python3` names an interpreter to LOOK UP, not to test.
       rest="${rest#"$cmd"}"
       rest="${rest#"${rest%%[![:space:]]*}"}"
       case "$rest" in
@@ -72,6 +101,7 @@ _tortoise_script_interp() {
   return 0
 }
 
+# 0 when the console script "$1" would run under a qualifying interpreter.
 _tortoise_bin_qualifies() {
   local interp
   if [ -z "${1:-}" ] || [ ! -x "$1" ]; then
@@ -88,8 +118,34 @@ _tortoise_bin_qualifies() {
   _tortoise_py_qualifies "$interp"
 }
 
+# The interpreter this seam WOULD use for the module dir "$1", by the same
+# precedence the seams resolve in. Prints nothing when there is none at all.
+# DIAGNOSIS only — never a gate.
+_tortoise_candidate_python() {
+  local dir="${1:-}"
+  if [ -n "${PYTHON_BIN:-}" ]; then
+    printf '%s\n' "$PYTHON_BIN"
+  elif [ -n "$dir" ] && [ -x "$dir/.venv/bin/python" ]; then
+    printf '%s\n' "$dir/.venv/bin/python"
+  elif [ -n "${VIRTUAL_ENV:-}" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then
+    printf '%s\n' "$VIRTUAL_ENV/bin/python"
+  else
+    command -v python3 2>/dev/null || true
+  fi
+}
+
+# The interpreter this seam would RUN the module dir "$1" with, or nothing when
+# there is none. THIS is the precedence: `_tortoise_dir_runnable` accepts a
+# candidate exactly when something can run it, and the seam's own resolution
+# takes its interpreter from HERE — so ACCEPTANCE and EXECUTION cannot disagree.
+# They did (#4848 review): the predicate blessed a wheel tree through the
+# `pyvenv.cfg` walk-up and an active `$VIRTUAL_ENV` while the resolution
+# ladders knew neither, so a candidate the guard had just called RUNNABLE was
+# then refused as un-runnable — or, in the codex/cursor seams, crashed at an
+# unset `PYTHON_BIN` BEFORE the refusal could record its breadcrumb. One
+# predicate, one answer.
 _tortoise_dir_python() {
-  local dir="${1:-}" probe depth
+  local dir="${1:-}" probe depth found
   if [ -n "${PYTHON_BIN:-}" ]; then
     printf '%s\n' "$PYTHON_BIN"
     return 0
@@ -118,14 +174,23 @@ _tortoise_dir_python() {
     printf '%s\n' "$VIRTUAL_ENV/bin/python"
     return 0
   fi
-  probe="$(command -v python3 2>/dev/null || true)"
-  if _tortoise_py_qualifies "$probe"; then
-    printf '%s\n' "$probe"
+  found="$(command -v python3 2>/dev/null || true)"
+  if _tortoise_py_qualifies "$found"; then
+    printf '%s\n' "$found"
     return 0
   fi
   return 1
 }
 
+# 0 when this seam can actually RUN the checkout at "$1". Holding `tortoise/`
+# is not that (#4848): the tree must offer an entry point this guard accepts. A
+# WHEEL install resolves a module dir INSIDE a venv's site-packages, where there
+# is no `.venv` beneath it — the venv that OWNS the tree is the one marked by
+# `pyvenv.cfg`, found by walking up (bounded), the same way the seams' own wheel
+# probe does (#2385). The console-script legs stay here because a seam that
+# resolves `TORTOISE_BIN` runs the SCRIPT, not an interpreter; every interpreter
+# leg lives in `_tortoise_dir_python` alone, so acceptance and execution share
+# one answer instead of two that can drift (#4848 review).
 _tortoise_dir_runnable() {
   local dir="${1:-}" probe depth
   if [ -z "$dir" ]; then
@@ -152,6 +217,112 @@ _tortoise_dir_runnable() {
   _tortoise_dir_python "$dir" >/dev/null 2>&1
 }
 
+# JSON-escape "$1" for a breadcrumb `detail`/`harness` field. A capture error is
+# arbitrary server text and DOES contain double quotes (the 504 body is
+# `{"detail":"…"}`), and #4848 splices FILESYSTEM PATHS into the same field — a
+# backslash (legal on macOS/Linux) or a quote turns the record into invalid
+# JSON. That is not cosmetic: `session verify` cannot tell an unparseable
+# breadcrumb from NO breadcrumb (`session_verify.py` returns None on ValueError),
+# so an inert install would report as PROVEN — the #4314 inversion this file
+# exists to prevent. Order matters: backslash FIRST, then the quote, then the
+# control characters (each insertion adds its own backslash, so escaping the
+# backslash last would double-escape it). The C0 set matters for more than
+# cosmetics: `sessions import` ALREADY writes this same file with `json.dumps`
+# on its own failure branches, so an unescaped tab or CR here would REPLACE a
+# valid breadcrumb with an unparseable one and destroy the evidence this change
+# exists to preserve (#4714). BS and FF use their JSON escapes rather than being
+# dropped, and those two ARE lossless. The remaining C0 bytes (0x01-0x07, VT,
+# 0x0E-0x1F) have NO JSON escape and are DELIBERATELY DISCARDED by the sweep
+# below: a per-byte `\u00XX` rewrite is not expressible in pure shell (this
+# function is also the evidence path reached BECAUSE python3 is missing), and a
+# raw ESC or VT inside a path is a hostile-byte signal, not something a user
+# reads. The consequence is named here so it is not mistaken for losslessness:
+# a path carrying one of those bytes is recorded with that byte REMOVED, so the
+# remedy text can name a slightly different path. Everything else round-trips
+# exactly and the record is always parseable — which is what makes it evidence.
+# PURE SHELL: this must run where python3 does not exist.
+_tortoise_json_escape() {
+  local esc="${1:-}"
+  esc="${esc//\\/\\\\}"
+  esc="${esc//\"/\\\"}"
+  esc="${esc//$'\n'/\\n}"
+  esc="${esc//$'\r'/\\r}"
+  esc="${esc//$'\t'/\\t}"
+  esc="${esc//$'\b'/\\b}"
+  esc="${esc//$'\f'/\\f}"
+  esc="$(printf '%s' "$esc" | tr -d '\000-\010\013\014\016-\037')"
+  printf '%s' "$esc"
+  return 0
+}
+
+# The clause a refusal splices in when a candidate was found but could not be
+# run. Names the interpreter AND its version, because the whole defect is a
+# message that pointed at `datetime` instead of at "wrong interpreter".
+_tortoise_unusable_reason() {
+  local dir="${1:-}" probe version
+  probe="$(_tortoise_candidate_python "$dir")"
+  if [ -z "$probe" ]; then
+    printf 'found no python3 interpreter'
+    return 0
+  fi
+  version="$("$probe" -c 'import platform
+print(platform.python_version())' 2>/dev/null || true)"
+  if [ -z "$version" ]; then
+    version="an unrecognised version"
+  fi
+  printf 'the interpreter available is %s at %s and cannot run it (tortoise needs Python %s+)' \
+    "$version" "$probe" "$_TORTOISE_MIN_PY"
+}
+# END tortoise-interp-guard (#4848)
+
+# ── The local capture-error breadcrumb ───────────────────────────────────
+# #4314: a hook that injects nothing must leave EVIDENCE, never silence.
+# Best-effort: a breadcrumb write can never break the exit-0 contract.
+_record_breadcrumb() {
+  # PURE SHELL, no python3: this is also the evidence path for the "resolved a
+  # module dir but found no interpreter" branch, which is reached BECAUSE
+  # python3 is missing — a python3-written breadcrumb could never run there.
+  # The ``install-inert`` kind marks this as the INSTALL leg's own evidence and
+  # keeps it distinguishable from a ``sessions import`` capture failure (#4314).
+  # #5838: the two kinds occupy SEPARATE slots, so this writer never touches
+  # the ``capture-failure`` file and cannot destroy a live quota/network
+  # refusal. Best-effort: a breadcrumb write can never break the exit-0
+  # contract.
+  local harness="$1" detail="$2"
+  local receipt_dir crumb_dir stamp
+  # #4848: the refusal now splices a FILESYSTEM PATH into `detail`, so an
+  # unescaped backslash or quote would make the record unparseable — and an
+  # unparseable breadcrumb reads as NO breadcrumb, i.e. as a healthy install.
+  # One escaper, shared by every seam (it lives in the guard block above).
+  harness="$(_tortoise_json_escape "$harness")"
+  detail="$(_tortoise_json_escape "$detail")"
+  receipt_dir="${TORTOISE_IMPORT_RECEIPT_DIR:-${HOME:-/nonexistent}/.tortoise/import-receipts}"
+  # Normalize to pathlib's `.parent` semantics (#4373 review). Python's
+  # `Path(x).parent` DROPS trailing slashes before taking the parent; `${x%/*}`
+  # does not — so `…/import-receipts/` made the shell write
+  # `…/import-receipts/capture-errors/` while `session verify` read
+  # `…/capture-errors/`, leaving the breadcrumb invisible and an INERT install
+  # reading PROVEN. That is the exact false-PROVEN this seam exists to remove.
+  while [ "${receipt_dir%/}" != "$receipt_dir" ] && [ "$receipt_dir" != "/" ]; do
+    receipt_dir="${receipt_dir%/}"
+  done
+  case "$receipt_dir" in
+    */*) crumb_dir="${receipt_dir%/*}/capture-errors" ;;
+    *) crumb_dir="capture-errors" ;;
+  esac
+  stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+  mkdir -p "$crumb_dir" 2>/dev/null || true
+  # #5919: redirect the WHOLE write block. Bash opens redirections left to
+  # right and reports a failed open of the STDOUT target BEFORE a trailing
+  # `2>/dev/null` takes effect, so an unwritable target dir leaked the shell's
+  # own error onto the hook's stderr. A block's stderr is established first.
+  {
+    printf '{\n  "harness": "%s",\n  "detail": "%s",\n  "recorded_at": "%s",\n  "kind": "install-inert"\n}\n' \
+      "$harness" "$detail" "$stamp" \
+      > "$crumb_dir/$harness-install.json"
+  } 2>/dev/null || true
+}
+
 IN="$(cat)"
 [ -z "$IN" ] && exit 0
 
@@ -159,10 +330,11 @@ PY3="${PYTHON_BIN:-$(command -v python3 || true)}"
 [ -z "$PY3" ] && exit 0
 
 # ── Extract query signal + apply per-session noise budget ─────────────────
-# Prints 3 lines when eligible to query the reflex:
+# Prints 4 lines when eligible to query the reflex:
 #   line 1: STATE_FILE path (for recording post-injection state)
 #   line 2: SIGNAL_HASH
 #   line 3: PAYLOAD_JSON ({window, session_id, min_confidence, max_pointers})
+#   line 4: project CWD (forwarded as `--dir` for repo-level settings)
 # Prints nothing and exits 0 when filtered, throttled, capped, or deduplicated.
 PREP="$(printf '%s' "$IN" | "$PY3" -c '
 import sys
@@ -180,36 +352,52 @@ if not isinstance(d, dict):
 
 tool_name = str(d.get("tool_name") or "").strip()
 tl = tool_name.lower()
-# Never self-trigger on Tortoise MCP tools.
-if tl.startswith("tortoise_") or "mcp_tortoise" in tl or "mcp__tortoise" in tl:
+# Never self-trigger on Tortoise MCP tools. Cursor names MCP tools
+# `MCP:<tool_name>`, and local names may carry mcp_/mcp__ prefixes too.
+_tl_norm = tl
+for _pref in ("mcp__", "mcp:", "mcp_"):
+    if _tl_norm.startswith(_pref):
+        _tl_norm = _tl_norm[len(_pref):]
+        break
+if (_tl_norm.startswith("tortoise_") or _tl_norm == "tortoise"
+        or "mcp_tortoise" in tl or "mcp__tortoise" in tl):
     raise SystemExit(0)
 
-parts = []
+tool_parts = []
 if tool_name:
-    parts.append(f"tool:{tool_name}")
+    tool_parts.append(f"tool:{tool_name}")
 
+content_parts = []
 tool_input = d.get("tool_input")
 if isinstance(tool_input, dict):
     for key in ("file_path", "path", "target_file", "command", "query", "pattern", "symbol", "url"):
         val = tool_input.get(key)
         if isinstance(val, str) and val.strip():
-            parts.append(f"{key}:{val.strip()[:240]}")
+            content_parts.append(f"{key}:{val.strip()[:240]}")
 elif isinstance(tool_input, str) and tool_input.strip():
-    parts.append(tool_input.strip()[:240])
+    content_parts.append(tool_input.strip()[:240])
 
 tool_output = d.get("tool_output")
 if isinstance(tool_output, str) and tool_output.strip():
-    parts.append(tool_output.strip()[:800])
+    content_parts.append(tool_output.strip()[:800])
 elif isinstance(tool_output, dict):
     snippet = json.dumps(tool_output, ensure_ascii=False)[:800]
     if snippet.strip():
-        parts.append(snippet.strip())
+        content_parts.append(snippet.strip())
 
-signal = " ".join(parts).replace("\r", " ").strip()
-if len(signal) < 24:
+content_signal = " ".join(content_parts).replace("\r", " ").strip()
+# Gate on the extracted input/output CONTENT, not a long tool-name alone.
+if len(content_signal) < 24:
     raise SystemExit(0)
+signal = (" ".join(tool_parts + content_parts)).replace("\r", " ").strip()
 
-sid_raw = d.get("session_id") or d.get("sessionId") or ""
+sid_raw = (d.get("session_id") or d.get("sessionId")
+           or d.get("conversation_id") or d.get("conversationId") or "")
+cwd_raw = d.get("cwd")
+if not isinstance(cwd_raw, str) or not cwd_raw.strip():
+    roots = d.get("workspace_roots")
+    cwd_raw = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else ""
+cwd = str(cwd_raw).replace("\r", "").replace("\n", "").replace("\x00", "").strip()
 sid = str(sid_raw).replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
 state_key = sid or "default"
 
@@ -276,11 +464,13 @@ payload = {
 print(str(state_file))
 print(sig_hash)
 print(json.dumps(payload, ensure_ascii=False))
+print(cwd)
 ' 2>/dev/null || true)"
 
 [ -z "$PREP" ] && exit 0
 STATE_FILE="$(printf '%s\n' "$PREP" | sed -n '1p')"
 PAYLOAD_JSON="$(printf '%s\n' "$PREP" | sed -n '3p')"
+CWD="$(printf '%s\n' "$PREP" | sed -n '4p')"
 [ -z "$PAYLOAD_JSON" ] && exit 0
 
 # ── Resolve reflex candidates (first successful candidate wins, #8106) ────
@@ -324,6 +514,9 @@ if [ -z "$PYTHON_RUN" ] && [ -n "$TORTOISE_MODULE" ]; then
 fi
 
 VOL_ARGS=("volunteer" "--auto" "--harness" "cursor" "--json")
+if [ -n "${CWD:-}" ] && [ -d "$CWD" ]; then
+  VOL_ARGS+=(--dir "$CWD")
+fi
 RAW_OUT=""
 _ANSWERED=""
 
@@ -365,7 +558,10 @@ if [ -z "$_ANSWERED" ] && [ -n "$PYTHON_RUN" ] && [ -n "$TORTOISE_MODULE" ]; the
   fi
 fi
 
-[ -z "$_ANSWERED" ] && exit 0
+if [ -z "$_ANSWERED" ]; then
+  _record_breadcrumb cursor "no runnable tortoise reflex was found"
+  exit 0
+fi
 [ -z "$(printf '%s' "$RAW_OUT" | tr -d '[:space:]')" ] && exit 0
 
 # ── Parse --json block, update injection counter/timestamp, emit Cursor JSON ─

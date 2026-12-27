@@ -1182,7 +1182,8 @@ def test_upgrade_from_a_generation_3_install_adds_the_injection_half(tmp_path):
     (root / "hooks.json").write_text(json.dumps(doc))
     stale = root / "hooks" / "tortoise-session-end.sh"
     stale.write_text(stale.read_text(encoding="utf-8").replace(
-        "# tortoise-hook-version: 13", "# tortoise-hook-version: 3"))
+        f"# tortoise-hook-version: {read_hook_version(stale)}",
+        "# tortoise-hook-version: 3"))
 
     kinds = {f.kind for f in hook_install.detect_install(root, "cursor")}
     assert {"stale-script", "missing-script", "missing-hook-entry"} <= kinds, kinds
