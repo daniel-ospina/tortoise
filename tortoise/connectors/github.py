@@ -216,7 +216,7 @@ class GitHubConnector:
 
     # ── Entity extraction (ONTOLOGY_v2.5 §1.1, PM domain extension) ────
 
-    def _issue_to_entities(self, issue: dict, *, previous_props: dict | None = None) -> dict | None:
+    def _issue_to_entities(self, issue: dict) -> dict | None:
         """Map GitHub issue → entity chain (thin wrapper over github_map).
 
         Returns dict with: object (ObjectRegistered), event (EventRecorded),
@@ -238,11 +238,14 @@ class GitHubConnector:
         ux_rating = _extract_label_prefix(labels, "ux:") or ""
         route = self._route_issue(labels)
 
+        # ingest() folds straight into the projection (no journal door), so
+        # canonical drift state must not be stamped here — it would not
+        # survive a replay. The journaled GitHubIndexer is the canonical writer.
         obj = github_map.issue_to_object(
             issue, self.repo, routed_team=route["team"],
             routed_role=route["role"], routed_product=route["product"],
             complexity=complexity, ux_rating=ux_rating,
-            synced_at=_now_iso(), previous_props=previous_props)
+            include_canonical=False)
         if obj is None:
             return None
         event = github_map.issue_to_event(issue, self.repo, previous_state=None)
@@ -289,17 +292,8 @@ class GitHubConnector:
         covered: set[int] = set()
         chains: list[dict] = []
         chain_records: list[dict] = []
-        from tortoise.canonical_schema import read_entity_props
-
         for issue in raw_issues:
-            issue_number = issue.get("number")
-            prev_props = (
-                read_entity_props(
-                    proj, f"github-issue-{self.repo}-{issue_number}", label="Object"
-                )
-                if issue_number else None
-            )
-            entities = self._issue_to_entities(issue, previous_props=prev_props)
+            entities = self._issue_to_entities(issue)
             if not entities:
                 continue
             covered.add(issue.get("number"))

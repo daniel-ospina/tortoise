@@ -251,7 +251,7 @@ def test_normalization_contracts_money_period_fx_and_timezone():
 
 
 # ── 2. Live GitHub indexer stamps canonical binding + drift queue ────────────
-def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env):
+def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env, tmp_path):
     client, seed_sdk = live_env
     sdk = seed_sdk()
     try:
@@ -380,6 +380,50 @@ def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env):
         assert all(it["entity_id"] != older_id for it in r2.json()["items"])
     finally:
         sdk.close()
+
+    # Canonical binding updates on re-poll are journaled, so a rebuild
+    # reproduces the refreshed official state (derived = replay(journal)).
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    logged = TortoiseSDK(
+        db_path=str(tmp_path / "unused.db"),
+        namespace="team-17489",
+        event_log_path=str(events_dir / "events.jsonl"),
+    )
+    try:
+        transport_open = MockGitHubTransport(issues=[gh_issue(
+            42, state="open", title="Stable",
+            updated_at="2026-07-19T12:00:00Z",
+        )])
+        indexer_open = GitHubIndexer(
+            "fake-token", httpx_client=httpx.AsyncClient(transport=transport_open)
+        )
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(indexer_open.index_repo(logged, "acme/repo1"))
+        finally:
+            loop.close()
+        transport_closed = MockGitHubTransport(issues=[gh_issue(
+            42, state="closed", title="Stable",
+            updated_at="2026-07-20T12:00:00Z",
+            closed_at="2026-07-20T12:00:00Z",
+        )])
+        indexer_closed = GitHubIndexer(
+            "fake-token", httpx_client=httpx.AsyncClient(transport=transport_closed)
+        )
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(indexer_closed.index_repo(logged, "acme/repo1"))
+        finally:
+            loop.close()
+        live_props = _raw_props(logged, "github-issue-acme/repo1-42")
+        assert json.loads(live_props["officialState"])["status"] == "closed"
+        logged._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+        rebuilt = _raw_props(logged, "github-issue-acme/repo1-42")
+        assert rebuilt.get("canonicalSystem") == "github"
+        assert json.loads(rebuilt["officialState"])["status"] == "closed"
+    finally:
+        logged.close()
 
 
 # ── 3. Semantic prose contradictions + cost-bounded triage ───────────────────
@@ -578,6 +622,31 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             {"status": "closed", "stage": "Closed Won"}, binding, deal_id,
         )
         assert won_closed["verdict"] == "contradicts"
+
+        # A generic status ("open") is not a stage; stage prose must not
+        # contradict the GitHub-shaped official state.
+        github_shape = {
+            "status": "open", "title": "x", "repo": "acme/repo1", "number": 1,
+        }
+        for phrase in ("Stage is now Negotiation", "The parser is now in review"):
+            gh_verdict = classify_signal_against_official(
+                {"content": phrase}, github_shape, binding, deal_id
+            )
+            assert gh_verdict["verdict"] == "neutral", (phrase, gh_verdict)
+
+        # A cue never compares against the other date kind.
+        renewal_only = classify_signal_against_official(
+            {"content": "Renewal moved to 2027-06-30"},
+            {"status": "Negotiation", "closeDate": "2027-01-15"},
+            binding, deal_id,
+        )
+        assert renewal_only["verdict"] == "neutral"
+        close_only = classify_signal_against_official(
+            {"content": "Close date moved to 2027-01-15"},
+            {"status": "Negotiation", "renewalDate": "2026-09-30"},
+            binding, deal_id,
+        )
+        assert close_only["verdict"] == "neutral"
 
         # A contradicting mention in the same prose is not masked by a matching one.
         downgrade = classify_signal_against_official(

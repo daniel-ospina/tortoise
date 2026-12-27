@@ -611,6 +611,43 @@ def _official_stage_values(official_state: Any) -> list[str]:
     return vals
 
 
+_GENERIC_OFFICIAL_STATUSES = frozenset({
+    "open", "closed", "active", "inactive", "pending", "in progress",
+    "resolved", "done", "complete", "completed",
+})
+
+
+def _official_stage_values_for_cue(official_state: Any) -> list[str]:
+    """Stage values for prose stage-cue comparison (never a generic status)."""
+    vals: list[str] = []
+    if isinstance(official_state, Mapping):
+        for key in (
+            "stage", "dealStage", "deal_stage", "pipelineStage",
+            "pipeline_stage",
+        ):
+            val = official_state.get(key)
+            if isinstance(val, str) and val.strip():
+                norm = _norm_stage(val)
+                if norm and norm not in vals:
+                    vals.append(norm)
+        if not vals:
+            for key in ("status", "state"):
+                val = official_state.get(key)
+                if isinstance(val, str) and val.strip():
+                    norm = _norm_stage(val)
+                    if (
+                        norm
+                        and norm not in _GENERIC_OFFICIAL_STATUSES
+                        and norm not in vals
+                    ):
+                        vals.append(norm)
+    elif isinstance(official_state, str) and official_state.strip():
+        norm = _norm_stage(official_state)
+        if norm and norm not in _GENERIC_OFFICIAL_STATUSES:
+            vals.append(norm)
+    return vals
+
+
 def _official_primary_status(official_state: Any) -> str | None:
     if isinstance(official_state, Mapping):
         raw_status = official_state.get("status") or official_state.get("state")
@@ -911,6 +948,7 @@ def classify_signal_against_official(
 
         stage_cue = _STAGE_CUE_RE.search(text)
         if stage_cue:
+            cue_stage_values = _official_stage_values_for_cue(official_state)
             remainder_match = _STAGE_REMAINDER_RE.match(
                 text[stage_cue.end(): stage_cue.end() + 61]
             )
@@ -925,25 +963,25 @@ def classify_signal_against_official(
             )
             mentioned = (
                 None if looks_like_date
-                else _match_stage_mention(mentioned_raw, stage_values)
+                else _match_stage_mention(mentioned_raw, cue_stage_values)
             )
-            if mentioned and stage_values:
+            if mentioned and cue_stage_values:
                 if any(
                     _stage_equivalent(mentioned, official)
-                    for official in stage_values
+                    for official in cue_stage_values
                 ):
                     _record(
                         "confirms",
                         "prose_stage_match",
                         {"matched": mentioned_raw, "stage": mentioned,
-                         "official_stages": stage_values},
+                         "official_stages": cue_stage_values},
                     )
                 else:
                     _record(
                         "contradicts",
                         "prose_stage_contradiction",
                         {"matched": mentioned_raw, "stage": mentioned,
-                         "official_stages": stage_values},
+                         "official_stages": cue_stage_values},
                     )
 
         # 3. Money prose vs official monetary values (unit/period/currency).
@@ -1023,11 +1061,13 @@ def classify_signal_against_official(
                     contradicted_any = False
                     contradiction_evidence: dict[str, Any] | None = None
                     for cue_kind, hint in cue_hints:
+                        # Never compare a renewal cue against a closeDate (or
+                        # vice versa): only the same kind is a contradiction.
                         scoped_targets = [
                             (key, official_hint)
                             for key, official_hint in official_dates
                             if ("close" in key.lower()) == (cue_kind == "close")
-                        ] or official_dates
+                        ]
                         for key, official_hint in scoped_targets:
                             compatible = period_hints_compatible(hint, official_hint)
                             if compatible is True:

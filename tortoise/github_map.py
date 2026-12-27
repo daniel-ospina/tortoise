@@ -262,17 +262,25 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
                     routed_product: str = "", complexity: str = "standard",
                     ux_rating: str = "",
                     synced_at: str | None = None,
-                    previous_props: dict | None = None) -> dict | None:
+                    previous_props: dict | None = None,
+                    include_canonical: bool = True) -> dict | None:
     """Map a GitHub issue → pm:issue WorkItem Object (ObjectRegistered).
 
     Stamps the provider-agnostic canonical drift binding (``canonicalSystem``,
     ``externalId``, ``lastSyncedAt``, ``officialState``, ``propertyAuthority``,
     ``canonicalFieldSchema``) so ``/v1/sense-making/drift`` has live writers.
+    Callers without a journaled write door pass ``include_canonical=False``
+    so they do not write canonical state that a rebuild would lose.
     Returns None for title/number-less issues (callers skip those).
     """
     n = _norm_issue(issue)
     if not n["title"] or not n["number"]:
         return None
+    if not include_canonical:
+        return _issue_to_object_core(
+            n, repo, routed_team, routed_role, routed_product, complexity,
+            ux_rating,
+        )
     from tortoise.canonical_schema import build_canonical_props
 
     ext_id = external_id(repo, n["number"])
@@ -321,22 +329,10 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
         "number": n["number"],
         "updatedAt": n["updated_at"],
     }
-    out = {
-        "type": "ObjectRegistered",
-        "id": f"github-issue-{repo}-{n['number']}",
-        "name": f"{repo}#{n['number']}",
-        "object_kind": "pm:issue",
-        "title": n["title"],
-        "url": n["url"],
-        "createdAt": n["created_at"],
-        # Routing props (connector computes from its routing config; the
-        # indexer passes defaults — pure pass-through, never state-derived).
-        "routed_team": routed_team,
-        "routed_role": routed_role,
-        "routed_product": routed_product,
-        "complexity": complexity,
-        "ux_rating": ux_rating,
-    }
+    out = _issue_to_object_core(
+        n, repo, routed_team, routed_role, routed_product, complexity,
+        ux_rating,
+    )
     canonical = build_canonical_props(
         previous_props,
         fields,
@@ -360,6 +356,28 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
             canonical["lastSyncedAt"] = previous_props.get("lastSyncedAt")
     out.update(canonical)
     return out
+
+
+def _issue_to_object_core(
+    n: dict, repo: str, routed_team: str, routed_role: str,
+    routed_product: str, complexity: str, ux_rating: str,
+) -> dict:
+    return {
+        "type": "ObjectRegistered",
+        "id": f"github-issue-{repo}-{n['number']}",
+        "name": f"{repo}#{n['number']}",
+        "object_kind": "pm:issue",
+        "title": n["title"],
+        "url": n["url"],
+        "createdAt": n["created_at"],
+        # Routing props (connector computes from its routing config;
+        # the indexer passes defaults — pure pass-through, either way).
+        "routed_team": routed_team,
+        "routed_role": routed_role,
+        "routed_product": routed_product,
+        "complexity": complexity,
+        "ux_rating": ux_rating,
+    }
 
 
 # ── Events ─────────────────────────────────────────────────────────
