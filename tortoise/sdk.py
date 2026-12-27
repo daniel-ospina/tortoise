@@ -15259,18 +15259,55 @@ def _published_cache_fold_denial():
     return cache_fold_denial()
 
 
+#: Nesting depth of the SDK write in flight (#17485). A COMPOSITE door
+#: (`write_question`, `record_decision`, the human-approval and checkpoint
+#: doors) orchestrates several nested writes and returns its own summary, so the
+#: nested doors must neither CLEAR a skip marker recorded earlier in the same
+#: call nor consume it before the outer door builds its reply.
+_FOLD_WRITE_DEPTH: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "tortoise_fold_write_depth", default=0)
+
+
 def _clear_cache_fold_skipped() -> None:
     """Drop any unconsumed fold-skip marker at a door's entry (#17485).
 
     Called by every door that DISCLOSES, so a skip recorded by a different door
     (or a raise before that door built its reply) cannot be reported as if THIS
-    write had been denied.
+    write had been denied. A NESTED call inside a composite write is a no-op —
+    the marker belongs to the outer door's reply.
     """
+    if _FOLD_WRITE_DEPTH.get() > 0:
+        return
     try:
         from .allowance_gate import clear_cache_fold_skipped
     except Exception:  # noqa: BLE001, RUF100 — a gate import must never fail a write
         return
     clear_cache_fold_skipped()
+
+
+def _cache_fold_outer_write_scoped(fn):
+    """Mark a composite write as the OUTER write for the skip marker (#17485).
+
+    Decorator form so the door's body is not re-indented. While the outer write
+    runs, nested disclosing doors neither clear the marker (which would erase a
+    sibling's skip) nor consume it (which would hide it from the outer reply);
+    the outer door reads it at its return, and the NEXT outer door clears it at
+    its entry.
+    """
+
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        outer = _FOLD_WRITE_DEPTH.get() == 0
+        token = _FOLD_WRITE_DEPTH.set(_FOLD_WRITE_DEPTH.get() + 1)
+        try:
+            if outer:
+                from .allowance_gate import clear_cache_fold_skipped
+                clear_cache_fold_skipped()
+            return fn(*args, **kwargs)
+        finally:
+            _FOLD_WRITE_DEPTH.reset(token)
+
+    return _wrapped
 
 
 #: The keys `_cache_fold_disclosure_payload` emits; popped out of a point
@@ -15289,16 +15326,15 @@ def _cache_fold_disclosure_payload() -> dict:
     ``member unresolved`` / ``{}`` and no hint why.
     """
     try:
-        from .allowance_gate import (
-            cache_fold_skipped_denial,
-            clear_cache_fold_skipped,
-        )
+        from .allowance_gate import cache_fold_skipped_denial
     except Exception:  # noqa: BLE001, RUF100 — never fail a committed write
         return {}
     denial = cache_fold_skipped_denial()
     if denial is None:
         return {}
-    clear_cache_fold_skipped()
+    # NON-consuming (#17485): a composite door's nested writes and the outer
+    # door (and the MCP `_quota_gated` seam after it) all read the same marker.
+    # It is cleared at the next write boundary (door entry / gate publish).
     return {
         "residency": "record-only",
         "cache_fold_denied": True,
@@ -53280,6 +53316,7 @@ class TortoiseSDK:
             params={"id": op_id, "now": _now_iso()},
         )
 
+    @_cache_fold_outer_write_scoped
     def write_question(self, options: list[str], evidence: list[str],
                        choice: int | None = None,
                        option_entities: list[str] | None = None,
@@ -53907,9 +53944,12 @@ class TortoiseSDK:
             "option_ids": option_ids,
             "evidence_ids": evidence_ids,
             "criteria_ids": criteria_ids,
+            # #17485 — a nested write whose fold was skipped discloses here.
+            **_cache_fold_disclosure_payload(),
             **_selection_echo,
         }
 
+    @_cache_fold_outer_write_scoped
     def record_decision(self, approver_id: str | None = None,
                         artifact_id: str | None = None,
                         point_ids: list[str] | None = None,
@@ -54042,7 +54082,8 @@ class TortoiseSDK:
             for key in ("close_readings", "concluded", "added_to_menu"):
                 if key in sel:
                     out[key] = sel[key]
-        return out
+        # #17485 — disclose a nested record-only write.
+        return {**out, **_cache_fold_disclosure_payload()}
 
     def _file_human_approval(self, approver_id: str, artifact_id: str,
                              point_ids: list[str],
@@ -54113,6 +54154,7 @@ class TortoiseSDK:
                 approver_id, artifact_id, point_ids, decision_content,
                 _cache_denial=_cache_denial)
 
+    @_cache_fold_outer_write_scoped
     def _file_human_approval_body(self, approver_id: str, artifact_id: str,
                                   point_ids: list[str],
                                   decision_content: str | None = None,
@@ -54270,6 +54312,8 @@ class TortoiseSDK:
             "decision_point_id": None,
             "impl_operator_ids": [op["id"]],
             "confidence_delta": deltas,
+            # #17485 — disclose a nested record-only write.
+            **_cache_fold_disclosure_payload(),
         }
 
     def _rank_options(self, decision: str, *, visibility=None) -> dict:
@@ -62781,6 +62825,7 @@ class TortoiseSDK:
             return self._checkpoint_scoped(
                 items, agent_name=agent_name, threshold=threshold)
 
+    @_cache_fold_outer_write_scoped
     def _checkpoint_scoped(self, items: list[dict], agent_name: str = "checkpoint",
                            threshold: float = 0.95) -> dict:
         from datetime import datetime, timezone
@@ -62885,7 +62930,9 @@ class TortoiseSDK:
             filed += 1
 
         monitoring.record_ingest()
-        return {"filed": filed, "duplicates": duplicates}
+        # #17485 — disclose a nested record-only write.
+        return {"filed": filed, "duplicates": duplicates,
+                **_cache_fold_disclosure_payload()}
 
     def _semantic_dedup(self, candidates: list[tuple[dict, str]],
                         threshold: float,

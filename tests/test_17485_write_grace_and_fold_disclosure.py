@@ -538,3 +538,22 @@ def test_a_consumed_denial_is_attributed_once_not_reused():
     # No new verdict: a second skip note attributes nothing (consume-once).
     note_cache_fold_skipped()
     assert cache_fold_skipped_denial() is None
+
+
+def test_a_composite_door_discloses_a_nested_skipped_fold(embedded_sdk):
+    """A door that orchestrates several writes reports the skip its child saw.
+
+    `write_question` creates a decision, evidence Points and operators and
+    returns its own summary; a nested record-only write must still be disclosed
+    on that summary (and by the MCP `_quota_gated` seam that wraps it).
+    """
+    sdk = embedded_sdk
+    _publish_denial()
+    result = sdk.write_question(options=["Option A 17485"],
+                                evidence=["Evidence for the question 17485"])
+    assert result.get("cache_fold_denied") is True, result
+    assert result.get("residency") == "record-only", result
+
+    clean = sdk.write_question(options=["Option C 17485"],
+                               evidence=["Evidence for the second question 17485"])
+    assert "cache_fold_denied" not in clean, clean
