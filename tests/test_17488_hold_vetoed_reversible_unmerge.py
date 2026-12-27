@@ -1000,3 +1000,32 @@ def test_keep_separate_validates_candidates_before_mutating(rest_env):
     finally:
         sdk2.close()
     assert item_id in {it["id"] for it in _open_hold_items(client)}
+
+
+def test_merge_refuses_when_mention_cannot_be_recorded(rest_env):
+    """Merge must not resolve a hold when the resolver cannot see the record."""
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    cand = sdk.create_entity(
+        "object", "billing v3 ledger", objectKind="core:plan"
+    )["node"]["id"]
+    full_aliases = [f"billing alias variant {i:02d}" for i in range(16)]
+    sdk.update_knowledge(cand, aliases=full_aliases)
+    item_id = persist_entity_holds(
+        sdk,
+        [{
+            "name": "billing v99 ledger",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [
+                {"id": cand, "name": "billing v3 ledger", "kind": "core:plan"}],
+        }],
+        session_id="s-cap",
+    )["items"][0]["id"]
+    sdk.close()
+
+    r = client.post(
+        f"/v1/sense-making/entity-holds/{item_id}/merge", json={}
+    )
+    assert r.status_code == 422, r.text
+    assert [it["id"] for it in _open_hold_items(client)] == [item_id]

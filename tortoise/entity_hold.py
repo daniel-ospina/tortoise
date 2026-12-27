@@ -433,6 +433,8 @@ def resolve_entity_hold_merge(
     elif not isinstance(existing_aliases, (list, tuple)):
         existing_aliases = []
     pre_keys = {entity_alias_key(a) for a in existing_aliases if a}
+    mention_key = entity_alias_key(mention)
+    already_aliased = mention_key in pre_keys
     alias_list = union_entity_aliases(
         list(existing_aliases),
         [mention],
@@ -455,6 +457,15 @@ def resolve_entity_hold_merge(
             accepted_keys.append(key)
             sdk.update_knowledge(chosen, acceptedMentionKinds=accepted_keys)
         accepted_kind = key
+    # Never resolve a hold the resolver cannot see: if the mention is not an
+    # alias (new or existing) and no kind acceptance was recorded (the alias was
+    # dropped by the cap/length rule), marking it accepted would silently drop
+    # every later ingest of the mention. Leave the hold open instead.
+    if not added and not already_aliased and accepted_kind is None:
+        raise ValueError(
+            "cannot record this mention on the candidate entity — it is not a "
+            "storable alias (alias cap or length bounds) and no kind acceptance "
+            "applies; the hold stays open")
     now_iso = _now_iso()
     _mark_hold_resolved(
         proj,
