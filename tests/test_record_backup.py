@@ -3132,3 +3132,54 @@ def test_a_malformed_flag_dsn_is_attributed_to_the_FLAG(monkeypatch, capsys):
     assert "TORTOISE_RECORD_DSN" not in err, (
         f"the value came from argv, not from an env surface — {err!r}")
     assert "pw@db.example" not in err
+
+
+# ── #16225: chunked stream format + legacy v1 reader ─────────────────────────
+
+
+def test_load_verified_artifact_to_path_streams_plaintext_to_disk(tmp_path):
+    manifest, storage, _r, _db = _dump_manifest()
+    key = f"{rb.RECORD_BACKUP_PREFIX}{manifest['backup_id']}/{rb.DUMP_OBJECT}"
+    out = tmp_path / "record.dump"
+    verified, payload_path = rb.load_verified_artifact(
+        storage, key, key=KEY, to_path=out
+    )
+    assert verified["backup_id"] == manifest["backup_id"]
+    assert Path(payload_path) == out
+    assert out.read_bytes() == b"PGDUMP-CUSTOM-FORMAT"
+    assert out.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_legacy_v1_single_buffer_record_artifact_still_restores():
+    """#16225: the new stream format must not strand existing TB1 artifacts."""
+    import hashlib
+
+    import tortoise.hosted_backup as hb
+
+    manifest, storage, _r, db = _dump_manifest()
+    key = f"{rb.RECORD_BACKUP_PREFIX}{manifest['backup_id']}/{rb.DUMP_OBJECT}"
+    plaintext = decrypt_backup(storage.download(key), key=KEY)
+    legacy_blob = hb.encrypt_backup(plaintext, key=KEY)
+    assert legacy_blob.startswith(b"TB1")
+    storage.upload(key, legacy_blob)
+    manifest_key = f"{rb.RECORD_BACKUP_PREFIX}{manifest['backup_id']}/{rb.MANIFEST_OBJECT}"
+    patched = dict(
+        manifest,
+        sha256=hashlib.sha256(legacy_blob).hexdigest(),
+        bytes=len(legacy_blob),
+    )
+    storage.upload(manifest_key, json.dumps(patched).encode())
+
+    seen: dict[str, bytes] = {}
+
+    class CaptureRunner(FakeRunner):
+        def __call__(self, argv, **kwargs):
+            if argv[0].endswith("pg_restore") and self.dump_returncode == 0:
+                seen["dump"] = Path(argv[-1]).read_bytes()
+            return super().__call__(argv, **kwargs)
+
+    runner = CaptureRunner()
+    rb.restore_record_backup(
+        storage, key, SCRATCH_DSN, run=runner, connect=db.connect, key=KEY
+    )
+    assert seen["dump"] == plaintext

@@ -150,7 +150,13 @@ from typing import Any, Callable  # noqa: UP035
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .config import parse_uri_userinfo
-from .hosted_backup import decrypt_backup_with_rotation, encrypt_backup
+from .hosted_backup import (
+    decrypt_backup_stream_with_rotation,
+    decrypt_backup_with_rotation,
+    encrypt_backup_file,
+    storage_download_to_path,
+    storage_upload_from_path,
+)
 from .record_projection import ROLE_POSTURE_SQL, THE_RECORD_TABLES
 
 __all__ = [
@@ -1323,9 +1329,13 @@ def create_record_backup(
     try:
         dump_path = Path(tmp) / "record.dump"
         facts = dump_record(dsn, dump_path, run=run, pg_dump=pg_dump)
-        payload = dump_path.read_bytes()
+        # #16225: encrypt the dump as a chunked stream, never one in-memory
+        # AESGCM call — the single-buffer primitive caps at 2**31-1 bytes and
+        # reads the whole dump into the process. The ciphertext is a bounded-RAM
+        # file upload (`upload_file` when the store supports it).
+        enc_path = Path(tmp) / "record.dump.enc"
         try:
-            blob = encrypt_backup(payload, key=key)
+            enc_facts = encrypt_backup_file(dump_path, enc_path, key=key)
         except RuntimeError as e:
             # Reached only when a `key=` was injected and is unusable, or when
             # the environment changed under us: the up-front
@@ -1341,8 +1351,8 @@ def create_record_backup(
             "row_total": sum(counts.values()),
             "source": _source_of(dsn),
             "plaintext_sha256": facts["sha256"],
-            "sha256": hashlib.sha256(blob).hexdigest(),
-            "bytes": len(blob),
+            "sha256": enc_facts["sha256"],
+            "bytes": enc_facts["bytes"],
         }
         base = f"{RECORD_BACKUP_PREFIX}{backup_id}"
         # ⛔ THE TRANSPORT IS A DOCUMENTED FAILURE CLASS, NOT A TRACEBACK (#9601 review
@@ -1354,7 +1364,9 @@ def create_record_backup(
         # and the prune therefore cannot remove. Naming the fault here is what lets the
         # operator and the scheduler read it as the transport class it is.
         try:
-            storage.upload(f"{base}/{DUMP_OBJECT}", blob, "application/octet-stream")
+            storage_upload_from_path(
+                storage, f"{base}/{DUMP_OBJECT}", enc_path, "application/octet-stream"
+            )
             storage.upload(
                 f"{base}/{MANIFEST_OBJECT}",
                 json.dumps(manifest, indent=2).encode("utf-8"),
@@ -1551,7 +1563,7 @@ def _read_manifest(storage, backup_key: str) -> dict[str, Any]:
     return parsed
 
 
-def _verify_manifest(manifest: dict[str, Any], blob: bytes) -> None:
+def _verify_manifest_digest(manifest: dict[str, Any], *, sha256_hex: str) -> None:
     if manifest.get("format") != RECORD_DUMP_FORMAT:
         raise RecordRestoreRefused(
             f"artifact format {manifest.get('format')!r} is not {RECORD_DUMP_FORMAT!r} — "
@@ -1562,7 +1574,7 @@ def _verify_manifest(manifest: dict[str, Any], blob: bytes) -> None:
             "the artifact's manifest carries no sha256 — refusing to restore with "
             "integrity disabled"
         )
-    if hashlib.sha256(blob).hexdigest() != manifest["sha256"]:
+    if sha256_hex != manifest["sha256"]:
         raise RecordRestoreRefused(
             "artifact integrity check failed (sha256 mismatch) — the object is "
             "truncated or was modified after it was written"
@@ -1599,12 +1611,46 @@ def _verify_manifest(manifest: dict[str, Any], blob: bytes) -> None:
         )
 
 
+def _verify_manifest(manifest: dict[str, Any], blob: bytes) -> None:
+    _verify_manifest_digest(manifest, sha256_hex=hashlib.sha256(blob).hexdigest())
+
+
+def _sha256_file(path: str | os.PathLike[str]) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _decrypt_artifact_file(
+    enc_path: str | os.PathLike[str], target: str | os.PathLike[str], *, key: bytes | None
+) -> None:
+    """Decrypt a downloaded artifact file to `target`, bounded-RAM for v2."""
+    target_path = Path(target)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(enc_path, "rb") as fh:
+        magic = fh.read(3)
+    if magic == b"TB2":
+        decrypt_backup_stream_with_rotation(enc_path, target_path, key=key)
+        return
+    # Legacy v1 single-buffer artifact (and any pre-#16225 shape).
+    blob = Path(enc_path).read_bytes()
+    payload = decrypt_backup_with_rotation(blob, key=key)
+    _write_secret_file(target_path, payload)
+
+
 def load_verified_artifact(
     storage,
     backup_key: str,
     *,
     key: bytes | None = None,
-) -> tuple[dict[str, Any], bytes]:
+    workdir: str | os.PathLike[str] | None = None,
+    to_path: str | os.PathLike[str] | None = None,
+) -> tuple[dict[str, Any], bytes | Path]:
     """Download → verify integrity + schema pin → decrypt; return (manifest, payload).
 
     Split out of :func:`restore_record_backup` so the caller can verify the
@@ -1614,45 +1660,57 @@ def load_verified_artifact(
     :func:`reset_record_tables` says it must never destroy (#9601 review, P2).
     Download, manifest parse, sha256 check, table set, column pin and decryption
     all live here, so nothing that can refuse runs after the reset.
+
+    With `to_path`, the plaintext dump lands at that path and is returned as a
+    `Path` — the bounded-RAM path for dumps larger than 2 GiB (#16225). Without
+    it the legacy `bytes` return is preserved for existing callers.
     """
     if not backup_key.endswith(f"/{DUMP_OBJECT}"):
         raise RecordRestoreRefused(
             f"backup_key must reference a {DUMP_OBJECT} object, got {backup_key!r}"
         )
+    tmp = tempfile.mkdtemp(prefix="record-verify-", dir=str(workdir) if workdir else None)
     try:
-        blob = storage.download(backup_key)
-    except KeyError as e:
-        raise RecordRestoreRefused(f"artifact not found: {backup_key}") from e
-    except Exception as e:
-        # A transport failure is NOT a refusal (nothing was measured, and a retry
-        # may well succeed) — but it must arrive as this module's error, not as a
-        # raw traceback out of `main()`, which reads as "the backup failed".
-        raise RecordBackupError(
-            f"the artifact could not be downloaded ({backup_key}): {e} — nothing "
-            "was restored"
-        ) from e
-    manifest = _read_manifest(storage, backup_key)
-    _verify_manifest(manifest, blob)
-    try:
-        # ⛔ NOT the bare primitive: it resolves the ACTIVE key only, so a
-        # `TORTOISE_BACKUP_KEY` rotation stranded every retained record artifact
-        # and reported it as tampering (#9601 review, P1). The rotation chain is
-        # the graph restore path's own, shared as ONE definition
-        # (`decrypt_backup_with_rotation`); a record artifact is encrypted with
-        # the SAME key, so it must be restorable by the same rule.
-        payload = decrypt_backup_with_rotation(blob, key=key)
-    except ValueError as e:
-        # A wrong key and a forged payload both surface as ValueError from
-        # AES-GCM. Neither is a transport failure, so neither may be reported
-        # as "retry later" — a caller must see a REFUSAL. Reaching here means NO
-        # candidate authenticated, which is a genuinely wrong key or tamper.
-        raise RecordRestoreRefused(
-            f"the artifact could not be decrypted ({e}) — no configured backup key "
-            "authenticated it (the active key or a retained previous one), so the "
-            "payload is tampered with or was written under a key this box does not "
-            "hold; nothing was restored"
-        ) from e
-    return manifest, payload
+        enc_path = Path(tmp) / "record.dump.enc"
+        try:
+            storage_download_to_path(storage, backup_key, enc_path)
+        except KeyError as e:
+            raise RecordRestoreRefused(f"artifact not found: {backup_key}") from e
+        except Exception as e:
+            # A transport failure is NOT a refusal (nothing was measured, and a retry
+            # may well succeed) — but it must arrive as this module's error, not as a
+            # raw traceback out of `main()`, which reads as "the backup failed".
+            raise RecordBackupError(
+                f"the artifact could not be downloaded ({backup_key}): {e} — nothing "
+                "was restored"
+            ) from e
+        manifest = _read_manifest(storage, backup_key)
+        _verify_manifest_digest(manifest, sha256_hex=_sha256_file(enc_path))
+        target = Path(to_path) if to_path is not None else Path(tmp) / "record.dump"
+        try:
+            # ⛔ NOT the bare primitive: it resolves the ACTIVE key only, so a
+            # `TORTOISE_BACKUP_KEY` rotation stranded every retained record artifact
+            # and reported it as tampering (#9601 review, P1). The rotation chain is
+            # the graph restore path's own, shared as ONE definition; a record
+            # artifact is encrypted with the SAME key, so it must be restorable by
+            # the same rule.
+            _decrypt_artifact_file(enc_path, target, key=key)
+        except ValueError as e:
+            # A wrong key and a forged payload both surface as ValueError from
+            # AES-GCM. Neither is a transport failure, so neither may be reported
+            # as "retry later" — a caller must see a REFUSAL. Reaching here means NO
+            # candidate authenticated, which is a genuinely wrong key or tamper.
+            raise RecordRestoreRefused(
+                f"the artifact could not be decrypted ({e}) — no configured backup key "
+                "authenticated it (the active key or a retained previous one), so the "
+                "payload is tampered with or was written under a key this box does not "
+                "hold; nothing was restored"
+            ) from e
+        if to_path is not None:
+            return manifest, target
+        return manifest, target.read_bytes()
+    finally:
+        _rmtree(tmp)
 
 
 def restore_record_backup(
@@ -1665,7 +1723,7 @@ def restore_record_backup(
     workdir: str | os.PathLike[str] | None = None,
     key: bytes | None = None,
     pg_restore: str = "pg_restore",
-    artifact: tuple[dict[str, Any], bytes] | None = None,
+    artifact: tuple[dict[str, Any], bytes | Path | str] | None = None,
 ) -> dict[str, Any]:
     """Download → verify → refuse a populated target → restore; return the outcome.
 
@@ -1690,29 +1748,52 @@ def restore_record_backup(
     # `artifact` is the already-verified (manifest, payload) pair. A caller that
     # had to reset the target first passes it so NO refusal can happen after
     # that reset; the default path verifies here, before touching the target.
-    if artifact is None:
-        manifest, payload = load_verified_artifact(storage, backup_key, key=key)
-    else:
-        manifest, payload = artifact
-
-    before = record_row_counts(
-        target_dsn, connect=connect, role="scratch target"
-    )
-    populated = {t: n for t, n in before.items() if n}
-    if populated:
-        raise RecordRestoreRefused(
-            "the target record is NOT empty "
-            f"({', '.join(f'{t}={n}' for t, n in sorted(populated.items()))}) — a "
-            "restore into a populated record is not a drill, and it would either "
-            "fail on a duplicate key or overwrite live data. Point the drill at a "
-            "scratch database."
-        )
-
-    runner = run or _default_run
-    tmp = tempfile.mkdtemp(prefix="record-restore-", dir=str(workdir) if workdir else None)
+    # The payload is either bytes or a path to the plaintext dump (#16225).
+    own_tmp: str | None = None
+    payload_path: Path | None = None
+    payload_bytes: bytes | None = None
     try:
-        dump_path = Path(tmp) / "record.dump"
-        _write_secret_file(dump_path, payload)
+        if artifact is None:
+            own_tmp = tempfile.mkdtemp(
+                prefix="record-restore-", dir=str(workdir) if workdir else None
+            )
+            payload_path = Path(own_tmp) / "record.dump"
+            manifest, _ = load_verified_artifact(
+                storage, backup_key, key=key, to_path=payload_path
+            )
+        else:
+            manifest, payload = artifact
+            if isinstance(payload, (str, os.PathLike)):
+                payload_path = Path(payload)
+            elif isinstance(payload, (bytes, bytearray, memoryview)):
+                payload_bytes = bytes(payload)
+            else:
+                raise TypeError(
+                    f"artifact payload must be bytes or a path, got {type(payload).__name__}"
+                )
+
+        before = record_row_counts(
+            target_dsn, connect=connect, role="scratch target"
+        )
+        populated = {t: n for t, n in before.items() if n}
+        if populated:
+            raise RecordRestoreRefused(
+                "the target record is NOT empty "
+                f"({', '.join(f'{t}={n}' for t, n in sorted(populated.items()))}) — a "
+                "restore into a populated record is not a drill, and it would either "
+                "fail on a duplicate key or overwrite live data. Point the drill at a "
+                "scratch database."
+            )
+
+        runner = run or _default_run
+        if payload_path is None:
+            if own_tmp is None:
+                own_tmp = tempfile.mkdtemp(
+                    prefix="record-restore-", dir=str(workdir) if workdir else None
+                )
+            payload_path = Path(own_tmp) / "record.dump"
+            _write_secret_file(payload_path, payload_bytes or b"")
+        dump_path = payload_path
         env = _subprocess_env(target_dsn)
         # Only this pg_restore session is replaying complete rows. Tell the
         # SKOS writer bridge to preserve them and leave edges to relation's
@@ -1766,17 +1847,17 @@ def restore_record_backup(
                 f"pg_restore exited {returncode} — the artifact did NOT restore. "
                 f"{stderr[-800:] if stderr else 'no stderr'}"
             )
+        return {
+            "backup_id": manifest.get("backup_id"),
+            "target": _source_of(target_dsn),
+            "restored": record_row_counts(
+                target_dsn, connect=connect, role="scratch target"
+            ),
+            "manifest": manifest,
+        }
     finally:
-        _rmtree(tmp)
-
-    return {
-        "backup_id": manifest.get("backup_id"),
-        "target": _source_of(target_dsn),
-        "restored": record_row_counts(
-            target_dsn, connect=connect, role="scratch target"
-        ),
-        "manifest": manifest,
-    }
+        if own_tmp is not None:
+            _rmtree(own_tmp)
 
 
 def compare_row_counts(
@@ -2208,20 +2289,29 @@ def run_restore_drill(
         # artifact refusal would. The window is one successful connect wide, and
         # closing it needs the emptiness verdict to move BEFORE the truncate —
         # not done here.
-        manifest, payload = load_verified_artifact(storage, backup_key, key=key)
-        if reset_scratch:
-            reset_record_tables(scratch_dsn, source_dsn=dsn, connect=connect)
-        restored = restore_record_backup(
-            storage,
-            backup_key,
-            scratch_dsn,
-            run=run,
-            connect=connect,
-            workdir=workdir,
-            key=key,
-            pg_restore=pg_restore,
-            artifact=(manifest, payload),
+        drill_tmp = tempfile.mkdtemp(
+            prefix="record-drill-", dir=str(workdir) if workdir else None
         )
+        try:
+            payload_path = Path(drill_tmp) / "record.dump"
+            manifest, payload_path = load_verified_artifact(
+                storage, backup_key, key=key, to_path=payload_path
+            )
+            if reset_scratch:
+                reset_record_tables(scratch_dsn, source_dsn=dsn, connect=connect)
+            restored = restore_record_backup(
+                storage,
+                backup_key,
+                scratch_dsn,
+                run=run,
+                connect=connect,
+                workdir=workdir,
+                key=key,
+                pg_restore=pg_restore,
+                artifact=(manifest, payload_path),
+            )
+        finally:
+            _rmtree(drill_tmp)
     except (RecordRestoreRefused, RecordRestoreVerifyError):
         # Refusals and verdicts keep their own classes untouched: a refusal is not
         # an artifact-state claim at all.
