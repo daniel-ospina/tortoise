@@ -117,6 +117,8 @@ KEY_MANAGE_PERMISSIONS: frozenset[Permission] = frozenset({
     Permission.KEYS_READ_ALL,
     Permission.KEYS_ROTATE_ANY,
     Permission.KEYS_REVOKE_ANY,
+    Permission.KEYS_TOGGLE_ANY,
+    Permission.KEYS_RECOVER_ANY,
 })
 
 #: Coarse role bundles (#8692 scope §3 / #2427 brief §4.2).

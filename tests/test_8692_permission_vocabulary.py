@@ -100,6 +100,19 @@ _INTERNAL_AUTH_HELPERS = frozenset({
     "_connector_visible_to_caller",
 })
 
+# Raw role-string comparisons that are NOT permission gates: input validation,
+# owner-target protection, and owner-count classification. Anything else is a
+# gate and MUST go through tortoise.team_permissions.authorize.
+# (enclosing function, sorted role literals compared)
+_NON_GATE_ROLE_COMPARISONS = {
+    ("invite_to_org", ("admin", "member")),   # requested-role 422 validation
+    ("change_member_role", ("admin", "member")),  # requested-role 422 validation
+    ("remove_member", ("owner",)),  # owner cannot be removed (409)
+    ("change_member_role", ("owner",)),  # owner role cannot be changed (409)
+    ("_registry_org_is_unclaimed", ("owner",)),  # owner-count classification
+    ("claim_status", ("owner",)),  # claimed-owner classification
+}
+
 
 def test_permission_vocabulary_is_flat_and_complete():
     expected_control = {
@@ -449,19 +462,58 @@ def _assert_surface_table_matches_hosted_api(
 ) -> None:
     tree, routes, func_gate_calls = _parse_hosted_api_gates()
 
-    # 1. Zero raw caller role-string comparisons against ("owner", "admin") anywhere in hosted_api.py.
+    # 1. No raw role comparison anywhere in hosted_api.py outside the explicit
+    #    non-gate allowlist (input validation / owner protection / classification).
+    parent_map: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parent_map[child] = parent
+
+    def _enclosing_fn(node: ast.AST) -> str | None:
+        cur = node
+        while cur in parent_map:
+            cur = parent_map[cur]
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return cur.name
+        return None
+
+    def _role_literals(node: ast.AST) -> set[str]:
+        found: set[str] = set()
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add(node.value)
+        elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            for elt in node.elts:
+                found |= _role_literals(elt)
+        elif (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "Role"
+        ):
+            found.add(node.attr.lower())
+        return found
+
+    role_literals = {"owner", "admin", "member"}
+    used_allowed: set[tuple[str | None, tuple[str, ...]]] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Compare):
-            for comp in node.comparators:
-                if isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
-                    elts = {
-                        e.value for e in comp.elts
-                        if isinstance(e, ast.Constant) and isinstance(e.value, str)
-                    }
-                    assert elts != {"owner", "admin"}, (
-                        f"Raw role comparison on {HOSTED_API_PATH}:{node.lineno} — "
-                        "route through tortoise.team_permissions.authorize instead."
-                    )
+        if not isinstance(node, ast.Compare):
+            continue
+        literals = _role_literals(node.left)
+        for comp in node.comparators:
+            literals |= _role_literals(comp)
+        hit = literals & role_literals
+        if not hit:
+            continue
+        key = (_enclosing_fn(node), tuple(sorted(hit)))
+        assert key in _NON_GATE_ROLE_COMPARISONS, (
+            f"Raw role comparison on {HOSTED_API_PATH}:{node.lineno} "
+            f"(in {key[0]}) — route through "
+            "tortoise.team_permissions.authorize instead."
+        )
+        used_allowed.add(key)
+    assert used_allowed == _NON_GATE_ROLE_COMPARISONS, (
+        "stale _NON_GATE_ROLE_COMPARISONS entry: one of the allowlisted raw "
+        "role comparisons no longer exists — remove it from the allowlist"
+    )
 
     # 2. Every (handler, operation) key is unique and matches a real route (method + path).
     by_key: dict[tuple[str, str | None], SurfacePermission] = {}
