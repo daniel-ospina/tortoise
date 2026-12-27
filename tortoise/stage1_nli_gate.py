@@ -318,7 +318,7 @@ def _content_words(text: str) -> frozenset[str]:
 _SEQUENCE_FILLER: frozenset[str] = frozenset({
     "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
     "because", "reason", "reasons", "so", "therefore", "thus", "hence",
-    "since", "which", "caused", "causes", "due",
+    "since", "which",
 })
 
 
@@ -349,16 +349,17 @@ def _value_tokens(text: str) -> frozenset[str]:
         for m in _NUMERIC_RE.finditer(str(text or "")))
 
 
-def _meaning_symbols(text: str) -> frozenset[str]:
+def _meaning_symbols(text: str) -> tuple[str, ...]:
     """Meaning-bearing symbols (``✓``/``✗``, arrows, currency) kept in place.
 
-    Punctuation is deliberately excluded: a period added to a restatement is not
-    a changed claim. A symbol category change IS a possible false-entailment
-    (``"The build is ✓."`` vs ``"The build is ✗."``), so it escalates instead of
-    letting the word-overlap fallback fold both to the same token set.
+    Ordered, not a set: swappable symbols (``"Build A: ✓; Build B: ✗"`` vs
+    ``"Build A: ✗; Build B: ✓"``) have the same symbol set and the same word
+    sequence, so an unordered comparison would fold a real conflict to the
+    auto-pass. Punctuation is deliberately excluded: a period added to a
+    restatement is not a changed claim.
     """
-    return frozenset(ch for ch in str(text or "")
-                     if unicodedata.category(ch).startswith("S"))
+    return tuple(ch for ch in str(text or "")
+                 if unicodedata.category(ch).startswith("S"))
 
 
 def _antonym_conflict(words_a: set[str], words_b: set[str]) -> bool:

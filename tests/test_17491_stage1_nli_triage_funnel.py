@@ -353,6 +353,8 @@ class TestStage1CalibratedRouting:
             ("The office is in Lisbon.", "The office is in Porto."),
             ("Acme requires a private deployment in their own region.",
              "The launch path was believed to be a standard rollout."),
+            ("Build A: ✓; Build B: ✗", "Build A: ✗; Build B: ✓"),
+            ("Rain causes flooding.", "Rain is flooding."),
         ]
         for idx, (a, b) in enumerate(cases):
             dec = gate.decide(Stage1Input(
