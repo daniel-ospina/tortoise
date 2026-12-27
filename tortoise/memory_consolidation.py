@@ -512,8 +512,17 @@ def _is_clarify_item_visible(item: Mapping[str, Any], *, visibility: Any = None)
             val = payload.get(key)
             if isinstance(val, str) and val:
                 refs.append(val)
+        # #17488: candidate ids may live only in the nested candidate list.
+        for cand in payload.get("candidates") or ():
+            if isinstance(cand, Mapping):
+                cid = cand.get("id")
+                if isinstance(cid, str) and cid:
+                    refs.append(cid)
     if not refs:
-        return False
+        # A ref-less entity_hold references no graph node, so there is nothing
+        # for a visibility policy to withhold; keep it resolvable instead of
+        # making it invisible under an active policy.
+        return str(item.get("kind") or "") == "entity_hold"
     return all(_is_id_admitted(rid, visibility=visibility) for rid in refs)
 
 
