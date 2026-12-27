@@ -36,7 +36,11 @@ Usage:
 Defaults to TORTOISE_DB_URI env var (or docker://:falkordb@localhost:6379/tortoise).
 Test safety: the guard runs on the graph the sweep ACTUALLY writes (the
 SDK-resolved `registry_control_plane`), never on the URI path — so a real write
-always needs `--yes`.
+always needs `--yes`. #5233: the guard runs on the SDK's NAME-ONLY derivation
+(`_registry_graph_name()`), BEFORE the graph is opened — so a REFUSED run
+creates nothing. Opening first (`_get_registry()`) materialized both
+`registry_tortoise` and `registry_control_plane` via the index DDL FalkorDB
+auto-creates on (docs/ops/669-post-flip-verification.md).
 """
 from __future__ import annotations
 
@@ -109,13 +113,10 @@ def _supabase_lane_refusal() -> str | None:
     and a MATCH/CREATE INDEX on it auto-creates it (the documented
     post-flip-verification finding, hosted_api.py, and the reason
     verify-cutover-preconditions.py refuses to probe a missing graph).
-    Opening it here would resurrect a deliberately deleted production graph
-    and then report a meaningless "0 rows — graph is clean" about the graph
-    it just created. Supabase has no max_sessions column, so there is nothing
-    to clear there anyway.
+    Supabase has no max_sessions column, so there is nothing to clear there.
     """
     try:
-        from tortoise.supabase_control import is_supabase_enabled
+        from tortoise.supabase_control import registry_lane_refusal
     except Exception as exc:  # pragma: no cover - exercised via monkeypatch
         # FAIL CLOSED. "Could not determine the mode" must never mean "not
         # Supabase": `tortoise.sdk` imports `supabase_control` lazily, so a
@@ -127,11 +128,7 @@ def _supabase_lane_refusal() -> str | None:
                 f"({type(exc).__name__}: {exc}) — refusing to open the "
                 "registry graph. Re-run once tortoise.supabase_control "
                 "imports.")
-    if is_supabase_enabled():
-        return ("control plane is Supabase — the registry graph does not exist "
-                "(there is no max_sessions column either). Refusing to open "
-                "it; nothing to clear.")
-    return None
+    return registry_lane_refusal("there is no max_sessions column either")
 
 
 def test_guard(graph_name: str, yes: bool = False) -> None:
@@ -189,11 +186,22 @@ def main() -> int:
 
     sdk = TortoiseSDK(namespace="registry")
     try:
-        reg = sdk._get_registry()
-        target = reg.name
+        # #5233: the guard runs on the NAME-ONLY derivation, BEFORE anything is
+        # opened. `_get_registry()` materializes `registry_tortoise` (via
+        # `_get_proj`) and `registry_control_plane` (via
+        # `_ensure_registry_indexes`), so gating after it made "the guard
+        # refused" and "nothing happened" different statements.
+        target = sdk._registry_graph_name()
         # The URI path never names this graph — `TortoiseSDK(namespace="registry")`
         # derives the registry name from the NAMESPACE, not from the URI path.
         test_guard(target, args.yes)
+        reg = sdk._get_registry()
+        if reg.name != target:
+            # The operator consented to `target`; the SDK opened another graph.
+            # Never sweep a graph the guard did not approve (#5188's contract).
+            print(f"⛔ refusing to sweep: the guard approved '{target}' but the "
+                  f"SDK resolved '{reg.name}'.")
+            return 1
         print(f"Registry graph (SDK-resolved): {target}")
         report = clear_stored_max_sessions(reg, dry_run=args.dry_run)
     finally:
