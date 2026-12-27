@@ -520,6 +520,16 @@ def test_the_point_door_discloses_a_denied_fold_without_polluting_the_node(
     assert "cache_fold_denied" not in (reply.get("node") or {})
     assert "residency" not in (reply.get("node") or {})
 
+    # The dedup/revision arm (same content, with props) keeps the node clean too.
+    sdk._create_point("statement", "Dedup base point 17485")
+    _publish_denial()
+    deduped = sdk.create_entity(
+        "point", "Dedup base point 17485", residency="tenant-value")
+    assert deduped.get("cache_fold_denied") is True, deduped
+    deduped_node = deduped.get("node") or {}
+    assert "cache_fold_denied" not in deduped_node, deduped_node
+    assert deduped_node.get("residency") != "record-only", deduped_node
+
 
 def test_a_consumed_denial_is_attributed_once_not_reused():
     """A skip is attributed to the verdict the fold consumed, once."""

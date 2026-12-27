@@ -26709,11 +26709,16 @@ class TortoiseSDK:
                     # `enforce_allowances`' own `except BaseException` arm exists to
                     # close.
                     _discard_published_cache_fold_denial()
+                # #17485 — the revision's own disclosure is transient and must
+                # not ride into the point dict (nor overwrite a tenant prop named
+                # like a disclosure key); the container and the MCP seam attach
+                # it from `_cache_fold_disclosure_payload()` at the top level.
+                _rev_applied = {
+                    _k: _v for _k, _v in (_revision_applied or {}).items()
+                    if _k not in _CACHE_FOLD_DISCLOSURE_KEYS}
                 return _with_end_receipt(
-                    {**self._get_point(pid), **_revision_applied,
+                    {**self._get_point(pid), **_rev_applied,
                      **_dedup_fields,
-                     # #17485 — a denied revision fold discloses too.
-                     **_cache_fold_disclosure_payload(),
                      # `_merge_advisories`, never a second `**` splat: BOTH the
                      # kind↔layer note and the #10368 refusal ride the one
                      # `advisories` key, and a splat would REPLACE the list and
