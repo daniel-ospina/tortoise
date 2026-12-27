@@ -7569,6 +7569,7 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
     """
     totals: dict = {"calls": 0, "rounds": 0, "cost_usd": 0.0,
                     "input_tokens": 0, "output_tokens": 0,
+                    "prompt_cache_hit_tokens": 0,
                     "attempted": 0, "cost_reported": False,
                     "calls_without_cost": 0,
                     "provider": None, "model": None}
@@ -7608,6 +7609,8 @@ def _jev_totals(records: Iterable[Mapping]) -> dict:
         _rec_out = max(0, int(choice.get("output_tokens") or 0))
         totals["input_tokens"] += _rec_in
         totals["output_tokens"] += _rec_out
+        totals["prompt_cache_hit_tokens"] += max(
+            0, int(choice.get("prompt_cache_hit_tokens") or 0))
         charge = float(choice.get("cost_usd") or 0.0)
         totals["cost_usd"] += charge
         # ⛔ Honest accounting: a call whose charge was never reported is NOT a free
@@ -8029,7 +8032,7 @@ def dispatch_connections(
     _own_tokened = bool(jev.get("input_tokens") or jev.get("output_tokens"))
     _nand_tokened = bool(_nand_jev.get("input_tokens") or _nand_jev.get("output_tokens"))
     for _key in ("calls", "rounds", "calls_without_cost", "attempted",
-                 "input_tokens", "output_tokens"):
+                 "input_tokens", "output_tokens", "prompt_cache_hit_tokens"):
         jev[_key] += _nand_jev[_key]
     if _nand_jev.get("cost_reported"):
         jev["cost_reported"] = True
