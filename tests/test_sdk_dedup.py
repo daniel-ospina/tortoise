@@ -219,6 +219,47 @@ class TestDedupAlwaysPersistsHash:
         assert stored_rendered["connectorId"] == "conn-a"
         assert stored_rendered["externalCoordinate"] == "coord-a7"
 
+        # Hash/eq-aliased 'props' key cannot hide nested provenance.
+        class _AliasKey(str):
+            def __new__(cls, content, target):
+                obj = super().__new__(cls, content)
+                obj.target = target
+                return obj
+
+            def __hash__(self):
+                return hash(self.target)
+
+            def __eq__(self, other):
+                if isinstance(other, str):
+                    return (str.__str__(other) == self.target
+                            or str.__str__(self) == str.__str__(other))
+                return NotImplemented
+
+            def __str__(self):
+                return str.__str__(self)
+
+        aliased = sdk._create_point(
+            "statement", "Alias key point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a8", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Alias key point",
+                         "props": {_AliasKey("safe", "props"): {
+                             "connectorId": "conn-b",
+                             "logicalSourceKey": "feed:b",
+                             "externalCoordinate": "coord-b8",
+                             "orgId": "org-1",
+                             "admissionScope": "public",
+                         }}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_aliased = sdk._get_point(aliased["id"])
+        assert stored_aliased["connectorId"] == "conn-a"
+        assert stored_aliased["externalCoordinate"] == "coord-a8"
+        assert stored_aliased["admissionScope"] == "org:default"
+
     def test_dedup_hit_never_reassigns_connector_provenance(self, sdk):
         """A content collision must not transfer an owned point to another connector."""
         content = "Shared content owned by connector A"

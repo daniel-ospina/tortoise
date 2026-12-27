@@ -26521,13 +26521,15 @@ class TortoiseSDK:
                     # remaining nested props level is applied by the writer.
                     if depth < 1:
                         for _k, _v in items:
-                            if ("props" in _event_state_key_names(_k)
+                            if (("props" in _event_state_key_names(_k)
+                                 or _key_matches(_k, "props"))
                                     and isinstance(_v, Mapping)):
                                 found.update(
                                     _collect_incoming_prov(_v, depth + 1))
                     for _k, _v in items:
-                        for _name in _event_state_key_names(_k):
-                            if _name in _prov_keys:
+                        for _name in _prov_keys:
+                            if (_name in _event_state_key_names(_k)
+                                    or _key_matches(_k, _name)):
                                 found[_name] = _v
                     return found
 
