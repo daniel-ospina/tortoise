@@ -1405,9 +1405,14 @@ def _inject_graph_argument(payload: Any, connection: Connection) -> Any:
     tool_name = params.get("name")
     if not isinstance(tool_name, str) or not tool_name:
         return payload
-    if tool_name in _project_routing.GRAPH_ARGUMENT_EXCLUDED:
+    effective_name = tool_name
+    if tool_name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        _inner = params.get("arguments")
+        if isinstance(_inner, dict) and isinstance(_inner.get("name"), str):
+            effective_name = _inner["name"]
+    if effective_name in _project_routing.GRAPH_ARGUMENT_EXCLUDED:
         return payload
-    if tool_name in _project_routing.GRAPH_WRITE_TOOL_NAMES:
+    if effective_name in _project_routing.GRAPH_WRITE_TOOL_NAMES:
         graph = connection.project_graph
     else:
         graph = connection.project_read_graph

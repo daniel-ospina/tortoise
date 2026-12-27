@@ -435,7 +435,7 @@ test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause i
       'codex', 'cursor', 'grokbot', 'hermes', 'pi'],
     'the verify contract covers every harness with a rendered surface')
   // #5439 / #15764: EVERY harness now uses the advertised verify/file prompt
-  // (`tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})` + `tortoise_write_tool(name="create_entity", arguments={"type": "point", ...)`).
+  // (`tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})` + `tortoise_admin_tool(name="create_entity", arguments={"type": "point", ...)`).
   // No leaf keeps retired `tortoise_health` / `tortoise_create_point`.
   assert.deepEqual([...LEGACY_VERIFY_HARNESSES], [],
     'no harness should rely on retired verify/file names once migrated (#5439 / #15764)')

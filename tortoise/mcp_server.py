@@ -3039,9 +3039,16 @@ def _take_graph_argument(name: str,
             f"`{name}` received conflicting graph targets: top-level "
             f"{top_ref!r} and arguments.graph {nested_ref!r}. Pass one graph.")
     ref = top_ref if has_top else nested_ref
-    if name in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED:
+    check_name = name
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        _inner = arguments.get("arguments")
+        if isinstance(_inner, dict) and isinstance(_inner.get("name"), str):
+            check_name = _inner["name"]
+        elif isinstance(arguments.get("name"), str):
+            check_name = arguments["name"]
+    if check_name in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED:
         raise ToolError(
-            f"`{name}` does not take a `graph` argument — it targets the "
+            f"`{check_name}` does not take a `graph` argument — it targets the "
             "workspace or names its graph explicitly. Remove the argument.")
     return ref
 

@@ -1204,7 +1204,7 @@ export function analyticsHarnessOf(leaf) {
 //     tool — pinned on the RENDERED step-2 prompt for all NINE harnesses
 //     (harnesses.test.js). Every harness now calls
 //     `tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})` and
-//     `tortoise_write_tool(name="create_entity", arguments={"type": "point", ...)` (wizardPrompts.js
+//     `tortoise_admin_tool(name="create_entity", arguments={"type": "point", ...)` (wizardPrompts.js
 //     ADVERTISED_VERIFY_FILE_STEP_TEXT / WIZARD_STEP2_TEXT). The workflows prompt is
 //     asserted too, but it embeds
 //     that same step-2 text, so it is a restatement, not second coverage;

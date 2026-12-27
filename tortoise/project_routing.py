@@ -40,6 +40,7 @@ ALLOWED_KEYS = frozenset({"org", "write_graph", "read_graphs"})
 #: object as its ``GRAPH_ARGUMENT_EXCLUDED``.
 GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
     "configure_workspace_source",
+    "list_workspace_sources",
 })
 
 #: Tools whose registry risk tier requires graphs:write (the served write set,

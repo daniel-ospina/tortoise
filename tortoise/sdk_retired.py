@@ -498,9 +498,6 @@ UNHINTED_LIVE_DESTINATIONS: dict[str, str] = {
     "annotate_operator": (
         "The beta ledger's operator row gives TWO destinations — `adjust_relationship` for strength and `update_knowledge` for annotation — and this name is the ANNOTATION arm, so the route is `update_knowledge`. The row is a choice between two approved names, which is exactly the shape `tests/test_sdk_retirement.py` refuses to resolve on an author's behalf, so the destination is the inventory's record and no hint is emitted (#3836 (c))."
     ),
-    "belief_timeline": (
-        "The beta row splits by SHAPE — `check_confidence` where they are confidence context, `poll_events` where they are a timeline — and `belief_timeline` is the timeline arm, which is why the recorded destination is `poll_events` and not the confidence view. A row that names two approved targets is a choice, so the destination is the inventory's record, not an approval (#3836 (c))."
-    ),
     "calibrate_summary": (
         'The beta row gives `check_confidence` for the confidence view and `explore_connections` for the one name it drops outright (`recall_subgraph`); `calibrate_summary` is the confidence view. Two approved targets in one row is a choice, so no hint (#3836 (c)).'
     ),
@@ -591,7 +588,6 @@ WAVE2_DELETION_DESTINATIONS: dict[str, tuple[str, ...]] = {
 #: are the engine primitives and utilities for which the ledger records no destination.
 FINAL_DELETION_DESTINATIONS: dict[str, tuple[str, ...]] = {
     "annotate_operator": ("update_knowledge",),
-    "belief_timeline": ("poll_events",),
     "calibrate_summary": ("check_confidence",),
     "mitigate_operator": ("adjust_relationship",),
     "promote_point": ("update_knowledge",),
@@ -1091,10 +1087,6 @@ REMOVED_SDK_METHODS: dict[str, str] = {
     "annotate_operator": (
         "Recorded destination `update_knowledge`. The beta ledger's operator row gives TWO destinations — `adjust_relationship` for strength and `update_knowledge` for annotation — and this name is the ANNOTATION arm, so the route is `update_knowledge`. The row is a choice between two approved names, which is exactly the shape `tests/test_sdk_retirement.py` refuses to resolve on an author's behalf, so the destination is the inventory's record and no hint is emitted (#3836 (c))."
     ),
-    # ── #12901 FINAL: belief_timeline ──
-    "belief_timeline": (
-        "Recorded destination `poll_events`. The beta row splits by SHAPE — `check_confidence` where they are confidence context, `poll_events` where they are a timeline — and `belief_timeline` is the timeline arm, which is why the recorded destination is `poll_events` and not the confidence view. A row that names two approved targets is a choice, so the destination is the inventory's record, not an approval (#3836 (c))."
-    ),
     # ── #12901 FINAL: calibrate_summary ──
     "calibrate_summary": (
         'Recorded destination `check_confidence`. The beta row gives `check_confidence` for the confidence view and `explore_connections` for the one name it drops outright (`recall_subgraph`); `calibrate_summary` is the confidence view. Two approved targets in one row is a choice, so no hint (#3836 (c)).'
@@ -1549,5 +1541,26 @@ REMOVED_SDK_METHODS = {
     "index_sources_from_directory": "#17543 MCP v2 SDK parity: removed from the public surface; CLI-only indexing.",
     "mine_knowledge_from_directory": "#17543 MCP v2 SDK parity: removed from the public surface; CLI-only mining.",
     "adjust_relationship": "#17543 MCP v2 SDK parity: removed; use update_knowledge / manage_choices.",
+}
+#: #17543 v2 parity: re-point pre-v2 renamed hints onto the current approved SDK
+#: surface (the older container names left the public surface in the same change).
+RETIRED_SDK_METHODS = {
+    **RETIRED_SDK_METHODS,
+    "list_sources": "graph_overview",
+    "diary_read": "search_knowledge",
+    "provenance": "get_entity",
+    "list_dedup_candidates": "search_knowledge",
+    "index_file": "ingest_knowledge",
+    "file_decision": "create_entity",
+    "file_human_approval": "create_entity",
+    "get_cross_lens_candidates": "search_knowledge",
+    "ingest_corpus": "ingest_knowledge",
+    "list_batch": "search_knowledge",
+    "list_batches": "search_knowledge",
+    "paginated_query": "search_knowledge",
+    "query": "search_knowledge",
+    "query_points_by_tag": "search_knowledge",
+    "review_connections": "explore_connections",
+    "session_index_health": "graph_overview",
 }
 

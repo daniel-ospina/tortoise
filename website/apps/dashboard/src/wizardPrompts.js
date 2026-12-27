@@ -180,10 +180,10 @@ export function antigravityLocalSetupText(key, mode) {
 // #5439 / #15764: EVERY harness (grant-based and local-config alike) verifies
 // and files its first memory through the ADVERTISED tools in `tools/list`:
 // `tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})` and
-// `tortoise_write_tool(name="create_entity", arguments={"type": "point", "name": "my first memory"})`. Retired aliases
+// `tortoise_admin_tool(name="create_entity", arguments={"type": "point", "name": "my first memory"})`. Retired aliases
 // (`tortoise_health`, `tortoise_create_point`) are stripped from `tools/list` by
 // `_RetiredToolTransform` and no longer appear in served onboarding prompts.
-export const ADVERTISED_VERIFY_FILE_STEP_TEXT = `Call tortoise_read_tool(name="graph_overview", arguments={"section": "summary"}) to verify the connection, then tortoise_write_tool(name="create_entity", arguments={"type": "point", "name": "my first memory"}) to file my first memory.\nDocs: https://premiselabs.co/tortoise/docs`
+export const ADVERTISED_VERIFY_FILE_STEP_TEXT = `Call tortoise_read_tool(name="graph_overview", arguments={"section": "summary"}) to verify the connection, then tortoise_admin_tool(name="create_entity", arguments={"type": "point", "name": "my first memory"}) to file my first memory.\nDocs: https://premiselabs.co/tortoise/docs`
 
 // #2827 / #5439 / #15764: shared verify/file step-2 body for all harnesses.
 export const WIZARD_STEP2_TEXT = ADVERTISED_VERIFY_FILE_STEP_TEXT

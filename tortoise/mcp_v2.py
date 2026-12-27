@@ -926,20 +926,28 @@ def link_provenance(relation: str = "references", from_id: str = "",
             if label not in ("Source", "Event", "Object", "Subject", "Document"):
                 return _err(
                     "link_provenance: entity_label must be Source | Event | Object | Subject | Document")
-            def _write_reference():
-                emitted = sdk._emit_event(
-                    "DirectEdgeCreated",
-                    id=f"{src}->{tgt}:references",
-                    src=src, tgt=tgt, edge_type="references",
-                    source_label="Source", target_label=label)
-                if emitted is False:
-                    raise RuntimeError(
-                        "link_provenance: journal append failed; graph edge not written")
-                sdk._link_source_to_entity(src, tgt, label, source_kind or "document")
             res = m._safe(m._quota_gated(
-                _write_reference, "points", truth_carried=False))
+                sdk._link_source_to_entity, "points", truth_carried=False),
+                src, tgt, label, source_kind or "document")
             if isinstance(res, dict) and res.get("error"):
                 return _strip_payload(res)
+            journal_label = "Source" if label == "Document" else label
+            version = None
+            with contextlib.suppress(Exception):
+                rows = sdk._get_proj().g.ro_query(
+                    "MATCH (s:Source {url:$u})-[r:references]->(n {id:$id}) "
+                    "RETURN r.sourceVersion LIMIT 1",
+                    params={"u": src, "id": tgt}).result_set
+                if rows:
+                    version = rows[0][0]
+            emitted = sdk._emit_event(
+                "DirectEdgeCreated",
+                id=f"{src}->{tgt}:references",
+                src=src, tgt=tgt, edge_type="references",
+                source_label="Source", target_label=journal_label,
+                **({"sourceVersion": version} if version else {}))
+            if emitted is False:
+                return _err("link_provenance: journal append failed after graph write")
             return {"linked": True, "relation": "references",
                     "source_url": src, "entity_id": tgt,
                     "entity_label": label, "anchored": label in ("Event", "Document")}
@@ -1188,6 +1196,14 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
             if not isinstance(got_opt, dict) or not got_opt:
                 return _err(f"conclude_decision: unknown option {opt!r}")
         prior_ended = existing.get("endedAt")
+        prior_menu: set[tuple[str, str]] = set()
+        with contextlib.suppress(Exception):
+            for opt in opts:
+                _rows = sdk._get_proj().g.ro_query(
+                    "MATCH (s {id:$sid})-[:consideredIn]->(e:Event {id:$did}) RETURN 1 LIMIT 1",
+                    params={"sid": opt, "did": decision_id}).result_set
+                if _rows:
+                    prior_menu.add((opt, decision_id))
         added: list[str] = []
         try:
             last = None
@@ -1210,18 +1226,22 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
             if ended_at and not persisted_ended:
                 raise RuntimeError("endedAt did not persist")
         except Exception:
-            # Roll back only the selectedIn edges this call created, through the
-            # journaled deletion writer (never raw Cypher).
+            # Roll back only edges this call created, through the journaled writer.
             for opt in added:
                 with contextlib.suppress(Exception):
                     m._safe(m._quota_gated(
                         sdk._delete_structural_edge, "points", truth_carried=True),
                         opt, decision_id, "selectedIn")
-            if ended_at:
-                with contextlib.suppress(Exception):
-                    m._safe(m._quota_gated(
-                        sdk.update_knowledge, "points", truth_carried=True),
-                        decision_id, endedAt=prior_ended)
+            for opt in opts:
+                if (opt, decision_id) not in prior_menu:
+                    with contextlib.suppress(Exception):
+                        m._safe(m._quota_gated(
+                            sdk._delete_structural_edge, "points", truth_carried=True),
+                            opt, decision_id, "consideredIn")
+            with contextlib.suppress(Exception):
+                m._safe(m._quota_gated(
+                    sdk.update_knowledge, "points", truth_carried=True),
+                    decision_id, endedAt=prior_ended)
             raise
         return {"decision_id": decision_id, "selected": added,
                 "ended_at": persisted_ended,
@@ -1830,7 +1850,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                  _schema({"graph": GRAPH_PROP}), show_goal_map),
     DeferredTool("list_workspace_sources", "workspace", "read",
                  "List the workspace's configured memory sources and their states.",
-                 _schema({"graph": GRAPH_PROP}), list_workspace_sources),
+                 _schema({}), list_workspace_sources),
     DeferredTool("check_connection", "workspace", "read",
                  "Check what this credential reaches, or inspect one credential by key_id.",
                  _schema({"key_id": _s("Optional credential key id to inspect."),
@@ -1861,8 +1881,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "action": _enum("Action.", ("connect", "list", "enable", "disable", "set_recording"), default="list"),
                           "enable": _b("Enable flag (legacy convenience)."),
                           "recording": _b("Set recording true/false (null clears).", nullable=True),
-                          "graph_id": _s("Graph id for recording override."),
-                          "graph": GRAPH_PROP}), configure_workspace_source),
+                          "graph_id": _s("Graph id for recording override.")}), configure_workspace_source),
     DeferredTool("set_source_trust", "workspace", "admin",
                  "Set how far a source is trusted (tier or assessment score).",
                  _schema({"url": _s("Source URL."),

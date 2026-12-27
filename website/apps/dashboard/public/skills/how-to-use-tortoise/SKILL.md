@@ -60,7 +60,7 @@ The write operations appear once in this skill (by operation name). Invoke them 
 | Delete node (2-step — MCP only) | `tortoise_admin_tool(name="delete_entity", arguments={"id": ..., "dry_run": True})` then `tortoise_admin_tool(name="delete_entity", arguments={"id": ..., "confirmation": <token>})` | `sdk.delete_knowledge(id)` — ONE call, HARD removal, no preview: the two-step preview→token protocol exists only on the MCP door |
 | Update node | `tortoise_admin_tool(name="update_entity", arguments={"id": ..., "props": ...})` | `sdk.update_knowledge(id, props=...)` |
 | Check / compute confidence | `tortoise_get(id_or_url=..., include_evidence=True)` / `tortoise_admin_tool(...)` | `sdk.search_knowledge(...)` / `sdk.find_knowledge_gaps(...)` |
-| Rank decision options (read-only) | `tortoise_read_tool(name="rank_options", arguments={"decision": <decision_event_id>})` | no PUBLIC SDK door — the MCP tool works self-hosted; `sdk._rank_options(decision_id)` exists but is INTERNAL, with no compatibility promise |
+| Rank decision options (read-only) | `tortoise_read_tool(name="rank_options", arguments={"decision": <decision_event_id>})` | `sdk.rank_options(<decision_event_id>)` |
 | Check structure / overview | `tortoise_read_tool(name="graph_overview", arguments={"section": "summary"\|"graphs"\|"taxonomy"\|"choices"\|"structure_check"})` | `sdk.graph_overview(section=...)` |
 
 ### When the client blocks the call
@@ -275,7 +275,7 @@ Tortoise supports two search modes for different use cases.
 
 ## One search door — six modes
 
-`tortoise_ingest` (self-hosted: `sdk.search_knowledge(...)`) is the ONE search door.
+`tortoise_search` (self-hosted: `sdk.search_knowledge(...)`) is the ONE search door.
 `mode=` selects the question, and each mode answers with the rows its own read returned:
 
 | mode | What it answers | Notes |
@@ -408,7 +408,7 @@ Layer-3 predicate (the domain verb: `fixes`, `deploysTo`, `bearsOn`) — and it 
 direction. An unknown word **warns and the write proceeds** (warn-not-block, never refuses). (Hosted: `tortoise_write_tool(name="link_entities", arguments={..., "operator": True, "semantics": ...})`;
 self-hosted: `sdk.link_entities`.)
 
-**Strength:** Set via `tortoise_admin_tool(scope="baseline", point_id=operator_id, alpha=..., beta=...)`. ⛔ **stdio/operator surface only** — this tool is `http_policy=False`, so it is NOT in the hosted tenant HTTP tool list (`tools/list` never shows it); a hosted agent must reach an operator surface. And it is MCP-only: the SDK's `refresh_confidence(scope="changed"|"graph", claims=...)` RECOMPUTES and cannot set a prior. High alpha = strong support. High beta = strong contradiction.
+**Strength:** There is no v2 MCP tool for setting an operator's baseline prior in this release; the capability moved off the MCP surface (use the CLI/SDK operator tooling). High alpha = strong support; high beta = strong contradiction.
 
 ```python
 # The relation carries the meaning; IMPL is the mechanism for "supports".
@@ -544,7 +544,7 @@ Restart the MCP server after changing the URI — the connection is resolved onc
 
 - **Always use the returned `id` property** — never construct or guess an ID.
 - **Store IDs, do not derive them** — if you need to reference a node later, save its `id` from the response.
-- **Search by content, not ID** — content dedup and `tortoise_ingest` handle resolution without knowing the ID format.
+- **Search by content, not ID** — content dedup and `tortoise_search` handle resolution without knowing the ID format.
 
 ---
 
@@ -649,7 +649,7 @@ under gated is a VIOLATION (row 9 — case variants, nested `props:{...}`,
 and terminal statuses too). The sanctioned promotion routes:
 
 - `tortoise_admin_tool(name="update_entity", arguments={"props": {"status": "live"}, "id": id})` or
-  `tortoise_admin_tool(scope="promote", point_id=id)` — the guarded
+  No v2 MCP tool exists for point promotion in this release; use the CLI/SDK operator tooling for the guarded
   draft→live promote. ⚠️ `scope="promote"` is **stdio/operator-surface only**
   (`http_policy=False`): a hosted HTTP client does not see this tool, so use
   `tortoise_admin_tool(name="update_entity")` there.
