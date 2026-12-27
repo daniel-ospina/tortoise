@@ -79,7 +79,7 @@ version: 1
 # slow-leg ceiling did not move; the matrix caps were re-derived 4 / 3 / 2.
 # THIS HEAD raised S 16 -> 19 for the SAME reason a FIFTH time: the 2026-12-27 sweep
 # repacked the fast pool so 16 shards emitted a 39 m worst-shard watchdog (arm-2 SUM
-# 65.64 m x 1.5 = 98.46 m against the 90 m cap); S=19 packs ~972.5 s -> 33 m (SUM
+# 65.64 m x 1.5 = 98.46 m against the 90 m cap); S=19 packs ~973.0 s -> 33 m (SUM
 # 59.64 m x 1.5 = 89.46 m, 0.54 m headroom). Neither the 90 m `test` cap nor the slow-leg
 # ceiling moved; the three matrix caps were re-derived as 5 / 3 / 1.
 # ⛔ THAT IS A PER-TREE MEASUREMENT, not a constant — re-measured on the tree this block MERGES
@@ -18516,10 +18516,6 @@ durations:
   # armed leg is `test-record-postgres`. No local seconds figure is written
   # here on purpose — `tools/ci_timing.py --refresh-durations` re-derives it.
   test_15103_update_knowledge_record_parity.py: 2.0  # ci-timing junit-census+top-15 2026-12-27 (run 52137417564): a single-test file cannot prove full coverage from a partial reading; the reading (1.0s) is a LOWER bound; kept 2.0
-  # #17072: flat DEFAULT_FAST_WEIGHT for a file this PR adds; dual-registered
-  # api + core. Hermetic embedded graph via tmp_path (no docker, no network,
-  # no model call). `tools/ci_timing.py --refresh-durations` replaces it from
-  # the first push-to-main junit sweep. No local seconds or case count quoted.
   test_17072_sense_making_decisions_timeout.py: 5.2  # ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 2.0
   test_external_monitors.py: 4.3  # new in #4377, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 2.0
   test_reap_local_test_graphs.py: 0.2  # new in #17469, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 2.0
@@ -18680,6 +18676,7 @@ durations:
   test_w3b3_decision_verbs_and_work_promotion.py: 5.5
   test_w3d_spine_focus_and_auto_judgement.py: 3.9
   test_website_seed.py: 74.0
+  test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #

@@ -248,7 +248,7 @@ map took it over, and #11602 bought the room back by raising `fast_shards` 9 →
 raised it 10 → 11 for the same reason one merge later (the history is at the end of this
 parenthetical). At **`fast_shards: 19`** — the shipped shape at this head, re-packed from
 16 after the 2026-12-27 sweep grew the map (the 16-shard shape emitted **39 m**; the 19-shard
-re-pack packs ~972.5 s per shard and emits **33 m**) — the row reads: 5 m
+re-pack packs ~973.0 s per shard and emits **33 m**) — the row reads: 5 m
 last-failed pre-phase + the emitted **33 m** per-shard
 watchdog (`origin/main` at `69dcc57e1fa` — #15840's head, the tree these readings were taken on — reading; at `#15840`'s head it emitted **31 m**; at `#15906`'s head (`3e36697367`, which retired the two suites) it emitted **30 m**; at `#16443`'s head the 16-shard emission is **31 m** — see below) + 6 m embedder + **~7.3 m of MEASURED startup, not the ~1 m an earlier revision restated**
 (`Set up job` 182 s = 3 m 02 s, 10:21:30 → 10:24:32, plus 4 m 14 s of uncapped setup steps to the
@@ -799,7 +799,7 @@ With ONE cap for all three matrices — #6744's choice — only `C = 3` satisfie
 shape: invariant 1 forced `C >= 3` and invariant 2 forced `C <= 3`. ⛔ The two inequalities alone do NOT
 pin 3: an unequal split can satisfy them (3/2/3 holds 8 matrix slots and needs at most 3 waves, and
 `tests/test_ci_selection.py` accepts it), so what ruled those splits out was the choice of a single
-cap, not the invariants. At `#16443`'s 16 / 6 / 3 shape that equal-cap choice is superseded: no single
+cap, not the invariants. At this head's 19 / 6 / 3 shape that equal-cap choice is superseded: no single
 cap fits (`C >= 5` from fast, `3C <= 9` from invariant 2), and the shipped 5 / 3 / 1 is the minimum cap
 per lane clearing its own bound, remainder to carve-out. An interval simulation over the same 9 runs — each job keeps its own
 observed start as an earliest bound, so the delta is an **upper** bound: it does not credit back
@@ -826,14 +826,14 @@ fail invariant 2.
 
 **The accepted regression has two components, and only the run-level number judges it.** The slow
 matrix gained its second wave at #6744 (`ceil(5/3)` = 2); at #16443's 6 legs it is `ceil(6/3)` = 2:
-one wave of the slow-leg wall is 9.2367 m on the
-committed map's PROJECTION (`slow_wall_projection()`'s 7.2367 m max leg + 2.0 m setup = 9.2367 m/wave — ⛔ not the
+one wave of the slow-leg wall is 9.16 m on the
+committed map's PROJECTION (`slow_wall_projection()`'s 7.16 m max leg + 2.0 m setup = 9.16 m/wave — ⛔ not the
 measured p50, which the row above puts at 8.9 m; a projection is not a measurement and this file does
-not conflate them), so its capped band is 2 × 9.2367 m ≈ 18.47 m, still narrower than
-the fast band at 19 shards / cap 5 (4 waves × (16.2083 m + 2.0 m setup) ≈ 72.83 m), so it does not become the run's widest leg. **The wall
+not conflate them), so its capped band is 2 × 9.16 m ≈ 18.31 m, still narrower than
+the fast band at 19 shards / cap 5 (4 waves × (16.2167 m + 2.0 m setup) ≈ 72.87 m), so it does not become the run's widest leg. **The wall
 guard measures that band, not the per-leg share**: `slow_wall_projection()` takes the job's
-`max-parallel` and reports `waves x (max leg + setup)` — `7.2367 m` max leg + `2.0 m` setup =
-`9.2367 m`/wave → 2 × 9.2367 m ≈ **`18.47 m`** at cap 3 over 6 legs from the committed `durations` map (at #16443's 5-leg
+`max-parallel` and reports `waves x (max leg + setup)` — `7.16 m` max leg + `2.0 m` setup =
+`9.16 m`/wave → 2 × 9.16 m ≈ **`18.31 m`** at cap 3 over 6 legs from the committed `durations` map (at #16443's 5-leg
 predecessor (`origin/main`) the `43.31 m` pool projected `8.67 m` max leg → `10.67 m`/wave
 (`21.34 m` capped at cap 3, over the 10 m per-leg / 20 m capped targets, forcing the 6-leg
 re-pack); the 2026-11-23 sweep's separate `32.93 m` 5-leg map read `6.59 m` max leg → `8.59 m` per
@@ -954,7 +954,7 @@ add one, correct it in the same change — nothing reads THESE comments, so noth
 (a `path:line` citation in a comment IS read: `tests/test_ci_selection.py` grades one). If
 a shard's wall grows, the accepted regression grows with it, because each added wave costs one
 shard wall: recompute `waves × wall` for each capped matrix (at the shipped 19 / 6 / 3 × 5 / 3 / 1:
-fast `4 × (16.2083 m + 2.0 m setup) ≈ 72.83 m` (`ceil(19/5)` = 4 waves at `fast_shards: 19`, worst shard ~972.5 s —
+fast `4 × (16.2167 m + 2.0 m setup) ≈ 72.87 m` (`ceil(19/5)` = 4 waves at `fast_shards: 19`, worst shard ~973.0 s —
 read it off the band pin below, not the 3-wave reading `ceil(9/3)` an earlier 9-shard shape gave),
 slow `2 × 9.16 m ≈ 18.31 m` (the `7.16 m` max leg + `2.0 m` setup allowance; take the product on
 the HIGHER-PRECISION leg, not a 2-dp one — the same ROUNDED-SUM trap the

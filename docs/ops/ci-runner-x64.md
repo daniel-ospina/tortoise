@@ -1793,5 +1793,5 @@ self-hosted-x64]`, a class with no GitHub-hosted half. Two defects, both fixed:
   does not reopen `#6897`'s decision.
 
 Correction to the dated 2026-11-27 record above: its sentence "which is why '4 of 9'
-above reads '5 of 12'" is superseded by this record — the page now reads 7 of 16
-(7 pool rows of 16 required legs).
+above reads '5 of 12'" is superseded by this record — the page now reads 9 of 19
+(9 pool rows of 19 required legs).
