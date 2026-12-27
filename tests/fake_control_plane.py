@@ -999,9 +999,30 @@ class FakeControlPlane:
                     or max_tenant < 1 or max_tenant > 100):
                 return {"claimed": False, "reason": "invalid_max_tenant_running"}
 
+            source_types = p.get("p_source_types")
+            allowed = set(source_types) if source_types is not None else None
+            org_filter = p.get("p_org_id")
+            graph_filter = p.get("p_graph_id")
+
+            def job_in_scope(j, c) -> bool:
+                if org_filter is not None and j.get("org_id") != org_filter:
+                    return False
+                if graph_filter is not None and (
+                        c is None
+                        or str(c.get("graph_id") or "") != str(graph_filter)):
+                    return False
+                return not (
+                    allowed is not None
+                    and (c is None
+                         or str(c.get("source_type") or "") not in allowed)
+                )
+
             reaped = 0
             for j in jobs:
                 if j.get("status") == "running" and j.get("locked_until") is not None:
+                    c = find_conn(j.get("org_id"), j.get("connector_id"))
+                    if not job_in_scope(j, c):
+                        continue
                     lu = _as_dt(j.get("locked_until"))
                     if lu is not None and lu <= now:
                         reaped += 1
@@ -1028,6 +1049,8 @@ class FakeControlPlane:
             for j in jobs:
                 if j.get("status") in ("queued", "running"):
                     c = find_conn(j.get("org_id"), j.get("connector_id"))
+                    if not job_in_scope(j, c):
+                        continue
                     if c is None or gen_of(c) != int(j.get("config_generation") or 0):
                         cancelled += 1
                         j["status"] = "cancelled"
@@ -1039,25 +1062,13 @@ class FakeControlPlane:
                         j["updated_at"] = iso(now)
 
             due = []
-            source_types = p.get("p_source_types")
-            allowed = set(source_types) if source_types is not None else None
-            org_filter = p.get("p_org_id")
-            graph_filter = p.get("p_graph_id")
             for j in jobs:
                 if j.get("status") != "queued":
                     continue
                 if _as_dt(j.get("available_at")) > now:
                     continue
-                if org_filter is not None and j.get("org_id") != org_filter:
-                    continue
                 c = find_conn(j.get("org_id"), j.get("connector_id"))
-                if graph_filter is not None and (
-                        c is None
-                        or str(c.get("graph_id") or "") != str(graph_filter)):
-                    continue
-                if allowed is not None and (
-                        c is None
-                        or str(c.get("source_type") or "") not in allowed):
+                if not job_in_scope(j, c):
                     continue
                 due.append(j)
             orgs = sorted({j.get("org_id") for j in due})

@@ -1782,7 +1782,7 @@ def test_adapter_reserved_properties_are_filtered() -> None:
     props = bundle["points"][0]["props"]
     assert "status" not in props and "sourcePath" not in props
     assert "props" not in props
-    assert props["providerStage"] == "closed-won"
+    assert props["providerProperty_providerStage"] == "closed-won"
 
 
 def test_single_sdk_requires_scope_and_filters_claim_to_scope() -> None:

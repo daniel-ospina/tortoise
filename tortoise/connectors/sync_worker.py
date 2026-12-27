@@ -297,12 +297,12 @@ def build_admission_bundle(
             "url": url,
             "sourceKind": item.source_kind or "document",
         })
-        props: dict[str, Any] = {
-            k: v for k, v in dict(item.properties or {}).items()
-            if isinstance(k, str)
-            and k not in _ADMISSION_RESERVED_PROP_KEYS
-            and not k.startswith("_")
-        }
+        props: dict[str, Any] = {}
+        for _k, _v in dict(item.properties or {}).items():
+            if (not isinstance(_k, str) or _k.startswith("_")
+                    or not isinstance(_v, (str, int, float, bool))):
+                continue
+            props[f"providerProperty_{_k}"] = _v
         props.update({
             "externalCoordinate": coordinate,
             "connectorId": connector_id,
@@ -581,7 +581,9 @@ class ConnectorSyncWorker:
         when = _as_utc(now) if now is not None else _as_utc(self._clock())
         cutoff = when - timedelta(days=self.job_retention_days)
         return sc.connector_sync_prune_jobs(
-            self.cp, before=_iso(cutoff))
+            self.cp, before=_iso(cutoff),
+            org_id=(self._single_sdk_scope[0]
+                    if self._single_sdk_scope is not None else None))
 
     def sweep_due(self, now: datetime | None = None) -> list[dict[str, Any]]:
         """Enqueue scheduled sync jobs for sync-eligible connectors.
@@ -744,7 +746,10 @@ class ConnectorSyncWorker:
             try:
                 self._emit_metric({
                     "event": "connector_sync_queue_health",
-                    **self.health(now=_as_utc(self._clock())),
+                    **self.health(
+                        org_id=(self._single_sdk_scope[0]
+                                if self._single_sdk_scope is not None else None),
+                        now=_as_utc(self._clock())),
                 })
             except Exception as exc:
                 _logger.warning(

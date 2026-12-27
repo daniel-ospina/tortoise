@@ -357,21 +357,27 @@ BEGIN
     -- updated before connectors (same job->connector lock order as
     -- complete/fail) to avoid an ABBA deadlock on lease expiry.
     WITH expired AS (
-        UPDATE public.connector_sync_jobs
-           SET status = CASE WHEN attempt >= max_attempts THEN 'dead_letter' ELSE 'queued' END,
-               finished_at = CASE WHEN attempt >= max_attempts THEN p_at ELSE NULL END,
+        UPDATE public.connector_sync_jobs j
+           SET status = CASE WHEN j.attempt >= j.max_attempts THEN 'dead_letter' ELSE 'queued' END,
+               finished_at = CASE WHEN j.attempt >= j.max_attempts THEN p_at ELSE NULL END,
                available_at = p_at,
-               last_error = CASE WHEN attempt >= max_attempts
+               last_error = CASE WHEN j.attempt >= j.max_attempts
                                  THEN 'lease_expired_after_max_attempts'
                                  ELSE 'lease_expired' END,
                locked_by = NULL,
                lock_token = NULL,
                locked_until = NULL,
                updated_at = p_at
-         WHERE status = 'running'
-           AND locked_until IS NOT NULL
-           AND locked_until <= p_at
-        RETURNING org_id, connector_id, config_generation, status
+          FROM public.connectors c
+         WHERE j.status = 'running'
+           AND j.locked_until IS NOT NULL
+           AND j.locked_until <= p_at
+           AND c.id = j.connector_id
+           AND c.org_id = j.org_id
+           AND (p_org_id IS NULL OR j.org_id = p_org_id)
+           AND (p_graph_id IS NULL OR c.graph_id::text = p_graph_id)
+           AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
+        RETURNING j.org_id, j.connector_id, j.config_generation, j.status
     ), dead_conns AS (
         SELECT DISTINCT org_id, connector_id, config_generation
           FROM expired
@@ -400,6 +406,19 @@ BEGIN
            locked_until = NULL,
            updated_at = p_at
      WHERE j.status IN ('queued', 'running')
+       AND (p_org_id IS NULL OR j.org_id = p_org_id)
+       AND (p_graph_id IS NULL OR EXISTS (
+           SELECT 1 FROM public.connectors c
+            WHERE c.id = j.connector_id
+              AND c.org_id = j.org_id
+              AND c.graph_id::text = p_graph_id
+       ))
+       AND (p_source_types IS NULL OR EXISTS (
+           SELECT 1 FROM public.connectors c
+            WHERE c.id = j.connector_id
+              AND c.org_id = j.org_id
+              AND c.source_type = ANY(p_source_types)
+       ))
        AND NOT EXISTS (
            SELECT 1
              FROM public.connectors c
