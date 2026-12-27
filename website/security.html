@@ -166,9 +166,9 @@
 
       <h2>2. Encryption at rest &amp; AWS KMS-backed per-organization key isolation</h2>
       <ul>
-        <li><strong>Per-organization AES-256-GCM envelope encryption:</strong> Every organization gets its own unique 256-bit Data Encryption Key (DEK), wrapped by an AWS KMS master key with automatic annual rotation and audited access. Authenticated encryption (AES-256-GCM with per-org, per-row AAD) protects OAuth tokens, connector credentials, webhook secrets, raw session narratives, capture payloads, connector snapshots, and journal prose. Deleting an organization destroys its DEKs for immediate cryptographic erasure.</li>
-        <li><strong>Infrastructure &amp; streaming backup encryption:</strong> All managed Postgres volumes (AWS EBS) and off-box backups (Cloudflare R2) are encrypted at rest with AES-256, with an additional application-layer chunked AES-256-GCM envelope on every off-box database backup, graph backup, and portable export.</li>
-        <li><strong>Tenant isolation &amp; Zero-Data-Retention AI:</strong> Postgres Row-Level Security (<code>NOBYPASSRLS</code>) enforces tenant boundaries at the database layer, AI extraction and embedding providers run under Zero Data Retention terms with no model training, and self-hosted deployments (<code>Dockerfile.selfhost</code>) give teams full infrastructure custody when needed.</li>
+        <li><strong>Per-organization AES-256-GCM envelope encryption:</strong> Every organization gets its own unique 256-bit Data Encryption Key (DEK), wrapped by an AWS KMS master key configured for automatic annual rotation with audited access. New writes are encrypted with authenticated AES-256-GCM using per-organization, row-bound AAD where the column carries a row key, covering OAuth tokens, connector credentials, webhook secrets, raw session narratives, capture payloads, connector snapshots, and journal prose; pre-upgrade rows remain readable under the prior format. Deleting an organization destroys its DEKs for immediate cryptographic erasure of data written under them.</li>
+        <li><strong>Infrastructure &amp; streaming backup encryption:</strong> All managed Postgres volumes (AWS EBS) and off-box backups (Cloudflare R2) are encrypted at rest with AES-256, with an additional application-layer AES-256-GCM envelope on off-box database backups, graph backups, and portable exports; off-box database backups use a chunked streaming format so large dumps encrypt with bounded memory.</li>
+        <li><strong>Tenant isolation &amp; Zero-Data-Retention AI:</strong> Postgres Row-Level Security (<code>NOBYPASSRLS</code>) enforces tenant boundaries at the database layer for the record store, AI extraction and embedding providers run under Zero Data Retention terms with no model training, and self-hosted deployments (<code>Dockerfile.selfhost</code>) are available for teams that need full infrastructure custody.</li>
       </ul>
 
       <h2>3. API key hashing</h2>
@@ -235,7 +235,7 @@
           <tr>
             <td>1.2</td>
             <td>2026-12-27</td>
-            <td>Updated §1 and §2 to document live production upgrades: fail-closed TLS (<code>sslmode=require</code> / <code>rediss://</code>) on internal database and cache hops, AWS KMS-backed per-organization AES-256-GCM envelope encryption with per-org/per-row AAD and instant cryptographic erasure, infrastructure AES-256 plus chunked AES-256-GCM streaming backups, Postgres RLS tenant isolation, and self-hosted deployment custody.</td>
+            <td>Updated §1 and §2 to document live production upgrades: fail-closed TLS (<code>sslmode=require</code> / <code>rediss://</code>) on internal database and cache hops, AWS KMS-backed per-organization AES-256-GCM envelope encryption for new writes with row-bound AAD and cryptographic erasure on org deletion, infrastructure AES-256 plus chunked streaming AES-256-GCM on off-box database backups, Postgres RLS tenant isolation for the record store, and self-hosted deployment custody.</td>
           </tr>
           <tr>
             <td>1.1</td>
