@@ -635,3 +635,23 @@ def test_discarding_an_unconsumed_verdict_keeps_an_earlier_skip_marker():
     note_cache_fold_skipped()
     discard_published_cache_fold_denial()
     assert cache_fold_skipped_denial() is not None
+
+
+def test_the_capture_receipts_disclose_a_denied_fold():
+    """Both capture receipts (in-budget and async ack) share the disclosure."""
+    import os as _os
+
+    _os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+    from tortoise.allowance_gate import CacheFoldDenial
+    from tortoise.hosted_api import _capture_cache_fold_disclosure
+
+    assert _capture_cache_fold_disclosure(None) == {}
+    denial = CacheFoldDenial(
+        dimension="graph_storage", used=122.0, limit=115.5, allowance=77.0,
+        estimated=True, detail="Team graph_storage working-set window exceeded")
+    out = _capture_cache_fold_disclosure(denial)
+    assert out["cache_fold_denied"] is True
+    assert out["residency"] == "record-only"
+    assert out["used_mb"] == 122
+    assert out["limit_mb"] == pytest.approx(115.5)
+    assert out["cache_fold"]["dimension"] == "graph_storage"

@@ -21277,6 +21277,26 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
     return node
 
 
+def _capture_cache_fold_disclosure(denial: Any) -> dict:
+    """#17485 — the record-only disclosure for a capture whose fold was denied.
+
+    Empty on an ordinary folded capture; on the over-cap truth-carried path it
+    names the cache verdict so both the in-budget response and the async ack
+    say the Session and its turns are record-only until a replay folds them.
+    """
+    if denial is None:
+        return {}
+    return {
+        "cache_fold_denied": True,
+        "residency": "record-only",
+        "used_mb": (int(denial.used) if float(denial.used).is_integer()
+                    else denial.used),
+        "limit_mb": (int(denial.limit) if float(denial.limit).is_integer()
+                     else denial.limit),
+        "cache_fold": denial.as_dict(),
+    }
+
+
 def _point_response_payload(result: dict) -> dict:
     """The POST /v1/points response shape, derived from an SDK write result.
 
@@ -34374,17 +34394,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # declined the cache fold for this capture's writes (the Session
                 # and its turns live in the record only until a replay folds
                 # them). Absent on an ordinary folded capture.
-                **({
-                    "cache_fold_denied": True,
-                    "residency": "record-only",
-                    "used_mb": (int(_capture_cache_denial.used)
-                                if float(_capture_cache_denial.used).is_integer()
-                                else _capture_cache_denial.used),
-                    "limit_mb": (int(_capture_cache_denial.limit)
-                                 if float(_capture_cache_denial.limit).is_integer()
-                                 else _capture_cache_denial.limit),
-                    "cache_fold": _capture_cache_denial.as_dict(),
-                } if _capture_cache_denial is not None else {}),
+                **_capture_cache_fold_disclosure(_capture_cache_denial),
                 # #4911: credential-shaped spans redacted from this capture's turn
                 # text before persistence — always present (0 when nothing
                 # matched), byte-parity with the SDK receipt.
@@ -34735,6 +34745,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         "diagnostics": [],
         "stats": {},
         "capture_redactions": _capture_redactions,
+        # #17485 — the async ack discloses a record-only capture too.
+        **_capture_cache_fold_disclosure(_capture_cache_denial),
         # ⛔ NO `first_capture` HERE. It is computed in the tail (the
         # `capture-disclosed` checkpoint), so an ack cannot know it — and a
         # guessed `false` would be a FALSE statement about the org's first
