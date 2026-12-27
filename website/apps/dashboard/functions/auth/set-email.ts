@@ -7,7 +7,7 @@
  * in the browser. For the BFF session the browser receives only the opaque
  * `__Host-session` handle and no JS-readable token is issued, so that call can
  * never work again. This route makes the call server-side with the session's
- * access token, which never leaves the server.
+ * access token, which the BFF never sends to the browser.
  *
  * HONESTY ABOUT THE OUTCOME — GoTrue's change-email is CONFIRMATION-BASED
  * ----------------------------------------------------------------------

@@ -71,10 +71,11 @@ BFF session) rather than an absolute about the browser.
 **Acceptance** · `R1`–`R3` below have their named evidence; `pytest tests/test_no_legacy_token_path.py`
 is green and no source line changes.
 **Files** · Modify the 11 files listed in #4678 plus same-class siblings in the dashboard
-Functions tree (`api/sb`, `api/v1`, `_shared/auth/supabase.ts`, `auth/update-password.ts`,
-`auth/api-key.ts`, `admin/[[path]].ts`, `_shared/auth/consent-flow.ts`), the blog-admin tree
-(`README.md`, `src/lib/backend.ts`, `src/lib/blog-api.ts`), `public/welcome.html`,
-`src/sessionGate.test.js`, and `tests/test_no_legacy_token_path.py`. Add this plan doc.
+Functions tree (`api/sb`, `api/v1`, `blog/api`, `api/session.ts`, `_shared/auth/supabase.ts`,
+`auth/update-password.ts`, `auth/api-key.ts`, `admin/[[path]].ts`,
+`_shared/auth/consent-flow.ts`), the blog-admin tree (`README.md`, `src/lib/backend.ts`,
+`src/lib/blog-api.ts`), `public/welcome.html`, `src/sessionGate.test.js`, and
+`tests/test_no_legacy_token_path.py`. Add this plan doc.
 
 1. Replace "the browser holds only/NO …" absolutes with "for the BFF session the browser holds /
    receives only …" and name the mechanism ("no JS-readable token is issued", "the access token

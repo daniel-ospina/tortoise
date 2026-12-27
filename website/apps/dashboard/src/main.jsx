@@ -3924,7 +3924,7 @@ function claimIntentInFlight() {
     // call goes to the SAME-ORIGIN BFF proxy (`/api/v1/...`), which resolves
     // the `__Host-session` cookie server-side and attaches the Bearer itself. A
     // client-built Authorization is stripped by the proxy anyway — building one
-    // would imply the browser holds a token it does not.
+    // would imply a browser-held token, which the BFF session does not have.
     // `opts.useSession` is retained as a no-op for call-site stability.
     // #1835: json-body calls (onboarding-state PATCHes, etc.) must send
     // Content-Type: application/json or the server 422s on the body.

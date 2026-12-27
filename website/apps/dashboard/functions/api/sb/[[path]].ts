@@ -16,7 +16,7 @@
  * The canonical answer is the same Token Handler pattern as `/api/v1` and
  * `/blog/api`: the browser calls this SAME-ORIGIN route, the server resolves the
  * `__Host-session` handle, mints/refreshes the access token, and forwards to
- * Supabase. The access token never reaches JavaScript.
+ * Supabase. For the BFF session the access token never reaches JavaScript.
  *
  * DELIBERATELY SCOPED — NOT A GENERAL SUPABASE GATEWAY
  * ----------------------------------------------------

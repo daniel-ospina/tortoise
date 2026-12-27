@@ -10,8 +10,8 @@
  * session the browser receives only an opaque `__Host-session` handle
  * (HttpOnly), and the `/api/v1` proxy can only reach `API_ORIGIN/v1/*` — it
  * cannot reach a Supabase Edge Function's `/functions/v1/*` namespace. So the
- * credential is minted HERE, server-side, exactly as `/api/v1` does it, and
- * never reaches the browser.
+ * credential is minted HERE, server-side, exactly as `/api/v1` does it, and the
+ * BFF's access token never reaches the browser.
  *
  * CONTRACT
  *   - The `__Host-session` cookie is the ONLY credential this route reads. No

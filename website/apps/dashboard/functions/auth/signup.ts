@@ -7,7 +7,7 @@
  * directly, which requires a JS-readable client session. For the BFF session
  * the browser receives only the opaque `__Host-session` handle and no token is
  * issued, so that call can never work again. The account is created
- * server-side; the access token never leaves the server.
+ * server-side; the BFF's access token never leaves the server.
  *
  * WHY IT PROXIES THE HOSTED API RATHER THAN CALLING GOTRUE (#801)
  * --------------------------------------------------------------

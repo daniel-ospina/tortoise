@@ -21,7 +21,7 @@
  * `skip_http_redirect=true`, receives a JSON `{url}`, and then assigns
  * `window.location`. This route does the same thing server-side: it makes the
  * authenticated call with the session's access token, then 302s the browser to
- * the URL GoTrue returned. The access token never leaves the server.
+ * the URL GoTrue returned. The BFF's access token never leaves the server.
  *
  * The PKCE verifier and the `__Host-authflow` cookie are minted and persisted
  * exactly as `/auth/start` does, so the return trip is completed by the existing
