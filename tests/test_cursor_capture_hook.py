@@ -5897,3 +5897,77 @@ def test_grok_companion_bounded_deterministic_ownership_contract(tmp_path, monke
         assert gp.read_text(encoding="utf-8") == raw_doc
         assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
         assert (root / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Load-time env expansion overflow (> 65,536 chars) fails closed as
+    # "ambiguous" rather than silently dropping expansions, while exact at-bound
+    # (65,536 chars) unrelated commands remain "foreign".
+    for label, cmd in (
+        ("overflow-end-first", '"${END}" "$ARG"'),
+        ("overflow-arg-first", '"$ARG" "${END}"'),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        assert install_capture("cursor", home=home).ok, label
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        expected_cmd = hook_install._companion_spec_command(layout, end_spec, root)
+        overflow_env = {"END": end_script, "ARG": "x" * (65536 - len(end_script) - 4)}
+        assert hook_install._classify_companion_handler_command(
+            cmd,
+            expected_cmd,
+            end_spec,
+            layout,
+            root,
+            handler_env=overflow_env,
+            source_dir=gp.parent,
+        ) == "ambiguous", label
+        handler = {"type": "command", "command": cmd, "env": overflow_env}
+        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
+        doc = json.loads(gp.read_text(encoding="utf-8"))
+        doc["hooks"]["Stop"] = [{"hooks": [handler]}]
+        raw_doc = json.dumps(doc)
+        gp.write_text(raw_doc, encoding="utf-8")
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in findings
+        ), (label, findings)
+        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
+        assert not install_capture("cursor", home=home).ok, label
+        assert not remove_capture("cursor", home=home).ok, label
+        assert gp.read_text(encoding="utf-8") == raw_doc
+        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
+        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
+
+    h_bound = tmp_path / "overflow-exact-bound"
+    h_bound.mkdir()
+    monkeypatch.setenv("HOME", str(h_bound))
+    root_bound = h_bound / ".cursor"
+    exp_bound = hook_install._companion_spec_command(layout, end_spec, root_bound)
+    echo_cmd = '/bin/echo "$ARG"'
+    at_bound_env = {"ARG": "x" * (65536 - len('/bin/echo ""'))}
+    over_bound_env = {"ARG": "x" * (65536 - len('/bin/echo ""') + 1)}
+    assert hook_install._classify_companion_handler_command(
+        echo_cmd, exp_bound, end_spec, layout, root_bound,
+        handler_env=at_bound_env, source_dir=h_bound / ".grok" / "hooks",
+    ) == "foreign"
+    assert hook_install._classify_companion_handler_command(
+        echo_cmd, exp_bound, end_spec, layout, root_bound,
+        handler_env=over_bound_env, source_dir=h_bound / ".grok" / "hooks",
+    ) == "ambiguous"
+
+    # fallback_home overflow: short process HOME fits within 65,536 chars,
+    # while fallback_home (str(h_fb)) pushes the alternate expansion over.
+    h_fb = tmp_path / "overflow-fallback-home"
+    h_fb.mkdir()
+    monkeypatch.setenv("HOME", "/a")
+    root_fb = h_fb / ".cursor"
+    exp_fb = hook_install._companion_spec_command(layout, end_spec, root_fb)
+    fb_cmd = '"$HOME/x" "$ARG"'
+    fb_env = {"ARG": "x" * (65536 - len('"/a/x" ""'))}
+    assert hook_install._classify_companion_handler_command(
+        fb_cmd, exp_fb, end_spec, layout, root_fb,
+        handler_env=fb_env, source_dir=h_fb / ".grok" / "hooks",
+    ) == "ambiguous"

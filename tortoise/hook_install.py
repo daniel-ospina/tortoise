@@ -3649,13 +3649,16 @@ def _expand_grok_env_pass(
     effective_env: dict[str, str],
     *,
     max_len: int = 65536,
-) -> str:
+) -> tuple[str, bool]:
     """Single-pass load-time ``$VAR`` / ``${VAR}`` expansion mirroring Grok Build.
 
-    Mirrors ``xai-grok-hooks/src/env_expand.rs``: plain ``$NAME`` and
-    ``${NAME}`` expand from ``effective_env`` while modifier forms, unset
-    references, unterminated braces, shell specials, and empty identifiers
-    survive verbatim (runtime POSIX shell evaluation is outside static ownership).
+    Returns ``(expanded, overflowed)``.  Mirrors
+    ``xai-grok-hooks/src/env_expand.rs``: plain ``$NAME`` and ``${NAME}``
+    expand from ``effective_env`` while modifier forms, unset references,
+    unterminated braces, shell specials, and empty identifiers survive verbatim
+    (runtime POSIX shell evaluation is outside static ownership).  When the
+    expanded string would exceed ``max_len``, returns ``(text, True)`` so
+    callers fail closed rather than silently dropping expansions.
     """
     parts: list[str] = []
     out_len = 0
@@ -3668,14 +3671,14 @@ def _expand_grok_env_pass(
             chunk = text[i:] if nxt == -1 else text[i:nxt]
             out_len += len(chunk)
             if out_len > max_len:
-                return text
+                return text, True
             parts.append(chunk)
             i = n if nxt == -1 else nxt
             continue
         if i + 1 >= n:
             out_len += 1
             if out_len > max_len:
-                return text
+                return text, True
             parts.append("$")
             break
         nxt_ch = text[i + 1]
@@ -3690,7 +3693,7 @@ def _expand_grok_env_pass(
             if close == -1:
                 out_len += 1
                 if out_len > max_len:
-                    return text
+                    return text, True
                 parts.append("$")
                 i += 1
                 continue
@@ -3699,7 +3702,7 @@ def _expand_grok_env_pass(
             emit = effective_env.get(name, raw_ref) if name and name_end == close else raw_ref
             out_len += len(emit)
             if out_len > max_len:
-                return text
+                return text, True
             parts.append(emit)
             i = close + 1
             continue
@@ -3713,17 +3716,17 @@ def _expand_grok_env_pass(
             emit = effective_env.get(name, text[i:end_id])
             out_len += len(emit)
             if out_len > max_len:
-                return text
+                return text, True
             parts.append(emit)
             i = end_id
             continue
         chunk = text[i:i + 2]
         out_len += len(chunk)
         if out_len > max_len:
-            return text
+            return text, True
         parts.append(chunk)
         i += 2
-    return "".join(parts)
+    return "".join(parts), False
 
 
 def _expand_grok_handler_env(
@@ -3731,17 +3734,17 @@ def _expand_grok_handler_env(
     handler_env: dict[str, str] | None,
     *,
     fallback_home: str | None = None,
-) -> tuple[str, list[str]]:
+) -> tuple[str, list[str], bool]:
     """Expand handler ``env`` over process env matching Grok Build's load pass.
 
-    Returns ``(load_expanded, extra_candidates)``.  Mirrors
+    Returns ``(load_expanded, extra_candidates, overflowed)``.  Mirrors
     ``xai-grok-hooks/src/env_expand.rs``: runner-reserved keys in
     :data:`_GROK_RUNNER_ALWAYS_SET_ENV` are stripped, and one plain
     ``$NAME`` / ``${NAME}`` pass runs without emulating runtime POSIX shell
     parameter modifiers or shell-local execution.
     """
     if "$" not in command:
-        return command, []
+        return command, [], False
     effective_env = {
         k: v
         for k, v in os.environ.items()
@@ -3758,19 +3761,20 @@ def _expand_grok_handler_env(
                 effective_env[k] = v
                 if k == "HOME":
                     has_handler_home = True
-    load_cmd = _expand_grok_env_pass(command, effective_env)
+    load_cmd, overflowed = _expand_grok_env_pass(command, effective_env)
     extras: list[str] = []
     if (
         not has_handler_home
         and fallback_home is not None
         and effective_env.get("HOME") != fallback_home
     ):
-        alt_ld = _expand_grok_env_pass(
+        alt_ld, alt_overflowed = _expand_grok_env_pass(
             command, {**effective_env, "HOME": fallback_home},
         )
-        if alt_ld != load_cmd:
+        overflowed = overflowed or alt_overflowed
+        if not alt_overflowed and alt_ld != load_cmd:
             extras.append(alt_ld)
-    return load_cmd, extras
+    return load_cmd, extras, overflowed
 
 
 def _path_leaf_is_spec(raw_path: str, spec_name: str) -> bool:
@@ -3999,7 +4003,9 @@ def _classify_companion_handler_command(
       aliases, or inside a compound command, redirect, wrapper, or command with
       extra arguments (or any literal script path token bounded outside
       ``[A-Za-z0-9_./-]``, such as ``--script=/path/to/script`` or
-      ``H="/path/to/script"; "$H"``).
+      ``H="/path/to/script"; "$H"``). Load-time ``$NAME`` / ``${NAME}``
+      expansions exceeding the 65,536-character safety bound fail closed as
+      ``"ambiguous"`` rather than silently dropping expansions.
     - ``"foreign"``: unrelated command (including workspace-owned
       ``$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh``, Grok-local
       ``hooks/tortoise-session-end.sh`` under ``$GROK_HOME/hooks/``, and symlink
@@ -4035,9 +4041,11 @@ def _classify_companion_handler_command(
             if h and h not in homes:
                 homes.append(h)
         effective_homes = tuple(homes)
-    load_cmd, extra_cmds = _expand_grok_handler_env(
+    load_cmd, extra_cmds, env_overflowed = _expand_grok_handler_env(
         command, handler_env, fallback_home=fallback_home,
     )
+    if env_overflowed:
+        return "ambiguous"
     env_expanded = load_cmd != command
     if not env_expanded and command == expected_command:
         return "exclusive"
