@@ -402,7 +402,15 @@ def _split_dsn(dsn: str):
             "module would check are NOT the ones libpq would use. Percent-encode "
             "it (%23) or move the secret to the environment."
         )
-    parts = urlsplit(dsn.strip())
+    try:
+        parts = urlsplit(dsn.strip())
+    except ValueError:
+        # Never interpolate the exception: urlsplit's netloc error quotes
+        # the raw authority (including the password).
+        raise RecordBackupUnavailable(
+            "the record DSN is not a readable URI — refusing to use a DSN "
+            "whose coordinates cannot be parsed"
+        ) from None
     if parts.scheme not in ("postgres", "postgresql"):
         raise RecordBackupUnavailable(
             "the record DSN must be a postgresql:// (or postgres://) URI — got "
@@ -443,8 +451,10 @@ def require_direct_dsn(dsn: str, *, label: str = "record") -> str:
             )
     try:
         port = parts.port
-    except ValueError as e:  # a malformed port is a malformed DSN
-        raise RecordBackupUnavailable(f"the record DSN has an unreadable port: {e}") from e
+    except ValueError:  # a malformed port is a malformed DSN
+        raise RecordBackupUnavailable(
+            "the record DSN has an unreadable port"
+        ) from None
     if port == _TRANSACTION_POOLER_PORT:
         raise RecordBackupUnavailable(
             f"the {label} DSN uses port {_TRANSACTION_POOLER_PORT} (the "
@@ -568,7 +578,7 @@ def require_bypassing_role(
     return str(role)
 
 
-def libpq_env(dsn: str) -> dict[str, str]:
+def libpq_env(dsn: str, *, ambient: bool = False) -> dict[str, str]:
     """The libpq environment for ``dsn``, so the credential never reaches argv.
 
     Every ``pg_dump``/``pg_restore`` call in this module is driven through these
@@ -583,19 +593,42 @@ def libpq_env(dsn: str) -> dict[str, str]:
     So the DSN is parsed once, and only non-secret coordinates (host, port, user,
     database, ssl mode) ever appear in an argument or a report.
     """
+    from .record_writer import (
+        _parse_libpq_uri_query,
+        _pq_authority_hosts,
+        _pq_effective_sslmode,
+        postgres_tls_refusal,
+    )
+
+    tls_refusal = postgres_tls_refusal(dsn, ambient=ambient)
+    if tls_refusal is not None:
+        raise RecordBackupUnavailable(f"refusing to connect: {tls_refusal}")
     parts = _split_dsn(dsn)
-    host = parts.hostname
-    if not host:
+    params = _parse_libpq_uri_query(dsn)
+    # Host coordinates must be the ones LIBPQ resolves (first-@ userinfo,
+    # percent-decoded authority hostlist, query `host` override), not
+    # urlsplit's last-@ hostname: otherwise a multi-@ DSN the gate calls a
+    # local abstract socket is dialled remotely by the subprocess.
+    query_host = params.get("host")
+    host = query_host if query_host else ",".join(_pq_authority_hosts(dsn))
+    hostaddr = params.get("hostaddr")
+    if not host and not hostaddr:
         raise RecordBackupUnavailable(
             "the record DSN names no host — refusing to let libpq fall back to a "
             "local socket, which would back up the wrong database"
         )
-    env: dict[str, str] = {"PGHOST": host}
+    env: dict[str, str] = {}
+    if host:
+        env["PGHOST"] = host
+    if hostaddr:
+        env["PGHOSTADDR"] = hostaddr
     try:
         if parts.port:
             env["PGPORT"] = str(parts.port)
-    except ValueError as e:
-        raise RecordBackupUnavailable(f"the record DSN has an unreadable port: {e}") from e
+    except ValueError:
+        raise RecordBackupUnavailable(
+            "the record DSN has an unreadable port"
+        ) from None
     # ⛔ The credential is read through `tortoise.config.parse_uri_userinfo`, the
     # ONE sanctioned userinfo reader (#3039) — never `urlsplit(...).username`.
     # That guard's `continue` is file-wide, so a raw read here would either red
@@ -622,19 +655,23 @@ def libpq_env(dsn: str) -> dict[str, str]:
             "the wrong database"
         )
     env["PGDATABASE"] = database
-    query = parse_qs(parts.query)
+    # Parse with libpq's own URI semantics (last occurrence wins): parse_qs'
+    # `values[0]` let `sslmode=disable&sslmode=require` pass the TLS check
+    # while forwarding `PGSSLMODE=disable` to libpq.
+    query = _parse_libpq_uri_query(dsn)
     # Only the parameters libpq reads from the environment are forwarded; an
     # unknown parameter is DROPPED rather than guessed at (a wrong sslmode is a
     # different connection, and 'we are not sure' must not be the answer).
     for key, env_key in (
-        ("sslmode", "PGSSLMODE"),
         ("connect_timeout", "PGCONNECT_TIMEOUT"),
         ("sslrootcert", "PGSSLROOTCERT"),
         ("options", "PGOPTIONS"),
     ):
-        values = query.get(key)
-        if values:
-            env[env_key] = values[0]
+        if key in query:
+            env[env_key] = query[key]
+    effective_mode = _pq_effective_sslmode(dsn)
+    if effective_mode is not None:
+        env["PGSSLMODE"] = effective_mode
     env.setdefault("PGCONNECT_TIMEOUT", str(RECORD_CONNECT_TIMEOUT_S))
     return env
 
@@ -710,10 +747,10 @@ def _dsn_identity(dsn_str: str, *, label: str = "the record") -> dict[str, str]:
     parts = _split_dsn(dsn_str)
     try:
         port = str(parts.port or 5432)
-    except ValueError as e:
+    except ValueError:
         raise RecordRestoreRefused(
-            f"a {label} DSN has an unreadable port: {e}"
-        ) from e
+            f"a {label} DSN has an unreadable port"
+        ) from None
     moving = sorted(
         key
         for key in parse_qs(parts.query, keep_blank_values=True)
@@ -933,18 +970,20 @@ def _default_connector(dsn: str):
             "psycopg2 is not installed — the record cannot be counted, so a "
             "restore cannot be verified. Install the `postgres` extra."
         ) from e
-    env = libpq_env(dsn)
+    env = libpq_env(dsn, ambient=True)
     kwargs: dict[str, object] = {
-        "host": env["PGHOST"],
         # EXPLICIT, not `parts.port or 5432`: an absent port must not let an ambient
         # `PGPORT` decide which server this counts.
         "port": env.get("PGPORT", "5432"),
         "dbname": env["PGDATABASE"],
         "connect_timeout": RECORD_CONNECT_TIMEOUT_S,
     }
+    if "PGHOST" in env:
+        kwargs["host"] = env["PGHOST"]
     for libpq_key, kwarg in (
         ("PGUSER", "user"),
         ("PGPASSWORD", "password"),
+        ("PGHOSTADDR", "hostaddr"),
         ("PGSSLMODE", "sslmode"),
         ("PGSSLROOTCERT", "sslrootcert"),
         ("PGOPTIONS", "options"),

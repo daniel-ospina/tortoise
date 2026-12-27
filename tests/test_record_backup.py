@@ -62,8 +62,8 @@ from tortoise.hosted_backup import MemoryStorage, decrypt_backup
 from tortoise.record_projection import THE_RECORD_TABLES
 
 KEY = bytes(range(32))
-DSN = "postgresql://record_user:s3cr3t-pw@db.projectref.supabase.co:5432/postgres"
-SCRATCH_DSN = "postgresql://record_user:s3cr3t-pw@db.scratchref.supabase.co:5432/postgres"
+DSN = "postgresql://record_user:s3cr3t-pw@db.projectref.supabase.co:5432/postgres?sslmode=require"
+SCRATCH_DSN = "postgresql://record_user:s3cr3t-pw@db.scratchref.supabase.co:5432/postgres?sslmode=require"
 
 
 # ── the resolver is a fixture, not the host (#9601 review cycle 9, P3) ──────
@@ -411,7 +411,8 @@ def test_the_ambient_libpq_environment_never_reaches_the_dump(monkeypatch):
     assert env["PGUSER"] == "record_user"
     assert env["PGPASSWORD"] == "s3cr3t-pw"
     assert env["PGDATABASE"] == "postgres"
-    for unnameable in ("PGSERVICE", "PGOPTIONS", "PGSSLMODE", "PGPASSFILE"):
+    assert env["PGSSLMODE"] == "require", "the DSN's own sslmode must win over ambient"
+    for unnameable in ("PGSERVICE", "PGOPTIONS", "PGPASSFILE"):
         assert unnameable not in env, (
             f"{unnameable} was inherited from the ambient environment — a dump "
             "must reach the database its DSN names, not the one a shell variable names")
@@ -434,7 +435,7 @@ def test_percent_encoded_credentials_are_decoded_at_every_userinfo_site():
     what libpq reads, so a revert to the raw fields (or to `raw_uri_userinfo`)
     reds this.
     """
-    dsn = "postgresql://rec%40ord:p%40ss%3Aword@db.projectref.supabase.co:5432/postgres"
+    dsn = "postgresql://rec%40ord:p%40ss%3Aword@db.projectref.supabase.co:5432/postgres?sslmode=require"
     env = rb.libpq_env(dsn)
     assert env["PGUSER"] == "rec@ord"
     assert env["PGPASSWORD"] == "p@ss:word"
@@ -802,7 +803,7 @@ def test_the_drill_refuses_a_scratch_target_that_is_the_record_itself():
     # Every one of these is the SAME database as DSN, spelled differently.
     DSN.replace("postgresql://", "postgres://"),
     DSN.replace(":5432/", "/"),
-    DSN + "?sslmode=require",
+    DSN + "&application_name=tortoise-drill",
     DSN + "/",
 ])
 def test_the_drill_refuses_an_EQUIVALENT_scratch_spelling_and_never_resets(
@@ -2469,7 +2470,7 @@ def test_a_dsn_without_a_database_is_refused_and_nothing_is_dumped(tmp_path):
     runner = FakeRunner()
     with pytest.raises(rb.RecordBackupUnavailable, match="names no database"):
         rb.dump_record(
-            "postgresql://record_user:s3cr3t-pw@db.projectref.supabase.co:5432",
+            "postgresql://record_user:s3cr3t-pw@db.projectref.supabase.co:5432?sslmode=require",
             tmp_path / "out.dump",
             run=runner,
         )

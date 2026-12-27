@@ -59,8 +59,10 @@ PEPPER=$(openssl rand -hex 32)
 gh secret set TORTOISE_SECRET_PEPPER --body "$PEPPER"
 fly secrets set TORTOISE_SECRET_PEPPER="$PEPPER"
 
-# Set FALKORDB_CLOUD_URI in GitHub Actions secrets (deploy workflow sets it on Fly):
-#   docker://tortoise:<password>@<instance-endpoint>:53171/tortoise
+# Set FALKORDB_CLOUD_URI in GitHub Actions secrets (deploy workflow sets it on Fly).
+# Hosted production (FLY_APP_NAME set) requires a rediss:// (TLS) URI — the
+# entrypoint refuses any non-rediss:// value (including redis:// and docker://):
+#   rediss://tortoise:<password>@<instance-endpoint>:53171/tortoise
 fly deploy
 fly certs create api.premiselabs.co
 ```
@@ -2181,8 +2183,10 @@ install defeats the purpose of hosting locally.
 - The MCP server loads a repo-root `.env` if present and **fails loud** when the
   URI is unset — it never silently connects to an empty embedded graph.
 - `FalkorProjection.from_uri` accepts `docker://`, `redis://`, and `rediss://`.
-  The `redis://`/`rediss://` schemes exist for the **hosted API** (Fly), which
-  resolves `FALKORDB_CLOUD_URI` → `TORTOISE_DB_URI` at runtime (entrypoint.sh).
+  The `redis://`/`rediss://` schemes exist for managed/hosted instances; hosted
+  production (`FLY_APP_NAME` set) requires `rediss://` — `entrypoint.sh`
+  refuses any plaintext `redis://`/`docker://` value — and resolves
+  `FALKORDB_CLOUD_URI` → `TORTOISE_DB_URI` at runtime.
   ⚠️ **A shell INSIDE the machine sees `TORTOISE_DB_URI` SET AND EMPTY**
   (#13320 note 2): `fly.toml`'s `[env]` block ships `TORTOISE_DB_URI = ""`, and
   `entrypoint.sh` only *replaces* that value for the process it execs — it tests
@@ -2558,7 +2562,10 @@ in production, so it cannot silently split state**: `entrypoint.sh` resolves the
 DB target in order — an explicit `TORTOISE_DB_URI`, else `FALKORDB_CLOUD_URI`,
 else if `FLY_APP_NAME` is set it prints `FATAL — FALKORDB_CLOUD_URI not set in
 production. Refusing to start with no durable DB.` and **exits non-zero**
-(fail-closed by design). Embedded redislite is selected only in the final `else`
+(fail-closed by design). In hosted production (`FLY_APP_NAME` set) the selected
+URI must begin with `rediss://` (TLS): a plaintext `redis://`/`docker://`
+`TORTOISE_DB_URI` or `FALKORDB_CLOUD_URI` also refuses to boot.
+Embedded redislite is selected only in the final `else`
 branch, reachable only when `FLY_APP_NAME` is unset (local/dev). A production
 deploy missing `FALKORDB_CLOUD_URI` therefore does **not** boot into two SQLite
 files — it refuses to start. The real constraint is the inverse: because

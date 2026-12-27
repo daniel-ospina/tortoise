@@ -706,13 +706,13 @@ def test_a_broken_handle_is_discarded_not_reused(monkeypatch):
 
     psycopg2 = pytest.importorskip("psycopg2", reason="the pool needs its driver")
     monkeypatch.setattr(psycopg2, "connect", connect)
-    first = rw._default_connect("postgresql://record/db")
+    first = rw._default_connect(_DSN)
     assert first.cursor is not None
     first.close()                     # the server went away: must be discarded
     assert dead.closed == 1, (
         "a handle whose connection is UNKNOWN was parked in the pool instead of "
         "being closed — the next record would inherit a dead connection")
-    second = rw._default_connect("postgresql://record/db")
+    second = rw._default_connect(_DSN)
     assert isinstance(second, rw._PooledConnection) and calls["n"] == 2, (
         "the pool re-handed the dead handle instead of opening a fresh one")
 

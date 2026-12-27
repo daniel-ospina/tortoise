@@ -658,7 +658,7 @@ def test_a_read_time_database_error_is_EXIT_UNAVAILABLE_not_a_traceback(
     monkeypatch.setitem(_sys.modules, "psycopg2", _types.SimpleNamespace(
         connect=lambda dsn, **kw: conn))
 
-    rc = cli.main(["record-text", "--record-dsn", "postgresql://fake/record",
+    rc = cli.main(["record-text", "--record-dsn", "postgresql://fake/record?sslmode=require",
                    "--org", org_id, "--graph", graph_id,
                    "--session", SESSION])
     err = capsys.readouterr().err

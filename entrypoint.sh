@@ -639,8 +639,37 @@ else
 fi
 
 if [ -n "${TORTOISE_DB_URI:-}" ]; then
+    # Hosted production is FLY_APP_NAME; local/dev runs keep the legacy
+    # permissive shape. (The empty arm is when FLY_APP_NAME is unset.)
+    case "${FLY_APP_NAME:+${TORTOISE_DB_URI}}" in
+        ""|rediss://*) ;;
+        *)
+            echo "tortoise: FATAL — TORTOISE_DB_URI must begin with rediss:// (TLS) in production → $(_redact_uri "${TORTOISE_DB_URI}")" >&2
+            exit 1
+            ;;
+    esac
+    # A shadowed FALKORDB_CLOUD_URI is still read by capacity_watch, so a
+    # plaintext one is refused in production even when TORTOISE_DB_URI wins.
+    if [ -n "${FALKORDB_CLOUD_URI:-}" ]; then
+        case "${FLY_APP_NAME:+${FALKORDB_CLOUD_URI}}" in
+            ""|rediss://*) ;;
+            *)
+                echo "tortoise: FATAL — FALKORDB_CLOUD_URI must begin with rediss:// (TLS) in production → $(_redact_uri "${FALKORDB_CLOUD_URI}")" >&2
+                exit 1
+                ;;
+        esac
+    fi
     echo "tortoise: using explicit TORTOISE_DB_URI → $(_redact_uri "${TORTOISE_DB_URI}")"
 elif [ -n "${FALKORDB_CLOUD_URI:-}" ]; then
+    # Fail-closed transport TLS for the hosted graph DB: a plaintext redis://
+    # cloud URI silently sends credentials and graph traffic over TCP.
+    case "${FLY_APP_NAME:+${FALKORDB_CLOUD_URI}}" in
+        ""|rediss://*) ;;
+        *)
+            echo "tortoise: FATAL — FALKORDB_CLOUD_URI must begin with rediss:// (TLS) in production → $(_redact_uri "${FALKORDB_CLOUD_URI}")" >&2
+            exit 1
+            ;;
+    esac
     export TORTOISE_DB_URI="${FALKORDB_CLOUD_URI}"
     echo "tortoise: using FalkorDB Cloud (managed) → $(_redact_uri "${TORTOISE_DB_URI}")"
 elif [ -n "${FLY_APP_NAME:-}" ]; then
