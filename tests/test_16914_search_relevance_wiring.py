@@ -221,7 +221,21 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
                 pass
 
         monkeypatch.setenv(seam.SEARCH_RELEVANCE_FILTER_ENV, "1")
-        sdk._volunteer_context([{"role": "user", "content": "storage"}])
+        vol_calls = 0
+        orig_fts = sdk._tortoise_fts_query
+
+        def spy_fts(*args, **kwargs):
+            nonlocal vol_calls
+            vol_calls += 1
+            return orig_fts(*args, **kwargs)
+
+        spy_fts.__name__ = "_tortoise_fts_query"
+        monkeypatch.setattr(sdk, "_tortoise_fts_query", spy_fts)
+        sdk._volunteer_context(
+            [{"role": "user", "content": "what did we decide about storage architecture?"}]
+        )
+        assert vol_calls >= 1
+        assert called_off is False
         monkeypatch.setattr(ask_lane, "_default_ask_reader_factory", _NoopAskReader)
         ask_lane._reset_ask_reader_cache_for_tests()
         try:
