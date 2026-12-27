@@ -452,26 +452,27 @@ class TestStage1CalibratedRouting:
 
     def test_partial_model_scores_preserve_other_items_model_state(self):
         def scorer(inputs):
-            # Score only the first item; the second falls back deterministically.
-            first = inputs[0]
-            return ({first.item_id: {"contradiction": 0.95, "replacement": 0.01,
-                                     "entailment": 0.02, "neutral": 0.02}},
+            # Score only p1; p2 (placed FIRST) falls back deterministically, so a
+            # shared-state mutation would degrade p1 when it is decided second.
+            target = next(i for i in inputs if i.item_id == "p1")
+            return ({target.item_id: {"contradiction": 0.95, "replacement": 0.01,
+                                      "entailment": 0.02, "neutral": 0.02}},
                     {"calls": 1, "cost_usd": 0.01, "cost_reported": True,
                      "local": False, "backend": "onnx", "model": "fake",
                      "provider": "local"})
 
         gate = Stage1NliGate(scorer=scorer, backend="onnx")
         decisions, stats = gate.decide_many([
-            Stage1Input(item_id="p1", text="A: a\nB: b", offered=LABELS,
-                        a_text="the metric is 1", b_text="the metric is 2"),
             Stage1Input(item_id="p2", text="A: c\nB: d", offered=LABELS,
                         a_text="the metric is 3", b_text="the metric is 4"),
+            Stage1Input(item_id="p1", text="A: a\nB: b", offered=LABELS,
+                        a_text="the metric is 1", b_text="the metric is 2"),
         ])
-        assert decisions[0].route == "propose"
-        assert decisions[0].backend == "onnx"
-        assert decisions[0].degraded is False
-        assert decisions[1].backend == "deterministic_fallback"
-        assert decisions[1].degraded is True
+        assert decisions[0].backend == "deterministic_fallback"
+        assert decisions[0].degraded is True
+        assert decisions[1].route == "propose"
+        assert decisions[1].backend == "onnx"
+        assert decisions[1].degraded is False
         assert stats["degraded"] is True
         assert stats["degraded_reason"]
 
@@ -730,6 +731,17 @@ class TestStage1SpendAttribution:
         assert llm["cost_complete"] is True
         assert out["stats"]["stage1"]["local"] is True
         assert out["stats"]["stage1_auto_pass"] == 1
+
+        # Discriminate the roll-up's local skip itself: even fabricated local
+        # stats that carry calls/tokens must not be priced as API spend.
+        local_llm = _empty_llm_stats()
+        rollup_dispatch_spend(local_llm, {
+            "stage1": {"local": True, "enabled": True, "calls": 2,
+                       "attempted": 2, "input_tokens": 100,
+                       "output_tokens": 10, "provider": "local",
+                       "model": "onnx"}})
+        assert local_llm["calls"] == 0
+        assert "dispatch_stage1" not in local_llm["by_stage"]
 
     def test_stage1_and_stage2_spend_both_attributed(self):
         def answers(payload):
