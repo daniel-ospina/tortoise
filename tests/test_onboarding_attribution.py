@@ -357,6 +357,29 @@ class TestAttributionReadWrite:
         assert pending.status_code == 200
         assert pending.json() == {"question_version": _Q, "status": "pending"}
 
+    def test_explicit_null_skipped_rejected_without_consuming_first_write(self, env):
+        client, fake, _uid, _mp = env
+        r = client.post(
+            "/v1/onboarding/attribution?org_id=org-1",
+            headers=_headers(),
+            json={"org_id": "org-1", "question_version": _Q,
+                  "attribution_source": "x", "skipped": None},
+        )
+        assert r.status_code == 422, r.text
+        assert fake.tables.get("org_attribution", []) == []
+        pending = client.get(
+            "/v1/onboarding/attribution?org_id=org-1", headers=_headers())
+        assert pending.status_code == 200
+        assert pending.json() == {"question_version": _Q, "status": "pending"}
+        ok = client.post(
+            "/v1/onboarding/attribution?org_id=org-1",
+            headers=_headers(),
+            json={"org_id": "org-1", "question_version": _Q,
+                  "attribution_source": "x"},
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json() == {"status": "answered", "created": True}
+
     def test_valid_detail_forms_and_200_char_free_text_accepted(self, env):
         client, fake, _uid, _mp = env
         r = client.post(

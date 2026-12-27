@@ -57023,6 +57023,12 @@ class OnboardingAttributionSubmitRequest(BaseModel):
     attribution_detail: str | None = None
     attribution_free_text: str | None = None
 
+    @model_validator(mode="after")
+    def _reject_explicit_null_skipped(self):
+        if "skipped" in self.model_fields_set and self.skipped is None:
+            raise ValueError("skipped must be a boolean")
+        return self
+
 
 class OnboardingAttributionShownRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
