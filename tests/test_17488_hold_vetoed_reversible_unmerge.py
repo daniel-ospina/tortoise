@@ -1827,7 +1827,12 @@ def test_merge_propagates_guards_and_accepted_preferences_and_reverse_restores(
         c_id = sdk.create_entity(
             "object", "Guarded Gamma", objectKind="core:plan"
         )["node"]["id"]
+        d_id = sdk.create_entity(
+            "object", "Guarded Delta", objectKind="core:plan"
+        )["node"]["id"]
         write_never_merge_guard(sdk, a_id, b_id, reason="keep-separate")
+        write_never_merge_guard(sdk, a_id, d_id, reason="keep-separate")
+        write_never_merge_guard(sdk, c_id, d_id, reason="keep-separate")
         sdk.update_knowledge(a_id, acceptedMentionKinds=["acme|project"])
         merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
         g = sdk._get_proj().g
@@ -1861,6 +1866,9 @@ def test_merge_propagates_guards_and_accepted_preferences_and_reverse_restores(
         a_guard, a_acc = _props(a_id)
         assert b_id in a_guard
         assert "acme|project" in a_acc
+        d_guard, _ = _props(d_id)
+        assert a_id in d_guard and c_id in d_guard
+        assert d_guard.count(c_id) == 1
     finally:
         sdk.close()
 
@@ -1922,3 +1930,54 @@ def test_conflicting_accepted_exact_names_resolve_ambiguous():
     )
     assert res["map"] == {}
     assert [h["name"] for h in res["held"]] == ["Twin"]
+
+
+def test_merge_history_and_unmerge_hide_guard_partner(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    a_id = sdk.create_entity(
+        "object", "Vis Guard A", objectKind="core:plan"
+    )["node"]["id"]
+    b_id = sdk.create_entity(
+        "object", "Vis Guard B", objectKind="core:plan"
+    )["node"]["id"]
+    c_id = sdk.create_entity(
+        "object", "Vis Guard C", objectKind="core:plan"
+    )["node"]["id"]
+    write_never_merge_guard(sdk, a_id, b_id, reason="keep-separate")
+    merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
+    sdk.close()
+
+    class _Vis:
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id in {a_id, c_id}
+
+    orig_vis = smr._resolve_read_visibility
+    smr._resolve_read_visibility = lambda _org: _Vis()
+    try:
+        rh = client.get(f"/v1/sense-making/entities/{c_id}/history")
+        assert rh.status_code == 200, rh.text
+        assert b_id not in rh.text
+        ru = client.post(
+            f"/v1/sense-making/entities/{a_id}/unmerge",
+            json={"merge_id": merged["merge_id"]},
+        )
+        assert ru.status_code == 404, ru.text
+        assert b_id not in ru.text
+    finally:
+        smr._resolve_read_visibility = orig_vis
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        row = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from, n.never_merge_with",
+            params={"id": a_id},
+        ).result_set[0]
+        assert row[0] == c_id
+        b_guard = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.never_merge_with",
+            params={"id": b_id},
+        ).result_set[0][0]
+        assert c_id in (b_guard or [])
+    finally:
+        sdk2.close()

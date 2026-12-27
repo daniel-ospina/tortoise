@@ -566,6 +566,8 @@ def resolve_entity_hold_merge(
             "storable alias (alias cap or length bounds) and no kind acceptance "
             "applies; the hold stays open")
     if accepted_to_write is not None and accepted_kind is not None:
+        from .memory_consolidation import _is_id_admitted
+
         for label in ("Object", "Subject"):
             rows = proj.g.ro_query(
                 f"MATCH (n:{label}) WHERE n.id <> $chosen "
@@ -576,10 +578,14 @@ def resolve_entity_hold_merge(
             for other_id, raw_acc, other_resolved in rows:
                 if other_resolved:
                     continue
+                other_s = str(other_id or "")
+                if (visibility is not None
+                        and not _is_id_admitted(other_s, visibility=visibility)):
+                    continue
                 if accepted_kind in _as_id_list(raw_acc):
                     raise ValueError(
                         f"mention preference {accepted_kind!r} is already "
-                        f"accepted by entity {other_id!r} — refusing to record "
+                        f"accepted by entity {other_s!r} — refusing to record "
                         "a conflicting preference; the hold stays open")
     # Snapshot the fields this resolution may write so a failure after the
     # claim (e.g. the hold was concurrently dismissed) restores the candidate.

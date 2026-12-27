@@ -5042,6 +5042,18 @@ async def post_unmerge_entity(
                 _require_promote_capability(
                     scoped_org, capabilities, dep_s
                 )
+            for entry in pre_receipt.get("guard_partner_prior") or ():
+                if not isinstance(entry, Mapping):
+                    continue
+                gid = str(entry.get("id") or "")
+                if not gid:
+                    continue
+                if not _admit_node(visibility, gid):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+                _require_promote_capability(
+                    scoped_org, capabilities, gid
+                )
             for edge in pre_receipt.get("repointed_edges") or ():
                 if not isinstance(edge, Mapping):
                     continue
