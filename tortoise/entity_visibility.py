@@ -768,7 +768,7 @@ def collect_entity_scope_ids(
             if row and isinstance(row[0], str) and row[0]:
                 ids.add(row[0])
     except Exception:
-        pass
+        return []
     try:
         rows = graph.ro_query(
             f"MATCH (n:{label} {{id: $nid}})-[r]-(m)-[:extractedFrom]-(s:Source) "
@@ -779,7 +779,7 @@ def collect_entity_scope_ids(
             if row and isinstance(row[0], str) and row[0]:
                 ids.add(row[0])
     except Exception:
-        pass
+        return []
     # The entity itself is part of its own provenance: a hidden candidate can
     # never contribute visible identity entries to a shared survivor.
     ids.add(str(node_id))

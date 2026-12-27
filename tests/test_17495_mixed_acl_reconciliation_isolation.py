@@ -1601,3 +1601,125 @@ def test_17495_round6_absent_provenance_and_inbox_visibility(mixed_env):
         assert "pt-r6-hidden-temporal-17495" not in temporal_ids
         assert hidden_target_t not in json.dumps(temporal_rows, default=str)
 
+
+def test_17495_round7_point_actions_and_failclosed_provenance(mixed_env):
+    """Round-7: point approve gate, provenance fail-closed, id-less holders."""
+    from tortoise.entity_identity import live_holder_kinds
+    from tortoise.entity_visibility import collect_entity_scope_ids
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── approve_merge Point branches must reject hidden candidates/targets ──
+    vis_target_id = "pt-r7-visible-target-17495"
+    hidden_cand_id = "pt-r7-hidden-cand-17495"
+    vis_cand_hidden_target = "pt-r7-vis-cand-hidden-target-17495"
+    hidden_target_id = "pt-r7-hidden-target-17495"
+    vis_temporal_id = "pt-r7-vis-temporal-17495"
+    visible_temporal_target = "pt-r7-vis-temporal-target-17495"
+    hidden_temporal_target = "pt-r7-hidden-temporal-target-17495"
+    for pid, content, extra in (
+        (vis_target_id, "Visible target claim 17495", {}),
+        (hidden_cand_id, "Hidden secret claim 17495", {
+            "dedup_candidate": True, "dedup_target_id": vis_target_id,
+            "dedup_method": "hash", "dedup_similarity": 1.0,
+        }),
+        (hidden_target_id, "Hidden target claim 17495", {}),
+        (vis_cand_hidden_target, "Visible candidate hidden target 17495", {
+            "dedup_candidate": True, "dedup_target_id": hidden_target_id,
+            "dedup_method": "hash", "dedup_similarity": 1.0,
+        }),
+        (vis_temporal_id, "Visible temporal claim 17495", {
+            "temporal_candidate": True,
+            "temporal_target_id": hidden_temporal_target,
+            "temporal_replacement": True,
+        }),
+        (visible_temporal_target, "Visible temporal target 17495", {}),
+        (hidden_temporal_target, "Hidden temporal target 17495", {}),
+    ):
+        _graph_query(
+            g,
+            "MERGE (p:Point {id:$id}) SET p.content=$c, "
+            "p.pointKind='decision', p.status=$status, "
+            "p.is_operator=false, p.createdAt='2026-12-01T00:00:00+00:00'",
+            {"id": pid, "c": content, "status": (
+                "draft" if extra else "live"
+            )},
+        )
+        if extra:
+            _graph_query(
+                g,
+                "MATCH (p:Point {id:$id}) SET p += $extra",
+                {"id": pid, "extra": extra},
+            )
+
+    with ep_visibility_scope(frozenset({vis_target_id})):
+        with pytest.raises(ValueError) as err_hidden_reject:
+            sdk.approve_merge(hidden_cand_id, action="reject")
+        assert "Hidden secret claim" not in str(err_hidden_reject.value)
+        assert vis_target_id not in str(err_hidden_reject.value)
+        with pytest.raises(ValueError) as err_hidden_merge:
+            sdk.approve_merge(
+                hidden_cand_id, action="merge", target_id=vis_target_id,
+            )
+        assert "Hidden secret claim" not in str(err_hidden_merge.value)
+        assert vis_target_id not in str(err_hidden_merge.value)
+        assert not _raw_props(sdk, "Point", hidden_cand_id).get(
+            "dedup_reviewed")
+
+    with ep_visibility_scope(frozenset({vis_cand_hidden_target})):
+        with pytest.raises(ValueError) as err_hidden_target:
+            sdk.approve_merge(vis_cand_hidden_target, action="reject")
+        assert hidden_target_id not in str(err_hidden_target.value)
+        assert not _raw_props(sdk, "Point", vis_cand_hidden_target).get(
+            "dedup_reviewed")
+
+    with ep_visibility_scope(frozenset({vis_temporal_id})):
+        with pytest.raises(ValueError) as err_temporal:
+            sdk.approve_merge(vis_temporal_id, action="reject")
+        assert hidden_temporal_target not in str(err_temporal.value)
+        assert not _raw_props(sdk, "Point", vis_temporal_id).get(
+            "temporal_reviewed")
+
+    # ── Provenance collection fails closed on extraction-chain read errors ──
+    class _Result:
+        def __init__(self, rows):
+            self.result_set = rows
+
+    class _FailChainGraph:
+        def ro_query(self, cypher, params=None):
+            if "extractedFrom" in cypher:
+                raise RuntimeError("chain read failed")
+            return _Result([("public-source-id",)])
+
+    assert collect_entity_scope_ids(
+        _FailChainGraph(), label="Object", node_id="obj-fail-closed-17495",
+    ) == []
+
+    # ── Id-less name holders are withheld under an active scope ──
+    idless_name = "Idless Hidden Holder 17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {name:$name}) SET n.canonical_name=$cn, "
+        "n.objectKind='core:company', n.status='live', "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"name": idless_name, "cn": normalize_entity_name(idless_name)},
+    )
+    with ep_visibility_scope(env["restricted_vis"]):
+        assert live_holder_kinds(g, "Object", idless_name) == []
+        created_idless = sdk.create_entity(
+            "object", idless_name, objectKind="core:company",
+        )
+        assert created_idless["identity"]["outcome"] == "minted"
+        new_id = created_idless["identity"]["id"]
+        assert isinstance(new_id, str) and new_id
+        raw_ids = [
+            r[0] for r in g.ro_query(
+                "MATCH (n:Object) WHERE n.name=$name RETURN n.id",
+                params={"name": idless_name},
+            ).result_set
+        ]
+        assert None in raw_ids
+        assert new_id in raw_ids
+

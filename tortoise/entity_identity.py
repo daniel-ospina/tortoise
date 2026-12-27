@@ -1388,7 +1388,7 @@ def name_key_space_same_entity(
         return "", {}
     return (
         f"(({' OR '.join(parts)}) AND "
-        f"({var}.id IS NULL OR {var}.id IN $__scoped_visible_ids))",
+        f"({var}.id IN $__scoped_visible_ids))",
         params,
     )
 
@@ -1447,7 +1447,8 @@ def _scope_filter_holder_ids(
     out: list = []
     for holder in holder_ids:
         if holder is None:
-            out.append(holder)
+            # An id-less holder has no identity to check against the scope;
+            # fail closed and drop it while a visibility scope is active.
             continue
         sid = str(holder)
         if not is_id_visible(sid, visible):

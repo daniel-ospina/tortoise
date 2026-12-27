@@ -40381,6 +40381,27 @@ class TortoiseSDK:
         if not rows:
             raise ValueError(f"No point {candidate_id!r}")
         props = rows[0][0]
+        try:
+            from .ep_visibility import (
+                is_id_visible as _is_pt_visible,
+            )
+            from .ep_visibility import (
+                resolve_visible_ids as _resolve_pt_vis,
+            )
+            _pt_vis = _resolve_pt_vis()
+        except Exception:
+            raise ValueError(f"No point {candidate_id!r}") from None
+        if _pt_vis is not None:
+            _peids = [
+                v for v in (
+                    props.get("id"), props.get("eventId"),
+                    props.get("url"), candidate_id,
+                ) if isinstance(v, str) and v
+            ]
+            if not _peids or not any(
+                _is_pt_visible(v, _pt_vis) for v in _peids
+            ):
+                raise ValueError(f"No point {candidate_id!r}")
         is_temporal = bool(props.get("temporal_candidate"))
         if not (props.get("dedup_candidate") or is_temporal
                 or target_id is not None):
@@ -40396,6 +40417,10 @@ class TortoiseSDK:
                 "wired at promotion and cannot take a forced target_id "
                 "(#15708); use the dedup/entity surface for a forced merge")
         if is_temporal:
+            _temporal_target = props.get("temporal_target_id")
+            if (_pt_vis is not None and _temporal_target is not None
+                    and not _is_pt_visible(str(_temporal_target), _pt_vis)):
+                raise ValueError(f"No point {candidate_id!r}")
             # Temporal candidates: mark reviewed; the wire/supersede happens
             # at promotion (live-prior rule — never draft→live wiring).
             # Idempotent: re-approving with the SAME action is a no-op (no
@@ -40424,6 +40449,9 @@ class TortoiseSDK:
                     "deferred_to_promotion": action == "merge",
                     "target_id": props.get("temporal_target_id")}
         target_id = target_id or props.get("dedup_target_id")
+        if (_pt_vis is not None and target_id is not None
+                and not _is_pt_visible(str(target_id), _pt_vis)):
+            raise ValueError(f"No point {candidate_id!r}")
         if action == "merge" and target_id:
             # ── #15708: the survivor must be a MERGEABLE Point ──
             # ⛔ GATED ON `target_id`, NOT on `forced` (review P2): the alias
