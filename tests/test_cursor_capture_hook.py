@@ -37,7 +37,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK = REPO_ROOT / "tortoise" / "cursor-hooks" / "session-end.sh"
 SESSION_START_HOOK = (REPO_ROOT / "tortoise" / "cursor-hooks"
                       / "session-start.sh")
-VERSION_MARKER = "# tortoise-hook-version: 13"
+POST_TOOL_HOOK = (REPO_ROOT / "tortoise" / "cursor-hooks"
+                  / "post-tool-use.sh")
+VERSION_MARKER = "# tortoise-hook-version: 14"
 
 #: How long a DETACHED worker may take to reach its own completion event.
 #:
@@ -180,17 +182,17 @@ def test_hook_artifact_carries_the_version_marker():
     install then has no generation to compare and this REDs; give the two
     script files different numbers — ``contract_version`` collapses to ``None``
     and the generation pin REDs."""
-    for path in (HOOK, SESSION_START_HOOK):
+    for path in (HOOK, SESSION_START_HOOK, POST_TOOL_HOOK):
         text = path.read_text(encoding="utf-8")
         assert text.startswith(f"#!/usr/bin/env bash\n{VERSION_MARKER}\n"), (
             path, text[:120])
-        assert read_hook_version(path) == 13, path
+        assert read_hook_version(path) == 14, path
         assert count_canonical_markers(path) == 1, (
             "exactly one column-0 marker (an in-body mention is not a "
             f"declaration): {path}")
     assert hook_install.contract_version(
-        hook_install.get_layout("cursor")) == 13, (
-        "Cursor grades its seam as ONE generation — both scripts must agree")
+        hook_install.get_layout("cursor")) == 14, (
+        "Cursor grades its seam as ONE generation — all scripts must agree")
 
 
 def test_no_cursor_test_can_reach_the_real_cursor_store(tmp_path, monkeypatch):
@@ -1117,9 +1119,10 @@ def test_install_registers_both_cursor_halves_flat_and_absolute(tmp_path):
     doc = json.loads((home / ".cursor" / "hooks.json").read_text())
 
     assert doc["version"] == 1, doc
-    assert set(doc["hooks"]) == {"sessionStart", "sessionEnd"}, doc["hooks"]
+    assert set(doc["hooks"]) == {"sessionStart", "sessionEnd", "postToolUse"}, doc["hooks"]
     for event, name in (("sessionStart", "tortoise-session-start.sh"),
-                        ("sessionEnd", "tortoise-session-end.sh")):
+                        ("sessionEnd", "tortoise-session-end.sh"),
+                        ("postToolUse", "tortoise-post-tool-use.sh")):
         installed = home / ".cursor" / "hooks" / name
         assert installed.is_file(), installed
         assert installed.stat().st_mode & stat.S_IXUSR, installed
