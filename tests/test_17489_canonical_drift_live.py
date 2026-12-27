@@ -392,7 +392,7 @@ def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env, t
     )
     try:
         transport_open = MockGitHubTransport(issues=[gh_issue(
-            42, state="open", title="Stable",
+            4242, state="open", title="Stable",
             updated_at="2026-07-19T12:00:00Z",
         )])
         indexer_open = GitHubIndexer(
@@ -404,7 +404,7 @@ def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env, t
         finally:
             loop.close()
         transport_closed = MockGitHubTransport(issues=[gh_issue(
-            42, state="closed", title="Stable",
+            4242, state="closed", title="Stable",
             updated_at="2026-07-20T12:00:00Z",
             closed_at="2026-07-20T12:00:00Z",
         )])
@@ -416,10 +416,10 @@ def test_github_indexer_stamps_canonical_binding_and_populates_drift(live_env, t
             loop.run_until_complete(indexer_closed.index_repo(logged, "acme/repo1"))
         finally:
             loop.close()
-        live_props = _raw_props(logged, "github-issue-acme/repo1-42")
+        live_props = _raw_props(logged, "github-issue-acme/repo1-4242")
         assert json.loads(live_props["officialState"])["status"] == "closed"
         logged._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
-        rebuilt = _raw_props(logged, "github-issue-acme/repo1-42")
+        rebuilt = _raw_props(logged, "github-issue-acme/repo1-4242")
         assert rebuilt.get("canonicalSystem") == "github"
         assert json.loads(rebuilt["officialState"])["status"] == "closed"
     finally:
