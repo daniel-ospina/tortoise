@@ -5993,3 +5993,117 @@ def test_16596_position_ended_subject_is_not_a_live_provenance_author(
         sdk.close()
 
 
+
+
+def test_16685_cache_only_entity_and_poll_events_operator_nested_stripping(
+    tmp_path, monkeypatch,
+):
+    """#16685: `get_entity(cache_only=True)` applies the same hidden-id and
+    fail-closed operator-endpoint visibility gate as the served read, and
+    `poll_events` strips internal EP props from a nested `payload["operator"]`
+    map under an active caller-visibility scope."""
+    from tortoise import event_store
+
+    monkeypatch.setenv("TORTOISE_EP_REQUIRE_CALIBRATION", "0")
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "ep_vis_16685.db"),
+        event_log_path=str(events / "events.jsonl"),
+    )
+    try:
+        proj = sdk._get_proj()
+        g = proj.g
+        p_vis = _claim(
+            sdk, "Visible claim for cache_only hardening 16685",
+            alpha=4.0, beta=1.0,
+        )
+        p_hid = _claim(
+            sdk, "CLASSIFIED_HIDDEN_16685", alpha=9.0, beta=1.0,
+        )
+        # Operator id is itself visible, one of its endpoints is hidden.
+        op_mixed = sdk._create_operator(
+            "IMPL", p_hid, [p_vis], direction="->",
+        )["id"]
+        g._query(
+            "MATCH (pv:Point {id:$pv}), (ph:Point {id:$ph}), (o:Point {id:$op}) "
+            "SET pv.ep_conflict = 0.42, pv.posterior_alpha = 7.0, "
+            "    pv.posterior_beta = 2.0, ph.ep_conflict = 0.99, "
+            "    o.ep_conflict = 0.31, o.posterior_alpha = 3.0",
+            params={"pv": p_vis, "ph": p_hid, "op": op_mixed},
+        )
+        # Synthetic event whose nested operator map carries internal EP props.
+        ev_id = "evt-16685-op-nested"
+        event_store.append_event(
+            proj,
+            event_store.next_seq(proj),
+            "PointAdded",
+            {
+                "id": p_vis,
+                "operator": {
+                    "id": p_vis,
+                    "op_type": "IMPL",
+                    "ep_conflict": 0.5,
+                    "posterior_alpha": 6.0,
+                    "posterior_beta": 1.5,
+                    "ep_support_pressure": 0.7,
+                },
+            },
+            ev_id,
+        )
+
+        # Unfiltered baseline: raw rows expose the hidden node / internal props.
+        assert sdk.get_entity(p_hid, cache_only=True).get("content") == \
+            "CLASSIFIED_HIDDEN_16685"
+        assert sdk.get_entity(p_vis, cache_only=True).get("ep_conflict") == \
+            pytest.approx(0.42)
+        ev_unfilt = sdk.poll_events(limit=100)
+        nested_unfilt = next(
+            ev["payload"].get("operator")
+            for ev in ev_unfilt["events"]
+            if ev.get("event_id") == ev_id
+        )
+        assert nested_unfilt.get("ep_conflict") == pytest.approx(0.5)
+        assert nested_unfilt.get("ep_support_pressure") == pytest.approx(0.7)
+
+        vis_scope = frozenset({p_vis, op_mixed})
+        with ep_visibility_scope(vis_scope):
+            # Hidden node is withheld from the cache-only accessor.
+            assert sdk.get_entity(p_hid, cache_only=True) == {}
+            # Visible node is served, with EP accumulator props stripped.
+            vis_read = sdk.get_entity(p_vis, cache_only=True)
+            assert vis_read.get("id") == p_vis
+            assert vis_read.get("content") == \
+                "Visible claim for cache_only hardening 16685"
+            _assert_no_ep_accumulator_keys(vis_read)
+            # Mixed-endpoint operator fails closed even though its own id is visible.
+            assert sdk.get_entity(op_mixed, cache_only=True) == {}
+            # Nested operator map in poll_events payloads is sanitized too.
+            evs = sdk.poll_events(limit=100)
+            assert "CLASSIFIED_HIDDEN_16685" not in json.dumps(evs)
+            nested = next(
+                ev["payload"].get("operator")
+                for ev in evs["events"]
+                if ev.get("event_id") == ev_id
+            )
+            assert nested.get("op_type") == "IMPL"
+            assert nested.get("id") == p_vis
+            _assert_no_ep_accumulator_keys(evs)
+            _assert_no_pressure_keys(evs)
+
+        # Fail closed when the operator-endpoint visibility probe raises.
+        from tortoise import ep_visibility
+
+        def _boom(*_a, **_kw):
+            raise RuntimeError("simulated visibility read failure")
+
+        with ep_visibility_scope(vis_scope):
+            monkeypatch.setattr(ep_visibility, "_graph_ro_query", _boom)
+            assert sdk.get_entity(op_mixed, cache_only=True) == {}
+
+        # Empty visibility scope fails closed across both doors.
+        with ep_visibility_scope(frozenset()):
+            assert sdk.get_entity(p_vis, cache_only=True) == {}
+            assert sdk.poll_events(limit=100)["events"] == []
+    finally:
+        sdk.close()

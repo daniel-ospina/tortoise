@@ -20670,11 +20670,13 @@ class TortoiseSDK:
             payload = out_ev.get("payload")
             if isinstance(payload, dict):
                 clean_payload = strip_internal_ep_props(payload, visible_ids=_vis)
-                if isinstance(clean_payload.get("point"), dict):
-                    clean_payload = dict(clean_payload)
-                    clean_payload["point"] = strip_internal_ep_props(
-                        clean_payload["point"], visible_ids=_vis,
-                    )
+                for nested_key in ("point", "operator"):
+                    if isinstance(clean_payload.get(nested_key), dict):
+                        if clean_payload is payload:
+                            clean_payload = dict(clean_payload)
+                        clean_payload[nested_key] = strip_internal_ep_props(
+                            clean_payload[nested_key], visible_ids=_vis,
+                        )
                 out_ev["payload"] = clean_payload
             return out_ev
 
@@ -91728,7 +91730,9 @@ class TortoiseSDK:
         deliberately a keyword on this method rather than a second method name:
         an interception by name (`sdk.get_entity` patched to fail a read) is
         how the internal-reader tests pin those arms, and their contract says
-        the interception must work `regardless of how it is spelled`.
+        the interception must work `regardless of how it is spelled`. Under an
+        active caller-visibility scope the cache-only arm applies the same
+        hidden-id / operator-endpoint gate as the served read (#16685).
 
         ⛔ **ON AN ARMED DEPLOYMENT, ``{}`` IS NOT REACHABLE FROM THIS DOOR FOR A
         NAMED ID — EVERY ABSENT *NAME* ANSWERS THE TRUTHY ``not-hot`` SHAPE.**
@@ -91784,8 +91788,58 @@ class TortoiseSDK:
         mode).
         """
         if cache_only:
-            return self._get_entity(id_val)
+            from .ep_visibility import resolve_visible_ids
+
+            _vis = resolve_visible_ids()
+            if _vis is None:
+                return self._get_entity(id_val)
+            out = self._get_entity(id_val)
+            if not out:
+                return out
+            if not self._entity_visible_to_scope(id_val, out, _vis):
+                return {}
+            return out
         return self._get_entity_served(id_val)
+
+    def _entity_visible_to_scope(
+        self,
+        id_val: str,
+        payload: dict,
+        vis: frozenset[str] | None,
+    ) -> bool:
+        """Fail-closed caller-visibility gate for a by-id entity payload.
+
+        Shared by the served read and the ``cache_only=True`` accessor (#16685)
+        so the hidden-id and operator-endpoint checks cannot drift apart.
+        """
+        from .ep_visibility import is_id_visible, operator_visible_endpoints
+
+        if vis is None:
+            return True
+        cand_ids = [
+            v for v in (
+                payload.get("id"),
+                payload.get("eventId"),
+                payload.get("url"),
+            )
+            if isinstance(v, str) and v
+        ]
+        if cand_ids:
+            if not any(is_id_visible(cid, vis) for cid in cand_ids):
+                return False
+        elif not is_id_visible(id_val, vis):
+            return False
+        if bool(payload.get("is_operator") or payload.get("op_type")):
+            op_id = payload.get("id") or id_val
+            try:
+                ops_with_hidden, _ = operator_visible_endpoints(
+                    self._get_proj().g, [op_id], vis,
+                )
+            except Exception:
+                return False
+            if op_id in ops_with_hidden:
+                return False
+        return True
 
     def _get_entity_served(self, id_val: str) -> dict:
         """The caller-facing by-id entity read, with the record seam applied.
@@ -91803,8 +91857,6 @@ class TortoiseSDK:
         reader and the cache path cannot drift from the unarmed one.
         """
         from .ep_visibility import (
-            is_id_visible,
-            operator_visible_endpoints,
             resolve_visible_ids,
             strip_internal_ep_props,
         )
@@ -91829,32 +91881,7 @@ class TortoiseSDK:
         _vis = resolve_visible_ids()
 
         def _payload_visible(payload: dict) -> bool:
-            if _vis is None:
-                return True
-            cand_ids = [
-                v for v in (
-                    payload.get("id"),
-                    payload.get("eventId"),
-                    payload.get("url"),
-                )
-                if isinstance(v, str) and v
-            ]
-            if cand_ids:
-                if not any(is_id_visible(cid, _vis) for cid in cand_ids):
-                    return False
-            elif not is_id_visible(id_val, _vis):
-                return False
-            if bool(payload.get("is_operator") or payload.get("op_type")):
-                op_id = payload.get("id") or id_val
-                try:
-                    ops_with_hidden, _ = operator_visible_endpoints(
-                        self._get_proj().g, [op_id], _vis,
-                    )
-                except Exception:
-                    return False
-                if op_id in ops_with_hidden:
-                    return False
-            return True
+            return self._entity_visible_to_scope(id_val, payload, _vis)
 
         mode = serve_mode()
         if mode == MODE_OFF:
