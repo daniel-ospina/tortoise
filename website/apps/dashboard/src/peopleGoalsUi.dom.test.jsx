@@ -720,6 +720,8 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     expect(aliceCard.tabIndex).toBe(0)
     // Keys inside nested controls must not activate the card itself.
     fireEvent.keyDown(within(aliceCard).getByRole('button', { name: /Edit title/ }), { key: 'Enter' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByText('Person Focus Mind Map')).toBeNull()
     expect(screen.getByText('People → Goals Graph')).toBeTruthy()
     fireEvent.keyDown(aliceCard, { key: 'Enter' })
     await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
