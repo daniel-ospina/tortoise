@@ -93487,11 +93487,12 @@ class TortoiseSDK:
 
             from datetime import datetime
 
+            from tortoise.document_ingest import source_turn_from_text
             from tortoise.extractor_v2 import build_master_list
             master = build_master_list(self)
             doc_session_id = f"doc:{doc_hash[:16]}"
             extracted, meta = self._extract_session_v2(
-                [{"role": "user", "content": scrubbed_text}],
+                [source_turn_from_text(scrubbed_text, source_id=effective_url)],
                 session_id=doc_session_id,
                 now=datetime.now(UTC).isoformat(),
                 master=master,

@@ -195,6 +195,7 @@ def test_extract_issue_document_mode_full_map_and_idempotent(
     assert calls, "the Extractor v4 document pipeline must be invoked"
     assert calls[0]["extract_mode"] == "document", calls[0]
     assert calls[0]["source_url"] == issue["html_url"], calls[0]
+    assert calls[0]["conversation"][0]["source_id"] == issue["html_url"], calls[0]
     assert calls[0]["token_budget"] == 5_000_000, calls[0]
     assert callable(calls[0]["on_usage"])
 

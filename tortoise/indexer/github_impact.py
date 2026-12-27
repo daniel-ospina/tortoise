@@ -964,8 +964,9 @@ def extract_issue_batch(
         if rem is not None:
             kwargs["token_budget"] = rem
         try:
+            from tortoise.document_ingest import source_turn_from_text
             _extracted, meta = sdk._extract_session_v2(
-                [{"role": "user", "content": doc_text}],
+                [source_turn_from_text(doc_text, source_id=url)],
                 f"github-issue:{rp}#{number}",
                 issued_at,
                 **kwargs,
