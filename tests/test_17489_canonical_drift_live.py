@@ -1338,6 +1338,20 @@ def test_multi_provider_sync_keeps_schema_binding_and_authority_unresolved():
     assert not any(c["kind"] == "field_dropped" for c in legacy_cards)
     assert json.loads(legacy_out["canonicalFieldSchema"])["s1"]["status"] == "active"
     assert json.loads(legacy_out["officialState"])["stage"] == "Negotiation"
+    # Provider identity is case-insensitive: a re-sync with "crm" is the SAME
+    # provider (no duplicate schema entry or fabricated authority conflict).
+    cased = canonical_schema.build_canonical_props(
+        props,
+        [{"field_id": "fld_stage", "label": "Stage", "value": "Proposal",
+          "value_type": "string", "canonical_property": "stage"}],
+        system="crm-a", external_id="A1", synced_at=_days_ago(0.5),
+    )
+    assert cased["canonicalSystem"] == "CRM-A"
+    cased_schema = json.loads(cased["canonicalFieldSchema"])
+    assert "crm-a:fld_stage" not in cased_schema
+    cased_auth = json.loads(cased["propertyAuthority"])
+    assert cased_auth["stage"].get("unresolved") is not True
+    assert json.loads(cased["officialState"])["stage"] == "Proposal"
 
     # Provider identity is case-insensitive: the same provider syncing with a
     # different casing is not treated as a foreign authority conflict.
@@ -1386,6 +1400,9 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         "Fix: button item was closed twice",
         "The record was closed after merge",
         "The PR was closed as duplicate",
+        "The account is closed for maintenance",
+        "The ticket is closed for comments",
+        "The item was closed twice",
     ):
         verdict = classify_signal_against_official(
             {"content": text},
@@ -1395,6 +1412,19 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         )
         assert verdict["verdict"] == "neutral", (text, verdict)
 
+    # Negated / unrelated reopened prose does not contradict a closed issue.
+    for text in (
+        "The issue was not reopened",
+        "The issue hasn't been reopened after the fix",
+        "Connection leak reopened in production",
+        "Retro: we reopened the discussion about caching",
+    ):
+        neg = classify_signal_against_official(
+            {"content": text}, {"status": "closed"}, gh_binding,
+            "github-issue-acme-repo-42",
+        )
+        assert neg["verdict"] == "neutral", (text, neg)
+
     deal_official = {
         "status": "Negotiation",
         "stage": "Negotiation",
@@ -1402,12 +1432,22 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         "renewalDate": "2026-09-30",
     }
     deal_binding = {"system_key": "crm", "system_name": "CRM", "external_id": "DEAL-1"}
-    # Routine meeting/context prose is not a deal pause.
+    # Routine meeting/context prose AND ordinary engineering prose are not a
+    # deal pause/churn even when the official state is deal-like.
     for text in (
         "Customer cancelled the meeting",
         "The customer postponed the kickoff",
         "Deal review deferred to next week",
         "Proposal stalled in legal",
+        "Fix: subscription cancelled event not emitted",
+        "Cache churned under load and retried",
+        "Add test for expired certificate; it will not renew automatically",
+        "We paused the subscription migration script",
+        "Deferred the contract test suite to Friday",
+        "Paused the order book sync job",
+        "The release was put on hold",
+        "Customer churn dashboard needs a new chart",
+        "Discuss churn trends with the account team",
     ):
         routine = classify_signal_against_official(
             {"content": text}, deal_official, deal_binding, "deal-1",
@@ -1422,6 +1462,19 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         )
         assert verdict["verdict"] == "contradicts", (text, verdict)
         assert "prose_churn_or_pause" in verdict["reasons"]
+    # Renewal-date postponement is clause-scoped: a compatible renewal date
+    # confirms, while a real deal postponement in another clause still drifts.
+    postponed = classify_signal_against_official(
+        {"content": "Renewal postponed to Q3"},
+        deal_official, deal_binding, "deal-1",
+    )
+    assert postponed["verdict"] != "contradicts", postponed
+    assert "prose_churn_or_pause" not in postponed["reasons"]
+    cross_clause = classify_signal_against_official(
+        {"content": "Renewal is 2026-09-30; the deal was postponed to Q4 2026"},
+        deal_official, deal_binding, "deal-1",
+    )
+    assert cross_clause["verdict"] == "contradicts", cross_clause
     # A malformed as_of date cannot be dated to an FX rate → incomparable.
     register_fx_rate("EUR", "USD", 1.1, as_of="2026-06-01")
     fx = compare_money(

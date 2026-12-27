@@ -450,16 +450,16 @@ _OFFICIAL_DATE_KEYS = (
 )
 
 _CHURN_EVENT_RE = re.compile(
-    r"\b(churned|churning|they churn|is churning|has churned|"
-    r"no longer a customer|won'?t renew|will not renew|not renewing|"
-    r"walked away|walking away|deal fell through|deal died|"
-    r"deal is dead|deal lost)\b",
-    re.IGNORECASE,
-)
-_CHURN_NOUN_RE = re.compile(r"\bchurn\b", re.IGNORECASE)
-_CHURN_METRIC_RE = re.compile(
-    r"\bchurn\s+(?:rate|metric|analysis|report|benchmark|ratio|number|"
-    r"definition|coefficient)s?\b",
+    r"\b(?:"
+    r"(?:customer|client|account|deal|they)\s+"
+    r"(?:(?:has|have|is|was|already)\s+)?churn(?:ed|ing)"
+    r"|no longer a customer"
+    r"|(?:customer|client|account|deal|they)\s+"
+    r"(?:won'?t|will not|is not|isn't|has not|hasn't|not)\s+"
+    r"(?:be\s+)?renew(?:ing)?"
+    r"|deal\s+(?:fell through|died|is dead|lost)"
+    r"|walked away from the deal"
+    r")\b",
     re.IGNORECASE,
 )
 _PAUSE_OBJECT_PHRASES = (
@@ -470,22 +470,21 @@ _PAUSE_VERBS = (
     r"paused?|pausing|cancell?ed|cancel(?:l)?ing|terminated|terminating|"
     r"shelved|deferred|postponed"
 )
+_AFTER_PAUSE_OBJECT = (
+    r"(?![\w-])(?=\s*(?:$|[.,;:!?]|\b(?:until|to|for|by|on|in|after|"
+    r"because|due|since|as|and|but|now|again)\b))"
+)
 _PAUSE_RE = re.compile(
     rf"(?:"
     rf"\b(?:{_PAUSE_VERBS})\s+(?:the\s+|our\s+|their\s+|this\s+|a\s+|its\s+)?"
-    rf"(?:{_PAUSE_OBJECT_PHRASES})\b"
+    rf"(?:{_PAUSE_OBJECT_PHRASES}){_AFTER_PAUSE_OBJECT}"
     rf"|\b(?:{_PAUSE_OBJECT_PHRASES})\s+"
-    rf"(?:(?:is|was|are|were|now|got|has been|have been|been)\s+)?"
+    rf"(?:is|was|are|were|now|got|has been|have been|been)\s+"
     rf"(?:{_PAUSE_VERBS})\b"
     rf"|\b(?:{_PAUSE_OBJECT_PHRASES})\s+(?:is\s+|was\s+)?(?:now\s+)?on hold\b"
-    rf"|\bput\s+(?:(?:the|it|this|our|their)\s+)?"
-    rf"(?:(?:{_PAUSE_OBJECT_PHRASES})\s+)?on hold\b"
+    rf"|\bput\s+(?:the\s+|it\s+|this\s+|our\s+|their\s+)?"
+    rf"(?:{_PAUSE_OBJECT_PHRASES})\s+on hold\b"
     rf")",
-    re.IGNORECASE,
-)
-_DEAL_CONTEXT_RE = re.compile(
-    r"\b(deal|contract|renewal|account|customer|subscription|agreement|"
-    r"opportunity|revenue|proposal|invoice)\b",
     re.IGNORECASE,
 )
 #: Official-state stage values that identify a customer/deal relationship.
@@ -509,18 +508,28 @@ _STATUS_CLAIM_SUBJECT_RE = (
     r"(?:the|this|that|an?|our|its)\s+"
     r"(?:issue|ticket|bug|task|item|work item|deal|contract|account|status|case)"
 )
+_STATUS_TRAILER_RE = (
+    r"(?=\s*(?:$|[.,;:!?]|\b(?:upstream|as\s+duplicate|by|after|today|"
+    r"now|already|and|but|so|yesterday)\b))"
+)
 _CLOSED_PROSE_RE = re.compile(
     rf"(?:"
     rf"\b{_STATUS_CLAIM_SUBJECT_RE}\b[^.\n]{{0,30}}"
     rf"\b(?:was|is|now|got|been|has been|marked|reported|confirmed)\s+"
-    rf"(?:as\s+)?closed(?![\w-])"
+    rf"(?:as\s+)?closed(?![\w-]){_STATUS_TRAILER_RE}"
     rf"|\bclosed upstream\b"
-    rf"|\bmarked (?:as )?closed(?![\w-])\b"
+    rf"|\bmarked (?:as )?closed(?![\w-])"
     rf")",
     re.IGNORECASE,
 )
 _REOPENED_PROSE_RE = re.compile(
-    r"\b(?:was |is |now |got |been )?reopened\b", re.IGNORECASE
+    rf"(?:"
+    rf"\b{_STATUS_CLAIM_SUBJECT_RE}\b[^.\n]{{0,30}}"
+    rf"\b(?:was|is|now|got|been|has been|marked|reported|confirmed)\s+"
+    rf"(?:as\s+)?reopened(?![\w-])"
+    rf"|\b(?:was|is|now|got|been|has been)\s+reopened(?![\w-])"
+    rf")",
+    re.IGNORECASE,
 )
 _STAGE_CUE_RE = re.compile(
     r"\b(?:(?:deal\s+)?stage\s+(?:is\s+now|is|now|was|moved\s+to|"
@@ -692,10 +701,9 @@ def _official_primary_status(official_state: Any) -> str | None:
     return None
 
 
-def _negated_closed(text: str, match: Any) -> bool:
-    """True when the matched "closed" word is negated (e.g. "not closed")."""
-    span = text[match.start():match.end()]
-    idx = span.lower().rfind("closed")
+def _negated_status_word(text: str, match: Any, word: str) -> bool:
+    """True when the matched status word is negated (e.g. "not closed")."""
+    idx = match.group(0).lower().rfind(word.lower())
     if idx < 0:
         return False
     close_pos = match.start() + idx
@@ -711,8 +719,25 @@ def _is_renewal_date_postponement(text: str, match: Any) -> bool:
     """postponed/deferred in a renewal-date clause is a date shift, not churn."""
     if not re.search(r"\b(?:deferred|postponed)\b", match.group(0), re.IGNORECASE):
         return False
-    for cue in _RENEWAL_CUE_RE.finditer(text):
-        if normalize_period_hint(text[cue.end():cue.end() + 70]):
+    # Scope to the clause holding the pause match so an unrelated clause's
+    # date cannot mask a real postponement.
+    boundaries = "\n;"
+    start = max(text.rfind(ch, 0, match.start()) for ch in boundaries)
+    period_start = text.rfind(". ", 0, match.start())
+    start = max(start, period_start)
+    ends = [
+        pos for pos in (
+            text.find(ch, match.end()) for ch in boundaries
+        ) if pos != -1
+    ]
+    period_end = text.find(". ", match.end())
+    if period_end != -1:
+        ends.append(period_end)
+    end = min(ends) if ends else len(text)
+    clause = text[start + 1:end] if start >= 0 else text[:end]
+    for cue in _RENEWAL_CUE_RE.finditer(clause):
+        window = clause[cue.end(): cue.end() + 70]
+        if normalize_period_hint(window) or re.search(r"\b[Qq][1-4]\b", window):
             return True
     return False
 
@@ -954,22 +979,13 @@ def classify_signal_against_official(
         active_like = bool(stage_values) and not official_negative
 
         # 1. Churn / pause / cancel prose. Only a deal-like official state can
-        # be contradicted by churn/pause wording; a bare "churn" metric noun is
-        # not a churn event, and pause wording needs deal/customer context.
+        # be contradicted by churn/pause wording, and the deterministic patterns
+        # require an explicit lifecycle-event phrasing (fuzzy inference is the
+        # semantic-triage seam's job).
         deal_like = _is_deal_like_official_state(official_state)
-        deal_context = bool(_DEAL_CONTEXT_RE.search(text))
-        churn_event = (
+        churn_match = (
             _first_unnegated_match(_CHURN_EVENT_RE, text) if deal_like else None
         )
-        churn_noun_match = None
-        if (
-            deal_like
-            and not churn_event
-            and deal_context
-            and not _CHURN_METRIC_RE.search(text)
-        ):
-            churn_noun_match = _first_unnegated_match(_CHURN_NOUN_RE, text)
-        churn_match = churn_event or churn_noun_match
         pause_match = (
             _first_unnegated_match(_PAUSE_RE, text) if deal_like else None
         )
@@ -992,9 +1008,11 @@ def classify_signal_against_official(
 
         # 1b. Status prose (closed/reopened) against official open/closed state.
         closed_prose = _first_unnegated_match(_CLOSED_PROSE_RE, text)
-        if closed_prose and _negated_closed(text, closed_prose):
+        if closed_prose and _negated_status_word(text, closed_prose, "closed"):
             closed_prose = None
         reopened_prose = _first_unnegated_match(_REOPENED_PROSE_RE, text)
+        if reopened_prose and _negated_status_word(text, reopened_prose, "reopened"):
+            reopened_prose = None
         if closed_prose or reopened_prose:
             says_closed = bool(closed_prose) and not reopened_prose
             says_reopened = bool(reopened_prose) and not closed_prose
@@ -1979,39 +1997,6 @@ def list_drift_queue(
     }
 
 
-def list_drift_health_cards(
-    sdk: Any,
-    *,
-    visibility: Any = None,
-    visible_ids: Sequence[str] | None = None,
-) -> list[dict[str, Any]]:
-    """Caller-visible Drift Health Cards from schema-drift reconciliation."""
-    proj = sdk._get_proj()
-    visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
-    rows = proj.g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) IS NOT NULL "
-        "AND n.driftHealthCards IS NOT NULL "
-        "RETURN coalesce(n.id, n.eventId, n.url) AS eid, properties(n) AS props"
-    ).result_set
-    cards: list[dict[str, Any]] = []
-    for eid, raw_props in rows:
-        if not eid or not _is_visible_to_caller(
-            str(eid), visibility=visibility, vis_set=vis_set
-        ):
-            continue
-        props = dict(raw_props or {})
-        parsed = decode_json_prop(props.get("driftHealthCards"), []) or []
-        if isinstance(parsed, list):
-            for card in parsed:
-                if isinstance(card, Mapping):
-                    cards.append(dict(card))
-    cards.sort(
-        key=lambda c: (str(c.get("detected_at") or ""), str(c.get("id") or "")),
-        reverse=True,
-    )
-    return cards
-
-
 # ── Reconciliation actions (reversible) ──────────────────────────────────────
 def _set_node_props(
     proj: Any,
@@ -2372,7 +2357,6 @@ __all__ = [
     "encode_official_state",
     "evaluate_entity_drift",
     "fetch_entity_signals",
-    "list_drift_health_cards",
     "list_drift_queue",
     "perform_drift_writeback",
     "read_visible_drift_state",

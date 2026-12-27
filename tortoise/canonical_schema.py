@@ -525,8 +525,11 @@ def reconcile_canonical_sync(
     prior_external = str(
         prev.get("externalId") or prev.get("external_id") or ""
     ).strip()
-    binding_conflict = bool(prior_system) and _system_key(prior_system) != sys_key
-    effective_system = prior_system if binding_conflict else sys_name
+    same_sys_prior = bool(prior_system) and _system_key(prior_system) == sys_key
+    binding_conflict = bool(prior_system) and not same_sys_prior
+    effective_system = (
+        prior_system if (binding_conflict or same_sys_prior) else sys_name
+    )
     effective_external = (
         prior_external if binding_conflict and prior_external else external_id
     )
