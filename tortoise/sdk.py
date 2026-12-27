@@ -16895,12 +16895,13 @@ def _drop_vector_props(
     """
     if not isinstance(row, dict):
         return row
-    from .ep_visibility import internal_ep_props_to_strip, strip_raw_source_fields
-    _drop_keys = _ROW_VECTOR_PROPS + tuple(internal_ep_props_to_strip(visible_ids))
-    cleaned = row
-    if any(k in row for k in _drop_keys):
-        cleaned = {k: v for k, v in row.items() if k not in _drop_keys}
-    return strip_raw_source_fields(cleaned)
+    from .ep_visibility import strip_internal_ep_props
+    _stripped = row
+    if any(k in row for k in _ROW_VECTOR_PROPS):
+        _stripped = {k: v for k, v in row.items() if k not in _ROW_VECTOR_PROPS}
+    # Strip internal EP props AND scope-filter entity identity fields
+    # (aliases/_aliasText/targets/receipts) for every served row shape (#17495).
+    return strip_internal_ep_props(_stripped, visible_ids=visible_ids)
 
 
 #: `read_ledger.ENTITY_TYPE_TO_LABEL` mirrored for the two aliases that are not

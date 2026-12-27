@@ -646,9 +646,29 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
         if (_dk in out and out.get(_dk) is not None
                 and not _visible_id(out.get(_dk))):
             out.pop(_dk, None)
-    # Review state names a hidden merge/reject pair even when its target ref is
-    # withheld: fail closed under an active scope (#17495).
+    for _tk in ("temporal_target_id", "temporalTargetId"):
+        if (_tk in out and out.get(_tk) is not None
+                and not _visible_id(out.get(_tk))):
+            out.pop(_tk, None)
+    for _lk in (
+        "temporal_target_ids", "temporalTargetIds",
+        "dedup_target_ids", "dedupTargetIds",
+    ):
+        if _lk not in out:
+            continue
+        _raw = out.get(_lk)
+        if isinstance(_raw, (list, tuple, set, frozenset)):
+            _kept = [t for t in _raw if _visible_id(t)]
+            if _kept:
+                out[_lk] = _kept
+            else:
+                out.pop(_lk, None)
+        else:
+            out.pop(_lk, None)
+    # Review state names a hidden merge/reject/temporal pair even when its
+    # target ref is withheld: fail closed under an active scope (#17495).
     out.pop("dedup_reviewed", None)
+    out.pop("temporal_reviewed", None)
     out.pop("reviewed", None)
     if "dedup_rejected_targets" in out:
         raw = out.get("dedup_rejected_targets")
@@ -670,6 +690,7 @@ _ENTITY_SHAPE_KEYS = (
     "canonical_name", "objectKind", "subjectKind",
     "resolved_from", "resolvedFrom", "superseded_by", "supersededBy",
     "dedup_reviewed", "dedup_target_id", "dedup_rejected_targets",
+    "temporal_target_id", "temporal_target_ids", "temporal_reviewed",
 )
 _NON_ENTITY_SHAPE_KEYS = (
     "pointKind", "eventKind", "sourceKind", "documentKind", "op_type",
@@ -717,7 +738,11 @@ def filter_scoped_entity_payload(
             "resolved_from", "resolvedFrom", "mergedInto", "merged_into",
             "supersededBy", "superseded_by",
             "dedup_target_id", "dedupTargetId",
-            "dedup_rejected_targets", "dedup_reviewed", "reviewed",
+            "dedup_target_ids", "dedupTargetIds",
+            "dedup_rejected_targets", "dedup_reviewed",
+            "temporal_target_id", "temporalTargetId",
+            "temporal_target_ids", "temporalTargetIds",
+            "temporal_reviewed", "reviewed",
             *ENTITY_PROVENANCE_PROPS,
         )
     ):

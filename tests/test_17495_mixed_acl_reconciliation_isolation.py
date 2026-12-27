@@ -2210,3 +2210,86 @@ def test_17495_round12_prompt_labels_point_alias_and_terms_failclosed(
             frozenset({vis_obj_id}),
         ) == []
 
+
+def test_17495_round13_point_read_containers_temporal_targets_and_snapshot(mixed_env):
+    """Round-13: point read containers, temporal targets, snapshot alias scope."""
+    from tortoise.fallback_snapshot import search_snapshot
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    visible_pt = "pt-r13-visible-17495"
+    hidden_pt = "pt-r13-hidden-target-17495"
+    hidden_alias = "r13 hidden point alias"
+    _graph_query(
+        g,
+        "MERGE (p:Point {id:$id}) SET p.content='Visible R13 claim body', "
+        "p.pointKind='statement', p.status='live', p.is_operator=false, "
+        "p.aliases=[$alias], p._aliasText=$alias, "
+        "p.dedup_target_id=$hidden, p.dedup_rejected_targets=[$hidden], "
+        "p.dedup_reviewed='merge', p.temporal_target_id=$hidden, "
+        "p.temporal_target_ids=[$hidden], p.temporal_reviewed='reject', "
+        "p.updatedAt='2026-12-01T00:00:00+00:00', "
+        "p.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": visible_pt, "alias": hidden_alias, "hidden": hidden_pt},
+    )
+    with ep_visibility_scope(frozenset({visible_pt})):
+        listed = sdk.list_knowledge(kind="claim", limit=100)
+        rows = listed.get("results", []) if isinstance(listed, dict) else listed
+        row = next((r for r in rows if r.get("id") == visible_pt), None)
+        assert row is not None
+        row_dump = json.dumps(row, default=str)
+        assert hidden_alias not in row_dump
+        assert hidden_pt not in row_dump
+        assert "_aliasText" not in row
+        assert "dedup_reviewed" not in row
+        assert "temporal_reviewed" not in row
+
+        exact = sdk.search_knowledge(
+            mode="full_text", entity_type="point", limit=100,
+        )
+        exact_rows = (
+            exact.get("results", []) if isinstance(exact, dict) else exact
+        )
+        exact_row = next(
+            (r for r in exact_rows if r.get("id") == visible_pt), None,
+        )
+        assert exact_row is not None
+        exact_dump = json.dumps(exact_row, default=str)
+        assert hidden_alias not in exact_dump
+        assert hidden_pt not in exact_dump
+
+        point_read = sdk._get_point(visible_pt)
+        assert hidden_pt not in json.dumps(point_read, default=str)
+        assert "temporal_target_id" not in point_read
+        assert "temporal_target_ids" not in point_read
+
+    # Degraded snapshot tier must not match hidden alias text under scope.
+    snap = {
+        "built_at": 1.0,
+        "dirty": False,
+        "points": [{
+            "id": visible_pt,
+            "content": "Visible R13 claim body",
+            "pointKind": "statement",
+            "status": "live",
+            "outdated": False,
+            "search_keys": "",
+            "has_answer": False,
+            "quote": "",
+            "_aliasText": hidden_alias,
+        }],
+        "vectorizer": None,
+        "doc_vecs": None,
+        "model_id": None,
+    }
+    assert search_snapshot(
+        hidden_alias, snap, limit=10, visible_ids=frozenset({visible_pt}),
+    ) == []
+    visible_hits = search_snapshot(
+        "Visible R13 claim body", snap, limit=10,
+        visible_ids=frozenset({visible_pt}),
+    )
+    assert [h["id"] for h in visible_hits] == [visible_pt]
+
