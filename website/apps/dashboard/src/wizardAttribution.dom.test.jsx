@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { WizardAttribution } from './WizardAttribution.jsx'
-import { WIZARD_ATTRIBUTION_OPTIONS } from './wizardFlow.js'
+import { useWizardAttributionStatus } from './wizardAttributionStatus.js'
+import { WIZARD_ATTRIBUTION_OPTIONS, attributionEligible, attributionAwaitingStatus } from './wizardFlow.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -32,6 +33,54 @@ function makeFetch({ submit = null, shown = null } = {}) {
     return Promise.resolve(jsonResponse({ status: 'answered', created: true }))
   })
   return { fetchImpl, calls, attributionCalls: () => calls.filter((c) => c.url.includes('/attribution?')) }
+}
+
+
+function AttributionStatusHarness({
+  inSetup = true,
+  orgId = 'org-b',
+  step = 1,
+  hasOrg = true,
+  completed = false,
+  oauthReturn = false,
+  apiImpl = null,
+  fetchImpl = null,
+  onDone = null,
+}) {
+  const { orgId: statusOrgId, status, markTerminal } = useWizardAttributionStatus({
+    inSetup,
+    hasOrg,
+    activeOrgId: orgId,
+    step,
+    completed,
+    oauthReturn,
+    apiImpl,
+  })
+  const statusForOrg = statusOrgId && statusOrgId === orgId ? status : ''
+  const gate = { hasOrg, orgId, statusOrgId, status: statusForOrg, step, completed, oauthReturn }
+  const active = attributionEligible(gate)
+  const waiting = attributionAwaitingStatus(gate)
+  return (
+    <div>
+      <div data-testid="status">{statusForOrg}</div>
+      <div data-testid="active">{String(active)}</div>
+      <div data-testid="waiting">{String(waiting)}</div>
+      {inSetup && active && (
+        <WizardAttribution
+          key={statusOrgId || orgId}
+          orgId={orgId}
+          fetchImpl={fetchImpl}
+          onDone={(terminal, submittedOrgId) => {
+            if (!submittedOrgId || submittedOrgId !== orgId) return
+            markTerminal(submittedOrgId, terminal)
+            if (onDone) onDone(terminal, submittedOrgId)
+          }}
+        />
+      )}
+      {inSetup && waiting && <div data-testid="fork-hold" />}
+      {inSetup && !active && !waiting && <div data-testid="fork" />}
+    </div>
+  )
 }
 
 describe('WizardAttribution', () => {
@@ -332,13 +381,144 @@ describe('WizardAttribution', () => {
     expect(activeIdx).toBeLessThan(headIdx)
     expect(waitingIdx).toBeLessThan(headIdx)
     expect(src).toMatch(/<WizardAttribution[\s\S]{0,200}key=\{wizardAttributionOrgId\}/)
-    // the fetch effect is org-pinned and discards a stale response on switch
-    expect(src).toContain('/v1/onboarding/attribution?org_id=')
-    expect(src).toContain('if (orgIdRef.current !== orgId) return')
+    // the status hook is org-pinned, discards stale responses, and clears
+    // nonterminal status on setup exit / org switch (#17590)
+    const statusSrc = readFileSync(join(here, 'wizardAttributionStatus.js'), 'utf8')
+    expect(src).toContain("import { useWizardAttributionStatus } from './wizardAttributionStatus.js'")
+    expect(src).toMatch(/useWizardAttributionStatus\(\{/)
+    expect(statusSrc).toContain('/v1/onboarding/attribution?org_id=')
+    expect(statusSrc).toContain('if (orgRef.current !== activeOrgId) return')
+    expect(statusSrc).toContain('isTerminalAttributionStatus(current.status)')
     // completion comes from the selected org's live projection, never the
     // session-latched onboardingComplete flag
     expect(src).toMatch(/const wizardAttributionCompleted = attributionOrgCompleted\(\{/)
     expect(src).toContain('setOnboardingOrgId(_teamAtCall)')
     expect(src).toContain('if (!submittedOrgId || submittedOrgId !== orgIdRef.current) return')
   })
+
+  test('#17590: abandoned status GET across setup exit and org switch re-fetches on re-entry', async () => {
+    const requests = []
+    const resolvers = []
+    const apiImpl = vi.fn((url) => {
+      requests.push(url)
+      return new Promise((resolve) => { resolvers.push(resolve) })
+    })
+    const env = makeFetch()
+    const { rerender } = render(
+      <AttributionStatusHarness inSetup orgId="org-b" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />,
+    )
+    await waitFor(() => expect(requests).toHaveLength(1))
+    expect(requests[0]).toBe('/v1/onboarding/attribution?org_id=org-b')
+    expect(screen.getByTestId('waiting').textContent).toBe('true')
+
+    // leave setup, switch to org A outside setup, then let B's old GET resolve
+    rerender(<AttributionStatusHarness inSetup={false} orgId="org-b" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />)
+    rerender(<AttributionStatusHarness inSetup={false} orgId="org-a" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />)
+    expect(requests).toHaveLength(1)
+    resolvers[0]({ status: 'pending' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.getByTestId('status').textContent).toBe('')
+
+    // return to B and reopen setup at step 1: fresh GET fires and holds the fork
+    rerender(<AttributionStatusHarness inSetup orgId="org-b" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />)
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[1]).toBe('/v1/onboarding/attribution?org_id=org-b')
+    expect(screen.getByTestId('waiting').textContent).toBe('true')
+    expect(screen.getByTestId('active').textContent).toBe('false')
+
+    resolvers[1]({ status: 'pending' })
+    await waitFor(() => expect(screen.getByTestId('active').textContent).toBe('true'))
+    expect(screen.getByTestId('waiting').textContent).toBe('false')
+    expect(screen.getByRole('heading', { name: 'How did you first hear about us?' })).toBeTruthy()
+  })
+
+  test('#17590: successful off-screen save reconciles terminal status on re-entry with no re-prompt', async () => {
+    const requests = []
+    const resolvers = []
+    const apiImpl = vi.fn((url) => {
+      requests.push(url)
+      return new Promise((resolve) => { resolvers.push(resolve) })
+    })
+    let resolvePost
+    const postPromise = new Promise((resolve) => { resolvePost = resolve })
+    const env = makeFetch({ submit: () => postPromise })
+    const { rerender } = render(
+      <AttributionStatusHarness inSetup orgId="org-b" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />,
+    )
+    await waitFor(() => expect(requests).toHaveLength(1))
+    resolvers[0]({ status: 'pending' })
+    await waitFor(() => expect(screen.getByTestId('active').textContent).toBe('true'))
+    expect(screen.getByRole('heading', { name: 'How did you first hear about us?' })).toBeTruthy()
+
+    // Skip leaves a POST pending; setup exits while it is in flight
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
+    expect(env.attributionCalls()).toHaveLength(1)
+    rerender(<AttributionStatusHarness inSetup={false} orgId="org-b" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />)
+    resolvePost(jsonResponse({ status: 'skipped', created: true }))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(env.attributionCalls()).toHaveLength(1)
+    expect(requests).toHaveLength(1)
+
+    // reopen the same org at step 1 without reloading: reconcile via fresh GET
+    rerender(<AttributionStatusHarness inSetup orgId="org-b" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />)
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[1]).toBe('/v1/onboarding/attribution?org_id=org-b')
+    expect(screen.getByTestId('waiting').textContent).toBe('true')
+    expect(screen.queryByRole('heading', { name: 'How did you first hear about us?' })).toBeNull()
+
+    resolvers[1]({ status: 'skipped' })
+    await waitFor(() => expect(screen.getByTestId('fork')).toBeTruthy())
+    expect(screen.getByTestId('active').textContent).toBe('false')
+    expect(screen.getByTestId('waiting').textContent).toBe('false')
+    expect(screen.queryByRole('heading', { name: 'How did you first hear about us?' })).toBeNull()
+  })
+
+  test('#17590: failed off-screen save reconciles pending status and permits retry', async () => {
+    const requests = []
+    const resolvers = []
+    const apiImpl = vi.fn((url) => {
+      requests.push(url)
+      return new Promise((resolve) => { resolvers.push(resolve) })
+    })
+    let submitCount = 0
+    let resolveFirstPost
+    let resolveSecondPost
+    const firstPost = new Promise((resolve) => { resolveFirstPost = resolve })
+    const secondPost = new Promise((resolve) => { resolveSecondPost = resolve })
+    const env = makeFetch({
+      submit: () => {
+        submitCount += 1
+        return submitCount === 1 ? firstPost : secondPost
+      },
+    })
+    const { rerender } = render(
+      <AttributionStatusHarness inSetup orgId="org-b" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />,
+    )
+    await waitFor(() => expect(requests).toHaveLength(1))
+    resolvers[0]({ status: 'pending' })
+    await waitFor(() => expect(screen.getByTestId('active').textContent).toBe('true'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
+    await waitFor(() => expect(env.attributionCalls()).toHaveLength(1))
+    rerender(<AttributionStatusHarness inSetup={false} orgId="org-b" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />)
+    resolveFirstPost(jsonResponse({ detail: 'storage down' }, 503))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(requests).toHaveLength(1)
+
+    // re-entry fetches pending again and renders the prompt for a clean retry
+    rerender(<AttributionStatusHarness inSetup orgId="org-b" apiImpl={apiImpl} fetchImpl={env.fetchImpl} />)
+    await waitFor(() => expect(requests).toHaveLength(2))
+    resolvers[1]({ status: 'pending' })
+    await waitFor(() => expect(screen.getByTestId('active').textContent).toBe('true'))
+    expect(screen.getByTestId('waiting').textContent).toBe('false')
+    expect(screen.getByRole('button', { name: 'Skip for now' }).disabled).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
+    expect(env.attributionCalls()).toHaveLength(2)
+    resolveSecondPost(jsonResponse({ status: 'skipped', created: true }))
+    await waitFor(() => expect(screen.getByTestId('fork')).toBeTruthy())
+    expect(screen.getByTestId('active').textContent).toBe('false')
+    expect(screen.queryByRole('heading', { name: 'How did you first hear about us?' })).toBeNull()
+  })
+
 })

@@ -93,6 +93,7 @@ import { MemberEmptyStateKeyNote, OwnerEmptyStateKeyNote, ownerCardProps, keyTab
 // #1997 (W1): the human onboarding steps — pure structure + copy + fork
 // options + org-name validation, node --test unit-tested (wizardFlow.test.js).
 import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, normalizeOrgName, orgNameCollisionPrefix, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkAnswerChangeable, attributionEligible, attributionAwaitingStatus, attributionOrgCompleted } from './wizardFlow.js'
+import { useWizardAttributionStatus } from './wizardAttributionStatus.js'
 // #3513 (epic #1714 R1): the integration tile inventory + the grid's pure
 // presentation rules (order, the coming-soon bound, state-bearing aria-labels,
 // the monogram fallback). node --test unit-tested (integrationsGrid.test.js).
@@ -2134,13 +2135,6 @@ function claimIntentInFlight() {
   )
   const [wizardDecideOption, setWizardDecideOption] = React.useState('product')
   const setWizardStep = React.useCallback((n) => { setWizardStepRaw(n); setWizardCopied((c) => (c === 'harness' ? '' : c)); setCopiedStep('') }, [])
-  // #17566 D8: server status for the selected org's attribution question
-  // ('' not loaded | loading | pending | answered | skipped | unavailable).
-  // The loaded org id is tracked alongside so a stale response from another
-  // org can never be used (discarded on switch).
-  const [wizardAttributionStatus, setWizardAttributionStatus] = React.useState('')
-  const [wizardAttributionOrgId, setWizardAttributionOrgId] = React.useState('')
-  const wizardAttributionSeqRef = React.useRef(0)
   // #14907: NO harness is pre-selected. This used to start as 'claude' (and
   // the mount effect below re-seated any other value on 'pi'), so the whole
   // connect page rendered at once — instructions for a harness the user had
@@ -3417,6 +3411,19 @@ function claimIntentInFlight() {
     onboardingOrgId,
     currentOrgId: currentOrgId || '',
   })
+  const {
+    orgId: wizardAttributionOrgId,
+    status: wizardAttributionStatus,
+    markTerminal: markWizardAttributionTerminal,
+  } = useWizardAttributionStatus({
+    inSetup: Boolean(welcomeMode && authed),
+    hasOrg: welcomeHasOrg,
+    activeOrgId: currentOrgId || '',
+    step: wizardStep,
+    completed: wizardAttributionCompleted,
+    oauthReturn: wizardAttributionOauthReturn,
+    apiImpl: api,
+  })
   const wizardAttributionStatusForOrg =
     wizardAttributionOrgId && wizardAttributionOrgId === currentOrgId
       ? wizardAttributionStatus
@@ -3448,38 +3455,6 @@ function claimIntentInFlight() {
     inWelcome: Boolean(welcomeMode && authed),
     step: wizardStep,
   }
-
-  React.useEffect(() => {
-    if (!(welcomeMode && authed)) return
-    if (!welcomeHasOrg || !currentOrgId) return
-    if (wizardAttributionCompleted || wizardAttributionOauthReturn) return
-    if (wizardStep !== 0 && wizardStep !== 1) return
-    const orgId = currentOrgId
-    // 'loading' for this org is in-flight, not missing: without it the
-    // setState above re-runs this effect and fires a second identical GET.
-    if (wizardAttributionOrgId === orgId && wizardAttributionStatus !== '') return
-    const seq = ++wizardAttributionSeqRef.current
-    setWizardAttributionOrgId(orgId)
-    setWizardAttributionStatus('loading')
-    api(`/v1/onboarding/attribution?org_id=${encodeURIComponent(orgId)}`, { useSession: true })
-      .then((res) => {
-        if (wizardAttributionSeqRef.current !== seq) return
-        if (orgIdRef.current !== orgId) return
-        const next = res && (res.status === 'pending' || res.status === 'answered' || res.status === 'skipped')
-          ? res.status
-          : 'unavailable'
-        setWizardAttributionOrgId(orgId)
-        setWizardAttributionStatus(next)
-      })
-      .catch(() => {
-        if (wizardAttributionSeqRef.current !== seq) return
-        if (orgIdRef.current !== orgId) return
-        setWizardAttributionOrgId(orgId)
-        setWizardAttributionStatus('unavailable')
-      })
-  }, [welcomeMode, authed, welcomeHasOrg, currentOrgId, wizardStep,
-      wizardAttributionCompleted, wizardAttributionOauthReturn,
-      wizardAttributionOrgId, wizardAttributionStatus])
 
   // #17566: when the D8 screen completes (Continue or Skip for now) and the
   // fork card takes over, move focus to it so the transition is announced.
@@ -11567,8 +11542,7 @@ function claimIntentInFlight() {
                   const nav = wizardAttributionNavigationRef.current
                   if (!nav.inWelcome || nav.orgId !== submittedOrgId) return
                   if (nav.step !== 0 && nav.step !== 1) return
-                  setWizardAttributionOrgId(submittedOrgId)
-                  setWizardAttributionStatus(status === 'skipped' ? 'skipped' : 'answered')
+                  markWizardAttributionTerminal(submittedOrgId, status)
                   setWizardStep(1)
                 }}
               />
