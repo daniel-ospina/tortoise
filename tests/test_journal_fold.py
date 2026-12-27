@@ -773,3 +773,38 @@ def test_structural_repoint_target_deleted_later_leaves_no_phantom_edge():
     assert all(not (op.kind == "repoint_structural"
                     and op.payload.get("create_allowed"))
                for op in state.direct_edge_ops)
+
+
+def test_suppressed_structural_repoint_mints_no_phantom_node(tmp_path):
+    from tortoise.sdk import TortoiseSDK
+
+    log_dir = tmp_path / "ev"
+    log_dir.mkdir()
+    log = log_dir / "events.jsonl"
+    events = [
+        _pt("a"), _pt("c"),
+        {"type": "SourceCreated", "id": "s1", "url": "https://x",
+         "documentKind": "report"},
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "s1",
+         "target_label": "Source", "edge_type": "extractedFrom"},
+        {"type": "EntityMutated", "op": "delete", "label": "Source",
+         "id": "s1"},
+        {"type": "SubjectAdded", "id": "sub1", "name": "Sub",
+         "subjectKind": "naturalPerson"},
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "sub1",
+         "target_label": "Subject", "edge_type": "aboutSubject"},
+        {"type": "EntityMutated", "op": "delete", "label": "Subject",
+         "id": "sub1"},
+    ]
+    log.write_text("\n".join(json.dumps(e) for e in events) + "\n",
+                   encoding="utf-8")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "p.db"), namespace="test_jf_mint",
+                      event_log_path=str(log))
+    try:
+        sdk._get_proj().rebuild_all(str(log_dir), confirm_destructive=True)
+        g = sdk._get_proj().g
+        assert g.ro_query("MATCH (s:Source) RETURN count(s)").result_set[0][0] == 0
+        assert g.ro_query("MATCH (s:Subject) RETURN count(s)").result_set[0][0] == 0
+    finally:
+        sdk.close()

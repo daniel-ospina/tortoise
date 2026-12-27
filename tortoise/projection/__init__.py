@@ -22464,6 +22464,7 @@ class FalkorProjection(
                     tgt_raw = pl["tgt_raw"]
                     resolve_label = pl["resolve_label"]
                     scheme = pl.get("scheme")
+                    _allow_mint = bool(pl.get("create_allowed"))
                     if scheme == "url":
                         resolved = resolve_structural_target(
                             self.g, resolve_label, tgt_raw, etype, by_url=True)
@@ -22472,7 +22473,8 @@ class FalkorProjection(
                             self.g, resolve_label, tgt_raw, etype, by_id=True)
                     else:
                         resolved = resolve_structural_target(
-                            self.g, resolve_label, tgt_raw, etype)
+                            self.g, resolve_label, tgt_raw, etype,
+                            mint=_allow_mint)
                     if resolved is None:
                         if _src_is_terminal(src):
                             delete_refused_structural_target(
