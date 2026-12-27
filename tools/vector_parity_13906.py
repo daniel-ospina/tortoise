@@ -1149,7 +1149,7 @@ def app_role_dsn(dsn: str) -> str:
 
 
 def _require_hnsw_indexdef(indexdefs: list[str], *, label: str = "point",
-                           column: str = "embedding_vec") -> str:
+                           column: str = "embedding_vec", halfvec: bool = False) -> str:
     """Return the HNSW indexdef that makes the record arm the leg it CLAIMS.
 
     ⛔ THE COLUMN IS NOT THE INDEX, AND pgvector DOES NOT ERROR WITHOUT ONE.
@@ -1186,7 +1186,14 @@ def _require_hnsw_indexdef(indexdefs: list[str], *, label: str = "point",
         # "`vector_l2_ops` here would silently change the ranking, which is the one
         # thing the issue forbids"). An index matched without its opclass is an
         # index this guard has not verified.
-        if "vector_cosine_ops" not in normalised:
+        if halfvec:
+            # During expand both are valid. Only the expression index can
+            # answer the inner candidate ORDER BY the harness explains.
+            expression = f"record_embedding_halfvec({column})"
+            if (expression not in normalised or "halfvec(384)" not in normalised
+                    or "halfvec_cosine_ops" not in normalised):
+                continue
+        elif "vector_cosine_ops" not in normalised:
             continue
         # ⛔ AND NOT A PARTIAL ONE: `… WHERE (status IS NULL)` indexes a subset, so
         # the unfiltered read cannot be answered from it either.
@@ -1202,7 +1209,7 @@ def _require_hnsw_indexdef(indexdefs: list[str], *, label: str = "point",
 
 def _require_valid_hnsw(
     index_rows: list[tuple[str, str, bool]], *, label: str = "point",
-    column: str = "embedding_vec",
+    column: str = "embedding_vec", halfvec: bool = False,
 ) -> tuple[str, str]:
     """(name, indexdef) of the VALID HNSW cosine index, or `CannotRun`.
 
@@ -1227,11 +1234,11 @@ def _require_valid_hnsw(
                if not is_valid]
     try:
         matched = _require_hnsw_indexdef([d for _n, d in valid],
-                                         label=label, column=column)
+                                         label=label, column=column, halfvec=halfvec)
     except CannotRun as refused:
         try:
             _require_hnsw_indexdef([d for _n, d in invalid],
-                                   label=label, column=column)
+                                   label=label, column=column, halfvec=halfvec)
         except CannotRun:
             raise refused from None
         raise CannotRun(
@@ -1260,6 +1267,8 @@ class RecordStore:
         self._plan_conn = None
 
     def require_schema(self) -> None:
+        from tortoise import record_vector
+
         with self.conn.cursor() as cur:
             cur.execute(
                 "SELECT 1 FROM information_schema.columns "
@@ -1291,7 +1300,8 @@ class RecordStore:
                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname='public' AND c.relname='point'")
             name, definition = _require_valid_hnsw(
-                [(str(n_), str(d_), bool(v_)) for n_, d_, v_ in cur.fetchall()])
+                [(str(n_), str(d_), bool(v_)) for n_, d_, v_ in cur.fetchall()],
+                halfvec=record_vector.halfvec_enabled())
         self.record_hnsw_index = definition
         self.record_hnsw_index_name = name
 

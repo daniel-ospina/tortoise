@@ -856,3 +856,108 @@ def test_an_unreadable_graph_listing_is_a_refusal_not_a_CLEAN(monkeypatch):
 
     _fake_falkordb(monkeypatch, names=[], listing_raises=True)
     assert cli._graph_handle("redis://localhost:6379", "org_acme") is None
+
+
+def test_halfvec_expand_preserves_float32_and_matches_online_builds():
+    from pathlib import Path
+
+    from tortoise.record_projection import RECORD_MIGRATIONS
+
+    name = "20261226010000_record_embedding_halfvec_hnsw.sql"
+    assert name in RECORD_MIGRATIONS
+    raw = (Path(__file__).resolve().parents[1] / "supabase/migrations" / name).read_text()
+    sql = " ".join(" ".join(line.partition("--")[0] for line in raw.splitlines()).split())
+    assert "CREATE EXTENSION IF NOT EXISTS vector;" in sql
+    assert "FUNCTION public.record_embedding_halfvec(v public.vector(384)) RETURNS public.halfvec" in sql
+    assert "LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE" in sql
+    assert "SET search_path = pg_catalog, public" in sql
+    assert "SELECT public.l2_normalize(v)::public.halfvec(384)" in sql
+    assert "COMMENT ON FUNCTION public.record_embedding_halfvec(public.vector)" in sql
+    for forbidden in ("DROP INDEX", "ALTER TABLE", "CONCURRENTLY", "statement_timeout"):
+        assert forbidden.lower() not in sql.lower()
+    for table in ("point", "event", "object", "source", "subject"):
+        ddl = (
+            f"CREATE INDEX IF NOT EXISTS idx_{table}_embedding_vec_halfvec_hnsw "
+            f"ON public.{table} USING hnsw "
+            "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+            "public.halfvec_cosine_ops);"
+        )
+        assert ddl in sql
+        assert "-- " + ddl.replace("INDEX IF", "INDEX CONCURRENTLY IF") in raw
+
+
+def test_halfvec_knn_filters_before_overfetch_and_returns_exact_distances(monkeypatch):
+    monkeypatch.delenv("TORTOISE_RECORD_VECTOR_HALFVEC", raising=False)
+    args = ("object", record_vector._Scope("org", "graph"), [1.0] * 384, 7)
+    kwargs = dict(where=["t.embedding_vec IS NOT NULL", "t.id <> ALL(%s)"],
+                  key_params=[["seen"]])
+    sql, params = record_vector.knn_statement(*args, **kwargs)
+    assert ("CASE WHEN public.vector_norm(t.embedding_vec) BETWEEN 1e-18 AND 1e18 "
+            "AND public.vector_norm(q.vec) BETWEEN 1e-18 AND 1e18 "
+            "THEN t.embedding_vec <=> q.vec "
+            "ELSE public.l2_normalize(t.embedding_vec) <=> public.l2_normalize(q.vec) "
+            "END AS distance") in sql
+    assert "FROM (SELECT %s::public.vector AS vec) AS q CROSS JOIN (" in sql
+    assert "t.id <> ALL(%s) ORDER BY (public.record_embedding_halfvec(t.embedding_vec)::public.halfvec(384))" in sql
+    assert "<=> (public.record_embedding_halfvec(%s::public.vector(384))::public.halfvec(384))" in sql
+    assert sql.endswith("LIMIT %s) AS t ORDER BY distance LIMIT %s")
+    assert params[1:] == ("org", "graph", ["seen"], params[0], 14, 7)
+
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_HALFVEC", "0")
+    legacy, binds = record_vector.knn_statement(*args, **kwargs)
+    assert "halfvec" not in legacy
+    assert "t.id <> ALL(%s) ORDER BY t.embedding_vec <=> %s::public.vector LIMIT %s" in legacy
+    assert binds[1:] == ("org", "graph", ["seen"], binds[0], 7)
+
+
+@pytest.mark.parametrize("label", ["point", "object"])
+@pytest.mark.parametrize(("code", "message", "retry"), [
+    ("42883", "function public.record_embedding_halfvec(vector) does not exist", True),
+    ("42883", "function record_embedding_halfvec(vector) does not exist", True),
+    ("42883", "function public.record_embedding_halfvec_aux(vector) does not exist", False),
+    ("42883", "unknown operator\nLINE 1: public.record_embedding_halfvec", False),
+    ("42501", "permission denied for public.record_embedding_halfvec", False),
+    ("42501", "function public.record_embedding_halfvec(vector) does not exist", False),
+])
+def test_halfvec_savepoint_retries_only_the_missing_function(monkeypatch, label, code, message, retry):
+    from unittest.mock import Mock
+
+    from tortoise import record_projection, record_serve
+
+    monkeypatch.delenv("TORTOISE_RECORD_VECTOR_HALFVEC", raising=False)
+    statements = []
+
+    def execute(sql, params=None):
+        statements.append(sql)
+        if "public.record_embedding_halfvec" in sql:
+            error = RuntimeError(message)
+            error.pgcode = code
+            raise error
+
+    cur = Mock()
+    cur.execute.side_effect = execute
+    cur.fetchall.return_value = [("id", 0.123, "date")]
+    monkeypatch.setattr(record_serve, "open_record", Mock(return_value=Mock()))
+    monkeypatch.setattr(record_projection, "scope_connection", Mock(return_value=cur))
+
+    def search():
+        return record_vector.vector_search(
+            record_vector._Scope("org", "graph"), label, [1.0] * 384, 1, excluded_statuses=())
+
+    if not retry:
+        with pytest.raises(record_vector.RecordVectorError) as error:
+            search()
+        assert error.value.__cause__.pgcode == code
+        assert sum("<=>" in q for q in statements) == 1
+        return
+    assert search() == cur.fetchall.return_value
+    reads = [i for i, q in enumerate(statements) if "<=>" in q]
+    first, second = reads
+    assert "SAVEPOINT record_vector_halfvec" in statements[:first]
+    assert statements[first + 1:first + 3] == [
+        "ROLLBACK TO SAVEPOINT record_vector_halfvec", "RELEASE SAVEPOINT record_vector_halfvec"]
+    assert "halfvec" not in statements[second]
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_HALFVEC", "0")
+    statements.clear()
+    assert search() == cur.fetchall.return_value
+    assert all("halfvec" not in q for q in statements)
