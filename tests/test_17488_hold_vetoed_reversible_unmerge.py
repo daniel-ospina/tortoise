@@ -2106,3 +2106,36 @@ def test_batch_accept_gates_merge_guard_partners(rest_env):
         assert row[0] is None
     finally:
         sdk2.close()
+
+
+def test_unmerge_error_does_not_echo_hidden_resolved_from(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    a_id = sdk.create_entity(
+        "object", "Hop Leak A", objectKind="core:plan"
+    )["node"]["id"]
+    b_id = sdk.create_entity(
+        "object", "Hop Leak B", objectKind="core:plan"
+    )["node"]["id"]
+    c_id = sdk.create_entity(
+        "object", "Hop Leak Hidden C", objectKind="core:plan"
+    )["node"]["id"]
+    m1 = sdk.approve_merge(a_id, action="merge", target_id=b_id)
+    sdk.approve_merge(b_id, action="merge", target_id=c_id)
+    sdk.close()
+
+    class _Vis:
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id in {a_id, b_id}
+
+    orig_vis = smr._resolve_read_visibility
+    smr._resolve_read_visibility = lambda _org: _Vis()
+    try:
+        r = client.post(
+            f"/v1/sense-making/entities/{a_id}/unmerge",
+            json={"merge_id": m1["merge_id"]},
+        )
+        assert r.status_code >= 400, r.text
+        assert c_id not in r.text
+    finally:
+        smr._resolve_read_visibility = orig_vis
