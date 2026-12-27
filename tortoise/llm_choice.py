@@ -632,6 +632,8 @@ def _call(model: Any, system: str, user: str, *, max_tokens: int,
     ``budget_exhausted: True`` (#16069).
     """
     _count_attempt(stats)
+    if meta is not None:
+        meta["model_calls"] = int(meta.get("model_calls") or 0) + 1
     try:
         if plain_text:
             with plain_text_response():
@@ -939,6 +941,12 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
     return confirmed
 
 
+class _BatchResult(dict):
+    """A batch result mapping that also reports its actual model-call count."""
+
+    model_calls: int = 0
+
+
 def _batch_chunks(items: Sequence[Any]) -> list[list[Any]]:
     """Split ``items`` into balanced chunks of 5–15 pairs (#16069)."""
     n = len(items)
@@ -1097,6 +1105,7 @@ def confirm_batch(
     ``budget_exhausted: True`` instead of masquerading as a model decline.
     """
     out: dict[str, tuple[str | None, dict]] = {}
+    total_calls = 0
     work: list[tuple[str, str, list[str], str]] = []
     for raw_iid, text, offered, proposed in items:
         iid = str(raw_iid)
@@ -1115,14 +1124,19 @@ def confirm_batch(
             continue
         work.append((iid, text, labels, matched))
     if not work:
-        return out
+        res = _BatchResult(out)
+        res.model_calls = total_calls
+        return res
     if len(work) < BATCH_VERIFY_MIN:
         for iid, text, labels, matched in work:
             meta = {}
             confirmed = confirm(text, labels, matched, model=model,
                                 stats=stats, meta=meta)
+            total_calls += int(meta.get("model_calls") or 0)
             out[iid] = (confirmed, meta)
-        return out
+        res = _BatchResult(out)
+        res.model_calls = total_calls
+        return res
     budget_stopped = False
     for chunk in _batch_chunks(work):
         if budget_stopped:
@@ -1137,6 +1151,7 @@ def confirm_batch(
             model, _SYSTEM_NLI_CONFIRM_BATCH, _batch_confirm_user(chunk),
             max_tokens=BATCH_CONFIRM_MAX_TOKENS, stats=stats,
             counter="confirm_calls", meta=call_meta)
+        total_calls += int(call_meta.get("model_calls") or 0)
         if call_meta.get("budget_exhausted"):
             budget_stopped = True
             for iid, _text, _labels, matched in chunk:
@@ -1158,6 +1173,7 @@ def confirm_batch(
                 meta = {}
                 confirmed = confirm(text, labels, matched, model=model,
                                     stats=stats, meta=meta)
+                total_calls += int(meta.get("model_calls") or 0)
                 out[iid] = (confirmed, meta)
                 if meta.get("budget_exhausted"):
                     budget_stopped = True
@@ -1174,6 +1190,7 @@ def confirm_batch(
                 meta = {}
                 confirmed = confirm(text, labels, matched, model=model,
                                     stats=stats, meta=meta)
+                total_calls += int(meta.get("model_calls") or 0)
                 out[iid] = (confirmed, meta)
                 if meta.get("budget_exhausted"):
                     budget_stopped = True
@@ -1184,6 +1201,7 @@ def confirm_batch(
                 meta = {}
                 confirmed = confirm(text, labels, matched, model=model,
                                     stats=stats, meta=meta)
+                total_calls += int(meta.get("model_calls") or 0)
                 out[iid] = (confirmed, meta)
                 if meta.get("budget_exhausted"):
                     budget_stopped = True
@@ -1192,7 +1210,9 @@ def confirm_batch(
             _note_confirm_outcome(stats, meta, matched, confirmed,
                                   direction_vetoed, reversal_downgraded)
             out[iid] = (confirmed, meta)
-    return out
+    res = _BatchResult(out)
+    res.model_calls = total_calls
+    return res
 
 
 def as_confirm(model: Any = None, *, model_id_override: str | None = None,
@@ -1300,6 +1320,7 @@ def ask_batch(
     ``budget_exhausted: True`` on every remaining pair.
     """
     out: dict[str, tuple[str | None, dict]] = {}
+    total_calls = 0
     work: list[tuple[str, str, list[str]]] = []
     for raw_iid, text, offered in items:
         iid = str(raw_iid)
@@ -1311,18 +1332,24 @@ def ask_batch(
             meta: dict = {}
             answer = ask(text, labels, model=model, stats=stats, item_id=iid,
                          confirm_on_write=confirm_on_write, meta=meta)
+            total_calls += int(meta.get("model_calls") or 0)
             out[iid] = (answer, meta)
             continue
         work.append((iid, text, labels))
     if not work:
-        return out
+        res = _BatchResult(out)
+        res.model_calls = total_calls
+        return res
     if len(work) < BATCH_VERIFY_MIN:
         for iid, text, labels in work:
             meta = {}
             answer = ask(text, labels, model=model, stats=stats, item_id=iid,
                          confirm_on_write=confirm_on_write, meta=meta)
+            total_calls += int(meta.get("model_calls") or 0)
             out[iid] = (answer, meta)
-        return out
+        res = _BatchResult(out)
+        res.model_calls = total_calls
+        return res
     stage1: dict[str, tuple[str | None, dict]] = {}
     chunk_info: dict[str, tuple[str, str, list[str]]] = {}
     budget_stopped = False
@@ -1337,6 +1364,7 @@ def ask_batch(
             model, _SYSTEM_NLI_BATCH, _batch_stage1_user(chunk),
             max_tokens=BATCH_ANSWER_MAX_TOKENS, stats=stats,
             counter="calls", meta=call_meta)
+        total_calls += int(call_meta.get("model_calls") or 0)
         if call_meta.get("budget_exhausted"):
             budget_stopped = True
             for iid, text, labels in chunk:
@@ -1354,6 +1382,7 @@ def ask_batch(
                 meta = {}
                 answer = ask(text, labels, model=model, stats=stats, item_id=iid,
                              confirm_on_write=confirm_on_write, meta=meta)
+                total_calls += int(meta.get("model_calls") or 0)
                 out[iid] = (answer, meta)
                 if meta.get("budget_exhausted"):
                     budget_stopped = True
@@ -1370,6 +1399,7 @@ def ask_batch(
                 meta = {}
                 answer = ask(text, labels, model=model, stats=stats, item_id=iid,
                              confirm_on_write=confirm_on_write, meta=meta)
+                total_calls += int(meta.get("model_calls") or 0)
                 out[iid] = (answer, meta)
                 if meta.get("budget_exhausted"):
                     budget_stopped = True
@@ -1379,7 +1409,9 @@ def ask_batch(
 
     if not confirm_on_write:
         out.update(stage1)
-        return out
+        res = _BatchResult(out)
+        res.model_calls = total_calls
+        return res
     to_confirm: list[tuple[str, str, list[str], str]] = []
     for iid, (answer, _meta) in stage1.items():
         if (answer is not None
@@ -1387,15 +1419,24 @@ def ask_batch(
             _iid, text, labels = chunk_info[iid]
             to_confirm.append((iid, text, labels, answer))
     confirm_out: dict[str, tuple[str | None, dict]] = {}
-    if to_confirm:
+    if to_confirm and not budget_stopped:
         confirm_out = confirm_batch(to_confirm, model=model, stats=stats)
+        total_calls += int(getattr(confirm_out, "model_calls", 0) or 0)
+    elif budget_stopped:
+        for iid, _text, _labels, answer in to_confirm:
+            confirm_out[iid] = (None, {"budget_exhausted": True,
+                                       "stage1_proposed": answer,
+                                       "stage2_confirmed": False,
+                                       "confirm_held": True})
     for iid, (answer, meta) in stage1.items():
         if iid in confirm_out:
             confirmed, cmeta = confirm_out[iid]
             out[iid] = (confirmed, {**meta, **(cmeta or {})})
         else:
             out[iid] = (answer, meta)
-    return out
+    res = _BatchResult(out)
+    res.model_calls = total_calls
+    return res
 
 
 def as_escalate(model: Any = None, *, model_id_override: str | None = None,

@@ -7859,18 +7859,26 @@ def veto_held_operators(
     return kept, refused
 
 
-def _observe_budget(budget: dict, result: Any) -> None:
+def _observe_budget(budget: dict, result: Any) -> int | None:
     meta: Any = None
+    model_calls: int | None = None
     if isinstance(result, tuple) and len(result) == 2:
         meta = result[1]
-    if isinstance(meta, Mapping) and meta.get("budget_exhausted"):
-        budget["exhausted"] = True
+    if isinstance(meta, Mapping):
+        if meta.get("budget_exhausted"):
+            budget["exhausted"] = True
+        if isinstance(meta.get("model_calls"), int):
+            model_calls = int(meta["model_calls"])
     if isinstance(result, Mapping):
+        attr_calls = getattr(result, "model_calls", None)
+        if isinstance(attr_calls, int):
+            model_calls = attr_calls
         for entry in result.values():
             if (isinstance(entry, (tuple, list)) and len(entry) == 2
                     and isinstance(entry[1], Mapping)
                     and entry[1].get("budget_exhausted")):
                 budget["exhausted"] = True
+    return model_calls
 
 
 def _metered_invoke(fn: Any, budget: dict, *args: Any, **kwargs: Any) -> Any:
@@ -7878,10 +7886,13 @@ def _metered_invoke(fn: Any, budget: dict, *args: Any, **kwargs: Any) -> Any:
     try:
         result = fn(*args, **kwargs)
     except Exception as exc:
+        budget["model_calls"] = int(budget.get("model_calls") or 0) + 1
         if _slot_exception_meta(exc).get("budget_exhausted"):
             budget["exhausted"] = True
         raise
-    _observe_budget(budget, result)
+    model_calls = _observe_budget(budget, result)
+    budget["model_calls"] = int(budget.get("model_calls") or 0) + (
+        model_calls if isinstance(model_calls, int) and model_calls >= 0 else 1)
     return result
 
 
@@ -8094,7 +8105,7 @@ def dispatch_connections(
     #: ``#16069``: no flat call cap (``#4010``); the metered slots count invocations
     #: and surface a DocumentBudget/timeout stop as ``budget_exhausted``. Batched
     #: multi-pair verification is attached to the slot methods and preserved here.
-    escalate_budget: dict = {"calls": 0, "exhausted": False}
+    escalate_budget: dict = {"calls": 0, "model_calls": 0, "exhausted": False}
     bounded_escalate = _metered_escalate(escalate, escalate_budget)
     bounded_confirm = _metered_confirm(confirm, escalate_budget)
     stats: dict = {
@@ -8458,7 +8469,8 @@ def dispatch_connections(
                 break
     stats["escalate"] = {
         "ceiling": {
-            "attempts": int(escalate_budget.get("calls") or 0),
+            "attempts": int(escalate_budget.get("model_calls") or 0),
+            "slot_invocations": int(escalate_budget.get("calls") or 0),
             "cap": None,
             "enforced_by": "DocumentBudget+per-call HTTP timeout (#16069)",
             "exhausted": _budget_exhausted,

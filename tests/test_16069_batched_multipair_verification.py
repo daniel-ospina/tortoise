@@ -113,6 +113,8 @@ class TestBatchedMultiPairVerification:
         # for Stage-2 confirmation -> 4 structured calls, never one call per pair.
         assert len(model.calls) == 4, len(model.calls)
         assert out["stats"]["escalate_budget_exhausted"] is False
+        assert out["stats"]["escalate"]["ceiling"]["attempts"] == 4
+        assert out["stats"]["escalate"]["ceiling"]["slot_invocations"] == 1
         assert out["stats"]["escalate"]["ceiling"]["cap"] is None
         # Every batch call covered 5–15 pairs.
         for call in model.calls:
@@ -134,6 +136,7 @@ class TestBatchedMultiPairVerification:
         # 1 malformed batch attempt + 10 single-pair fallbacks; nothing dropped.
         assert model.batch_calls == 1
         assert len(model.calls) == 11, len(model.calls)
+        assert out["stats"]["escalate"]["ceiling"]["attempts"] == 11
         assert out["stats"]["escalate_budget_exhausted"] is False
 
     def test_partial_batch_keeps_valid_entries_and_falls_back_only_missing_or_duplicate(
@@ -193,6 +196,65 @@ class TestBatchedMultiPairVerification:
         assert v_budget["choice"].get("budget_exhausted") is True
         assert "budget" in v_budget["evidence"].lower()
         assert out_budget["stats"]["escalate_budget_exhausted"] is True
+
+    def test_production_assessed_wrapper_preserves_batching_and_budget_meta(
+            self) -> None:
+        """The extractor's wrapper must not strip ask_batch/ask_one (#16069)."""
+        from tortoise.extractor_v2 import _record_escalate_assessed
+
+        assessed: set = set()
+        model = _BatchModel()
+        slot = _record_escalate_assessed(
+            llm_choice.as_escalate(model=model), assessed)
+        out = dispatch_connections(_batch(5), escalate=slot)
+        verdicts = out["nand"]
+        assert len(verdicts) == 10
+        assert all(v["verdict"] == NLI_CONTRADICTION for v in verdicts)
+        # Batched on the production wrapper path too: 2 calls, not 20.
+        assert len(model.calls) == 2, len(model.calls)
+        assert len(assessed) == 10, len(assessed)
+
+        budget = DocumentBudget(_BatchModel(), token_budget=1)
+        wrapped_budget = _record_escalate_assessed(
+            llm_choice.as_escalate(model=budget), set())
+        out_budget = dispatch_connections(_batch(2), escalate=wrapped_budget)
+        verdict = out_budget["nand"][0]
+        assert verdict["verdict"] == "held"
+        assert verdict["choice"].get("budget_exhausted") is True
+        assert out_budget["stats"]["escalate_budget_exhausted"] is True
+
+    def test_budget_stop_in_later_stage1_chunk_does_not_spend_stage2(self) -> None:
+        """After a timeout in chunk 2, no fresh Stage-2 call may be made."""
+
+        class _SecondBatchTimeout(_BatchModel):
+            def complete(self, *, system: str, user: str,
+                         max_tokens: int) -> str:
+                self.calls.append({"system": system, "user": user,
+                                   "max_tokens": max_tokens})
+                if "BATCH" in system:
+                    self.batch_calls += 1
+                    if self.batch_calls >= 2:
+                        raise TimeoutError("stage-1 chunk 2 timed out")
+                    ids = _sheet_ids(system, user)
+                    entries = ", ".join(
+                        f'{{"id": "P{i}", "label": "contradiction"}}'
+                        for i in ids)
+                    return '{"results": [' + entries + "]}"
+                if "checking a proposed graph write" in system:
+                    return ("REASON: incompatible.\nNEWER: NONE\n"
+                            "LABEL: contradiction")
+                return self.single_reply
+
+        model = _SecondBatchTimeout()
+        out = dispatch_connections(
+            _batch(7), escalate=llm_choice.as_escalate(model=model))
+        verdicts = out["nand"]
+        assert len(verdicts) == 21
+        assert all(v["verdict"] == "held" for v in verdicts)
+        assert all(v.get("budget_exhausted") is True for v in verdicts)
+        assert model.batch_calls == 2
+        assert len(model.calls) == 2, len(model.calls)
+        assert out["stats"]["escalate_budget_exhausted"] is True
 
     def test_per_call_timeout_is_a_budget_class_stop(self) -> None:
         """A per-call HTTP timeout is marked budget_exhausted, not a decline."""

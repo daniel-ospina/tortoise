@@ -22710,23 +22710,41 @@ def _assessed_nli_pair_key(text: object) -> frozenset[str] | None:
 def _record_escalate_assessed(slot, assessed: set[frozenset[str]]):
     """Record the NLI pairs the escalate rung is ACTUALLY asked about.
 
-    A pair the per-capture call ceiling stopped before reaching the model is not
-    an abstention on that pair — the triage never saw it — so `_veto_declared_nand_rows`
-    must not treat it as held (measured: a 24-pair capture with cap 16 produced 8
-    `held` rows the triage never asked, and the veto refused declared NANDs on
-    them). The wrapper keeps the slot's own contract attributes intact.
+    A pair a budget stop / timeout held before reaching the model is not an
+    abstention on that pair — the triage never saw it — so `_veto_declared_nand_rows`
+    must not treat it as held. The wrapper keeps the slot's own contract attributes
+    AND its batched/`meta` methods intact (#16069), recording every batched item
+    into ``assessed`` so batching never empties the assessed set.
     """
 
-    def _wrapped(item_id, text, offered):
+    def _note(item_id, text):
         if str(item_id or "").startswith("nli:"):
             key = _assessed_nli_pair_key(text)
             if key:
                 assessed.add(key)
+
+    def _wrapped(item_id, text, offered):
+        _note(item_id, text)
         return slot(item_id, text, offered)
 
-    for attr in ("confirm_write", "confirms_on_write"):
+    for attr in ("confirm_write", "confirms_on_write", "nli_single_round"):
         if hasattr(slot, attr):
             setattr(_wrapped, attr, getattr(slot, attr))
+    ask_one = getattr(slot, "ask_one", None)
+    if callable(ask_one):
+        def _ask_one(item_id, text, offered, _one=ask_one):
+            _note(item_id, text)
+            return _one(item_id, text, offered)
+
+        _wrapped.ask_one = _ask_one  # type: ignore[attr-defined]
+    ask_batch = getattr(slot, "ask_batch", None)
+    if callable(ask_batch):
+        def _ask_batch(items, _batch=ask_batch):
+            for item_id, text, _offered in items:
+                _note(item_id, text)
+            return _batch(items)
+
+        _wrapped.ask_batch = _ask_batch  # type: ignore[attr-defined]
     return _wrapped
 
 
