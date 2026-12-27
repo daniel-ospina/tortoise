@@ -916,6 +916,46 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
     return {"internal": rows[0][0], "logical": rows[0][1]}
 
 
+def delete_refused_structural_target(g, old_id: str, rel: str, key: str,
+                                     exempt_internals=()) -> int:
+    """Clean the pass-2 resurrection a REFUSED structural descriptor leaves
+    behind (#5228).
+
+    A ``None`` from :func:`resolve_structural_target` means "no node at the
+    replay key". That key predicate matches the resurrection predicate for
+    every derivable rel except ``aboutDocument``: D10 keys its replay on
+    id/url while pass-2's name cascade also matches a document ``:Source`` by
+    ``title``. A pre-D10 title-keyed descriptor is therefore correctly
+    refused, yet its edge WAS resurrected at the terminal old point — so
+    without this cleanup the refusal is half-complete and the edge ends on
+    neither node. Deletes only ``rel`` edges out of ``old_id`` whose target
+    the resurrection could have matched (same ``documentKind`` guard; no
+    mint, no re-point). The caller keeps the terminal-src guard. Returns the
+    number of edges deleted.
+    """
+    if rel != "aboutDocument" or not isinstance(key, str) or not key:
+        return 0
+    rows = g.query(
+        "MATCH (old:Point {id:$old})-[r:aboutDocument]->(t:Source) "
+        "WHERE (t.url = $key OR t.title = $key) "
+        "AND t.documentKind IS NOT NULL "
+        "RETURN ID(t)",
+        params={"old": old_id, "key": key},
+    ).result_set
+    deleted = 0
+    for row in rows or ():
+        tid = int(row[0])
+        if tid in exempt_internals:
+            continue
+        g.query(
+            "MATCH (old:Point {id:$old})-[r:aboutDocument]->(t) "
+            "WHERE ID(t) = $tid DELETE r",
+            params={"old": old_id, "tid": tid},
+        )
+        deleted += 1
+    return deleted
+
+
 def _refuse_ambiguous_target(label: str, key: str, rows, rel: str):
     """Record + report a name held by 2+ carriers; never pick one.
 
