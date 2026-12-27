@@ -122,6 +122,33 @@ class TestDedupAlwaysPersistsHash:
         assert stored_unbatched.get("batch_id") is None
         assert stored_unbatched["connectorId"] == "conn-a"
 
+        # An unowned incoming bundle also must not stamp batch_id onto an owned
+        # point, and cross-owner credibility must not rewrite its baseline.
+        owned = sdk._create_point(
+            "statement", "Owned credibility point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a3", orgId="org-1",
+            admissionScope="org:default", credibility="gold",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Owned credibility point"}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_owned = sdk._get_point(owned["id"])
+        assert stored_owned.get("batch_id") is None
+        assert stored_owned["credibility"] == owned["credibility"]
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Owned credibility point",
+                         "credibility": "low",
+                         "props": {**common, "connectorId": "conn-b",
+                                   "logicalSourceKey": "feed:b",
+                                   "externalCoordinate": "coord-b3"}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_owned = sdk._get_point(owned["id"])
+        assert stored_owned["credibility"] == owned["credibility"]
+        assert stored_owned.get("batch_id") is None
+
     def test_dedup_hit_never_reassigns_connector_provenance(self, sdk):
         """A content collision must not transfer an owned point to another connector."""
         content = "Shared content owned by connector A"

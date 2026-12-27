@@ -26509,6 +26509,7 @@ class TortoiseSDK:
                 _identity_keys = (
                     "externalCoordinate", "connectorId", "orgId", "graphId",
                 )
+                _provenance_conflict = False
                 if any(_pk in props for _pk in _prov_keys):
                     _existing_owner = self._get_point(pid)
                     _same_owner = all(
@@ -26517,6 +26518,7 @@ class TortoiseSDK:
                         for _pk in _identity_keys
                     )
                     if not _same_owner:
+                        _provenance_conflict = True
                         _logger.warning(
                             "create_point: dedup hit on point %s belongs to "
                             "another connector/coordinate/scope — keeping "
@@ -26630,7 +26632,8 @@ class TortoiseSDK:
                 # "all-or-nothing" reason the #7819 comment above states. The
                 # drop is reported by the one `terminal_fold_refused` advisory
                 # below, not by a second code.
-                if cred_prior is not None and _terminal is None:
+                if (cred_prior is not None and _terminal is None
+                        and not _provenance_conflict):
                     from tortoise.source_credibility import (
                         AUTHOR_ASSERTION_WEAK_PC,
                         canonical_tier,
@@ -50777,12 +50780,20 @@ class TortoiseSDK:
             # collision must not adopt the incoming batch either.
             _stamp_batch = True
             if point.get("folded_into") or existed:
-                _has_inc_conn, _inc_conn = _item_prop_at_depth(
-                    item, "connectorId", _item_flatten_depth(item, "points"))
-                if _has_inc_conn and (
-                        str(point.get("connectorId") or "")
-                        != str(_inc_conn or "")):
-                    _stamp_batch = False
+                _stamp_keys = (
+                    "externalCoordinate", "connectorId",
+                    "logicalSourceKey", "orgId", "graphId",
+                )
+                _point_depth = _item_flatten_depth(item, "points")
+                for _sk in _stamp_keys:
+                    _has_inc, _inc_val = _item_prop_at_depth(
+                        item, _sk, _point_depth)
+                    _existing_val = point.get(_sk)
+                    if ((_has_inc or _existing_val not in (None, ""))
+                            and str(_existing_val or "")
+                            != str(_inc_val if _has_inc else "")):
+                        _stamp_batch = False
+                        break
             if _stamp_batch:
                 self._stamp_batch_id(pid, batch_id, content_hash=_content_hash(content))
             _was_deduped = bool(existed or point.get("folded_into"))
