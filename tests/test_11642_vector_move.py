@@ -969,7 +969,7 @@ def test_halfvec_contract_drops_only_legacy_float32_hnsw_with_preflight_guard():
     from tortoise.record_projection import RECORD_MIGRATIONS
 
     expand_name = "20261226010000_record_embedding_halfvec_hnsw.sql"
-    contract_name = "20261227010000_record_drop_legacy_float32_hnsw.sql"
+    contract_name = "20261227015000_record_drop_legacy_float32_hnsw.sql"
     assert contract_name in RECORD_MIGRATIONS
     assert RECORD_MIGRATIONS.index(contract_name) > RECORD_MIGRATIONS.index(expand_name)
 

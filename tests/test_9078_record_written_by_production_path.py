@@ -618,7 +618,7 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # #17475 contract — drop the five legacy float32 HNSW indexes after
     # verifying all five replacement halfvec HNSW indexes are valid.
     (REPO_ROOT / "supabase" / "migrations"
-     / "20261227010000_record_drop_legacy_float32_hnsw.sql", None),
+     / "20261227015000_record_drop_legacy_float32_hnsw.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
