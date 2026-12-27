@@ -56,7 +56,7 @@ jobs:
               printf "%s\n" "#!/usr/bin/env bash"
               printf "%s\n" "set -euo pipefail"
               printf "%s\n" "# Forward PG* via bare -e NAME so credentials never appear in docker argv."
-              printf "exec docker run --rm -i --network host -v /tmp:/tmp -v %q:%q -v \"\$PWD:\$PWD\" -w \"\$PWD\" \\\n" "$RUNNER_TEMP" "$RUNNER_TEMP"
+              printf "exec docker run --rm -i --network host -v /tmp:/tmp -v %q:%q -v \"\$PWD:\$PWD\" -w \"\$PWD\" %s\n" "$RUNNER_TEMP" "$RUNNER_TEMP" "\\"
               printf "%s\n" "  -e PGHOST -e PGHOSTADDR -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE \\"
               printf "%s\n" "  -e PGSSLMODE -e PGSSLCERT -e PGSSLKEY -e PGSSLROOTCERT -e PGSSLCRL \\"
               printf "%s\n" "  -e PGCONNECT_TIMEOUT -e PGOPTIONS \\"
