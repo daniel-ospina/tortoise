@@ -323,6 +323,14 @@ from tortoise.session_schema import (  # #3554 / #8290: ONE demo-session derivat
     is_demo_session_id,
 )
 from tortoise.supabase_control import _service_key  # #3677
+from tortoise.team_permissions import (  # #8692: flat permission vocabulary + role bundles
+    Permission,
+    Principal,
+    Role,
+    authorize,
+    is_owner_only_permission,
+    key_holder_user_id,
+)
 
 # #1677: the multi-worker admission gate. Imported at module scope (not inside
 # ``_lifespan``) so the refusal cannot be shadowed by a function-local import,
@@ -15790,21 +15798,26 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     return org
 
 
-def _require_keys_manage(org: dict, surface: str) -> None:
-    """C3 (#2112) code-review P1: a deleg-NULL SCOPED key (deleg NULL but
-    scopes non-empty → NOT legacy_full_access) is a least-privilege
-    credential — the mint gate (D13 row 4) requires keys:manage, and so
-    must the other key-management surfaces (revoke, list). Legacy
-    full-access keys (deleg NULL, scopes=[]) are the owner class and pass;
-    deleg=0 keys never reach here (the DI dormancy gate 403s them first);
-    session faces pass (no key_id)."""
-    if org.get("key_id") is not None \
-            and not org.get("legacy_full_access") \
-            and "keys:manage" not in (org.get("scopes") or []):
-        raise HTTPException(
-            status_code=403,
-            detail=f"Missing keys:manage scope to {surface}",
+def _require_keys_manage(
+    org: dict,
+    surface: str,
+    *,
+    permission: Permission = Permission.KEYS_MINT_TEAM,
+) -> None:
+    """C3 (#2112) / #8692: require ``keys:manage`` (or legacy full access) on
+    scoped API keys for key-management surfaces; session faces pass (no key_id).
+    Delegates capability resolution to :func:`tortoise.team_permissions.authorize`."""
+    if org.get("key_id") is not None:
+        principal = Principal(
+            key_id=str(org.get("key_id")),
+            scopes=frozenset(org.get("scopes") or ()),
+            legacy_full_access=bool(org.get("legacy_full_access")),
         )
+        if not authorize(principal, permission):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Missing keys:manage scope to {surface}",
+            )
 
 
 #: #2446: the session-credential class a member may self-manage. A
@@ -15819,42 +15832,14 @@ _BOOTSTRAP_KEY_CAP = 3
 
 
 def _session_key_holder(row: dict) -> str | None:
-    """#2446: the HOLDER of a credential row — the user who may self-manage it.
+    """#2446 / #8692: return the holder ``user_id`` of an ``api_keys`` row, or
+    ``None`` when the key is org-owned / shared (admin-managed only).
 
-    This is the `#2427` brief §4.2 backfill rule expressed as a READ-TIME
-    predicate, deliberately, because the holder COLUMN (`api_keys.
-    owner_user_id`) is delivered by phase 3 (#8692) — not by this issue:
-
-        holder(row) = row.created_by   iff created_via == 'bootstrap'
-                                       (the SELF-SERVICE session mint)
-        holder(row) = None             otherwise (ORG-OWNED / shared)
-
-    Why the class gate and not `created_by` alone. `created_by` is the MINTER,
-    not the holder (brief §2.3 item 4): a pre-POLICY-A member-minted DURABLE
-    row also carries the member's id, yet §4.2's backfill makes every
-    non-self-service row ORG-OWNED (`owner_user_id IS NULL` — admin-managed).
-    The bootstrap class IS the self-service mint, so the two agree on today's
-    rows, and the predicate cannot be talked into widening to durable rows a
-    member merely once minted.
-
-    `None` therefore means "not self-manageable by anyone but an owner/admin":
-    an org-owned key stays admin-managed, and a member who holds a COPY of a
-    shared key must never be able to replace or retire it (#2427 §4.2).
-
-    `created_by` is a user UUID, or the literal ``"api"`` for key-driven
-    mints (never a key id — see `_mint_key`); a non-user attribution is not a
-    holder. When #8692 adds the column this function becomes a one-line read
-    of it (NULL = org-owned), which is why callers must go through it rather
-    than touching `created_by` directly.
+    Delegates to :func:`tortoise.team_permissions.key_holder_user_id`, which
+    reads ``api_keys.owner_user_id`` first and falls back to ``created_by``
+    only for ephemeral ``created_via == 'bootstrap'`` rows.
     """
-    if not row:
-        return None
-    if row.get("created_via") != _SESSION_KEY_CREATED_VIA:
-        return None
-    holder = row.get("created_by")
-    if not holder or holder == "api":
-        return None
-    return holder
+    return key_holder_user_id(row)
 
 
 def _key_row_is_expired(row: dict, now: str) -> bool:
@@ -26795,7 +26780,7 @@ async def ack_org_alert(request: Request, user: dict = Depends(get_current_user)
         raise HTTPException(status_code=422,
                             detail="org_id and episode are required")
     role = await _membership_role(user["user_id"], org_id)
-    if role not in ("owner", "admin"):
+    if not authorize(Principal(user_id=user["user_id"], role=role), Permission.TEAM_SETTINGS):
         raise HTTPException(status_code=403,
                             detail="Requires owner or admin role in team")
     from tortoise.supabase_control import get_abuse_store
@@ -28878,12 +28863,12 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
         "MATCH (k:APIKey {id: $id}) RETURN k.org_id, k.name, k.graph_id, "
         "k.scopes, k.delegation_depth, k.created_by_key_id, k.created_via, "
         "k.expires_at, k.revoked_at, k.created_by, k.read_scope_mode, "
-        "k.read_graph_ids",
+        "k.read_graph_ids, k.owner_user_id",
         params={"id": key_id},
     ).result_set
     if not rows:
         return None
-    return {
+    result = {
         "org_id": rows[0][0], "name": rows[0][1], "graph_id": rows[0][2],
         "scopes": rows[0][3], "delegation_depth": rows[0][4],
         "created_by_key_id": rows[0][5], "created_via": rows[0][6],
@@ -28892,6 +28877,9 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
         "read_scope_mode": rows[0][10] or "legacy",
         "read_graph_ids": rows[0][11] or [],
     }
+    if rows[0][12] is not None:
+        result["owner_user_id"] = rows[0][12]
+    return result
 
 
 def _invalidate_mcp_auth_cache(**kwargs) -> None:
@@ -29110,7 +29098,7 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
     # #2380 (Task 4): consolidated into the shared
     # _require_owner_admin_if_session helper (fires only when the org dict
     # carries session_user_id).
-    await _require_owner_admin_if_session(org)
+    await _require_owner_admin_if_session(org, permission=Permission.KEYS_MINT_TEAM)
     # Key label + C3 (#2112) scoped-mint body: {name?, graph_id?, scopes?}
     # + #2426 expiry: {expires_in? (days 1-366) XOR expires_at? (ISO)}.
     # Read the body defensively — mint bodies are usually `{}` (dashboard/
@@ -29237,7 +29225,12 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
             # it has keys:manage — never an escalation to the owner class.
             # deleg=0 callers never reach here (central gate).
             if is_key_caller and not caller_legacy_full:
-                if "keys:manage" not in caller_scopes:
+                _caller_key_principal = Principal(
+                    key_id=str(org.get("key_id")),
+                    scopes=frozenset(caller_scopes),
+                    legacy_full_access=False,
+                )
+                if not authorize(_caller_key_principal, Permission.KEYS_MANAGE):
                     raise HTTPException(
                         status_code=403,
                         detail="Missing keys:manage scope to mint keys",
@@ -29285,8 +29278,14 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
             # Key caller WITHOUT the mint capability (D13): a scoped deleg-NULL
             # key that lacks keys:manage may not mint. Legacy full-access keys
             # (scopes=[]) are the owner class and pass (C1 legacy_full_access).
-            if is_key_caller and not caller_legacy_full \
-                    and "keys:manage" not in caller_scopes:
+            if is_key_caller and not caller_legacy_full and not authorize(
+                Principal(
+                    key_id=str(org.get("key_id")),
+                    scopes=frozenset(caller_scopes),
+                    legacy_full_access=False,
+                ),
+                Permission.KEYS_MANAGE,
+            ):
                 raise HTTPException(status_code=403,
                                     detail="Missing keys:manage scope to mint keys")
             # Key caller WITH mint capability → deleg=0 child (one-level-deep):
@@ -29566,7 +29565,7 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
 
     # ── Caller gates (identical order to the siblings; before ANY lookup) ──
     _reject_minted_delegated_key(org, "rotate API keys")
-    _require_keys_manage(org, "rotate API keys")
+    _require_keys_manage(org, "rotate API keys", permission=Permission.KEYS_ROTATE_ANY)
     if org.get("_project_narrowed"):
         raise HTTPException(
             status_code=403,
@@ -29574,7 +29573,7 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
                     "message": ("API key rotation is not permitted while "
                                 "this request is project-narrowed.")},
         )
-    await _require_owner_admin_if_session(org)
+    await _require_owner_admin_if_session(org, permission=Permission.KEYS_ROTATE_ANY)
 
     # ── Body: label + expiry ONLY (the replacement's class is inherited) ──
     payload: dict = {}
@@ -29900,7 +29899,7 @@ async def list_api_keys(graph_id: str | None = None,
     ?graph_id= filter (per-graph key panel — surface 12) + the C1 tenancy
     columns ride the rows (scopes/delegation_depth/graph_id/created_by_key_id).
     """
-    _require_keys_manage(org, "list API keys")
+    _require_keys_manage(org, "list API keys", permission=Permission.KEYS_READ_ALL)
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -29946,6 +29945,7 @@ async def list_api_keys(graph_id: str | None = None,
                     # user_id that minted. Legacy rows (created_by NULL →
                     # absent key on the row) degrade to None, no error.
                     "created_by": row.get("created_by"),
+                    "owner_user_id": key_holder_user_id(row),
                 }
                 for row in keys
             ]
@@ -29962,7 +29962,8 @@ async def list_api_keys(graph_id: str | None = None,
                     "RETURN k.id, k.key_prefix, k.created_at, k.last_used_at, "
                     "k.revoked_at, k.name, k.created_via, k.expires_at, "
                     "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
-                    "k.created_by, k.read_scope_mode, k.read_graph_ids "
+                    "k.created_by, k.read_scope_mode, k.read_graph_ids, "
+                    "k.owner_user_id "
                     "ORDER BY k.created_at DESC",
                     params={"tid": org["org_id"], "gid": graph_id},
                 ))
@@ -29973,7 +29974,8 @@ async def list_api_keys(graph_id: str | None = None,
                     "RETURN k.id, k.key_prefix, k.created_at, k.last_used_at, k.revoked_at, "
                     "k.name, k.created_via, k.expires_at, "
                     "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
-                    "k.created_by, k.read_scope_mode, k.read_graph_ids "
+                    "k.created_by, k.read_scope_mode, k.read_graph_ids, "
+                    "k.owner_user_id "
                     "ORDER BY k.created_at DESC",
                     params={"tid": org["org_id"]},
                 ))
@@ -30011,6 +30013,10 @@ async def list_api_keys(graph_id: str | None = None,
                 "created_by": row[12],
                 "read_scope_mode": row[13] or "legacy",
                 "read_graph_ids": row[14] or [],
+                "owner_user_id": key_holder_user_id(
+                    {"created_via": row[6], "created_by": row[12],
+                     **({"owner_user_id": row[15]} if row[15] is not None else {})}
+                ),
             }
             for row in keys.result_set
         ]
@@ -30060,7 +30066,7 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
     # same caller-class rule as the mint gate (D13 row 4). deleg=0 keys
     # 403 at the DI gate before this; legacy full-access keys and session
     # faces pass.
-    _require_keys_manage(org, "revoke API keys")
+    _require_keys_manage(org, "revoke API keys", permission=Permission.KEYS_REVOKE_ANY)
     # #2297 POLICY A (owner decision 2026-09-05): owner/admin-gate the
     # SESSION lane of the revoke. A member previously revoked ANY org key
     # (incl. the owner's) — the most destructive key verb carried the least
@@ -30079,7 +30085,7 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
     # carries session_user_id; predicate unchanged — override seam keeps
     # gating). #2299 (landed): the sibling inline pin checks consolidated
     # into the shared helpers; this #2297 owner/admin gate stays here.
-    await _require_owner_admin_if_session(org)
+    await _require_owner_admin_if_session(org, permission=Permission.KEYS_REVOKE_ANY)
     if is_supabase_enabled():
         try:
             row = await _cp_offload(
@@ -30287,7 +30293,8 @@ async def toggle_dashboard_login(
         # below (the role gate is the pin's second enforcement layer).
         _session_pinned_org(org_id, memberships=memberships)
         # verify this user is owner/admin of that org
-        await _require_owner_admin(user["user_id"], org_id)
+        await _require_owner_admin(
+            user["user_id"], org_id, permission=Permission.TEAM_SETTINGS)
         from tortoise.supabase_control import set_dashboard_key_login as _set_flag
         await _cp_offload(
             lambda: _set_flag(cp, org_id, body.enabled),
@@ -30409,7 +30416,10 @@ async def toggle_api_key_enabled(
         # member case raises the byte-identical POLICY A 403. See
         # `_require_owner_admin_or_own_key` — the pins in
         # tests/test_own_key_selfservice_2446.py hold the non-own 403 verbatim.
-        gate = await _require_owner_admin_or_own_key(user["user_id"], org_id, row)
+        gate = await _require_owner_admin_or_own_key(
+            user["user_id"], org_id, row,
+            any_permission=Permission.KEYS_TOGGLE_ANY,
+            own_permission=Permission.KEYS_TOGGLE_OWN)
         if row.get("revoked_at") is not None:
             raise HTTPException(status_code=409, detail="Cannot modify a revoked key")
         if gate == "own":
@@ -30493,18 +30503,23 @@ async def toggle_api_key_enabled(
     rows = sdk._get_registry().query(
         "MATCH (k:APIKey {id: $id}) "
         "RETURN k.org_id, k.revoked_at, k.created_via, k.scopes, "
-        "k.delegation_depth, k.created_by",
+        "k.delegation_depth, k.created_by, k.owner_user_id",
         params={"id": key_id},
     ).result_set
     if not rows:
         raise HTTPException(status_code=404, detail="API key not found")
-    org_id, revoked_at, created_via, current_scopes, deleg, created_by = rows[0]
-    # #2446 phase 2 (registry parity with the Supabase lane above): the same
+    org_id, revoked_at, created_via, current_scopes, deleg, created_by, owner_user_id = rows[0]
+    # #2446 / #8692 (registry parity with the Supabase lane above): the same
     # gate, the same policy-A 403 for a non-held row, the same enable/disable-
-    # only own slice. `created_by` joins the RETURN for the holder predicate.
+    # only own slice. `owner_user_id` + `created_by` join the RETURN for the
+    # holder predicate.
+    reg_key_row = {"created_via": created_via, "created_by": created_by}
+    if owner_user_id is not None:
+        reg_key_row["owner_user_id"] = owner_user_id
     gate = await _require_owner_admin_or_own_key(
-        user["user_id"], org_id,
-        {"created_via": created_via, "created_by": created_by})
+        user["user_id"], org_id, reg_key_row,
+        any_permission=Permission.KEYS_TOGGLE_ANY,
+        own_permission=Permission.KEYS_TOGGLE_OWN)
     if revoked_at is not None:
         raise HTTPException(status_code=409, detail="Cannot modify a revoked key")
     if gate == "own":
@@ -42238,7 +42253,10 @@ async def create_graph(body: dict, request: Request,
     membership = await _membership_org(user["user_id"], org_id)
     if membership is None:
         raise HTTPException(status_code=403, detail="No membership in team")
-    if packs is not None and membership.get("role") not in ("owner", "admin"):
+    if packs is not None and not authorize(
+        Principal(user_id=user["user_id"], role=membership.get("role")),
+        Permission.TEAM_SETTINGS,
+    ):
         # Pack selection is the MANAGEMENT plane (#2728): the per-graph PUT
         # requires owner/admin, so the create-time form must not become the
         # back door that lets a ``member`` narrow a graph's ontology under
@@ -42500,17 +42518,12 @@ async def _apply_graph_recording_override(
     # the org (incl. graph 0); graph-bound keys never carry it (child
     # policy ∩ _MINTABLE_SCOPES) and deleg=0 keys are rejected at the
     # dependency.
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     # Resolve the graph (mode-branch kind read like delete_graph; the
     # 'default' literal + real gids both resolve). The default graph is NOT
@@ -42580,17 +42593,12 @@ async def _apply_graph_auto_inject_override(
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     from tortoise.supabase_control import (
         get_control_plane,
@@ -43153,18 +43161,12 @@ async def _apply_graph_packs_put(graph_id: str, body: GraphPacksPut,
             detail={"error_code": "GRAPH_SCOPED_TEAM_SURFACE",
                     "message": "Graph-scoped keys cannot manage pack "
                                "selection."})
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(
-                status_code=403,
-                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
 
     namespace = await _resolve_graph_data_namespace(org_id, graph_id)
@@ -43312,17 +43314,12 @@ async def _apply_graph_rename(
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
@@ -43809,17 +43806,12 @@ async def promote_graph(graph_id: str, request: Request, org_id: str,
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
     # Auth: same class as rename/recording/delete (the management plane).
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     from tortoise.supabase_control import (
         PromoteDefaultGraphError,
@@ -43960,19 +43952,13 @@ async def delete_graph(graph_id: str, org_id: str,
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
     # Auth: key with graphs:delete (or legacy full access) — else the
-    # caller is a session user whose membership role must be owner/admin.
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "graphs:delete" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing graphs:delete scope")
-    else:
-        # Session-authed: the caller's membership role must be owner/admin.
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    # caller is a session user whose membership role must hold team.settings.
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.GRAPHS_DELETE,
+        missing_scope_detail="Missing graphs:delete scope",
+    )
     await _enforce_graph_admin_target_policy(
         key_ctx, org_id, graph_id, required_scope="graphs:delete")
     sdk = _make_sdk(namespace="registry")
@@ -44703,19 +44689,62 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
 # stay dead across the whole lifecycle — restore never resurrects them; the
 # owner mints fresh keys after restore.
 
-async def _require_owner_admin_session(user: dict, org_id: str) -> None:
-    """#2304: owner/admin membership gate for the trash surfaces (403
+async def _require_key_scope_or_session_permission(
+    ctx: dict,
+    org_id: str,
+    *,
+    permission: Permission,
+    key_scope: Permission,
+    missing_scope_detail: str,
+) -> None:
+    """#8692: dual-auth control-plane gate (key scope OR session permission).
+
+    Routes both API-key callers (``key_scope`` / ``legacy_full_access``) and
+    session callers (``permission`` via active membership role) through
+    :func:`tortoise.team_permissions.authorize`.
+    """
+    if ctx.get("key_id"):
+        principal = Principal(
+            key_id=str(ctx.get("key_id")),
+            scopes=frozenset(ctx.get("scopes") or ()),
+            legacy_full_access=bool(ctx.get("legacy_full_access")),
+        )
+        if not authorize(principal, key_scope):
+            raise HTTPException(status_code=403, detail=missing_scope_detail)
+        return
+    user_id = ctx.get("session_user_id") or ""
+    membership = await _membership_org(user_id, org_id)
+    principal = Principal(
+        user_id=user_id,
+        role=membership.get("role") if membership else None,
+    )
+    if not authorize(principal, permission):
+        raise HTTPException(
+            status_code=403, detail="Requires owner or admin role in team")
+
+
+async def _require_owner_admin_session(
+    user: dict,
+    org_id: str,
+    *,
+    permission: Permission = Permission.TEAM_SETTINGS,
+) -> None:
+    """#2304 / #8692: session-only permission gate for the trash surfaces (403
     otherwise). Session-only by construction — trash endpoints never accept
     a key context. #2564 (re-audit P3): a control-plane transport outage
     during the membership read surfaces as 503 control_plane_unavailable
     (#2380), not a raw 500 with the internal seam message."""
+    user_id = user.get("user_id") or ""
     try:
-        membership = await _membership_org(
-            user.get("user_id") or "", org_id)
+        membership = await _membership_org(user_id, org_id)
     except Exception as _exc:
         _raise_503_if_cp_outage(_exc)
         raise
-    if membership is None or membership.get("role") not in ("owner", "admin"):
+    principal = Principal(
+        user_id=user_id,
+        role=membership.get("role") if membership else None,
+    )
+    if not authorize(principal, permission):
         raise HTTPException(
             status_code=403, detail="Requires owner or admin role in team")
 
@@ -44879,7 +44908,8 @@ async def list_trash(org_id: str, request: Request,
     legacy rows remain LISTED (pending the purge) but are NOT restorable:
     restore 410s them (#2465 — the _TRASH_GRACE_DAYS window is a hard server-side
     bound); the purge erases them on its cadence."""
-    await _require_owner_admin_session(user, org_id)
+    await _require_owner_admin_session(
+        user, org_id, permission=Permission.TEAM_SETTINGS)
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
@@ -44930,7 +44960,8 @@ async def restore_trash_graph(request: Request, graph_id: str, org_id: str,
     restore. Refusals: 404 unknown, 403 non-owner/admin, 410 purged (data
     physically erased — nothing to restore), 409 the name is held by a live
     graph (rename or delete it first — no silent duplicates)."""
-    await _require_owner_admin_session(user, org_id)
+    await _require_owner_admin_session(
+        user, org_id, permission=Permission.TEAM_SETTINGS)
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
@@ -45114,7 +45145,8 @@ async def trash_graph_points(graph_id: str, org_id: str, request: Request,
     — the live namespace is NEVER touched (quarantine preserves it
     untouched; reads here are artifact-side). Full content access happens
     via restore. 410 when purged (artifacts erased)."""
-    await _require_owner_admin_session(user, org_id)
+    await _require_owner_admin_session(
+        user, org_id, permission=Permission.TEAM_SETTINGS)
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
@@ -45397,24 +45429,20 @@ async def _membership_role(user_id: str, org_id: str) -> str | None:
     return rows[0][0] if rows else None
 
 
-async def _require_owner_admin(user_id: str, org_id: str) -> dict:
-    """Return the membership if the user is owner/admin in the org, else 403.
+async def _require_owner_admin(
+    user_id: str,
+    org_id: str,
+    *,
+    permission: Permission = Permission.TEAM_SETTINGS,
+) -> dict:
+    """Return the membership if the user holds *permission* in the org, else 403.
 
-    #1853: a SUSPENDED org 403s here too (checked AFTER role authz — no
-    existence-oracle change) — this is the enforcement seam for every
-    owner/admin management endpoint (invites, members, key toggle,
-    dashboard-login), so they all inherit suspension parity. The appeal
-    flow (/v1/team/alerts) uses _membership_org directly and is
-    unaffected.
-
-    #2446: the membership read is the shared `_membership_role` helper (no
-    behaviour change — same 403 detail, same ordering, same outage wrap).
-    The member OWN-KEY slice of the key surfaces goes through
-    `_require_owner_admin_or_own_key`, which calls that same helper, so the
-    two gates cannot drift.
+    #8692: delegates role evaluation to :func:`tortoise.team_permissions.authorize`
+    while preserving byte-identical 403 details, #1853 suspension ordering, and
+    the 2-positional-arg signature used by existing callers and overlays.
     """
     role = await _membership_role(user_id, org_id)
-    if role not in ("owner", "admin"):
+    if not authorize(Principal(user_id=user_id, role=role), permission):
         raise HTTPException(status_code=403, detail="Requires owner or admin role in team")
     try:
         # The suspension-stamp read (orgs row, _org_node) is a SECOND
@@ -45427,52 +45455,26 @@ async def _require_owner_admin(user_id: str, org_id: str) -> dict:
     return {"org_id": org_id, "role": role}
 
 
-async def _require_owner_admin_or_own_key(user_id: str, org_id: str,
-                                          row: dict) -> str:
-    """#2446 phase 2 — the key-management gate with the member OWN-KEY slice.
+async def _require_owner_admin_or_own_key(
+    user_id: str,
+    org_id: str,
+    row: dict,
+    *,
+    any_permission: Permission = Permission.KEYS_TOGGLE_ANY,
+    own_permission: Permission = Permission.KEYS_TOGGLE_OWN,
+) -> str:
+    """#2446 / #8692 — the key-management gate with the member OWN-KEY slice.
 
-    Returns the caller's authority over the TARGET ROW:
-
-      * ``"owner"`` / ``"admin"`` — POLICY A, unchanged: every key verb on
-        every row in the org.
-      * ``"own"`` — a MEMBER holding this credential
-        (``_session_key_holder(row) == user_id``): the #2446 self-service
-        slice. It is strictly narrower than the role it sits beside — the
-        class is the self-service session credential (the only class a member
-        can mint: ``POST /v1/session/key`` purpose=bootstrap is member-open,
-        ``recovery`` is POLICY A-gated by #2380), so a holder can only ever
-        retire or replace the credential the server itself handed them —
-        and only WHILE they remain an active member (a REMOVED holder, or one
-        whose membership row is gone, gets POLICY A via the `role is not None`
-        clause in the body).
-      * 403 ``"Requires owner or admin role in team"`` — BYTE-IDENTICAL to
-        POLICY A for every other case, so a member acting on anyone else's key
-        (the owner's, another member's, or an ORG-OWNED/shared key they merely
-        hold a COPY of) reads exactly as it did before this issue existed.
-        That detail is deliberately NOT specialised per case: a distinct
-        message would turn the gate into an ownership oracle for rows a member
-        cannot manage.
-
-    #1853 ordering parity: the role 403 precedes any SUSPENDED read, so a
-    non-holder member on a suspended org gets the same role detail POLICY A
-    gives; BOTH admitted lanes then check suspension, so this slice widens no
-    org-state access either.
+    Delegates both the team-wide branch (``any_permission``) and the
+    holder-scoped branch (``own_permission`` against ``row`` via
+    ``api_keys.owner_user_id``) to :func:`tortoise.team_permissions.authorize`.
     """
     role = await _membership_role(user_id, org_id)
-    if role in ("owner", "admin"):
+    principal = Principal(user_id=user_id, role=role)
+    if authorize(principal, any_permission):
         admitted = role
-    elif role is not None and _session_key_holder(row) == user_id:
-        # #2446 review P2-1: `role is not None` is load-bearing, not a
-        # tautology. `_membership_role` returns a role ONLY for an ACTIVE
-        # membership (registry `status:'active'`; supabase `status eq
-        # 'active'`), so a REMOVED member — or a row whose membership is gone
-        # entirely — yields None here. Holding the row is NOT enough on its
-        # own: `remove_member` does not revoke the member's api_keys and key
-        # auth performs no membership check, so without this clause a removed
-        # member could still re-enable (or replace) the session credential
-        # they were left with, and authenticate with it. Admission therefore
-        # requires an active membership AND the holder predicate; every other
-        # case falls to the byte-identical POLICY A 403 below.
+    elif authorize(principal, own_permission, target=row):
+        # Active membership + holder check both live inside authorize().
         admitted = "own"
     else:
         raise HTTPException(status_code=403,
@@ -45515,56 +45517,39 @@ def _raise_503_if_cp_outage(exc: BaseException) -> None:
         raise _control_plane_unavailable() from None
 
 
-async def _require_owner_admin_if_session(org: dict) -> None:
-    """#2297/#2380 POLICY A gate helper: owner/admin role gate that fires
+async def _require_owner_admin_if_session(
+    org: dict,
+    *,
+    permission: Permission = Permission.TEAM_SETTINGS,
+) -> None:
+    """#2297/#2380/#8692 POLICY A gate helper: permission gate that fires
     ONLY when the org dict was resolved from a SESSION JWT (it carries
     session_user_id — attached solely on the JWT branch of
-    get_current_org_session). Key-auth org dicts (and dependency-override
-    dicts that emulate key-auth) carry no session_user_id → pass-through
-    UNCHANGED (their class gates govern: C2 deleg + D13 caller-class for
-    mint, keys:manage for revoke). An override dict that DOES carry
-    session_user_id (the test seam's emulated session — ~15+ suites inject
-    dict(TEST_ORG, session_user_id=...)) is role-gated exactly like a real
-    session face.
-
-    Predicate is the EXISTING invariant (session_user_id presence — read
-    through the named _SESSION_USER_ID_KEY constant), deliberately NOT a new
-    marker: the override seam returns override dicts unchanged, so a marker-
-    required predicate would silently stop gating the seam and the whole
-    member matrix would go ungated while tests stayed green.
-
-    Role checked on the RESOLVED org (org["org_id"] — the ?org_id= pin's
-    membership-checked org for multi-membership callers, #2230/#2248).
+    get_current_org_session). Key-auth org dicts carry no session_user_id and
+    pass through unchanged to their key-scope gates.
     """
     session_user_id = org.get(_SESSION_USER_ID_KEY)
     if session_user_id is not None:
-        await _require_owner_admin(session_user_id, org["org_id"])
+        await _require_owner_admin(
+            session_user_id, org["org_id"], permission=permission)
 
 
-async def _require_owner(user_id: str, org_id: str, *,
-                         allow_removed: str | None = None) -> dict:
+async def _require_owner(
+    user_id: str,
+    org_id: str,
+    *,
+    allow_removed: str | None = None,
+    permission: Permission = Permission.ORG_DELETE,
+) -> dict:
     """Return the membership if the user is the OWNER in the org, else 403.
 
-    Strict-owner RBAC for export/deletion (#302) — mirrors
-    _require_owner_admin but requires role == 'owner' exactly: admins can
-    manage members, but only the owner can export the graph or schedule
-    org deletion (issue spec: "Org deletion: Owner-only").
-
-    allow_removed: when set (the org's deleted_at), a REMOVED owner
-    membership also passes — the delete cascade removes the owner's own
-    membership, so the idempotent replay must still authenticate them.
-    Owners can never be removed/demoted by any other path (remove_member /
-    change_member_role block owner), so removed+owner uniquely identifies
-    the cascade. AuthZ-first callers pass this only after reading
-    deleted_at, and non-owners get 403 regardless of org state (no
-    existence oracle).
-
-    #1853: a SUSPENDED org 403s here too (checked AFTER the owner authz —
-    no existence-oracle change), covering export / import / delete. The one
-    exception is the delete-cascade replay (allow_removed set): the org is
-    already access-killed, so the idempotent 200-already / 410 answer is
-    returned instead of a SUSPENDED 403 (no write or export occurs).
+    #8692: enforces strict owner-only permissions (``org.export``, ``org.import``,
+    ``org.delete``) through :func:`tortoise.team_permissions.authorize` and fails
+    closed if called with any non-owner-only permission. Preserves #302
+    ``allow_removed`` cascade replay and #1853 suspension ordering verbatim.
     """
+    if not is_owner_only_permission(permission):
+        raise HTTPException(status_code=403, detail="Requires owner role in team")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -45577,35 +45562,26 @@ async def _require_owner(user_id: str, org_id: str, *,
                 filters=[("user_id", "eq", user_id), ("org_id", "eq", org_id)],
             ),
             op="query")
-        if not rows or rows[0].get("role") != "owner":
+        role = rows[0].get("role") if rows else None
+        if not authorize(Principal(user_id=user_id, role=role), permission):
             raise HTTPException(status_code=403, detail="Requires owner role in team")
         status = rows[0].get("status")
         if status == "active" or (allow_removed and status == "removed"):
-            # #1853: suspension blocks NEW destructive writes, but the
-            # delete-cascade replay (allow_removed set) is the platform's
-            # own access-kill completing — keys already revoked, memberships
-            # removed, deleted_at stamped; no write/export occurs on the
-            # replay path (it returns the 200 already-scheduled / 410
-            # answer). Skipping the check there keeps the idempotent-delete
-            # contract intact for a suspended org that is delete-pending.
             if allow_removed is None:
                 _ensure_not_suspended(await _org_node(org_id))
             return {"org_id": org_id, "role": "owner"}
         raise HTTPException(status_code=403, detail="Requires owner role in team")
-    # #1853: anchor-backed registry read (see _require_owner_admin — a
-    # fresh SDK's GC can SHUTDOWN NOSAVE the shared embedded server and
-    # lose un-saved cascade writes, breaking the idempotent replay).
     sdk = _registry_anchor()
     rows = sdk._get_registry().query(
         "MATCH (m:Membership {user_id:$uid, org_id:$tid}) "
         "RETURN m.role, m.status",
         params={"uid": user_id, "tid": org_id},
     ).result_set
-    if not rows or rows[0][0] != "owner":
+    role = rows[0][0] if rows else None
+    if not authorize(Principal(user_id=user_id, role=role), permission):
         raise HTTPException(status_code=403, detail="Requires owner role in team")
     status = rows[0][1]
     if status == "active" or (allow_removed and status == "removed"):
-        # #1853: same gate as the Supabase branch — see above.
         if allow_removed is None:
             _ensure_not_suspended(await _org_node(org_id))
         return {"org_id": org_id, "role": "owner"}
@@ -45683,7 +45659,8 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
     )
     if is_supabase_enabled():
         try:
-            await _require_owner_admin(user["user_id"], org_id)
+            await _require_owner_admin(
+                user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
             org = await _cp_offload(
                 lambda: org_by_id(get_control_plane(), org_id), op="org_by_id")
             if org is None:
@@ -45754,7 +45731,8 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                                 detail="Invites unavailable (control plane error)")
 
     # ── selfhost / registry path (unchanged) ──
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     sdk = _make_sdk(namespace="registry")
     reg = sdk._get_registry()
     # #1965: per-org lock around the tier gate + capacity check + dup check
@@ -46970,7 +46948,8 @@ async def resend_invite(invitation_id: str, org_id: str, request: Request,
     from tortoise.supabase_control import (
         invitation_resend as _sb_resend,
     )
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     await _check_invite_resend_rate_limit(request, invitation_id)
 
     if is_supabase_enabled():
@@ -47066,7 +47045,8 @@ async def expire_invite(invitation_id: str, org_id: str,
     from tortoise.supabase_control import (
         invitation_expire as _sb_expire,
     )
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     if is_supabase_enabled():
         try:
             return await _cp_offload(
@@ -47118,7 +47098,8 @@ async def list_invites(org_id: str, user: dict = Depends(get_current_user)):  # 
     )
     if is_supabase_enabled():
         try:
-            await _require_owner_admin(user["user_id"], org_id)
+            await _require_owner_admin(
+                user["user_id"], org_id, permission=Permission.MEMBERS_READ)
             return await _cp_offload(
                 lambda: pending_invitations(get_control_plane(), org_id),
                 op="pending_invitations")
@@ -47129,7 +47110,8 @@ async def list_invites(org_id: str, user: dict = Depends(get_current_user)):  # 
             # fallback to the registry.
             raise HTTPException(status_code=500,  # noqa: B904
                                 detail="Invites unavailable (control plane error)")
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_READ)
     sdk = _make_sdk(namespace="registry")
     # Registry accept sets accepted_at but LEAVES status='pending' — a
     # consumed invite must not appear as actionable (code-review P2,
@@ -47424,7 +47406,8 @@ async def rescind_invite(invitation_id: str, org_id: str,
             # 403, not the SUSPENDED detail — no state oracle, matching the
             # registry branch below). invitation_rescind re-checks RBAC
             # internally (harmless duplicate).
-            await _require_owner_admin(user["user_id"], org_id)
+            await _require_owner_admin(
+                user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
             return await _cp_offload(
                 lambda: invitation_rescind(
                     get_control_plane(), invitation_id, org_id, user["user_id"]),
@@ -47438,7 +47421,8 @@ async def rescind_invite(invitation_id: str, org_id: str,
             # fallback to the registry.
             raise HTTPException(status_code=500,  # noqa: B904
                                 detail="Invites unavailable (control plane error)")
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     sdk = _make_sdk(namespace="registry")
     inv = sdk._invitation_get_by_id(invitation_id)
     if inv is None or inv.get("org_id") != org_id:
@@ -47462,7 +47446,8 @@ async def list_members(org_id: str, user: dict = Depends(get_current_user)):  # 
     via the seam (active + invited; identity rows surface their anon anchor
     as user_id so the members API can round-trip against agents). The
     registry path stays for selfhost."""
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_READ)
     from tortoise.supabase_control import (
         _same_uuid,
         get_control_plane,
@@ -47502,7 +47487,8 @@ async def remove_member(org_id: str, user_id: str, user: dict = Depends(get_curr
     org_memberships status='removed' via the seam (matched by user_id OR
     identity so anon-agent members are removable like registry-mode rows).
     The registry path stays for selfhost."""
-    membership = await _require_owner_admin(user["user_id"], org_id)  # noqa: F841
+    membership = await _require_owner_admin(  # noqa: F841
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -47569,7 +47555,8 @@ async def change_member_role(org_id: str, user_id: str, body: dict, user: dict =
     #765 (plan Task 8 writer inventory): Supabase mode PATCHes
     org_memberships role via the seam (user_id OR identity match). The
     registry path stays for selfhost."""
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     new_role = (body or {}).get("role")
     if new_role not in ("admin", "member"):
         raise HTTPException(status_code=422, detail="role must be 'admin' or 'member'")
@@ -48457,7 +48444,9 @@ async def export_org(
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    await _require_owner(
+        user["user_id"], org_id, allow_removed=deleted_at,
+        permission=Permission.ORG_EXPORT)
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -48650,7 +48639,9 @@ async def export_graph(
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    await _require_owner(
+        user["user_id"], org_id, allow_removed=deleted_at,
+        permission=Permission.ORG_EXPORT)
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -49767,7 +49758,9 @@ async def import_org(org_id: str, request: Request,
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    await _require_owner(
+        user["user_id"], org_id, allow_removed=deleted_at,
+        permission=Permission.ORG_IMPORT)
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -50262,7 +50255,9 @@ async def delete_org(org_id: str, request: Request,
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    await _require_owner(
+        user["user_id"], org_id, allow_removed=deleted_at,
+        permission=Permission.ORG_DELETE)
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
 
@@ -53327,7 +53322,13 @@ async def _resolve_replace_target(org_id: str, key_id: str,
         raise
     if row is None:
         raise HTTPException(status_code=404, detail="API key not found")
-    if row.get("org_id") != org_id or _session_key_holder(row) != user_id:
+    if (row.get("org_id") != org_id
+            or row.get("created_via") != _SESSION_KEY_CREATED_VIA
+            or not authorize(
+                Principal(user_id=user_id, role=Role.MEMBER.value),
+                Permission.KEYS_ROTATE_OWN,
+                target=row,
+            )):
         raise HTTPException(status_code=403, detail="Not your API key")
     if row.get("revoked_at") is not None \
             or _key_row_is_expired(row, datetime.now(UTC).isoformat()):
@@ -53531,7 +53532,13 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
     # awaits). Role is checked on the RESOLVED tid (body org_id when
     # multi-membership, else memberships[0]) — never memberships[0] blindly.
     if purpose == "recovery":
-        await _require_owner_admin(user_id, tid)
+        await _require_owner_admin(
+            user_id, tid, permission=Permission.KEYS_RECOVER_ANY)
+    elif not authorize(
+        Principal(user_id=user_id, role=membership[0][0]),
+        Permission.KEYS_MINT_OWN,
+    ):
+        raise HTTPException(status_code=403, detail="No membership in team")
 
     api_key = f"tt_{_uuid.uuid4().hex}"
     key_hash = _hash(api_key)
@@ -53775,9 +53782,12 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
 
         reg.query(
             "CREATE (k:APIKey {id:$id, org_id:$tid, key_hash:$kh, key_prefix:$kp, "
-            "created_by:$cb, created_at:$now, revoked_at:null, expires_at:$exp, created_via:$cv})",
+            "created_by:$cb, owner_user_id:$ouid, created_at:$now, revoked_at:null, "
+            "expires_at:$exp, created_via:$cv})",
             params={"id": kid, "tid": tid, "kh": key_hash, "kp": api_key[:10],
-                    "cb": user_id, "now": now, "exp": expires_at, "cv": created_via},
+                    "cb": user_id,
+                    "ouid": user_id if created_via == _SESSION_KEY_CREATED_VIA else None,
+                    "now": now, "exp": expires_at, "cv": created_via},
         )
     await _async_audit(request, tid, "api_key_mint", resource_type="api_key", resource_id=kid)
     # #2446: the destructive leg runs AFTER the mint lock — its claim is a
@@ -53903,7 +53913,13 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
     # member-open. Role checked on the RESOLVED tid (body org_id when
     # multi-membership, else memberships[0]).
     if purpose == "recovery":
-        await _require_owner_admin(user_id, tid)
+        await _require_owner_admin(
+            user_id, tid, permission=Permission.KEYS_RECOVER_ANY)
+    elif not authorize(
+        Principal(user_id=user_id, role=_is_member.get("role")),
+        Permission.KEYS_MINT_OWN,
+    ):
+        raise HTTPException(status_code=403, detail="No membership in team")
 
     api_key = f"tt_{_uuid.uuid4().hex}"
     kid = _short_id()
@@ -56960,18 +56976,12 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
         _reject_minted_delegated_key(org, "auto_inject")
         _check_dashboard_key_login(org, request)
         _ensure_not_suspended(org)
-        if org.get("key_id"):
-            scopes = org.get("scopes") or []
-            if "team:manage" not in scopes and not org.get("legacy_full_access"):
-                raise HTTPException(
-                    status_code=403, detail="Missing team:manage scope")
-        else:
-            membership = await _membership_org(
-                org.get("session_user_id") or "", org["org_id"])
-            if membership is None or membership.get("role") not in ("owner", "admin"):
-                raise HTTPException(
-                    status_code=403,
-                    detail="Requires owner or admin role in team")
+        await _require_key_scope_or_session_permission(
+            org, org["org_id"],
+            permission=Permission.TEAM_SETTINGS,
+            key_scope=Permission.TEAM_MANAGE,
+            missing_scope_detail="Missing team:manage scope",
+        )
         auto_inject_val = bool(body.auto_inject)
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
     # Never write auto_inject into onboarding_state JSONB — it lives solely on
@@ -60993,13 +61003,15 @@ def _connector_visible_to_caller(org: dict, row: dict) -> bool:
     elif row_scope != "org:default":
         caller_scope = org.get("admission_scope")
         caller_role = org.get("membership_role") or org.get("role")
+        _can_manage_team = authorize(
+            Principal(role=caller_role), Permission.TEAM_SETTINGS)
         if isinstance(caller_scope, str) and caller_scope:
-            if caller_scope != row_scope and caller_role not in ("owner", "admin"):
+            if caller_scope != row_scope and not _can_manage_team:
                 return False
         elif org.get(_SESSION_USER_ID_KEY) is not None or org.get("auth_lane") == "session":
-            if caller_role not in ("owner", "admin"):
+            if not _can_manage_team:
                 return False
-        elif caller_role not in (None, "owner", "admin"):
+        elif caller_role is not None and not _can_manage_team:
             return False
     return True
 
@@ -61565,7 +61577,8 @@ async def put_github_repo_routing(
     _reject_graph_bound_org_surface(org, surface)
     org_id = org["org_id"]
     if org.get("session_user_id"):
-        await _require_owner_admin_if_session(org)
+        await _require_owner_admin_if_session(
+            org, permission=Permission.TEAM_SETTINGS)
     else:
         scopes = org.get("scopes") or []
         _legacy_full = (
@@ -61574,7 +61587,12 @@ async def put_github_repo_routing(
                 and org.get("graph_id") is None
                 and org.get("read_scope_mode", "legacy") == "legacy"
                 and not (org.get("read_graph_ids") or [])))
-        if not _legacy_full and "team:manage" not in scopes:
+        principal = Principal(
+            key_id=str(org.get("key_id") or "key"),
+            scopes=frozenset(scopes),
+            legacy_full_access=_legacy_full,
+        )
+        if not authorize(principal, Permission.TEAM_MANAGE):
             raise HTTPException(status_code=403,
                                 detail="Missing team:manage scope")
         _ensure_not_suspended(await _org_node(org_id))
