@@ -204,11 +204,11 @@ def test_cold_point_content_update_and_lifecycle_guard(journal_sdk):
     sdk._retract_point(dead)
     _evict_from_falkor(sdk, [point, dead])
 
-    assert sdk._update_entity(point, content="cold point revised").get(
-        "content") == "cold point revised"
+    res = sdk._update_entity(point, content="cold point revised")
+    assert res.get("content") == "cold point revised"
+    assert res.get("content_hash")
     rec = sdk._lookup_nodes_in_record([point], labels=("Point",)).get(point)
     assert rec is not None and rec[1].get("content") == "cold point revised"
-    assert rec[1].get("content_hash")
     assert rec[1].get("updatedAt")
     assert sdk._has_unprojected_jsonl_writes() is True
 
@@ -263,6 +263,59 @@ def test_direct_close_readings_repairs_cold_decision(journal_sdk):
     assert close["reason"] is None, close
     assert len(close["written"]) == 2, close
     assert close["unlinked"] == [], close
+
+
+def test_cold_terminal_object_cannot_be_resurrected(journal_sdk):
+    sdk = journal_sdk
+    obj = sdk.create_entity(
+        "object", "Cold terminal object", objectKind="core:plan", status="live"
+    )["node"]["id"]
+    sdk._update_entity(obj, status="deprecated")
+    _evict_from_falkor(sdk, [obj])
+    with pytest.raises(ValueError):
+        sdk._update_entity(obj, status="live")
+
+
+def test_cold_event_option_close_reading_links_about_event(journal_sdk):
+    sdk = journal_sdk
+    dec = sdk._create_event("Cold event option decision", "decision")["id"]
+    ev_opt = sdk._create_event("Cold event option", "Observation")["id"]
+    assert sdk.link_entities("consideredIn", ev_opt, dec)["created"] is True
+    _evict_from_falkor(sdk, [dec, ev_opt])
+
+    sel = sdk.link_entities("selectedIn", ev_opt, dec)
+    assert sel["created"] is True, sel
+    assert sel["close_readings"]["unlinked"] == [], sel["close_readings"]
+    reading = next(
+        (e.get("event") or e) for e in _journal_events(sdk)
+        if e.get("type") == "EventRecorded"
+        and (e.get("event") or e).get("optionId") == ev_opt
+    )
+    rid = reading.get("eventId") or reading.get("id")
+    assert sdk._has_edge_in_record(rid, ev_opt, "aboutEvent", force=True)
+
+
+def test_cold_event_references_carries_source_version_anchor(journal_sdk):
+    sdk = journal_sdk
+    source = sdk.register_source("https://17511.test/anchor-src", sourceKind="document")
+    src_url = source["url"]
+    src_id = sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$url}) RETURN s.id LIMIT 1", params={"url": src_url},
+    ).result_set[0][0]
+    sdk._update_entity(src_id, contentHash="h-cold-anchor")
+    ev = sdk._create_event("Cold anchor event", "Observation")["id"]
+    _evict_from_falkor(sdk, [src_url, src_id, ev])
+
+    assert sdk.link_entities(
+        "references", src_url, ev, entity_label="Event") is None
+    record_events = [
+        e for e in _journal_events(sdk)
+        if e.get("type") == "DirectEdgeCreated"
+        and e.get("edge_type") == "references"
+        and e.get("tgt") == ev
+    ]
+    assert record_events and record_events[-1].get("source_version") == "h-cold-anchor"
+    assert sdk._has_edge_in_record(src_id, ev, "references") is True
 
 
 def test_postgres_record_cold_endpoint_parity(tmp_path, monkeypatch):

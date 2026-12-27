@@ -731,11 +731,6 @@ def _write_pending(pending: list[dict], *, sdk, resolved: str,
     are skipped.
     """
     if pending:
-        # The rel -> target-label map the about-seam scopes a resolution with,
-        # imported where it is used: `projection.edges` is the write layer and
-        # this module sits under it.
-        from .projection.edges import STRUCTURAL_REL_LABELS
-
         for row in pending:
             option_id = row["option_id"]
             value = row.get("confidence")
@@ -795,13 +790,16 @@ def _write_pending(pending: list[dict], *, sdk, resolved: str,
             # the rel (`STRUCTURAL_REL_LABELS`), the same scope the about-seam passes:
             # without it the target resolves through a label-agnostic union and a
             # same-spelling node of another label could win the edge.
-            if needs_mint and not proj.create_about_edge(
-                    reading_id, option_id, rel,
-                    target_label=STRUCTURAL_REL_LABELS[rel]):
-                _logger.warning(
-                    "close reading %s for decision %s has NO %s link to its "
-                    "option %s", reading_id, resolved, rel, option_id)
-                unlinked.append(option_id)
+            if needs_mint:
+                from .sdk import _wire_about_value
+
+                _about_wired = _wire_about_value(
+                    proj, reading_id, option_id, rel, sdk=sdk)
+                if not _about_wired:
+                    _logger.warning(
+                        "close reading %s for decision %s has NO %s link to its "
+                        "option %s", reading_id, resolved, rel, option_id)
+                    unlinked.append(option_id)
             written.append({
                 "reading_id": reading_id,
                 "option_id": option_id,

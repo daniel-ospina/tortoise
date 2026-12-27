@@ -22365,11 +22365,22 @@ class FalkorProjection(
                         return
                 # Two-step MERGE anchored on resolved internal IDs so cross-label
                 # ID collisions can never attach a typed edge to the wrong node.
-                self.g.query(
-                    f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
-                    f"MERGE (a)-[:{etype}]->(b)",
-                    params={"aid": gids["src"], "bid": gids["tgt"]},
-                )
+                _replay_sv = ev.get("source_version")
+                if (isinstance(_replay_sv, str) and _replay_sv.strip()
+                        and etype == "references"):
+                    self.g.query(
+                        f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
+                        f"MERGE (a)-[r:{etype}]->(b) "
+                        "ON CREATE SET r.sourceVersion = $sv",
+                        params={"aid": gids["src"], "bid": gids["tgt"],
+                                "sv": _replay_sv},
+                    )
+                else:
+                    self.g.query(
+                        f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
+                        f"MERGE (a)-[:{etype}]->(b)",
+                        params={"aid": gids["src"], "bid": gids["tgt"]},
+                    )
                 if src in succ:
                     replayed_at_terminal.add((src, etype, gids["tgt"]))
                 attrs = {k: ev[k] for k in DIRECT_EDGE_ATTR_KEYS

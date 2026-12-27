@@ -12956,7 +12956,8 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _point_content_revision(proj, point_id: str, props: dict
+def _point_content_revision(proj, point_id: str, props: dict, *,
+                            prior_props: dict | None = None
                             ) -> tuple[dict, dict, bool]:
     """Apply a `:Point` content revision's derived fields to `props`.
 
@@ -13001,7 +13002,13 @@ def _point_content_revision(proj, point_id: str, props: dict
             "MATCH (n:Point {id:$id}) RETURN n.content, n.search_keys",
             params={"id": point_id},
         ).result_set
-        old_content, old_keys = prev[0] if prev else (None, None)
+        if prev:
+            old_content, old_keys = prev[0]
+        elif isinstance(prior_props, dict):
+            old_content = prior_props.get("content")
+            old_keys = prior_props.get("search_keys")
+        else:
+            old_content, old_keys = (None, None)
         out["search_keys"] = _revise_identifier_aliases(
             new_content=content,
             old_content=old_content,
@@ -34988,7 +34995,8 @@ class TortoiseSDK:
                     and _record_committed is True
                     and isinstance(_sync_state.get("tags"), (list, tuple))
                     and (self._pg_record_scope() is not None
-                         or self._has_unprojected_jsonl_writes())):
+                         or self._has_unprojected_jsonl_writes()
+                         or bool(getattr(self, "_event_log_path", None)))):
                 # #16498: evicted Point whose PointRevised + SKOS Concepts
                 # landed in the truth store while FalkorDB matched 0 rows.
                 # Verify record presence and emit EntityTagged/EntityUntagged
@@ -35081,7 +35089,8 @@ class TortoiseSDK:
             elif (not _promote_arm and _record_committed is True
                     and isinstance(_sync_state.get("tags"), (list, tuple))
                     and (self._pg_record_scope() is not None
-                         or self._has_unprojected_jsonl_writes())):
+                         or self._has_unprojected_jsonl_writes()
+                         or bool(getattr(self, "_event_log_path", None)))):
                 try:
                     _evicted_pt_hit = self._lookup_nodes_in_record(
                         [id], labels=("Point",),
@@ -80294,6 +80303,7 @@ class TortoiseSDK:
                     _ue_cache_denial is not None
                     or self._pg_record_scope() is not None
                     or self._has_unprojected_jsonl_writes()
+                    or bool(getattr(self, "_event_log_path", None))
                 ):
                     _rec_np = self._lookup_nodes_in_record(
                         [id_val], labels=(_np_label,),
@@ -81925,7 +81935,8 @@ class TortoiseSDK:
                     if _tlbl == "Point":
                         _ev_pt_props = dict(_props_base)
                         _ev_pt_props, _ev_content_journal, _ev_derived_emb = (
-                            _point_content_revision(proj, _tjid, _ev_pt_props)
+                            _point_content_revision(
+                                proj, _tjid, _ev_pt_props, prior_props=_tbase)
                         )
                         _ev_belief_r = lifecycle_props_by_rendering(
                             _ev_pt_props, _BELIEF_PROPS,
@@ -81982,15 +81993,30 @@ class TortoiseSDK:
                             )
                             _ev_pr_updates.pop("point_kind", None)
                             _ev_pr_updates.pop("kind_concept_id", None)
+                            _ev_derived_keys = (
+                                {"content_hash", "updatedAt", "search_keys",
+                                 "embedding", "embedding_verbatim", "embeddingText"}
+                                if _ev_has_content else set()
+                            )
+                            if _ev_has_content and not _ev_derived_emb:
+                                _ev_derived_keys.discard("embedding")
                             _ev_other_pt = drop_null_kind_aliases({
                                 k: v for k, v in _ev_pt_props.items()
                                 if k not in _ev_other_keys
+                                and k not in _ev_derived_keys
                             })
+                            _ev_search_keys = (
+                                _ev_pt_props.get("search_keys")
+                                if _ev_has_content and "search_keys" in _ev_pt_props
+                                else None
+                            )
                             if _ev_pr_updates or _ev_has_content:
                                 _ev_pr_payload = dict(_ev_pr_updates)
                                 if _ev_has_content:
                                     _ev_pr_payload["new_content"] = (
                                         _ev_content_r["content"])
+                                if _ev_search_keys is not None:
+                                    _ev_pr_payload["search_keys"] = _ev_search_keys
                                 for _ek, _ev_val in _ev_content_journal.items():
                                     _ev_pr_payload.setdefault(_ek, _ev_val)
                                 _ev_pr_ok = self._emit_event(
@@ -93052,13 +93078,26 @@ class TortoiseSDK:
                      or _th.get("value") or entity_id)
         if not _sval or not _tval or str(_sval) == str(_tval):
             return
-        self._record_structural_edge({
+        _ref_payload = {
             "edge_type": "references",
             "src": str(_sval),
             "src_label": "Source",
             "tgt": str(_tval),
             "tgt_label": _lbl,
-        })
+        }
+        _anchor = None
+        if entity_label in ("Event", "Document"):
+            _anchor = (_sprops.get("contentHash")
+                       if isinstance(_sprops, dict) else None)
+        if isinstance(_anchor, str) and _anchor.strip():
+            self._emit_event(
+                "DirectEdgeCreated",
+                id=f"{_sval}->{_tval}:references",
+                source_version=_anchor,
+                **_ref_payload,
+            )
+        else:
+            self._record_structural_edge(_ref_payload)
         self._mark_cache_skipped_write()
 
     def _ulid(self) -> str:
