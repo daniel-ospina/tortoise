@@ -455,6 +455,29 @@ def test_rest_upload_door_files_the_document_and_returns_named_refusals(rest_cli
     assert smuggled.json()["detail"]["error_code"] == "INVALID_DOCUMENT_BODY"
 
 
+def test_hosted_upload_receipt_sanitizes_selfhost_warnings(monkeypatch):
+    import tortoise.hosted_errors as hosted_errors
+    from tortoise.mcp_auth import SELFHOST_ORG_ID
+    from tortoise.sdk import _INGEST_NO_EXTRACTOR_WARNING
+
+    calls = []
+    monkeypatch.setattr(
+        hosted_errors, "record_hosted_fault",
+        lambda **kw: (calls.append(kw), "err_test123")[1],
+    )
+    sanctioned = {
+        "warnings": [_INGEST_NO_EXTRACTOR_WARNING, "ocr_pages:1"],
+        "points": 0,
+    }
+    safe = ha._sanitize_document_upload_result(sanctioned, "org_hosted")
+    assert len(calls) == 1 and calls[0]["surface"] == "document_ingest_no_extractor"
+    assert any("err_test123" in w for w in safe["warnings"])
+    assert not any("extractor provider key" in w for w in safe["warnings"])
+    assert "ocr_pages:1" in safe["warnings"]
+    raw = ha._sanitize_document_upload_result(sanctioned, SELFHOST_ORG_ID)
+    assert raw is sanctioned
+
+
 def test_upload_admission_bound_returns_429_when_the_org_has_an_active_job(rest_client, monkeypatch):
     tc = rest_client
     monkeypatch.setattr(ha, "_DOCUMENT_UPLOAD_MAX_ACTIVE_PER_ORG", 1)

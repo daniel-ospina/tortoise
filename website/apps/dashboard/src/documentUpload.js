@@ -190,6 +190,8 @@ export function uploadOutcome(summary) {
       return { kind: 'error', label: 'Failed', message: 'Extraction failed — no claims were extracted.' }
     case 'partial':
       return { kind: 'warning', label: 'Partial', message: `Extracted ${points} ${claimWord}, but some sections failed.` }
+    case 'quarantined':
+      return { kind: 'warning', label: 'Held for review', message: 'This upload was held for review before being added — a graph owner must approve it.' }
     default:
       return { kind: 'success', label: 'Ingested', message: `Extracted ${points} ${claimWord}.` }
   }
@@ -221,6 +223,10 @@ async function pollUploadJob({
     if (data?.status === 'completed') {
       if (typeof onProgress === 'function') onProgress(100)
       return data.result || {}
+    }
+    if (data?.status === 'quarantined') {
+      if (typeof onProgress === 'function') onProgress(100)
+      return data
     }
     if (data?.status === 'failed') {
       const err = new Error(uploadErrorMessage({ detail: data.detail || null }, 422))

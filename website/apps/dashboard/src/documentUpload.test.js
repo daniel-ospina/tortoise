@@ -67,6 +67,7 @@ test('#17486: uploadOutcome reflects non-success 200 receipt statuses honestly',
   assert.match(uploadOutcome({ status: 'stored_pending' }).message, /deferred/)
   assert.equal(uploadOutcome({ status: 'failed', points: 0 }).kind, 'error')
   assert.match(uploadOutcome({ status: 'partial', points: 1 }).message, /some sections failed/)
+  assert.equal(uploadOutcome({ status: 'quarantined' }).label, 'Held for review')
 })
 
 test('#17486: uploadDocument posts base64 JSON and reports progress', async () => {

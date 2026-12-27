@@ -44770,6 +44770,10 @@ def _prune_document_upload_jobs() -> None:
     for jid, job in list(_DOCUMENT_UPLOAD_JOBS.items()):
         created = float(job.get("created_at") or now)
         if job.get("status") == "started" and now - created > _DOCUMENT_UPLOAD_JOB_TTL_S:
+            if job.get("reserved"):
+                # Still in the request's own admission/resolution phase (before
+                # its task exists) — the live handler owns this slot.
+                continue
             task = job.get("task")
             if task is None or getattr(task, "done", lambda: False)():
                 # A cancelled/lost task must not leave a permanently pending job.
@@ -44832,6 +44836,51 @@ async def _meter_document_upload(
     )
 
 
+def _sanitize_document_upload_result(result, org_id: str | None):
+    """#16026: hosted upload receipts must not carry self-host/internal warnings."""
+    from tortoise.mcp_auth import SELFHOST_ORG_ID
+
+    if org_id in (None, "", SELFHOST_ORG_ID) or not isinstance(result, dict):
+        return result
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list) or not warnings:
+        return result
+    from tortoise.hosted_errors import has_internal_error_markers, record_hosted_fault
+    from tortoise.sdk import _INGEST_NO_EXTRACTOR_WARNING
+
+    safe_warnings: list[str] = []
+    seen: set[str] = set()
+    changed = False
+    for raw in warnings:
+        text = str(raw)
+        if text == _INGEST_NO_EXTRACTOR_WARNING:
+            ref = record_hosted_fault(
+                surface="document_ingest_no_extractor", raw=text, org_id=org_id,
+                level="warning")
+            keep = ("The document was registered, but its claims could not be "
+                    f"extracted ({ref}) — extraction is not available for this "
+                    "team right now. Your document is searchable. Quote the "
+                    "reference if you report this.")
+            changed = True
+        elif has_internal_error_markers(text):
+            ref = record_hosted_fault(
+                surface="document_ingest_warning", raw=text, org_id=org_id,
+                level="warning")
+            keep = ("Part of this ingest did not complete "
+                    f"({ref}). Quote the reference if you report this.")
+            changed = True
+        else:
+            keep = text
+        if keep not in seen:
+            seen.add(keep)
+            safe_warnings.append(keep)
+    if not changed:
+        return result
+    out = dict(result)
+    out["warnings"] = safe_warnings
+    return out
+
+
 async def _run_document_upload_job(
     job_id: str, request: Request, org: dict, org_id: str, real_id: str,
     filename: str, write,
@@ -44842,6 +44891,18 @@ async def _run_document_upload_job(
     job = _DOCUMENT_UPLOAD_JOBS.get(job_id)
     try:
         result = await _run_off_loop(_DOCUMENT_INGEST_EXECUTOR, write)
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        if job is not None:
+            if isinstance(exc, _ep.EPWriteQuarantinedError):
+                refusal_status, refusal_content = 202, exc.as_dict()
+            else:
+                refusal_status = 403
+                refusal_content = {"detail": "Write denied by policy."}
+            job.update(
+                status="failed", http_status=refusal_status,
+                refusal_content=refusal_content, finished_at=time.monotonic(),
+            )
+        return None
     except (DocumentIngestError, TabularIngestError, ValueError) as exc:
         http_status, detail = _document_ingest_error(exc)
         if job is not None and job.get("status") == "started":
@@ -44849,14 +44910,22 @@ async def _run_document_upload_job(
                        finished_at=time.monotonic())
         return None
     except Exception as exc:
+        from tortoise.hosted_errors import record_hosted_fault
+
+        ref = record_hosted_fault(
+            surface="document_ingest_unexpected", raw=exc, org_id=org_id,
+            exc_info=True)
         if job is not None:
             job.update(
                 status="failed", http_status=500,
                 detail={"error_code": "DOCUMENT_INGEST_FAILED",
-                        "message": str(exc)[:600]},
+                        "message": ("the upload could not be completed "
+                                    f"({ref}) — retry; if it continues, quote "
+                                    "the reference when you report it")},
                 finished_at=time.monotonic(),
             )
         return None
+    result = _sanitize_document_upload_result(result, org_id)
     try:
         await _meter_document_upload(request, org, org_id, real_id, filename, result)
     except Exception as exc:  # noqa: BLE001, RUF100 — telemetry never loses the write
@@ -44956,7 +45025,7 @@ async def ingest_document_upload(
                 }) from None
 
         real_id, namespace = await _resolve_ingest_target(org_id, graph_id, org)
-        job.update(graph_id=real_id, namespace=namespace, reserved=False)
+        job.update(graph_id=real_id, namespace=namespace)
         target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
         sdk = await _data_sdk_offloaded(target_org)
         await _check_org_limit_off_loop(org, "points", sdk=sdk)
@@ -44974,7 +45043,7 @@ async def ingest_document_upload(
 
         task = asyncio.ensure_future(_run_document_upload_job(
             job_id, request, org, org_id, real_id, body.filename, _write))
-        job["task"] = task
+        job.update(reserved=False, task=task)
         done, _pending = await asyncio.wait(
             {task}, timeout=_DOCUMENT_UPLOAD_SYNC_WAIT_S)
         if not done:
@@ -44989,6 +45058,11 @@ async def ingest_document_upload(
                 ),
             })
 
+        if job.get("refusal_content") is not None:
+            refusal_status = int(job.get("http_status") or 403)
+            refusal_content = job.get("refusal_content")
+            _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+            return JSONResponse(status_code=refusal_status, content=refusal_content)
         if job.get("status") == "failed":
             status = int(job.get("http_status") or 422)
             detail = job.get("detail") or {
@@ -45036,6 +45110,12 @@ async def get_document_upload_job(
             status_code=404,
             detail={"error_code": "DOCUMENT_UPLOAD_NOT_FOUND",
                     "message": "that upload job no longer exists — refresh the Sources list"})
+    if job.get("refusal_content") is not None:
+        # A quarantined refusal is a terminal 200 on the poll surface (202 is
+        # the "still running" status the client expects); a policy denial is
+        # returned with its own 403 status.
+        status = 200 if job.get("http_status") == 202 else int(job.get("http_status") or 403)
+        return JSONResponse(status_code=status, content=job.get("refusal_content"))
     if job.get("status") == "failed":
         raise HTTPException(status_code=int(job.get("http_status") or 422),
                             detail=job.get("detail") or {
