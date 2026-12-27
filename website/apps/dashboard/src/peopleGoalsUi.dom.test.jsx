@@ -792,7 +792,20 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
   })
 
   test('inline owner picker in the Goal Mind Map offers people already owning goals', async () => {
-    const { fetchMock } = makeBaseFetch()
+    const empty = { items: [], total: 0, limit: 5, offset: 0, has_more: false }
+    const { fetchMock, writes } = makeBaseFetch({
+      onGoalWork: (s) => {
+        const parsed = new URL(s, 'http://localhost')
+        const gid = decodeURIComponent(parsed.pathname.split('/').slice(-2)[0] || '')
+        return jsonResponse({
+          goal_id: gid,
+          goal: { id: gid, title: gid === 'g-2' ? 'Orphan Goal' : 'Reliability 2027', kind_label: 'Goal', status: 'active' },
+          owners: gid === 'g-1' ? [{ id: 'p-alice', title: 'Alice', predicate: 'ownedBy' }] : [],
+          open: empty,
+          closed: empty,
+        })
+      },
+    })
     render(
       <MapView
         orgId="org-17152-owner-candidates"
@@ -805,7 +818,20 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     const panel = await screen.findByRole('region', { name: 'Goal work items drill-down' })
     fireEvent.click(within(panel).getAllByRole('button', { name: 'Edit owners' })[0])
     const dlg = within(panel).getByRole('dialog', { name: 'Edit owners' })
-    expect(within(dlg).getByRole('button', { name: /Alice/ })).toBeTruthy()
+    const candidate = within(dlg).getByRole('button', { name: /Alice/ })
+    expect(candidate.className).toContain('sm-owner-candidate-btn')
+    fireEvent.click(candidate)
+    await waitFor(() =>
+      expect(
+        writes.some(
+          (w) =>
+            w.method === 'POST'
+            && w.url.includes('/relations/link')
+            && w.body?.from_id === 'g-2'
+            && w.body?.to_id === 'p-alice',
+        ),
+      ).toBe(true),
+    )
   })
 
   test('R2 fixes & coverage: focus pickMode disables owned goals, genuine scope change clears person, owner reset, connected 0/0 counts, and same-goal mutationRev race', async () => {
