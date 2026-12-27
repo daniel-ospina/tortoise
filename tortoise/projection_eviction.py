@@ -67,7 +67,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-from .cache_evictor import Candidate, evict_selected
+from .cache_evictor import Candidate, EvictionDeadlineExceeded, evict_selected
 from .read_ledger import KEY_FIELDS, LedgerFold, fold
 
 _logger = logging.getLogger(__name__)
@@ -527,8 +527,166 @@ class ScoredKey:
             "altitude_booster": self.altitude_booster,
             "classified": self.classified,
             "last_read_at": self.last_read_at,
+            "first_written_at": self.first_written_at,
             "read_count": self.read_count,
         }
+
+
+#: #17485 — the ADMISSION (probation) window for a just-created node, in seconds.
+#: ⛔ It is NOT part of the score: ``#13989``'s owner criterion is *"recency of
+#: usage (searched), not recency of creation"*, so ``heat`` stays a function of
+#: the last SERVE and nothing here changes the order. It is the bounded
+#: probation a fresh node gets before it competes on frequency — W-TinyLFU's
+#: ~1 % admission window, S3-FIFO's small queue, SLRU's probation segment — and
+#: it expires: after this many seconds the node is scored purely on usage, like
+#: every other key. `0` disables the window.
+WRITE_GRACE_ENV = "TORTOISE_PROJECTION_WRITE_GRACE_S"
+DEFAULT_WRITE_GRACE_S = 1800.0
+
+
+def write_grace_seconds() -> float:
+    """The configured admission-window length, in seconds (0 disables it)."""
+    return _env_seconds(WRITE_GRACE_ENV, DEFAULT_WRITE_GRACE_S)
+
+
+def in_write_grace(created_at: Any, now: datetime | None = None, *,
+                   grace_s: float = 0.0) -> bool:
+    """Is *created_at* inside the bounded admission window?
+
+    A missing or unparseable stamp is NOT in grace (fail-safe to the pre-#17485
+    behaviour). A stamp at most one window in the future is clock skew and reads
+    as just-created; a further-future stamp is NOT in grace, so the window can
+    never be turned into a permanent pin.
+    """
+    if grace_s is None or grace_s <= 0:
+        return False
+    when = _parse_stamp(created_at)
+    if when is None:
+        return False
+    reference = now or datetime.now(UTC)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=UTC)
+    age_s = (reference - when).total_seconds()
+    if age_s < 0:
+        # Clock skew (or a caller-supplied future stamp) is tolerated only up to
+        # one window: a far-future `createdAt` must NOT make a node permanently
+        # un-evictable — that would be a pin declaration without a declaration
+        # (#14012 owns pins).
+        return (-age_s) < grace_s
+    return age_s < grace_s
+
+
+#: #17485 — THE CACHE'S OWN ADMISSION WINDOW: the keys written through this
+#: process inside the grace window. ⛔ It is a SERVER-OWNED record, never a node
+#: property: `createdAt`/`ingestedAt` are caller-writable through the update
+#: doors, so a node stamp could be refreshed every window and the node pinned for
+#: ever. Bounded in size and pruned by age (window-local cache state, the same
+#: notion W-TinyLFU's admission window keeps).
+_ADMISSION_LOCK = threading.Lock()
+_ADMISSION_RECENT: dict[tuple[str, str], float] = {}
+ADMISSION_MAX_KEYS = 50_000
+
+
+def note_recent_write(label: Any, key: Any) -> None:
+    """Admit *key* of *label* to the write-admission window (first write only).
+
+    A re-touch of a key already known does NOT extend its admission clock: the
+    window is the CREATION probation (#17485), so re-mentioning an aged node
+    (a capture, an indexer, a re-registration) cannot keep it un-evictable.
+    """
+    if not isinstance(key, str) or not key:
+        return
+    family = _family(label)
+    if not family:
+        return
+    now = time.monotonic()
+    with _ADMISSION_LOCK:
+        existing = _ADMISSION_RECENT.get((family, key))
+        if existing is not None and (now - existing) < max(
+                write_grace_seconds(), 1.0):
+            # Still inside its window: a re-touch does not extend the clock.
+            return
+        if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
+            # Drop entries that are already outside the configured window, then
+            # the OLDEST down to 90% — never `clear()`, which under a write burst
+            # would wipe keys admitted milliseconds ago and make the active
+            # session evictable (the #17485 defect the window exists to stop).
+            cutoff = now - max(write_grace_seconds(), 1.0)
+            for stale in [k for k, t in _ADMISSION_RECENT.items()
+                          if t < cutoff]:
+                _ADMISSION_RECENT.pop(stale, None)
+            if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
+                target = int(ADMISSION_MAX_KEYS * 0.9) or 1
+                oldest = sorted(_ADMISSION_RECENT, key=_ADMISSION_RECENT.get)
+                for stale in oldest[:len(_ADMISSION_RECENT) - target]:
+                    _ADMISSION_RECENT.pop(stale, None)
+        _ADMISSION_RECENT[(family, key)] = now
+
+
+#: creation event type -> (eviction label family, key extractor name)
+_CREATION_EVENT_LABELS: Mapping[str, tuple[str, str]] = {
+    "PointAdded": ("Point", "id"),
+    "OperatorAdded": ("Point", "id"),
+    # ⛔ ObjectRegistered / SubjectAdded are NOT here: the SDK re-emits them on a
+    # re-mention of an existing entity, so admission for those labels is emitted
+    # by the write door only when `resolve_or_mint` actually MINTED (see
+    # `create_entity`), never on a touch.
+    "EventRecorded": ("Event", "id"),
+    "SourceCreated": ("Source", "id"),
+    "DocumentCreated": ("Source", "id"),
+}
+
+
+def note_event_write(event: Mapping[str, Any]) -> None:
+    """Feed the admission window from a folded creation event (#17485).
+
+    Called from the projection's write funnel, so the window is server-owned:
+    no node property and no caller payload can extend it.
+    """
+    if not isinstance(event, Mapping):
+        return
+    mapped = _CREATION_EVENT_LABELS.get(str(event.get("type") or ""))
+    if mapped is None:
+        return
+    label, how = mapped
+    point = event.get("point")
+    key: Any = None
+    if isinstance(point, Mapping):
+        key = point.get("id") or (point.get("url") if how == "url" else None)
+    if not key:
+        key = event.get("id") or event.get("eventId")
+    if not key and how == "url":
+        key = event.get("url")
+    if isinstance(key, str) and key:
+        note_recent_write(label, key)
+
+
+def recent_write_keys(window_s: float, *, now: float | None = None) -> set[
+        tuple[str, str]]:
+    """The ``(family, key)`` pairs inside the admission window right now."""
+    if window_s is None or window_s <= 0:
+        return set()
+    reference = time.monotonic() if now is None else float(now)
+    cutoff = reference - float(window_s)
+    with _ADMISSION_LOCK:
+        # Expired entries are FORGOTTEN here, so a node that is evicted and
+        # later re-created (same stable identity) can be admitted again.
+        for key in [k for k, t in _ADMISSION_RECENT.items() if t < cutoff]:
+            _ADMISSION_RECENT.pop(key, None)
+        return set(_ADMISSION_RECENT)
+
+
+def reset_write_admission_for_tests() -> None:
+    """Clear the admission window (tests only)."""
+    with _ADMISSION_LOCK:
+        _ADMISSION_RECENT.clear()
+
+
+def backdate_write_admission_for_tests(seconds: float) -> None:
+    """Age every admission entry by *seconds* (tests only)."""
+    with _ADMISSION_LOCK:
+        for _key in _ADMISSION_RECENT:
+            _ADMISSION_RECENT[_key] -= float(seconds)
 
 
 def rank(folded: LedgerFold, *, now: datetime | None = None,
@@ -602,13 +760,21 @@ Protected = Callable[[ScoredKey], bool]
 def select(ranked: Sequence[ScoredKey], *, batch: int,
            protected: Protected | None = None,
            attempted: Iterable[tuple[str, str]] = (),
-           hot_floor: float = 0.0) -> list[ScoredKey]:
+           hot_floor: float = 0.0,
+           write_grace_s: float = 0.0,
+           now: datetime | None = None) -> list[ScoredKey]:
     """The next ``batch`` candidates from a ranked list — cold-first.
 
     ⛔ ``hot_floor`` IS THE "NEVER EVICT WHAT THE WORKING SET NEEDS" GATE, and it
     is the reason this function is not a slice. A key whose heat is GREATER than
     the floor is still being searched, so it is not a candidate however the
     ranking came out; it stays resident and the loop takes the next one.
+
+    ⛔ ``write_grace_s`` IS THE ADMISSION WINDOW (#17485), not a ranking input: a
+    key created inside the last ``write_grace_s`` seconds is held for that long so
+    a node written in the active session is not evicted before anything has had a
+    chance to read it. It does not alter the order among eligible keys, and it
+    expires — see :func:`in_write_grace`.
 
     ⚠️ ``0.0`` — the default — means what it says and it is worth spelling out,
     because the natural reading is the opposite: every key that has EVER been
@@ -628,6 +794,10 @@ def select(ranked: Sequence[ScoredKey], *, batch: int,
             continue
         if item.heat > hot_floor:
             # Still in the working set. Not a candidate; not an error.
+            continue
+        if write_grace_s > 0 and in_write_grace(
+                item.first_written_at, now, grace_s=write_grace_s):
+            # Just created — inside the bounded admission window.
             continue
         if protected is not None and protected(item):
             continue
@@ -651,6 +821,11 @@ class MakeRoomReport:
     examined: int = 0
     considered: int = 0
     skipped_unclassified: int = 0
+    #: #17485 — ranked keys held by the bounded write-admission window.
+    grace_held: int = 0
+    #: #17485 — candidates the selector chose in this pass (0 = none outside
+    #: the window, which is the only case the scan cursor may skip the page).
+    selected: int = 0
     passes: int = 0
     compacted_fulltext_labels: list[str] = field(default_factory=list)
     reason: str | None = None
@@ -678,6 +853,8 @@ class MakeRoomReport:
             "removed": self.removed,
             "considered": self.considered,
             "skipped_unclassified": self.skipped_unclassified,
+            "grace_held": self.grace_held,
+            "selected": self.selected,
             "passes": self.passes,
             "compacted_fulltext_labels": list(self.compacted_fulltext_labels),
             "reason": self.reason,
@@ -1281,6 +1458,7 @@ def make_room(
     batch: int = DEFAULT_BATCH,
     max_passes: int = DEFAULT_PASSES,
     hot_floor: float = 0.0,
+    write_grace_s: float = 0.0,
     key_prop: str | None = None,
     time_budget_s: float | None = None,
     before_delete: Callable[[], None] | None = None,
@@ -1380,6 +1558,15 @@ def make_room(
     #: comment claimed the selector declined them, which it never did (review P2).
     report.skipped_unclassified = sum(
         1 for c in ranked_keys if not c.classified and c.heat > hot_floor)
+    # #17485: the admission window is applied by `select` (below) and counted
+    # here so a pass that found only just-created keys says so instead of
+    # blaming the pass bound.
+    grace_now = now or datetime.now(UTC)
+    report.grace_held = (
+        sum(1 for c in ranked_keys
+            if c.heat <= hot_floor
+            and in_write_grace(c.first_written_at, grace_now, grace_s=write_grace_s))
+        if write_grace_s > 0 else 0)
 
     attempted: set[tuple[str, str]] = set()
     prev_mb = report.before_mb
@@ -1405,14 +1592,21 @@ def make_room(
                     f"{pass_no - 1} pass(es); {report.removed} node(s) removed")
                 break
             chosen = select(ranked_keys, batch=batch, protected=protected,
-                            attempted=attempted, hot_floor=hot_floor)
+                            attempted=attempted, hot_floor=hot_floor,
+                            write_grace_s=write_grace_s, now=grace_now)
             if not chosen:
-                report.reason = (
-                    "no evictable candidates left: every remaining key is in the "
-                    "working set, already attempted, or pinned"
-                )
+                if report.grace_held:
+                    report.reason = (
+                        f"no evictable candidates outside the "
+                        f"{write_grace_s:g}s write-admission window "
+                        f"({report.grace_held} just-created key(s) held)")
+                else:
+                    report.reason = (
+                        "no evictable candidates left: every remaining key is in the "
+                        "working set, already attempted, or pinned")
                 break
             report.passes = pass_no
+            report.selected += len(chosen)
             # Each statement binds a single property, n.{key_prop} = r.key.
             # The executor's contract stays one key property per call; the caller
             # supplies it per label.
@@ -1437,7 +1631,8 @@ def make_room(
                     if callable(prefetch_fn):
                         if (deletion_deadline is not None
                                 and time.monotonic() >= deletion_deadline):
-                            raise TimeoutError("projection eviction deadline expired")
+                            raise EvictionDeadlineExceeded(
+                                "projection eviction deadline expired")
                         verdicts = prefetch_fn(batch_candidates)
                         servable_pairs = [
                             (item, cand)
@@ -1612,6 +1807,28 @@ def make_room(
         report.reason = f"partial residency could not be verified ({exc})"
         report.errors.append(report.reason)
         _logger.warning("projection eviction: %s", report.reason)
+    except EvictionDeadlineExceeded:
+        # ⛔ #17485 — A SPENT DEADLINE IS A REPORT, NOT AN UNHANDLED RAISE. The
+        # executor raises `EvictionDeadlineExceeded` (a `TimeoutError` subclass)
+        # when `deletion_deadline` passes (`cache_evictor.evict_selected`, and the
+        # prefetch check above) — and ONLY that class is caught here, so a
+        # backend `TimeoutError` from a probe or a measurement is not misreported
+        # as budget exhaustion. Letting
+        # it escape discarded the whole report — including the deletions ALREADY
+        # issued in this pass — and skipped `request_refresh()`, so the gate kept
+        # its over-stop reading and denied the write anyway.
+        report.reason = (
+            f"wall-time budget exhausted mid-pass ({report.removed} node(s) "
+            "removed before the deadline)")
+        report.errors.append(report.reason)
+        if not dry_run:
+            if request_refresh is not None and (report.removed or unverified_delete):
+                request_refresh()
+            try:
+                current = measure()
+                after_ok = bool(getattr(current, "ok", False))
+            except Exception:
+                after_ok = False
 
     #: ⛔ A FAILED RE-READ YIELDS NO FIGURE (see ``after_ok``): a broken instrument
     #: must not be able to report "freed N MB" and have a door act on it.
@@ -1821,7 +2038,7 @@ def _scan_label(
     deadline: float | None = None,
     chunk_size: int = SCAN_PAGE_CHUNK,
 ) -> tuple[list[tuple[str, tuple[Any, ...]]], int, bool]:
-    """A BOUNDED read of resident keys + kind candidates for ONE graph label.
+    """A BOUNDED read of resident keys + kind candidates for ONE label.
 
     ⛔ ``label`` is the graph's REAL label; ``key_prop_for`` resolves the label's
     own identity property, because reading one property and deleting on another
@@ -1904,7 +2121,7 @@ def _scan_label(
             if isinstance(item, (list, tuple)):
                 value = item[0] if item else None
                 # Candidate list: genreConceptId, documentKind, kindConceptId, raw.
-                raw_kinds = tuple(item[1:]) if len(item) > 1 else ()
+                raw_kinds = tuple(item[1:5]) if len(item) > 1 else ()
             else:
                 value = item
                 legacy = (
@@ -1960,6 +2177,7 @@ def rank_from_usage_signal(
     scan_deadline: float | None = None,
     scan_offsets: dict[str, int] | None = None,
     registry: Any = None,
+    write_grace_s: float = 0.0,
 ) -> list[ScoredKey]:
     """Rank the RESIDENT keys of *graph* by the sanctioned usage signal.
 
@@ -2066,6 +2284,11 @@ def rank_from_usage_signal(
     scored: list[ScoredKey] = []
     remaining = int(scan_limit)
     offsets = {} if scan_offsets is None else scan_offsets.copy()
+    # #17485 — the admission window comes from the server-owned registry, never
+    # from a node property (which the update doors let a caller rewrite).
+    grace_pairs = recent_write_keys(write_grace_s)
+    grace_stamp = ((now or datetime.now(UTC)).isoformat()
+                   if grace_pairs else None)
     altitude_registry = registry
     altitude_registry_resolved = registry is not None
     scan_stop = scan_deadline if scan_deadline is not None else deadline
@@ -2143,6 +2366,10 @@ def rank_from_usage_signal(
                     # is the ranking contract's (a recency stamp), not a claim
                     # about which artifact produced it.
                     last_read_at=last,
+                    # #17485: in the server-owned admission window -> a fresh
+                    # stamp, so `in_write_grace` holds it. Never the score.
+                    first_written_at=(grace_stamp
+                                      if (family, key) in grace_pairs else None),
                     read_count=int(getattr(entry, "serve_count", 0) or 0),
                 ))
             if expired:
@@ -3180,7 +3407,7 @@ def _run_production_pass(
         ranked = rank_from_usage_signal(
             handle, usage, tenant=org_id, scan_limit=5000 // len(names),
             deadline=rank_deadline, scan_deadline=scan_deadline,
-            scan_offsets=next_pages)
+            scan_offsets=next_pages, write_grace_s=write_grace_seconds())
         if not ranked:
             # A successful page may contain only malformed keys. A refused
             # ranking or a failed scan publishes no new offsets.
@@ -3233,6 +3460,10 @@ def _run_production_pass(
                     record_probe=probe.read, before_delete=probe.verify,
                     deletion_deadline=deadline, pinned=pins.gate(), request_refresh=request_refresh,
                     ranked=cold[offset:], tenant=org_id, hot_floor=PRODUCTION_HOT_FLOOR,
+                    # #17485: a node written in the active session is held for
+                    # the bounded admission window instead of leaving seconds
+                    # after it was created.
+                    write_grace_s=write_grace_seconds(),
                     max_passes=passes, time_budget_s=max(0.0, deadline - time.monotonic()),
                     dry_run=False)
             finally:
@@ -3248,11 +3479,19 @@ def _run_production_pass(
             # because the scan positions may have shifted.
             _NEXT_CANDIDATE.pop(key, None)
             if not report.removed:
-                end = offset + report.examined
-                if end < len(cold):
-                    _NEXT_CANDIDATE[key] = (end, pages)
-                elif any(next_pages.values()):
-                    _NEXT_CANDIDATE[key] = (0, next_pages)
+                if report.grace_held and not report.selected:
+                    # #17485 — every cold candidate in this scan window is inside
+                    # the write-admission window. Advance the resident-scan cursor
+                    # so an aged cold key on a later page stays reachable instead
+                    # of the grace pinning the drain for its whole window.
+                    if any(next_pages.values()):
+                        _NEXT_CANDIDATE[key] = (0, next_pages)
+                else:
+                    end = offset + report.examined
+                    if end < len(cold):
+                        _NEXT_CANDIDATE[key] = (end, pages)
+                    elif any(next_pages.values()):
+                        _NEXT_CANDIDATE[key] = (0, next_pages)
             if report.after_mb <= target and sizes[name] >= excess:
                 return
         finally:

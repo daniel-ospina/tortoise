@@ -258,6 +258,16 @@ DEFAULT_MAX_PASSES = 10
 _BARE_SAFE = r"[A-Za-z_][A-Za-z0-9_]*"
 
 
+class EvictionDeadlineExceeded(TimeoutError):
+    """The eviction pass exhausted its wall-time budget (#17485).
+
+    A subclass of ``TimeoutError`` so existing catchers keep working, while the
+    policy (`projection_eviction.make_room`) can catch ONLY this — a backend
+    ``TimeoutError`` from a probe or a measurement is a different failure and
+    must not be misreported as budget exhaustion.
+    """
+
+
 class EvictionConfigError(RuntimeError):
     """A configuration value cannot be honoured — a REFUSAL, never a default.
 
@@ -1840,7 +1850,7 @@ def evict_selected(
 
     def check_time() -> None:
         if deadline is not None and time.monotonic() >= deadline:
-            raise TimeoutError("projection eviction deadline expired")
+            raise EvictionDeadlineExceeded("projection eviction deadline expired")
 
     # Leave time for the lock check and mutation. With remote I/O a full
     # batch can otherwise time out on every attempt without committing a

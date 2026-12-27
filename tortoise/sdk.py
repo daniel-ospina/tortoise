@@ -4407,6 +4407,8 @@ def _write_capture_turns(
             what="capture turn batch write",
         ).result_set
         stored = {r[0]: (r[1], r[2], r[3]) for r in (_rows or [])}
+        for _row in turn_rows:
+            _note_written("Point", _row.get("id"))  # #17485
         if on_turn_persisted is not None:
             _existing = existing_turn_ids or frozenset()
             for _i, _row in enumerate(turn_rows):
@@ -5020,6 +5022,8 @@ def _write_capture_turns(
             # graph-held lane emits, carrying the values the write LEFT.
             _left = {_r[0]: (_r[1], _r[2], _r[3])
                      for _r in (_fallback_rows or [])}
+            for _r in (_fallback_rows or []):
+                _note_written("Point", _r[0])  # #17485 — raw-Cypher mint
             if on_turn_persisted is not None:
                 _existing = existing_turn_ids or frozenset()
                 for _i in _unrecorded:
@@ -9955,6 +9959,14 @@ _RESERVED_RECORDING_PROPS = frozenset(
     {"recorded_by", "recordedBy", "recording_context"})
 _RESERVED_ACTOR_PROPS = _RESERVED_ACTOR_PROPS | _RESERVED_RECORDING_PROPS
 
+#: #17485 — the SERVER-OWNED cache-fold disclosure reply namespace. A tenant prop
+#: using one of these names is STRIPPED AND IGNORED at props intake (the same
+#: posture as the reserved actor keys): on a flat reply the node IS the reply,
+#: so a tenant `cache_fold_denied=True` / `residency="record-only"` would
+#: masquerade as the cache verdict, and `residency` is also the read marker.
+_CACHE_FOLD_DISCLOSURE_KEYS = ("residency", "cache_fold_denied", "used_mb",
+                               "limit_mb", "cache_fold")
+
 
 from tortoise.record_projection import (  # noqa: E402
     _SESSION_COORDINATE_KEYS as _NARRATIVE_SESSION_COORDINATE_KEYS,
@@ -10536,6 +10548,12 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
         _logger.warning(
             "ignoring client-supplied %r on tenant props", _reserved)
         props.pop(_reserved_key)
+    for _fold_key in _keys_matching_names(props, _CACHE_FOLD_DISCLOSURE_KEYS):
+        _fold_name = _matching_name(_fold_key, _CACHE_FOLD_DISCLOSURE_KEYS)
+        _logger.warning(
+            "ignoring client-supplied %r on tenant props "
+            "(server-owned cache-fold disclosure name, #17485)", _fold_name)
+        props.pop(_fold_key)
     # #2296 review: an `_emit_event`-owned name must never survive as a caller
     # prop. Python binds a `**props` key to a named parameter (or an explicit
     # keyword) AT THE CALL, so every door that splats caller props into
@@ -15330,6 +15348,158 @@ def _published_cache_fold_denial():
     return cache_fold_denial()
 
 
+#: Nesting depth of the SDK write in flight (#17485). A COMPOSITE door
+#: (`write_question`, `record_decision`, the human-approval and checkpoint
+#: doors) orchestrates several nested writes and returns its own summary, so the
+#: nested doors must neither CLEAR a skip marker recorded earlier in the same
+#: call nor consume it before the outer door builds its reply.
+_FOLD_WRITE_DEPTH: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "tortoise_fold_write_depth", default=0)
+
+
+def _clear_cache_fold_skipped() -> None:
+    """Drop any unconsumed fold-skip marker at a door's entry (#17485).
+
+    Called by every door that DISCLOSES, so a skip recorded by a different door
+    (or a raise before that door built its reply) cannot be reported as if THIS
+    write had been denied. A NESTED call inside a composite write is a no-op —
+    the marker belongs to the outer door's reply.
+    """
+    if _FOLD_WRITE_DEPTH.get() > 0:
+        return
+    try:
+        from .allowance_gate import clear_cache_fold_skipped
+    except Exception:  # noqa: BLE001, RUF100 — a gate import must never fail a write
+        return
+    clear_cache_fold_skipped()
+
+
+def _cache_fold_disclosing(fn):
+    """Merge a fold-skip disclosure into a dict-returning write door (#17485).
+
+    Decorator form so a door's many exit paths do not each need the merge. The
+    OUTERMOST decorated call clears the marker at entry (a nested call leaves
+    the marker for the outer reply) and each call reads it non-consumingly.
+    """
+
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        outer = _FOLD_WRITE_DEPTH.get() == 0
+        token = _FOLD_WRITE_DEPTH.set(_FOLD_WRITE_DEPTH.get() + 1)
+        try:
+            if outer:
+                try:
+                    from .allowance_gate import clear_cache_fold_skipped
+                except Exception:  # noqa: BLE001, RUF100 — never fail a write
+                    clear_cache_fold_skipped = None  # type: ignore[assignment]
+                if clear_cache_fold_skipped is not None:
+                    clear_cache_fold_skipped()
+            out = fn(*args, **kwargs)
+            # Only the OUTERMOST write merges: a nested door's dict feeds its
+            # parent (and a flat point reply must not carry transient keys).
+            # Merge even when there is no verdict: the helper also strips a
+            # tenant-supplied key from the server-owned disclosure namespace.
+            if outer and isinstance(out, dict):
+                return _merge_cache_fold_disclosure(
+                    out, _cache_fold_disclosure_payload())
+            return out
+        finally:
+            _FOLD_WRITE_DEPTH.reset(token)
+
+    return _wrapped
+
+
+def _cache_fold_outer_write_scoped(fn):
+    """Mark a composite write as the OUTER write for the skip marker (#17485).
+
+    Decorator form so the door's body is not re-indented. While the outer write
+    runs, nested disclosing doors neither clear the marker (which would erase a
+    sibling's skip) nor consume it (which would hide it from the outer reply);
+    the outer door reads it at its return, and the NEXT outer door clears it at
+    its entry.
+    """
+
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        outer = _FOLD_WRITE_DEPTH.get() == 0
+        token = _FOLD_WRITE_DEPTH.set(_FOLD_WRITE_DEPTH.get() + 1)
+        try:
+            if outer:
+                try:
+                    from .allowance_gate import clear_cache_fold_skipped
+                except Exception:  # noqa: BLE001, RUF100 — never fail a write
+                    clear_cache_fold_skipped = None  # type: ignore[assignment]
+                if clear_cache_fold_skipped is not None:
+                    clear_cache_fold_skipped()
+            return fn(*args, **kwargs)
+        finally:
+            _FOLD_WRITE_DEPTH.reset(token)
+
+    return _wrapped
+
+
+def _merge_cache_fold_disclosure(out: dict, disclosure: dict) -> dict:
+    """Merge the fold-skip *disclosure* into *out* — the VERDICT always wins.
+
+    The disclosure namespace is SERVER-OWNED (#17485): a tenant copy of a
+    disclosure key on the reply's top level is stripped before the server
+    verdict (when one exists) is applied. That keeps a folded write from
+    masquerading as record-only on a flat reply (where the node IS the reply);
+    container replies keep tenant properties on their nested `node`, untouched.
+    """
+    _drop = {id(k) for k in _keys_matching_names(out, _CACHE_FOLD_DISCLOSURE_KEYS)}
+    cleaned = {k: v for k, v in out.items() if id(k) not in _drop}
+    if not disclosure:
+        return cleaned
+    return {**cleaned, **disclosure}
+
+
+def _note_written(label: str, key: object) -> None:
+    """Feed the cache's ADMISSION WINDOW (#17485) — never fails a write.
+
+    The registration is server-owned (kept by `projection_eviction`), so it
+    cannot be extended by a caller-editable node property.
+    """
+    try:
+        from .projection_eviction import note_recent_write
+    except Exception:  # noqa: BLE001, RUF100
+        return
+    try:
+        note_recent_write(label, key)
+    except Exception:  # noqa: BLE001, RUF100
+        return
+
+
+def _cache_fold_disclosure_payload() -> dict:
+    """#17485 — LOUD residency disclosure for a write whose cache fold was SKIPPED.
+
+    Answers ``{}`` for every write whose fold ran, so the keys appear ONLY when a
+    ``CacheFoldDenial`` actually kept this write out of FalkorDB. Without them a
+    record-only node returned a reply byte-identical to a resident one, and the
+    next ``tortoise_choices`` / ``tortoise_explore_connections`` call failed with
+    ``member unresolved`` / ``{}`` and no hint why.
+    """
+    try:
+        from .allowance_gate import cache_fold_skipped_denial
+    except Exception:  # noqa: BLE001, RUF100 — never fail a committed write
+        return {}
+    denial = cache_fold_skipped_denial()
+    if denial is None:
+        return {}
+    # NON-consuming (#17485): a composite door's nested writes and the outer
+    # door (and the MCP `_quota_gated` seam after it) all read the same marker.
+    # It is cleared at the next write boundary (door entry / gate publish).
+    return {
+        "residency": "record-only",
+        "cache_fold_denied": True,
+        "used_mb": (int(denial.used) if float(denial.used).is_integer()
+                    else denial.used),
+        "limit_mb": (int(denial.limit) if float(denial.limit).is_integer()
+                     else denial.limit),
+        "cache_fold": denial.as_dict(),
+    }
+
+
 def _has_pending_cache_fold_denial() -> bool:
     """Return True when a CacheFoldDenial is active or pending, without consuming it (#16385)."""
     try:
@@ -15357,12 +15527,16 @@ def _discard_published_cache_fold_denial() -> None:
     discard_published_cache_fold_denial()
 
 
-def _cache_fold_denial_scope():
+_UNSET_DENIAL_SCOPE = object()
+
+
+def _cache_fold_denial_scope(denial=_UNSET_DENIAL_SCOPE):
     """Return a multi-step door's :func:`allowance_gate.cache_fold_denial_scope` (#16385).
 
     Guarded against import failure for the same reason as
     :func:`_published_cache_fold_denial`: an unimportable gate module must never
-    block a write.
+    block a write. Pass *denial* explicitly to re-bind a verdict this door already
+    consumed (#17485, the point/diary relay inside `create_entity`).
     """
     import contextlib
 
@@ -15370,7 +15544,9 @@ def _cache_fold_denial_scope():
         from .allowance_gate import cache_fold_denial_scope
     except Exception:  # noqa: BLE001, RUF100
         return contextlib.nullcontext(None)
-    return cache_fold_denial_scope()
+    if denial is _UNSET_DENIAL_SCOPE:
+        return cache_fold_denial_scope()
+    return cache_fold_denial_scope(denial)
 
 
 def _cache_fold_denial_scoped(fn):
@@ -20912,13 +21088,27 @@ class TortoiseSDK:
                 ) from exc
             return False, None, FALLBACK_RECORD_UNAVAILABLE
 
-    def _mark_cache_skipped_write(self) -> None:
-        """Durably mark that this journal holds writes skipped from FalkorDB (#16385)."""
+    def _mark_cache_skipped_write(self, *, skipped: bool = True) -> None:
+        """Durably mark that this journal holds writes skipped from FalkorDB (#16385).
+
+        ``skipped=False`` records the journal mark WITHOUT the #17485 disclosure —
+        for the one arm (`update_point`'s promote) whose record-first verdict is
+        consumed while its cache write deliberately rides through, so a caller is
+        not told `record-only` about a node that was written.
+        """
         log = self._get_event_log() if getattr(self, "_event_log_path", None) else None
         if log is not None:
             log.mark_cache_skipped()
         else:
             self._cache_skipped_writes = True
+        if not skipped:
+            return
+        # #17485 — remember the verdict for THIS write so the door can disclose it.
+        try:
+            from .allowance_gate import note_cache_fold_skipped
+        except Exception:  # noqa: BLE001, RUF100 — an unimportable gate must not fail a committed write
+            return
+        note_cache_fold_skipped()
 
     def _has_unprojected_jsonl_writes(self) -> bool:
         """Return True iff local JSONL may hold writes not yet folded into FalkorDB (#16385)."""
@@ -24984,6 +25174,7 @@ class TortoiseSDK:
             proj.g.query(statement, params=query_params)
         if not _notified and _on_committed is not None:
             _on_committed()
+        _note_written("Event", event_id)  # #17485 — raw-Cypher mint
         return True
 
     def _journal_event_raw_write(self, event_id: str, props: dict, *,
@@ -25088,6 +25279,7 @@ class TortoiseSDK:
         self._refuse_unapproved_kinds_in_record(built, graph)
         return self._journal_entity_event(built)
 
+    @_cache_fold_outer_write_scoped
     def _create_point(self, kind: str, content: str, *, is_episodic: bool | None = None,
                       credibility: str | int | float | None = None,
                       claim_class: str | None = None,
@@ -26452,6 +26644,14 @@ class TortoiseSDK:
                     # `enforce_allowances`' own `except BaseException` arm exists to
                     # close.
                     _discard_published_cache_fold_denial()
+                # #17485 — the revision's own disclosure is transient and must
+                # not ride into the point dict (nor overwrite a tenant prop named
+                # like a disclosure key); the container and the MCP seam attach
+                # it from `_cache_fold_disclosure_payload()` at the top level.
+                # `_create_point` holds the outer-write scope, so the nested
+                # `_update_point` does not merge its transient disclosure keys
+                # into `_revision_applied` — the container discloses at top level
+                # and a tenant prop (even one valued like a disclosure) stays.
                 return _with_end_receipt(
                     {**self._get_point(pid), **_revision_applied,
                      **_dedup_fields,
@@ -27359,7 +27559,9 @@ class TortoiseSDK:
                 _extra["source_change_notices"] = _source_change_notices
             if _repaired_from_record:
                 _extra["folded_into"] = pid
+            _note_written("Point", pid)
             return _with_end_receipt({**_snapshot, **_extra}, _end_receipt)
+        _note_written("Point", pid)
         return _with_end_receipt(_snapshot, _end_receipt)
     # ── Resolution helper (Issue #52) ──
 
@@ -32369,14 +32571,20 @@ class TortoiseSDK:
                 "link_entities: from_id and to_id are required — the two nodes "
                 "to connect, by their graph ids (the id a write returned). "
                 "Resubmit with both.")
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         with _cache_fold_denial_scope() as _link_denial:
-            return self._link_entities_body(
+            _out = self._link_entities_body(
                 relation, from_id, to_id,
                 operator=operator, direction=direction,
                 confidence=confidence, weight=weight, label=label,
                 batch_id=batch_id, entity_label=entity_label,
                 source_kind=source_kind, promote_source=promote_source,
                 _cache_denial=_link_denial)
+        # #17485 — disclose a record-only edge instead of a plain success.
+        _disclosure = _cache_fold_disclosure_payload()
+        if _disclosure and isinstance(_out, dict):
+            return _merge_cache_fold_disclosure(_out, _disclosure)
+        return _out
 
     def _link_entities_body(self, relation: str, from_id: str, to_id: str, *,
                             operator: bool | None = None,
@@ -32965,6 +33173,7 @@ class TortoiseSDK:
         return _res
 
     @_embed_seam.mark_interactive_write
+    @_cache_fold_disclosing
     def update_knowledge(self, id: str, *, valid_until: str | None = None,
                          invalid_at: str | None = None,
                          corrected_by_id: str | None = None,
@@ -33224,6 +33433,8 @@ class TortoiseSDK:
             maintenance=maintenance,
         )
 
+    @_cache_fold_denial_scoped
+    @_cache_fold_disclosing
     def bulk_retract_knowledge(
         self,
         ids: Sequence[str],
@@ -33271,6 +33482,7 @@ class TortoiseSDK:
     @_declares_apply_first_write_lane("update_point")
     @derived_embedding.one_encode_scope
     @_cache_fold_denial_scoped
+    @_cache_fold_disclosing
     def _update_point(self, id: str, *, is_episodic: bool | None = None, **props) -> dict:
         """Update properties on an existing Point. Returns updated point dict.
 
@@ -34250,7 +34462,8 @@ class TortoiseSDK:
         # does not bind for it.
         if _cache_fold_denial is not None:
             if _promote_arm:
-                self._mark_cache_skipped_write()
+                # No disclosure: the cache write rides through on this arm.
+                self._mark_cache_skipped_write(skipped=False)
                 _logger.warning(
                     "update_point: the DERIVED cache DECLINED %s (#13829) — %s. "
                     "The status arm is APPLY-FIRST (#8830), so its cache write "
@@ -35544,6 +35757,7 @@ class TortoiseSDK:
                 ) from None
 
     @_declares_live_write_lane("invalidate_point")
+    @_cache_fold_disclosing
     def _invalidate_point(self, id: str, corrected_by_id: str,
                          *, valid_to_precision: str | None = None,
                          valid_to: str | None = None) -> dict:
@@ -35729,6 +35943,7 @@ class TortoiseSDK:
     # Point arm, and the OLD node's label picks the family arm otherwise.
     # Legacy methods remain the implementations.
 
+    @_cache_fold_disclosing
     def supersede_knowledge(self, old_id: str, new_id: str,
                             transfer_edges: bool | None = None, *,
                             valid_from: str | None = None,
@@ -36357,6 +36572,7 @@ class TortoiseSDK:
         return out
 
     @_declares_live_write_lane("supersede_point")
+    @_cache_fold_disclosing
     def _supersede_point(self, old_id: str, new_id: str,
                         *, valid_from: str | None = None,
                         valid_to_precision: str | None = None,
@@ -38199,6 +38415,7 @@ class TortoiseSDK:
         return out
 
     @_declares_live_write_lane("retract_point")
+    @_cache_fold_disclosing
     def _retract_point(self, id: str, *, valid_to: str | None = None) -> dict:
         """Tombstone-retract a Point: status='retracted' (point stays in graph).
 
@@ -40036,6 +40253,7 @@ class TortoiseSDK:
         the existence probe below for why this door does not copy
         ``create_direct_edge``'s refusal.
         """
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         # #4937 (F1 ruling on #2552, 2026-09-23): MITIGATES is NOT an operator
         # kind — a mitigation modulates the operator bridge it attacks
         # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point),
@@ -40750,9 +40968,15 @@ class TortoiseSDK:
         # coalesce) is overridden by the explicit status." So the door, not the
         # replay, was the omission.
         _op_status = "live" if promote_source else "draft"
+        # #17485 — the operator's own create stamp. Without it the live CREATE
+        # wrote an operator with no `createdAt` at all, so the projection-eviction
+        # admission window could not hold a just-created coupling operator (the
+        # newest thing in the graph) and it left FIRST. Carried in `_intended` so
+        # the journal snapshot and the replay fold write the same stamp.
+        _op_created_at = _now_iso()
         extra_props = []
         params = {"id": pid, "op": op_type, "direction": direction,
-                  "dbasis": direction_basis}
+                  "dbasis": direction_basis, "ca": _op_created_at}
         # #7852 W1: the basis the chain used is recorded on the node, beside the
         # direction it produced — so "why is this direction what it is" is a
         # property of the write, not a re-derivation. Replay parity is carried by
@@ -40766,6 +40990,7 @@ class TortoiseSDK:
             params["sem"] = _persisted_semantics
         extra_props.append("status:$st")
         params["st"] = _op_status
+        extra_props.append("createdAt:$ca")
         props_clause = ", " + ", ".join(extra_props) if extra_props else ""
 
         # #16385 — RECORD-FIRST (`_emit_event` commits BEFORE any FalkorDB write).
@@ -40779,6 +41004,7 @@ class TortoiseSDK:
             "direction": direction,
             "direction_basis": direction_basis,
             "status": _op_status,
+            "createdAt": _op_created_at,
         }
         if label:
             _intended["label"] = label
@@ -40833,7 +41059,8 @@ class TortoiseSDK:
                 "The record holds OperatorAdded; FalkorDB fold, promote_source, "
                 "_mark_dirty and invalidate_messages are skipped until replay.",
                 pid, getattr(_cache_denial, "detail", _cache_denial))
-            return result
+            return _merge_cache_fold_disclosure(
+                result, _cache_fold_disclosure_payload())
 
         from tortoise.ep import MECHANISM_REL_TYPES as _MECH_REL_TYPES
         edge_type = _MECH_REL_TYPES.get(op_type, "hasPart")
@@ -40877,6 +41104,7 @@ class TortoiseSDK:
             if _record_committed is True:
                 self._mark_cache_skipped_write()
             raise
+        _note_written("Point", pid)
         # Dreaming (#85): new edges change propagation — mark all inputs dirty.
         if not _skip_mark_dirty:
             self._mark_dirty(inputs)
@@ -40885,15 +41113,18 @@ class TortoiseSDK:
         # (a formerly operator-less claim now has an operator). Drop seeds.
         if not _skip_invalidate:
             self._get_ep().invalidate_messages(inputs)
+        # #17485 — the MCP operator arm (and every list-target `link_entities`
+        # call) lands here, so a record-only operator discloses it too.
+        _disclosure = _cache_fold_disclosure_payload()
         if _skip_readback:
-            return result
+            return _merge_cache_fold_disclosure(result, _disclosure)
         _fetched = self._get_point(pid)
         if _fetched and _fetched.get("id"):
             for _k in ("warnings", "relation_declaration"):
                 if _k in result:
                     _fetched[_k] = result[_k]
-            return _fetched
-        return result
+            return _merge_cache_fold_disclosure(_fetched, _disclosure)
+        return _merge_cache_fold_disclosure(result, _disclosure)
 
     # ── Operator action consolidation (epic #888 W2) ──────────────────
     def adjust_relationship(self, operator_id: str, *,
@@ -40964,6 +41195,7 @@ class TortoiseSDK:
             directness=requested["directness"],
         )
 
+    @_cache_fold_disclosing
     def _annotate_operator(self, id: str, bias: float, precision: float,
                           consistency: float, directness: float) -> dict:
         """Annotate an operator Point with structured epistemic dimensions.
@@ -41048,6 +41280,7 @@ class TortoiseSDK:
                 annotator_bias=bias, annotator_precision=precision,
                 annotator_consistency=consistency, annotator_directness=directness)
 
+    @_cache_fold_disclosing
     def _mitigate_operator(self, id: str, reason: str, strength: float = 0.5,
                           credibility: str | int | float | None = None,
                           *, charge: str | None = None,
@@ -41479,6 +41712,7 @@ class TortoiseSDK:
                     ),
                     what="mitigate_operator CREATE(:Point)",
                 )
+                _note_written("Point", mid)  # #17485 — raw-Cypher mint
                 if _mit_has_kcid:
                     self._graph_write_with_retry(
                         lambda: proj._link_entity_kind_concept(
@@ -49840,6 +50074,7 @@ class TortoiseSDK:
                 _union(cowner, ref)
         return {ref: _find(ref) for ref in list(parent)}
 
+    @_cache_fold_disclosing
     def write_knowledge_batch(self, bundle: dict, granularity: str = "bulk", *,
                               promotion_policy: str = "gated") -> dict:
         """Write many interconnected things in ONE call — approved row 13.
@@ -49861,6 +50096,8 @@ class TortoiseSDK:
         return self._ingest(bundle, granularity, promotion_policy=promotion_policy)
 
     @_correlate_batch_ingest
+    @_cache_fold_denial_scoped
+    @_cache_fold_disclosing
     def _ingest(self, bundle: dict, granularity: str = "bulk", *,
                promotion_policy: str = "gated") -> dict:
         """Heterogeneous bulk write (epic #888 W4, design ref PR #912).
@@ -51688,6 +51925,7 @@ class TortoiseSDK:
         return items[:limit]
 
     @_declares_live_write_lane("create_direct_edge")
+    @_cache_fold_disclosing
     def _create_direct_edge(self, op_type: str, source_id: str, target_id: str, *,
                            direction: str | None = None,
                            confidence: float | None = None,
@@ -53277,6 +53515,7 @@ class TortoiseSDK:
                                    option_entities=option_entities,
                                    criteria_entities=criteria_entities)
 
+    @_cache_fold_disclosing
     def _file_decision(self, options: list[str], evidence: list[str],
                        choice: int | None = None,
                        option_entities: list[str] | None = None,
@@ -53811,9 +54050,13 @@ class TortoiseSDK:
             "option_ids": option_ids,
             "evidence_ids": evidence_ids,
             "criteria_ids": criteria_ids,
+            # #17485 — a nested write whose fold was skipped discloses here.
+            **_cache_fold_disclosure_payload(),
             **_selection_echo,
         }
 
+    @_cache_fold_denial_scoped
+    @_cache_fold_outer_write_scoped
     def record_decision(self, approver_id: str | None = None,
                         artifact_id: str | None = None,
                         point_ids: list[str] | None = None,
@@ -53946,8 +54189,10 @@ class TortoiseSDK:
             for key in ("close_readings", "concluded", "added_to_menu"):
                 if key in sel:
                     out[key] = sel[key]
-        return out
+        # #17485 — disclose a nested record-only write.
+        return {**out, **_cache_fold_disclosure_payload()}
 
+    @_cache_fold_disclosing
     def _file_human_approval(self, approver_id: str, artifact_id: str,
                              point_ids: list[str],
                              decision_content: str | None = None) -> dict:
@@ -54174,6 +54419,8 @@ class TortoiseSDK:
             "decision_point_id": None,
             "impl_operator_ids": [op["id"]],
             "confidence_delta": deltas,
+            # #17485 — disclose a nested record-only write.
+            **_cache_fold_disclosure_payload(),
         }
 
     def _rank_options(self, decision: str, *, visibility=None) -> dict:
@@ -62654,6 +62901,7 @@ class TortoiseSDK:
             from .exceptions import BundleValidationError
             raise BundleValidationError(violations)
 
+    @_cache_fold_disclosing
     def _checkpoint(self, items: list[dict], agent_name: str = "checkpoint",
                    threshold: float = 0.95) -> dict:
         """Session batch save — two-tier dedup (content hash + embedding similarity).
@@ -62789,7 +63037,9 @@ class TortoiseSDK:
             filed += 1
 
         monitoring.record_ingest()
-        return {"filed": filed, "duplicates": duplicates}
+        # #17485 — disclose a nested record-only write.
+        return {"filed": filed, "duplicates": duplicates,
+                **_cache_fold_disclosure_payload()}
 
     def _semantic_dedup(self, candidates: list[tuple[dict, str]],
                         threshold: float,
@@ -78016,6 +78266,7 @@ class TortoiseSDK:
     @_serialized_reading_event_write
     @_declares_apply_first_write_lane("_update_entity")
     @_cache_fold_denial_scoped
+    @_cache_fold_disclosing
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
                        _target_label: str | None = None,
                        **props) -> dict:
@@ -82341,6 +82592,7 @@ class TortoiseSDK:
         resolvable here ABSTAINS — the write is unchanged and
         ``kind_redirect_skipped`` says why; nothing is ever refused (#1934).
         """
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _scope_denial = _published_cache_fold_denial()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         if "enforcement" in props and props["enforcement"] is not None:
@@ -82890,6 +83142,12 @@ class TortoiseSDK:
             # shape, #9287/#1423).
             refuse_event_lifecycle_state(props, door="create_entity(type='event')",
                                          event_kind=eventKind)
+            # #17485 — the Event arm never stamped a create time, so a fresh
+            # Decision had no `createdAt` (and `startedAt` defaults to ""), and
+            # the eviction admission window could not hold it. Stamped HERE so
+            # the journaled record and the fold carry ONE instant.
+            if props.get("createdAt") is None:
+                props["createdAt"] = _now_iso()
             # Legacy create_event about* wiring — preserved verbatim (#888 W2).
             # W5 Phase F (#2104, TOCTOU): an explicit deterministic id
             # (server-ONLY channel via the ``_server_id`` keyword — the
@@ -83618,6 +83876,11 @@ class TortoiseSDK:
             if _split_peer:
                 _layer_note = {**_layer_note, "split_peer_id": _split_peer}
         _written_id = node.get("id") or node.get("eventId")
+        # #17485 — admit a MINTED Object/Subject to the write-admission window;
+        # a re-mention (`resolved`) never extends it. The other labels are
+        # admitted from the projection write funnel.
+        if (_identity or {}).get("outcome") == "minted":
+            _note_written(_identity.get("node") or "", _identity.get("id"))
         # ONE scan, two views (#15144): `connections` is the structured S5
         # report (Job 2 = stored, Job 1 = batch), and `nudges` is the legacy key
         # INGEST_CONTRACT §2.2 pins — now derived from it rather than a second,
@@ -83649,6 +83912,7 @@ class TortoiseSDK:
             **({"identity": _identity} if _identity else {}),
             "connections": _conn,
             "nudges": self._nudges_from(_conn),
+            **_cache_fold_disclosure_payload(),
             **({"provenance": _provenance} if _provenance else {}),
             **({"provenance_gaps": [_source_gap]} if _source_gap else {}),
             **_merge_advisories(
@@ -84667,6 +84931,8 @@ class TortoiseSDK:
             **({"provenance_gaps": provenance_gaps} if provenance_gaps else {}),
             "connections": _conn,
             "nudges": self._nudges_from(_conn),
+            # #17485 — loud residency disclosure when the fold was skipped.
+            **_cache_fold_disclosure_payload(),
             # #15700: `folded_into` is the AX contract the owner ruling names for
             # an authored fold — a caller must be able to read WHICH claim now
             # holds their knowledge without parsing `identity`. Additive: absent
@@ -84690,6 +84956,11 @@ class TortoiseSDK:
         advisory the return is the same node the alias returned before.
         """
         node = dict(result["node"])
+        # #17485: the flat reply is the node itself, so a tenant prop in the
+        # server-owned disclosure namespace must be stripped before the real
+        # verdict (if any) is copied from the container's server-owned keys.
+        for _fold_key in _keys_matching_names(node, _CACHE_FOLD_DISCLOSURE_KEYS):
+            node.pop(_fold_key, None)
         _adv = result.get("advisories")
         if _adv:
             node["advisories"] = _adv
@@ -84700,6 +84971,12 @@ class TortoiseSDK:
         for _key in ("kind_redirect", "kind_redirect_skipped",
                      "kind_guard_overridden"):
             if result.get(_key):
+                node[_key] = result[_key]
+        # #17485: the flat aliases (create_object/subject/event and the MCP
+        # doors behind them) must disclose a record-only write too — the alias
+        # unwraps `result["node"]` and would otherwise drop it.
+        for _key in _CACHE_FOLD_DISCLOSURE_KEYS:
+            if _key in result:
                 node[_key] = result[_key]
         return node
 
@@ -89309,6 +89586,7 @@ class TortoiseSDK:
 
     def _create_document(self, title: str, documentKind: str, **props) -> dict:
         """Thin alias for create_entity(type='document') — epic #888 W2."""
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         # #8171 (review P2): this door routes `extractedFrom` to the SAME
         # `_link_source` as `create_entity`, so it needs the SAME pre-write
@@ -89351,6 +89629,8 @@ class TortoiseSDK:
             # reaches only one of two doors cannot change behaviour.
             result.update(self._provenance_advisory(result, props,
                                                     entity_type="document"))
+            _doc_disclosure = _cache_fold_disclosure_payload()
+            result = _merge_cache_fold_disclosure(result, _doc_disclosure)
             return result
 
     def _resolve_source_url(self, url: str) -> str:
@@ -89452,6 +89732,7 @@ class TortoiseSDK:
             that would carry raw payload are refused (see ``_SOURCE_EXTRA_PROPS``
             in ``projection/entities.py`` for the declared :Source surface).
         """
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _source_tags = props.pop("tags", None)
         # The nested MCP payload cannot redirect the MERGE to a second
@@ -89631,6 +89912,12 @@ class TortoiseSDK:
                     f"minted by the server on the `updatedAt` clock and the "
                     f"transition facts are journal-only (#3644)."
                 )
+        for _fold_key in _keys_matching_names(props, _CACHE_FOLD_DISCLOSURE_KEYS):
+            _logger.warning(
+                "ignoring client-supplied %r on tenant props "
+                "(server-owned cache-fold disclosure name, #17485)",
+                _matching_name(_fold_key, _CACHE_FOLD_DISCLOSURE_KEYS))
+            props.pop(_fold_key)
         ev = {
             "url": url,
             "sourceKind": sourceKind,
@@ -90260,7 +90547,7 @@ class TortoiseSDK:
             out.setdefault("id", source_id)
             out.setdefault("url", (_stored_before or {}).get("url") or url)
             out["version"] = _out_version
-            return out
+            return _merge_cache_fold_disclosure(out, _cache_fold_disclosure_payload())
         prior_id = _resolved_src.id
         _resolved_src, _, _, _, previous_record = self._source_write_state(_resolved_src)
         if url == prior_id and prior_id != _resolved_src.id:
@@ -90797,6 +91084,7 @@ class TortoiseSDK:
                 return False
         return True
 
+    @_cache_fold_disclosing
     def _set_source_tier(self, url: str, tier: str) -> dict:
         """Set (or change) a Source's credibility tier — non-destructive.
 
@@ -91165,6 +91453,7 @@ class TortoiseSDK:
             self._write_reliability_cache(url, mean, comp, now)
         return {"url": url, "reliability": mean, "components": comp, "cache": "recomputed"}
 
+    @_cache_fold_disclosing
     def _assess_source(self, url: str, assessor: str, score: float, rationale: str) -> dict:
         """Record an agent's assessment of a Source (issue #398 Task 5).
 
@@ -92181,6 +92470,7 @@ class TortoiseSDK:
         except Exception:  # noqa: BLE001, RUF100 — never raise into a write
             return []
 
+    @_cache_fold_disclosing
     def _create_structural_edge_with_denial(
         self,
         from_id: str,
@@ -92411,6 +92701,7 @@ class TortoiseSDK:
         `tests/test_references_boundary_5213.py` pins this behaviour — read it
         before re-routing this method through the anchor.
         """
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         # R5 class 4 (#9553): the RECORD carrier for an edge minted here is
         # emitted at the MINT — `projection.edges._EdgeHandlers.create_edge` /
         # `create_about_edge` → `_record_structural_edges` — not at this door.
@@ -92497,6 +92788,9 @@ class TortoiseSDK:
             result["relation_declaration"] = _declaration_notes[0]
             result["warnings"] = [warning_shape(note)
                                  for note in _declaration_notes]
+        _edge_disclosure = _cache_fold_disclosure_payload()
+        if _edge_disclosure:
+            return _merge_cache_fold_disclosure(result, _edge_disclosure)
         return result
 
     # ── Query Helpers ─────────────────────────────────────────────
@@ -92824,6 +93118,7 @@ class TortoiseSDK:
             source_path=source_path, raw_state=raw_state,
             is_episodic=is_episodic, **props)
 
+    @_cache_fold_disclosing
     def manage_source_trust(self, url: str, *,
                             tier: str | None = None,
                             assessor: str | None = None,
@@ -92917,6 +93212,7 @@ class TortoiseSDK:
             embedding_repair_backoff=embedding_repair_backoff,
             progress_file=progress_file)
 
+    @_cache_fold_disclosing
     def _ingest_document_text(
         self,
         text: str,
@@ -93363,6 +93659,7 @@ class TortoiseSDK:
                    if meta.get("relation_write") is not None else {}),
             }
 
+    @_cache_fold_disclosing
     def ingest_knowledge(self, *,
                          text: str | None = None,
                          content_base64: str | None = None,
@@ -93982,6 +94279,7 @@ class TortoiseSDK:
     # re-stale all of them (the discipline the block at the foot of this module
     # records). These four add no line above any existing one.
 
+    @_cache_fold_disclosing
     def _choice_set_write(self, *, operation: str = "add",
                           word: str | None = None,
                           source: str | None = None,

@@ -779,6 +779,10 @@ class _CapstoneEnv:
         "TORTOISE_RECORD_LEXICAL_ENGINE", "TORTOISE_REHYDRATE_MAX_NEIGHBORS",
         "TORTOISE_REHYDRATE_MIN_TOUCHES", "TORTOISE_REHYDRATE_MAX_TOUCHES",
         "TORTOISE_PIN_MAX_NODES", "TORTOISE_PIN_MAX_DEGREE",
+        # #17485: the write-admission window would hold the scenario corpus
+        # (written through the SDK doors) out of the sweep for 1800 s; the
+        # capstone measures eviction, so the window is disabled here.
+        "TORTOISE_PROJECTION_WRITE_GRACE_S",
     )
 
     def __init__(self, stores: _ThrowawayStores, tenant: dict, tmp: Path,
@@ -805,6 +809,7 @@ class _CapstoneEnv:
             "TORTOISE_PROJECTION_EVICTION_ALLOW_UNOBSERVED":
                 "1" if allow_unobserved else "0",
             "TORTOISE_PIN_MAX_NODES": "4096",
+            "TORTOISE_PROJECTION_WRITE_GRACE_S": "0",
         }
         self._saved_env: dict[str, str | None] = {}
         self._saved_patches: list[tuple[object, str, object]] = []
