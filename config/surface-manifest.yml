@@ -799,8 +799,8 @@ high_water_counts:
 retired: []
 rows:
 - name: tortoise_search
-  served_from: tortoise/mcp_v2.py:e5a29a4346a32da3
-  served_attributes: 005d3772fcabf26b
+  served_from: tortoise/mcp_v2.py:548d2af126459a81
+  served_attributes: 5f0d53290c6af73b
   family: memory
   family_rank: 1
   served: http
@@ -824,7 +824,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_ingest
-  served_from: tortoise/mcp_v2.py:0bf19fae67e8f959
+  served_from: tortoise/mcp_v2.py:88a47f8d95872259
   served_attributes: 02de7d32550aa75a
   family: memory
   family_rank: 1
@@ -978,7 +978,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_get
-  served_from: tortoise/mcp_v2.py:e4b36bdd85dd4d92
+  served_from: tortoise/mcp_v2.py:86c9c1df54cf4d89
   served_attributes: ac904014d3f85674
   family: graph
   family_rank: 2

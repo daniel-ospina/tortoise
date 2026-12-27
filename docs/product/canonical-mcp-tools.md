@@ -507,8 +507,7 @@ surface follows the design of record for the decision process and its options
 (`docs/plans/2026-12-03-decision-process-and-options.md`) — a decision **is** an event with a
 lifecycle, its options are **entities**, and ranking is a **read-only scenario**. **One tool is
 ADDED and three are RESHAPED in place; no name is retired**, so the retired population is unchanged
-at 82, the merged list gains `tortoise_rank_options`, and the **MCP target count is 8** (it was 27 at
-this amendment, 28 after the 2026-12-07 #15195 door — whose own `+1` STACKS with this one rather than
+at 82, the merged list gains `tortoise_rank_options`, and the **MCP target count at this amendment was 27** (28 after the 2026-12-07 #15195 door — whose own `+1` STACKS with this one rather than
 competing with it). On its own base this change added the one door and left the served population at
 110 rows; merged ON TOP of the 2026-12-07 choice-set door the live surface took it 28 → 29, and the
 tree derives **29 live / 111 served**.
@@ -915,7 +914,7 @@ support edges) and is named in the new door's description so the two are not con
 *support*, this records *pick-one belief*.
 
 **Counts after this amendment**: MCP tools **27 → 28** at this amendment, then **28 → 29** once #15147's
-approved `tortoise_rank_options` merged on top, so the **MCP target count is 8**; SDK public
+approved `tortoise_rank_options` merged on top, so the **MCP target count at this change was 29** (the current target is 8 under the #17543 amendment); SDK public
 methods unchanged at **39** (the door is served by the SDK's private `_choice_set_write` seam, so no
 40th public method is minted);
 retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the

@@ -2345,11 +2345,16 @@ def _enforce_mcp_tool_scope(name: str) -> None:
                     description=_d.description, risk=_d.risk,
                     http_policy=True, sdk_method="")
     _args = _CURRENT_TOOL_ARGS.get()
+    _section = None
+    if isinstance(_args, dict):
+        if name in ("tortoise_graph_overview", "graph_overview"):
+            _section = _args.get("section")
+        elif name == "tortoise_read_tool" and _args.get("name") == "graph_overview":
+            _inner = _args.get("arguments")
+            if isinstance(_inner, dict):
+                _section = _inner.get("section")
     _is_graphs_discovery = (
-        name == "tortoise_list_graphs"
-        or (name == "tortoise_graph_overview"
-            and isinstance(_args, dict)
-            and _args.get("section") == "graphs")
+        name == "tortoise_list_graphs" or _section == "graphs"
     )
     if scopes is None or legacy:
         if entry is not None:

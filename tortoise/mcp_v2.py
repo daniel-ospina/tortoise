@@ -230,6 +230,7 @@ def tortoise_search(query: str | None = None,
                     title: str | None = None,
                     body: str | None = None,
                     repo: str | None = None,
+                    entity_id: str | None = None,
                     ) -> Any:
     """Find things by text, or browse filtered claims when query is omitted.
 
@@ -322,18 +323,24 @@ def tortoise_search(query: str | None = None,
                 or kind in ("source", "batch", "namespace", "topic", "diary")
             ):
                 _kind = kind if kind in ("source", "batch", "namespace", "topic", "diary") else "source"
-                if _kind != "source" and need_filter:
-                    def _fetch(klimit, koff):
-                        return _call(sdk._list_knowledge, _kind,
-                                     limit=klimit, offset=koff)
-                    rows, env = _scan_browse(_fetch)
-                    return _paged_reply(rows, env)
-                _lkw = {"limit": limit, "offset": offset}
                 if _kind == "source":
-                    _lkw.pop("offset", None)
-                res = _call(sdk._list_knowledge, _kind, **_lkw)
-                return _clean_search_rows(res, contested_only=contested_only,
-                                          min_confidence=min_confidence)
+                    res = _call(sdk._list_knowledge, "source")
+                elif _kind == "topic":
+                    if not entity_id:
+                        return _err(
+                            "tortoise_search: kind='topic' requires entity_id (find one via tortoise_search or tortoise_explore)")
+                    res = _call(sdk._list_knowledge, "topic", entity_id=entity_id)
+                elif _kind == "diary":
+                    if not agent:
+                        return _err(
+                            "tortoise_search: kind='diary' requires agent=<agent name>")
+                    res = _call(sdk._list_knowledge, "diary", agent=agent,
+                                limit=max(limit + offset, limit))
+                else:
+                    res = _call(sdk._list_knowledge, _kind,
+                                limit=max(limit + offset, limit))
+                rows, env = _rows_of(res)
+                return _paged_reply(rows, env)
             if scope == "history":
                 if need_filter:
                     rows, env = _scan_query("history")
@@ -385,7 +392,7 @@ def tortoise_search(query: str | None = None,
             return _paged_reply(rows, env)
         if scope == "history":
             rows, env = _scan_query("history")
-            return _paged_reply(rows, env, clean_now=False)
+            return _paged_reply(rows, env)
         res = _call(
             sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
             entity_type=entity_type, limit=limit, offset=offset,
@@ -506,6 +513,8 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
         if not entity:
             # Nothing visible or no such node — fail closed with an empty answer.
             return {} if isinstance(entity, dict) else _strip_payload(entity)
+        if isinstance(entity, list):
+            return _plain_confidence(_strip_payload(entity))
         out = _plain_confidence(dict(entity))
         out.pop("embedding", None)
         # Compact clarify nudge + drift summary (best effort; read-only)
@@ -743,18 +752,24 @@ def tortoise_ingest(text: str | None = None, url: str | None = None,
                 job = _INGEST_JOBS.get(job_id)
                 if job is None:
                     return
-                if "value" in result:
-                    job.update(status="completed", result=_strip_payload(result["value"]),
+                val = result.get("value")
+                if ("error" not in result
+                        and not (isinstance(val, dict) and isinstance(val.get("error"), str))):
+                    job.update(status="completed", result=_strip_payload(val),
                                finished_at=time.time())
                 else:
-                    job.update(status="failed", error=_safe_msg(result.get("error")),
+                    job.update(status="failed",
+                               error=_safe_msg(result.get("error", val)),
                                finished_at=time.time())
         threading.Thread(target=_watch, name=f"tortoise-ingest-watch-{job_id}",
                          daemon=True).start()
         return {"job_id": job_id, "status": "running"}
     if "error" in result:
         return _exc_err(result["error"])
-    return _strip_payload(result.get("value"))
+    val = result.get("value")
+    if isinstance(val, dict) and isinstance(val.get("error"), str):
+        return _exc_err(val)
+    return _strip_payload(val)
 
 
 # ── Deferred Layer 2 handlers (author) ───────────────────────────────────────
@@ -1306,7 +1321,7 @@ async def _emit_url_mode_elicitation(ctx: Any, message: str, url: str) -> str:
 
 
 def configure_workspace_source(source: str = "github",
-                               action: str = "connect",
+                               action: str = "list",
                                enable: bool | None = None,
                                recording: bool | None = None,
                                graph_id: str | None = None,
@@ -1319,7 +1334,9 @@ def configure_workspace_source(source: str = "github",
     """
     m = _server()
     src = (source or "").strip().lower()
-    act = (action or "").strip().lower()
+    act = (action or "list").strip().lower()
+    if act not in ("connect", "configure", "list", "status", "enable", "disable", "set_recording"):
+        return _err(f"configure_workspace_source: unknown action {action!r}; use connect|list|enable|disable|set_recording")
     if src in ("recording", "graph_set_recording") or act == "set_recording" or recording is not None:
         return _strip_payload(m.tortoise_graph_set_recording(recording, graph_id=graph_id))
     if src in ("github", "github_issues", "github_documents", "agent_sessions"):
@@ -1364,7 +1381,7 @@ def configure_workspace_source(source: str = "github",
 
 
 async def _configure_workspace_source_async(
-        source: str = "github", action: str = "connect",
+        source: str = "github", action: str = "list",
         enable: bool | None = None, recording: bool | None = None,
         graph_id: str | None = None, ctx: Context = None,
         graph: str | None = None) -> Any:
@@ -1748,6 +1765,52 @@ _CORE_RISK = {
 }
 
 
+def _validate_deferred_args(name: str, args: dict) -> tuple[dict | None, str | None]:
+    """Validate/coerce args against the deferred tool's authored schema."""
+    spec = DEFERRED_TOOLS.get(name)
+    if spec is None:
+        return None, None
+    params = spec.parameters or {}
+    props = params.get("properties") or {}
+    for req in params.get("required") or []:
+        if req not in args:
+            return None, f"missing required argument {req!r}"
+    unknown = sorted(set(args) - set(props))
+    if unknown:
+        return None, f"unknown argument(s): {', '.join(unknown)}"
+    out: dict[str, Any] = {}
+    for key, schema in props.items():
+        if key in args:
+            val = args[key]
+        elif "default" in schema:
+            val = schema["default"]
+        else:
+            continue
+        if val is None:
+            # A nullable optional omitted by the caller stays omitted.
+            if key in args:
+                out[key] = None
+            continue
+        enum = schema.get("enum")
+        if enum is not None and val not in enum:
+            return None, f"{key}={val!r} is not one of {enum}"
+        typ = schema.get("type")
+        if typ == "string" and not isinstance(val, str):
+            return None, f"{key} must be a string"
+        if typ == "boolean" and not isinstance(val, bool):
+            return None, f"{key} must be a boolean"
+        if typ == "integer" and (isinstance(val, bool) or not isinstance(val, int)):
+            return None, f"{key} must be an integer"
+        if typ == "number" and (isinstance(val, bool) or not isinstance(val, (int, float))):
+            return None, f"{key} must be a number"
+        if typ == "array" and not isinstance(val, list):
+            return None, f"{key} must be an array"
+        if typ == "object" and not isinstance(val, dict):
+            return None, f"{key} must be an object"
+        out[key] = val
+    return out, None
+
+
 def _lookup_target(name: str) -> tuple[str, str, Callable[..., Any]] | None:
     raw = (name or "").strip()
     if raw in DEFERRED_TOOLS:
@@ -1794,6 +1857,12 @@ def _dispatch_tier(tier: str, name: str, arguments: Any = None,
         return _err(
             f"{tier}: conflicting graph arguments ({graph!r} and {nested_graph!r})",
             "invalid_graph")
+    validated, v_err = _validate_deferred_args(tname, args)
+    if v_err is not None:
+        return _err(
+            f"{tier}: invalid arguments for {tname!r}: {v_err}",
+            "invalid_arguments")
+    args = validated if validated is not None else args
     graph_ref = nested_graph if nested_graph is not None else graph
     old_target = None
     if graph_ref is not None:
@@ -1900,7 +1969,7 @@ def _removed(name: str, replacement: str) -> None:
 _REMOVED_MAP: dict[str, str] = {
     "tortoise_search_knowledge": "tortoise_search (or tortoise_discover_tools)",
     "tortoise_list_knowledge": "tortoise_search without query",
-    "tortoise_check_confidence": "tortoise_get(include_evidence=True), tortoise_search, find_knowledge_gaps, or belief_timeline",
+    "tortoise_check_confidence": "tortoise_get(include_evidence=True), tortoise_search, tortoise_read_tool(name='find_knowledge_gaps', ...), or tortoise_read_tool(name='belief_timeline', ...)",
     "tortoise_get_entity": "tortoise_get(id_or_url)",
     "tortoise_get_point": "tortoise_get(id_or_url)",
     "tortoise_get_operator": "tortoise_get(id_or_url)",
@@ -1908,7 +1977,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_get_governance": "tortoise_get(id_or_url)",
     "tortoise_get_confidence": "tortoise_get(include_evidence=True)",
     "tortoise_compute_confidence": "tortoise_admin_tool(name='...') or the SDK",
-    "tortoise_recall": "tortoise_search / find_knowledge_gaps",
+    "tortoise_recall": "tortoise_search or tortoise_read_tool(name='find_knowledge_gaps', ...)",
     "tortoise_create_entity": "tortoise_write_tool(name='create_entity', ...)",
     "tortoise_create_point": "tortoise_write_tool(name='create_entity', arguments={'type':'point', ...})",
     "tortoise_create_operator": "tortoise_write_tool(name='link_evidence', ...)",
@@ -1922,7 +1991,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_graph_overview": "tortoise_read_tool(name='graph_overview', ...)",
     "tortoise_overview": "tortoise_read_tool(name='graph_overview', ...)",
     "tortoise_explore_connections": "tortoise_explore(node_id_or_query, ...)",
-    "tortoise_review_link_candidates": "tortoise_discover_tools('review')",
+    "tortoise_review_link_candidates": "tortoise_explore(node_id_or_query=..., include_content=True)",
     "tortoise_update_knowledge": "tortoise_write_tool(name='update_entity', ...)",
     "tortoise_update": "tortoise_write_tool(name='update_entity', ...)",
     "tortoise_update_point": "tortoise_write_tool(name='update_entity', ...)",
@@ -1931,17 +2000,17 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_supersede": "tortoise_write_tool(name='supersede_entity', ...)",
     "tortoise_retract_point": "tortoise_write_tool(name='retract_entity', ...)",
     "tortoise_invalidate": "tortoise_write_tool(name='supersede_entity', ...)",
-    "tortoise_adjust_relationship": "tortoise_write_tool(name='adjust_relevance', ...) or annotate_evidence",
+    "tortoise_adjust_relationship": "tortoise_write_tool(name='adjust_relevance', ...) or tortoise_write_tool(name='annotate_evidence', ...)",
     "tortoise_adjust_relevance": "tortoise_write_tool(name='adjust_relevance', ...)",
     "tortoise_annotate_operator": "tortoise_write_tool(name='annotate_evidence', ...)",
     "tortoise_mitigate_operator": "tortoise_write_tool(name='adjust_relevance', ...)",
-    "tortoise_operator_action": "tortoise_write_tool(name='adjust_relevance', ...) or annotate_evidence",
+    "tortoise_operator_action": "tortoise_write_tool(name='adjust_relevance', ...) or tortoise_write_tool(name='annotate_evidence', ...)",
     "tortoise_refresh_confidence": "tortoise_admin_tool or the SDK",
     "tortoise_dream": "tortoise_admin_tool or the SDK",
     "tortoise_dream_health": "tortoise_read_tool(name='graph_overview', arguments={'section':'structure_check'})",
     "tortoise_rank_options": "tortoise_read_tool(name='rank_options', ...)",
     "tortoise_choices": "tortoise_write_tool(name='manage_choices', ...)",
-    "tortoise_manage_sources": "tortoise_admin_tool(name='configure_workspace_source', ...) or list_workspace_sources",
+    "tortoise_manage_sources": "tortoise_admin_tool(name='configure_workspace_source', ...) or tortoise_read_tool(name='list_workspace_sources', ...)",
     "tortoise_register_source": "tortoise_write_tool(name='register_source', ...)",
     "tortoise_manage_source_trust": "tortoise_admin_tool(name='set_source_trust', ...)",
     "tortoise_index_sources_from_directory": "the tortoise CLI (index is CLI-only)",
@@ -1957,7 +2026,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_poll_events": "the SDK (poll_events) or REST",
     "tortoise_graph_set_recording": "tortoise_admin_tool(name='configure_workspace_source', arguments={'action':'set_recording', ...})",
     "tortoise_check_connection": "tortoise_read_tool(name='check_connection', ...)",
-    "tortoise_approve_merge": "the SDK (approve_merge)",
+    "tortoise_approve_merge": "tortoise_search or the SDK",
     "tortoise_validate_domain": "tortoise_read_tool(name='graph_overview', ...)",
     "tortoise_audit": "tortoise_read_tool(name='graph_overview', ...)",
     "tortoise_summarize_structure": "tortoise_read_tool(name='graph_overview', ...)",
@@ -1969,8 +2038,8 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_create_event": "tortoise_write_tool(name='create_entity', arguments={'type':'event', ...})",
     "tortoise_create_object": "tortoise_write_tool(name='create_entity', arguments={'type':'object', ...})",
     "tortoise_create_subject": "tortoise_write_tool(name='create_entity', arguments={'type':'subject', ...})",
-    "tortoise_diary_read": "tortoise_search (browse diary entries) or the SDK",
-    "tortoise_diary_write": "the SDK (diary write is not on the v2 MCP surface)",
+    "tortoise_diary_read": "tortoise_search(query=None, kind='diary', agent=<agent>)",
+    "tortoise_diary_write": "tortoise_write_tool(name='create_entity', arguments={'type': 'point', ...})",
     "tortoise_entity_profile": "tortoise_get(id_or_url, include_evidence=True)",
     "tortoise_events_poll": "the SDK (poll_events) or REST",
     "tortoise_expand_relationships": "tortoise_explore(node_id_or_query, ...)",
@@ -1982,14 +2051,14 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_index_sessions": "the tortoise CLI (index is CLI-only)",
     "tortoise_ingest_corpus": "tortoise_ingest(...) per document",
     "tortoise_issue_insight": "tortoise_search(...) or the SDK",
-    "tortoise_list_batch": "the SDK (batch inspection)",
-    "tortoise_list_batches": "the SDK (batch inspection)",
+    "tortoise_list_batch": "tortoise_search(query=None, entity_type='source', kind='batch')",
+    "tortoise_list_batches": "tortoise_search(query=None, entity_type='source', kind='batch')",
     "tortoise_list_dedup_candidates": "the SDK (dedup review)",
     "tortoise_list_graphs": "tortoise_read_tool(name='graph_overview', arguments={'section':'graphs'})",
-    "tortoise_list_namespaces": "tortoise_search (browse namespaces)",
-    "tortoise_list_pointkinds": "tortoise_search (browse point kinds)",
+    "tortoise_list_namespaces": "tortoise_search(query=None, kind='namespace')",
+    "tortoise_list_pointkinds": "tortoise_read_tool(name='graph_overview', arguments={'section': 'taxonomy'})",
     "tortoise_list_sources": "tortoise_read_tool(name='list_workspace_sources', ...)",
-    "tortoise_list_tags": "tortoise_search (browse tags)",
+    "tortoise_list_tags": "tortoise_search(query=...)",
     "tortoise_list_topics": "tortoise_read_tool(name='graph_overview', ...) or tortoise_search",
     "tortoise_mine_conversations": "the tortoise CLI (mine is CLI-only)",
     "tortoise_mine_knowledge_from_session": "the tortoise CLI (mine is CLI-only)",
@@ -2001,7 +2070,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_provenance": "tortoise_get(id_or_url, include_evidence=True)",
     "tortoise_query": "tortoise_search(...) or tortoise_read_tool(name='get_at_date', ...)",
     "tortoise_query_points_by_tag": "tortoise_search(...)",
-    "tortoise_review_connections": "tortoise_explore or the SDK",
+    "tortoise_review_connections": "tortoise_explore(node_id_or_query=..., include_content=True)",
     "tortoise_search_sessions": "tortoise_search(...)",
     "tortoise_session_context": "the SDK (session context)",
     "tortoise_set_point_baseline": "tortoise_write_tool(name='annotate_evidence', ...)",
