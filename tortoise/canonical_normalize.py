@@ -316,9 +316,10 @@ def parse_money_amount(value: Any) -> Decimal | None:
         return None
     if isinstance(value, (int, float, Decimal)):
         try:
-            return Decimal(str(value))
+            amount = Decimal(str(value))
         except InvalidOperation:
             return None
+        return amount if amount.is_finite() else None
     if isinstance(value, str):
         parsed = parse_money(value)
         if parsed is not None:
@@ -467,6 +468,17 @@ def compare_money(
       - ``incomparable``: different currencies with no dated FX rate, or a
         missing/unknown period on one side — never a false contradiction.
     """
+    try:
+        finite = a.amount.is_finite() and b.amount.is_finite()
+    except (AttributeError, InvalidOperation):
+        finite = False
+    if not finite:
+        return MoneyComparison(
+            status="incomparable",
+            reason="non_finite_amount",
+            a=a,
+            b=b,
+        )
     a_cur, b_cur = a.currency.upper(), b.currency.upper()
     if a_cur != b_cur:
         factor = convert_amount(Decimal("1"), a_cur, b_cur, as_of=as_of)
@@ -620,6 +632,8 @@ def period_hints_compatible(a: str | None, b: str | None) -> bool | None:
     ``2026-Q3`` vs ``2026-09-30``, ``2027-01`` vs ``2027-01-15``), never a false
     contradiction; disjoint intervals are incompatible.
     """
+    if not isinstance(a, str) or not isinstance(b, str):
+        return None
     if not a or not b:
         return None
     if a == b:

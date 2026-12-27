@@ -48,7 +48,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .canonical_normalize import (
@@ -935,16 +935,22 @@ def _official_money_targets(official_state: Any) -> list[tuple[str, NormalizedMo
             parsed = parse_money(
                 val, default_currency=currency_default, default_period=period
             )
-            if parsed is None:
+            if parsed is None or not parsed.amount.is_finite():
                 continue
             targets.append((key, parsed))
             continue
         if isinstance(val, (int, float)):
+            try:
+                amount = Decimal(str(val))
+            except InvalidOperation:
+                continue
+            if not amount.is_finite():
+                continue
             cur = currency_default or "USD"
             targets.append((
                 key,
                 NormalizedMoney(
-                    amount=Decimal(str(val)),
+                    amount=amount,
                     currency=cur,
                     period=period,
                     verbatim=str(val),

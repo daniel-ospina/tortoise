@@ -1441,6 +1441,9 @@ def test_multi_provider_sync_keeps_schema_binding_and_authority_unresolved():
     assert schema["b_status"]["status"] == "active"
     assert out["canonicalSystem"] == "CRM-A"
     assert out["externalId"] == "A1"
+    # A foreign provider's sync does not advance the bound system's freshness
+    # clock (it would suppress fresh prose signals for the bound system).
+    assert out["lastSyncedAt"] == props["lastSyncedAt"]
     cards = json.loads(out["driftHealthCards"])
     assert not any(c["kind"] == "field_dropped" for c in cards)
     # Different properties merge; the conflicting property keeps CRM-A's value
@@ -1510,6 +1513,26 @@ def test_multi_provider_sync_keeps_schema_binding_and_authority_unresolved():
         json.loads(conflict["propertyAuthority"])["stage"].get("unresolved")
         is True
     )
+    # The preserved owner + its own immutable field can still sync after the
+    # conflict; the competing field still cannot overwrite the stored value.
+    resync = canonical_schema.build_canonical_props(
+        conflict,
+        [{"field_id": "f1", "label": "Stage", "value": "Closed Won",
+          "value_type": "string", "canonical_property": "stage"}],
+        system="CRM", external_id="D1", synced_at=_days_ago(0.5),
+    )
+    assert json.loads(resync["officialState"])["stage"] == "Closed Won"
+    assert (
+        json.loads(resync["propertyAuthority"])["stage"].get("unresolved")
+        is True
+    )
+    competitor = canonical_schema.build_canonical_props(
+        resync,
+        [{"field_id": "f2", "label": "Other Stage", "value": "Lost",
+          "value_type": "string", "canonical_property": "stage"}],
+        system="CRM", external_id="D1", synced_at=_days_ago(0.4),
+    )
+    assert json.loads(competitor["officialState"])["stage"] == "Closed Won"
     # A scalar Official State is accepted by the connector/schema writers.
     scalar_fields = canonical_sync_fields("CRM", "Negotiation")
     assert scalar_fields and scalar_fields[0]["canonical_property"] == "status"
@@ -1712,6 +1735,33 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         deal_binding, "deal-1",
     )
     assert month_official["verdict"] == "contradicts", month_official
+    # A non-finite numeric official amount is incomparable, never a crash.
+    nan_official = {
+        "status": "Negotiation",
+        "stage": "Negotiation",
+        "amount": float("nan"),
+    }
+    nan_verdict = classify_signal_against_official(
+        {"content": "They agreed to $40k/yr"}, nan_official, deal_binding, "deal-1",
+    )
+    assert nan_verdict["verdict"] != "contradicts", nan_verdict
+    rec = evaluate_entity_drift(
+        "NAN-1",
+        {
+            "name": "NaN Deal",
+            "canonicalSystem": "CRM",
+            "externalId": "NAN-1",
+            "lastSyncedAt": "2026-01-01T00:00:00Z",
+            "officialState": encode_official_state(nan_official),
+        },
+        [{
+            "id": "S-nan",
+            "credibility_tier": "T2",
+            "observed_at": "2026-02-01T00:00:00Z",
+            "props": {"content": "They agreed to $40k"},
+        }],
+    )
+    assert rec is not None
     # Renewal-date postponement is clause-scoped: a compatible renewal date
     # confirms, while a real deal postponement in another clause still drifts.
     postponed = classify_signal_against_official(

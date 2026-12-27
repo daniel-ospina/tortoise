@@ -253,6 +253,7 @@ def reconcile_canonical_sync(
         previous_official is None
         and isinstance(raw_official, str)
         and raw_official.strip()
+        and raw_official.strip().lower() not in ("null", "none")
     ):
         # Plain scalar Official State (``officialState="Negotiation"``) is a
         # supported shape; preserve it rather than dropping it.
@@ -429,6 +430,26 @@ def reconcile_canonical_sync(
             return False
         return bool(entry.get("unresolved") or entry.get("conflict"))
 
+    def _is_bound_authority(prop: str, field_id: str) -> bool:
+        """True when this sync is the preserved owner's own immutable field."""
+        entry = prior_authority.get(prop)
+        if not isinstance(entry, Mapping):
+            return False
+        owner = str(entry.get("authority") or entry.get("system") or "").strip()
+        bound_field = str(entry.get("fieldId") or "").strip()
+        return (
+            bool(owner)
+            and _system_key(owner) == sys_key
+            and bound_field == field_id
+        )
+
+    def _bound_by_current(prop: str) -> bool:
+        entry = prior_authority.get(prop)
+        if not isinstance(entry, Mapping):
+            return False
+        owner = str(entry.get("authority") or entry.get("system") or "").strip()
+        return bool(owner) and _system_key(owner) == sys_key
+
     explicit_official: Mapping[str, Any] | None = None
     if isinstance(official_state, Mapping):
         explicit_official = official_state
@@ -542,10 +563,14 @@ def reconcile_canonical_sync(
             # authority merge report the conflict as unresolved (§3.2).
             discarded_props.add(prop)
             continue
-        if prop in conflicting_props or _unresolved_prop(prop):
-            # Conflicting per-property authority (same sync or a prior
-            # unresolved conflict) is never decided by arrival order; the
-            # prior stored value is preserved.
+        if prop in conflicting_props:
+            # Two immutable fields in this sync claim one property; neither
+            # value may win by arrival order (prior stored value is preserved).
+            discarded_props.add(prop)
+            continue
+        if _unresolved_prop(prop) and not _is_bound_authority(prop, field_id):
+            # An unresolved conflict keeps the prior owner/field able to sync;
+            # a competing claimant never overwrites the stored value.
             discarded_props.add(prop)
             continue
         merged_official[prop] = fld.value
@@ -560,7 +585,7 @@ def reconcile_canonical_sync(
                 key in discarded_props
                 or key in conflicting_props
                 or _foreign_authority(key)
-                or _unresolved_prop(key)
+                or (_unresolved_prop(key) and not _bound_by_current(key))
             ):
                 continue
             merged_official[key] = value
@@ -607,6 +632,14 @@ def reconcile_canonical_sync(
     effective_external = (
         prior_external if binding_conflict and prior_external else external_id
     )
+    prior_last_synced = str(
+        prev.get("lastSyncedAt") or prev.get("last_synced_at") or ""
+    ).strip()
+    # A foreign provider's sync must not advance the bound system's freshness
+    # clock (it would suppress fresh prose signals and lapse snoozes).
+    effective_last_synced = (
+        prior_last_synced if binding_conflict and prior_last_synced else detected_at
+    )
 
     return {
         "official_state": merged_official,
@@ -620,7 +653,7 @@ def reconcile_canonical_sync(
         "new_health_cards": new_cards,
         "events": events,
         "synced_properties": synced_properties,
-        "last_synced_at": detected_at,
+        "last_synced_at": effective_last_synced,
         "system": effective_system,
         "external_id": effective_external,
         "binding_conflict": binding_conflict,
