@@ -21004,6 +21004,9 @@ def _cmd_decide(args) -> int:
         from tortoise.decide_wiring import create_decision_nodes
         all_points, option_ids, _option_status = create_decision_nodes(
             sdk, options, criteria, findings, report=print)
+        _option_id_set = set(option_ids.values())
+        discovered_goal_ids = [g for g in discovered_goal_ids
+                               if g not in _option_id_set]
 
         # ── Resolve helper: name → point_id ──
         def _resolve(name: str) -> str:

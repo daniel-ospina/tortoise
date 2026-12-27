@@ -382,6 +382,9 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # `criterion` or `evidence` kind (`#14910`: those are roles, not kinds).
     all_points, option_ids, option_status = create_decision_nodes(
         sdk, options, criteria, findings, report=print)
+    _option_id_set = set(option_ids.values())
+    discovered_goal_ids = [g for g in discovered_goal_ids
+                           if g not in _option_id_set]
 
     def _resolve(name: str) -> str:
         """Resolve a key or point ID to a graph point ID."""

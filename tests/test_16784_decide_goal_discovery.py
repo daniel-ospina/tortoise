@@ -383,3 +383,111 @@ def test_explicit_caller_edge_is_not_overridden_by_auto_wiring(sdk_factory):
         assert ("IMPL", parent, opt_b) in pairs
     finally:
         sdk.close()
+
+
+def test_predeclared_goal_criterion_still_auto_wires_remaining_pairs(sdk_factory):
+    fixture = _load_fixture()
+    sdk = sdk_factory()
+    try:
+        ids = _seed_graph(sdk, fixture["seeds"]["seeded_org"])
+        decide = _load_decide_script()
+        child = ids["child_goal"]
+        parent = ids["parent_goal"]
+        data = {
+            "context": "release reliability rollout strategy",
+            "title": "Choose rollout strategy for zero-downtime releases",
+            "options": {
+                "opt:a": {"text": "Canary rollout", "status": "live"},
+                "opt:b": {"text": "Big-bang rollout", "status": "live"},
+            },
+            "criteria": {"g": {"id": child}},
+            "findings": {},
+            "edges": [[child, "NAND", "opt:b"]],
+        }
+        decide.file_decision(sdk, data)
+        option_ids = {
+            row[0] for row in sdk._get_proj().g.ro_query(
+                "MATCH (o:Object) WHERE o.name IN "
+                "['Canary rollout', 'Big-bang rollout'] RETURN o.id"
+            ).result_set
+        }
+        opt_a = next(oid for oid in option_ids if sdk._get_entity(oid)["name"] == "Canary rollout")
+        opt_b = next(oid for oid in option_ids if sdk._get_entity(oid)["name"] == "Big-bang rollout")
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (s)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
+            "WHERE s.id IN $goals AND t.id IN $opts "
+            "RETURN op.op_type, s.id, t.id",
+            params={"goals": [child, parent], "opts": [opt_a, opt_b]},
+        ).result_set
+        pairs = {(row[0], row[1], row[2]) for row in rows or ()}
+        assert ("IMPL", child, opt_a) in pairs, "predeclared goal criterion was not auto-wired"
+        assert ("NAND", child, opt_b) in pairs
+        assert ("IMPL", child, opt_b) not in pairs
+        assert ("IMPL", parent, opt_a) in pairs and ("IMPL", parent, opt_b) in pairs
+    finally:
+        sdk.close()
+
+
+def test_goal_cascade_is_usable_as_an_option_without_self_wiring(sdk_factory):
+    fixture = _load_fixture()
+    sdk = sdk_factory()
+    try:
+        ids = _seed_graph(sdk, fixture["seeds"]["seeded_org"])
+        decide = _load_decide_script()
+        goal_option = ids["child_goal"]
+        data = {
+            "context": "release reliability rollout strategy",
+            "title": "Choose rollout strategy for zero-downtime releases",
+            "options": {
+                "opt:g": {"id": goal_option},
+                "opt:a": {"text": "Canary rollout", "status": "live"},
+            },
+            "criteria": {},
+            "findings": {},
+            "edges": [],
+            "decision": {"selected": goal_option, "status": "live"},
+        }
+        run = decide.file_decision(sdk, data)
+        assert run["criteria_discovery"]["candidates"]
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (s)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[:IMPL]->(t) "
+            "WHERE s.id IN $goals AND t.id = s.id RETURN count(op)",
+            params={"goals": [goal_option]},
+        ).result_set
+        assert int(rows[0][0]) == 0, "goal option entity received a self-loop IMPL"
+    finally:
+        sdk.close()
+
+
+def test_discovery_read_failure_is_not_reported_as_abstention(
+    sdk_factory, monkeypatch, capsys
+):
+    import tortoise.decide_wiring as dw
+
+    fixture = _load_fixture()
+    sdk = sdk_factory()
+    try:
+        _seed_graph(sdk, fixture["seeds"]["seeded_org"])
+        decide = _load_decide_script()
+        monkeypatch.setattr(
+            dw, "_list_active_goals",
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("graph read failed")),
+        )
+        data = {
+            "context": "release reliability rollout strategy",
+            "title": "Choose rollout strategy for zero-downtime releases",
+            "options": {"opt:a": {"text": "Canary rollout", "status": "live"}},
+            "criteria": {},
+            "findings": {},
+            "edges": [],
+        }
+        run = decide.file_decision(sdk, data)
+        disc = run["criteria_discovery"]
+        assert disc["failed"] is True
+        assert disc["abstained"] is False
+        assert "graph read failed" in disc["reason"]
+        out = capsys.readouterr().out
+        assert "org criteria discovery failed" in out
+        assert "no active Goal Cascade matched (abstained)" not in out
+    finally:
+        sdk.close()

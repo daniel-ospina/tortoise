@@ -2113,6 +2113,8 @@ def discover_goal_criteria(
             "disclosure": None,
             "reason": f"goal listing failed: {exc}",
             "goals_examined": 0,
+            "abstained": False,
+            "failed": True,
             "warnings": [f"goal listing failed: {exc}"],
         }, include_org_criteria=True)
     if not goals:
@@ -2301,10 +2303,19 @@ def prepare_goal_criteria_discovery(
     discovery = discover_goal_criteria(
         sdk, title, context=context, include_org_criteria=include,
     )
+    for warning in discovery.get("warnings") or []:
+        say(f"  ⚠ org criteria: {warning}")
     out_criteria = dict(criteria or {})
     discovered_goal_ids: list[str] = []
+    declared_option_ids = {
+        str(spec.get("id"))
+        for spec in (data.get("options") or {}).values()
+        if isinstance(spec, dict) and spec.get("id")
+    }
     if discovery.get("opted_out"):
         say(f"  ⚖ org criteria: {discovery.get('disclosure')}")
+    elif discovery.get("failed"):
+        say(f"  ⚠ org criteria discovery failed: {discovery.get('reason')}")
     elif discovery.get("candidates"):
         existing_criterion_ids = {
             str(spec.get("id"))
@@ -2313,15 +2324,18 @@ def prepare_goal_criteria_discovery(
         }
         for cand in discovery["candidates"]:
             gid = str(cand["id"])
+            if gid in declared_option_ids:
+                say(f"  • org criterion {gid} is already an option in this "
+                    "decision — not attached as a criterion")
+                continue
             say(f"  ✓ org criterion {gid} ({cand.get('title') or gid}) — "
                 f"{cand.get('rationale') or 'matched active Goal Cascade'}")
-            if gid in existing_criterion_ids:
-                continue
-            key = f"goal:{gid}"
-            while key in out_criteria:
-                key += "_"
-            out_criteria[key] = {"id": gid}
-            existing_criterion_ids.add(gid)
+            if gid not in existing_criterion_ids:
+                key = f"goal:{gid}"
+                while key in out_criteria:
+                    key += "_"
+                out_criteria[key] = {"id": gid}
+                existing_criterion_ids.add(gid)
             discovered_goal_ids.append(gid)
     elif discovery.get("abstained"):
         say("  • org criteria: no active Goal Cascade matched (abstained)")
@@ -2367,7 +2381,7 @@ def wire_goal_criteria(
     reused = 0
     for gid in goals:
         for oid in options:
-            if (gid, oid) in blocked:
+            if gid == oid or (gid, oid) in blocked:
                 continue
             row = {
                 "goal_id": gid,
