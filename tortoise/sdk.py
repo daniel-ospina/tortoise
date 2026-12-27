@@ -26494,6 +26494,35 @@ class TortoiseSDK:
                 for _value_key in keys_rendering_as(props, _value_guarded):
                     if props[_value_key] is None:
                         props.pop(_value_key, None)
+                # A dedup hit never reassigns connector ownership/provenance:
+                # a content collision between two connectors (or with an
+                # unowned point) must not transfer the existing point to the
+                # incoming connector's coordinate/scope, or a later erasure of
+                # one connector would delete the other's knowledge. This runs
+                # before extractedFrom folding so a cross-connector collision
+                # cannot attach the incoming connector's :Source either.
+                _prov_keys = (
+                    "externalCoordinate", "connectorId", "logicalSourceKey",
+                    "orgId", "graphId", "admissionScope", "sourceUrl",
+                    "configGeneration",
+                )
+                _identity_keys = (
+                    "externalCoordinate", "connectorId", "orgId", "graphId",
+                )
+                if any(_pk in props for _pk in _prov_keys):
+                    _existing_owner = self._get_point(pid)
+                    _same_owner = all(
+                        str(_existing_owner.get(_pk) or "")
+                        == str(props.get(_pk) or "")
+                        for _pk in _identity_keys
+                    )
+                    if not _same_owner:
+                        _logger.warning(
+                            "create_point: dedup hit on point %s belongs to "
+                            "another connector/coordinate/scope — keeping "
+                            "existing provenance and dropping incoming props",
+                            pid)
+                        props.clear()
                 # ── #7704 (OWNER RULING 2026-10-25): a dedup hit KEEPS the new
                 # evidence. The owner ruled the W4-b "twin" case a DUPLICATION
                 # defect — "The dedup is the key here to solve the problem you
@@ -26767,32 +26796,7 @@ class TortoiseSDK:
                         ):
                             props.pop("tags", None)
                 # A dedup hit never reassigns connector ownership/provenance:
-                # a content collision between two connectors (or with an
-                # unowned point) must not transfer the existing point to the
-                # incoming connector's coordinate/scope, or a later erasure of
-                # one connector would delete the other's knowledge.
-                _prov_keys = (
-                    "externalCoordinate", "connectorId", "logicalSourceKey",
-                    "orgId", "graphId", "admissionScope", "sourceUrl",
-                    "configGeneration",
-                )
-                _identity_keys = (
-                    "externalCoordinate", "connectorId", "orgId", "graphId",
-                )
-                if any(_pk in props for _pk in _prov_keys):
-                    _existing_owner = self._get_point(pid)
-                    _same_owner = all(
-                        str(_existing_owner.get(_pk) or "")
-                        == str(props.get(_pk) or "")
-                        for _pk in _identity_keys
-                    )
-                    if not _same_owner:
-                        _logger.warning(
-                            "create_point: dedup hit on point %s belongs to "
-                            "another connector/coordinate/scope — keeping "
-                            "existing provenance and dropping incoming props",
-                            pid)
-                        props.clear()
+                # (guard runs before extractedFrom folding above).
                 if (props and not _terminal_fold_refused) or _word_applied:
                     # Only touch the existing point when the caller passed
                     # other props (or an applied word) — a pure dedup hit (no

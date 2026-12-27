@@ -1814,6 +1814,35 @@ def test_cursor_tombstone_precheck_handles_scientific_and_decimal_numbers() -> N
         "since_id": 100000000000000000001}
 
 
+def test_fake_complete_enforces_cursor_tombstone_fence() -> None:
+    cp = _cp()
+    canonical = f"synthetic_feed:{CONN_A}"
+    cp.tables.setdefault("connector_erasure_tombstones", []).append({
+        "id": "tomb-fake-fence", "org_id": ORG_A, "connector_id": CONN_A,
+        "logical_source_key": canonical, "external_coordinate": "acct:item:2",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    })
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter()}, clock=lambda: T0,
+    )
+    enq = worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    claimed = sc.connector_sync_job_claim(
+        cp, worker_id="w1", lease_seconds=60,
+        max_tenant_running=1, now=T0.isoformat())
+    assert claimed["claimed"] is True
+    token = claimed["job"]["lock_token"]
+    receipt = sc.connector_sync_job_complete(
+        cp, org_id=ORG_A, connector_id=CONN_A,
+        job_id=enq["job_id"], lock_token=token,
+        new_cursor={"last": "acct:item:2"}, result={},
+        now=T0.isoformat())
+    assert receipt["completed"] is False
+    assert receipt["reason"] == "erased_cursor_tombstoned"
+    assert _connector(cp, CONN_A)["sync_cursor"] is None
+    assert _job_rows(cp)[0]["status"] == "running"
+
+
 def test_complete_refusal_erased_cursor_dead_letters_job() -> None:
     inner = _cp()
 

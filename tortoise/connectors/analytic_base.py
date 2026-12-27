@@ -3321,6 +3321,49 @@ def _key_scrub(value: str, tokens: set[str]) -> str:
     return out
 
 
+def _scrub_erasure(value: Any, tokens: set[str]) -> Any:
+    """Permissive erasure scrub: hyphen-adjacent tokens are erased too."""
+    patterns = _key_scrub_patterns(tokens)
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, str):
+            out = node
+            for pat in patterns:
+                if pat.search(out):
+                    out = pat.sub(ERASED_MARKER, out)
+            return out
+        if isinstance(node, Mapping):
+            return {
+                (_walk(k) if isinstance(k, str) else k): _walk(v)
+                for k, v in node.items()
+            }
+        if isinstance(node, list):
+            return [_walk(v) for v in node]
+        if isinstance(node, tuple):
+            return tuple(_walk(v) for v in node)
+        return node
+
+    return _walk(value)
+
+
+def _contains_any_erasure(value: Any, tokens: set[str]) -> bool:
+    patterns = _key_scrub_patterns(tokens)
+
+    def _walk(node: Any) -> bool:
+        if isinstance(node, str):
+            return any(pat.search(node) is not None for pat in patterns)
+        if isinstance(node, Mapping):
+            return any(
+                (isinstance(k, str) and _walk(k)) or _walk(v)
+                for k, v in node.items()
+            )
+        if isinstance(node, (list, tuple)):
+            return any(_walk(v) for v in node)
+        return False
+
+    return _walk(value)
+
+
 def _scrub(value: Any, tokens: set[str]) -> Any:
     """Recursively replace identifier-bounded token occurrences with :data:`ERASED_MARKER`."""
     patterns = _token_boundary_patterns(tokens)
@@ -3607,13 +3650,13 @@ def erase_customer_pii(
             cp, org_id=org_id, connector_id=connector_id
         ):
             snapshot = run.get("watermark_cursor_snapshot")
-            if not isinstance(snapshot, Mapping) or not _contains_any(snapshot, tokens):
+            if not isinstance(snapshot, Mapping) or not _contains_any_erasure(snapshot, tokens):
                 continue
             ok = sc.snapshot_run_update(
                 cp,
                 str(run["run_id"]),
                 org_id=org_id,
-                watermark_cursor_snapshot=_scrub(dict(snapshot), tokens),
+                watermark_cursor_snapshot=_scrub_erasure(dict(snapshot), tokens),
             )
             if not ok:
                 raise RuntimeError(
@@ -3661,11 +3704,11 @@ def erase_customer_pii(
                 break
             patch_kwargs: dict[str, Any] = {}
             cursor = latest_conn.get("sync_cursor")
-            if isinstance(cursor, Mapping) and _contains_any(cursor, tokens):
-                patch_kwargs["sync_cursor"] = _scrub(dict(cursor), tokens)
+            if isinstance(cursor, Mapping) and _contains_any_erasure(cursor, tokens):
+                patch_kwargs["sync_cursor"] = _scrub_erasure(dict(cursor), tokens)
             last_err = latest_conn.get("last_error")
-            if isinstance(last_err, str) and _contains_any(last_err, tokens):
-                patch_kwargs["last_error"] = _scrub(last_err, tokens)
+            if isinstance(last_err, str) and _contains_any_erasure(last_err, tokens):
+                patch_kwargs["last_error"] = _scrub_erasure(last_err, tokens)
             if not patch_kwargs:
                 break
             if latest_conn.get("config_generation") is not None:
@@ -3678,18 +3721,20 @@ def erase_customer_pii(
             raise RuntimeError(
                 f"failed to scrub connector {connector_id!r} buffers after CAS retries")
         sc.connector_sync_jobs_scrub(
-            cp, org_id=org_id, scrub=lambda value: _scrub(value, tokens),
-            key_scrub=lambda value: _key_scrub(value, tokens),
+            cp, org_id=org_id,
+            scrub=lambda value: _scrub_erasure(value, tokens),
+            key_scrub=lambda value: _scrub_erasure(value, tokens),
             connector_id=connector_id)
         sc.connector_sync_idempotency_keys_scrub(
-            cp, org_id=org_id, scrub=lambda value: _key_scrub(value, tokens),
+            cp, org_id=org_id,
+            scrub=lambda value: _scrub_erasure(value, tokens),
             connector_id=connector_id)
 
     # ── surface 5: dead-letter buffer + vector index ──────────────────────
     if dead_letter_buffer is not None:
         kept = [
             entry for entry in dead_letter_buffer
-            if not _contains_any(entry, tokens)
+            if not _contains_any_erasure(entry, tokens)
         ]
         report.dead_letter_scrubbed = len(dead_letter_buffer) - len(kept)
         dead_letter_buffer[:] = kept

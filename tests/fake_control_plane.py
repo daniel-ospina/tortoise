@@ -30,7 +30,9 @@ import itertools
 import json
 import re
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 
@@ -473,13 +475,62 @@ def _tombstone_tokens(coords: set[str]) -> set[str]:
 def _cursor_matches_tombstone(cursor: object, tokens: set[str]) -> bool:
     if cursor is None or not tokens:
         return False
-    cursor_text = json.dumps(cursor, sort_keys=True)
+    numeric_re = re.compile(
+        r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$")
+
+    def _texts(node):
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, bool):
+            yield "true" if node else "false"
+        elif isinstance(node, Mapping):
+            for key, value in node.items():
+                yield from _texts(key)
+                yield from _texts(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                yield from _texts(value)
+
+    def _numbers(node):
+        if isinstance(node, bool):
+            return
+        if isinstance(node, (int, float)):
+            try:
+                value = Decimal(str(node))
+            except (InvalidOperation, ValueError):
+                return
+            if value.is_finite():
+                yield value
+        elif isinstance(node, str):
+            if len(node) <= 200 and numeric_re.fullmatch(node):
+                try:
+                    value = Decimal(node)
+                except (InvalidOperation, ValueError):
+                    return
+                if value.is_finite():
+                    yield value
+        elif isinstance(node, Mapping):
+            for value in node.values():
+                yield from _numbers(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                yield from _numbers(value)
+
+    texts = list(_texts(cursor))
+    numbers = list(_numbers(cursor))
     for tok in tokens:
         pat = re.compile(
             rf"(?<![A-Za-z0-9_-]){re.escape(tok)}(?![A-Za-z0-9_-])"
         )
-        if pat.search(cursor_text):
+        if any(pat.search(text) for text in texts):
             return True
+        if len(tok) <= 200 and numeric_re.fullmatch(tok):
+            try:
+                tok_num = Decimal(tok)
+            except (InvalidOperation, ValueError):
+                continue
+            if any(value == tok_num for value in numbers):
+                return True
     return False
 
 
@@ -1111,6 +1162,31 @@ class FakeControlPlane:
                     "cursor_advanced": False,
                     "reason": "invalid_cursor_shape",
                 }
+            if new_cursor is not None:
+                conn_row = find_conn(p.get("p_org_id"), p.get("p_connector_id"))
+                logical_key = None
+                if conn_row is not None:
+                    logical_key = (
+                        str(conn_row.get("logical_source_key") or "").strip()
+                        or f"{conn_row.get('source_type') or ''}:"
+                           f"{conn_row.get('id')}"
+                    )
+                coords = set()
+                for t in self.tables.get("connector_erasure_tombstones", []):
+                    if t.get("org_id") != p.get("p_org_id"):
+                        continue
+                    if ((str(t.get("connector_id")) == str(p.get("p_connector_id"))
+                            or (logical_key
+                                and t.get("logical_source_key") == logical_key))
+                            and t.get("external_coordinate")):
+                        coords.add(str(t["external_coordinate"]))
+                if _cursor_matches_tombstone(
+                        new_cursor, _tombstone_tokens(coords)):
+                    return {
+                        "completed": False,
+                        "cursor_advanced": False,
+                        "reason": "erased_cursor_tombstoned",
+                    }
             if job is None:
                 return {
                     "completed": False,

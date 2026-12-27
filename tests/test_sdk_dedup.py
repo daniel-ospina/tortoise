@@ -69,6 +69,40 @@ class TestDedupAlwaysPersistsHash:
         assert p2.get("baseline_source") == p1.get("baseline_source")
         assert p2.get("credibility") == "T0"  # first word wins
 
+    def test_cross_connector_dedup_does_not_fold_source_evidence(self, sdk):
+        content = "Shared cross-connector content"
+        common = {
+            "connectorId": "conn-a", "logicalSourceKey": "feed:a",
+            "externalCoordinate": "coord-a", "orgId": "org-1",
+            "admissionScope": "org:default",
+        }
+        sdk.write_knowledge_batch({
+            "sources": [{"ref": "s1", "url": "https://src.test/a",
+                         "sourceKind": "document"}],
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": content, "extractedFrom": "s1",
+                         "props": common}],
+        }, granularity="granular", promotion_policy="gated")
+        pid, _ = sdk._resolve_dedup_hit(content, pointKind="statement")
+        assert pid
+        sdk.write_knowledge_batch({
+            "sources": [{"ref": "s1", "url": "https://src.test/b",
+                         "sourceKind": "document"}],
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": content, "extractedFrom": "s1",
+                         "props": {**common, "connectorId": "conn-b",
+                                   "logicalSourceKey": "feed:b",
+                                   "externalCoordinate": "coord-b"}}],
+        }, granularity="granular", promotion_policy="gated")
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (p:Point {id:$pid})-[:extractedFrom]->(s:Source) "
+            "RETURN s.url ORDER BY s.url", params={"pid": pid}
+        ).result_set
+        assert [r[0] for r in rows] == ["https://src.test/a"]
+        stored = sdk._get_point(pid)
+        assert stored["connectorId"] == "conn-a"
+        assert stored["externalCoordinate"] == "coord-a"
+
     def test_dedup_hit_never_reassigns_connector_provenance(self, sdk):
         """A content collision must not transfer an owned point to another connector."""
         content = "Shared content owned by connector A"
