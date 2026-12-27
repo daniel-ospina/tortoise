@@ -93505,6 +93505,27 @@ class TortoiseSDK:
         if _cold_source_props is not None:
             _src_id = (_cold_source_props.get("id")
                        or _cold_source_props.get("url") or source_url)
+            _live_src_rows = proj.g.query(
+                "MATCH (s:Source) WHERE s.url = $url OR s.id = $sid "
+                "RETURN s.id, ID(s)",
+                params={"url": source_url, "sid": str(_src_id)},
+            ).result_set
+            if _live_src_rows:
+                _rekey_gid = None
+                _rekey_old_id = None
+                for _ls_id, _ls_gid in _live_src_rows:
+                    if _ls_id == str(_src_id):
+                        _rekey_gid = None
+                        break
+                    if _rekey_gid is None:
+                        _rekey_gid = _ls_gid
+                        _rekey_old_id = _ls_id
+                if _rekey_gid is not None:
+                    proj.g.query(
+                        "MATCH (s:Source) WHERE ID(s) = $gid "
+                        "SET s.id = $sid",
+                        params={"gid": _rekey_gid, "sid": str(_src_id)},
+                    )
             _journal_only = {
                 "previousContentHash", "previousValidTo", "_stub_completion",
             }

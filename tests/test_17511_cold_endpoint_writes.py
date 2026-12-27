@@ -199,6 +199,20 @@ def test_cold_option_rank_and_close_reading_hydrates_from_record(journal_sdk):
     assert sel["close_readings"]["provenance_unlinked"] == [], sel["close_readings"]
 
 
+def test_partial_cold_option_read_decision_includes_record_menu(journal_sdk):
+    sdk = journal_sdk
+    world = _cold_setup(sdk)
+    dec, opt_a, opt_b = world["ev"], world["opt_a"], world["opt_b"]
+    assert sdk.link_entities("consideredIn", opt_a, dec)["created"] is True
+    assert sdk.link_entities("consideredIn", opt_b, dec)["created"] is True
+    _evict_from_falkor(sdk, [opt_a])
+    read = sdk.graph_overview(
+        section="choices", read="decision", decision=dec)
+    assert read.get("ok") is True, read
+    assert "alternatives: 2" in read.get("receipt", ""), read
+    assert "Cold option A" in read.get("receipt", ""), read
+
+
 def test_cold_selected_in_writes_close_readings(journal_sdk):
     sdk = journal_sdk
     world = _cold_setup(sdk)
@@ -449,10 +463,16 @@ def test_cold_source_hot_target_provenance_references_recorded(journal_sdk):
         "object", "Hot provenance target", objectKind="core:concept",
         status="live")["node"]["id"]
     _evict_from_falkor(sdk, [src_url, src_id])
+    sdk._get_proj().g.query(
+        "MATCH (m:Meta) WHERE m.key STARTS WITH 'skos:Source:' DETACH DELETE m")
 
     assert sdk.link_entities(
         "references", src_url, obj, entity_label="Object") is None
     assert sdk._has_edge_in_record(src_id, obj, "references") is True
+    live_ids = sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$url}) RETURN s.id", params={"url": src_url},
+    ).result_set
+    assert live_ids and live_ids[0][0] == src_id, live_ids
     assert any(
         e.get("type") == "DirectEdgeCreated"
         and e.get("edge_type") == "references"

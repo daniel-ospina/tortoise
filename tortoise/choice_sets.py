@@ -852,7 +852,7 @@ def _resolve_reference(sdk, proj, token: str) -> tuple[str | None, bool]:
                             props=dict(props or {}))
             if _currency(node)[0]:
                 holders.setdefault(node.id, node)
-    if not holders and sdk is not None:
+    if sdk is not None:
         lookup_all = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
         if callable(lookup_all):
             try:
@@ -2388,7 +2388,7 @@ def _read_decision(sdk, proj, sets: dict[str, SetState], decision: str | None,
 
     from .decide_wiring import participation_roles
 
-    derived = participation_roles(sdk, decision_id)
+    derived = participation_roles(sdk, decision_id, force_record=True)
     selected_members: list[str] = [
         m for m in derived["selected"]
         if vis is None or is_id_visible(m, vis)
