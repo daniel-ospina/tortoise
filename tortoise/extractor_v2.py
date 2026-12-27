@@ -9375,6 +9375,50 @@ def _index_search(search: dict) -> dict:
     return idx
 
 
+def _ambiguous_mention_candidates(existing: list[dict], name: str) -> list[dict]:
+    """The entities that collided for an AMBIGUOUS mention (#17488).
+
+    Mirrors the rungs `_find_existing_entity` matched on: a name hit (exact or
+    folded), an alias hit, or the folded-key rung — NOT name equality alone,
+    because an alias tie collides two entities with DIFFERENT names.
+    """
+    norm_name = _norm(name)
+    folded_name = normalize_entity_name(name)
+    by_id: dict[str, dict] = {}
+    hit_ids: list[str] = []
+
+    def _alias_hit(e: dict) -> bool:
+        aliases = e.get("aliases")
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if not isinstance(aliases, (list, tuple, set)):
+            return False
+        return folded_name in {
+            normalize_entity_name(a) for a in aliases if a is not None}
+
+    for e in existing or ():
+        eid = str(e.get("id") or "")
+        if not eid:
+            continue
+        by_id[eid] = e
+        if ((_norm(e.get("name", "")) == norm_name
+                or normalize_entity_name(e.get("name", "")) == folded_name
+                or _alias_hit(e))
+                and eid not in hit_ids):
+            hit_ids.append(eid)
+    if not hit_ids:
+        from .entity_blocking import attach_matches
+
+        for m in attach_matches(name, existing) or ():
+            mid = str(m.get("id") or "")
+            if mid in by_id and mid not in hit_ids:
+                hit_ids.append(mid)
+    return [{"id": eid,
+             "name": str(by_id[eid].get("name") or ""),
+             "kind": str(by_id[eid].get("kind") or "")}
+            for eid in hit_ids]
+
+
 def _find_existing_entity(
     entities: list[dict], name: str, kind: str,
     *, allow_goal_value: bool = True,
@@ -10395,16 +10439,7 @@ def resolve_entities(entity_refs: list[dict], search: dict,
             if len(_uv) > 2 and isinstance(_uv[2], dict) and _uv[2].get("id"):
                 _held_candidates = [dict(_uv[2])]
         elif u["mode"] == "ambiguous":
-            _held_candidates = [
-                {"id": str(e.get("id") or ""),
-                 "name": str(e.get("name") or ""),
-                 "kind": str(e.get("kind") or "")}
-                for e in existing
-                if e.get("id") and (
-                    _norm(e.get("name", "")) == _nn
-                    or normalize_entity_name(e.get("name", ""))
-                    == normalize_entity_name(name))
-            ]
+            _held_candidates = _ambiguous_mention_candidates(existing, name)
             # A mechanical collision the resolver did not pick between: §4.4's S3
             # row is FAIL-CLOSED on `new`, so nothing but a positive choice
             # attaches a name matching SEVERAL existing entities.
