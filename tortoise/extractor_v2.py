@@ -9631,6 +9631,12 @@ def _find_by_folded_key(entities: list[dict], name: str, kind_folded: str,
     if len(same_kind) == 1:
         return same_kind[0], "folded"
     if len(same_kind) > 1:
+        preferred = [
+            e for e in same_kind
+            if str(e.get("id") or "") in accepted_ids
+        ]
+        if len(preferred) == 1:
+            return preferred[0], "folded"
         return None, "ambiguous"
     same_bare = [
         e for e in hits
@@ -9640,6 +9646,12 @@ def _find_by_folded_key(entities: list[dict], name: str, kind_folded: str,
     if len(same_bare) == 1:
         return same_bare[0], "folded_bare"
     if len(same_bare) > 1:
+        preferred = [
+            e for e in same_bare
+            if str(e.get("id") or "") in accepted_ids
+        ]
+        if len(preferred) == 1:
+            return preferred[0], "folded_bare"
         return None, "ambiguous"
     return None, "none"
 
