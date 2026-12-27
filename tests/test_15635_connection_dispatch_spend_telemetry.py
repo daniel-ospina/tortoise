@@ -114,11 +114,12 @@ def test_jev_rung_cache_split_survives_dispatch_fold_unknown_pricing():
     assert jev["calls"] >= 1
     assert jev["prompt_cache_hit_tokens"] == 300 * jev["calls"]
     assert jev["input_tokens"] == 500 * jev["calls"]
+    assert jev["output_tokens"] == 40 * jev["calls"]
 
     llm = _empty_llm_stats()
     rollup_dispatch_spend(llm, out["stats"])
     assert llm["prompt_tokens"] == jev["input_tokens"]
-    assert llm["completion_tokens"] == jev["output_tokens"]
+    assert llm["completion_tokens"] == 40 * jev["calls"]
     assert llm["prompt_cache_hit_tokens"] == 300 * jev["calls"]
     assert llm["prompt_cache_miss_tokens"] == 200 * jev["calls"]
     bucket = llm["by_stage"]["dispatch_jev"]["typesafe"]["jev-1.14.0"]
@@ -127,6 +128,32 @@ def test_jev_rung_cache_split_survives_dispatch_fold_unknown_pricing():
     assert llm["cost_usd"] is None
     assert llm["cost_source"] == "unknown"
     assert llm["cost_complete"] is False
+
+
+def test_dispatch_decider_merges_nli_and_classify_cache_split():
+    """A single decider call carrying both an NLI row and a classify row sums
+    the cache split across both halves instead of dropping either."""
+    calls: list[dict] = []
+
+    def transport(payload: dict) -> dict:
+        calls.append(payload)
+        return {"model": "jev-1.14.0", "answers": _answers(payload),
+                "usage": {"input_tokens": 100, "output_tokens": 10,
+                          "prompt_cache_hit_tokens": 60}}
+
+    decider = seam.dispatch_decider(provider="typesafe", transport=transport)
+    assignments, stats = decider([
+        ("nli:1", "Tortoise ships Mondays. Tortoise never ships Mondays.",
+         ["contradiction", "replacement", "entailment", "neutral"]),
+        ("part_of:1", "Quickstart is part of Harbor.",
+         ["Harbor", "none"]),
+    ])
+    assert len(calls) == 2
+    assert set(assignments) == {"nli:1", "part_of:1"}
+    assert stats["calls"] == 2
+    assert stats["input_tokens"] == 200
+    assert stats["output_tokens"] == 20
+    assert stats["prompt_cache_hit_tokens"] == 120
 
 
 def test_jev_rung_table_prices_cache_hits_through_closed_choice_fold():
