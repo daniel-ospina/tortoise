@@ -756,3 +756,20 @@ def test_cross_label_dead_window_raw_edge_does_not_attach_to_new_label():
     assert all(e["rel"] != "ownedBy" for e in state.edges.values())
     assert all(not (op.kind == "create" and op.payload["rel"] == "ownedBy")
                for op in state.direct_edge_ops)
+
+
+def test_structural_repoint_target_deleted_later_leaves_no_phantom_edge():
+    state = fold_events([
+        _pt("a"), _pt("c"),
+        {"type": "SourceCreated", "id": "s1", "url": "https://x",
+         "documentKind": "report"},
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "s1",
+         "target_label": "Source", "edge_type": "extractedFrom"},
+        {"type": "EntityMutated", "op": "delete", "label": "Source",
+         "id": "s1"},
+    ])
+    assert all(e["rel"] != "extractedFrom" for e in state.edges.values())
+    assert all(not (op.kind == "repoint_structural"
+                    and op.payload.get("create_allowed"))
+               for op in state.direct_edge_ops)

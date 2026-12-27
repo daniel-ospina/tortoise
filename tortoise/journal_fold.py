@@ -261,6 +261,7 @@ class JournalFoldState:
     ever_registered_ids: set[str] = field(default_factory=set)
     ever_deleted_ids: set[str] = field(default_factory=set)
     alias_owners: dict[tuple[int, str], tuple] = field(default_factory=dict)
+    owner_tkeys: dict[tuple[int, str], tuple[str, str]] = field(default_factory=dict)
 
     # -- pending direct-edge records + resolved replay plan ------------------
     direct_edge_events: list[tuple[int, dict]] = field(default_factory=list)
@@ -634,6 +635,7 @@ class JournalFoldState:
                     self.alias_owners[(seq, field_name)] = ("ambiguous",)
                 else:
                     hit_tk = next(iter(id_hits))
+                    self.owner_tkeys[(seq, field_name)] = hit_tk
                     hit_id, hit_al = self.live_tokens[hit_tk]
                     if hit_id is not None:
                         self.alias_owners[(seq, field_name)] = ("id", hit_tk[0], hit_id)
@@ -644,6 +646,7 @@ class JournalFoldState:
                 continue
             if len(al_hits) == 1:
                 hit_tk = next(iter(al_hits))
+                self.owner_tkeys[(seq, field_name)] = hit_tk
                 hit_id, hit_al = self.live_tokens[hit_tk]
                 if hit_id is not None:
                     self.alias_owners[(seq, field_name)] = ("id", hit_tk[0], hit_id)
@@ -1587,6 +1590,10 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                             if lbl == expected_tgt_lbl and pr.get("name") == tgt
                         ]
                         tgt_hit = name_hits[0] if len(name_hits) == 1 else None
+                _hist_tkey = state.owner_tkeys.get((ev_seq, "tgt"))
+                if (_hist_tkey is not None
+                        and _hist_tkey[0] == resolve_label):
+                    tgt_hit = _hist_tkey
                 if (rel_str == "aboutDocument" and tgt_hit is not None
                         and (state.typed_nodes.get(tgt_hit) or {}).get(
                             "documentKind") is None):
