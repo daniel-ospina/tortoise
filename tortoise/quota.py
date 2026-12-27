@@ -628,23 +628,27 @@ TIER_REQUIRED_CODE = "tier_required"
 
 
 def tier_required_payload(message: str, *, feature: str,
-                          tier: str | None = None) -> RefusalPayload:
+                          current_tier: str | None = None) -> RefusalPayload:
     """The structured 402 ``detail`` for a tier-entitlement refusal (#5208).
 
     House shape, as #4614 / #2789: ``code`` drives client branching, ``message``
     is the human sentence the door emitted before. ``feature`` names WHAT is
     gated (a stable snake_case token — ``invites``, ``hourly_backups``, …), so
-    a UI can render the right copy without parsing the sentence. ``tier`` is
-    the tier the refusal was decided on and is omitted when the raise site did
-    not know it — a fabricated tier would be worse than an absent one.
+    a UI can render the right copy without parsing the sentence.
+
+    ``current_tier`` is the tier value THIS gate compared (the caller's plan at
+    the refusal) — omitted when the raise site did not know it, because a
+    fabricated tier is worse than an absent one. It is deliberately NOT named
+    ``tier``: a field named ``tier`` beside a code named ``tier_required`` reads
+    as the tier the caller must BUY, and the two are different facts.
     """
     payload: dict = RefusalPayload({
         "code": TIER_REQUIRED_CODE,
         "message": message,
         "feature": feature,
     })
-    if tier is not None:
-        payload["tier"] = tier
+    if current_tier is not None:
+        payload["current_tier"] = current_tier
     return payload
 
 

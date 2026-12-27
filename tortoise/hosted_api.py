@@ -41476,7 +41476,7 @@ async def _provision_preflight(org: dict) -> None:
             status_code=402,
             detail=tier_required_payload(
                 with_limit_contact("Custom graphs require the Builder plan. Upgrade to create multiple graphs."),
-                feature="custom_graphs", tier=_tier),
+                feature="custom_graphs", current_tier=_tier),
             headers={"X-Upgrade-CTA": "pro"},
         )
 
@@ -45640,7 +45640,7 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
             if tier in ("free", "solo"):
                 raise HTTPException(status_code=402, detail=tier_required_payload(
                     with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"),
-                    feature="invites", tier=tier))
+                    feature="invites", current_tier=tier))
             # #1965: per-org lock around the capacity check + mint — two
             # concurrent invites must not both read active+pending < 2 and
             # both mint past max_users. Serialized per org_id; the count
@@ -45725,7 +45725,7 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
         if tier in ("free", "solo"):
             raise HTTPException(status_code=402, detail=tier_required_payload(
                 with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"),
-                feature="invites", tier=tier))
+                feature="invites", current_tier=tier))
         if tier == "pro":
             from datetime import datetime as _pdt
             active = reg.query(
@@ -46123,7 +46123,7 @@ async def accept_invite(body: dict, request: Request,
                 status_code=402,
                 detail=tier_required_payload(
                     with_limit_contact("You already have a free team — this team requires a paid plan to join"),
-                    feature="team_join", tier=_org_tier))
+                    feature="team_join", current_tier=_org_tier))
 
     # #1965: per-org lock around the capacity pre-check + consume. The
     # capacity pre-check runs INSIDE the lock BEFORE the accepted_at write
@@ -46626,7 +46626,7 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
                 status_code=402,
                 detail=tier_required_payload(
                     with_limit_contact("You already have a free team — this team requires a paid plan to join"),
-                    feature="team_join", tier=_org_tier))
+                    feature="team_join", current_tier=_org_tier))
     async with _invite_org_lock(org_id):
         _cap_row = reg.query(
             "MATCH (t:Team {id:$id}) RETURN properties(t)",
@@ -47183,7 +47183,7 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
                 status_code=402,
                 detail=tier_required_payload(
                     with_limit_contact("You already have a free team — this team requires a paid plan to join"),
-                    feature="team_join", tier=org_tier))
+                    feature="team_join", current_tier=org_tier))
 
     # #1965: same per-org lock + capacity pre-check as the TOKEN accept
     # branch — the max_users pre-check runs INSIDE the lock BEFORE the
@@ -65090,7 +65090,7 @@ def _require_backup_tier(org: dict) -> None:
             status_code=402,
             detail=tier_required_payload(
                 with_limit_contact("Backups are a Builder feature — upgrade to enable hourly backups"),
-                feature="hourly_backups", tier=tier),
+                feature="hourly_backups", current_tier=tier),
         )
 
 

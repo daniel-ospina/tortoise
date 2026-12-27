@@ -2796,7 +2796,7 @@ def invitation_accept(cp, token: str, user_id: str,
                 with_limit_contact(
                     "You already have a free team — this team "
                     "requires a paid plan to join"),
-                feature="team_join", tier=tier),
+                feature="team_join", current_tier=tier),
             status=402)
     lim = tier_limits(tier)
     from tortoise.quota import coerce_limit
@@ -7608,7 +7608,7 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
                 with_limit_contact(
                     "You already have a free team — this team "
                     "requires a paid plan to join"),
-                feature="team_join", tier=tier),
+                feature="team_join", current_tier=tier),
             status=402)
 
     # Single-use: conditional PATCH (status='pending' filter) — the PATCH's

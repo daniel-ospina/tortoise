@@ -201,7 +201,7 @@ class TestInviteCreate:
         # #5208: the entitlement refusal is machine-distinguishable
         assert detail["code"] == "tier_required"
         assert detail["feature"] == "invites"
-        assert detail["tier"] == "free"
+        assert detail["current_tier"] == "free"
 
     def test_solo_tier_402(self, client, reg):
         """#1875: Solo (1 user) is also upgrade-gated."""

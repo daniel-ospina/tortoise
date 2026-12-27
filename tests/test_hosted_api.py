@@ -6446,7 +6446,7 @@ class TestBackupEndpoints:
             detail = r.json()["detail"]
             assert detail["code"] == "tier_required"
             assert detail["feature"] == "hourly_backups"
-            assert detail["tier"] == "solo"
+            assert detail["current_tier"] == "solo"
             r = client.post(
                 "/backups/restore",
                 json={"backup_key": "x", "confirm": True},
