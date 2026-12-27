@@ -123,7 +123,10 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -156,6 +159,8 @@ TICK_S = 0.02
 
 _SEEDED_POINT = "read-loop-3718-point"
 _SEEDED_SESSION = "read-loop-3718-session"
+_READ_LANE_SUBSCRIPTION = "read-loop-subscription"
+_READ_LANE_TRASH_GRAPH = "read-loop-trash"
 # The public invite-info read (#3718): its registry lookup iterates pending
 # ``Invitation`` rows and verifies the presented token against ``token_hash``,
 # so a seeded pending invite + its Team is what makes the handler reach its
@@ -865,11 +870,9 @@ def test_read_routes_submit_one_graph_pool_submission(
     real_call = ha_mod.run_control_plane_call
     pools: list[str] = []
 
-    async def _recorder(fn, *, op, timeout=None, pool="auth",
-                        cancel_on_timeout=True):
+    async def _recorder(fn, *, pool="auth", **kwargs):
         pools.append(pool)
-        return await real_call(fn, op=op, pool=pool, timeout=timeout,
-                               cancel_on_timeout=cancel_on_timeout)
+        return await real_call(fn, pool=pool, **kwargs)
 
     monkeypatch.setattr(ha_mod, "run_control_plane_call", _recorder)
 
@@ -1678,7 +1681,7 @@ _KNOWN_INLINE_ROUTE_RESIDUAL = frozenset({
     # passing as declared debt.
     "accept_invite_by_id", "agent_token_revoke", "create_graph", "create_org",
     "create_org_graph", "list_graphs", "list_invites",
-    "list_packs", "list_trash", "rescind_invite",
+    "list_packs", "rescind_invite",
     "upload_pack_manifest", "volunteer_context",
 })
 
@@ -2862,25 +2865,112 @@ def test_capture_session_probe_attaches_off_the_loop(monkeypatch):
 # `_DREAM_EXECUTOR`, …) and #3498/#3773 gave the graph helpers one
 # (`CONTROL_PLANE_GRAPH_*`), but the READ PATH's own round trip kept riding the
 # shared pool. These tests are the executable claim that it no longer does —
-# FOR THE FOUR ROUTES THEY DRIVE (`_READ_LANE_CASES`), not for the REST read
-# surface as a whole: the sibling read handlers (`GET /v1/sessions`,
-# `/v1/sessions/{id}`, `/v1/team`, `/v1/events`, `/v1/context`,
-# `/v1/issue-insight`, the trash routes, the export route) still submit their
-# blocking round trip to the shared default executor — tracked as #10651.
+# for the handlers in `_READ_LANE_CASES`. The test fixture bypasses auth.
 
 #: How long a read must answer INSIDE while every default-executor slot is
-#: occupied. The stall below is 4× this, so the assertion cannot be satisfied by
-#: a queue that is merely slow — only by a read that does not queue there.
+#: occupied. Every case has this deadline while the blockers hold their slots.
 READ_ANSWER_BOUND_S = 3.0
 #: How long the blockers hold their slots (released explicitly; this is the
 #: backstop that keeps a leaked blocker from hanging the suite).
-DEFAULT_EXECUTOR_STALL_S = 12.0
+DEFAULT_EXECUTOR_STALL_S = 30.0
 
-#: The read routes whose blocking round trip rides the dedicated `read` lane.
-#: Derived names, so a renamed route in `_READ_CASES` cannot leave a stale
-#: duplicate assertion here.
+# The additional requests only need the shared-executor occupancy driver.
+_PROJECT_GRAPH = "g_one"
+_PROJECT_SESSION = "read-loop-project-session"
+
+_BOUNDED_READ_CASES = [
+    *_READ_CASES,
+    ("project-sessions-list", "list_sessions",
+     lambda: {"method": "GET", "url": "/v1/sessions",
+              "headers": {"X-Tortoise-Write-Graph": _PROJECT_GRAPH}}),
+    ("project-session-get", "get_session_detail",
+     lambda: {"method": "GET", "url": f"/v1/sessions/{_PROJECT_SESSION}",
+              "headers": {"X-Tortoise-Write-Graph": _PROJECT_GRAPH}}),
+    ("events", "events_poll", lambda: {"method": "GET", "url": "/v1/events"}),
+    ("subscriptions", "list_context_subscriptions",
+     lambda: {"method": "GET", "url": "/v1/context/subscriptions"}),
+    ("deliveries", "list_context_deliveries",
+     lambda: {"method": "GET",
+              "url": f"/v1/context/subscriptions/{_READ_LANE_SUBSCRIPTION}/deliveries"}),
+    ("trash", "list_trash",
+     lambda: {"method": "GET", "url": f"/v1/graphs/trash?org_id={TEST_ORG_ID}"}),
+    ("trash-points", "trash_graph_points",
+     lambda: {"method": "GET",
+              "url": f"/v1/graphs/trash/{_READ_LANE_TRASH_GRAPH}/points?org_id={TEST_ORG_ID}"}),
+    ("export-org", "export_org",
+     lambda: {"method": "GET", "url": f"/v1/organizations/{TEST_ORG_ID}/export"}),
+    ("export-org-portable", "export_org",
+     lambda: {"method": "GET", "url": f"/v1/organizations/{TEST_ORG_ID}/export?format=jsonld"}),
+]
+
 _READ_LANE_CASES = frozenset({
-    "points-list", "point-get", "search", "topic-summary"})
+    "points-list", "point-get", "search", "topic-summary", "team",
+    "sessions-list", "session-get", "session-context", "issue-insight",
+    "events", "subscriptions", "deliveries", "trash", "trash-points",
+    "export-org", "export-org-portable", "project-sessions-list", "project-session-get",
+})
+
+
+@pytest.fixture
+def bounded_read_surface(client, monkeypatch, force_sparse_tfidf):
+    import tortoise.hosted_api as ha
+
+    _seed_read_surface()
+
+    sdk = ha._make_sdk(namespace=TEST_ORG_ID)
+    try:
+        sdk._get_proj().g.query(
+            "CREATE (:ContextSubscription {sub_id:$id, url:'https://example.com'})",
+            params={"id": _READ_LANE_SUBSCRIPTION},
+        )
+        sdk._get_proj().g.query(
+            "MATCH (s:Session {id:$id}) SET s.actor_user_id = 'read-loop-actor'",
+            params={"id": _SEEDED_SESSION},
+        )
+    finally:
+        sdk.close()
+
+    project_namespace = f"org_{TEST_ORG_ID}_{_PROJECT_GRAPH}"
+    registry = ha._make_sdk(namespace="registry")
+    project = ha._make_sdk(graph_name=project_namespace)
+    try:
+        registry._get_registry().query(
+            "CREATE (:Graph {id:$id, org_id:$org, namespace:$namespace, "
+            "name:'Read test project', kind:'custom', status:'active'})",
+            params={"id": _PROJECT_GRAPH, "org": TEST_ORG_ID,
+                    "namespace": project_namespace},
+        )
+        project._get_proj().g.query(
+            "CREATE (:Session {id:$id, created_at:'2026-01-01T00:00:00Z', turn_count:0})",
+            params={"id": _PROJECT_SESSION},
+        )
+    finally:
+        project.close()
+        registry.close()
+
+    async def owner():
+        return {"user_id": "read-loop-owner"}
+
+    async def authorized(*args, **kwargs):
+        pass
+
+    async def deleted_graph(org_id, graph_id):
+        assert (org_id, graph_id) == (TEST_ORG_ID, _READ_LANE_TRASH_GRAPH)
+        return {"name": "Trashed graph", "status": "deleted"}
+
+    monkeypatch.setitem(ha.app.dependency_overrides, ha.get_current_user, owner)
+    monkeypatch.setattr(ha, "_require_owner", authorized)
+    monkeypatch.setattr(ha, "_require_owner_admin_session", authorized)
+    real_graph_row_probe = ha._graph_row_probe
+    monkeypatch.setattr(ha, "_graph_row_probe", deleted_graph)
+    monkeypatch.setenv("TORTOISE_BACKUP_STORAGE", "memory")
+    storage = ha.MemoryStorage()
+    monkeypatch.setattr(ha, "_MEMORY_BACKUP_STORE", storage)
+    storage.upload(
+        f"backups/{TEST_ORG_ID}/{_READ_LANE_TRASH_GRAPH}/run/manifest.json",
+        b'{"backup_id":"run","node_count":1}',
+    )
+    return real_graph_row_probe
 
 
 def _default_executor_width() -> int:
@@ -2922,50 +3012,494 @@ def _stall_the_default_executor(loop, width: int):
     return blockers, occupied, release
 
 
-def test_a_read_lane_refusal_keeps_its_503_on_the_read_routes(client):
-    """#10602 review P1: a saturated read lane must not be repainted as a 500.
+_BULK_READ_OPERATIONS = {
+    "export_org.snapshot": "export-read",
+    "export_org.portable": "export-read",
+    "export_org.audit": "export-read",
+    "trash_graph_points.list": "artifact-read",
+    "trash_graph_points.legacy_index": "artifact-read",
+    "trash_graph_points.purge_ghosts": "artifact-read",
+    "trash_graph_points.manifest": "artifact-read",
+}
+_EXPECTED_BULK_SUBMISSIONS = {
+    "export-org": {"export_org.snapshot", "export_org.audit"},
+    "export-org-portable": {"export_org.portable", "export_org.audit"},
+    "trash-points": {op for op, pool in _BULK_READ_OPERATIONS.items()
+                     if pool == "artifact-read"},
+}
 
-    ``/v1/search`` and ``/v1/topics/{t}/summary`` wrap their read in a blanket
-    ``except Exception -> 500``. The lane's refusal is an ``HTTPException``
-    (503 ``graph_unavailable``, retryable) raised INSIDE that ``try``, so without
-    an ``except HTTPException: raise`` ahead of it the ONE legible refusal this
-    change exists to deliver reaches the client as a non-retryable 500 with no
-    ``error_code`` — and logs a full traceback per refused request at exactly
-    the saturation moment.
 
-    RED on the shape that shipped the conversion without the arm (measured by
-    review: 500 ``{"detail": "Search failed"}`` / ``"Topic summary failed"``
-    against 503 for ``list_points``, which has no blanket arm).
-    """
+def test_a_read_lane_refusal_keeps_its_503_on_the_read_routes(
+    bounded_read_surface, monkeypatch,
+):
+    """Inject a refusal at each submission reached by the seeded requests."""
+    import tortoise.hosted_api as ha
 
-    import tortoise.hosted_api as ha_mod
-    from tortoise.hosted_api import app
+    real_call = ha.run_control_plane_call
+    submissions = set()
+    refuse_op = None
 
-    _seed_read_surface()
+    async def _call(fn, *, op, pool="auth", **kwargs):
+        if pool in {"read", "artifact-read", "export-read"}:
+            submissions.add((op, pool))
+            if op == refuse_op:
+                raise ha.ControlPlaneOffloadError("test capacity refusal", refused=True)
+        return await real_call(fn, op=op, pool=pool, **kwargs)
 
-    async def _refuse(*_a, **_kw):
-        raise ha_mod._graph_unavailable()
+    monkeypatch.setattr(ha, "run_control_plane_call", _call)
 
-    monkeypatch_refuse = pytest.MonkeyPatch()
-    monkeypatch_refuse.setattr(ha_mod, "_read_offload", _refuse)
+    async def _run():
+        nonlocal refuse_op
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            for label, _, request_kwargs in _BOUNDED_READ_CASES:
+                if label not in _READ_LANE_CASES:
+                    continue
+                refuse_op = None
+                submissions.clear()
+                request = request_kwargs()
+                baseline = await ac.request(**request)
+                assert baseline.status_code == 200, (label, baseline.text)
+                assert submissions, label
+                expected_bulk = _EXPECTED_BULK_SUBMISSIONS.get(label, set())
+                assert {op for op, _ in submissions if op in _BULK_READ_OPERATIONS} == expected_bulk
+                for refuse_op, pool in sorted(submissions):
+                    assert pool == _BULK_READ_OPERATIONS.get(refuse_op, "read"), (refuse_op, pool)
+                    response = await ac.request(**request)
+                    assert response.status_code == 503, (
+                        label, refuse_op, response.status_code, response.text)
+                    expected = ("backup_storage_unavailable" if label == "trash-points"
+                                else "graph_unavailable")
+                    assert response.json()["detail"]["error_code"] == expected
+                    assert response.headers["Retry-After"] == str(
+                        ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+
+            # The default fixture serves turns from FalkorDB. Force the record
+            # branch and refuse it before opening a PostgreSQL connection.
+            monkeypatch.setattr(
+                ha, "_record_tenant_for_read", lambda org: (TEST_ORG_ID, "record-graph"))
+            submissions.clear()
+            refuse_op = "get_session_detail.record_turns"
+            response = await ac.get(f"/v1/sessions/{_SEEDED_SESSION}")
+            assert (refuse_op, "read") in submissions, submissions
+            assert response.status_code == 503, response.text
+            assert response.json()["detail"]["error_code"] == "record_unavailable"
+            assert response.headers["Retry-After"] == str(
+                ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+
+    asyncio.run(_run())
+
+
+@contextmanager
+def _occupy_workers(pool):
+    occupied = threading.Barrier(pool.workers + 1)
+    release = threading.Event()
+
+    def occupy():
+        occupied.wait(timeout=10)
+        # The owning context releases every worker even if the request fails.
+        release.wait()
+
+    blockers = [pool.submit(occupy) for _ in range(pool.workers)]
     try:
-        async def _run():
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport,
-                                         base_url="http://test") as ac:
-                return [await ac.get(url) for url in
-                        ("/v1/search?q=seed", "/v1/topics/release/summary")]
-
-        responses = asyncio.run(_run())
+        occupied.wait(timeout=10)
+        yield
     finally:
-        monkeypatch_refuse.undo()
+        release.set()
+        for blocker in blockers:
+            blocker.result(timeout=5)
+        assert pool.drain(timeout=5)
 
-    for response in responses:
-        assert response.status_code == 503, (
-            f"{response.request.url.path} repainted a read-lane capacity "
-            f"refusal as {response.status_code}: {response.text[:200]} — the "
-            f"refusal must stay the retryable 503 `graph_unavailable` (#10602)")
+
+@pytest.mark.parametrize(("label", "op"), [
+    ("export-org", "export_org.snapshot"),
+    ("export-org-portable", "export_org.portable"),
+    ("trash-points", "trash_graph_points.list"),
+])
+def test_bulk_pool_refusal_keeps_interactive_reads_available(
+    bounded_read_surface, monkeypatch, label, op,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+
+    expected_pool = _BULK_READ_OPERATIONS[op]
+    calls = []
+    ran = threading.Event()
+    real_call = ha.run_control_plane_call
+
+    async def record(fn, *, op: str, pool="auth", **kwargs):
+        if op in _EXPECTED_BULK_SUBMISSIONS[label]:
+            calls.append((op, pool))
+            original = fn
+
+            def fn():
+                ran.set()
+                return original()
+        return await real_call(fn, op=op, pool=pool, **kwargs)
+
+    monkeypatch.setattr(ha, "run_control_plane_call", record)
+    request = next(make() for name, _, make in _BOUNDED_READ_CASES if name == label)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                     base_url="http://test") as ac:
+            response = await asyncio.wait_for(ac.request(**request), timeout=5)
+            assert calls == [(op, expected_pool)]
+            assert response.status_code == 503, response.text
+            assert response.headers["Retry-After"] == str(
+                ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+            interactive = await asyncio.wait_for(ac.get("/v1/points"), timeout=5)
+            assert interactive.status_code == 200, interactive.text
+
+    with _occupy_workers(monitoring.control_plane_worker(expected_pool)):
+        asyncio.run(exercise())
+    assert not ran.is_set()
+
+
+def test_supabase_trash_inspection_does_not_open_a_registry_sdk(
+    bounded_read_surface, monkeypatch,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+    from tortoise import supabase_control as sb
+
+    queried = threading.Event()
+
+    def query(table, *, select, filters):
+        assert table == "graphs"
+        assert ("id", "eq", _READ_LANE_TRASH_GRAPH) in filters
+        assert ("org_id", "eq", TEST_ORG_ID) in filters
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        queried.set()
+        return [{"name": "Trashed graph", "status": "deleted"}]
+
+    real_make_sdk = ha._make_sdk
+
+    def unexpected_sdk(*args, **kwargs):
+        if _is_background_sdk_thread():
+            return real_make_sdk(*args, **kwargs)
+        pytest.fail("Supabase trash inspection opened a registry SDK")
+
+    async def org_node(org_id):
+        return {"id": org_id}
+
+    monkeypatch.setattr(ha, "_graph_row_probe", bounded_read_surface)
+    monkeypatch.setattr(ha, "_org_node", org_node)
+    monkeypatch.setattr(ha, "_make_sdk", unexpected_sdk)
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sb, "get_control_plane", lambda: SimpleNamespace(query=query))
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                     base_url="http://test") as ac:
+            response = await asyncio.wait_for(ac.get(
+                f"/v1/graphs/trash/{_READ_LANE_TRASH_GRAPH}/points",
+                params={"org_id": TEST_ORG_ID}), timeout=5)
+        assert response.status_code == 200, response.text
+        assert response.json()["latest_backup"]["backup_id"] == "run"
+
+    with _occupy_workers(monitoring.control_plane_worker("graph")):
+        asyncio.run(exercise())
+    assert queried.is_set()
+
+
+@pytest.mark.parametrize(("url", "op"), [
+    ("/v1/events", "events_poll.page"),
+    (f"/v1/sessions/{_SEEDED_SESSION}", "get_session_detail.session"),
+])
+def test_read_refuses_a_queued_call_before_the_transport_deadline(
+    client, monkeypatch, url, op,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+
+    read = threading.Event()
+    queue_timeouts = []
+    run_control_plane_call = ha.run_control_plane_call
+    read_offload = ha._read_offload
+
+    async def record_admission(fn, *, op: str, **kwargs):
+        queue_timeouts.append((op, kwargs.get("queue_timeout")))
+        return await run_control_plane_call(fn, op=op, **kwargs)
+
+    def unexpected_read(*args, **kwargs):
+        read.set()
+
+    async def sdk(org):
+        return SimpleNamespace(poll_events=unexpected_read, _get_proj=object)
+
+    async def finish_session_attach(fn, *, op, **kwargs):
+        if op == "get_session_detail.attach":
+            return SimpleNamespace(g=SimpleNamespace(query=unexpected_read))
+        return await read_offload(fn, op=op, **kwargs)
+
+    monkeypatch.setattr(ha, "run_control_plane_call", record_admission)
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", sdk)
+    monkeypatch.setattr(ha, "_read_offload", finish_session_attach)
+
+    async def request():
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await asyncio.wait_for(ac.get(url), timeout=4)
+
+    with _occupy_workers(monitoring.control_plane_worker("read")):
+        response = asyncio.run(request())
+        assert response.status_code == 503, response.text
         assert response.json()["detail"]["error_code"] == "graph_unavailable"
+        assert response.headers["Retry-After"] == str(
+            ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+        assert any(
+            recorded_op == op and outcome == "bound_miss_refused"
+            for recorded_op, _, outcome, _ in monitoring.control_plane_offload_records()
+        )
+    assert (op, ha._REST_READ_QUEUE_TIMEOUT_S) in queue_timeouts
+    assert not read.is_set()
+
+
+@pytest.mark.parametrize("url", [
+    "/v1/sessions",
+    f"/v1/sessions/{_PROJECT_SESSION}",
+    "/v1/events",
+    "/v1/team",
+    "/v1/context?intent=manual",
+    "/v1/context/subscriptions",
+    f"/v1/context/subscriptions/{_READ_LANE_SUBSCRIPTION}/deliveries",
+    "/v1/issue-insight?title=seed",
+])
+def test_read_refuses_queued_graph_construction(client, monkeypatch, url):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+    from tortoise import supabase_control as sb
+
+    project_request = url.startswith("/v1/sessions")
+    headers = {"X-Tortoise-Write-Graph": _PROJECT_GRAPH} if project_request else {}
+    metadata_contexts = []
+    actor = ContextVar("test_graph_metadata_actor", default=None)
+    constructed = threading.Event()
+
+    def graph_metadata(cp, org_id):
+        assert org_id == TEST_ORG_ID
+        metadata_contexts.append(actor.get())
+        return [{"graph_id": _PROJECT_GRAPH, "org_id": TEST_ORG_ID,
+                 "namespace": f"org_{TEST_ORG_ID}_{_PROJECT_GRAPH}"}]
+
+    def unexpected_construction(org):
+        constructed.set()
+        pytest.fail("cancelled SDK construction ran")
+
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sb, "get_control_plane", object)
+    monkeypatch.setattr(sb, "graph_metadata", graph_metadata)
+    monkeypatch.setattr(ha, "_data_sdk", unexpected_construction)
+    monkeypatch.setattr(ha, "_org_sdk_for_credential", unexpected_construction)
+
+    async def request():
+        token = actor.set("actor-A")
+        try:
+            transport = httpx.ASGITransport(app=ha.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+                return await asyncio.wait_for(ac.get(url, headers=headers), timeout=4)
+        finally:
+            actor.reset(token)
+
+    with _occupy_workers(monitoring.control_plane_worker("graph")):
+        response = asyncio.run(request())
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["error_code"] == "graph_unavailable"
+        assert response.headers["Retry-After"] == str(
+            ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+        expected_op = "org_sdk" if url == "/v1/team" else "data_sdk"
+        assert any(
+            op == expected_op and outcome == "bound_miss_refused"
+            for op, _, outcome, _ in monitoring.control_plane_offload_records()
+        )
+    assert not constructed.is_set()
+    assert metadata_contexts == (["actor-A", "actor-A"] if project_request else [])
+
+
+@pytest.mark.parametrize("supabase", [True, False], ids=["supabase", "registry"])
+@pytest.mark.parametrize("narrowed", [True, False], ids=["narrowed", "plain"])
+def test_trash_listing_with_all_graph_workers_occupied(
+    bounded_read_surface, monkeypatch, supabase, narrowed,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+    from tortoise import supabase_control as sb
+
+    constructed = threading.Event()
+    allowed = {"graph_id": "g_trash_allowed", "name": "Allowed trashed graph"}
+    excluded = {"graph_id": "g_trash_excluded", "name": "Excluded trashed graph"}
+    rows = [allowed, excluded]
+    metadata = [{**row, "org_id": TEST_ORG_ID, "status": "deleted"} for row in rows]
+
+    real_make_sdk = ha._make_sdk
+
+    def construct_registry(*args, **kwargs):
+        if _is_background_sdk_thread():
+            return real_make_sdk(*args, **kwargs)
+        constructed.set()
+        pytest.fail("the saturated graph pool must never open this SDK")
+
+    async def org_node(org_id):
+        return {"id": org_id}
+
+    monkeypatch.setattr(ha, "_org_node", org_node)
+    monkeypatch.setattr(ha, "_make_sdk", construct_registry)
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: supabase)
+    monkeypatch.setattr(sb, "get_control_plane", object)
+    monkeypatch.setattr(sb, "trash_graphs", lambda cp, org_id: rows)
+    monkeypatch.setattr(sb, "graph_metadata", lambda cp, org_id: metadata)
+
+    if narrowed and not supabase:
+        # Isolate the later metadata submission from the earlier trash SDK open.
+        # The latter still runs through the real pool in the plain registry case.
+        graph_offload = ha._graph_offload
+
+        async def skip_initial_open(fn, *, op, **kwargs):
+            if op == "list_trash.registry_sdk":
+                return SimpleNamespace(_trash_graphs=lambda org_id: rows)
+            return await graph_offload(fn, op=op, **kwargs)
+
+        monkeypatch.setattr(ha, "_graph_offload", skip_initial_open)
+
+    async def request():
+        transport = httpx.ASGITransport(app=ha.app)
+        headers = {"X-Tortoise-Read-Graphs": allowed["graph_id"]} if narrowed else {}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await asyncio.wait_for(
+                ac.get("/v1/graphs/trash", params={"org_id": TEST_ORG_ID}, headers=headers),
+                timeout=4)
+
+    with _occupy_workers(monitoring.control_plane_worker("graph")):
+        response = asyncio.run(request())
+        if supabase:
+            assert response.status_code == 200, response.text
+            expected = [allowed] if narrowed else rows
+            assert response.json() == [
+                {**row, "kind": "custom", "deleted_at": None} for row in expected]
+        else:
+            assert response.status_code == 503, response.text
+            assert response.json()["detail"]["error_code"] == "graph_unavailable"
+            assert response.headers["Retry-After"] == str(
+                ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+            expected_op = "project_narrowing.graphs" if narrowed else "list_trash.registry_sdk"
+            assert any(
+                op == expected_op and outcome == "bound_miss_refused"
+                for op, _, outcome, _ in monitoring.control_plane_offload_records()
+            )
+    assert not constructed.is_set()
+
+
+@pytest.mark.parametrize("url", [
+    f"/v1/graphs/trash?org_id={TEST_ORG_ID}",
+    f"/v1/graphs/trash/{_READ_LANE_TRASH_GRAPH}/points?org_id={TEST_ORG_ID}",
+    f"/v1/organizations/{TEST_ORG_ID}/export",
+])
+def test_owner_reads_refuse_a_queued_control_plane_lookup(
+    bounded_read_surface, monkeypatch, url,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+    from tortoise import supabase_control as sb
+
+    queried = threading.Event()
+
+    def unexpected_query(cp, org_id):
+        queried.set()
+        pytest.fail("cancelled organization lookup ran")
+
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sb, "get_control_plane", object)
+    monkeypatch.setattr(sb, "org_by_id", unexpected_query)
+
+    async def request():
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await asyncio.wait_for(ac.get(url), timeout=4)
+
+    with _occupy_workers(monitoring.control_plane_worker("auth")):
+        response = asyncio.run(request())
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["error_code"] == "control_plane_unavailable"
+        assert response.headers["Retry-After"] == str(
+            ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+        assert any(
+            op == "org_by_id" and outcome == "bound_miss_refused"
+            for op, _, outcome, _ in monitoring.control_plane_offload_records()
+        )
+    assert not queried.is_set()
+
+
+@pytest.mark.parametrize("saturated", [False, True], ids=["context", "saturation"])
+def test_export_audit_has_bounded_admission_and_request_context(
+    bounded_read_surface, monkeypatch, saturated,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+
+    actor = ContextVar("test_export_audit_actor", default=None)
+    audited = []
+    read_offload = ha._read_offload
+
+    async def read(fn, *, op, **kwargs):
+        if op == "export_org.snapshot":
+            # Isolate the audit from the earlier full snapshot on the same pool.
+            return {}, [], [], [], []
+        return await read_offload(fn, op=op, **kwargs)
+
+    monkeypatch.setattr(ha, "_read_offload", read)
+    monkeypatch.setattr(ha._audit_logger, "append", lambda **kwargs: audited.append(actor.get()))
+
+    async def request():
+        token = actor.set("export-actor")
+        try:
+            transport = httpx.ASGITransport(app=ha.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+                return await asyncio.wait_for(
+                    ac.get(f"/v1/organizations/{TEST_ORG_ID}/export"), timeout=6)
+        finally:
+            actor.reset(token)
+
+    if saturated:
+        with _occupy_workers(monitoring.control_plane_worker("export-read")):
+            response = asyncio.run(request())
+            assert response.status_code == 503, response.text
+            assert response.headers["Retry-After"] == str(
+                ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+            assert any(
+                op == "export_org.audit" and outcome == "bound_miss_refused"
+                for op, _, outcome, _ in monitoring.control_plane_offload_records()
+            )
+        assert audited == []
+    else:
+        response = asyncio.run(request())
+        assert response.status_code == 200, response.text
+        assert audited == ["export-actor"]
+
+
+def test_org_export_allows_a_cold_members_lookup(bounded_read_surface, monkeypatch):
+    import tortoise.hosted_api as ha
+
+    hot_timeout = 0.05
+    members = [{"user_id": "read-loop-owner", "role": "owner", "joined_at": None}]
+
+    def cold_members(org_id):
+        assert org_id == TEST_ORG_ID
+        time.sleep(3 * hot_timeout)
+        return members
+
+    monkeypatch.setattr(ha, "read_offload_timeout_s", lambda: hot_timeout)
+    monkeypatch.setattr(ha, "_org_members_sync", cold_members)
+
+    async def request():
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await ac.get(f"/v1/organizations/{TEST_ORG_ID}/export")
+
+    response = asyncio.run(request())
+    assert response.status_code == 200, response.text
+    assert response.json()["members"] == members
 
 
 def test_the_anchored_point_read_serves_on_the_read_lane_in_prefer_mode(client):
@@ -3654,7 +4188,111 @@ def test_the_cold_projection_open_rides_the_construction_lane(
         f"graph_offload_timeout_s() allowance (#10602 cycle-2 P1)")
 
 
-def test_the_read_path_answers_while_the_default_executor_is_stalled(client):
+def test_bounded_rest_read_handlers_do_not_submit_to_the_default_executor():
+    handlers = {handler for label, handler, _ in _BOUNDED_READ_CASES
+                if label in _READ_LANE_CASES}
+    handlers.update({"_ingest_target_row", "_offload_graph_metadata",
+                     "_apply_project_narrowing_to_org", "_graph_row_probe"})
+    pool_checked = handlers | {"_async_audit"}
+    module_nodes = ast.parse(HOSTED_API.read_text()).body
+    bodies = {node.name: node for node in module_nodes
+              if isinstance(node, ast.AsyncFunctionDef) and node.name in pool_checked}
+    assert bodies.keys() == pool_checked
+    assert [
+        (name, call.lineno) for name in handlers
+        for call in ast.walk(bodies[name]) if isinstance(call, ast.Call)
+        and _callee_name(call.func) in {"to_thread", "run_in_executor"}
+    ] == []
+    pool_mismatches = []
+    seen_ops = set()
+    for name in sorted(pool_checked):
+        for call in ast.walk(bodies[name]):
+            if not (isinstance(call, ast.Call)
+                    and _callee_name(call.func) == "_read_offload"):
+                continue
+            kw = {k.arg: k.value for k in call.keywords if k.arg is not None}
+            op_node = kw.get("op")
+            assert isinstance(op_node, ast.Constant) and isinstance(op_node.value, str), (
+                name, call.lineno)
+            op = op_node.value
+            seen_ops.add(op)
+            pool_node = kw.get("pool")
+            if pool_node is None:
+                actual_pool = "read"
+            else:
+                assert isinstance(pool_node, ast.Constant) and isinstance(pool_node.value, str), (
+                    name, call.lineno, op)
+                actual_pool = pool_node.value
+            expected_pool = _BULK_READ_OPERATIONS.get(op, "read")
+            if actual_pool != expected_pool:
+                pool_mismatches.append((name, call.lineno, op, actual_pool, expected_pool))
+    assert seen_ops >= set(_BULK_READ_OPERATIONS) | {"get_session_detail.record_turns"}
+    assert pool_mismatches == []
+
+
+@pytest.mark.parametrize("refuse", [False, True], ids=["occupied-default", "read-refusal"])
+def test_native_record_export_resolves_target_on_the_read_lane(
+    bounded_read_surface, monkeypatch, refuse,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import event_record
+
+    submissions = []
+    resolved = []
+    snapshots = []
+    record_id = "g_native_export"
+    real_call = ha.run_control_plane_call
+
+    def resolve(org_id):
+        resolved.append(org_id)
+        return record_id
+
+    def snapshot(graph_name, org_id, *, record_graph_id):
+        snapshots.append((org_id, record_graph_id))
+        return {}, [], [], [], []
+
+    async def record(fn, *, op, pool, **kwargs):
+        if op == "export_org.record_graph":
+            submissions.append((op, pool))
+            if refuse:
+                raise ha.ControlPlaneOffloadError("test capacity refusal", refused=True)
+        return await real_call(fn, op=op, pool=pool, **kwargs)
+
+    monkeypatch.setattr(event_record, "reads_from_record", lambda: True)
+    monkeypatch.setattr(ha, "_resolve_default_record_graph_id_sync", resolve)
+    monkeypatch.setattr(ha, "_export_graph_snapshot", snapshot)
+    monkeypatch.setattr(ha, "run_control_plane_call", record)
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        width = _default_executor_width()
+        blockers, occupied, release = _stall_the_default_executor(loop, width)
+        try:
+            async with asyncio.timeout(5):
+                while not occupied.is_set():
+                    await asyncio.sleep(0.01)
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                             base_url="http://test") as ac:
+                    return await ac.get(f"/v1/organizations/{TEST_ORG_ID}/export")
+        finally:
+            release.set()
+            await asyncio.gather(*blockers)
+
+    response = asyncio.run(exercise())
+    assert submissions == [("export_org.record_graph", "read")]
+    if refuse:
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["error_code"] == "graph_unavailable"
+        assert response.headers["Retry-After"] == str(
+            ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+        assert resolved == snapshots == []
+    else:
+        assert response.status_code == 200, response.text
+        assert resolved == [TEST_ORG_ID]
+        assert snapshots == [(TEST_ORG_ID, record_id)]
+
+
+def test_the_read_path_answers_while_the_default_executor_is_stalled(bounded_read_surface):
     """#10602: a read answers inside its bound while the shared pool is full.
 
     RED on the pre-#10602 shape, and the RED is a TIMEOUT rather than a wrong
@@ -3668,152 +4306,26 @@ def test_the_read_path_answers_while_the_default_executor_is_stalled(client):
     loop actually builds, so a bigger shared pool is occupied too (a bigger
     shared pool is the same defect with a longer fuse).
 
-    ⛔ SCOPE, stated because the name reads broader than what this measures:
-    the ``client`` fixture overrides ``get_current_org``, so the auth
-    DEPENDENCY never runs and ``_abuse_post_auth`` — the per-request abuse hook
-    that is still awaited on the SHARED default executor for EVERY
-    authenticated request (``hosted_api.py:2655``) — is not exercised here.
-    This test therefore proves the HANDLER's round trip does not queue on the
-    shared pool; it does NOT prove the whole request path is clear of it, and
-    it must not be cited as if it did. That pre-handler hop is a NAMED residual
-    of #10602, not a property of this change.
+    SCOPE — the requests exercise the handlers in `_READ_LANE_CASES`.
+    The fixture overrides authentication and the owner/trash authorization
+    lookups. The test measures handler reads, including the export and
+    artifact lanes, with the default executor occupied.
 
-    ⛔ AND THE SAME LIMIT APPLIES BY ROUTE: four GET handlers are converted
-    (``GET /v1/points``, ``GET /v1/points/{id}``, ``GET /v1/search``,
-    ``GET /v1/topics/{t}/summary`` — ``_READ_LANE_CASES``). The REST read
-    surface is larger than that, and the SIBLING read handlers still submit
-    their blocking FalkorDB round trip to the shared default executor under an
-    unbounded wait — the identical ``await asyncio.to_thread(lambda: proj.g.
-    query(…))`` shape `list_points` was converted from. ``GET /v1/sessions``,
-    ``GET /v1/sessions/{id}`` (eight such submissions in one body),
-    ``GET /v1/team``, ``GET /v1/events``, ``GET /v1/context``,
-    ``GET /v1/issue-insight``, ``GET /v1/graphs/trash``,
-    ``GET /v1/organizations/{id}/export`` are tracked as #10651, NOT converted
-    here. So "the reads now answer while the shared pool is stalled" holds for
-    the four cases above and for no other route, and this test must not be
-    cited as a claim about the read surface as a whole.
-
-    ⛔ THE WARM-UP BELOW IS LOAD-BEARING, and it does not weaken the pin. Every
-    route in `_READ_LANE_CASES` is also in `_PROJECTION_ATTACHING_READS`, so its
-    FIRST request after `_seed_read_surface()` carries the cold open (connect,
-    version probe, `_ensure_indexes()` and, on a restored/DR graph, the index
-    BUILD) — which this module's own `_PROJECTION_ATTACHING_READS` note budgets
-    at the `graph` lane's wait bound, `graph_offload_timeout_s()` (the probe's
-    `probe_setup_timeout()` allowance PLUS a margin: 30 s by default, up to
-    310 s at the knob's ceiling), and assigns to the `graph` construction lane,
-    explicitly "NOT inside the read lane's 8 s saturation bound" (#10602
-    cycle-2 review P1). Measuring that request inside
-    `READ_ANSWER_BOUND_S` judged the cold open by a bound the module says it must
-    not be judged by, and it redded a green build: measured on PR #11535's
-    `test (c)` (run 42470441311, embedded lane, 4,736 tests in 944 s) the FIRST
-    case — `points-list` — exceeded 3.0 s while the other three answered in the
-    same stalled window. That is a first-touch cost, not a read queued on the
-    shared pool: put the read leg BACK on the shared pool and the red set is not
-    one case but an ORDERED PREFIX — each red costs a whole
-    `READ_ANSWER_BOUND_S`, so the cases after the first queue behind the
-    earlier ones' timeouts and keep redding while the hold lasts. Measured
-    `points-list`, `point-get`, `search` red and `topic-summary` passing, but
-    ⛔ THE SHAPE THAT CARRIES THE INFERENCE IS THE PREFIX, NOT THE COUNT.
-    `3 × READ_ANSWER_BOUND_S` (9 s) opens the fourth case's window only 3 s
-    before the 12 s `DEFAULT_EXECUTOR_STALL_S` hold expires, and the measured
-    margin was 10 ms (`topic-summary` answered at t=12.00 s with dt=2.99 s of
-    its 3.00 s bound) — so 4-of-4 is what the SAME mechanism predicts on a host
-    a few tens of ms slower, and nothing here may rest on the last case passing.
-    What is NOT host-dependent is the CI shape: ONE red, and the FIRST — which
-    no pool queue produces.
-
-    ⛔ THERE ARE TWO FIRST-TOUCH VARIABLES ON THIS PATH, AND THE WARM-UP JUDGES
-    NEITHER:
-
-    * the cold open's WORK, which rides a per-request construction submission
-      (`hosted_api._data_sdk_offloaded` bundles `sdk._get_proj()` into the SAME
-      submission), so the `graph` lane's OWN bound is its declared budget —
-      `graph_offload_timeout_s()`, which `_graph_offload` resolves exactly when
-      the caller passes no `timeout=` (#3773): `probe_setup_timeout()` PLUS
-      `CONTROL_PLANE_GRAPH_OFFLOAD_MARGIN_S`, 30 s by default. It is what the
-      warm-up pays once, with the pool free and outside the measurement;
-    * a request-owned ONE-TIME EMBEDDER LOAD inside `/v1/search`'s callable —
-      `sdk.tortoise_fts_query` calls `EmbeddingModel.get()` synchronously in the
-      worker (`hosted_api._read_offload`'s #4055 note; budgeted
-      `EmbeddingModel._LOAD_TIMEOUT_S`, 90 s and 270 s in the test lane,
-      #6960).
-
-    ⚠️ AND THAT SECOND LOAD IS NOT LEFT AS A RESIDUAL HERE. `warm_up_bound` is
-    the COLD OPEN's budget, and at the shipped default it sits BELOW that load's
-    device budget (30 s vs 90 s), which means
-    the bound must not JUDGE that load, and `_warm_up_paying_the_cold_phases`
-    does not: while a one-time embedder load is in flight it defers the
-    judgement, against the load's OWN deadline (`one_time_setup_deadline()`),
-    granted at most ONCE — so the wait stays FINITE by construction
-    (≤ `_LOAD_TIMEOUT_S` + 2 × `warm_up_bound`: the deadline is stamped when the
-    load STARTS, which is up to one `warm_up_bound` into this wait) rather than
-    growing on every
-    poll. Measured before this, on a healthy route: `[search] the WARM-UP search
-    request did not answer within 20.0s` — reachable because the load's
-    `huggingface_hub` resolve alone can burn a 15 s retry backoff (the suite's
-    hermetic egress guard blocks the HEAD; retries at 1/2/4/8 s) before the cold
-    bge-small load proper.
-
-    ⚠️ The deferral's predicate is WIDER than `_read_offload`'s, and this is the
-    honest statement of the difference: that seam re-arms on
-    `_cold_setup_ran_during(reference, owner)` — in flight AND started after the
-    wait began AND owned by THIS request, at most once — while this polls the
-    bare `one_time_setup_in_progress()` flag. It is sound only because the
-    warm-up issues ONE request at a time and a background pre-warm stamps
-    nothing (`EmbeddingModel.background_load`); the helper's docstring says the
-    same, so this cannot be read as a claim that the two bounds are identical.
-
-    A WEDGED route still breaches and still says so — ONE `warm_up_bound` after
-    the load it overlaps was LAST OBSERVED in flight (the ceiling is rolled
-    forward per poll, so it follows the load's lifetime rather than its budget),
-    and the breach message says how long ago that was. Disclosed rather than
-    hidden: while a load IS in flight the deferral is capped by the load's own
-    deadline, and in the test lane that deadline is 270 s inside
-    `pytest-timeout`'s 300 s item, so a load consuming its whole budget leaves
-    the ITEM to report the timeout. That is the outcome `tests/conftest.py`
-    chose the 270 s budget for.
-
-    It cannot mask the defect it pins: on the pre-#10602 shape the warm-up
-    succeeds too (the shared pool is free), and the MEASURED request still has to
-    wait behind the blockers — measured `1 failed` with `_read_offload` reverted
-    to `asyncio.to_thread` (`shared-pool mutant`), warm-up in place.
+    Warm each route with the executor free to pay for the projection's first
+    attach. The fixture uses sparse retrieval so model loading does not affect
+    the occupancy measurement.
     """
     from tortoise import monitoring
     from tortoise.hosted_api import app
 
-    _seed_read_surface()
-
-    cases = [c for c in _READ_CASES if c[0] in _READ_LANE_CASES]
+    cases = [c for c in _BOUNDED_READ_CASES if c[0] in _READ_LANE_CASES]
     assert len(cases) == len(_READ_LANE_CASES), (
-        "a label in `_READ_LANE_CASES` has no `_READ_CASES` row — the read-lane "
+        "a label in `_READ_LANE_CASES` has no `_BOUNDED_READ_CASES` row — the read-lane "
         f"case was renamed or dropped: "
-        f"{sorted(_READ_LANE_CASES - {c[0] for c in _READ_CASES})}")
+        f"{sorted(_READ_LANE_CASES - {c[0] for c in _BOUNDED_READ_CASES})}")
 
     width = _default_executor_width()
-    #: The warm-up's OWN bound, and the bound of the COLD OPEN only — the
-    #: `graph` lane's declared budget for it, ``graph_offload_timeout_s()``
-    #: (= ``probe_setup_timeout()`` + ``CONTROL_PLANE_GRAPH_OFFLOAD_MARGIN_S``:
-    #: 30 s by default, up to 310 s at the knob's ceiling), because
-    #: ``_data_sdk_offloaded(..., attach_projection=True)`` rides ``_graph_offload``
-    #: with no ``timeout=`` override and ``_graph_offload`` resolves exactly that
-    #: (#3773). It must NOT be narrowed to ``probe_setup_timeout()``: that is the
-    #: PROBE lane's allowance, so the cold open would be judged by a number its
-    #: own lane never gave it. Without any bound a hung cold open
-    #: spins until the repo-wide ``pytest-timeout`` (300 s) kills the ITEM with a
-    #: message about a timeout instead of about the route — the same rule the
-    #: occupancy wait below follows. The OTHER cold phase on this path
-    #: (`/v1/search`'s one-time embedder load) is not covered by a larger
-    #: constant here: `_warm_up_paying_the_cold_phases` stops judging the wait
-    #: while that load is in flight, because it is setup and its own
-    #: ``_LOAD_TIMEOUT_S`` is its budget — the same rule `_read_offload` applies.
     warm_up_bound = monitoring.graph_offload_timeout_s()
-    assert warm_up_bound > READ_ANSWER_BOUND_S, (
-        f"the cold open's declared budget ({warm_up_bound}s) no longer exceeds "
-        f"the read-lane bound ({READ_ANSWER_BOUND_S}s) — the warm-up would then "
-        f"be the STRICTER gate of the two, so the isolation this test rests on "
-        f"is gone and the measured pass would judge a cold open it never paid "
-        f"(#10602)")
-    timings: dict[str, float] = {}
     failures: list[str] = []
 
     async def _run() -> None:
@@ -3835,59 +4347,49 @@ def test_the_read_path_answers_while_the_default_executor_is_stalled(client):
                     f"[{label}] the WARM-UP {handler} request answered "
                     f"{warm.status_code}: {warm.text[:200]} — the read route is "
                     f"broken before any stall, so the measurement below would "
-                    f"red for a reason that is not the pool (#10602)")
+                    f"red for a reason that is not the pool (#10602). Recent offloads: "
+                    f"{monitoring.control_plane_offload_records()[-10:]}")
 
-            blockers, occupied, release = _stall_the_default_executor(loop, width)
-            try:
-                # BOUNDED occupancy wait: a stall that is never established must
-                # FAIL here, naming its own cause — not spin until the repo-wide
-                # ``pytest-timeout`` (300 s) kills the item and the shard with a
-                # message about a timeout instead of about the premise.
-                occupied_deadline = time.monotonic() + DEFAULT_EXECUTOR_STALL_S
-                while not occupied.is_set():
-                    if time.monotonic() >= occupied_deadline:
-                        raise AssertionError(
-                            f"the shared default executor never reached {width} "
-                            f"running blockers, so the pool was never full and "
-                            f"this run proves nothing about the read lane "
-                            f"(#10602)")
-                    await asyncio.sleep(0.01)
-                for label, handler, request_kwargs in cases:
-                    started = time.monotonic()
+            for label, handler, request_kwargs in cases:
+                # Composite routes make several sequential reads. Give them a
+                # longer response window while establishing a fresh stall for
+                # each request so no earlier case can spend its backstop.
+                answer_bound = (READ_ANSWER_BOUND_S if label in {
+                    "points-list", "point-get", "search", "topic-summary",
+                } else 10.0)
+                blockers, occupied, release = _stall_the_default_executor(loop, width)
+                try:
+                    occupied_deadline = time.monotonic() + READ_ANSWER_BOUND_S
+                    while not occupied.is_set():
+                        assert time.monotonic() < occupied_deadline, (
+                            f"the default executor never reached {width} running blockers")
+                        await asyncio.sleep(0.01)
                     try:
                         response = await asyncio.wait_for(
-                            ac.request(**request_kwargs()),
-                            timeout=READ_ANSWER_BOUND_S)
+                            ac.request(**request_kwargs()), timeout=answer_bound)
                     except TimeoutError:
                         failures.append(
-                            f"[{label}] {handler} did not answer within "
-                            f"{READ_ANSWER_BOUND_S}s while all {width} default-"
-                            f"executor slots were occupied — its blocking round "
-                            f"trip is still queued on the SHARED pool (#10602). "
-                            f"The warm-up above already paid this route's cold "
-                            f"open with the pool free, so a first-touch cost "
-                            f"does not explain this answer")
+                            f"[{label}] {handler} did not answer within {answer_bound}s "
+                            f"while all {width} default-executor slots were occupied")
                         continue
-                    timings[label] = time.monotonic() - started
                     if response.status_code != 200:
                         failures.append(
                             f"[{label}] {handler} answered "
                             f"{response.status_code}: {response.text[:200]}")
-            finally:
-                release.set()
-                await asyncio.gather(*blockers, return_exceptions=True)
+                    elif label == "project-sessions-list":
+                        assert [row["id"] for row in response.json()["sessions"]] == [
+                            _PROJECT_SESSION]
+                finally:
+                    release.set()
+                    await asyncio.gather(*blockers, return_exceptions=True)
 
     asyncio.run(_run())
     assert not failures, (
         "\n".join(failures)
         + "\n\nThe read path must run its blocking round trip on its own bounded "
-          "lane (`monitoring.CONTROL_PLANE_READ_*`, reached only through "
-          "`hosted_api._read_offload`), never on the loop's shared default "
+          "lane (through `hosted_api._read_offload`), never on the loop's shared default "
           "executor — otherwise a stalled tenant of that pool is a stalled read "
           "(#10602, #3060).")
-    # A sanity bound on the whole family, so a route that "answers" only because
-    # it timed out and degraded is not mistaken for a fast read.
-    assert timings and max(timings.values()) < READ_ANSWER_BOUND_S, timings
 
 
 # ════════════════════════════════════════════════════════════════════════════
