@@ -329,6 +329,10 @@ def test_unmerge_rest_restores_entities_edges_guard_and_consistency(
         pointKind="statement",
     )["node"]["id"]
     sdk.link_entities("aboutObject", b_point, b_id)
+    dep_id = sdk.create_entity(
+        "object", "Acme Platform Dependent", objectKind="core:plan"
+    )["node"]["id"]
+    sdk.update_knowledge(dep_id, resolved_from=b_id)
     merged = sdk.approve_merge(b_id, action="merge", target_id=a_id)
     merge_id = merged["merge_id"]
     post_point = sdk.create_entity(
@@ -337,6 +341,50 @@ def test_unmerge_rest_restores_entities_edges_guard_and_consistency(
     )["node"]["id"]
     sdk.link_entities("aboutObject", post_point, a_id)
     sdk.close()
+
+    class _Vis:
+        def __init__(self, allowed):
+            self.allowed_ids = frozenset(allowed)
+
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id in self.allowed_ids
+
+    # Restricted visibility: receipts naming a hidden merged entity/peer/
+    # dependent are omitted from history, and unmerge refuses before mutating.
+    orig_vis = smr._resolve_read_visibility
+    for allowed, hidden_ref in (
+        ({a_id}, b_id),
+        ({a_id, b_id}, b_point),
+        ({a_id, b_id, b_point}, dep_id),
+    ):
+        smr._resolve_read_visibility = lambda _org, _a=allowed: _Vis(_a)
+        try:
+            rv_hist = client.get(f"/v1/sense-making/entities/{a_id}/history")
+            assert rv_hist.status_code == 200, rv_hist.text
+            hv = rv_hist.json()
+            assert hv["merge"]["receipts"] == [], hv["merge"]
+            assert hv["merge"]["can_unmerge"] is False
+            assert hidden_ref not in rv_hist.text
+            rv_un = client.post(
+                f"/v1/sense-making/entities/{b_id}/unmerge",
+                json={"merge_id": merge_id},
+            )
+            # The hidden ref is either the requested merged id itself (allowed
+            # case only exposes requested id) or an internal peer/dep.
+            assert rv_un.status_code in (404, 403), rv_un.text
+            if hidden_ref != b_id:
+                assert hidden_ref not in rv_un.text
+        finally:
+            smr._resolve_read_visibility = orig_vis
+    sdk_v = seed_sdk()
+    try:
+        still = sdk_v._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from",
+            params={"id": b_id},
+        ).result_set[0][0]
+        assert still == a_id
+    finally:
+        sdk_v.close()
 
     r_hist = client.get(f"/v1/sense-making/entities/{b_id}/history")
     assert r_hist.status_code == 200, r_hist.text
@@ -358,6 +406,7 @@ def test_unmerge_rest_restores_entities_edges_guard_and_consistency(
     assert rev["survivor_id"] == a_id
     assert rev["merged_id"] == b_id
     assert rev["merge_receipt"]["reversed"] is True
+    assert rev["restored_dependents"] == [dep_id]
     assert sorted(rev["never_merge_guard"]["pair"]) == sorted([a_id, b_id])
 
     sdk2 = seed_sdk()
@@ -386,6 +435,11 @@ def test_unmerge_rest_restores_entities_edges_guard_and_consistency(
             params={"id": a_id},
         ).result_set
         assert [row[0] for row in a_edges] == [post_point]
+        dep_from = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from",
+            params={"id": dep_id},
+        ).result_set[0][0]
+        assert dep_from == b_id
         # Symmetric guard blocks re-proposal by the resolver/blocker.
         guarded = {frozenset((a_id, b_id))}
         assert all(
