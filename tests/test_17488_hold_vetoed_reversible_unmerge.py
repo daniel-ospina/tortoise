@@ -2199,3 +2199,39 @@ def test_batch_accept_gates_merge_incident_edge_peers(rest_env):
         assert row[0] is None
     finally:
         sdk2.close()
+
+
+def test_unmerge_respects_ambient_ep_visibility_of_addressed_entity(rest_env):
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    a_id = sdk.create_entity(
+        "object", "EP Hidden Merged A", objectKind="core:plan"
+    )["node"]["id"]
+    b_id = sdk.create_entity(
+        "object", "EP Visible Surv B", objectKind="core:plan"
+    )["node"]["id"]
+    merged = sdk.approve_merge(a_id, action="merge", target_id=b_id)
+    sdk.close()
+
+    orig_vis = smr._resolve_read_visibility
+    smr._resolve_read_visibility = lambda _org: None
+    try:
+        with ep_visibility_scope(frozenset({b_id})):
+            r = client.post(
+                f"/v1/sense-making/entities/{a_id}/unmerge",
+                json={"merge_id": merged["merge_id"]},
+            )
+    finally:
+        smr._resolve_read_visibility = orig_vis
+    assert r.status_code == 404, r.text
+    sdk2 = seed_sdk()
+    try:
+        row = sdk2._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from",
+            params={"id": a_id},
+        ).result_set[0]
+        assert row[0] == b_id
+    finally:
+        sdk2.close()
