@@ -24436,7 +24436,8 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
                     return sdk._tortoise_fts_query(
                         q, limit=limit, read_status_out=status_out,
                         _truncation_out=trunc_out,
-                        _state_question_out=state_out)
+                        _state_question_out=state_out,
+                        _relevance_filter=bool(q and q.strip()))
                 except _QueryOmitted:
                     # #16154: a private omission is not a failure of the
                     # offload; return the private sentinel so the seam records

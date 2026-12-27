@@ -42995,7 +42995,11 @@ class TortoiseSDK:
                 ended_scope=(scope_word == SCOPE_HISTORY),
                 suppress_ended_route=_scope_given,
                 _include_decisions=True,
-                _scope_word=_scope_named if _scope_given else None)
+                _scope_word=_scope_named if _scope_given else None,
+                _relevance_filter=(
+                    bool(query and isinstance(query, str) and query.strip())
+                    and scope_word != SCOPE_HISTORY
+                ))
         if mode == "full_text":
             return self.list_knowledge(
                 "claim", point_kind=kind, limit=20 if limit is None else limit,
@@ -66040,6 +66044,11 @@ class TortoiseSDK:
         # opting out of the valid-time selection. One flag for both would force
         # that departure to choose.
         _rerank_candidates: bool = True,
+        # #16914 / Decision 1a2b7c363e4-67ae673bba98: PRIVATE — explicit-search
+        # off-topic relevance filter (decision-model 0..3 score, cutoff 2.0,
+        # pool max(limit, 25), fail-open). Default False so POST /v1/context
+        # and internal callers remain 100% zero-LLM by construction.
+        _relevance_filter: bool = False,
         # #15947: PRIVATE volunteer-reflex internals (outside public surface &
         # `_retrieval_knobs()`): lexical-only mode (disables vector+structural
         # without marking degraded), multi-kind pre-truncation filter, internal
@@ -67417,6 +67426,7 @@ class TortoiseSDK:
                     # #14238: the leg obeys the caller's own opt-out — an opted-out
                     # read must not have its decision Events re-picked either.
                     _rerank_candidates=_rerank_candidates,
+                    _relevance_filter=_relevance_filter,
                     leg_trace=(_decision_trace if (status_trace is not None or _truncation_out is not None or read_status_out is not None) else None),
                     read_status_out=(_decision_status if (read_status_out is not None or _truncation_out is not None) else None),
                     _truncation_out=(_decision_trunc if _truncation_out is not None else None),
@@ -69927,6 +69937,99 @@ class TortoiseSDK:
                        RERANK_SCORED_KEY: _rr_scored,
                        RERANK_UNSCORED_KEY: _rr_unscored}))
 
+        # 5d2. (#16914 / Decision 1a2b7c363e4-67ae673bba98) EXPLICIT-SEARCH
+        #      RELEVANCE FILTER — drop off-topic candidates below cutoff 2.0
+        #      over a widened candidate pool (default max(limit, 25)), fail-open
+        #      on outage/timeout/missing key. Opt-in ONLY via explicit search
+        #      doors (`search_knowledge(mode="hybrid")` and `GET /v1/search`)
+        #      AND `TORTOISE_SEARCH_RELEVANCE_FILTER=1`; POST /v1/context and
+        #      all internal callers stay strictly zero-LLM by construction.
+        _rel_filter_ran = False
+        if (
+            _relevance_filter
+            and not ended_scope
+            and not is_full_scan
+            and order_by == "relevance"
+            and bool(query and isinstance(query, str) and query.strip())
+            and result_ids
+        ):
+            from .s2_decision_seam import (
+                SEARCH_RELEVANCE_TIMEOUT as _REL_TIMEOUT,
+            )
+            from .s2_decision_seam import (
+                filter_off_topic_docs as _filter_off_topic_docs,
+            )
+            from .s2_decision_seam import (
+                search_relevance_cutoff as _rel_cutoff,
+            )
+            from .s2_decision_seam import (
+                search_relevance_filter_enabled as _rel_filter_enabled,
+            )
+            from .s2_decision_seam import (
+                search_relevance_pool_width as _rel_pool_width,
+            )
+            if _rel_filter_enabled():
+                _rel_pool_n = _rel_pool_width(limit)
+                _rel_ids = result_ids[:_rel_pool_n]
+                if named_entity:
+                    _rel_texts = {
+                        pid: entity_data[pid]["content"]
+                        for pid in _rel_ids
+                        if pid in entity_data and entity_data[pid].get("content")
+                    }
+                else:
+                    _rel_texts = _fetch_rerank_pool_texts(
+                        graph, entity_type, graph_label, id_field, _rel_ids,
+                        **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
+                        **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}),
+                    )
+                    if _record_points:
+                        _rel_cold = [
+                            pid for pid in _rel_ids
+                            if not (_rel_texts.get(pid) or "").strip()
+                        ]
+                        if _rel_cold:
+                            load_cold_props(_rel_cold)
+                            for _cpid in _rel_cold:
+                                _ctext = (_hit_props.get(_cpid) or {}).get("content")
+                                if _ctext and str(_ctext).strip():
+                                    _rel_texts[_cpid] = str(_ctext)
+                _scorable_ids = [
+                    pid for pid in _rel_ids
+                    if (_rel_texts.get(pid) or "").strip()
+                ]
+                _scorable_docs = [_rel_texts[pid] for pid in _scorable_ids]
+                if _scorable_docs:
+                    _kept_idx, _rel_scores, _rel_stats = _filter_off_topic_docs(
+                        query,
+                        _scorable_docs,
+                        threshold=_rel_cutoff(),
+                        timeout=_REL_TIMEOUT,
+                    )
+                    if _rel_scores is not None:
+                        _kept_sorted = sorted(
+                            _kept_idx,
+                            key=lambda i: (-_rel_scores[i], i),
+                        )
+                        result_ids = [_scorable_ids[i] for i in _kept_sorted]
+                        _rel_filter_ran = True
+                        if status_trace is not None:
+                            status_trace.append(_trace_entry(
+                                "relevance_filter", ran=True, degraded=False,
+                                reason="ok", count=len(result_ids),
+                            ))
+                    elif status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "relevance_filter", ran=False, degraded=False,
+                            reason=str(_rel_stats.get("degraded_reason") or "unavailable"),
+                            count=0,
+                        ))
+                elif status_trace is not None:
+                    status_trace.append(_trace_entry(
+                        "relevance_filter", ran=False, degraded=False,
+                        reason="pool_text_empty", count=0,
+                    ))
+
         # 5e. (#8487) VALID-TIME SELECTION — prefer the CURRENTLY-VALID version.
         #     Runs at the SAME pre-truncation seam as ``exclude_status`` (#898)
         #     so ``limit`` counts already-selected candidates: a stale claim
@@ -70135,6 +70238,7 @@ class TortoiseSDK:
             # the legs filled their windows — the rows it drops scored below it,
             # so the survivors are not provably the whole match population.
             or threshold > 0
+            or _rel_filter_ran
             or _vis_ids is not None)
         # #8447 (review round 6, P2): WHY ``_lost_legs`` IS NOT COMPUTED HERE.
         # It is folded above, before this block's first early return, and asks the
