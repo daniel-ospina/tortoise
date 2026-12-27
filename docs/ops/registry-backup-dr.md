@@ -510,9 +510,14 @@ provisioning + §Verify step 4.
 
 ### (b) Bucket-lock immutability — ADOPTED (prefix `backups/`, Age 3 days, 1..6 bound)
 
-**Adopted:** one R2 bucket-lock rule, prefix `backups/` exactly (NEVER the
-whole bucket — the sweep rewrites `ops/*` state/heartbeat objects in place),
-Age retention **3 days** (configurable 1..6, default 3).
+**Adopted (live 2026-12-27, #2319 / #9746):** two prefix-scoped R2 bucket-lock
+rules (NEVER the whole bucket — the sweep rewrites `ops/*` state/heartbeat
+objects in place, and `quarantine/*` stays unlocked): `backups/` at Age
+**1 day** (`86400s`, $0 extra storage — matches the existing 24h hourly window;
+code config stays bounded 1..6 with code default `3`) and `record-backups/` at
+Age **3 days** (`259200s`, $0 extra storage — well inside the 14-day record
+retention; `prune_record_backups` is lock-tolerant and keeps manifests until
+their dump deletes).
 
 Why the window:
 
