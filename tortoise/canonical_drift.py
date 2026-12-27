@@ -509,8 +509,10 @@ _STATUS_CLAIM_SUBJECT_RE = (
     r"(?:issue|ticket|bug|task|item|work item|deal|contract|account|status|case)"
 )
 _STATUS_TRAILER_RE = (
-    r"(?=\s*(?:$|[.,;:!?]|\b(?:upstream|as\s+duplicate|by|after|today|"
-    r"now|already|and|but|so|yesterday)\b))"
+    r"(?=\s*(?:$|[.,;:!?]|\b(?:upstream|as\s+duplicate|by|after|before|"
+    r"today|now|already|and|but|so|yesterday|tomorrow|earlier|recently|"
+    r"last|next|this|week|month|year|day|on|in|at|because|since|due|"
+    r"when|if|again|once|permanently|automatically)\b))"
 )
 _CLOSED_PROSE_RE = re.compile(
     rf"(?:"
@@ -534,7 +536,9 @@ _REOPENED_PROSE_RE = re.compile(
 _STAGE_CUE_RE = re.compile(
     r"\b(?:(?:deal\s+)?stage\s+(?:is\s+now|is|now|was|moved\s+to|"
     r"changed\s+to|set\s+to|advanced\s+to|pushed\s+to)|"
-    r"moved\s+to|advanced\s+to|pushed\s+to|now\s+in|now\s+at)"
+    r"(?:deal|opportunity|contract|account|pipeline)\s+"
+    r"(?:moved\s+to|changed\s+to|set\s+to|advanced\s+to|pushed\s+to|"
+    r"now\s+in|now\s+at))"
     r"\b[\s:\-]*",
     re.IGNORECASE,
 )
@@ -723,6 +727,7 @@ def _negated_status_word(text: str, match: Any, word: str) -> bool:
         return False
     verb_pos = match.start() + idx
     prefix = text[max(0, verb_pos - 80):verb_pos]
+    prefix = _PARENTHETICAL_RE.sub(" ", prefix)
     clause = _CLAUSE_BREAK_RE.split(prefix)[-1]
     return bool(_NEGATION_RE.search(clause))
 
@@ -765,13 +770,13 @@ _CLAUSE_BREAK_RE = re.compile(
     re.IGNORECASE,
 )
 _PARENTHETICAL_RE = re.compile(
-    r",\s*(?:to\s+date|in\s+fact|so\s+far|actually|really|at\s+all|still|"
-    r"as\s+of\s+now|by\s+then)\s*,",
+    r",\s*(?:to\s+date|in\s+fact|so\s+far|actually|really|at\s+all|"
+    r"however|though|still|as\s+of\s+now|by\s+then)\s*,",
     re.IGNORECASE,
 )
 _NO_EVIDENCE_RE = re.compile(
-    r"\bno\s+(?:indication|sign|evidence|reason|signal|hint|suggestion|proof|"
-    r"mention|word)\b",
+    r"\bno\s+(?:indications?|signs?|evidence|reasons?|signals?|hints?|"
+    r"suggestions?|proofs?|mentions?|words?)\b",
     re.IGNORECASE,
 )
 _MONTH_DAY_DATE_RE = (
@@ -1236,7 +1241,7 @@ def classify_signal_against_official(
             # explicit official stage, closed-won/lost prose is not a
             # contradiction (it may be an unrelated note like a churn analysis).
 
-        stage_cue = _STAGE_CUE_RE.search(text)
+        stage_cue = _first_unnegated_match(_STAGE_CUE_RE, text)
         if stage_cue:
             cue_stage_values = _official_stage_values_for_cue(official_state)
             remainder_match = _STAGE_REMAINDER_RE.match(

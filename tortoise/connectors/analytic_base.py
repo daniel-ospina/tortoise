@@ -2188,6 +2188,9 @@ def canonical_sync_fields(
     ``<system>.<canonical_property>`` when the adapter only supplies an
     ``official_state`` mapping. Provider adapters SHOULD pass explicit upstream
     field IDs so display-label renames keep syncing."""
+    if isinstance(official_state, str):
+        # A scalar Official State (e.g. "Negotiation") binds to status.
+        official_state = {"status": official_state.strip()}
     out: list[dict[str, Any]] = []
     if fields:
         for raw in fields:
@@ -2230,7 +2233,7 @@ def canonical_sync_fields(
                     entry["value_type"] = "object"
             out.append(entry)
         return out
-    for key, value in (official_state or {}).items():
+    for key, value in (official_state if isinstance(official_state, Mapping) else {}).items():
         if isinstance(value, bool):
             value_type = "boolean"
         elif isinstance(value, (int, float)):

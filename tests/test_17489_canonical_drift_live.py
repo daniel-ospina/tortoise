@@ -1437,6 +1437,33 @@ def test_multi_provider_sync_keeps_schema_binding_and_authority_unresolved():
     cased_auth = json.loads(cased["propertyAuthority"])
     assert cased_auth["stage"].get("unresolved") is not True
     assert json.loads(cased["officialState"])["stage"] == "Proposal"
+    # A later sync with a DIFFERENT immutable field ID for an already-bound
+    # property is an unresolved authority conflict and preserves the prior
+    # value instead of deciding it by arrival order.
+    same_sync = canonical_schema.build_canonical_props(
+        None,
+        [{"field_id": "f1", "label": "Stage", "value": "Negotiation",
+          "value_type": "string", "canonical_property": "stage"}],
+        system="CRM", external_id="D1", synced_at=_days_ago(2),
+    )
+    conflict = canonical_schema.build_canonical_props(
+        same_sync,
+        [{"field_id": "f2", "label": "Other Stage", "value": "Proposal",
+          "value_type": "string", "canonical_property": "stage"}],
+        system="CRM", external_id="D1", synced_at=_days_ago(1),
+    )
+    assert json.loads(conflict["officialState"])["stage"] == "Negotiation"
+    assert (
+        json.loads(conflict["propertyAuthority"])["stage"].get("unresolved")
+        is True
+    )
+    # A scalar Official State is accepted by the connector/schema writers.
+    scalar_fields = canonical_sync_fields("CRM", "Negotiation")
+    assert scalar_fields and scalar_fields[0]["canonical_property"] == "status"
+    scalar_props = canonical_schema.build_canonical_props(
+        None, [], system="CRM", external_id="D1", official_state="Negotiation",
+    )
+    assert json.loads(scalar_props["officialState"])["status"] == "Negotiation"
 
     # Provider identity is case-insensitive: the same provider syncing with a
     # different casing is not treated as a foreign authority conflict.
@@ -1525,6 +1552,29 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         {"status": "closed"}, gh_binding, "github-issue-acme-repo-42",
     )
     assert reopened_claim["verdict"] == "contradicts", reopened_claim
+    # Parenthetical adverbials do not break the negation scope.
+    for text in (
+        "The issue was not, in fact, marked as closed",
+        "The issue was not, however, marked as closed",
+        "The issue is not, in fact, marked as closed",
+    ):
+        parenthetical = classify_signal_against_official(
+            {"content": text}, gh_official, gh_binding,
+            "github-issue-acme-repo-42",
+        )
+        assert parenthetical["verdict"] == "neutral", (text, parenthetical)
+    # Common trailing phrases still count as a closed-status claim.
+    for text in (
+        "The issue was closed last week",
+        "The issue was closed on Friday",
+        "The issue was closed because it was fixed",
+        "The issue was closed in v2.0",
+    ):
+        closed_claim = classify_signal_against_official(
+            {"content": text}, gh_official, gh_binding,
+            "github-issue-acme-repo-42",
+        )
+        assert closed_claim["verdict"] == "contradicts", (text, closed_claim)
 
     deal_official = {
         "status": "Negotiation",
@@ -1573,11 +1623,24 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         "We see no sign that the customer has churned",
         "No evidence that the account was paused",
         "There is no indication the deal is dead",
+        "No signs that the customer churned",
+        "There are no indications the deal is on hold",
+        "We see no signs the account is paused",
     ):
         negated = classify_signal_against_official(
             {"content": text}, deal_official, deal_binding, "deal-1",
         )
         assert negated["verdict"] == "neutral", (text, negated)
+    # Generic verbs followed by a stage-like word are not stage claims.
+    for text in (
+        "We moved to review the contract terms with legal",
+        "They advanced to review the proposal with procurement",
+        "We moved to closed the loop with the customer",
+    ):
+        generic_cue = classify_signal_against_official(
+            {"content": text}, deal_official, deal_binding, "deal-1",
+        )
+        assert generic_cue["verdict"] == "neutral", (text, generic_cue)
     # Month-name day dates participate in prose and official date comparison.
     assert normalize_period_hint("September 30, 2026") == "2026-09-30"
     for text in (

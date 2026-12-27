@@ -401,6 +401,58 @@ def reconcile_canonical_sync(
         _claims.setdefault(prop, []).append(field_id)
     conflicting_props = {p for p, ids in _claims.items() if len(ids) > 1}
 
+    incoming_authority: dict[str, dict[str, Any]] = {}
+    for field_id, fld in incoming.items():
+        prop = resolved_props[field_id]
+        entry = {
+            "authority": str(system or "").strip(),
+            "system": str(system or "").strip(),
+            "fieldId": field_id,
+            "label": fld.label,
+            "type": fld.value_type,
+        }
+        if prop in incoming_authority:
+            # Two immutable fields in the SAME sync claim the same canonical
+            # property: record the conflict instead of letting the last win.
+            incoming_authority = merge_property_authority(
+                incoming_authority, {prop: entry}
+            )
+        else:
+            incoming_authority[prop] = entry
+    merged_authority = merge_property_authority(
+        prev.get("propertyAuthority"), incoming_authority
+    )
+
+    def _unresolved_prop(prop: str) -> bool:
+        entry = merged_authority.get(prop)
+        if not isinstance(entry, Mapping):
+            return False
+        return bool(entry.get("unresolved") or entry.get("conflict"))
+
+    explicit_official: Mapping[str, Any] | None = None
+    if isinstance(official_state, Mapping):
+        explicit_official = official_state
+    elif isinstance(official_state, str) and official_state.strip():
+        # A scalar Official State binds to the sync's canonical property (or
+        # the standard status keys) instead of crashing the sync writer.
+        props_order: list[str] = []
+        for prop_name in resolved_props.values():
+            if prop_name and prop_name not in props_order:
+                props_order.append(prop_name)
+        if len(props_order) == 1:
+            key = props_order[0]
+        elif "status" in props_order:
+            key = "status"
+        elif "state" in props_order:
+            key = "state"
+        elif "stage" in props_order:
+            key = "stage"
+        elif props_order:
+            key = props_order[0]
+        else:
+            key = "status"
+        explicit_official = {key: official_state.strip()}
+
     for field_id, fld in incoming.items():
         schema_key = _schema_key(field_id)
         prior_meta = schema.get(schema_key)
@@ -490,48 +542,28 @@ def reconcile_canonical_sync(
             # authority merge report the conflict as unresolved (§3.2).
             discarded_props.add(prop)
             continue
-        if prop in conflicting_props:
-            # Two immutable fields in this sync claim one property; neither
-            # value may win by arrival order (prior stored value is preserved).
+        if prop in conflicting_props or _unresolved_prop(prop):
+            # Conflicting per-property authority (same sync or a prior
+            # unresolved conflict) is never decided by arrival order; the
+            # prior stored value is preserved.
             discarded_props.add(prop)
             continue
         merged_official[prop] = fld.value
         synced_properties[prop] = fld.value
 
-    if official_state is not None:
+    if explicit_official is not None:
         # Explicitly supplied official state (from the connector) merges on top,
-        # while preserving prior values for dropped or foreign-owned fields and
-        # discarding any value whose field type changed in this sync.
-        for key, value in official_state.items():
+        # while preserving prior values for dropped or foreign-owned fields,
+        # unresolved conflicts, and discarding a type-changed value.
+        for key, value in explicit_official.items():
             if (
                 key in discarded_props
                 or key in conflicting_props
                 or _foreign_authority(key)
+                or _unresolved_prop(key)
             ):
                 continue
             merged_official[key] = value
-
-    incoming_authority: dict[str, dict[str, Any]] = {}
-    for field_id, fld in incoming.items():
-        prop = resolved_props[field_id]
-        entry = {
-            "authority": str(system or "").strip(),
-            "system": str(system or "").strip(),
-            "fieldId": field_id,
-            "label": fld.label,
-            "type": fld.value_type,
-        }
-        if prop in incoming_authority:
-            # Two immutable fields in the SAME sync claim the same canonical
-            # property: record the conflict instead of letting the last win.
-            incoming_authority = merge_property_authority(
-                incoming_authority, {prop: entry}
-            )
-        else:
-            incoming_authority[prop] = entry
-    merged_authority = merge_property_authority(
-        prev.get("propertyAuthority"), incoming_authority
-    )
 
     existing_cards = decode_json_prop(prev.get("driftHealthCards"), []) or []
     if not isinstance(existing_cards, list):
