@@ -358,6 +358,7 @@ def reconcile_canonical_sync(
     synced_properties: dict[str, Any] = {}
     resolved_props: dict[str, str] = {}
     discarded_props: set[str] = set()
+    dropped_props: set[str] = set()
     events: list[dict[str, Any]] = []
 
     # Dropped fields: present in THIS system's schema but absent from this
@@ -367,20 +368,24 @@ def reconcile_canonical_sync(
         if meta_system and meta_system != sys_key:
             continue
         field_id = str(meta.get("fieldId") or key)
-        if field_id not in incoming and meta.get("status") != "dropped":
-            meta["status"] = "dropped"
-            meta["droppedAt"] = detected_at
-            events.append({
-                "kind": "field_dropped",
-                "severity": "warning",
-                "field_id": field_id,
-                "label": meta.get("label"),
-                "previous_label": meta.get("label"),
-                "detail": (
-                    "Upstream field disappeared from the sync; last known value "
-                    "preserved (partial-sync survival)."
-                ),
-            })
+        if field_id not in incoming:
+            dropped_prop = str(meta.get("canonicalProperty") or "").strip()
+            if dropped_prop:
+                dropped_props.add(dropped_prop)
+            if meta.get("status") != "dropped":
+                meta["status"] = "dropped"
+                meta["droppedAt"] = detected_at
+                events.append({
+                    "kind": "field_dropped",
+                    "severity": "warning",
+                    "field_id": field_id,
+                    "label": meta.get("label"),
+                    "previous_label": meta.get("label"),
+                    "detail": (
+                        "Upstream field disappeared from the sync; last known value "
+                        "preserved (partial-sync survival)."
+                    ),
+                })
         elif field_id in incoming:
             meta["status"] = "active"
 
@@ -583,6 +588,7 @@ def reconcile_canonical_sync(
         for key, value in explicit_official.items():
             if (
                 key in discarded_props
+                or key in dropped_props
                 or key in conflicting_props
                 or _foreign_authority(key)
                 or (_unresolved_prop(key) and not _bound_by_current(key))
@@ -638,7 +644,7 @@ def reconcile_canonical_sync(
     # A foreign provider's sync must not advance the bound system's freshness
     # clock (it would suppress fresh prose signals and lapse snoozes).
     effective_last_synced = (
-        prior_last_synced if binding_conflict and prior_last_synced else detected_at
+        prior_last_synced if binding_conflict else detected_at
     )
 
     return {

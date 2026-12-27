@@ -457,7 +457,8 @@ _CHURN_EVENT_RE = re.compile(
     r"|(?:customer|client|account|deal|they)\s+"
     r"(?:won'?t|will not|is not|isn't|has not|hasn't|not)\s+"
     r"(?:be\s+)?renew(?:ing)?"
-    r"|deal\s+(?:fell through|died|is dead|lost)"
+    r"|deal\s+(?:fell through|died|is dead)"
+    r"|deal lost(?=\s*(?:$|[.,;:!?]|to\b))"
     r"|walked away from the deal"
     r")\b",
     re.IGNORECASE,
@@ -496,12 +497,22 @@ _DEAL_LIKE_STAGES = {
     "signed", "onboarding", "customer", "trial", "demo", "committed",
     "won", "lost", "active",
 } | _NEGATIVE_OFFICIAL_STAGES
+_CLOSED_STAGE_SUFFIX = (
+    r"(?!\s+(?:reasons?|analysis|rates?|metrics?|categories|comparison|"
+    r"discussion|dashboard|report|percentage|vs\.?|versus)\b)"
+)
 _LOST_STAGE_RE = re.compile(
-    r"\b(closed[\s_-]*lost|lost the deal|deal lost|deal is lost)\b",
+    rf"\b(?:closed[\s_-]*lost{_CLOSED_STAGE_SUFFIX}|lost the deal\b|"
+    r"deal lost(?=\s*(?:$|[.,;:!?]|to\b))|deal is lost\b)\b",
     re.IGNORECASE,
 )
+_SIGNED_TRAILER_RE = (
+    r"(?=\s*(?:$|[.,;:!?]|\b(?:today|now|already|yesterday|last|this|"
+    r"next|on|in|by|after|and|but|so)\b))"
+)
 _WON_STAGE_RE = re.compile(
-    r"\b(closed[\s_-]*won|won the deal|signed the contract|contract signed)\b",
+    rf"\b(?:closed[\s_-]*won{_CLOSED_STAGE_SUFFIX}|won the deal\b|"
+    rf"signed the contract\b|contract signed{_SIGNED_TRAILER_RE})\b",
     re.IGNORECASE,
 )
 _STATUS_CLAIM_SUBJECT_RE = (
@@ -525,12 +536,9 @@ _CLOSED_PROSE_RE = re.compile(
     re.IGNORECASE,
 )
 _REOPENED_PROSE_RE = re.compile(
-    rf"(?:"
     rf"\b{_STATUS_CLAIM_SUBJECT_RE}\b[^.\n]{{0,30}}"
     rf"\b(?:was|is|now|got|been|has been|marked|reported|confirmed)\s+"
-    rf"(?:as\s+)?reopened(?![\w-])"
-    rf"|\b(?:was|is|now|got|been|has been)\s+reopened(?![\w-])"
-    rf")",
+    rf"(?:as\s+)?reopened(?![\w-])",
     re.IGNORECASE,
 )
 _STAGE_CUE_RE = re.compile(

@@ -1533,6 +1533,51 @@ def test_multi_provider_sync_keeps_schema_binding_and_authority_unresolved():
         system="CRM", external_id="D1", synced_at=_days_ago(0.4),
     )
     assert json.loads(competitor["officialState"])["stage"] == "Closed Won"
+    # A dropped field's last-known value survives an explicit official_state
+    # snapshot that still carries the removed key.
+    seed = canonical_schema.build_canonical_props(
+        None,
+        [
+            {"field_id": "fld_amount", "label": "Amount",
+             "value": "$50k ARR", "value_type": "string",
+             "canonical_property": "amount"},
+            {"field_id": "fld_stage", "label": "Stage", "value": "Negotiation",
+             "value_type": "string", "canonical_property": "stage"},
+        ],
+        system="CRM", external_id="D1", synced_at=_days_ago(2),
+    )
+    dropped = canonical_schema.reconcile_canonical_sync(
+        seed,
+        [{"field_id": "fld_stage", "label": "Stage", "value": "Proposal",
+          "value_type": "string", "canonical_property": "stage"}],
+        system="CRM", external_id="D1", synced_at=_days_ago(1),
+        official_state={"amount": None, "stage": "Proposal"},
+    )
+    assert dropped["field_schema"]["fld_amount"]["status"] == "dropped"
+    assert dropped["official_state"]["amount"] == "$50k ARR"
+    assert dropped["official_state"]["stage"] == "Proposal"
+    # A foreign sync never stamps a freshness clock the bound system never had.
+    no_clock_prev = {
+        "canonicalSystem": "CRM-A",
+        "externalId": "A1",
+        "officialState": json.dumps({"stage": "Negotiation"}),
+        "canonicalFieldSchema": json.dumps({
+            "s1": {"system": "CRM-A", "fieldId": "s1", "label": "Stage",
+                   "type": "string", "canonicalProperty": "stage",
+                   "status": "active"},
+        }),
+        "propertyAuthority": json.dumps({
+            "stage": {"authority": "CRM-A", "system": "CRM-A", "fieldId": "s1"},
+        }),
+    }
+    no_clock_out = canonical_schema.build_canonical_props(
+        no_clock_prev,
+        [{"field_id": "b1", "label": "Status", "value": "active",
+          "canonical_property": "status"}],
+        system="CRM-B", external_id="B1", synced_at="2026-02-01T00:00:00Z",
+    )
+    assert no_clock_out["canonicalSystem"] == "CRM-A"
+    assert not no_clock_out["lastSyncedAt"]
     # A scalar Official State is accepted by the connector/schema writers.
     scalar_fields = canonical_sync_fields("CRM", "Negotiation")
     assert scalar_fields and scalar_fields[0]["canonical_property"] == "status"
@@ -1606,6 +1651,10 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         "The issue hasn't been reopened after the fix",
         "Connection leak reopened in production",
         "Retro: we reopened the discussion about caching",
+        "The connection was reopened in production",
+        "The socket was reopened after the timeout",
+        "The file was reopened for editing",
+        "The connection pool has been reopened",
     ):
         neg = classify_signal_against_official(
             {"content": text}, {"status": "closed"}, gh_binding,
@@ -1712,6 +1761,10 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         "We moved to review the contract terms with legal",
         "They advanced to review the proposal with procurement",
         "We moved to closed the loop with the customer",
+        "Deal lost momentum after the pricing call",
+        "The deal lost steam in Q2",
+        "Analysis of closed-won vs closed-lost reasons",
+        "The contract signed copy is in the shared drive",
     ):
         generic_cue = classify_signal_against_official(
             {"content": text}, deal_official, deal_binding, "deal-1",
