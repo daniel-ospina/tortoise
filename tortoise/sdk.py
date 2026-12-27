@@ -16832,10 +16832,27 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
         # (including non-Latin tokens mixed with ASCII). Compare TOKENS, not
         # substrings: a hidden alias token that is a substring of a visible word
         # (e.g. "nation" inside "international") must not authorize a hit.
-        visible_tokens = set(_re.findall(r"[^\W_]+", visible_text, flags=_re.UNICODE))
-        full_tokens = set(_re.findall(r"[^\W_]+", full_alias_text, flags=_re.UNICODE))
+        def _search_terms(text: str) -> set[str]:
+            terms = {
+                t.casefold()
+                for t in _re.findall(r"[^\W_]+", text, flags=_re.UNICODE)
+                if t
+            }
+            try:
+                from .sparse import or_query_terms as _or_query_terms
+                _oq, _ = _or_query_terms(text, keep_numeric=True)
+                terms.update(
+                    str(t).casefold() for t in (_oq or ()) if t
+                )
+            except Exception:
+                pass
+            return terms
+
+        visible_tokens = _search_terms(visible_text)
+        full_tokens = _search_terms(full_alias_text)
         hidden_tokens = full_tokens - visible_tokens
-        if any(t in hidden_tokens for t in tokens):
+        query_tokens = set(tokens) | _search_terms(query_text)
+        if any(t in hidden_tokens for t in query_tokens):
             continue
         out.append(eid)
     return out
@@ -40535,10 +40552,17 @@ class TortoiseSDK:
             self._emit_event("DedupeRejected", point=self._get_point(candidate_id))
         else:
             self._emit_event("DedupeRecorded", point=self._get_point(candidate_id))
+        _preserved_out = preserved
+        if preserved and _pt_vis is not None:
+            from .entity_visibility import filter_scoped_entity_payload
+            _pf = filter_scoped_entity_payload(
+                {"aliases": preserved}, visible_ids=_pt_vis, entity=True,
+            )
+            _preserved_out = list(_pf.get("aliases") or [])
         return {"candidate_id": candidate_id, "action": action,
                 "wired": wired, "deferred_to_promotion": deferred,
                 "target_id": target_id,
-                **({"aliases": preserved} if preserved else {})}
+                **({"aliases": _preserved_out} if _preserved_out else {})}
 
     @staticmethod
     def _aliases_decoration(row, *, alias_sources=None) -> dict:

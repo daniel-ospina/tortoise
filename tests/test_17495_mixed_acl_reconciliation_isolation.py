@@ -2045,3 +2045,88 @@ def test_17495_round10_merge_provenance_and_search_tokens(mixed_env):
             frozenset({visible_search_id}),
         ) == [visible_search_id]
 
+
+def test_17495_round11_search_alias_merge_response_and_review_state(mixed_env):
+    """Round-11: identifier alias oracle, point merge response, review state."""
+    from tortoise.entity_resolver import apply_entity_merge
+    from tortoise.entity_visibility import filter_scoped_entity_payload
+    from tortoise.sdk import _filter_scoped_entity_search_ids
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── Hidden identifier alias cannot be discovered via separator query ──
+    visible_search = sdk.create_entity(
+        "object", "Acme R11 Search", objectKind="core:company",
+    )["node"]
+    visible_search_id = str(visible_search["id"])
+    hidden_search = sdk.create_entity(
+        "object", "R11 Hidden Alias Owner", objectKind="core:company",
+        aliases=["CRM17495"],
+    )["node"]
+    hidden_search_id = str(hidden_search["id"])
+    apply_entity_merge(
+        sdk, hidden_search_id, visible_search_id,
+        method="exact", similarity=1.0,
+    )
+    with ep_visibility_scope(frozenset({visible_search_id})):
+        for query in ("CRM17495", "CRM-17495", "CRM 17495"):
+            assert _filter_scoped_entity_search_ids(
+                g, "Object", [visible_search_id], query,
+                frozenset({visible_search_id}),
+            ) == [], query
+        assert _filter_scoped_entity_search_ids(
+            g, "Object", [visible_search_id], "Acme R11",
+            frozenset({visible_search_id}),
+        ) == [visible_search_id]
+
+    # ── approve_merge Point response must not reveal withheld point aliases ──
+    cand_pt = "pt-r11-merge-cand-17495"
+    target_pt = "pt-r11-merge-target-17495"
+    _graph_query(
+        g,
+        "MERGE (p:Point {id:$cid}) SET p.content='Public candidate R11', "
+        "p.pointKind='statement', p.status='draft', p.is_operator=false, "
+        "p.aliases=['hidden point alias r11'], "
+        "p.createdAt='2026-12-01T00:00:00+00:00' "
+        "MERGE (t:Point {id:$tid}) SET t.content='Public target R11', "
+        "t.pointKind='statement', t.status='live', t.is_operator=false, "
+        "t.createdAt='2026-12-01T00:00:00+00:00'",
+        {"cid": cand_pt, "tid": target_pt},
+    )
+    with ep_visibility_scope(frozenset({cand_pt, target_pt})):
+        merge_resp = sdk.approve_merge(
+            cand_pt, action="merge", target_id=target_pt,
+        )
+        assert "hidden point alias r11" not in json.dumps(
+            merge_resp, default=str,
+        )
+        assert not merge_resp.get("aliases")
+
+    # ── Review state naming a hidden pair is withheld under a scope ──
+    hidden_target = "obj-r11-hidden-target-17495"
+    visible_reviewed_id = "obj-r11-visible-reviewed-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name='R11 Visible Reviewed', "
+        "n.canonical_name='r11 visible reviewed', "
+        "n.objectKind='core:company', n.status='live', "
+        "n.resolved_from=$hidden, n.dedup_reviewed='merge', "
+        "n.reviewed=true, "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": visible_reviewed_id, "hidden": hidden_target},
+    )
+    with ep_visibility_scope(frozenset({visible_reviewed_id})):
+        ent = sdk.get_entity(visible_reviewed_id)
+        assert "dedup_reviewed" not in ent
+        assert "reviewed" not in ent
+        assert hidden_target not in json.dumps(ent, default=str)
+        direct = filter_scoped_entity_payload(
+            {"id": visible_reviewed_id, "dedup_reviewed": "reject",
+             "reviewed": True},
+            visible_ids=frozenset({visible_reviewed_id}),
+        )
+        assert "dedup_reviewed" not in direct
+        assert "reviewed" not in direct
+

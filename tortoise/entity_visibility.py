@@ -646,6 +646,10 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
         if (_dk in out and out.get(_dk) is not None
                 and not _visible_id(out.get(_dk))):
             out.pop(_dk, None)
+    # Review state names a hidden merge/reject pair even when its target ref is
+    # withheld: fail closed under an active scope (#17495).
+    out.pop("dedup_reviewed", None)
+    out.pop("reviewed", None)
     if "dedup_rejected_targets" in out:
         raw = out.get("dedup_rejected_targets")
         if isinstance(raw, (list, tuple, set, frozenset)):
@@ -713,7 +717,7 @@ def filter_scoped_entity_payload(
             "resolved_from", "resolvedFrom", "mergedInto", "merged_into",
             "supersededBy", "superseded_by",
             "dedup_target_id", "dedupTargetId",
-            "dedup_rejected_targets",
+            "dedup_rejected_targets", "dedup_reviewed", "reviewed",
             *ENTITY_PROVENANCE_PROPS,
         )
     ):
