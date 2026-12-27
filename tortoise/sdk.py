@@ -21038,10 +21038,63 @@ class TortoiseSDK:
             f"{self._namespace or ''}:{self._graph_name or ''}"
         )
 
+    def _persisted_graph_updated_at_stamps(self) -> list[str]:
+        """Persisted Point ``updatedAt``/``updated_at`` stamps from active stores.
+
+        A fresh worker has no in-memory watermark; the published cursor comes
+        from persisted rows, so every mint must include the graph's and (when
+        armed) the durable record store's persisted stamps.
+        """
+        stamps: list[str] = []
+        try:
+            _proj = self._get_proj()
+            _g = getattr(_proj, "g", _proj)
+            _ro = getattr(_g, "ro_query", None) or getattr(_g, "query", None)
+            if callable(_ro):
+                _rows = _ro(
+                    "MATCH (n:Point) "
+                    "WHERE n.updatedAt IS NOT NULL OR n.updated_at IS NOT NULL "
+                    "RETURN n.updatedAt, n.updated_at"
+                ).result_set
+                for _row in _rows or ():
+                    for _v in _row:
+                        if isinstance(_v, str) and _v.strip():
+                            stamps.append(_v.strip())
+        except Exception:  # noqa: BLE001, RUF100
+            pass
+        _pg = self._pg_record_scope()
+        if _pg is not None:
+            org_id, graph_id = _pg
+            try:
+                with self._scoped_pg_record(org_id) as (_conn, cur):
+                    cur.execute(
+                        "SELECT updated_at, props ->> 'updatedAt', "
+                        "props ->> 'updated_at' FROM public.point "
+                        "WHERE org_id = %s AND graph_id = %s",
+                        (org_id, graph_id),
+                    )
+                    for _row in cur.fetchall() or ():
+                        for _v in _row:
+                            if isinstance(_v, str) and _v.strip():
+                                stamps.append(_v.strip())
+            except Exception as exc:  # noqa: BLE001, RUF100
+                from .record_serve import MODE_RECORD, RecordUnavailable, serve_mode
+                if serve_mode() == MODE_RECORD:
+                    raise RecordUnavailable(
+                        "graph updatedAt watermark: record max read failed"
+                    ) from exc
+        return stamps
+
     def _mint_updated_at_for(self, previous) -> str:
         """Mint an updatedAt strictly above *previous* and the graph water mark."""
+        stamps: list[str] = []
+        if isinstance(previous, str):
+            stamps.append(previous)
+        elif previous:
+            stamps.extend(previous)
+        stamps.extend(self._persisted_graph_updated_at_stamps())
         return _mint_graph_monotonic_updated_at(
-            self._mutation_clock_scope(), previous)
+            self._mutation_clock_scope(), stamps)
 
     @staticmethod
     @contextlib.contextmanager
@@ -96353,6 +96406,13 @@ def _mint_monotonic_updated_at(previous: str | list[str] | tuple[str, ...] | Non
         return text
 
     candidate = _render(candidate_dt)
+    if any(candidate <= raw for raw, _, _ in parsed):
+        # A same-second fractional render (``.`` = 46) sorts before a
+        # whole-second ``Z`` (90) or offset spelling even though it is later.
+        # Advancing to the next whole second clears both textual and
+        # chronological bounds without iterating the time gap.
+        candidate_dt = candidate_dt.replace(microsecond=0) + timedelta(seconds=1)
+        candidate = _render(candidate_dt)
     chrono_ok = all(candidate_dt > dt for _, dt, _ in parsed)
     text_ok = all(candidate > raw for raw, _, _ in parsed)
     if not (chrono_ok and text_ok):
@@ -96377,8 +96437,8 @@ def _mint_graph_monotonic_updated_at(
 
     ``GET /v1/talking-points`` publishes the portfolio maximum as its cursor
     and drops smaller timestamps, so a later mutation on ANY point in the graph
-    must sort strictly above that cursor. The per-graph water mark is advanced
-    under one lock rather than re-read from every row on each write.
+    must sort strictly above that cursor. The per-graph water mark advances
+    under one lock, with persisted stamps supplied by the caller.
     """
     with _updated_at_watermark_guard:
         stamps: list[str] = []

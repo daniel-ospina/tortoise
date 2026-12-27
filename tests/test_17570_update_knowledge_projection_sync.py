@@ -473,6 +473,19 @@ class _FakePgCursor:
             else:
                 self._rows = rows
             return
+        if ("SELECT updated_at, props ->> 'updatedAt'" in sql
+                and "FROM public.point " in sql):
+            if len(params) >= 2 and self._allowed(params[0], params[1]):
+                for row in self.conn.store.points:
+                    if row["org_id"] != params[0] or row["graph_id"] != params[1]:
+                        continue
+                    props = row.get("props") or {}
+                    self._rows.append((
+                        row.get("updated_at"),
+                        props.get("updatedAt"),
+                        props.get("updated_at"),
+                    ))
+            return
         if "FROM public.point" in sql and "WHERE org_id = %s AND graph_id = %s" in sql:
             if len(params) >= 3:
                 org_id, graph_id, key = params[0], params[1], params[2]
@@ -765,3 +778,179 @@ def test_mint_monotonic_updated_at_mixed_offsets_lexical_and_chronological():
     for stamp in mixed:
         assert minted_mixed > stamp
         assert _parse(minted_mixed) > _parse(stamp)
+
+def test_fresh_worker_graph_watermark_uses_persisted_cursor(
+    tmp_path, monkeypatch,
+):
+    import tortoise.sdk as sdk_mod
+
+    sdk = _sdk(tmp_path, "freshcursor")
+    try:
+        a = sdk.create_entity(
+            "point", "Point A", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-a",
+            updatedAt="2099-01-01T00:00:00Z",
+            updated_at="2099-01-01T00:00:00Z",
+            tags=["a"],
+        )["node"]["id"]
+        b = sdk.create_entity(
+            "point", "Point B", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-b",
+            updatedAt="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z",
+            tags=["b"],
+        )["node"]["id"]
+        assert a and b
+        monkeypatch.setattr(sdk_mod, "_updated_at_watermarks", {})
+        monkeypatch.setattr(
+            sdk_mod, "_now_iso",
+            lambda: "2027-01-01T00:00:00.200000+00:00",
+        )
+
+        cursor = poll_talking_points(sdk)["cursor"]
+        assert cursor == "2099-01-01T00:00:00Z"
+
+        out = sdk.update_knowledge(b, talkingPointStatus="invalidated")
+        assert out["updatedAt"] > cursor
+        assert _parse(out["updatedAt"]) > _parse(cursor)
+
+        delta = poll_talking_points(sdk, since=cursor)
+        by_tp = {item["talking_point_id"]: item for item in delta["items"]}
+        assert by_tp["tp-b"]["status"] == "invalidated"
+        assert by_tp["tp-b"]["updated_at"] == out["updatedAt"]
+    finally:
+        sdk.close()
+
+
+def test_cross_worker_graph_watermark_orders_writes_across_sdk_instances(
+    tmp_path, monkeypatch,
+):
+    import tortoise.sdk as sdk_mod
+
+    base = tmp_path / "crossworker"
+    base.mkdir(parents=True, exist_ok=True)
+    db_path = str(base / "graph.db")
+    log_path = str(base / "events.jsonl")
+    sdk_a = TortoiseSDK(db_path, event_log_path=log_path)
+    sdk_b = TortoiseSDK(db_path, event_log_path=log_path)
+    try:
+        seed = "2026-01-01T00:00:00Z"
+        a = sdk_a.create_entity(
+            "point", "Point A", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-a", updatedAt="2099-01-01T00:00:00Z",
+            updated_at="2099-01-01T00:00:00Z", tags=["a"],
+        )["node"]["id"]
+        b = sdk_a.create_entity(
+            "point", "Point B", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-b", updatedAt=seed, updated_at=seed,
+            tags=["b"],
+        )["node"]["id"]
+        monkeypatch.setattr(
+            sdk_mod, "_now_iso",
+            lambda: "2027-01-01T00:00:00.200000+00:00",
+        )
+
+        # Worker A mints and persists a stamp above the 2099 cursor.
+        monkeypatch.setattr(sdk_mod, "_updated_at_watermarks", {})
+        out_a = sdk_a.update_knowledge(a, tags=["a", "worker-a"])
+        cursor_a = poll_talking_points(sdk_a)["cursor"]
+        assert out_a["updatedAt"] > "2099-01-01T00:00:00Z"
+        assert cursor_a == out_a["updatedAt"]
+
+        # Worker B has no shared memory; it must still mint above worker A.
+        monkeypatch.setattr(sdk_mod, "_updated_at_watermarks", {})
+        out_b = sdk_b.update_knowledge(
+            b, talkingPointStatus="invalidated",
+        )
+        assert out_b["updatedAt"] > cursor_a
+        assert _parse(out_b["updatedAt"]) > _parse(cursor_a)
+
+        delta = poll_talking_points(sdk_b, since=cursor_a)
+        by_tp = {item["talking_point_id"]: item for item in delta["items"]}
+        assert by_tp["tp-b"]["status"] == "invalidated"
+        assert by_tp["tp-b"]["updated_at"] == out_b["updatedAt"]
+    finally:
+        sdk_a.close()
+        sdk_b.close()
+
+
+def test_graph_watermark_includes_record_store_persisted_updated_at(
+    tmp_path, monkeypatch,
+):
+    import tortoise.sdk as sdk_mod
+    from tortoise import record_writer
+
+    store = _FakePgStore("org-17570", "graph-17570")
+    monkeypatch.delenv(record_serve.RECORD_SERVE_ENV, raising=False)
+    monkeypatch.delenv("TORTOISE_RECORD_DSN", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    clear_cache_fold_denial()
+    sdk = _sdk(tmp_path, "recordwatermark")
+    try:
+        seed = "2026-01-01T00:00:00Z"
+        pid = sdk.create_entity(
+            "point", "Claim X", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-1", updatedAt=seed, updated_at=seed,
+            tags=["old"],
+        )["node"]["id"]
+        store.seed_from_props(pid, sdk._get_point(pid))
+        store.seed_from_props("other-point", dict(
+            id="other-point",
+            pointKind="marketing:talkingPoint",
+            talkingPointId="tp-other",
+            updatedAt="2099-01-01T00:00:00Z",
+            updated_at="2099-01-01T00:00:00Z",
+            tags=["other"],
+        ))
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://fake/fake")
+        monkeypatch.setattr(record_serve, "open_record", store.open_connection)
+        sdk._record_tenant = (store.org_id, store.graph_id)
+        monkeypatch.setattr(record_writer, "write_live_record", lambda *a, **k: SimpleNamespace(
+            applied=True, refusal=None, outcome="applied", events=0,
+            first_seq=None, last_seq=None,
+        ))
+        monkeypatch.setattr(sdk_mod, "_updated_at_watermarks", {})
+        monkeypatch.setattr(
+            sdk_mod, "_now_iso",
+            lambda: "2027-01-01T00:00:00.200000+00:00",
+        )
+
+        with cache_fold_denial_scope(_denial()):
+            out = sdk.update_knowledge(pid, tags=["old", "new"])
+        assert out["updatedAt"] > "2099-01-01T00:00:00Z"
+        assert _parse(out["updatedAt"]) > _parse("2099-01-01T00:00:00Z")
+    finally:
+        sdk.close()
+        clear_cache_fold_denial()
+
+
+def test_mint_monotonic_updated_at_same_second_fractional_against_whole_z():
+    from tortoise.sdk import _mint_monotonic_updated_at
+
+    cases = [
+        (
+            ["2099-01-01T00:00:00Z"],
+            "2099-01-01T00:00:00.100000+00:00",
+        ),
+        (
+            ["2099-01-01T00:00:00Z"],
+            "2099-01-01T00:00:00.999999+00:00",
+        ),
+        (
+            ["2099-01-01T00:00:00+00:00"],
+            "2099-01-01T00:00:00.100000Z",
+        ),
+        (
+            ["2099-01-01T00:00:00Z", "2099-01-01T00:00:00.050000+00:00"],
+            "2099-01-01T00:00:00.200000+00:00",
+        ),
+        (
+            ["2099-01-01T09:00:00+10:00", "2099-01-01T00:00:00Z"],
+            "2099-01-01T00:00:00.100000Z",
+        ),
+    ]
+    for prior, now in cases:
+        minted = _mint_monotonic_updated_at(prior, now=now)
+        for stamp in prior:
+            assert minted > stamp, (prior, now, minted)
+            assert _parse(minted) > _parse(stamp), (prior, now, minted)
