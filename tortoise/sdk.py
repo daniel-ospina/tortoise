@@ -12935,7 +12935,8 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _point_content_revision(proj, point_id: str, props: dict
+def _point_content_revision(proj, point_id: str, props: dict, *,
+                            stored_props: dict | None = None
                             ) -> tuple[dict, dict, bool]:
     """Apply a `:Point` content revision's derived fields to `props`.
 
@@ -12975,12 +12976,16 @@ def _point_content_revision(proj, point_id: str, props: dict
     out["content_hash"] = _content_hash(content)
     if (_identifier_tokens_enabled()
             and not ("search_keys" in out and out["search_keys"] is None)):
-        from .concept_cache import _ro_query
-        prev = _ro_query(proj.g)(
-            "MATCH (n:Point {id:$id}) RETURN n.content, n.search_keys",
-            params={"id": point_id},
-        ).result_set
-        old_content, old_keys = prev[0] if prev else (None, None)
+        if stored_props is not None:
+            old_content = stored_props.get("content")
+            old_keys = stored_props.get("search_keys")
+        else:
+            from .concept_cache import _ro_query
+            prev = _ro_query(proj.g)(
+                "MATCH (n:Point {id:$id}) RETURN n.content, n.search_keys",
+                params={"id": point_id},
+            ).result_set
+            old_content, old_keys = prev[0] if prev else (None, None)
         out["search_keys"] = _revise_identifier_aliases(
             new_content=content,
             old_content=old_content,
@@ -78789,6 +78794,8 @@ class TortoiseSDK:
                 "RETURN count(e)",
                 params={"id": id_val},
             ).result_set[0][0]
+            if not ev_hits and _ue_record_rows(True).get(":Event") is not None:
+                ev_hits = 1
             if ev_hits:
                 raise ValueError(
                     "'eventId' is server-managed (Event identity) and cannot "
@@ -78839,7 +78846,8 @@ class TortoiseSDK:
                     "MATCH (n:Point) WHERE n.id = $id OR n.eventId = $id "
                     "OR n.url = $id RETURN count(n)",
                     params={"id": id_val}).result_set
-                if _pt_hits and _pt_hits[0][0]:
+                if ((_pt_hits and _pt_hits[0][0])
+                        or _ue_record_rows(True).get(":Point") is not None):
                     self._refuse_invisible_point_kinds(
                         props, door="update_entity")
         # #2350 / #17153: refuse inconsistent validity precision or inverted
@@ -79232,6 +79240,14 @@ class TortoiseSDK:
                 stored_event_lifecycle,
             )
             _stored = stored_event_lifecycle(proj.g, id_val)
+            if _stored is None:
+                _ev_rec = _ue_record_rows(True).get(":Event")
+                if _ev_rec is not None:
+                    _stored = {
+                        "endedAt": _ev_rec.get("endedAt"),
+                        "eventKind": _ev_rec.get("eventKind"),
+                        "status": _ev_rec.get("status"),
+                    }
             if _stored is not None:
                 refuse_event_lifecycle_state(
                     props, door="update_entity", stored=_stored,
@@ -81901,7 +81917,11 @@ class TortoiseSDK:
                                 _ev_tags, _ev_cmap, _ev_failed,
                             )
                     if _tlbl == "Point":
-                        _ev_pt_props = dict(_props_base)
+                        (_ev_pt_props, _ev_content_journal,
+                         _ev_derived_embedding) = _point_content_revision(
+                            proj, _tjid, dict(_props_base),
+                            stored_props=_tbase,
+                        )
                         _ev_belief_r = lifecycle_props_by_rendering(
                             _ev_pt_props, _BELIEF_PROPS,
                         )
@@ -81952,8 +81972,26 @@ class TortoiseSDK:
                                 _ev_pr_updates["kindConceptId"] = _ev_pr_updates.pop(
                                     "kind_concept_id",
                                 )
+                            _ev_content_payload: dict = {}
+                            _ev_derived_content_keys: tuple[str, ...] = ()
+                            if _ev_has_content:
+                                _ev_content_payload = dict(_ev_content_journal)
+                                if "search_keys" in _ev_pt_props:
+                                    _ev_content_payload["search_keys"] = (
+                                        _ev_pt_props["search_keys"]
+                                    )
+                                _ev_derived_content_keys = (
+                                    "content_hash", "search_keys", "updatedAt",
+                                )
+                                if _ev_derived_embedding:
+                                    _ev_derived_content_keys += (
+                                        "embedding", "embedding_verbatim",
+                                        "embeddingText",
+                                    )
                             _ev_other_keys = keys_rendering_as(
-                                _ev_pt_props, (*_PR_POINT_FIELDS, "content"),
+                                _ev_pt_props,
+                                (*_PR_POINT_FIELDS, "content",
+                                 *_ev_derived_content_keys),
                             )
                             _ev_pr_updates.pop("point_kind", None)
                             _ev_pr_updates.pop("kind_concept_id", None)
@@ -81961,16 +81999,13 @@ class TortoiseSDK:
                                 k: v for k, v in _ev_pt_props.items()
                                 if k not in _ev_other_keys
                             })
-                            if _ev_pr_updates or _ev_has_content:
+                            if _ev_pr_updates or _ev_content_payload:
                                 _ev_pr_ok = self._emit_event(
                                     "PointRevised",
                                     id=_tjid,
                                     write_sink=(_ev_pr_ws := []),
                                     _skos_inferred=["kind"] if _ev_pt_kcid else None,
-                                    **(
-                                        {"new_content": _ev_content_r["content"]}
-                                        if _ev_has_content else {}
-                                    ),
+                                    **_ev_content_payload,
                                     **_ev_pr_updates,
                                 )
                                 if _ev_pr_ok is not True:
@@ -92994,12 +93029,25 @@ class TortoiseSDK:
         _src, _canonical, _pinned_kind, _pinned_genre = _resolve_source_stub(
             proj.g, source_url)
         _sid = _src.id
+        _src_props = self._lookup_source_by_url_in_record(source_url)
+        if _src_props is None and isinstance(_sid, str) and _sid:
+            _src_props = self._lookup_nodes_by_label_in_record(
+                [_sid], labels=("Source",),
+            ).get(("Source", _sid))
+        if _src_props is not None:
+            _sid = _src_props.get("id") or _sid
         _tgt_id = _tprops.get("id") or entity_id
         if not isinstance(_sid, str) or not _sid:
             return
         if not isinstance(_tgt_id, str) or not _tgt_id:
             return
         if _label == "Source" and _tgt_id == _sid:
+            return
+        if _src_props is None:
+            _logger.warning(
+                "link_source_to_entity: source %r is not record-resolvable, so "
+                "no DirectEdgeCreated carrier can land for %s (#17511).",
+                source_url, _tgt_id)
             return
         _extra = {}
         if _is_derivation:
@@ -93008,6 +93056,11 @@ class TortoiseSDK:
                 params={"sid": _sid},
             ).result_set
             _hash = _hash_rows[0][0] if _hash_rows and _hash_rows[0] else None
+            if not (isinstance(_hash, str) and _hash):
+                _hash = (
+                    _src_props.get("contentHash")
+                    or _src_props.get("content_hash")
+                )
             if isinstance(_hash, str) and _hash:
                 _extra["source_version"] = _hash
         _rc = self._emit_event(

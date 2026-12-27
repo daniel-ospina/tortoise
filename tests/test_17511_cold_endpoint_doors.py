@@ -84,25 +84,43 @@ def journal_sdk(tmp_path):
 
 
 class _FakeConn:
-    def __init__(self):
+    def __init__(self, pg_nodes=None):
         self.tenant_org_id = None
+        self._pg_nodes = pg_nodes
 
     def cursor(self):
-        return _FakeCursor()
+        return _FakeCursor(self._pg_nodes)
 
     def close(self):
         return None
 
 
 class _FakeCursor:
-    def execute(self, *args, **kwargs):
-        return None
+    def __init__(self, pg_nodes=None):
+        self._pg_nodes = pg_nodes
+        self._rows: list = []
+
+    def execute(self, sql: str, params=()):
+        self._rows = []
+        if self._pg_nodes and "FROM public.source" in sql and params:
+            candidates = set(params[-3] if len(params) >= 3 else params[-1])
+            for (lbl, key), props in self._pg_nodes.items():
+                if lbl != "Source":
+                    continue
+                addresses = {
+                    str(props.get("id") or key),
+                    str(props.get("url") or ""),
+                    str(props.get("canonicalUrl") or ""),
+                }
+                if addresses & candidates:
+                    self._rows = [(props.get("id") or key,)]
+                    break
 
     def fetchall(self):
-        return []
+        return list(self._rows)
 
     def fetchone(self):
-        return None
+        return self._rows[0] if self._rows else None
 
     def close(self):
         return None
@@ -114,7 +132,7 @@ def _install_fake_pg(monkeypatch, sdk, pg_nodes):
 
     @contextlib.contextmanager
     def _fake_open_pg():
-        yield _FakeConn()
+        yield _FakeConn(pg_nodes)
 
     monkeypatch.setattr(sdk, "_open_pg_record", _fake_open_pg)
     monkeypatch.setattr(
@@ -137,7 +155,7 @@ def test_cold_update_knowledge_persists_status_ended_at_and_content(
     obj = sdk.create_entity(
         "object", "cold plan", objectKind="core:plan", status="draft"
     )["node"]["id"]
-    event = sdk._create_event("cold decision", "decision")["id"]
+    event = sdk._create_event("cold meeting", "meeting")["id"]
     live_point = sdk._create_point("statement", "live claim")["id"]
 
     pg_nodes = {
@@ -150,7 +168,7 @@ def test_cold_update_knowledge_persists_status_ended_at_and_content(
             "status": "draft",
         },
         ("Event", event): {
-            "id": event, "eventId": event, "eventKind": "decision",
+            "id": event, "eventId": event, "eventKind": "meeting",
             "status": "pending",
         },
     }
@@ -160,6 +178,7 @@ def test_cold_update_knowledge_persists_status_ended_at_and_content(
     revised_point = sdk.update_knowledge(point, content="revised claim")
     assert revised_point.get("content") == "revised claim", revised_point
     assert revised_point.get("id") == point
+    assert revised_point.get("updatedAt"), revised_point
 
     restatus_point = sdk.update_knowledge(point, status="live")
     assert restatus_point.get("status") == "live", restatus_point
@@ -171,12 +190,15 @@ def test_cold_update_knowledge_persists_status_ended_at_and_content(
     assert event_out.get("endedAt") == "2026-12-27T00:00:00Z", event_out
 
     events = _journal_events(sdk)
-    assert any(
-        e.get("type") == "PointRevised"
+    content_revisions = [
+        e for e in events
+        if e.get("type") == "PointRevised"
         and e.get("id") == point
         and e.get("new_content") == "revised claim"
-        for e in events
-    ), events
+    ]
+    assert content_revisions, events
+    assert all(e.get("updatedAt") for e in content_revisions), content_revisions
+    assert all("search_keys" in e for e in content_revisions), content_revisions
     assert any(
         e.get("type") == "EntityMutated"
         and e.get("id") == point
@@ -204,6 +226,34 @@ def test_cold_update_knowledge_persists_status_ended_at_and_content(
     assert hot_out.get("content") == "still hot", hot_out
 
 
+def test_cold_guard_parity_refusals(journal_sdk, monkeypatch):
+    """Cold endpoints still run the hot path's pre-write guards."""
+    sdk = journal_sdk
+    evt = sdk._create_event("cold decision", "decision")["id"]
+    pt = sdk._create_point("statement", "guarded point")["id"]
+    pg_nodes = {
+        ("Event", evt): {
+            "id": evt, "eventId": evt, "eventKind": "decision",
+        },
+        ("Point", pt): {
+            "id": pt, "content": "guarded point", "pointKind": "statement",
+        },
+    }
+    _install_fake_pg(monkeypatch, sdk, pg_nodes)
+    _evict_from_falkor(sdk, [evt, pt])
+    before = len(_journal_events(sdk))
+
+    with pytest.raises(ValueError, match="lifecycle word"):
+        sdk.update_knowledge(evt, status="banana")
+    with pytest.raises(ValueError, match="server-managed"):
+        sdk.update_knowledge(evt, eventId="renamed-17511")
+    with pytest.raises(ValueError, match="pointKind"):
+        sdk.update_knowledge(pt, pointKind="\u2003statement\u2003")
+    with pytest.raises(TypeError, match="content must be a str"):
+        sdk.update_knowledge(pt, content=5)
+    assert len(_journal_events(sdk)) == before
+
+
 # ── 2. Provenance references on a cold target ───────────────────────────────
 
 
@@ -222,6 +272,10 @@ def test_cold_provenance_references_records_direct_edge(
     obj = sdk._create_object("cold referenced object")["id"]
 
     pg_nodes = {
+        ("Source", src_id): {
+            "id": src_id, "url": src_url, "sourceKind": "document",
+            "contentHash": "",
+        },
         ("Object", obj): {"id": obj, "name": "cold referenced object"},
     }
     _install_fake_pg(monkeypatch, sdk, pg_nodes)
@@ -248,6 +302,13 @@ def test_cold_provenance_references_records_direct_edge(
     before = len(_journal_events(sdk))
     sdk.link_entities(
         "references", src_url, "missing-17511", entity_label="Object")
+    assert len(_journal_events(sdk)) == before
+
+    # An unregistered source is not record-resolvable, so no phantom record
+    # carrier is emitted for it (the record relation would land zero rows).
+    sdk.link_entities(
+        "references", "https://17511.test/unregistered", obj,
+        entity_label="Object")
     assert len(_journal_events(sdk)) == before
 
 
@@ -420,6 +481,7 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
                 status="draft",
             )["node"]["id"]
             evt = sdk._create_event("cold pg decision", "decision")["id"]
+            meeting = sdk._create_event("cold pg meeting", "meeting")["id"]
             source = sdk.register_source(
                 "https://17511.test/pg", sourceKind="document")
             src_url = source["url"]
@@ -447,7 +509,7 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             set_id = created["set_id"]
 
             # Evict every cold endpoint from FalkorDB; record still holds them.
-            _evict_from_falkor(sdk, [point, obj, evt, opt_a, opt_b])
+            _evict_from_falkor(sdk, [point, obj, evt, meeting, opt_a, opt_b])
             sdk._mark_cache_skipped_write()
 
             # Door 1: update_knowledge on cold Point / Object / Event.
@@ -457,7 +519,8 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             assert st.get("status") == "live", st
             obj_st = sdk.update_knowledge(obj, status="live")
             assert obj_st.get("status") == "live", obj_st
-            evt_end = sdk.update_knowledge(evt, endedAt="2026-12-27T00:00:00Z")
+            evt_end = sdk.update_knowledge(
+                meeting, endedAt="2026-12-27T00:00:00Z")
             assert evt_end.get("endedAt") == "2026-12-27T00:00:00Z", evt_end
 
             # Door 2: provenance references with entity_label on a cold target.
@@ -501,9 +564,21 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
                 for _type, payload in obj_events
             ), obj_events
             cur.execute(
+                "SELECT status FROM public.point "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                (*tenant, point),
+            )
+            assert cur.fetchone()[0] == "live"
+            cur.execute(
+                "SELECT updated_at FROM public.point "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                (*tenant, point),
+            )
+            assert cur.fetchone()[0] is not None
+            cur.execute(
                 "SELECT ended_at FROM public.event "
                 "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
-                (*tenant, evt),
+                (*tenant, meeting),
             )
             event_row = cur.fetchone()
             assert event_row is not None
