@@ -15306,7 +15306,9 @@ def _cache_fold_disclosing(fn):
                 if clear_cache_fold_skipped is not None:
                     clear_cache_fold_skipped()
             out = fn(*args, **kwargs)
-            disclosure = _cache_fold_disclosure_payload()
+            # Only the OUTERMOST write merges: a nested door's dict feeds its
+            # parent (and a flat point reply must not carry transient keys).
+            disclosure = _cache_fold_disclosure_payload() if outer else {}
             if disclosure and isinstance(out, dict):
                 return _merge_cache_fold_disclosure(out, disclosure)
             return out
@@ -25370,6 +25372,7 @@ class TortoiseSDK:
         self._refuse_unapproved_kinds_in_record(built, graph)
         return self._journal_entity_event(built)
 
+    @_cache_fold_outer_write_scoped
     def _create_point(self, kind: str, content: str, *, is_episodic: bool | None = None,
                       credibility: str | int | float | None = None,
                       claim_class: str | None = None,
@@ -25402,7 +25405,6 @@ class TortoiseSDK:
         create — and the caller's idempotent MERGE. A distributed lock is not
         claimed.
         """
-        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         from .dedup_service import claim_write_lock
 
         _folds = bool(props.get("dedup", True)) and kind not in _JOURNAL_KINDS
@@ -26739,13 +26741,12 @@ class TortoiseSDK:
                 # not ride into the point dict (nor overwrite a tenant prop named
                 # like a disclosure key); the container and the MCP seam attach
                 # it from `_cache_fold_disclosure_payload()` at the top level.
-                _rev_disclosure = _cache_fold_disclosure_payload()
-                _rev_applied = {
-                    _k: _v for _k, _v in (_revision_applied or {}).items()
-                    if not (_k in _CACHE_FOLD_DISCLOSURE_KEYS
-                            and _v == _rev_disclosure.get(_k))}
+                # `_create_point` holds the outer-write scope, so the nested
+                # `_update_point` does not merge its transient disclosure keys
+                # into `_revision_applied` — the container discloses at top level
+                # and a tenant prop (even one valued like a disclosure) stays.
                 return _with_end_receipt(
-                    {**self._get_point(pid), **_rev_applied,
+                    {**self._get_point(pid), **_revision_applied,
                      **_dedup_fields,
                      # `_merge_advisories`, never a second `**` splat: BOTH the
                      # kind↔layer note and the #10368 refusal ride the one

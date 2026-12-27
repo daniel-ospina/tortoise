@@ -540,6 +540,14 @@ def test_the_point_door_discloses_a_denied_fold_without_polluting_the_node(
     assert "cache_fold_denied" not in deduped_node, deduped_node
     assert deduped_node.get("residency") == "tenant-value", deduped_node
 
+    # Even a tenant value that equals a disclosure value is a tenant value.
+    _publish_denial()
+    deduped2 = sdk.create_entity(
+        "point", "Dedup base point 17485", residency="record-only")
+    assert deduped2.get("cache_fold_denied") is True, deduped2
+    assert (deduped2.get("node") or {}).get("residency") == "record-only"
+    assert "cache_fold_denied" not in (deduped2.get("node") or {})
+
 
 def test_a_consumed_denial_is_attributed_once_not_reused():
     """A skip is attributed to the verdict the fold consumed, once."""
