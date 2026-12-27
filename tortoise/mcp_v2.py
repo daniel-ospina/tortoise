@@ -10,7 +10,6 @@ the wire-level transforms live in ``tortoise/mcp_server.py``.
 """
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import contextvars
 import inspect
@@ -375,28 +374,32 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
         _vis = resolve_visible_ids()
         if _vis is not None and not is_id_visible(target, _vis):
             return {}
-        if type:
-            entity = _call(sdk.get_entity, target)
-            if not isinstance(entity, dict) or not entity:
-                # typed legacy read
-                m = _server()
-                legacy = getattr(m, "_legacy_tortoise_get", None)
-                if legacy is not None:
-                    entity = legacy(target, type=type, limit=limit)
+        m = _server()
+        legacy = getattr(m, "_legacy_tortoise_get", None)
+        if legacy is not None:
+            # The legacy typed/auto read owns the one visibility-aware,
+            # source-props-filtered read path; never fall back to raw `_get_point`
+            # (that bypassed operator-endpoint and hybrid :Point:Source filters).
+            entity = legacy(target, type=type, limit=limit) if type else legacy(target)
         else:
             entity = _call(sdk.get_entity, target)
-        if not isinstance(entity, dict):
+        if isinstance(entity, dict) and isinstance(entity.get("error"), str) and len(entity) <= 3:
             return _strip_payload(entity)
+        if not isinstance(entity, (dict, list)):
+            return _strip_payload(entity)
+        if _vis is not None:
+            if isinstance(entity, dict) and entity:
+                if not m._is_entity_payload_visible(sdk, target, entity, _vis):
+                    return {}
+            elif isinstance(entity, list):
+                entity = [
+                    row for row in entity
+                    if not isinstance(row, dict)
+                    or m._is_entity_payload_visible(sdk, target, row, _vis)
+                ]
         if not entity:
-            # Try point read as fallback (Source URLs or point ids)
-            pt = _call(sdk._get_point, target)
-            if isinstance(pt, dict) and pt:
-                entity = pt
-        if _vis is not None and entity:
-            _ids = [entity.get(k) for k in ("id", "eventId", "url")
-                    if isinstance(entity.get(k), str)]
-            if _ids and not any(is_id_visible(i, _vis) for i in _ids):
-                return {}
+            # Nothing visible or no such node — fail closed with an empty answer.
+            return {} if isinstance(entity, dict) else _strip_payload(entity)
         out = _plain_confidence(dict(entity))
         out.pop("embedding", None)
         # Compact clarify nudge + drift summary (best effort; read-only)
@@ -488,7 +491,13 @@ def tortoise_explore(node_id_or_query: str, hops: int = 2,
     if not arg:
         return _err("explore: node_id_or_query is required")
     try:
-        if "://" in arg or arg.startswith(("pt_", "1a", "ev_", "obj_", "sub_")):
+        is_id = False
+        try:
+            is_id = bool(sdk._get_proj()._resolve_entity(
+                arg, by_id=True, by_eventId=True, by_url=True))
+        except Exception:
+            is_id = ("://" in arg or arg.startswith(("pt_", "1a", "ev_", "obj_", "sub_")))
+        if is_id:
             res = _call(sdk.explore_connections, arg, hops=hops,
                         include_content=include_content,
                         confidence_min=min_confidence or None)
@@ -931,21 +940,30 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
     if not opts:
         return _err("conclude_decision: provide option_id or option_ids")
     try:
+        try:
+            existing = sdk.get_entity(decision_id)
+        except Exception:
+            existing = None
+        if not isinstance(existing, dict) or not existing:
+            return _err(f"conclude_decision: unknown decision {decision_id!r}")
         selected = []
         last = None
         for opt in opts:
             last = sdk.link_entities("selectedIn", opt, decision_id)
             selected.append(opt)
         if ended_at:
-            with contextlib.suppress(Exception):
-                sdk.update_knowledge(decision_id, endedAt=ended_at)
+            sdk.update_knowledge(decision_id, endedAt=ended_at)
         got = {}
         try:
             got = _call(sdk.get_entity, decision_id) or {}
         except Exception:
             got = {}
+        persisted_ended = got.get("endedAt") if isinstance(got, dict) else None
+        if ended_at and not persisted_ended:
+            return _err(
+                "conclude_decision: selectedIn recorded but endedAt did not persist")
         return {"decision_id": decision_id, "selected": selected,
-                "ended_at": ended_at or (got.get("endedAt") if isinstance(got, dict) else None),
+                "ended_at": persisted_ended,
                 "last_write": _strip_payload(last) if isinstance(last, dict) else None}
     except Exception as exc:
         return _err(str(exc))
@@ -1011,8 +1029,22 @@ def show_goal_map(graph: str | None = None) -> Any:
         org_id = _current_org_id.get()
         graph_id = _current_graph_id.get()
         hosted = bool(org_id and org_id != SELFHOST_ORG_ID)
-        data = list_sense_making_goals(sdk, visibility=None)
+        from tortoise.ep_visibility import resolve_visible_ids
+        vis = resolve_visible_ids()
+        visibility = None
+        if vis is not None:
+            class _ScopeVisibility:
+                allowed_ids = vis
+                def allows_node(self, entity_id: str) -> bool:
+                    return entity_id in vis
+            visibility = _ScopeVisibility()
+        data = list_sense_making_goals(sdk, visibility=visibility)
         goals = data.get("goals") if isinstance(data, dict) else []
+        if vis is not None:
+            goals = [
+                g for g in (goals or [])
+                if isinstance(g, dict) and (g.get("id") in vis or g.get("eid") in vis)
+            ]
         lines = []
         for g in (goals or [])[:50]:
             if not isinstance(g, dict):
@@ -1091,23 +1123,12 @@ def capture_session(conversation: Any, harness: str | None = None,
         return _err(str(exc))
 
 
-def _emit_url_mode_elicitation(ctx: Any, message: str, url: str) -> str:
+async def _emit_url_mode_elicitation(ctx: Any, message: str, url: str) -> str:
     """Ask the client to show a URL-mode elicitation, falling back to a clickable URL."""
     if ctx is None or not url:
         return "clickable-url"
     try:
-        coro = ctx.elicit(message, response_type=bool)
-        if inspect.isawaitable(coro):
-            try:
-                res = asyncio.run(coro)
-            except RuntimeError:
-                # A sync handler running on a loop thread cannot nest asyncio.run;
-                # close the coroutine cleanly and let the clickable URL stand.
-                with contextlib.suppress(Exception):
-                    coro.close()
-                return "clickable-url"
-        else:
-            res = coro
+        res = await ctx.elicit(f"{message}\n{url}", response_type=bool)
         return f"url-mode:{type(res).__name__}"
     except Exception as exc:
         return f"clickable-url (elicitation unavailable: {exc})"
@@ -1148,12 +1169,9 @@ def configure_workspace_source(source: str = "github",
             url = r["auth_url"]
             msg = ("Open this URL in your browser to connect GitHub — "
                    "credentials never pass through the model.")
-            out = {"source": mapped, "action": "connect", "requires_user": True,
-                   "message": msg, "auth_url": url,
-                   "elicitation": "url-mode" if ctx is not None else "clickable-url"}
-            if ctx is not None:
-                out["elicitation_result"] = _emit_url_mode_elicitation(ctx, msg, url)
-            return out
+            return {"source": mapped, "action": "connect", "requires_user": True,
+                    "message": msg, "auth_url": url,
+                    "elicitation": "clickable-url"}
         return _strip_payload(m.tortoise_manage_sources("enable" if enable else "disable", mapped))
     # Scalable connector catalogue (Slack / Linear / Drive): connect returns URL.
     if src in ("slack", "linear", "drive", "google_drive", "gdrive"):
@@ -1168,13 +1186,34 @@ def configure_workspace_source(source: str = "github",
         except Exception:
             url = None
         msg = f"Connect {src} in the workspace UI — credentials never pass through the model."
-        out = {"source": src, "action": act, "requires_user": True,
-               "message": msg, "auth_url": url,
-               "elicitation": "url-mode" if ctx is not None else "clickable-url"}
-        if ctx is not None and url:
-            out["elicitation_result"] = _emit_url_mode_elicitation(ctx, msg, url)
-        return out
+        return {"source": src, "action": act, "requires_user": True,
+                "message": msg, "auth_url": url,
+                "elicitation": "clickable-url"}
     return _err("configure_workspace_source: source must be github | slack | linear | drive | agent_sessions")
+
+
+async def _configure_workspace_source_async(
+        source: str = "github", action: str = "connect",
+        enable: bool | None = None, recording: bool | None = None,
+        graph_id: str | None = None, ctx: Context = None,
+        graph: str | None = None) -> Any:
+    """Async tool entry for URL-mode elicitation; sync fallback stays clickable."""
+    out = configure_workspace_source(
+        source=source, action=action, enable=enable, recording=recording,
+        graph_id=graph_id, ctx=None, graph=graph)
+    if (isinstance(out, dict) and out.get("requires_user")
+            and out.get("auth_url") and ctx is not None):
+        out = dict(out)
+        out["elicitation"] = "url-mode"
+        url = out["auth_url"]
+        msg = f"{out.get('message', 'Open this URL in your browser')}\n{url}"
+        try:
+            res = await ctx.elicit(msg, response_type=bool)
+            out["elicitation_result"] = type(res).__name__
+        except Exception as exc:
+            out["elicitation"] = "clickable-url"
+            out["elicitation_result"] = f"unavailable: {exc}"
+    return out
 
 
 def set_source_trust(url: str, tier: str | None = None,

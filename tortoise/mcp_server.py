@@ -2001,7 +2001,10 @@ async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
             _mcp_auth._current_graph_namespace.get(),
         )
         _entry = get_tool_by_name().get(name)
-        _writes_tool = bool(getattr(_entry, "writes", False))
+        _writes_tool = (
+            bool(getattr(_entry, "writes", False))
+            or name in WRITE_TOOL_NAMES
+        )
         _rw_tok = _RESOLVE_GRAPH_WRITES.set(_writes_tool)
         try:
             await _resolve_graph_argument(graph_ref, stack)
@@ -3015,9 +3018,24 @@ def _take_graph_argument(name: str,
     direction, and quietly dropping the argument is how a caller concludes
     "that is the graph I asked for" about a workspace-wide operation.
     """
-    if not isinstance(arguments, dict) or "graph" not in arguments:
+    if not isinstance(arguments, dict):
         return None
-    ref = arguments.pop("graph")
+    nested_ref = None
+    has_nested = False
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner = arguments.get("arguments")
+        if isinstance(inner, dict) and "graph" in inner:
+            nested_ref = inner.pop("graph")
+            has_nested = True
+    has_top = "graph" in arguments
+    top_ref = arguments.pop("graph") if has_top else None
+    if not has_top and not has_nested:
+        return None
+    if has_top and has_nested and top_ref != nested_ref:
+        raise ToolError(
+            f"`{name}` received conflicting graph targets: top-level "
+            f"{top_ref!r} and arguments.graph {nested_ref!r}. Pass one graph.")
+    ref = top_ref if has_top else nested_ref
     if name in _mcp_auth.GRAPH_ARGUMENT_EXCLUDED:
         raise ToolError(
             f"`{name}` does not take a `graph` argument — it targets the "
@@ -15491,8 +15509,11 @@ def _deferred_tool(name: str):
 
     from tortoise.tool_registry import annotations_for_risk
 
+    handler = spec.handler
+    if spec.name == "configure_workspace_source":
+        handler = _mcp_v2._configure_workspace_source_async
     tool = FunctionTool.from_function(
-        spec.handler,
+        handler,
         name=spec.name,
         description=spec.description,
         annotations=annotations_for_risk(spec.risk, None),
