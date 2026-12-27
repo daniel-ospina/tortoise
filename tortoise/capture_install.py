@@ -58,12 +58,13 @@ What it installs, per harness
     editor-lifetime session boundary.
 
     #2122 adds a SECOND Cursor script: ``session-start.sh`` into the same
-    ``~/.cursor/hooks/``, merged as the ``sessionStart`` registration.  That is
-    Cursor's ONE documented push seam (output contract
-    ``{"additional_context": …}`` — snake_case), and it carries the
-    cold-context digest the Claude seam injects at ``SessionStart``.  Cursor's
-    per-turn event (``beforeSubmitPrompt``) can observe/block a prompt but has
-    no injection field, so the shared per-turn reflex is NOT registered for
+    ``~/.cursor/hooks/``, merged as the ``sessionStart`` registration, carrying
+    the cold-context digest the Claude seam injects at ``SessionStart``.
+    #8109 adds a THIRD: ``post-tool-use.sh``, merged as ``postToolUse`` for
+    throttled mid-turn injection.  Both injection seams use Cursor's output
+    contract ``{"additional_context": …}`` (snake_case).  Cursor's per-turn
+    event (``beforeSubmitPrompt``) can observe/block a prompt but has no
+    injection field, so the shared per-turn reflex is NOT registered for
     Cursor — the seam claims only what the harness documents.
 
 Idempotent by construction — this is also the upgrade path
