@@ -199,11 +199,15 @@ def test_the_admission_window_expires_so_aged_nodes_still_leave():
                      first_written_at=_ago(120))
     assert [c.key for c in select([aged, fresh], batch=10,
                                   write_grace_s=3600, now=NOW)] == ["aged"]
-    assert [c.key for c in select([aged, fresh], batch=10,
-                                  write_grace_s=3600, now=later)] == [
-        "fresh", "aged"] or {c.key for c in select(
-            [aged, fresh], batch=10, write_grace_s=3600,
-            now=later)} == {"fresh", "aged"}
+    assert {c.key for c in select([aged, fresh], batch=10,
+                                  write_grace_s=3600, now=later)} == {
+        "fresh", "aged"}
+    # A stamp slightly in the future is clock skew; a far-future stamp is not a
+    # pin (it must not hold a node out of eviction indefinitely).
+    assert in_write_grace((NOW + timedelta(minutes=5)).isoformat(), NOW,
+                          grace_s=3600) is True
+    assert in_write_grace((NOW + timedelta(days=365)).isoformat(), NOW,
+                          grace_s=3600) is False
 
 
 def test_the_window_is_read_from_the_env_and_can_be_disabled(monkeypatch):
@@ -401,3 +405,38 @@ def test_a_sweep_at_the_cap_keeps_the_active_decision_session_usable(embedded_sd
     assert {o["id"] for o in ranked["options"]} == set(opts)
     scores = sdk._rank_options(decision)
     assert {o["option_id"] for o in scores["options"]} == set(opts)
+
+
+def test_the_alias_and_operator_doors_disclose_a_denied_fold(embedded_sdk):
+    """The flat aliases and the operator arm must not return a plain success."""
+    sdk = embedded_sdk
+    a = sdk.create_entity("object", "Link A 17485")["node"]["id"]
+    b = sdk.create_entity("object", "Link B 17485")["node"]["id"]
+
+    _publish_denial()
+    alias = sdk._create_object("Alias Object 17485")
+    assert alias.get("cache_fold_denied") is True, alias
+    assert alias.get("residency") == "record-only"
+
+    _publish_denial()
+    op = sdk._create_operator("NAND", a, [b], promote_source=False)
+    assert op.get("cache_fold_denied") is True, op
+    assert op.get("residency") == "record-only"
+
+    normal = sdk._create_object("Folded Alias Object 17485")
+    assert "cache_fold_denied" not in normal
+    assert "residency" not in normal
+
+
+def test_an_event_created_without_started_at_still_gets_the_window(embedded_sdk):
+    """`tortoise_create_entity(type='event')` must stamp the Event's create time."""
+    sdk = embedded_sdk
+    node = sdk.create_entity(
+        "event", "Decision without startedAt 17485", eventKind="decision",
+        status="live")["node"]
+    row = sdk._get_proj().g.query(
+        "MATCH (n:Event {id:$id}) RETURN n.createdAt", {"id": node["id"]}
+    ).result_set
+    assert row and row[0][0], "the Event node must carry createdAt"
+    assert in_write_grace(row[0][0], datetime.now(UTC),
+                          grace_s=DEFAULT_WRITE_GRACE_S)

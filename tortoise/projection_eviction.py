@@ -554,8 +554,9 @@ def in_write_grace(created_at: Any, now: datetime | None = None, *,
     """Is *created_at* inside the bounded admission window?
 
     A missing or unparseable stamp is NOT in grace (fail-safe to the pre-#17485
-    behaviour). A stamp in the future is clock skew and reads as just-created,
-    which only ever holds the node for at most *grace_s* from that stamp.
+    behaviour). A stamp at most one window in the future is clock skew and reads
+    as just-created; a further-future stamp is NOT in grace, so the window can
+    never be turned into a permanent pin.
     """
     if grace_s is None or grace_s <= 0:
         return False
@@ -567,7 +568,11 @@ def in_write_grace(created_at: Any, now: datetime | None = None, *,
         reference = reference.replace(tzinfo=UTC)
     age_s = (reference - when).total_seconds()
     if age_s < 0:
-        return True
+        # Clock skew (or a caller-supplied future stamp) is tolerated only up to
+        # one window: a far-future `createdAt` must NOT make a node permanently
+        # un-evictable — that would be a pin declaration without a declaration
+        # (#14012 owns pins).
+        return (-age_s) < grace_s
     return age_s < grace_s
 
 

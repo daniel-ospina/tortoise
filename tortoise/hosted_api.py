@@ -21593,7 +21593,10 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
                     _ep._QUESTION_EVIDENCE_WRITER.reset(_tok)
             if _ep.get_ep_write_hook() is not None and not point.get("folded_into") and point.get("id"):
                 _report_point(point["id"])
-            return point
+            # #17485 — disclose a record-only point instead of a plain success.
+            from tortoise.sdk import _cache_fold_disclosure_payload
+
+            return {**point, **_cache_fold_disclosure_payload()}
 
         def _create_about_edge(out: dict) -> None:
             if not body.about_object:

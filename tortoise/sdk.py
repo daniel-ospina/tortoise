@@ -40898,7 +40898,7 @@ class TortoiseSDK:
                 "The record holds OperatorAdded; FalkorDB fold, promote_source, "
                 "_mark_dirty and invalidate_messages are skipped until replay.",
                 pid, getattr(_cache_denial, "detail", _cache_denial))
-            return result
+            return {**result, **_cache_fold_disclosure_payload()}
 
         from tortoise.ep import MECHANISM_REL_TYPES as _MECH_REL_TYPES
         edge_type = _MECH_REL_TYPES.get(op_type, "hasPart")
@@ -40950,15 +40950,18 @@ class TortoiseSDK:
         # (a formerly operator-less claim now has an operator). Drop seeds.
         if not _skip_invalidate:
             self._get_ep().invalidate_messages(inputs)
+        # #17485 — the MCP operator arm (and every list-target `link_entities`
+        # call) lands here, so a record-only operator discloses it too.
+        _disclosure = _cache_fold_disclosure_payload()
         if _skip_readback:
-            return result
+            return {**result, **_disclosure}
         _fetched = self._get_point(pid)
         if _fetched and _fetched.get("id"):
             for _k in ("warnings", "relation_declaration"):
                 if _k in result:
                     _fetched[_k] = result[_k]
-            return _fetched
-        return result
+            return {**_fetched, **_disclosure}
+        return {**result, **_disclosure}
 
     # ── Operator action consolidation (epic #888 W2) ──────────────────
     def adjust_relationship(self, operator_id: str, *,
@@ -82953,6 +82956,11 @@ class TortoiseSDK:
             # shape, #9287/#1423).
             refuse_event_lifecycle_state(props, door="create_entity(type='event')",
                                          event_kind=eventKind)
+            # #17485 — the Event arm never stamped a create time, so a fresh
+            # Decision had no `createdAt` (and `startedAt` defaults to ""), and
+            # the eviction admission window could not hold it. Stamped HERE so
+            # the journaled record and the fold carry ONE instant.
+            props.setdefault("createdAt", _now_iso())
             # Legacy create_event about* wiring — preserved verbatim (#888 W2).
             # W5 Phase F (#2104, TOCTOU): an explicit deterministic id
             # (server-ONLY channel via the ``_server_id`` keyword — the
@@ -84771,6 +84779,13 @@ class TortoiseSDK:
         for _key in ("kind_redirect", "kind_redirect_skipped",
                      "kind_guard_overridden"):
             if result.get(_key):
+                node[_key] = result[_key]
+        # #17485: the flat aliases (create_object/subject/event and the MCP
+        # doors behind them) must disclose a record-only write too — the alias
+        # unwraps `result["node"]` and would otherwise drop it.
+        for _key in ("residency", "cache_fold_denied", "used_mb", "limit_mb",
+                     "cache_fold"):
+            if _key in result:
                 node[_key] = result[_key]
         return node
 
