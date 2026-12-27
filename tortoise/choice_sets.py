@@ -448,6 +448,101 @@ class NodeInfo:
         return self.id
 
 
+@contextlib.contextmanager
+def _pg_record_scope_for_proj(proj):
+    """Open one tenant-bound Postgres record connection when the record is armed.
+
+    Yields ``(conn, org_id, graph_id)`` when ``TORTOISE_RECORD_DSN`` is set and a
+    tenant is resolvable for *proj*; otherwise yields ``None`` (the embedded /
+    graph-only shape stays byte-identical). The caller closes nothing: this scope
+    owns the handle.
+    """
+    from . import event_record, record_writer
+
+    if record_writer.record_dsn() is None:
+        yield None
+        return
+    tenant = event_record.resolve_tenant_for_proj(proj)
+    if tenant is None:
+        yield None
+        return
+    conn = event_record.open_record_for_read()
+    try:
+        yield (conn, tenant[0], tenant[1])
+    finally:
+        with contextlib.suppress(Exception):
+            conn.close()
+
+
+def _record_nodes_for_ids(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
+    """Resolve *ids* from the Postgres record when FalkorDB evicted them (#17511)."""
+    from . import record_serve
+    from .live import EPISTEMIC_LABELS
+
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return {}
+    out: dict[str, NodeInfo] = {}
+    with _pg_record_scope_for_proj(proj) as scope:
+        if scope is None:
+            return {}
+        conn, org_id, graph_id = scope
+        for label in EPISTEMIC_LABELS:
+            batch = record_serve.read_nodes_batch(
+                conn, org_id=org_id, graph_id=graph_id,
+                label=label, keys=wanted,
+            )
+            for node_id, props in (batch or {}).items():
+                if not node_id or not isinstance(props, dict):
+                    continue
+                canonical = str(
+                    props.get("id") or props.get("eventId") or node_id)
+                info = NodeInfo(
+                    id=canonical,
+                    labels=(label,),
+                    props=dict(props),
+                )
+                aliases = [canonical]
+                if label == "Event":
+                    for key in ("id", "eventId"):
+                        value = props.get(key)
+                        if value and str(value) in wanted:
+                            aliases.append(str(value))
+                for alias in aliases:
+                    out.setdefault(alias, info)
+    return out
+
+
+def _record_source_edge_ids(proj, ids: Iterable[str]) -> set[str]:
+    """Sources carrying >=1 ``hasMember`` edge in the Postgres record (#17511)."""
+    wanted = [i for i in dict.fromkeys(ids) if i]
+    if not wanted:
+        return set()
+    out: set[str] = set()
+    with _pg_record_scope_for_proj(proj) as scope:
+        if scope is None:
+            return set()
+        conn, org_id, graph_id = scope
+        from .record_projection import scope_connection
+
+        cur = scope_connection(conn, org_id)
+        try:
+            cur.execute(
+                "SELECT DISTINCT src_key FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND rel_type = 'hasMember' AND src_key = ANY(%s)",
+                (org_id, graph_id, wanted),
+            )
+            rows = cur.fetchall()
+        finally:
+            with contextlib.suppress(Exception):
+                cur.close()
+        for row in rows or ():
+            if row and row[0]:
+                out.add(str(row[0]))
+    return out
+
+
 def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
     """``{id: NodeInfo}`` for every id that resolves to an epistemic node.
 
@@ -498,6 +593,10 @@ def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
                         aliases.append(str(value))
             for alias in aliases:
                 out.setdefault(alias, info)
+    missing = [i for i in wanted if i not in out]
+    if missing:
+        for alias, info in _record_nodes_for_ids(proj, missing).items():
+            out.setdefault(alias, info)
     return out
 
 
@@ -600,7 +699,11 @@ def _source_edge_ids(proj, ids: Iterable[str]) -> set[str]:
         "RETURN DISTINCT coalesce(s.id, s.eventId)",
         params={"ids": wanted},
     ).result_set
-    return {str(r[0]) for r in rows or [] if r and r[0]}
+    found = {str(r[0]) for r in rows or [] if r and r[0]}
+    missing = [i for i in wanted if i not in found]
+    if missing:
+        found |= _record_source_edge_ids(proj, missing)
+    return found
 
 
 # ── receipts (§6.3) ─────────────────────────────────────────────────────────
@@ -1329,7 +1432,14 @@ def _write_membership(sdk, proj, state: SetState, members: list[str], *,
             already += 1
             continue
         if not was_live:
-            proj.create_edge(state.source, member, "hasMember")
+            _created = proj.create_edge(state.source, member, "hasMember")
+            if not _created:
+                # #17511: an evicted/cold endpoint makes the cache MERGE miss;
+                # fall through to the SDK's record-first structural-edge path
+                # so the carrier edge and its DirectEdgeCreated still land.
+                _fallback = getattr(sdk, "_create_structural_edge_with_denial", None)
+                if callable(_fallback):
+                    _fallback(state.source, member, "hasMember")
         if initial_snapshots is not None:
             ids = list(initial_snapshots.get(member, ()))
         else:

@@ -79316,6 +79316,7 @@ class TortoiseSDK:
             props, _GUARDED_LIFECYCLE_PROPS)
         _lifecycle_fields = sorted(_lifecycle_rendered)
         _lifecycle_ids: list = []
+        _rec_pt_for_lifecycle = None
         if _lifecycle_fields and "Point" in _guard_labels:
             # ── #9649 review F1: resolve the ADDRESS before the verdict ─────────
             # This door binds a Point by `id`, by `eventId` AND by `url` — the
@@ -79413,7 +79414,6 @@ class TortoiseSDK:
             # names that class: a second destruction record for one intent).
             _lifecycle_ids = list(dict.fromkeys(
                 i for i in (_addressed_ids or ()) if i is not None))
-            _rec_pt_for_lifecycle = None
             if (not _lifecycle_ids and isinstance(id_val, str) and id_val
                     and (_ue_cache_denial is not None
                          or self._pg_record_scope() is not None
@@ -79939,6 +79939,26 @@ class TortoiseSDK:
                             self._journal_entity_mutation(
                                 "Point", _lifecycle_id, "restatus",
                                 state={"status": _status})
+                    elif _rec_pt_for_lifecycle is not None:
+                        # #17511: the Point is bound in the truth store but absent
+                        # from the derived FalkorDB cache (evicted/record-only), so
+                        # the graph SET matched nothing — commit `restatus` to the
+                        # record instead of silently dropping the write.
+                        for _lifecycle_id in _lifecycle_ids:
+                            _restatus_committed = self._journal_entity_mutation(
+                                "Point", _lifecycle_id, "restatus",
+                                state={"status": _status})
+                            if _restatus_committed is False:
+                                from .live_write import raise_write_not_landed
+                                raise_write_not_landed(
+                                    _lifecycle_id, getattr(proj, "graph_name", None),
+                                    [], operation="update_entity_restatus")
+                            if _restatus_committed is not True:
+                                from .live_write import raise_write_not_landed
+                                raise_write_not_landed(
+                                    _lifecycle_id, getattr(proj, "graph_name", None),
+                                    [], operation="update_entity_restatus")
+                        _ue_point_status_updated = _status
                 # ⛔ #9649 review 13: drop EVERY key that renders as `status`,
                 # not the literal name. `k != "status"` hashes the name, so a
                 # `str` SUBCLASS key survived the drop and the generic label-loop
@@ -81847,14 +81867,15 @@ class TortoiseSDK:
             _evicted_updated = False
             _evicted_result: dict | None = None
             if (not _matched_labels
-                    and _has_tags_prop
+                    and (bool(_props_base) or _has_tags_prop
+                         or _ue_point_status_updated is not None)
                     and (self._pg_record_scope() is not None
                          or self._has_unprojected_jsonl_writes())):
-                # #16498: an entity evicted from FalkorDB can still exist in the
-                # truth store (Postgres / unprojected journal). Resolve & commit
-                # SKOS Concepts + EntityTagged/EntityUntagged (and the entity's
-                # property revision using full kind/belief parity) against the
-                # truth store without stranding FalkorDB nodes, refusing loudly
+                # #16498 / #17511: an entity evicted from FalkorDB can still exist
+                # in the truth store (Postgres / unprojected journal). Resolve &
+                # commit SKOS Concepts + EntityTagged/EntityUntagged and the
+                # entity's property revision (status, endedAt, content, …) against
+                # the truth store without stranding FalkorDB nodes, refusing loudly
                 # if the record write does not land, while keeping genuinely
                 # non-existent IDs clean.
                 for _tlbl, _tjid, _tbase in self._lookup_entity_for_update_in_record(id_val):
@@ -82042,6 +82063,8 @@ class TortoiseSDK:
                     if _evicted_result is None:
                         _ev_out = dict(_tbase)
                         _ev_out.setdefault("id", _tjid)
+                        if _ue_point_status_updated is not None:
+                            _ev_out["status"] = _ue_point_status_updated
                         for _ek, _ev_val in _ev_applied_props.items():
                             _norm_ek = str.__str__(_ek) if isinstance(_ek, str) else _ek
                             if _ev_val is None:
@@ -92942,7 +92965,75 @@ class TortoiseSDK:
         # read-then-write decision here would be a race, and the value is only
         # honoured ON CREATE, so existence is not ours to predict.
         self._refuse_unapproved_kind("sourceKind", source_kind)
-        proj.link_source_to_entity(source_url, entity_id, entity_label, source_kind)
+        proj = self._get_proj()
+        if proj.link_source_to_entity(
+                source_url, entity_id, entity_label, source_kind):
+            return
+        # #17511: the target was absent from the derived FalkorDB cache (evicted
+        # or record-only). When a truth store is configured and the target
+        # resolves there, commit the provenance edge as a DirectEdgeCreated
+        # record instead of a silent no-op.
+        if (self._pg_record_scope() is None
+                and not getattr(self, "_event_log_path", None)):
+            return
+        from .projection.edges import (
+            _DERIVATION_REFERENCES_LABELS,
+            _resolve_source_stub,
+        )
+        _is_derivation = entity_label in _DERIVATION_REFERENCES_LABELS
+        _label = "Source" if entity_label == "Document" else entity_label
+        if not isinstance(_label, str):
+            return
+        _tprops = self._lookup_nodes_by_label_in_record(
+            [entity_id], labels=(_label,),
+        ).get((_label, entity_id))
+        if _tprops is None and _label == "Source":
+            _tprops = self._lookup_source_by_url_in_record(entity_id)
+        if _tprops is None:
+            return
+        _src, _canonical, _pinned_kind, _pinned_genre = _resolve_source_stub(
+            proj.g, source_url)
+        _sid = _src.id
+        _tgt_id = _tprops.get("id") or entity_id
+        if not isinstance(_sid, str) or not _sid:
+            return
+        if not isinstance(_tgt_id, str) or not _tgt_id:
+            return
+        if _label == "Source" and _tgt_id == _sid:
+            return
+        _extra = {}
+        if _is_derivation:
+            _hash_rows = proj.g.query(
+                "MATCH (s:Source {id:$sid}) RETURN s.contentHash LIMIT 1",
+                params={"sid": _sid},
+            ).result_set
+            _hash = _hash_rows[0][0] if _hash_rows and _hash_rows[0] else None
+            if isinstance(_hash, str) and _hash:
+                _extra["source_version"] = _hash
+        _rc = self._emit_event(
+            "DirectEdgeCreated",
+            id=f"{_sid}->{_tgt_id}:references",
+            src=_sid,
+            tgt=_tgt_id,
+            edge_type="references",
+            source_label="Source",
+            target_label=_label,
+            write_sink=(_ws := []),
+            **_extra,
+        )
+        if _rc is False:
+            from .live_write import raise_write_not_landed
+            raise_write_not_landed(
+                f"{_sid}->{_tgt_id}:references",
+                getattr(proj, "graph_name", None), _ws,
+                operation="link_source_to_entity")
+        if _rc is not True:
+            return
+        self._mark_cache_skipped_write()
+        _logger.warning(
+            "link_source_to_entity: endpoint absent from derived cache for "
+            "%s->%s:references (#17511). The record holds DirectEdgeCreated; "
+            "FalkorDB MERGE skipped.", _sid, _tgt_id)
     def _ulid(self) -> str:
         from .ids import ulid as _ulid
         return _ulid()

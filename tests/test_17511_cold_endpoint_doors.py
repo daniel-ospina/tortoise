@@ -1,0 +1,524 @@
+"""#17511 — cold/evicted endpoint doors persist through the truth store.
+
+Three write/read doors silently dropped or failed when an endpoint was absent
+from the derived FalkorDB cache (evicted) while the Postgres record still held
+it and ``CacheFoldDenial`` was inactive:
+
+1. ``update_knowledge`` / ``_update_entity`` returned ``{}`` on cold Points,
+   Objects and Events (``status``, ``endedAt``, ``content`` …) because the
+   record-eviction branch was gated on ``tags`` and the Point status arm only
+   journaled when the FalkorDB SET matched a row.
+2. ``link_entities("references", source, cold_target, entity_label=...)``
+   returned ``None`` with no record/journal carrier because
+   ``proj.link_source_to_entity`` only MERGEd in FalkorDB.
+3. ``choice_sets.read_nodes()`` queried only hot FalkorDB, so a cold Decision
+   Event / option returned ``source unresolved`` / ``member unresolved`` and
+   ``graph_overview(section="choices")`` omitted cold choice sets (and
+   ``_write_membership``'s bare ``hasMember`` cache MERGE missed a cold source).
+
+Local unit legs use the JSONL journal / a fake Postgres record read; the
+``TEST_RECORD_DB_URI`` leg runs against a real Postgres record (the
+``test-record-postgres`` CI job).
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+
+import pytest
+
+from tortoise import choice_sets, record_serve
+from tortoise import record_projection as rp
+from tortoise.allowance_gate import clear_cache_fold_denial
+from tortoise.projection import _live_write_scope
+from tortoise.sdk import TortoiseSDK
+
+RECORD_DB_ENV = "TEST_RECORD_DB_URI"
+
+
+def _evict_from_falkor(sdk: TortoiseSDK, ids: list[str]) -> None:
+    """Delete *ids* ONLY from the derived FalkorDB cache (simulating eviction)."""
+    proj = sdk._get_proj()
+    with _live_write_scope("test_17511_evict"):
+        for label in ("Point", "Subject", "Object", "Event", "Source"):
+            if label == "Source":
+                proj.g.query(
+                    "MATCH (n:Source) WHERE n.id IN $ids OR n.url IN $ids DETACH DELETE n",
+                    params={"ids": list(ids)},
+                )
+            elif label == "Event":
+                proj.g.query(
+                    "MATCH (n:Event) WHERE n.id IN $ids OR n.eventId IN $ids DETACH DELETE n",
+                    params={"ids": list(ids)},
+                )
+            else:
+                proj.g.query(
+                    f"MATCH (n:{label}) WHERE n.id IN $ids DETACH DELETE n",
+                    params={"ids": list(ids)},
+                )
+
+
+def _journal_events(sdk: TortoiseSDK) -> list[dict]:
+    with open(sdk._event_log_path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+@pytest.fixture()
+def journal_sdk(tmp_path):
+    clear_cache_fold_denial()
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "test_17511.db"),
+        event_log_path=str(events / "events.jsonl"),
+    )
+    try:
+        yield sdk
+    finally:
+        clear_cache_fold_denial()
+        sdk.close()
+
+
+# ── 1. update_knowledge on cold endpoints (JSONL + fake Postgres record) ────
+
+
+class _FakeConn:
+    def __init__(self):
+        self.tenant_org_id = None
+
+    def cursor(self):
+        return _FakeCursor()
+
+    def close(self):
+        return None
+
+
+class _FakeCursor:
+    def execute(self, *args, **kwargs):
+        return None
+
+    def fetchall(self):
+        return []
+
+    def fetchone(self):
+        return None
+
+    def close(self):
+        return None
+
+
+def _install_fake_pg(monkeypatch, sdk, pg_nodes):
+    """Wire a fake Postgres record lookup onto *sdk* (door 1 / door 2)."""
+    monkeypatch.setattr(sdk, "_pg_record_scope", lambda: ("org-1", "graph-1"))
+
+    @contextlib.contextmanager
+    def _fake_open_pg():
+        yield _FakeConn()
+
+    monkeypatch.setattr(sdk, "_open_pg_record", _fake_open_pg)
+    monkeypatch.setattr(
+        rp, "scope_connection", lambda conn, org_id: conn.cursor())
+    monkeypatch.setattr(
+        "tortoise.record_serve.read_node",
+        lambda _conn, *, org_id, graph_id, label, key: (
+            dict(pg_nodes[(label, key)])
+            if (label, key) in pg_nodes else None
+        ),
+    )
+
+
+def test_cold_update_knowledge_persists_status_ended_at_and_content(
+    journal_sdk, monkeypatch,
+):
+    """Cold Point content/status, Object status and Event endedAt persist."""
+    sdk = journal_sdk
+    point = sdk._create_point("statement", "original claim")["id"]
+    obj = sdk.create_entity(
+        "object", "cold plan", objectKind="core:plan", status="draft"
+    )["node"]["id"]
+    event = sdk._create_event("cold decision", "decision")["id"]
+    live_point = sdk._create_point("statement", "live claim")["id"]
+
+    pg_nodes = {
+        ("Point", point): {
+            "id": point, "content": "original claim", "status": "draft",
+            "pointKind": "statement",
+        },
+        ("Object", obj): {
+            "id": obj, "name": "cold plan", "objectKind": "core:plan",
+            "status": "draft",
+        },
+        ("Event", event): {
+            "id": event, "eventId": event, "eventKind": "decision",
+            "status": "pending",
+        },
+    }
+    _install_fake_pg(monkeypatch, sdk, pg_nodes)
+    _evict_from_falkor(sdk, [point, obj, event])
+
+    revised_point = sdk.update_knowledge(point, content="revised claim")
+    assert revised_point.get("content") == "revised claim", revised_point
+    assert revised_point.get("id") == point
+
+    restatus_point = sdk.update_knowledge(point, status="live")
+    assert restatus_point.get("status") == "live", restatus_point
+
+    obj_out = sdk.update_knowledge(obj, status="live")
+    assert obj_out.get("status") == "live", obj_out
+
+    event_out = sdk.update_knowledge(event, endedAt="2026-12-27T00:00:00Z")
+    assert event_out.get("endedAt") == "2026-12-27T00:00:00Z", event_out
+
+    events = _journal_events(sdk)
+    assert any(
+        e.get("type") == "PointRevised"
+        and e.get("id") == point
+        and e.get("new_content") == "revised claim"
+        for e in events
+    ), events
+    assert any(
+        e.get("type") == "EntityMutated"
+        and e.get("id") == point
+        and e.get("op") == "restatus"
+        and (e.get("state") or {}).get("status") == "live"
+        for e in events
+    ), events
+    assert any(
+        e.get("type") == "EntityMutated"
+        and e.get("id") == obj
+        and e.get("label") == "Object"
+        and (e.get("state") or {}).get("status") == "live"
+        for e in events
+    ), events
+    assert any(
+        e.get("type") == "EntityMutated"
+        and e.get("id") == event
+        and e.get("label") == "Event"
+        and (e.get("state") or {}).get("endedAt") == "2026-12-27T00:00:00Z"
+        for e in events
+    ), events
+
+    # A hot/resident Point still writes normally (no regression).
+    hot_out = sdk.update_knowledge(live_point, content="still hot")
+    assert hot_out.get("content") == "still hot", hot_out
+
+
+# ── 2. Provenance references on a cold target ───────────────────────────────
+
+
+def test_cold_provenance_references_records_direct_edge(
+    journal_sdk, monkeypatch,
+):
+    """``link_entities(..., entity_label=...)`` on a cold target journals the edge."""
+    sdk = journal_sdk
+    source = sdk.register_source(
+        "https://17511.test/provenance", sourceKind="document")
+    src_url = source["url"]
+    src_id = sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$url}) RETURN s.id LIMIT 1",
+        params={"url": src_url},
+    ).result_set[0][0]
+    obj = sdk._create_object("cold referenced object")["id"]
+
+    pg_nodes = {
+        ("Object", obj): {"id": obj, "name": "cold referenced object"},
+    }
+    _install_fake_pg(monkeypatch, sdk, pg_nodes)
+    _evict_from_falkor(sdk, [obj])
+
+    sdk.link_entities(
+        "references", src_url, obj, entity_label="Object")
+
+    direct = [
+        e for e in _journal_events(sdk)
+        if e.get("type") == "DirectEdgeCreated"
+        and e.get("edge_type") == "references"
+    ]
+    assert direct, "no DirectEdgeCreated emitted for the cold provenance link"
+    assert any(
+        e.get("src") == src_id
+        and e.get("tgt") == obj
+        and e.get("source_label") == "Source"
+        and e.get("target_label") == "Object"
+        for e in direct
+    ), direct
+
+    # Genuinely missing target stays a no-op (no phantom record).
+    before = len(_journal_events(sdk))
+    sdk.link_entities(
+        "references", src_url, "missing-17511", entity_label="Object")
+    assert len(_journal_events(sdk)) == before
+
+
+# ── 3. Choice sets on cold endpoints via the record fallback ───────────────
+
+
+class _FakeRecordStore:
+    def __init__(self):
+        self.nodes: dict[tuple[str, str], dict] = {}
+        self.has_member: dict[str, set[str]] = {}
+
+    def cursor(self):
+        return _FakeRecordCursor(self)
+
+
+class _FakeRecordCursor:
+    def __init__(self, store: _FakeRecordStore):
+        self._store = store
+        self._rows: list = []
+
+    def execute(self, sql: str, params=()):
+        self._rows = []
+        if "SELECT DISTINCT src_key FROM public.relation" in sql:
+            org_id, graph_id, wanted = params
+            assert org_id == "org-1" and graph_id == "graph-1"
+            for src, members in self._store.has_member.items():
+                if src in wanted and members:
+                    self._rows.append((src,))
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def close(self):
+        return None
+
+
+def test_cold_choice_set_add_and_browse_use_record_fallback(
+    journal_sdk, monkeypatch,
+):
+    """Cold Decision Event source resolves from the record; browse sees the set."""
+    sdk = journal_sdk
+    decision = sdk._create_event("cold choice decision", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "Option A cold", objectKind="core:concept", status="draft"
+    )["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "Option B cold", objectKind="core:concept", status="draft"
+    )["node"]["id"]
+    opt_c = sdk.create_entity(
+        "object", "Option C hot", objectKind="core:concept", status="draft"
+    )["node"]["id"]
+
+    created = sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive",
+        source=decision, members=[opt_a, opt_b],
+    )
+    assert created["ok"], created
+    set_id = created["set_id"]
+
+    store = _FakeRecordStore()
+    store.nodes[("Event", decision)] = {
+        "id": decision, "eventId": decision, "eventKind": "decision",
+        "name": "cold choice decision",
+    }
+    store.nodes[("Object", opt_a)] = {
+        "id": opt_a, "name": "Option A cold", "objectKind": "core:concept",
+        "status": "draft",
+    }
+    store.nodes[("Object", opt_b)] = {
+        "id": opt_b, "name": "Option B cold", "objectKind": "core:concept",
+        "status": "draft",
+    }
+    store.has_member[decision] = {opt_a, opt_b}
+
+    fake_conn = _FakeConn()
+    fake_conn.cursor = lambda: _FakeRecordCursor(store)
+
+    @contextlib.contextmanager
+    def _fake_scope(_proj):
+        yield (fake_conn, "org-1", "graph-1")
+
+    monkeypatch.setattr(choice_sets, "_pg_record_scope_for_proj", _fake_scope)
+    monkeypatch.setattr(rp, "scope_connection",
+                        lambda conn, org_id: conn.cursor())
+
+    def _fake_read_nodes_batch(conn, *, org_id, graph_id, label, keys, **kw):
+        return {
+            key: dict(props)
+            for (lbl, key), props in store.nodes.items()
+            if lbl == label and key in set(keys)
+        }
+
+    monkeypatch.setattr(
+        record_serve, "read_nodes_batch", _fake_read_nodes_batch)
+
+    # Evict the cold Decision Event + existing options from FalkorDB.
+    _evict_from_falkor(sdk, [decision, opt_a, opt_b])
+
+    # Read path: browse must still see the cold set.
+    browsed = sdk._choice_set_read(read="browse")
+    assert browsed["ok"], browsed
+    assert set_id in browsed["receipt"], browsed["receipt"]
+
+    # Write path: add a 5th option (hot member) to the cold Decision Event.
+    added = sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive",
+        source=decision, members=[opt_c],
+    )
+    assert added["ok"], added
+    assert added.get("set_id") == set_id
+    assert "source unresolved" not in added.get("receipt", "")
+
+    direct = [
+        e for e in _journal_events(sdk)
+        if e.get("type") == "DirectEdgeCreated"
+        and e.get("edge_type") == "hasMember"
+        and e.get("src") == decision
+        and e.get("tgt") == opt_c
+    ]
+    assert direct, "cold-source hasMember edge was not record-carried"
+
+    # graph_overview(section="choices") routes through the same browse read.
+    overview = sdk.graph_overview(section="choices")
+    assert overview["ok"], overview
+    assert set_id in overview["receipt"], overview["receipt"]
+
+
+# ── Real Postgres record integration leg ───────────────────────────────────
+
+
+def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
+    """Real Postgres record: all three cold doors commit durable rows."""
+    dsn = os.environ.get(RECORD_DB_ENV)
+    if not dsn:
+        pytest.skip(f"{RECORD_DB_ENV} not set — no Postgres record for this lane")
+    psycopg2 = pytest.importorskip(
+        "psycopg2", reason="psycopg2-binary is the record's driver")
+    from contextlib import closing
+
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _new_tenant,
+        _seed_tenant,
+    )
+    from tortoise import record_writer
+    from tortoise.record_writer import use_record_tenant
+
+    tenant = _new_tenant()
+    with closing(psycopg2.connect(dsn)) as admin:
+        admin.autocommit = True
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+
+    monkeypatch.setenv(record_writer.RECORD_DSN_ENV, _app_role_dsn(dsn))
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", "record")
+    clear_cache_fold_denial()
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "test_17511_pg.db"),
+        event_log_path=str(events / "events.jsonl"),
+        graph_name="test_17511_" + tenant[1].replace("-", "_"),
+    )
+    try:
+        with use_record_tenant(*tenant):
+            point = sdk._create_point("statement", "cold pg claim")["id"]
+            obj = sdk.create_entity(
+                "object", "cold pg plan", objectKind="core:plan",
+                status="draft",
+            )["node"]["id"]
+            evt = sdk._create_event("cold pg decision", "decision")["id"]
+            source = sdk.register_source(
+                "https://17511.test/pg", sourceKind="document")
+            src_url = source["url"]
+            src_id = sdk._get_proj().g.query(
+                "MATCH (s:Source {url:$url}) RETURN s.id LIMIT 1",
+                params={"url": src_url},
+            ).result_set[0][0]
+            opt_a = sdk.create_entity(
+                "object", "PG Option A", objectKind="core:concept",
+                status="draft",
+            )["node"]["id"]
+            opt_b = sdk.create_entity(
+                "object", "PG Option B", objectKind="core:concept",
+                status="draft",
+            )["node"]["id"]
+            opt_c = sdk.create_entity(
+                "object", "PG Option C", objectKind="core:concept",
+                status="draft",
+            )["node"]["id"]
+            created = sdk._choice_set_write(
+                operation="add", word="mutuallyExclusive",
+                source=evt, members=[opt_a, opt_b],
+            )
+            assert created["ok"], created
+            set_id = created["set_id"]
+
+            # Evict every cold endpoint from FalkorDB; record still holds them.
+            _evict_from_falkor(sdk, [point, obj, evt, opt_a, opt_b])
+            sdk._mark_cache_skipped_write()
+
+            # Door 1: update_knowledge on cold Point / Object / Event.
+            rev = sdk.update_knowledge(point, content="revised pg claim")
+            assert rev.get("content") == "revised pg claim", rev
+            st = sdk.update_knowledge(point, status="live")
+            assert st.get("status") == "live", st
+            obj_st = sdk.update_knowledge(obj, status="live")
+            assert obj_st.get("status") == "live", obj_st
+            evt_end = sdk.update_knowledge(evt, endedAt="2026-12-27T00:00:00Z")
+            assert evt_end.get("endedAt") == "2026-12-27T00:00:00Z", evt_end
+
+            # Door 2: provenance references with entity_label on a cold target.
+            sdk.link_entities(
+                "references", src_url, obj, entity_label="Object")
+
+            # Door 3: cold choice set browse + add on a cold Decision Event.
+            browsed = sdk._choice_set_read(read="browse")
+            assert browsed["ok"] and set_id in browsed["receipt"], browsed
+            added = sdk._choice_set_write(
+                operation="add", word="mutuallyExclusive",
+                source=evt, members=[opt_c],
+            )
+            assert added["ok"], added
+            assert "source unresolved" not in added.get("receipt", "")
+            overview = sdk.graph_overview(section="choices")
+            assert overview["ok"] and set_id in overview["receipt"], overview
+
+        with closing(psycopg2.connect(dsn)) as check, check.cursor() as cur:
+            cur.execute(
+                "SELECT content FROM public.point "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                (*tenant, point),
+            )
+            assert cur.fetchone()[0] == "revised pg claim"
+            cur.execute(
+                "SELECT 1 FROM public.object "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                (*tenant, obj),
+            )
+            assert cur.fetchone() is not None
+            cur.execute(
+                "SELECT event_type, payload FROM public.journal_event "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND event_type = 'EntityMutated' AND payload ->> 'id' = %s",
+                (*tenant, obj),
+            )
+            obj_events = cur.fetchall()
+            assert any(
+                (payload.get("state") or {}).get("status") == "live"
+                for _type, payload in obj_events
+            ), obj_events
+            cur.execute(
+                "SELECT ended_at FROM public.event "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                (*tenant, evt),
+            )
+            event_row = cur.fetchone()
+            assert event_row is not None
+            assert event_row[0] == "2026-12-27T00:00:00Z", event_row
+            cur.execute(
+                "SELECT rel_type, src_key, tgt_key FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s AND rel_type IN "
+                "('references','hasMember')",
+                (*tenant,),
+            )
+            rels = set(cur.fetchall())
+            assert ("references", src_id, obj) in rels, rels
+            assert ("hasMember", evt, opt_a) in rels, rels
+            assert ("hasMember", evt, opt_b) in rels, rels
+            assert ("hasMember", evt, opt_c) in rels, rels
+    finally:
+        sdk.close()
+        clear_cache_fold_denial()
