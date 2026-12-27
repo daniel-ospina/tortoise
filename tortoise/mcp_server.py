@@ -15517,6 +15517,16 @@ def _deferred_tool(name: str):
     handler = spec.handler
     if spec.name == "configure_workspace_source":
         handler = _mcp_v2._configure_workspace_source_async
+    elif handler is not None:
+        import functools as _functools
+        _orig_handler = handler
+
+        @_functools.wraps(_orig_handler)
+        def handler(**kwargs):
+            _gate = _mcp_v2._transport_gate()
+            if _gate is not None:
+                return _gate
+            return _orig_handler(**kwargs)
     tool = FunctionTool.from_function(
         handler,
         name=spec.name,

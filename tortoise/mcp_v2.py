@@ -42,7 +42,26 @@ def _err(message: str, code: str | None = None, **extra: Any) -> dict:
     if code is not None:
         out["code"] = code
     out.update(extra)
-    return out
+    try:
+        from tortoise.mcp_server import _SafeError
+        return _SafeError(out)
+    except Exception:
+        return out
+
+
+def _is_safe_error(value: Any) -> bool:
+    return isinstance(value, dict) and type(value).__name__ == "_SafeError"
+
+
+def _transport_gate():
+    """Fail-closed transport/auth gate via mcp_server._safe (no I/O)."""
+    try:
+        res = _server()._safe(lambda: True)
+    except Exception:
+        return None
+    if _is_safe_error(res) and isinstance(res.get("error"), str):
+        return res
+    return None
 
 
 def _safe_msg(exc: Any) -> str:
@@ -90,6 +109,12 @@ def _strip_payload(value: Any, *, drop_ep: bool = True) -> Any:
             if drop_ep and k in ("ep", "EP"):
                 continue
             out[k] = _strip_payload(v, drop_ep=drop_ep)
+        if _is_safe_error(value):
+            try:
+                from tortoise.mcp_server import _SafeError
+                return _SafeError(out)
+            except Exception:
+                pass
         return out
     if isinstance(value, list):
         return [_strip_payload(v, drop_ep=drop_ep) for v in value]
@@ -190,6 +215,8 @@ def _filter_clean_rows(rows: list, *, contested_only: bool = False,
 
 def _clean_search_rows(result: Any, *, contested_only: bool = False,
                        min_confidence: float = 0.0) -> Any:
+    if _is_safe_error(result):
+        return result
     rows, envelope = _rows_of(result)
     cleaned = _filter_clean_rows(rows, contested_only=contested_only,
                                  min_confidence=min_confidence)
@@ -460,10 +487,8 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
     target = target.strip()
     sdk = _sdk()
     try:
-        from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+        from tortoise.ep_visibility import resolve_visible_ids
         _vis = resolve_visible_ids()
-        if _vis is not None and not is_id_visible(target, _vis):
-            return {}
         m = _server()
         legacy = getattr(m, "_legacy_tortoise_get", None)
         if legacy is not None:
@@ -1048,7 +1073,8 @@ def rank_options(decision: str, graph: str | None = None) -> Any:
     """Rank a decision's options against each other (read-only what-if)."""
     sdk = _sdk()
     try:
-        return _strip_payload(sdk._rank_options(decision))
+        res = _call(sdk._rank_options, decision)
+        return _strip_payload(res)
     except Exception as exc:
         return _exc_err(exc)
 
@@ -1061,9 +1087,11 @@ def find_knowledge_gaps(query: str | None = None, kind: str | None = None,
     """Find load-bearing, under-supported claims (knowledge gaps)."""
     sdk = _sdk()
     try:
-        res = sdk._recall_gaps(
-            query, kind=kind, limit=limit, min_load=min_load,
-            max_support=max_support, include_superseded=include_superseded)
+        res = _call(sdk._recall_gaps, query, kind=kind, limit=limit,
+                    min_load=min_load, max_support=max_support,
+                    include_superseded=include_superseded)
+        if _is_safe_error(res):
+            return res
         out = _plain_confidence(_strip_payload(res))
         if isinstance(out, list):
             out = {"results": out}
@@ -1086,10 +1114,9 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
         return _err("conclude_decision: provide option_id or option_ids")
     m = _server()
     try:
-        try:
-            existing = sdk.get_entity(decision_id)
-        except Exception:
-            existing = None
+        existing = _call(sdk.get_entity, decision_id)
+        if _is_safe_error(existing):
+            return existing
         if not isinstance(existing, dict) or not existing:
             return _err(f"conclude_decision: unknown decision {decision_id!r}")
         event_kind = str(existing.get("eventKind") or "").strip().lower()
@@ -1097,39 +1124,48 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
             return _err(
                 f"conclude_decision: target {decision_id!r} is not a decision Event "
                 f"(eventKind={existing.get('eventKind')!r})")
-        if ended_at:
-            upd = m._safe(m._quota_gated(
-                sdk.update_knowledge, "points", truth_carried=True),
-                decision_id, endedAt=ended_at)
-            if isinstance(upd, dict) and upd.get("error"):
-                return _strip_payload(upd)
-        selected = []
-        last = None
+        # Validate every option exists before any write (fail before mutation).
+        for opt in opts:
+            got_opt = _call(sdk.get_entity, opt)
+            if _is_safe_error(got_opt):
+                return got_opt
+            if not isinstance(got_opt, dict) or not got_opt:
+                return _err(f"conclude_decision: unknown option {opt!r}")
+        prior_ended = existing.get("endedAt")
+        added: list[str] = []
         try:
+            last = None
             for opt in opts:
                 last = m._safe(m._quota_gated(
                     sdk.link_entities, "points", truth_carried=True),
                     "selectedIn", opt, decision_id)
-                if isinstance(last, dict) and last.get("error"):
+                if _is_safe_error(last):
                     raise RuntimeError(str(last.get("error")))
-                selected.append(opt)
-        except Exception:
+                added.append(opt)
             if ended_at:
+                upd = m._safe(m._quota_gated(
+                    sdk.update_knowledge, "points", truth_carried=True),
+                    decision_id, endedAt=ended_at)
+                if _is_safe_error(upd):
+                    raise RuntimeError(str(upd.get("error")))
+            got = _call(sdk.get_entity, decision_id) or {}
+            persisted_ended = got.get("endedAt") if isinstance(got, dict) else None
+            if ended_at and not persisted_ended:
+                raise RuntimeError("endedAt did not persist")
+        except Exception:
+            # Roll back only the selectedIn edges this call added.
+            for opt in added:
+                with contextlib.suppress(Exception):
+                    sdk._get_proj().g.query(
+                        "MATCH (s {id:$opt})-[r:selectedIn]->(e:Event {id:$dec}) DELETE r",
+                        params={"opt": opt, "dec": decision_id})
+            if ended_at and prior_ended is not None:
                 with contextlib.suppress(Exception):
                     m._safe(m._quota_gated(
                         sdk.update_knowledge, "points", truth_carried=True),
-                        decision_id, endedAt=None)
+                        decision_id, endedAt=prior_ended)
             raise
-        got = {}
-        try:
-            got = _call(sdk.get_entity, decision_id) or {}
-        except Exception:
-            got = {}
-        persisted_ended = got.get("endedAt") if isinstance(got, dict) else None
-        if ended_at and not persisted_ended:
-            return _err(
-                "conclude_decision: selectedIn recorded but endedAt did not persist")
-        return {"decision_id": decision_id, "selected": selected,
+        return {"decision_id": decision_id, "selected": added,
                 "ended_at": persisted_ended,
                 "last_write": _strip_payload(last) if isinstance(last, dict) else None}
     except Exception as exc:
@@ -1152,7 +1188,9 @@ def belief_timeline(topic: str, limit: int = 50,
     """Dated, ordered chain of concluded decisions about a topic."""
     sdk = _sdk()
     try:
-        rows = sdk._belief_timeline(topic, limit=limit)
+        rows = _call(sdk._belief_timeline, topic, limit=limit)
+        if _is_safe_error(rows):
+            return rows
         return _strip_payload({"result": rows})
     except Exception as exc:
         return _exc_err(exc)
@@ -1205,7 +1243,9 @@ def show_goal_map(graph: str | None = None) -> Any:
                 def allows_node(self, entity_id: str) -> bool:
                     return entity_id in vis
             visibility = _ScopeVisibility()
-        data = list_sense_making_goals(sdk, visibility=visibility)
+        data = _call(list_sense_making_goals, sdk, visibility=visibility)
+        if _is_safe_error(data):
+            return data
         goals = data.get("goals") if isinstance(data, dict) else []
         if vis is not None:
             goals = [
@@ -1231,7 +1271,12 @@ def list_workspace_sources(graph: str | None = None) -> Any:
     """List the workspace's configured memory sources and their states."""
     m = _server()
     try:
-        return _strip_payload(m._sources_view())
+        gate = _transport_gate()
+        if gate is not None:
+            return gate
+        m._reject_graph_bound_mcp_org_surface("workspace sources")
+        res = _call(m._sources_view)
+        return _strip_payload(res)
     except Exception as exc:
         return _exc_err(exc)
 
@@ -1249,6 +1294,9 @@ def check_connection(key_id: str | None = None,
 def check_ingest_status(job_id: str | None = None,
                         graph: str | None = None) -> Any:
     """Check the status of an asynchronous ingest job (or recent jobs)."""
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     owner = _job_owner()
     with _INGEST_LOCK:
         _prune_ingest_jobs_locked()
@@ -1282,6 +1330,9 @@ def capture_session(conversation: Any, harness: str | None = None,
                     graph: str | None = None) -> Any:
     """Capture an agent session transcript into the graph (hosted)."""
     m = _server()
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     try:
         return _strip_payload(m.tortoise_session_capture(
             conversation, harness=harness, session_id=session_id,
@@ -1314,12 +1365,17 @@ def configure_workspace_source(source: str = "github",
     authorization URL (with URL-mode elicitation when the client supports it).
     """
     m = _server()
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     src = (source or "").strip().lower()
     act = (action or "list").strip().lower()
     if act not in ("connect", "configure", "list", "status", "enable", "disable", "set_recording"):
         return _err(f"configure_workspace_source: unknown action {action!r}; use connect|list|enable|disable|set_recording")
     if src in ("recording", "graph_set_recording") or act == "set_recording" or recording is not None:
         return _strip_payload(m.tortoise_graph_set_recording(recording, graph_id=graph_id))
+    if act in ("list", "status") or (src in ("github", "github_issues", "github_documents", "agent_sessions") and act in ("enable", "disable")):
+        m._reject_graph_bound_mcp_org_surface("workspace sources")
     if src in ("github", "github_issues", "github_documents", "agent_sessions"):
         mapped = {"github": "github_issues"}.get(src, src)
         if act in ("enable", "disable"):
@@ -1367,6 +1423,16 @@ async def _configure_workspace_source_async(
         graph_id: str | None = None, ctx: Context = None,
         graph: str | None = None) -> Any:
     """Async tool entry for URL-mode elicitation; sync fallback stays clickable."""
+    m = _server()
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
+    src = (source or "").strip().lower()
+    act = (action or "list").strip().lower()
+    if src in ("recording", "graph_set_recording") or act == "set_recording" or recording is not None:
+        import asyncio
+        return _strip_payload(await asyncio.to_thread(
+            m.tortoise_graph_set_recording, recording, graph_id=graph_id))
     out = configure_workspace_source(
         source=source, action=action, enable=enable, recording=recording,
         graph_id=graph_id, ctx=None, graph=graph)
@@ -1454,6 +1520,10 @@ CORE_PARAMETERS: dict[str, dict] = {
         "sort": _enum("Result ordering.", ("relevance", "confidence", "graph"), default="relevance"),
         "limit": _i("Maximum rows to return.", default=10),
         "offset": _i("Rows to skip.", default=0),
+        "agent": _s("Agent name for kind='diary' or mode='sessions'."),
+        "entity_id": _s("Entity id for kind='topic'."),
+        "tag": _s("Tag/Topic Concept name for mode='tag'."),
+        "mode": _enum("Search arm.", ("hybrid", "full_text", "tag", "sessions", "entry_points", "issue_insight"), default="hybrid"),
         "graph": GRAPH_PROP,
     }),
     "tortoise_get": _schema({
@@ -1762,6 +1832,7 @@ def _validate_deferred_args(name: str, args: dict) -> tuple[dict | None, str | N
     if unknown:
         return None, f"unknown argument(s): {', '.join(unknown)}"
     out: dict[str, Any] = {}
+    required_set = set(params.get("required") or [])
     for key, schema in props.items():
         if key in args:
             val = args[key]
@@ -1770,9 +1841,8 @@ def _validate_deferred_args(name: str, args: dict) -> tuple[dict | None, str | N
         else:
             continue
         if val is None:
-            # A nullable optional omitted by the caller stays omitted.
-            if key in args:
-                out[key] = None
+            if key in required_set or schema.get("type") is not None:
+                return None, f"{key} must not be null"
             continue
         enum = schema.get("enum")
         if enum is not None and val not in enum:
@@ -1786,8 +1856,16 @@ def _validate_deferred_args(name: str, args: dict) -> tuple[dict | None, str | N
             return None, f"{key} must be an integer"
         if typ == "number" and (isinstance(val, bool) or not isinstance(val, (int, float))):
             return None, f"{key} must be a number"
-        if typ == "array" and not isinstance(val, list):
-            return None, f"{key} must be an array"
+        if typ == "array":
+            if not isinstance(val, list):
+                return None, f"{key} must be an array"
+            items = schema.get("items") or {}
+            it = items.get("type") if isinstance(items, dict) else None
+            for item in val:
+                if it == "string" and not isinstance(item, str):
+                    return None, f"{key} items must be strings"
+                if it == "object" and not isinstance(item, dict):
+                    return None, f"{key} items must be objects"
         if typ == "object" and not isinstance(val, dict):
             return None, f"{key} must be an object"
         out[key] = val
@@ -1869,6 +1947,9 @@ def _dispatch_tier(tier: str, name: str, arguments: Any = None,
             args["ctx"] = ctx
     except Exception:
         pass
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     try:
         with contextlib.ExitStack() as stack:
             if graph_ref is not None:
@@ -1961,8 +2042,8 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_get_confidence": "tortoise_get(include_evidence=True)",
     "tortoise_compute_confidence": "tortoise_admin_tool(name='...') or the SDK",
     "tortoise_recall": "tortoise_search or tortoise_read_tool(name='find_knowledge_gaps', ...)",
-    "tortoise_create_entity": "tortoise_write_tool(name='create_entity', ...)",
-    "tortoise_create_point": "tortoise_write_tool(name='create_entity', arguments={'type':'point', ...})",
+    "tortoise_create_entity": "tortoise_admin_tool(name='create_entity', ...)",
+    "tortoise_create_point": "tortoise_admin_tool(name='create_entity', arguments={'type':'point', ...})",
     "tortoise_create_operator": "tortoise_write_tool(name='link_evidence', ...)",
     "tortoise_create_edge": "tortoise_write_tool(name='link_entities', ...)",
     "tortoise_create_source": "tortoise_write_tool(name='register_source', ...)",
@@ -1975,24 +2056,24 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_overview": "tortoise_read_tool(name='graph_overview', ...)",
     "tortoise_explore_connections": "tortoise_explore(node_id_or_query, ...)",
     "tortoise_review_link_candidates": "tortoise_explore(node_id_or_query=..., include_content=True)",
-    "tortoise_update_knowledge": "tortoise_write_tool(name='update_entity', ...)",
-    "tortoise_update": "tortoise_write_tool(name='update_entity', ...)",
-    "tortoise_update_point": "tortoise_write_tool(name='update_entity', ...)",
-    "tortoise_update_entity": "tortoise_write_tool(name='update_entity', ...)",
-    "tortoise_supersede_knowledge": "tortoise_write_tool(name='supersede_entity', ...)",
-    "tortoise_supersede": "tortoise_write_tool(name='supersede_entity', ...)",
-    "tortoise_retract_point": "tortoise_write_tool(name='retract_entity', ...)",
-    "tortoise_invalidate": "tortoise_write_tool(name='supersede_entity', ...)",
-    "tortoise_adjust_relationship": "tortoise_write_tool(name='adjust_relevance', ...) or tortoise_write_tool(name='annotate_evidence', ...)",
-    "tortoise_adjust_relevance": "tortoise_write_tool(name='adjust_relevance', ...)",
-    "tortoise_annotate_operator": "tortoise_write_tool(name='annotate_evidence', ...)",
-    "tortoise_mitigate_operator": "tortoise_write_tool(name='adjust_relevance', ...)",
-    "tortoise_operator_action": "tortoise_write_tool(name='adjust_relevance', ...) or tortoise_write_tool(name='annotate_evidence', ...)",
-    "tortoise_refresh_confidence": "tortoise_admin_tool or the SDK",
-    "tortoise_dream": "tortoise_admin_tool or the SDK",
+    "tortoise_update_knowledge": "tortoise_admin_tool(name='update_entity', ...)",
+    "tortoise_update": "tortoise_admin_tool(name='update_entity', ...)",
+    "tortoise_update_point": "tortoise_admin_tool(name='update_entity', ...)",
+    "tortoise_update_entity": "tortoise_admin_tool(name='update_entity', ...)",
+    "tortoise_supersede_knowledge": "tortoise_admin_tool(name='supersede_entity', ...)",
+    "tortoise_supersede": "tortoise_admin_tool(name='supersede_entity', ...)",
+    "tortoise_retract_point": "tortoise_admin_tool(name='retract_entity', ...)",
+    "tortoise_invalidate": "tortoise_admin_tool(name='supersede_entity', ...)",
+    "tortoise_adjust_relationship": "tortoise_admin_tool(name='adjust_relevance', ...) or tortoise_write_tool(name='annotate_evidence', ...)",
+    "tortoise_adjust_relevance": "tortoise_admin_tool(name='adjust_relevance', ...)",
+    "tortoise_annotate_operator": "tortoise_admin_tool(name='annotate_evidence', ...)",
+    "tortoise_mitigate_operator": "tortoise_admin_tool(name='adjust_relevance', ...)",
+    "tortoise_operator_action": "tortoise_admin_tool(name='adjust_relevance', ...) or tortoise_write_tool(name='annotate_evidence', ...)",
+    "tortoise_refresh_confidence": "the CLI/monitoring tooling (no v2 MCP tool)",
+    "tortoise_dream": "the CLI (dream is not on the v2 MCP surface)",
     "tortoise_dream_health": "tortoise_read_tool(name='graph_overview', arguments={'section': 'structure_check'})",
     "tortoise_rank_options": "tortoise_read_tool(name='rank_options', ...)",
-    "tortoise_choices": "tortoise_write_tool(name='manage_choices', ...)",
+    "tortoise_choices": "tortoise_admin_tool(name='manage_choices', ...)",
     "tortoise_manage_sources": "tortoise_admin_tool(name='configure_workspace_source', ...) or tortoise_read_tool(name='list_workspace_sources', ...)",
     "tortoise_register_source": "tortoise_write_tool(name='register_source', ...)",
     "tortoise_manage_source_trust": "tortoise_admin_tool(name='set_source_trust', ...)",
@@ -2000,10 +2081,10 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_mine_knowledge_from_directory": "the tortoise CLI (mine is CLI-only)",
     "tortoise_ingest_knowledge": "tortoise_ingest(...) or tortoise_write_tool(name='capture_session', ...)",
     "tortoise_session_capture": "tortoise_write_tool(name='capture_session', ...)",
-    "tortoise_write_question": "tortoise_write_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
-    "tortoise_record_decision": "tortoise_write_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
-    "tortoise_file_decision": "tortoise_write_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
-    "tortoise_file_human_approval": "tortoise_write_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
+    "tortoise_write_question": "tortoise_admin_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
+    "tortoise_record_decision": "tortoise_admin_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
+    "tortoise_file_decision": "tortoise_admin_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
+    "tortoise_file_human_approval": "tortoise_admin_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
     "tortoise_belief_timeline": "tortoise_read_tool(name='belief_timeline', ...)",
     "tortoise_get_historical_knowledge": "tortoise_read_tool(name='get_at_date', ...)",
     "tortoise_poll_events": "the SDK (poll_events) or REST",
@@ -2016,13 +2097,13 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_check_structure": "tortoise_read_tool(name='graph_overview', arguments={'section':'structure_check'})",
     "tortoise_assess_source": "tortoise_admin_tool(name='set_source_trust', ...)",
     "tortoise_calibrate_summary": "tortoise_search or tortoise_read_tool(name='graph_overview', ...)",
-    "tortoise_checkpoint": "tortoise_admin_tool or the SDK",
-    "tortoise_create_document": "tortoise_write_tool(name='create_entity', arguments={'type':'document', ...})",
-    "tortoise_create_event": "tortoise_write_tool(name='create_entity', arguments={'type':'event', ...})",
-    "tortoise_create_object": "tortoise_write_tool(name='create_entity', arguments={'type':'object', ...})",
-    "tortoise_create_subject": "tortoise_write_tool(name='create_entity', arguments={'type':'subject', ...})",
-    "tortoise_diary_read": "tortoise_search(query=...)",
-    "tortoise_diary_write": "tortoise_write_tool(name='create_entity', arguments={'type': 'point', ...})",
+    "tortoise_checkpoint": "the SDK _checkpoint (no v2 MCP tool)",
+    "tortoise_create_document": "tortoise_admin_tool(name='create_entity', arguments={'type':'document', ...})",
+    "tortoise_create_event": "tortoise_admin_tool(name='create_entity', arguments={'type':'event', ...})",
+    "tortoise_create_object": "tortoise_admin_tool(name='create_entity', arguments={'type':'object', ...})",
+    "tortoise_create_subject": "tortoise_admin_tool(name='create_entity', arguments={'type':'subject', ...})",
+    "tortoise_diary_read": "the SDK (diary browse; no v2 MCP browse for diary)",
+    "tortoise_diary_write": "tortoise_admin_tool(name='create_entity', arguments={'type': 'point', ...})",
     "tortoise_entity_profile": "tortoise_get(id_or_url, include_evidence=True)",
     "tortoise_events_poll": "the SDK (poll_events) or REST",
     "tortoise_expand_relationships": "tortoise_explore(node_id_or_query, ...)",
@@ -2039,8 +2120,8 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_list_dedup_candidates": "the SDK (dedup review)",
     "tortoise_list_graphs": "tortoise_read_tool(name='graph_overview', arguments={'section':'graphs'})",
     "tortoise_list_namespaces": "tortoise_search(query=None, kind='namespace')",
-    "tortoise_list_pointkinds": "tortoise_read_tool(name='graph_overview', arguments={'section': 'taxonomy'})",
-    "tortoise_list_sources": "tortoise_read_tool(name='list_workspace_sources', ...)",
+    "tortoise_list_pointkinds": "the SDK graph_overview(section='pointkinds')",
+    "tortoise_list_sources": "tortoise_search(query=None, kind='source')",
     "tortoise_list_tags": "the SDK graph_overview(section='tags')",
     "tortoise_list_topics": "tortoise_read_tool(name='graph_overview', ...) or tortoise_search",
     "tortoise_mine_conversations": "the tortoise CLI (mine is CLI-only)",
@@ -2049,14 +2130,14 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_onboarding_session_recording": "tortoise_admin_tool(name='configure_workspace_source', arguments={'action':'set_recording', ...})",
     "tortoise_org_create": "the SDK (tenancy) or REST",
     "tortoise_paginated_query": "tortoise_search(...)",
-    "tortoise_promote_point": "tortoise_write_tool(name='update_entity', ...)",
+    "tortoise_promote_point": "tortoise_admin_tool(name='update_entity', ...)",
     "tortoise_provenance": "tortoise_get(id_or_url, include_evidence=True)",
     "tortoise_query": "tortoise_search(...) or tortoise_read_tool(name='get_at_date', ...)",
     "tortoise_query_points_by_tag": "tortoise_search(...)",
     "tortoise_review_connections": "tortoise_explore(node_id_or_query=..., include_content=True)",
     "tortoise_search_sessions": "tortoise_search(...)",
     "tortoise_session_context": "the SDK (session context)",
-    "tortoise_set_point_baseline": "tortoise_write_tool(name='annotate_evidence', ...)",
+    "tortoise_set_point_baseline": "the SDK update_knowledge (no v2 MCP field)",
     "tortoise_set_source_tier": "tortoise_admin_tool(name='set_source_trust', ...)",
     "tortoise_stale": "tortoise_read_tool(name='graph_overview', arguments={'section': 'structure_check'}) or tortoise_search",
     "tortoise_status": "tortoise_read_tool(name='graph_overview', arguments={'section':'structure_check'})",

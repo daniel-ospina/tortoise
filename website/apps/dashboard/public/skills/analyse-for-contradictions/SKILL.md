@@ -169,7 +169,7 @@ CONFIRMS
   already discounts it; report it as contested or novel instead.
 - ⛔ **Never NAND a plan's claim to express "bad fit".** Contradiction is about
   truth; relevance is a relevance modifier on the link via
-  `tortoise_write_tool(name="adjust_relevance")` (`charge="decrease"|"increase"`,
+  `tortoise_admin_tool(name="adjust_relevance")` (`charge="decrease"|"increase"`,
   `magnitude="slight"|"moderate"|"strong"|"decisive"`; `charge="increase"` does
   not take `"decisive"`, and omitting a modifier leaves the link weight
   neutral). Filing

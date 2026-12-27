@@ -118,20 +118,20 @@ Follow these stages in order (the **Execution** section below breaks the operati
    Sometimes a finding NANDs an option itself ("out of stock") — but mostly
    findings **modify the operator's relevance** (the criterion is TRUE but
    bears LESS or MORE on this option). Express fit on the operator via
-   `tortoise_write_tool(name="adjust_relevance")(id=<op_id>, reason=..., magnitude=..., charge=...)`,
+   `tortoise_admin_tool(name="adjust_relevance")(id=<op_id>, reason=..., magnitude=..., charge=...)`,
    never NAND the option for a bad fit.
 6. **Optional: nested relevance modifiers & operator ratings.** A relevance
    modifier reason can itself carry an operator (nested relevance). When you
    can grade how sound a connection is, rate the operator with
-   `tortoise_write_tool(name="annotate_evidence", arguments={"id": <op_id>, "bias": ..., "precision": ..., "consistency": ..., "directness": ...})`.
+   `tortoise_admin_tool(name="annotate_evidence", arguments={"id": <op_id>, "bias": ..., "precision": ..., "consistency": ..., "directness": ...})`.
 7. **Options can also couple among themselves** — mutual support (`IMPL`) or
-   competition/mutual exclusivity (`tortoise_write_tool(name="manage_choices")` / `NAND`).
+   competition/mutual exclusivity (`tortoise_admin_tool(name="manage_choices")` / `NAND`).
 8. **Rank and close the decision.** Call `tortoise_read_tool(name="rank_options")(decision=<decision_id>)`
    to present the ranked options with scenario confidence and top reasons. When
    the user decides, record the selection via
    `tortoise_write_tool(name="link_entities")(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`
-   and set `endedAt` on the decision Event via `tortoise_write_tool(name="update_entity")`.
-   (Use `tortoise_write_tool(name="manage_choices")` only to group mutually exclusive option sets, never
+   and set `endedAt` on the decision Event via `tortoise_admin_tool(name="update_entity")`.
+   (Use `tortoise_admin_tool(name="manage_choices")` only to group mutually exclusive option sets, never
    to record selection.) If the decision concludes without selecting any option
    or is called off, close it without a `selectedIn` edge.
 
@@ -151,8 +151,8 @@ For **deep technical / architecture trade-offs**, pair `tortoise-decide` with em
 Prior recorded decisions reflect the context they were made in; new decisions arrive with new context. Do not stay locked into stale conclusions or silently overwrite prior reasoning — build on top of the **WHY**:
 
 1. Search Tortoise for the existing decision Event, follow its `consideredIn` / `selectedIn` option entities, and inspect the `statement` Points (`IMPL`/`NAND`) wired to those **options**, the relevance modifiers on those operators, and the `:Source` provenance via `extractedFrom` (the **WHY** behind the old choice).
-2. Create the updated decision Event (keeping the prior decision Event concluded and its reasoning intact), link all candidate options (existing or new `draft` entities) to it via `consideredIn`, add the new context, evidence, or updated constraints as `statement` Points (with `credibility` and `extractedFrom`), and wire them to the **options** via `IMPL`/`NAND` (`tortoise_write_tool(name="link_entities")(..., operator=True)`) or `tortoise_write_tool(name="adjust_relevance")`.
-3. Re-rank read-only with `tortoise_read_tool(name="rank_options")(decision=<new_decision_id>)`, close with the two calls (`tortoise_write_tool(name="link_entities")(relation="selectedIn", from_id=<winner_id>, to_id=<new_decision_id>)` and `tortoise_write_tool(name="update_entity")(id=<new_decision_id>, props={"endedAt": <iso_utc>})`), and record the prior decision Event ID in the new decision Event's notes/governing issue/session (optionally linking the two Events with a neutral `related` edge via `tortoise_write_tool(name="link_entities")(relation="related", from_id=<new_decision_id>, to_id=<prior_decision_id>)`; do not use `wasDerivedFrom` or `aboutEvent` between Events, and do not pass `nextEvent`, which is not in the live edge-predicate allow-list).
+2. Create the updated decision Event (keeping the prior decision Event concluded and its reasoning intact), link all candidate options (existing or new `draft` entities) to it via `consideredIn`, add the new context, evidence, or updated constraints as `statement` Points (with `credibility` and `extractedFrom`), and wire them to the **options** via `IMPL`/`NAND` (`tortoise_write_tool(name="link_entities")(..., operator=True)`) or `tortoise_admin_tool(name="adjust_relevance")`.
+3. Re-rank read-only with `tortoise_read_tool(name="rank_options")(decision=<new_decision_id>)`, close with the two calls (`tortoise_write_tool(name="link_entities")(relation="selectedIn", from_id=<winner_id>, to_id=<new_decision_id>)` and `tortoise_admin_tool(name="update_entity")(id=<new_decision_id>, props={"endedAt": <iso_utc>})`), and record the prior decision Event ID in the new decision Event's notes/governing issue/session (optionally linking the two Events with a neutral `related` edge via `tortoise_write_tool(name="link_entities")(relation="related", from_id=<new_decision_id>, to_id=<prior_decision_id>)`; do not use `wasDerivedFrom` or `aboutEvent` between Events, and do not pass `nextEvent`, which is not in the live edge-predicate allow-list).
 4. Escalate to the human owner only when the change lands in a guarded domain (UX, ontology, user-facing copy, adding/removing/renaming public MCP/SDK surfaces, P0 irreversible risk) or requires strategic re-weighting of company priorities.
 
 ## Execution (tool-based — MCP tools)
@@ -161,21 +161,21 @@ Use the live advertised Tortoise MCP tools (no local FalkorDB needed for hosted
 tenants; self-hosted users with a local MCP server use the exact same names —
 otherwise use `graph-scripts/decide.py` below):
 
-**One create door, three layers** — `tortoise_write_tool(name="create_entity")(type=..., ...)`
+**One create door, three layers** — `tortoise_admin_tool(name="create_entity")(type=..., ...)`
 creates the `:Event`, the `:Object` and the `:Point` alike.
 
-1. **Create the decision Event** — `tortoise_write_tool(name="create_entity")(type="event", name=<decision_name>, props={"eventKind": "decision"})`
+1. **Create the decision Event** — `tortoise_admin_tool(name="create_entity")(type="event", name=<decision_name>, props={"eventKind": "decision"})`
    (`startedAt` too if deliberation began earlier). One event per decision:
    reuse the one you have rather than filing a duplicate.
 2. **Create or reference the options as ENTITIES** —
-   `tortoise_write_tool(name="create_entity")(type="object", name=<option_name>, props={"objectKind": ..., "status": "draft"})`
+   `tortoise_admin_tool(name="create_entity")(type="object", name=<option_name>, props={"objectKind": ..., "status": "draft"})`
    for candidates that do not exist yet; reuse existing entity ids as-is.
    Nothing here takes an `"option"` kind.
 3. **Record the decision menu** — link each candidate option to the decision
    Event with `tortoise_write_tool(name="link_entities")(relation="consideredIn", from_id=<option_id>, to_id=<decision_id>)`
-   (or group alternatives with `tortoise_write_tool(name="manage_choices")`).
+   (or group alternatives with `tortoise_admin_tool(name="manage_choices")`).
 4. **Create criteria and findings as `statement` Points** —
-   `tortoise_write_tool(name="create_entity", arguments={"type": "point", name=<claim_text>, props={"pointKind": "statement", "credibility": "high|medium|low"})`,
+   `tortoise_admin_tool(name="create_entity", arguments={"type": "point", name=<claim_text>, props={"pointKind": "statement", "credibility": "high|medium|low"})`,
    deduped by content so a re-run converges.
    ⚠️ **A `statement` gets NO system default — pass `credibility`.** Omitting
    `credibility` leaves an unsourced claim with no baseline, which EP refuses
@@ -204,13 +204,13 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    name only the meaning and let it resolve both.
 6. **Modulate or rate operators** —
    - **Relevance modulation:**
-     `tortoise_write_tool(name="adjust_relevance")(id=<operator_id>, reason=<reason_text>, magnitude="slight"|"moderate"|"strong"|"decisive", charge="decrease"|"increase", credibility="high|medium|low")`.
+     `tortoise_admin_tool(name="adjust_relevance")(id=<operator_id>, reason=<reason_text>, magnitude="slight"|"moderate"|"strong"|"decisive", charge="decrease"|"increase", credibility="high|medium|low")`.
      Formula `w_eff = w * m` (neutral `1.0`), attenuated by the reason's own EP
      confidence:
      - `charge="decrease"`: `slight` ×0.80 · `moderate` ×0.625 · `strong` ×0.50 · `decisive` ×0.10
      - `charge="increase"`: `slight` ×1.25 · `moderate` ×1.60 · `strong` ×2.00 (`decisive` is refused on `increase`)
    - **Operator rating (SUPPORT):**
-     `tortoise_write_tool(name="annotate_evidence", arguments={"id": <operator_id>, "bias": ..., "precision": ..., "consistency": ..., "directness": ...})`
+     `tortoise_admin_tool(name="annotate_evidence", arguments={"id": <operator_id>, "bias": ..., "precision": ..., "consistency": ..., "directness": ...})`
      (all four required; bounded multiplier `0.5`–`2.0`, neutral `1.0`; `bias` is inverted).
 7. **Rank read-only** — `tortoise_read_tool(name="rank_options")(decision=<decision_id>)` →
    returns `{decision_id, selected, options, menu, basis, boundary, scope, non_participating, unresolved}`
@@ -220,9 +220,9 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    before presenting (confirms no orphan operators and well-formed edges).
 9. **Close the decision** — when the user chooses, link the winner(s) via
    `tortoise_write_tool(name="link_entities")(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`
-   (never `tortoise_write_tool(name="manage_choices")`, which records mutually exclusive sets rather than
+   (never `tortoise_admin_tool(name="manage_choices")`, which records mutually exclusive sets rather than
    selection) and stamp `endedAt` via
-   `tortoise_write_tool(name="update_entity")(id=<decision_id>, props={"endedAt": <iso_utc>})`.
+   `tortoise_admin_tool(name="update_entity")(id=<decision_id>, props={"endedAt": <iso_utc>})`.
 
 ### Output contract
 
@@ -291,7 +291,7 @@ and `--decision` carries the outcome. Hosted tenants use the MCP tools above.
   node property, non-canonical + invisible to traversal. Wire edges explicitly
   (ID-based) with `tortoise_write_tool(name="link_entities")`.
 - ⛔ **Never NAND an option/criterion for bad fit** — express fit on the
-  operator with `tortoise_write_tool(name="adjust_relevance")` (truth vs relevance).
+  operator with `tortoise_admin_tool(name="adjust_relevance")` (truth vs relevance).
 - ⛔ **Never let operator resolution fall back to stub nodes** — every edge
   source/target must be a real created id.
 - ⛔ **Don't store decisions as first-class Points** — the decision dimension is

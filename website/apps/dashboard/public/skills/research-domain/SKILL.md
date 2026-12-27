@@ -79,7 +79,7 @@ claim:
      (meta-analysis / primary direct observation), `T1` (peer-reviewed),
      `T2` (expert), `T3` (anecdotal), `T4` (unverified).
 2. **File the claim with its provenance in one write:**
-   `tortoise_write_tool(name="create_entity", arguments={"type": "point", name=<the claim>, props={"pointKind": "statement", "extractedFrom": <source_url>})`.
+   `tortoise_admin_tool(name="create_entity", arguments={"type": "point", name=<the claim>, props={"pointKind": "statement", "extractedFrom": <source_url>})`.
    `extractedFrom` is a `props` field that creates or links the `:Source` and
    writes the `extractedFrom` edge automatically. ⛔ Calling
    `tortoise_write_tool(name="link_entities")(relation="extractedFrom", ...)` is REFUSED.
@@ -191,7 +191,7 @@ Contradictions found: <n> (see analyse-for-contradictions)
   a claim into an isolated island produces no load, so the next UC2 pass sees
   nothing — the loop silently stops learning.
 - ⛔ **Never NAND a claim for weak relevance.** Express relevance as a relevance
-  modifier on the link via `tortoise_write_tool(name="adjust_relevance")`
+  modifier on the link via `tortoise_admin_tool(name="adjust_relevance")`
   (`charge="decrease"|"increase"`,
   `magnitude="slight"|"moderate"|"strong"|"decisive"`; `charge="increase"` does
   not take `"decisive"`, and omitting a modifier leaves the link weight
