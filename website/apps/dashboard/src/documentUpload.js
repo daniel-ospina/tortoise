@@ -161,7 +161,10 @@ export function summarizeUploadResult(result) {
     failedSections: Array.isArray(body.failed_sections)
       ? body.failed_sections.map((entry) => String(entry))
       : [],
-    warnings: Array.isArray(body.warnings) ? body.warnings.map((entry) => String(entry)) : [],
+    warnings: [
+      ...(Array.isArray(body.warnings) ? body.warnings : []),
+      ...(Array.isArray(body.document?.warnings) ? body.document.warnings : []),
+    ].map((entry) => String(entry)),
     budgetExhausted: Boolean(body.budget_exhausted),
     budgetUnmeasured: Boolean(body.budget_unmeasured),
     redactions: Number(body.capture_redactions || 0),

@@ -455,6 +455,30 @@ def test_rest_upload_door_files_the_document_and_returns_named_refusals(rest_cli
     assert smuggled.json()["detail"]["error_code"] == "INVALID_DOCUMENT_BODY"
 
 
+def test_upload_admission_bound_returns_429_when_the_org_has_an_active_job(rest_client, monkeypatch):
+    tc = rest_client
+    monkeypatch.setattr(ha, "_DOCUMENT_UPLOAD_MAX_ACTIVE_PER_ORG", 1)
+    ha._DOCUMENT_UPLOAD_JOBS["active-test-job"] = {
+        "job_id": "active-test-job", "org_id": TEAM, "graph_id": GRAPH_ID,
+        "status": "started", "created_at": time.monotonic(),
+    }
+    try:
+        res = tc.post(
+            f"/v1/graphs/{GRAPH_ID}/documents",
+            json={"filename": "meeting.vtt", "content_base64": _b64(VTT)},
+        )
+        assert res.status_code == 429, res.text
+        assert res.json()["detail"]["error_code"] == "DOCUMENT_UPLOAD_BUSY"
+    finally:
+        ha._DOCUMENT_UPLOAD_JOBS.pop("active-test-job", None)
+
+
+def test_document_upload_post_is_exempt_from_the_transport_wait_bound():
+    assert any(pattern.search("/v1/graphs/g_123/documents")
+               for pattern in ha._TRANSPORT_WAIT_BOUND_EXEMPT_RE), (
+        "document upload POST must carry its own long-route exemption")
+
+
 def test_upload_still_returns_its_receipt_when_metering_audit_fails(rest_client, monkeypatch):
     tc = rest_client
 

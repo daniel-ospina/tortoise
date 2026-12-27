@@ -97,6 +97,11 @@ test('#17486: uploadDocument posts base64 JSON and reports progress', async () =
   const summary = summarizeUploadResult(result)
   assert.deepEqual(summary.pointIds, ['p1', 'p2'])
   assert.equal(summary.format, 'vtt')
+  const warned = summarizeUploadResult({
+    status: 'extracted', points: 1,
+    document: { format: 'pdf', warnings: ['ocr_pages:1', 'unreadable_pages:2'] },
+  })
+  assert.deepEqual(warned.warnings, ['ocr_pages:1', 'unreadable_pages:2'])
 })
 
 test('#17486: uploadDocument polls a 202 job until completed', async () => {

@@ -44910,98 +44910,108 @@ async def ingest_document_upload(
             headers={"Retry-After": "10"},
         )
 
-    cap, cap_detail = _document_upload_wire_cap()
-    raw = await _read_capped_body(request, cap, cap_detail)
-    try:
-        body = DocumentIngestRequest.model_validate(_json.loads(raw or b"{}"))
-    except ValidationError as exc:
-        fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
-                         if err.get("loc")})
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error_code": "INVALID_DOCUMENT_BODY",
-                "message": (f"the document upload body is not valid "
-                            f"({', '.join(fields) or 'body'})"),
-                "fix": ("send {\"filename\": \"report.pdf\", "
-                        "\"content_base64\": \"<base64>\", \"title\": …, "
-                        "\"source_kind\": …, \"source_date\": …} — the graph "
-                        "is the URL path and the tenant is the credential"),
-            }) from None
-    except ValueError:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error_code": "INVALID_DOCUMENT_BODY",
-                "message": "the document upload body is not valid JSON",
-                "fix": "send a JSON object with filename and content_base64",
-            }) from None
-
-    real_id, namespace = await _resolve_ingest_target(org_id, graph_id, org)
-    target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
-    sdk = await _data_sdk_offloaded(target_org)
-    await _check_org_limit_off_loop(org, "points", sdk=sdk)
-
-    def _write() -> dict:
-        return sdk.ingest_knowledge(
-            content_base64=body.content_base64,
-            filename=body.filename,
-            title=body.title,
-            source_url=body.source_url,
-            source_kind=body.source_kind,
-            date=body.source_date,
-            domain=body.domain,
-        )
-
     import secrets as _secrets
     from urllib.parse import quote as _quote
-    _prune_document_upload_jobs()
+    # Reserve the slot SYNCHRONOUSLY before the first await: otherwise N
+    # concurrent uploads all pass the capacity check and queue unbounded large
+    # base64 bodies on the shared box.
     job_id = _secrets.token_hex(16)
     job = {
         "job_id": job_id,
         "org_id": org_id,
-        "graph_id": real_id,
-        "namespace": namespace,
+        "graph_id": None,
+        "namespace": None,
         "status": "started",
+        "reserved": True,
         "created_at": time.monotonic(),
     }
     _DOCUMENT_UPLOAD_JOBS[job_id] = job
-    task = asyncio.ensure_future(_run_document_upload_job(
-        job_id, request, org, org_id, real_id, body.filename, _write))
-    job["task"] = task
-    done, _pending = await asyncio.wait(
-        {task}, timeout=_DOCUMENT_UPLOAD_SYNC_WAIT_S)
-    if not done:
-        # The background task owns the write now; the handler returns a job
-        # handle well inside the transport wait bound and the client polls.
-        return JSONResponse(status_code=202, content={
-            "job_id": job_id,
-            "status": "started",
-            "status_url": (
-                f"/v1/graphs/{graph_id}/documents/uploads/{job_id}"
-                f"?org_id={_quote(org_id, safe='')}"
-            ),
-        })
+    task = None
+    try:
+        cap, cap_detail = _document_upload_wire_cap()
+        raw = await _read_capped_body(request, cap, cap_detail)
+        try:
+            body = DocumentIngestRequest.model_validate(_json.loads(raw or b"{}"))
+        except ValidationError as exc:
+            fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
+                             if err.get("loc")})
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error_code": "INVALID_DOCUMENT_BODY",
+                    "message": (f"the document upload body is not valid "
+                                f"({', '.join(fields) or 'body'})"),
+                    "fix": ("send {\"filename\": \"report.pdf\", "
+                            "\"content_base64\": \"<base64>\", \"title\": …, "
+                            "\"source_kind\": …, \"source_date\": …} — the graph "
+                            "is the URL path and the tenant is the credential"),
+                }) from None
+        except ValueError:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error_code": "INVALID_DOCUMENT_BODY",
+                    "message": "the document upload body is not valid JSON",
+                    "fix": "send a JSON object with filename and content_base64",
+                }) from None
 
-    if job.get("status") == "failed":
-        status = int(job.get("http_status") or 422)
-        detail = job.get("detail") or {
-            "error_code": "DOCUMENT_INGEST_REFUSED",
-            "message": "document ingestion failed",
-        }
+        real_id, namespace = await _resolve_ingest_target(org_id, graph_id, org)
+        job.update(graph_id=real_id, namespace=namespace, reserved=False)
+        target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+        sdk = await _data_sdk_offloaded(target_org)
+        await _check_org_limit_off_loop(org, "points", sdk=sdk)
+
+        def _write() -> dict:
+            return sdk.ingest_knowledge(
+                content_base64=body.content_base64,
+                filename=body.filename,
+                title=body.title,
+                source_url=body.source_url,
+                source_kind=body.source_kind,
+                date=body.source_date,
+                domain=body.domain,
+            )
+
+        task = asyncio.ensure_future(_run_document_upload_job(
+            job_id, request, org, org_id, real_id, body.filename, _write))
+        job["task"] = task
+        done, _pending = await asyncio.wait(
+            {task}, timeout=_DOCUMENT_UPLOAD_SYNC_WAIT_S)
+        if not done:
+            # The background task owns the write now; the handler returns a job
+            # handle and the client polls the status route.
+            return JSONResponse(status_code=202, content={
+                "job_id": job_id,
+                "status": "started",
+                "status_url": (
+                    f"/v1/graphs/{graph_id}/documents/uploads/{job_id}"
+                    f"?org_id={_quote(org_id, safe='')}"
+                ),
+            })
+
+        if job.get("status") == "failed":
+            status = int(job.get("http_status") or 422)
+            detail = job.get("detail") or {
+                "error_code": "DOCUMENT_INGEST_REFUSED",
+                "message": "document ingestion failed",
+            }
+            _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+            raise HTTPException(status_code=status, detail=detail)
+        if job.get("status") != "completed":
+            _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+            raise HTTPException(
+                status_code=500,
+                detail={"error_code": "DOCUMENT_INGEST_FAILED",
+                        "message": "document ingestion did not report a result"},
+            )
+        result = job.get("result") or {}
         _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
-        raise HTTPException(status_code=status, detail=detail)
-    if job.get("status") != "completed":
-        _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
-        raise HTTPException(
-            status_code=500,
-            detail={"error_code": "DOCUMENT_INGEST_FAILED",
-                    "message": "document ingestion did not report a result"},
-        )
-    result = job.get("result") or {}
-    _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
-    return {**result, "target_graph_id": real_id,
-            "target_namespace": namespace}
+        return {**result, "target_graph_id": real_id,
+                "target_namespace": namespace}
+    except BaseException:
+        if task is None:
+            _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+        raise
 
 
 @app.get("/v1/graphs/{graph_id}/documents/uploads/{job_id}")
