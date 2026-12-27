@@ -554,6 +554,12 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
                 "value_type": "string",
                 "canonical_property": "owner",
             },
+            {
+                "field_id": "fld_title",
+                "label": "Job Title",
+                "value": "Engineer",
+                "value_type": "string",
+            },
         ]
         r1 = canonical_schema.apply_canonical_sync(
             sdk,
@@ -588,6 +594,12 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
                 "value_type": "string",
                 "canonical_property": "owner",
             },
+            {
+                "field_id": "fld_title",
+                "label": "Title",  # renamed without an explicit canonical_property
+                "value": "Senior Engineer",
+                "value_type": "string",
+            },
         ]
         r2 = canonical_schema.apply_canonical_sync(
             sdk,
@@ -607,11 +619,66 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
         assert official2["stage"] == "Proposal"
         assert official2["owner"] == "bob"
         assert official2["amount"] == "$50k ARR"
+        # A label-only rename without an explicit canonical_property keeps the
+        # original bound key — no duplicated stale state/authority entry.
+        assert official2["Job Title"] == "Senior Engineer"
+        assert "Title" not in official2
         schema2 = json.loads(props2["canonicalFieldSchema"])
         assert schema2["fld_stage"]["label"] == "Sales Stage"
         assert schema2["fld_stage"]["status"] == "active"
         assert schema2["fld_amount"]["status"] == "dropped"
         assert schema2["fld_stage"]["canonicalProperty"] == "stage"
+        assert schema2["fld_title"]["canonicalProperty"] == "Job Title"
+        authority2 = json.loads(props2["propertyAuthority"])
+        assert authority2["Job Title"]["fieldId"] == "fld_title"
+        assert "Title" not in authority2
+
+        # A type change discards the violating value even when the connector
+        # also supplies official_state; remaining fields still sync.
+        typed = canonical_schema.reconcile_canonical_sync(
+            {
+                "canonicalFieldSchema": json.dumps({
+                    "fld_amt": {
+                        "label": "Amount",
+                        "type": "string",
+                        "canonicalProperty": "amount",
+                        "status": "active",
+                    },
+                    "fld_note": {
+                        "label": "Note",
+                        "type": "string",
+                        "canonicalProperty": "note",
+                        "status": "active",
+                    },
+                }),
+                "officialState": json.dumps({"amount": "old", "note": "n1"}),
+            },
+            [
+                {
+                    "field_id": "fld_amt",
+                    "label": "Amount",
+                    "value": 999,
+                    "value_type": "number",
+                    "canonical_property": "amount",
+                },
+                {
+                    "field_id": "fld_note",
+                    "label": "Note",
+                    "value": "n2",
+                    "value_type": "string",
+                    "canonical_property": "note",
+                },
+            ],
+            system="CRM",
+            external_id="SCHEMA-2",
+            synced_at=_days_ago(0.5),
+            official_state={"amount": 999, "note": "n2"},
+        )
+        assert any(ev["kind"] == "field_type_changed" for ev in typed["events"])
+        assert typed["official_state"]["amount"] == "old"
+        assert typed["official_state"]["note"] == "n2"
+        assert "amount" not in typed["synced_properties"]
+        assert typed["synced_properties"]["note"] == "n2"
 
         # Drift Health Cards surface on the drift read route.
         route = client.get("/v1/sense-making/drift")

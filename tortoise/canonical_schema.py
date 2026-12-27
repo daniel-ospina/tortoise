@@ -240,6 +240,8 @@ def reconcile_canonical_sync(
     }
     merged_official: dict[str, Any] = dict(previous_official)
     synced_properties: dict[str, Any] = {}
+    resolved_props: dict[str, str] = {}
+    discarded_props: set[str] = set()
     events: list[dict[str, Any]] = []
 
     # Dropped fields: present in schema but absent from this partial sync.
@@ -264,14 +266,15 @@ def reconcile_canonical_sync(
     for field_id, fld in incoming.items():
         prior_meta = schema.get(field_id)
         # An immutable field ID binds to its canonical property across display
-        # label renames: keep the prior canonical property when the field is
-        # already bound (D4 Option F).
+        # label renames: the prior binding wins when the field ID already
+        # exists (D4 Option F), so a renamed label cannot fork the state key.
         prop = str(
-            fld.canonical_property
-            or (prior_meta or {}).get("canonicalProperty")
+            (prior_meta or {}).get("canonicalProperty")
+            or fld.canonical_property
             or fld.label
             or field_id
         )
+        resolved_props[field_id] = prop
         if prior_meta is None:
             schema[field_id] = {
                 "label": fld.label,
@@ -331,17 +334,30 @@ def reconcile_canonical_sync(
             ev["kind"] == "field_type_changed" and ev["field_id"] == field_id
             for ev in events
         ):
+            discarded_props.add(prop)
             continue
         merged_official[prop] = fld.value
         synced_properties[prop] = fld.value
 
     if official_state is not None:
         # Explicitly supplied official state (from the connector) merges on top,
-        # while preserving prior values for dropped fields.
+        # while preserving prior values for dropped fields and discarding any
+        # value whose field type changed in this sync.
         for key, value in official_state.items():
+            if key in discarded_props:
+                continue
             merged_official[key] = value
 
-    incoming_authority = build_property_authority(system, fields)
+    incoming_authority: dict[str, dict[str, Any]] = {}
+    for field_id, fld in incoming.items():
+        prop = resolved_props[field_id]
+        incoming_authority[prop] = {
+            "authority": str(system or "").strip(),
+            "system": str(system or "").strip(),
+            "fieldId": field_id,
+            "label": fld.label,
+            "type": fld.value_type,
+        }
     merged_authority = merge_property_authority(
         prev.get("propertyAuthority"), incoming_authority
     )

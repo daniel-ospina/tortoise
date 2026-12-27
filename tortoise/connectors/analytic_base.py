@@ -2204,7 +2204,6 @@ def canonical_sync_fields(
             if not entry.get("field_id"):
                 prop = entry.get("canonical_property") or entry.get("label") or "field"
                 entry["field_id"] = f"{str(system).strip().lower()}.{prop}"
-            entry.setdefault("canonical_property", entry.get("label"))
             out.append(entry)
         return out
     for key, value in (official_state or {}).items():
