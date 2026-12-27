@@ -68,7 +68,7 @@ claim:
 
 1. **Register the source with its canonical `sourceKind` and credibility tier**
    (if it is not already in `tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})`):
-   `tortoise_write_tool(name="register_source")(url=<source_url>, sourceKind=<kind>, tier=<tier>)`.
+   `tortoise_write_tool(name="register_source", arguments={"url": <source_url>, "sourceKind": <kind>, "tier": <tier>})`.
    - **`sourceKind`** describes what kind of source it is: `document`,
      `conversation`, `agentSession`, `github_issue`, `github_pr`,
      `slack_message`, `linear_card`, `linear_cycle`, `meeting_transcript`,
@@ -79,13 +79,13 @@ claim:
      (meta-analysis / primary direct observation), `T1` (peer-reviewed),
      `T2` (expert), `T3` (anecdotal), `T4` (unverified).
 2. **File the claim with its provenance in one write:**
-   `tortoise_admin_tool(name="create_entity", arguments={"type": "point", name=<the claim>, props={"pointKind": "statement", "extractedFrom": <source_url>})`.
+   `tortoise_admin_tool(name="create_entity", arguments={"type": "point", "name": <the claim>, "props": {"pointKind": "statement", "extractedFrom": <source_url>}})`.
    `extractedFrom` is a `props` field that creates or links the `:Source` and
    writes the `extractedFrom` edge automatically. ⛔ Calling
-   `tortoise_write_tool(name="link_entities")(relation="extractedFrom", ...)` is REFUSED.
+   `tortoise_write_tool(name="link_entities", arguments={"relation": "extractedFrom", ...})` is REFUSED.
 3. **Connect the claim to claims in this round:** wire supporting, conflicting,
    or prerequisite links with
-   `tortoise_write_tool(name="link_entities")(relation="IMPL"|"NAND"|"coherence", from_id=<src>, target_ids=[<targets>], operator=True)`.
+   `tortoise_write_tool(name="link_entities", arguments={"relation": "IMPL"|"NAND"|"coherence", "from_id": <src>, "target_ids": [<targets>], "operator": True})`.
 4. **Connect it to what the graph already holds:** this is the half that turns a
    filing pass into real memory. Call
    `tortoise_explore(node_id_or_query="<domain label>", include_content=True)`

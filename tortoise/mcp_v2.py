@@ -275,10 +275,35 @@ def tortoise_search(query: str | None = None,
     has_query = query is not None and str(query).strip() != ""
     need_filter = bool(contested_only or (min_confidence and min_confidence > 0))
 
+    def _mode_call(q):
+        return _call(
+            sdk.search_knowledge, q, mode=mode, kind=kind, tag=tag,
+            entity_type=entity_type, limit=limit, offset=offset,
+            include_retracted=include_retracted, scope=scope,
+            min_confidence=min_confidence, order_by=sort_val,
+            threshold=threshold, relationship_filter=relationship_filter,
+            traversal_path=traversal_path, agent=agent, topics=topics,
+            after=after, before=before, title=title, body=body, repo=repo,
+        )
+
+    if not has_query and mode not in (None, "hybrid"):
+        res = _mode_call(None)
+        return _clean_search_rows(res, contested_only=contested_only,
+                                  min_confidence=min_confidence)
+
     def _paged_reply(rows_in, envelope, *, clean_now=True):
         cleaned = (_filter_clean_rows(rows_in, contested_only=contested_only,
                                       min_confidence=min_confidence)
                    if clean_now else rows_in)
+        if sort_val == "confidence":
+            cleaned = sorted(
+                cleaned,
+                key=lambda r: (isinstance(r, dict)
+                               and r.get("confidence_percent") is not None,
+                               r.get("confidence_percent") if isinstance(r, dict)
+                               and isinstance(r.get("confidence_percent"), (int, float))
+                               else -1),
+                reverse=True)
         page = cleaned[offset: offset + limit]
         out = _strip_payload(envelope) if isinstance(envelope, dict) else {}
         if "results" in out or "result" not in out:
@@ -365,14 +390,14 @@ def tortoise_search(query: str | None = None,
                 rows, env = _scan_query("history")
                 return _paged_reply(rows, env)
             if entity_type == "point" and (kind or scope is None or scope == "current"):
-                if need_filter:
-                    def _fetch_claims(klimit, koff):
-                        return _call(
-                            sdk._list_knowledge, "claim", point_kind=kind,
-                            limit=klimit, offset=koff,
-                            include_retracted=(include_retracted or scope == "all"),
-                        )
-                    rows, env = _scan_browse(_fetch_claims)
+                if need_filter or sort_val != "relevance":
+                    res = _call(
+                        sdk._list_knowledge, "claim", point_kind=kind,
+                        limit=min(2000, max(offset + limit, limit * 4, 200)),
+                        offset=0,
+                        include_retracted=(include_retracted or scope == "all"),
+                    )
+                    rows, env = _rows_of(res)
                     return _paged_reply(rows, env)
                 res = _call(
                     sdk._list_knowledge, "claim", point_kind=kind,
@@ -649,13 +674,24 @@ _INGEST_JOB_TTL_S = 3600.0
 _INGEST_JOB_MAX = 200
 
 
-def _job_owner() -> tuple[str | None, str | None]:
-    """Tenant identity for an async ingest job (org + graph), from request scope."""
+def _job_owner():
+    """Caller identity for an async ingest job (tenant, key, actor, visibility)."""
     try:
-        from tortoise.mcp_auth import _current_graph_id, _current_org_id
-        return (_current_org_id.get(), _current_graph_id.get())
+        from tortoise.ep_visibility import resolve_visible_ids
+        from tortoise.mcp_auth import (
+            _current_graph_id,
+            _current_key_id,
+            _current_org_id,
+        )
+        from tortoise.sdk import _current_actor_user_id
+        vis = resolve_visible_ids()
+        return (
+            _current_org_id.get(), _current_graph_id.get(),
+            _current_key_id.get(), _current_actor_user_id.get(),
+            vis,
+        )
     except Exception:
-        return (None, None)
+        return (None, None, None, None, None)
 
 
 def _job_view(job: dict) -> dict:
@@ -1587,6 +1623,12 @@ CORE_PARAMETERS: dict[str, dict] = {
         "entity_id": _s("Entity id for kind='topic'."),
         "tag": _s("Tag/Topic Concept name for mode='tag'."),
         "mode": _enum("Search arm.", ("hybrid", "full_text", "tag", "sessions", "entry_points", "issue_insight"), default="hybrid"),
+        "topics": _arr("Session topic filters (mode='sessions')."),
+        "after": _s("Sessions after instant (mode='sessions')."),
+        "before": _s("Sessions before instant (mode='sessions')."),
+        "title": _s("Issue title (mode='issue_insight')."),
+        "body": _s("Issue body (mode='issue_insight')."),
+        "repo": _s("Repository (mode='issue_insight')."),
         "graph": GRAPH_PROP,
     }),
     "tortoise_get": _schema({

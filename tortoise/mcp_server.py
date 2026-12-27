@@ -2137,12 +2137,7 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # #9762: a graph-bearing dispatch is created from `_scoped_dispatch`,
         # so the resolution rides the task that owns the scope. A call that
         # named no graph dispatches directly — the fast path pays nothing.
-        _discovery_no_plan = (
-            name == "tortoise_list_graphs"
-            or (name == "tortoise_graph_overview"
-                and isinstance(arguments, dict)
-                and arguments.get("section") == "graphs")
-        )
+        _discovery_no_plan = _is_graphs_discovery_call(name, arguments)
         _needs_scope_plan = (
             graph_ref is not None
             or (not _discovery_no_plan
@@ -2299,6 +2294,19 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     return _wait_bound_refusal_result(name, arguments, stages=wire_stages)
 
 
+def _is_graphs_discovery_call(name: str, arguments: Any) -> bool:
+    if name == "tortoise_list_graphs":
+        return True
+    if not isinstance(arguments, dict):
+        return False
+    if name in ("tortoise_graph_overview", "graph_overview"):
+        return arguments.get("section") == "graphs"
+    if name == "tortoise_read_tool" and arguments.get("name") == "graph_overview":
+        inner = arguments.get("arguments")
+        return isinstance(inner, dict) and inner.get("section") == "graphs"
+    return False
+
+
 def _enforce_mcp_tool_scope(name: str) -> None:
     """C5 #2114 (D-C5-3, MCP half): pre-filter scope gate at the tool-call
     boundary — the single dispatch point every tenant tool call crosses.
@@ -2345,17 +2353,7 @@ def _enforce_mcp_tool_scope(name: str) -> None:
                     description=_d.description, risk=_d.risk,
                     http_policy=True, sdk_method="")
     _args = _CURRENT_TOOL_ARGS.get()
-    _section = None
-    if isinstance(_args, dict):
-        if name in ("tortoise_graph_overview", "graph_overview"):
-            _section = _args.get("section")
-        elif name == "tortoise_read_tool" and _args.get("name") == "graph_overview":
-            _inner = _args.get("arguments")
-            if isinstance(_inner, dict):
-                _section = _inner.get("section")
-    _is_graphs_discovery = (
-        name == "tortoise_list_graphs" or _section == "graphs"
-    )
+    _is_graphs_discovery = _is_graphs_discovery_call(name, _args)
     if scopes is None or legacy:
         if entry is not None:
             if entry.writes and policy.write_mode == "none":
@@ -5829,7 +5827,16 @@ def _arguments_carry_idempotency_key(name: str, arguments) -> bool:
     """
     if not isinstance(arguments, dict):
         return False
-    value = arguments.get("idempotency_key")
+    effective_name = name
+    effective_args = arguments
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner_name = arguments.get("name")
+        inner_args = arguments.get("arguments")
+        if isinstance(inner_name, str):
+            effective_name = inner_name
+        if isinstance(inner_args, dict):
+            effective_args = inner_args
+    value = effective_args.get("idempotency_key")
     if not isinstance(value, str) or not value.strip():
         return False
     try:
@@ -5839,7 +5846,13 @@ def _arguments_carry_idempotency_key(name: str, arguments) -> bool:
         # An invalid/oversized key is refused by the handler before any write,
         # so the call is not a keyed write whose repeat is replay-safe.
         return False
-    fn = globals().get(name)
+    fn = globals().get(effective_name)
+    if fn is None:
+        from tortoise.mcp_v2 import DEFERRED_TOOLS as _V2_DEF
+        _spec = _V2_DEF.get(effective_name)
+        if _spec is None and effective_name.startswith("tortoise_"):
+            _spec = _V2_DEF.get(effective_name[len("tortoise_"):])
+        fn = _spec.handler if _spec is not None else None
     if fn is None:
         return False
     try:
@@ -15534,6 +15547,12 @@ def _deferred_tool(name: str):
         annotations=annotations_for_risk(spec.risk, None),
     )
     tool = tool.model_copy(update={"parameters": spec.parameters})
+    cls = globals().get(
+        "_WriteLaneFunctionTool"
+        if spec.risk in ("write", "destructive", "admin")
+        else "_ReadLaneFunctionTool")
+    if cls is not None:
+        tool.__class__ = cls
     _DEFERRED_TOOL_CACHE[name] = tool
     return tool
 
@@ -16762,43 +16781,23 @@ async def _dispatch_with_ui_enrichment_inner(
 # dedicated `tortoise-write` daemon pool isolates MCP writes from anyio limiter
 # and default-executor saturation without modifying any `@mcp.tool` AST/schema.
 _MCP_INTERACTIVE_WRITE_TOOLS: frozenset[str] = frozenset({
-    "tortoise_adjust_relationship",
-    "tortoise_approve_merge",
-    "tortoise_check_confidence",
-    "tortoise_choices",
-    "tortoise_create_entity",
-    "tortoise_delete_knowledge",
-    "tortoise_graph_set_recording",
-    "tortoise_ingest_knowledge",
-    "tortoise_link_entities",
-    "tortoise_manage_source_trust",
-    "tortoise_record_decision",
-    "tortoise_register_source",
-    "tortoise_review_link_candidates",
-    "tortoise_supersede_knowledge",
-    "tortoise_update_knowledge",
-    "tortoise_write_question",
+    "tortoise_ingest", "tortoise_write_tool", "tortoise_admin_tool",
+    "create_entity", "link_entities", "link_evidence", "link_provenance",
+    "annotate_evidence", "update_entity", "retract_entity", "supersede_entity",
+    "delete_entity", "manage_choices", "adjust_relevance", "conclude_decision",
+    "register_source", "capture_session", "configure_workspace_source",
+    "set_source_trust",
 })
 
 # #16154: Dedicated interactive read-lane bulkhead for sync MCP read tools so
 # slow capture/mining/other calls sharing anyio's default 40-thread limiter
 # cannot starve interactive reads into 504 Gateway Timeouts.
 _MCP_INTERACTIVE_READ_TOOLS: frozenset[str] = frozenset({
-    "tortoise_search",
-    "tortoise_get",
-    "tortoise_explore",
-    "tortoise_discover_tools",
-    "tortoise_read_tool",
-    "tortoise_write_tool",
-    "tortoise_admin_tool",
-    "tortoise_check_connection",
-    "tortoise_explore_connections",
-    "tortoise_get_entity",
-    "tortoise_graph_overview",
-    "tortoise_list_knowledge",
-    "tortoise_poll_events",
-    "tortoise_rank_options",
-    "tortoise_search_knowledge",
+    "tortoise_search", "tortoise_get", "tortoise_explore",
+    "tortoise_discover_tools", "tortoise_read_tool",
+    "graph_overview", "show_goal_map", "list_workspace_sources",
+    "check_connection", "check_ingest_status", "rank_options",
+    "find_knowledge_gaps", "get_at_date", "belief_timeline",
 })
 
 
@@ -17058,6 +17057,8 @@ def _install_mcp_write_lane_bulkhead() -> None:
             except PydanticValidationError as e:
                 raise _ToolBodyError(str(e)) from e
 
+    globals()["_WriteLaneFunctionTool"] = _WriteLaneFunctionTool
+    globals()["_ReadLaneFunctionTool"] = _ReadLaneFunctionTool
     provider = getattr(mcp, "_local_provider", None)
     components = getattr(provider, "_components", None)
     if not isinstance(components, dict):
