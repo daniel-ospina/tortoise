@@ -16775,11 +16775,12 @@ def _drop_vector_props(
     """
     if not isinstance(row, dict):
         return row
-    from .ep_visibility import internal_ep_props_to_strip
+    from .ep_visibility import internal_ep_props_to_strip, strip_raw_source_fields
     _drop_keys = _ROW_VECTOR_PROPS + tuple(internal_ep_props_to_strip(visible_ids))
-    if not any(k in row for k in _drop_keys):
-        return row
-    return {k: v for k, v in row.items() if k not in _drop_keys}
+    cleaned = row
+    if any(k in row for k in _drop_keys):
+        cleaned = {k: v for k, v in row.items() if k not in _drop_keys}
+    return strip_raw_source_fields(cleaned)
 
 
 #: `read_ledger.ENTITY_TYPE_TO_LABEL` mirrored for the two aliases that are not
@@ -32447,6 +32448,9 @@ class TortoiseSDK:
         url-keyed ``:Source`` used to return ``False`` here (the node was never
         found) while the read path resolved it.
         """
+        from .ep_visibility import require_action
+
+        require_action("can_delete")
         resolved = self._get_proj()._resolve_entity(
             id, by_id=True, by_eventId=True, by_url=True)
         if not resolved:
@@ -33545,6 +33549,9 @@ class TortoiseSDK:
         Source deletes are node-exact and do **not** cascade to extracted Points;
         select those Points explicitly with ``ids``, ``tag``, or ``batch_id``.
         """
+        from .ep_visibility import require_action
+
+        require_action("can_delete")
         filters = {
             "ids": ids,
             "source_url": source_url,
@@ -35232,6 +35239,9 @@ class TortoiseSDK:
         A no-op id still returns ``False``; ``True`` still means the node was
         destroyed (or was already absent when the statement ran).
         """
+        from .ep_visibility import require_action
+
+        require_action("can_delete")
         proj = self._get_proj()
         exists = proj.g.query(
             "MATCH (n:Point {id:$id}) RETURN count(n) > 0",
@@ -38590,6 +38600,9 @@ class TortoiseSDK:
         instant instead of losing it. ``updatedAt`` keeps its own meaning: the
         graph's clock for when it LEARNED of the retraction.
         """
+        from .ep_visibility import require_action
+
+        require_action("can_delete")
         from datetime import datetime, timezone
         proj = self._get_proj()
         # P1 (code-review): validate FIRST, then emit, then mutate — the emit
@@ -74363,6 +74376,9 @@ class TortoiseSDK:
         ⚠️ This makes the ``purge=True`` half of row 32 a KNOWN, REPORTED GAP rather than
         a silent one; the recoverable half — the documented default — is delivered.
         """
+        from .ep_visibility import require_action
+
+        require_action("can_delete")
         if purge:
             raise ValueError(
                 "delete_memory_graph(purge=True) is not available from the SDK: "
@@ -75171,8 +75187,10 @@ class TortoiseSDK:
         lane's audit is the REST surface's ``_async_audit``, and the zero-registry-write
         cutover contract (#765) forbids one here.
         """
+        from .ep_visibility import require_action
         from .exceptions import ControlPlaneError
 
+        require_action("can_delete")
         org_id = self._tenancy_tenant("revoke_key")
         from .supabase_control import (
             api_key_by_id,
@@ -75347,6 +75365,9 @@ class TortoiseSDK:
         caller's goal (this person has no access) is already true, and turning an
         idempotent re-run into an error is how a retried removal fails after it worked.
         """
+        from .ep_visibility import require_action
+
+        require_action("can_delete")
         org_id = self._tenancy_tenant("remove_member")
         return {
             "user_id": user_id,
@@ -75578,6 +75599,10 @@ class TortoiseSDK:
     def _apikey_revoke(self, key_id: str) -> dict:
         """Revoke an API key (soft delete — sets revoked_at). Idempotent."""
         from datetime import datetime, timezone
+
+        from .ep_visibility import require_action
+
+        require_action("can_delete")
         reg = self._get_registry()
         row = _registry_api_key_row(reg, key_id)
         if row is None:
@@ -82313,6 +82338,9 @@ class TortoiseSDK:
 
     @_declares_apply_first_write_lane("_delete_entity")
     def _delete_entity(self, id_val: str) -> bool:
+        from .ep_visibility import require_action
+
+        require_action("can_delete")
         proj = self._get_proj()
         # NOTE (issue #327): deletion covers only canonical entity labels —
         # Session/APIKey/Org/Tag nodes are intentionally NOT deleted (legacy
@@ -87630,10 +87658,18 @@ class TortoiseSDK:
         if is_demo_session_id(session_id):
             return None
         from .ep_visibility import (
+            ActionDeniedError,
             is_id_visible,
+            is_raw_source_allowed,
             resolve_visible_ids,
             strip_internal_ep_props,
         )
+
+        if not is_raw_source_allowed():
+            raise ActionDeniedError(
+                "raw_read",
+                "Raw session transcript requires raw source access",
+            )
 
         _vis = resolve_visible_ids()
         if _vis is not None and len(_vis) == 0:
