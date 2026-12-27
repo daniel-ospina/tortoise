@@ -594,6 +594,188 @@ REVOKE ALL ON FUNCTION public.renew_connector_sync_job(TEXT, UUID, UUID, UUID, I
 GRANT EXECUTE ON FUNCTION public.renew_connector_sync_job(TEXT, UUID, UUID, UUID, INTEGER, timestamptz)
     TO service_role;
 
+-- ── 2c. Serialized erasure scrub for connector cursor + queue payloads ─────
+
+CREATE OR REPLACE FUNCTION public.connector_sync_scrub_jsonb(
+    p_val JSONB,
+    p_tokens TEXT[]
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_txt TEXT;
+    v_tok TEXT;
+    v_pat TEXT;
+    v_hit BOOLEAN;
+    v_out JSONB;
+    v_k TEXT;
+BEGIN
+    IF p_val IS NULL OR p_tokens IS NULL OR array_length(p_tokens, 1) IS NULL THEN
+        RETURN p_val;
+    END IF;
+    IF jsonb_typeof(p_val) = 'object' THEN
+        v_out := '{}'::jsonb;
+        FOR v_k IN SELECT jsonb_object_keys(p_val) LOOP
+            v_out := v_out || jsonb_build_object(
+                v_k, public.connector_sync_scrub_jsonb(p_val -> v_k, p_tokens));
+        END LOOP;
+        RETURN v_out;
+    END IF;
+    IF jsonb_typeof(p_val) = 'array' THEN
+        SELECT COALESCE(jsonb_agg(
+                   public.connector_sync_scrub_jsonb(elem, p_tokens)
+                   ORDER BY ord), '[]'::jsonb)
+          INTO v_out
+          FROM jsonb_array_elements(p_val) WITH ORDINALITY AS t(elem, ord);
+        RETURN v_out;
+    END IF;
+    IF jsonb_typeof(p_val) NOT IN ('string', 'number') THEN
+        RETURN p_val;
+    END IF;
+    v_txt := p_val #>> '{}';
+    v_hit := false;
+    FOREACH v_tok IN ARRAY p_tokens LOOP
+        IF v_tok IS NULL OR v_tok = '' THEN
+            CONTINUE;
+        END IF;
+        v_pat := '(^|[^A-Za-z0-9_])'
+            || regexp_replace(v_tok, '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g')
+            || '($|[^A-Za-z0-9_])';
+        IF v_txt ~ v_pat THEN
+            v_hit := true;
+            EXIT;
+        END IF;
+        IF length(v_tok) <= 200
+           AND v_tok ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'
+           AND length(v_txt) <= 200
+           AND v_txt ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'
+           AND v_txt::numeric = v_tok::numeric THEN
+            v_hit := true;
+            EXIT;
+        END IF;
+    END LOOP;
+    IF v_hit THEN
+        RETURN to_jsonb('[ERASED]'::text);
+    END IF;
+    RETURN p_val;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.connector_sync_scrub_jsonb(JSONB, TEXT[])
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.connector_sync_scrub_jsonb(JSONB, TEXT[])
+    TO service_role;
+
+CREATE OR REPLACE FUNCTION public.scrub_connector_sync_erasure(
+    p_org_id TEXT,
+    p_connector_id UUID,
+    p_tokens TEXT[]
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_conn public.connectors%ROWTYPE;
+    v_job public.connector_sync_jobs%ROWTYPE;
+    v_new JSONB;
+    v_scrubbed INTEGER := 0;
+    v_cursor_scrubbed BOOLEAN := false;
+    v_error_scrubbed BOOLEAN := false;
+BEGIN
+    SELECT * INTO v_conn
+      FROM public.connectors
+     WHERE id = p_connector_id
+       AND org_id = p_org_id
+       FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('scrubbed', 0);
+    END IF;
+    PERFORM 1
+      FROM public.connector_sync_jobs j
+     WHERE j.org_id = p_org_id
+       AND j.connector_id = p_connector_id
+     ORDER BY j.job_id
+       FOR UPDATE;
+    v_new := public.connector_sync_scrub_jsonb(
+        COALESCE(v_conn.sync_cursor, 'null'::jsonb), p_tokens);
+    IF v_new IS DISTINCT FROM COALESCE(v_conn.sync_cursor, 'null'::jsonb) THEN
+        UPDATE public.connectors
+           SET sync_cursor = CASE WHEN v_new = 'null'::jsonb THEN NULL ELSE v_new END
+         WHERE id = p_connector_id AND org_id = p_org_id;
+        v_scrubbed := v_scrubbed + 1;
+        v_cursor_scrubbed := true;
+    END IF;
+    IF v_conn.last_error IS NOT NULL THEN
+        v_new := public.connector_sync_scrub_jsonb(
+            to_jsonb(v_conn.last_error), p_tokens);
+        IF (v_new #>> '{}') IS DISTINCT FROM v_conn.last_error THEN
+            UPDATE public.connectors
+               SET last_error = v_new #>> '{}'
+             WHERE id = p_connector_id AND org_id = p_org_id;
+            v_scrubbed := v_scrubbed + 1;
+            v_error_scrubbed := true;
+        END IF;
+    END IF;
+    FOR v_job IN
+        SELECT * FROM public.connector_sync_jobs
+         WHERE org_id = p_org_id AND connector_id = p_connector_id
+         ORDER BY job_id
+    LOOP
+        IF v_job.last_error IS NOT NULL THEN
+            v_new := public.connector_sync_scrub_jsonb(
+                to_jsonb(v_job.last_error), p_tokens);
+            IF (v_new #>> '{}') IS DISTINCT FROM v_job.last_error THEN
+                UPDATE public.connector_sync_jobs
+                   SET last_error = v_new #>> '{}'
+                 WHERE job_id = v_job.job_id;
+                v_scrubbed := v_scrubbed + 1;
+            END IF;
+        END IF;
+        IF v_job.result IS NOT NULL THEN
+            v_new := public.connector_sync_scrub_jsonb(v_job.result, p_tokens);
+            IF v_new IS DISTINCT FROM v_job.result THEN
+                UPDATE public.connector_sync_jobs
+                   SET result = v_new
+                 WHERE job_id = v_job.job_id;
+                v_scrubbed := v_scrubbed + 1;
+            END IF;
+        END IF;
+        IF v_job.idempotency_key IS NOT NULL THEN
+            v_new := public.connector_sync_scrub_jsonb(
+                to_jsonb(v_job.idempotency_key), p_tokens);
+            IF (v_new #>> '{}') IS DISTINCT FROM v_job.idempotency_key THEN
+                UPDATE public.connector_sync_jobs
+                   SET idempotency_key = NULL
+                 WHERE job_id = v_job.job_id;
+                v_scrubbed := v_scrubbed + 1;
+            END IF;
+        END IF;
+    END LOOP;
+    DELETE FROM public.connector_sync_idempotency_keys k
+     WHERE k.org_id = p_org_id
+       AND k.connector_id = p_connector_id
+       AND (public.connector_sync_scrub_jsonb(
+               to_jsonb(k.idempotency_key), p_tokens) #>> '{}')
+           IS DISTINCT FROM k.idempotency_key;
+    IF FOUND THEN
+        v_scrubbed := v_scrubbed + 1;
+    END IF;
+    RETURN jsonb_build_object(
+        'scrubbed', v_scrubbed,
+        'cursor_scrubbed', v_cursor_scrubbed,
+        'error_scrubbed', v_error_scrubbed);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.scrub_connector_sync_erasure(TEXT, UUID, TEXT[])
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.scrub_connector_sync_erasure(TEXT, UUID, TEXT[])
+    TO service_role;
+
 -- ── 3. Atomic completion: cursor advance + job done ─────────────────────────
 
 CREATE OR REPLACE FUNCTION public.complete_connector_sync_job(
@@ -627,7 +809,8 @@ BEGIN
     SELECT * INTO v_conn
       FROM public.connectors
      WHERE id = p_connector_id
-       AND org_id = p_org_id;
+       AND org_id = p_org_id
+       FOR UPDATE;
     IF FOUND THEN
         v_logical_key := COALESCE(
             NULLIF(btrim(v_conn.logical_source_key), ''),
@@ -895,6 +1078,12 @@ BEGIN
         RETURN jsonb_build_object('failed', false, 'reason', 'invalid_retry_delay');
     END IF;
 
+    PERFORM 1
+      FROM public.connectors
+     WHERE id = p_connector_id
+       AND org_id = p_org_id
+       FOR UPDATE;
+
     SELECT * INTO v_job
       FROM public.connector_sync_jobs
      WHERE job_id = p_job_id
@@ -1157,7 +1346,7 @@ DECLARE
     v_deleted INTEGER := 0;
 BEGIN
     DELETE FROM public.connector_sync_jobs
-     WHERE status IN ('done', 'dead_letter', 'cancelled')
+     WHERE status IN ('done', 'cancelled')
        AND COALESCE(finished_at, updated_at) < p_before
        AND (p_org_id IS NULL OR org_id = p_org_id);
     GET DIAGNOSTICS v_deleted = ROW_COUNT;

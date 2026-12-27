@@ -3756,6 +3756,15 @@ def erase_customer_pii(
 
     # ── surface 4: connector sync_cursor and last_error buffers (CAS retry) ─
     if connector_id:
+        scrub_receipt = sc.scrub_connector_sync_erasure(
+            cp, org_id=org_id, connector_id=connector_id,
+            tokens=sorted(t for t in tokens if t))
+        report.cursor_scrubbed = (
+            report.cursor_scrubbed
+            or bool(scrub_receipt.get("cursor_scrubbed")))
+        report.error_scrubbed = (
+            report.error_scrubbed
+            or bool(scrub_receipt.get("error_scrubbed")))
         for _attempt in range(3):
             latest_conn = sc.connector_by_id(cp, org_id, connector_id)
             if latest_conn is None:

@@ -4119,6 +4119,14 @@ def connector_sync_prune_jobs(cp, *, before: str,
     return _connector_sync_rpc(cp, "prune_connector_sync_jobs", body)
 
 
+def scrub_connector_sync_erasure(cp, *, org_id: str, connector_id: str,
+                                 tokens: list[str]) -> dict:
+    return _connector_sync_rpc(
+        cp, "scrub_connector_sync_erasure",
+        {"p_org_id": org_id, "p_connector_id": connector_id,
+         "p_tokens": list(tokens)})
+
+
 # ── Analytic-feed staging (migration 20261217020000, #16575) ───────────────
 #
 # Shared Postgres staging bridge for provider-neutral analytic feeds. Strictly

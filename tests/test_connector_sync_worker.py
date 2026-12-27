@@ -1819,10 +1819,18 @@ def test_prune_terminal_jobs_removes_old_done_rows() -> None:
     worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
     out = worker.run_one(T0)
     assert out is not None and out.status == "done"
+    dead = dict(_job_rows(cp)[0])
+    dead.update({
+        "job_id": "dead-parked", "status": "dead_letter",
+        "finished_at": T0.isoformat(), "updated_at": T0.isoformat(),
+    })
+    _job_rows(cp).append(dead)
     future = T0 + timedelta(days=8)
     pruned = worker.prune_terminal_jobs(future)
     assert pruned["deleted"] == 1
-    assert _job_rows(cp) == []
+    remaining = _job_rows(cp)
+    assert len(remaining) == 1
+    assert remaining[0]["job_id"] == "dead-parked"
 
 
 def test_cursor_embedding_erased_numeric_suffix_dead_letters() -> None:

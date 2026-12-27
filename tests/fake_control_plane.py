@@ -24,6 +24,7 @@ mirroring the SQL semantics the real functions execute
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import itertools
@@ -1444,6 +1445,115 @@ class FakeControlPlane:
             self.tables["connector_sync_admitted_points"] = kept
             return {"cleared": cleared}
 
+        if fn == "scrub_connector_sync_erasure":
+            org_id = p.get("p_org_id")
+            conn_id = str(p.get("p_connector_id"))
+            tokens = [str(t) for t in (p.get("p_tokens") or []) if t]
+            numeric_re = re.compile(
+                r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$")
+            patterns = [
+                re.compile(
+                    rf"(?<![A-Za-z0-9_]){re.escape(tok)}(?![A-Za-z0-9_])")
+                for tok in sorted(tokens, key=len, reverse=True)
+            ]
+            num_tokens = []
+            for tok in tokens:
+                if len(tok) <= 200 and numeric_re.fullmatch(tok):
+                    with contextlib.suppress(InvalidOperation, ValueError):
+                        num_tokens.append(Decimal(tok))
+
+            def _num(node):
+                if isinstance(node, bool):
+                    return None
+                if isinstance(node, (int, float, Decimal)):
+                    try:
+                        value = Decimal(str(node))
+                    except (InvalidOperation, ValueError):
+                        return None
+                    return value if value.is_finite() else None
+                if (isinstance(node, str) and len(node) <= 200
+                        and numeric_re.fullmatch(node)):
+                    try:
+                        value = Decimal(node)
+                    except (InvalidOperation, ValueError):
+                        return None
+                    return value if value.is_finite() else None
+                return None
+
+            def scrub_node(node):
+                if isinstance(node, str):
+                    out = node
+                    for pat in patterns:
+                        out = pat.sub("[ERASED]", out)
+                    if out == node:
+                        value = _num(node)
+                        if value is not None and any(
+                                value == tok for tok in num_tokens):
+                            return "[ERASED]"
+                    return out
+                if isinstance(node, (int, float, Decimal)) and not isinstance(node, bool):
+                    value = _num(node)
+                    if value is not None and any(
+                            value == tok for tok in num_tokens):
+                        return "[ERASED]"
+                    return node
+                if isinstance(node, dict):
+                    return {k: scrub_node(v) for k, v in node.items()}
+                if isinstance(node, list):
+                    return [scrub_node(v) for v in node]
+                return node
+
+            scrubbed = 0
+            cursor_scrubbed = False
+            error_scrubbed = False
+            conn = find_conn(org_id, conn_id)
+            if conn is not None:
+                if conn.get("sync_cursor") is not None:
+                    new = scrub_node(conn["sync_cursor"])
+                    if new != conn["sync_cursor"]:
+                        conn["sync_cursor"] = new
+                        scrubbed += 1
+                        cursor_scrubbed = True
+                if conn.get("last_error") is not None:
+                    new = scrub_node(conn["last_error"])
+                    if new != conn["last_error"]:
+                        conn["last_error"] = new
+                        scrubbed += 1
+                        error_scrubbed = True
+            for j in jobs:
+                if j.get("org_id") != org_id or str(j.get("connector_id")) != conn_id:
+                    continue
+                if j.get("last_error") is not None:
+                    new = scrub_node(j["last_error"])
+                    if new != j["last_error"]:
+                        j["last_error"] = new
+                        scrubbed += 1
+                if j.get("result") is not None:
+                    new = scrub_node(j["result"])
+                    if new != j["result"]:
+                        j["result"] = new
+                        scrubbed += 1
+                if j.get("idempotency_key") is not None:
+                    new = scrub_node(j["idempotency_key"])
+                    if new != j["idempotency_key"]:
+                        j["idempotency_key"] = None
+                        scrubbed += 1
+            kept_keys = []
+            for k in self.tables.get("connector_sync_idempotency_keys", []):
+                if (k.get("org_id") == org_id
+                        and str(k.get("connector_id")) == conn_id
+                        and isinstance(k.get("idempotency_key"), str)
+                        and scrub_node(k["idempotency_key"]) != k["idempotency_key"]):
+                    scrubbed += 1
+                else:
+                    kept_keys.append(k)
+            self.tables["connector_sync_idempotency_keys"] = kept_keys
+            return {
+                "scrubbed": scrubbed,
+                "cursor_scrubbed": cursor_scrubbed,
+                "error_scrubbed": error_scrubbed,
+            }
+
         if fn == "prune_connector_sync_jobs":
             before_raw = p.get("p_before")
             before = _as_dt(before_raw) if before_raw is not None else now
@@ -1454,7 +1564,7 @@ class FakeControlPlane:
             deleted = 0
             for j in jobs:
                 finished = _as_dt(j.get("finished_at") or j.get("updated_at"))
-                if (j.get("status") in ("done", "dead_letter", "cancelled")
+                if (j.get("status") in ("done", "cancelled")
                         and finished is not None and finished < before
                         and (org_filter is None or j.get("org_id") == org_filter)):
                     deleted += 1
@@ -1599,6 +1709,7 @@ class FakeControlPlane:
             "list_connector_sync_admitted_points",
             "delete_connector_sync_admitted_point",
             "clear_connector_sync_job_admissions",
+            "scrub_connector_sync_erasure",
             "prune_connector_sync_jobs",
             "connector_sync_queue_health",
         ):
