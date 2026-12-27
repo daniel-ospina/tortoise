@@ -1228,3 +1228,59 @@ def test_ambiguous_alias_collision_hold_carries_colliding_candidates():
     assert [h["name"] for h in held] == ["Ledger"]
     assert held[0]["reason"] == v2.HOLD_AMBIGUOUS
     assert {c["id"] for c in held[0]["candidates"]} == {"a1", "b1"}
+
+
+def test_stale_resolving_claim_is_reclaimed(rest_env, monkeypatch):
+    """A crashed worker leaving status='resolving' cannot strand a hold."""
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    cand = sdk.create_entity(
+        "object", "billing v8 ledger", objectKind="core:plan"
+    )["node"]["id"]
+    item_id = persist_entity_holds(
+        sdk,
+        [{
+            "name": "billing v7 ledger",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [
+                {"id": cand, "name": "billing v8 ledger", "kind": "core:plan"}],
+        }],
+        session_id="s-stale",
+    )["items"][0]["id"]
+    g = sdk._get_proj().g
+    g.query(
+        "MATCH (c:ConsolidationClarify {id:$id}) "
+        "SET c.status = 'resolving', "
+        "    c.updatedAt = '2020-01-01T00:00:00+00:00'",
+        params={"id": item_id},
+    )
+    sdk.close()
+
+    # Re-ingesting the same mention re-opens the stale claim in the queue.
+    sdk2 = seed_sdk()
+    try:
+        out = _run_hold_extraction(
+            sdk2, monkeypatch, mention="billing v7 ledger", kind="core:plan",
+            search_entities=[
+                {"id": cand, "name": "billing v8 ledger", "kind": "core:plan"}],
+            session_id="s-stale-2",
+            turns=[{"role": "user", "content": "billing v7 ledger again"}],
+        )
+        assert out["stats"]["held_persisted"] == 1
+    finally:
+        sdk2.close()
+    assert [it["id"] for it in _open_hold_items(client)] == [item_id]
+
+    # A stale claim is also reclaimed by merge itself.
+    sdk3 = seed_sdk()
+    sdk3._get_proj().g.query(
+        "MATCH (c:ConsolidationClarify {id:$id}) "
+        "SET c.status = 'resolving', "
+        "    c.updatedAt = '2020-01-01T00:00:00+00:00'",
+        params={"id": item_id},
+    )
+    sdk3.close()
+    r = client.post(f"/v1/sense-making/entity-holds/{item_id}/merge", json={})
+    assert r.status_code == 200, r.text
+    assert _open_hold_items(client) == []
