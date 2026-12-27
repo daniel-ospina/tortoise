@@ -3973,6 +3973,65 @@ def _fragment_matches_companion_script(
     return False
 
 
+def _companion_fallback_home(layout: HarnessLayout, root: Path) -> str | None:
+    """Return ``root.parent`` when ``root`` is the harness's default home dir."""
+    root_path = Path(root)
+    if (
+        layout.root_home_default
+        and root_path.name == layout.root_home_default
+        and root_path.parent.is_absolute()
+    ):
+        return str(root_path.parent)
+    return None
+
+
+def _companion_env_overflow_refusal(
+    layout: HarnessLayout,
+    data: dict,
+    root: Path,
+    comp_path: Path,
+) -> tuple[str, str] | None:
+    """Return ``(event_name, detail)`` if any handler env expansion overflows 64 KiB."""
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return None
+    fallback_home = _companion_fallback_home(layout, root)
+    for ev_key in sorted(hooks):
+        if ev_key not in _GROK_KNOWN_EVENT_KEYS:
+            continue
+        entries = hooks.get(ev_key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            children = entry.get("hooks")
+            if not isinstance(children, list):
+                continue
+            for child in children:
+                if not isinstance(child, dict) or child.get("type") != "command":
+                    continue
+                cmd = child.get("command")
+                if not isinstance(cmd, str) or "$" not in cmd:
+                    continue
+                child_env = (
+                    child.get("env") if isinstance(child.get("env"), dict) else None
+                )
+                _load_cmd, _extras, overflowed = _expand_grok_handler_env(
+                    cmd, child_env, fallback_home=fallback_home,
+                )
+                if overflowed:
+                    return (
+                        ev_key,
+                        f"{comp_path} has a command in {ev_key} whose load-time "
+                        "environment expansion exceeds the 65,536-character safety "
+                        "limit, so Tortoise cannot verify whether it invokes a "
+                        f"Tortoise hook script — inspect {comp_path} manually or "
+                        f"move unrelated hooks to a separate file under {comp_path.parent}",
+                    )
+    return None
+
+
 def _classify_companion_handler_command(
     command: object,
     expected_command: str,
@@ -3982,8 +4041,8 @@ def _classify_companion_handler_command(
     *,
     handler_env: dict[str, str] | None = None,
     source_dir: Path | None = None,
-) -> Literal["exclusive", "ambiguous", "foreign"]:
-    """Classify a Grok companion handler command as exclusive, ambiguous, or foreign.
+) -> Literal["exclusive", "ambiguous", "overflow", "foreign"]:
+    """Classify a Grok companion handler command as exclusive, ambiguous, overflow, or foreign.
 
     Uses a bounded deterministic ownership contract matching Grok Build's
     load-time env expansion (``xai-grok-hooks/src/env_expand.rs``), the other
@@ -4003,9 +4062,11 @@ def _classify_companion_handler_command(
       aliases, or inside a compound command, redirect, wrapper, or command with
       extra arguments (or any literal script path token bounded outside
       ``[A-Za-z0-9_./-]``, such as ``--script=/path/to/script`` or
-      ``H="/path/to/script"; "$H"``). Load-time ``$NAME`` / ``${NAME}``
-      expansions exceeding the 65,536-character safety bound fail closed as
-      ``"ambiguous"`` rather than silently dropping expansions.
+      ``H="/path/to/script"; "$H"``).
+    - ``"overflow"``: load-time ``$NAME`` / ``${NAME}`` expansion exceeded the
+      65,536-character safety bound, so ownership cannot be verified; callers
+      fail closed with an overflow-specific refusal without attributing the
+      command to a Tortoise script.
     - ``"foreign"``: unrelated command (including workspace-owned
       ``$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh``, Grok-local
       ``hooks/tortoise-session-end.sh`` under ``$GROK_HOME/hooks/``, and symlink
@@ -4024,15 +4085,7 @@ def _classify_companion_handler_command(
         if isinstance(handler_env, dict) and isinstance(handler_env.get("HOME"), str)
         else None
     )
-    fallback_home = (
-        str(root_path.parent)
-        if (
-            layout.root_home_default
-            and root_path.name == layout.root_home_default
-            and root_path.parent.is_absolute()
-        )
-        else None
-    )
+    fallback_home = _companion_fallback_home(layout, root_path)
     if override_home is not None:
         effective_homes: tuple[str, ...] = (override_home,)
     else:
@@ -4045,7 +4098,7 @@ def _classify_companion_handler_command(
         command, handler_env, fallback_home=fallback_home,
     )
     if env_overflowed:
-        return "ambiguous"
+        return "overflow"
     env_expanded = load_cmd != command
     if not env_expanded and command == expected_command:
         return "exclusive"
@@ -4187,7 +4240,7 @@ def _companion_entry_handlers(
         )
         if cls == "exclusive":
             exclusive.append(child)
-        elif cls == "ambiguous":
+        elif cls in ("ambiguous", "overflow"):
             ambiguous.append(child)
     return exclusive, ambiguous
 
@@ -5568,6 +5621,16 @@ def _companion_settings_findings(
             source="companion",
         ))
         return findings
+    overflow_refusal = _companion_env_overflow_refusal(layout, data, root, comp_path)
+    if overflow_refusal is not None:
+        ov_event, ov_detail = overflow_refusal
+        findings.append(Finding(
+            "settings-unreadable-entry",
+            ov_detail,
+            event=ov_event,
+            source="companion",
+        ))
+        return findings
     comp_hooks = data.get("hooks") or {}
     for spec in layout.scripts:
         if (spec.optional_on_upgrade
@@ -5730,6 +5793,9 @@ def _merge_companion_settings(
     if not isinstance(hooks, dict):
         hooks = {}
         data["hooks"] = hooks
+    overflow_refusal = _companion_env_overflow_refusal(layout, data, root, comp_path)
+    if overflow_refusal is not None:
+        raise ValueError(overflow_refusal[1])
     for spec in layout.scripts:
         if spec.name in skip_missing_specs:
             continue

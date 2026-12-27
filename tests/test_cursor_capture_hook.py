@@ -5899,8 +5899,9 @@ def test_grok_companion_bounded_deterministic_ownership_contract(tmp_path, monke
         assert (root / "hooks" / "tortoise-session-end.sh").is_file()
 
     # Load-time env expansion overflow (> 65,536 chars) fails closed as
-    # "ambiguous" rather than silently dropping expansions, while exact at-bound
-    # (65,536 chars) unrelated commands remain "foreign".
+    # "overflow" with an overflow-specific refusal (never attributing the entry
+    # to a Tortoise script or telling users to remove foreign hooks), while
+    # exact at-bound (65,536 chars) unrelated commands remain "foreign".
     for label, cmd in (
         ("overflow-end-first", '"${END}" "$ARG"'),
         ("overflow-arg-first", '"$ARG" "${END}"'),
@@ -5922,7 +5923,7 @@ def test_grok_companion_bounded_deterministic_ownership_contract(tmp_path, monke
             root,
             handler_env=overflow_env,
             source_dir=gp.parent,
-        ) == "ambiguous", label
+        ) == "overflow", label
         handler = {"type": "command", "command": cmd, "env": overflow_env}
         cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
         doc = json.loads(gp.read_text(encoding="utf-8"))
@@ -5930,33 +5931,105 @@ def test_grok_companion_bounded_deterministic_ownership_contract(tmp_path, monke
         raw_doc = json.dumps(doc)
         gp.write_text(raw_doc, encoding="utf-8")
         findings = hook_install.detect_install(root, "cursor", home=home)
-        assert any(
-            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
-            for f in findings
-        ), (label, findings)
-        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
-        assert not install_capture("cursor", home=home).ok, label
-        assert not remove_capture("cursor", home=home).ok, label
+        blocking = [f for f in findings if f.blocking]
+        assert len(blocking) == 1, (label, findings)
+        ov_finding = blocking[0]
+        assert ov_finding.kind == "settings-unreadable-entry"
+        assert ov_finding.script is None
+        assert ov_finding.event == "Stop"
+        assert ov_finding.source == "companion"
+        assert hook_install.is_manual_fix(ov_finding.kind)
+        assert "65,536" in ov_finding.detail
+        assert "remove that entry manually" not in ov_finding.detail
+        assert "tortoise-session-end.sh" not in ov_finding.detail
+        assert "tortoise-session-start.sh" not in ov_finding.detail
+        for dry_flag in (True, False):
+            up_res = hook_install.upgrade_install(root, "cursor", home=home, dry_run=dry_flag)
+            assert up_res.refused is not None and "65,536" in up_res.refused, (label, dry_flag, up_res)
+            assert "remove that entry manually" not in up_res.refused
+            assert "tortoise-session-end.sh" not in up_res.refused
+            assert "tortoise-session-start.sh" not in up_res.refused
+            inst_res = install_capture("cursor", home=home, dry_run=dry_flag)
+            assert not inst_res.ok and "65,536" in (inst_res.error or ""), (label, dry_flag, inst_res)
+            assert "remove that entry manually" not in (inst_res.error or "")
+            assert "tortoise-session-end.sh" not in (inst_res.error or "")
+            assert "tortoise-session-start.sh" not in (inst_res.error or "")
+            rm_res = remove_capture("cursor", home=home, dry_run=dry_flag)
+            assert not rm_res.ok and "65,536" in (rm_res.error or ""), (label, dry_flag, rm_res)
+            assert "remove that entry manually" not in (rm_res.error or "")
+            assert "tortoise-session-end.sh" not in (rm_res.error or "")
+            assert "tortoise-session-start.sh" not in (rm_res.error or "")
         assert gp.read_text(encoding="utf-8") == raw_doc
         assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
         assert (root / "hooks" / "tortoise-session-end.sh").is_file()
 
+    # Exact foreign handler at/over 65,536 chars (/bin/echo "$ARG").
     h_bound = tmp_path / "overflow-exact-bound"
     h_bound.mkdir()
     monkeypatch.setenv("HOME", str(h_bound))
+    assert install_capture("cursor", home=h_bound).ok
     root_bound = h_bound / ".cursor"
+    gp_bound = h_bound / ".grok" / "hooks" / "tortoise.json"
     exp_bound = hook_install._companion_spec_command(layout, end_spec, root_bound)
     echo_cmd = '/bin/echo "$ARG"'
-    at_bound_env = {"ARG": "x" * (65536 - len('/bin/echo ""'))}
-    over_bound_env = {"ARG": "x" * (65536 - len('/bin/echo ""') + 1)}
+    at_bound_env = {"ARG": "x" * 65524}
+    over_bound_env = {"ARG": "x" * 65525}
     assert hook_install._classify_companion_handler_command(
         echo_cmd, exp_bound, end_spec, layout, root_bound,
-        handler_env=at_bound_env, source_dir=h_bound / ".grok" / "hooks",
+        handler_env=at_bound_env, source_dir=gp_bound.parent,
     ) == "foreign"
     assert hook_install._classify_companion_handler_command(
         echo_cmd, exp_bound, end_spec, layout, root_bound,
-        handler_env=over_bound_env, source_dir=h_bound / ".grok" / "hooks",
-    ) == "ambiguous"
+        handler_env=over_bound_env, source_dir=gp_bound.parent,
+    ) == "overflow"
+    bound_handler = {"type": "command", "command": echo_cmd, "env": at_bound_env}
+    bound_doc = json.loads(gp_bound.read_text(encoding="utf-8"))
+    bound_doc["hooks"]["Stop"] = [{"hooks": [bound_handler]}]
+    gp_bound.write_text(json.dumps(bound_doc), encoding="utf-8")
+    assert hook_install.detect_install(root_bound, "cursor", home=h_bound) == []
+    assert install_capture("cursor", home=h_bound).ok
+    assert hook_install.upgrade_install(root_bound, "cursor", home=h_bound).refused is None
+    rm_bound = remove_capture("cursor", home=h_bound)
+    assert rm_bound.ok, rm_bound
+    assert json.loads(gp_bound.read_text(encoding="utf-8"))["hooks"]["Stop"] == [{"hooks": [bound_handler]}]
+
+    assert install_capture("cursor", home=h_bound).ok
+    over_handler = {"type": "command", "command": echo_cmd, "env": over_bound_env}
+    over_cursor_before = (root_bound / "hooks.json").read_text(encoding="utf-8")
+    over_doc = json.loads(gp_bound.read_text(encoding="utf-8"))
+    over_doc["hooks"]["Stop"] = [{"hooks": [over_handler]}]
+    over_raw = json.dumps(over_doc)
+    gp_bound.write_text(over_raw, encoding="utf-8")
+    over_findings = hook_install.detect_install(root_bound, "cursor", home=h_bound)
+    over_blocking = [f for f in over_findings if f.blocking]
+    assert len(over_blocking) == 1, over_findings
+    assert over_blocking[0].kind == "settings-unreadable-entry"
+    assert over_blocking[0].script is None
+    assert over_blocking[0].event == "Stop"
+    assert over_blocking[0].source == "companion"
+    assert "65,536" in over_blocking[0].detail
+    assert "remove that entry manually" not in over_blocking[0].detail
+    assert "tortoise-session-end.sh" not in over_blocking[0].detail
+    assert "tortoise-session-start.sh" not in over_blocking[0].detail
+    for dry_flag in (True, False):
+        up_ov = hook_install.upgrade_install(root_bound, "cursor", home=h_bound, dry_run=dry_flag)
+        assert up_ov.refused is not None and "65,536" in up_ov.refused
+        assert "remove that entry manually" not in up_ov.refused
+        assert "tortoise-session-end.sh" not in up_ov.refused
+        assert "tortoise-session-start.sh" not in up_ov.refused
+        inst_ov = install_capture("cursor", home=h_bound, dry_run=dry_flag)
+        assert not inst_ov.ok and "65,536" in (inst_ov.error or "")
+        assert "remove that entry manually" not in (inst_ov.error or "")
+        assert "tortoise-session-end.sh" not in (inst_ov.error or "")
+        assert "tortoise-session-start.sh" not in (inst_ov.error or "")
+        rm_ov = remove_capture("cursor", home=h_bound, dry_run=dry_flag)
+        assert not rm_ov.ok and "65,536" in (rm_ov.error or "")
+        assert "remove that entry manually" not in (rm_ov.error or "")
+        assert "tortoise-session-end.sh" not in (rm_ov.error or "")
+        assert "tortoise-session-start.sh" not in (rm_ov.error or "")
+    assert gp_bound.read_text(encoding="utf-8") == over_raw
+    assert (root_bound / "hooks.json").read_text(encoding="utf-8") == over_cursor_before
+    assert (root_bound / "hooks" / "tortoise-session-end.sh").is_file()
 
     # fallback_home overflow: short process HOME fits within 65,536 chars,
     # while fallback_home (str(h_fb)) pushes the alternate expansion over.
@@ -5970,4 +6043,4 @@ def test_grok_companion_bounded_deterministic_ownership_contract(tmp_path, monke
     assert hook_install._classify_companion_handler_command(
         fb_cmd, exp_fb, end_spec, layout, root_fb,
         handler_env=fb_env, source_dir=h_fb / ".grok" / "hooks",
-    ) == "ambiguous"
+    ) == "overflow"

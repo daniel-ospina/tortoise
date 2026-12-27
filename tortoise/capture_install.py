@@ -5122,6 +5122,11 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     f"Refusing: {comp_path} {grok_refusal} — refusing to touch it, "
                     "so no registration is left pointing at a deleted script. "
                     "Fix it manually."))
+            overflow_refusal = hook_install._companion_env_overflow_refusal(
+                layout, comp_data, root, comp_path,
+            )
+            if overflow_refusal is not None:
+                return InstallResult(harness, error=f"Refusing: {overflow_refusal[1]}")
             comp_hooks = comp_data.get("hooks") or {}
             spec_commands: list[tuple[hook_install.HookScriptSpec, str, frozenset[str]]] = []
             for spec in capture_specs:
