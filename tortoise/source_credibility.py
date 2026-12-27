@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 from datetime import datetime, timezone
 from typing import Iterable  # noqa: UP035
@@ -540,7 +541,21 @@ def derive_reliability(
 DERIVATIVE_DISCLOSURE_BADGE: str = "possibly derivative — 1 likely origin"
 DERIVATIVE_MAX_WINDOW_HOURS: float = 24.0
 DERIVATIVE_MIN_OVERLAP: float = 0.8
+#: Default calibration-readiness sample floor. Overridable via
+#: TORTOISE_SOURCE_CALIBRATION_MIN_SAMPLES — a POLICY choice, not a
+#: correctness constant (#12072), so tests pin the procedure/override, not 10.
 SOURCE_CALIBRATION_MIN_SAMPLES: int = 10
+
+
+def _calibration_min_samples_default() -> int:
+    raw = os.environ.get("TORTOISE_SOURCE_CALIBRATION_MIN_SAMPLES", "")
+    try:
+        value = int(raw)
+        if value >= 1:
+            return value
+    except (TypeError, ValueError):
+        pass
+    return SOURCE_CALIBRATION_MIN_SAMPLES
 
 
 def _normalize_identity(value) -> str:
@@ -602,7 +617,8 @@ def build_evidence_clusters(
 
       url, canonical_url, tier, source_date, ingested_at, factor,
       origin_event_id, origin_source_url, message_id, in_reply_to,
-      email_references, span_hashes, speaker, text, source_kind
+      email_references, span_hashes, derivation_component, speaker, text,
+      source_kind
 
     ``links`` are explicit Source->Source structural edges expressed as
     ``(url_a, url_b)`` or ``(url_a, url_b, reason)``; both endpoints must be
@@ -691,7 +707,10 @@ def build_evidence_clusters(
         for h in span_hashes:
             if h:
                 register(("span_hash", str(h)), i, "verbatim_span_hash")
-
+        derivation_component = rec.get("derivation_component")
+        if derivation_component:
+            register(("derivation_component", str(derivation_component)), i,
+                     "shared_derivation_origin")
 
     for link in links:
         if isinstance(link, (tuple, list)):
@@ -871,10 +890,15 @@ def source_dissent(
     Returns support/dissent counters, ``dissent_rate``, and calibration
     readiness — Brier score + binned ECE (10 equal-width bins) over the samples
     with a predicted confidence, plus `calibration_ready` when the sample count
-    reaches ``min_samples`` (default ``SOURCE_CALIBRATION_MIN_SAMPLES``).
+    reaches ``min_samples`` (default: TORTOISE_SOURCE_CALIBRATION_MIN_SAMPLES
+    env override, else ``SOURCE_CALIBRATION_MIN_SAMPLES``). The threshold is a
+    configurable policy flag, never one pinned as a correctness constant.
     This is INSPECTION data only; it is never folded into ``aggregate_prior``.
     """
-    threshold = SOURCE_CALIBRATION_MIN_SAMPLES if min_samples is None else int(min_samples)
+    threshold = (
+        _calibration_min_samples_default() if min_samples is None
+        else int(min_samples)
+    )
     support = 0
     dissent = 0
     samples: list[tuple[float, int]] = []

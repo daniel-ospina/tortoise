@@ -61013,13 +61013,16 @@ class TortoiseSDK:
             for recs in raw_records.values() for rec in recs
             if rec.get("url")
         })
-        span_hash_by_source, links = self._source_dependence_context(attached_urls)
+        span_hash_by_source, links, derivation_components = \
+            self._source_dependence_context(attached_urls)
 
         point_sources: dict[str, list[dict]] = defaultdict(list)
         for pid, recs in raw_records.items():
             for rec in recs:
                 rec["span_hashes"] = sorted(
                     span_hash_by_source.get(str(rec.get("url") or ""), ()))
+                rec["derivation_component"] = derivation_components.get(
+                    str(rec.get("url") or ""))
             clusters = build_evidence_clusters(recs, links=links)
             contributing = [c for c in clusters if c.get("tier") is not None]
             if contributing:
@@ -91060,18 +91063,19 @@ class TortoiseSDK:
     def _source_dependence_context(self, urls):
         """Structural copy context for attached source urls (#17492, AD-3).
 
-        Returns ``(span_hash_by_source, links)``:
+        Returns ``(span_hash_by_source, links, derivation_components)``:
           - ``span_hash_by_source``: source url → set of exact verbatim span
             hashes (#2684), attributed ONLY when the span-bearing Point is
             extracted from exactly one Source (a shared Point cannot say whose
             span address it is).
-          - ``links``: explicit copy identity edges — directed
-            `wasDerivedFrom` between cited sources, plus synthetic
-            `shared_derivation_origin` links for copies bridged through one
-            non-attached derivation origin — each ``(a_url, b_url, type)``.
+          - ``links``: directed ``wasDerivedFrom`` edges between cited
+            sources, each ``(a_url, b_url, type)``.
+          - ``derivation_components``: cited source url → connected-component
+            key for copies bridged through non-attached derivation origins
+            (bounded 3-hop neighborhood walk, 2000-node cap).
         """
         if not urls:
-            return {}, []
+            return {}, [], {}
         g = self._get_proj().g
         from tortoise.commit_schema import verbatim_span_hash
         span_hash_by_source: dict[str, set[str]] = {}
@@ -91096,39 +91100,53 @@ class TortoiseSDK:
         # `references` is delivery lineage (a session referencing two
         # independent documents must NOT merge them) and email In-Reply-To /
         # References are thread lineage — neither asserts copy identity.
+        # Bounded neighborhood walk (depth 3, node cap) from the cited URLs so
+        # the read does not scan the whole graph; unattached intermediates join
+        # connected components but are never citations.
         url_set = set(urls)
         links: list[tuple[str, str, str]] = []
         seen_links: set[tuple[str, str, str]] = set()
-        edge_rows = g.ro_query(
-            "MATCH (a:Source)-[:wasDerivedFrom]->(b:Source) "
-            "RETURN a.url, b.url",
-            params={},
-        ).result_set
-        directed_edges: list[tuple[str, str]] = []
         adjacency: dict[str, set[str]] = {}
-        for a_url, b_url in edge_rows:
-            if not a_url or not b_url or a_url == b_url:
-                continue
-            directed_edges.append((a_url, b_url))
-            adjacency.setdefault(a_url, set()).add(b_url)
-            adjacency.setdefault(b_url, set()).add(a_url)
-            if a_url in url_set and b_url in url_set:
-                key = (a_url, b_url, "wasDerivedFrom")
-                if key not in seen_links:
-                    seen_links.add(key)
-                    links.append(key)
-        # Bridge copies through an origin that is NOT itself attached to the
-        # point (copy1 -> origin <- copy2): connected components in the
-        # derivation graph, emitting only a synthetic cluster link between
-        # cited members (non-attached intermediates are never citations and
-        # their direction is not labelled).
+        seen_nodes: set[str] = set(url_set)
+        frontier: set[str] = set(url_set)
+        _MAX_DERIVATION_HOPS = 3
+        _MAX_DERIVATION_NODES = 2000
+        for _depth in range(_MAX_DERIVATION_HOPS):
+            if not frontier or len(seen_nodes) >= _MAX_DERIVATION_NODES:
+                break
+            edge_rows = g.ro_query(
+                "MATCH (a:Source)-[:wasDerivedFrom]->(b:Source) "
+                "WHERE a.url IN $urls OR b.url IN $urls "
+                "RETURN a.url, b.url",
+                params={"urls": sorted(frontier)},
+            ).result_set
+            new_nodes: set[str] = set()
+            for a_url, b_url in edge_rows:
+                if not a_url or not b_url or a_url == b_url:
+                    continue
+                adjacency.setdefault(a_url, set()).add(b_url)
+                adjacency.setdefault(b_url, set()).add(a_url)
+                for node in (a_url, b_url):
+                    if node not in seen_nodes:
+                        seen_nodes.add(node)
+                        new_nodes.add(node)
+                if a_url in url_set and b_url in url_set:
+                    key = (a_url, b_url, "wasDerivedFrom")
+                    if key not in seen_links:
+                        seen_links.add(key)
+                        links.append(key)
+            frontier = new_nodes
+        # Assign every cited URL its derivation connected-component id so ANY
+        # subset of copies (e.g. A and C when B is attached to another Point)
+        # collapses through the same component key — no O(k^2) link fan-out.
+        derivation_components: dict[str, str] = {}
         visited: set[str] = set()
-        for start in sorted(url_set):
-            if start in visited or start not in adjacency:
+        for start_url in sorted(url_set):
+            if start_url in visited or start_url not in adjacency:
                 continue
             component: list[str] = []
-            stack = [start]
-            visited.add(start)
+            stack = [start_url]
+            visited.add(start_url)
             while stack:
                 cur = stack.pop()
                 component.append(cur)
@@ -91137,13 +91155,11 @@ class TortoiseSDK:
                         visited.add(nb)
                         stack.append(nb)
             attached_members = sorted(u for u in component if u in url_set)
-            for i in range(len(attached_members) - 1):
-                u, v = attached_members[i], attached_members[i + 1]
-                key = (u, v, "shared_derivation_origin")
-                if key not in seen_links:
-                    seen_links.add(key)
-                    links.append(key)
-        return span_hash_by_source, links
+            if len(attached_members) > 1:
+                comp_id = "derivation:" + min(component)
+                for member in attached_members:
+                    derivation_components[member] = comp_id
+        return span_hash_by_source, links, derivation_components
 
     def _point_source_dependence_report(self, point_id: str) -> dict:
         """Per-citation copy-aware evidence report for one Point (#17492, AD-3).
@@ -91196,9 +91212,11 @@ class TortoiseSDK:
                 "span_hashes": [],
             })
         urls = [rec["url"] for rec in records]
-        span_hashes, links = self._source_dependence_context(urls)
+        span_hashes, links, derivation_components = \
+            self._source_dependence_context(urls)
         for rec in records:
             rec["span_hashes"] = sorted(span_hashes.get(rec["url"], ()))
+            rec["derivation_component"] = derivation_components.get(rec["url"])
         clusters = build_evidence_clusters(records, links=links)
         disclosures = suspected_derivative_overlaps(records, clusters=clusters)
         cluster_by_url: dict[str, int] = {}
@@ -91354,12 +91372,14 @@ class TortoiseSDK:
         all_urls = sorted({
             rec["url"] for recs in records_by_point.values() for rec in recs
         })
-        span_hashes, links = self._source_dependence_context(all_urls)
+        span_hashes, links, derivation_components = \
+            self._source_dependence_context(all_urls)
         out: list[dict] = []
         out_seen: set[tuple] = set()
         for _pid, recs in records_by_point.items():
             for rec in recs:
                 rec["span_hashes"] = sorted(span_hashes.get(rec["url"], ()))
+                rec["derivation_component"] = derivation_components.get(rec["url"])
             clusters = build_evidence_clusters(recs, links=links)
             for disc in suspected_derivative_overlaps(recs, clusters=clusters):
                 if url not in disc.get("sources", ()):

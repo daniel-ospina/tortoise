@@ -21,7 +21,6 @@ from tortoise.commit_schema import verbatim_span_hash
 from tortoise.sdk import TortoiseSDK
 from tortoise.source_credibility import (
     DERIVATIVE_DISCLOSURE_BADGE,
-    SOURCE_CALIBRATION_MIN_SAMPLES,
     TIER_PRIORS,
     aggregate_prior,
     build_evidence_clusters,
@@ -209,9 +208,17 @@ class TestPureClusterModel:
         assert report["calibration"]["brier_score"] == pytest.approx(expected_brier)
         assert report["calibration"]["ece"] is not None
         assert report["calibration_ready"] is True
-        # Below the default threshold is not "ready".
+        # The threshold is a configurable policy flag (#12072), not a pinned
+        # correctness constant: env override changes readiness.
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setenv("TORTOISE_SOURCE_CALIBRATION_MIN_SAMPLES", "2")
+        try:
+            assert source_dissent(events)["calibration_ready"] is True
+        finally:
+            monkeypatch.delenv("TORTOISE_SOURCE_CALIBRATION_MIN_SAMPLES")
+            monkeypatch.undo()
         assert source_dissent(events)["calibration_ready"] is False
-        assert SOURCE_CALIBRATION_MIN_SAMPLES == 10
+        assert "min_calibration_samples" in source_dissent(events)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -619,3 +626,32 @@ class TestReviewCycle2Regressions:
         assert _alpha(sdk, p) == pytest.approx(TIER_PRIORS["T4"][0])
         evidence = sdk._provenance(p)["evidence_sources"]
         assert evidence["effective_independent_count"] == 1
+
+
+class TestReviewCycle3Regressions:
+    def test_three_copy_bridge_collapses_any_attached_subset(self, sdk):
+        """Review P1: a Point citing only the outer copies A,C (middle B is
+        attached to a different Point) must still collapse via the shared
+        derivation component."""
+        _source(sdk, "https://origin.example", tier=None)
+        for url in ("https://copy-a.example", "https://copy-b.example",
+                    "https://copy-c.example"):
+            _source(sdk, url, tier="T4")
+            sdk._get_proj().g.query(
+                "MATCH (c:Source {url:$c}), (o:Source {url:$o}) "
+                "CREATE (c)-[:wasDerivedFrom]->(o)",
+                params={"c": url, "o": "https://origin.example"},
+            )
+        # B is attached to a different claim, not the target point.
+        other = sdk._create_point(
+            "statement", "Other claim citing B", status="live",
+            extractedFrom="https://copy-b.example")["id"]
+        p = sdk._create_point(
+            "statement", "Target citing outer copies only", status="live",
+            extractedFrom="https://copy-a.example")["id"]
+        sdk._get_proj()._link_source(p, "https://copy-c.example")
+        _inherit(sdk)
+        assert _alpha(sdk, p) == pytest.approx(TIER_PRIORS["T4"][0])
+        evidence = sdk._provenance(p)["evidence_sources"]
+        assert evidence["effective_independent_count"] == 1
+        assert _alpha(sdk, other) == pytest.approx(TIER_PRIORS["T4"][0])
