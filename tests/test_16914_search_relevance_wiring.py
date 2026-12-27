@@ -11,7 +11,6 @@ from tortoise import s2_decision_seam as seam
 from tortoise.embeddings import EmbeddingModel
 from tortoise.hosted_api import app, get_current_org_gated
 from tortoise.sdk import TortoiseSDK
-from tortoise.truncation import mark_truncation
 
 
 def test_relevance_defaults_and_env_helpers(monkeypatch):
@@ -57,30 +56,47 @@ def test_relevance_defaults_and_env_helpers(monkeypatch):
         assert seam.search_relevance_cutoff() == 2.0
 
 
-def test_search_knowledge_passes_relevance_filter_only_for_hybrid_queries():
-    sdk = object.__new__(TortoiseSDK)
-    calls: list[dict] = []
+def test_search_knowledge_filters_only_for_non_blank_hybrid_queries(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        EmbeddingModel, "get", classmethod(lambda cls, *a, **k: None)
+    )
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setenv(seam.SEARCH_RELEVANCE_FILTER_ENV, "1")
+    monkeypatch.delenv(seam.SEARCH_RELEVANCE_POOL_ENV, raising=False)
+    monkeypatch.delenv(seam.SEARCH_RELEVANCE_CUTOFF_ENV, raising=False)
 
-    def fake_fts(**kwargs):
-        calls.append(kwargs)
-        return []
+    sdk = TortoiseSDK(
+        str(tmp_path / "sk_rel.db"),
+        namespace=f"skrel_{os.urandom(6).hex()}",
+        _skip_embed_warmup=True,
+    )
+    try:
+        sdk._create_point("statement", "storage target note alpha")
+        sdk._create_point("statement", "storage distractor note beta")
+        calls: list[tuple[str, list[str]]] = []
 
-    sdk._tortoise_fts_query = fake_fts  # type: ignore[method-assign]
-    sdk.list_knowledge = lambda *a, **kw: {"results": [], "total": 0, "hasMore": False}  # type: ignore[method-assign]
-    sdk._query_points_by_tag = lambda *a, **kw: []  # type: ignore[method-assign]
+        def fake_filter(query, docs, *, threshold=seam.DEFAULT_RELEVANCE_CUTOFF, **_kw):
+            calls.append((query, list(docs)))
+            scores = [2.8 if "alpha" in d else 0.4 for d in docs]
+            kept = [idx for idx, s in enumerate(scores) if s >= threshold]
+            return kept, scores, {"degraded_reason": None, "calls": 1}
 
-    sdk.search_knowledge("EU residency", mode="hybrid", limit=5)
-    sdk.search_knowledge(None, mode="hybrid", kind="fact", limit=5)
-    sdk.search_knowledge("   ", mode="hybrid", limit=5)
-    sdk.search_knowledge(None, mode="hybrid", scope="history", limit=5)
-    sdk.search_knowledge(None, mode="full_text", limit=5)
-    sdk.search_knowledge(None, mode="tag", tag="infra", limit=5)
+        monkeypatch.setattr(seam, "filter_off_topic_docs", fake_filter)
 
-    assert len(calls) == 4
-    assert calls[0]["_relevance_filter"] is True
-    assert calls[1]["_relevance_filter"] is False
-    assert calls[2]["_relevance_filter"] is False
-    assert calls[3]["_relevance_filter"] is False
+        hits = sdk.search_knowledge("storage", mode="hybrid", limit=5)
+        assert len(calls) == 1
+        assert len(hits) == 1
+        assert "alpha" in (hits[0]["content"] if isinstance(hits[0], dict) else hits[0].content)
+
+        sdk.search_knowledge(None, mode="hybrid", kind="fact", limit=5)
+        sdk.search_knowledge("   ", mode="hybrid", limit=5)
+        sdk.search_knowledge(None, mode="hybrid", scope="history", limit=5)
+        sdk.search_knowledge(None, mode="full_text", limit=5)
+        sdk.search_knowledge(None, mode="tag", tag="infra", limit=5)
+
+        assert len(calls) == 1
+    finally:
+        sdk.close()
 
 
 def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_open(
@@ -111,7 +127,8 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
         monkeypatch.delenv(seam.SEARCH_RELEVANCE_POOL_ENV, raising=False)
         monkeypatch.delenv(seam.SEARCH_RELEVANCE_CUTOFF_ENV, raising=False)
 
-        # 1. Disabled via internal default (_relevance_filter=False, e.g. _volunteer_context).
+        # 1. Disabled via explicit opt-out, _record_reads=False (capture/internal pool),
+        #    and _rerank_candidates=False (reflex/resolution).
         seen_calls: list[tuple[str, list[str], float]] = []
 
         def fake_filter(query, docs, *, threshold=seam.DEFAULT_RELEVANCE_CUTOFF, **_kw):
@@ -121,14 +138,15 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
             return kept, scores, {"degraded_reason": None, "calls": 1}
 
         monkeypatch.setattr(seam, "filter_off_topic_docs", fake_filter)
-        sdk._tortoise_fts_query("storage", limit=5)  # default _relevance_filter=False
+        sdk._tortoise_fts_query("storage", limit=5, _relevance_filter=False)
+        sdk._tortoise_fts_query("storage", limit=5, _record_reads=False)
+        sdk._tortoise_fts_query("storage", limit=5, _rerank_candidates=False)
         assert seen_calls == []
 
-        # 2. Enabled via search_knowledge(mode="hybrid", limit=5): widens to 25 and promotes target.
+        # 2. Default explicit search (_relevance_filter=None, _record_reads=True,
+        #    _rerank_candidates=True): widens to 25 and promotes target.
         trace: list[dict] = []
-        hits = sdk._tortoise_fts_query(
-            "storage", limit=5, leg_trace=trace, _relevance_filter=True,
-        )
+        hits = sdk._tortoise_fts_query("storage", limit=5, leg_trace=trace)
         assert len(seen_calls) == 1
         assert seen_calls[0][2] == 2.0
         assert len(seen_calls[0][1]) == 25
@@ -138,7 +156,8 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
         assert rel_entries and rel_entries[0]["ran"] is True and rel_entries[0]["count"] == 1
 
         # 3. All scores below cutoff -> honest empty list, not falsely truncated,
-        #    and Decision Event leg is filtered too when _include_decisions=True.
+        #    and Decision Event leg is filtered too when _include_decisions=True
+        #    (parent forwards _relevance_filter=True despite child _record_reads=False).
         reject_calls: list[list[str]] = []
 
         def reject_all(_q, docs, *, threshold=2.0, **_kw):
@@ -152,7 +171,6 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
             limit=5,
             _include_decisions=True,
             _truncation_out=trunc_out,
-            _relevance_filter=True,
         )
         assert empty_hits == []
         assert trunc_out.get("truncated") is not True
@@ -164,9 +182,7 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
 
         monkeypatch.setattr(seam, "filter_off_topic_docs", degraded_filter)
         trace_deg: list[dict] = []
-        fallback_hits = sdk._tortoise_fts_query(
-            "storage", limit=5, leg_trace=trace_deg, _relevance_filter=True,
-        )
+        fallback_hits = sdk._tortoise_fts_query("storage", limit=5, leg_trace=trace_deg)
         assert len(fallback_hits) == 5
         rel_deg = [e for e in trace_deg if e.get("leg") == "relevance_filter"]
         assert rel_deg and rel_deg[0]["ran"] is False and rel_deg[0]["degraded"] is False
@@ -185,32 +201,64 @@ def test_relevance_filter_widens_pool_promotes_hit_rejects_offtopic_and_fails_op
         assert len(off_hits) == 5
         assert called_off is False
 
-        # 6. Contract test: _volunteer_context never triggers relevance filtering even when armed.
+        # 6. Contract test: _volunteer_context and ask_lane.run_ask_lane never
+        #    trigger relevance filtering even when armed.
+        from tortoise import ask_lane
+
+        class _NoopAskReader:
+            model = "stub"
+            provider = "stub"
+            route = "stub"
+            last_route = "stub"
+            last_prompt_tokens = 0
+            last_completion_tokens = 0
+            last_finish_reason = "stop"
+
+            def complete(self, *, system, user, max_tokens=None):
+                return "NO EVIDENCE."
+
+            def close(self):
+                pass
+
         monkeypatch.setenv(seam.SEARCH_RELEVANCE_FILTER_ENV, "1")
         sdk._volunteer_context([{"role": "user", "content": "storage"}])
+        monkeypatch.setattr(ask_lane, "_default_ask_reader_factory", _NoopAskReader)
+        ask_lane._reset_ask_reader_cache_for_tests()
+        try:
+            ask_lane.run_ask_lane(sdk, "storage", question_date="2026-12-27")
+        finally:
+            ask_lane._reset_ask_reader_cache_for_tests()
         assert called_off is False
     finally:
         sdk.close()
 
 
-def test_rest_v1_search_passes_relevance_filter(monkeypatch):
-    captured: list[dict] = []
+def test_rest_v1_search_filters_without_widening_door_args(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        EmbeddingModel, "get", classmethod(lambda cls, *a, **k: None)
+    )
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setenv(seam.SEARCH_RELEVANCE_FILTER_ENV, "1")
+    monkeypatch.delenv(seam.SEARCH_RELEVANCE_POOL_ENV, raising=False)
+    monkeypatch.delenv(seam.SEARCH_RELEVANCE_CUTOFF_ENV, raising=False)
 
-    class FakeSDK:
-        def _tortoise_fts_query(self, q, **kwargs):
-            captured.append({"q": q, **kwargs})
-            if kwargs.get("_truncation_out") is not None:
-                mark_truncation(
-                    kwargs["_truncation_out"],
-                    returned=0,
-                    candidates=0,
-                    exact=True,
-                    incomplete=False,
-                )
-            return []
+    sdk = TortoiseSDK(
+        str(tmp_path / "rest_rel.db"),
+        namespace=f"restrel_{os.urandom(6).hex()}",
+        _skip_embed_warmup=True,
+    )
+    kept_pt = sdk._create_point("statement", "storage keep_me_token")
+    kept_id = kept_pt["id"] if isinstance(kept_pt, dict) else kept_pt
+    sdk._create_point("statement", "storage drop_me_noise")
+    seen_filter_calls: list[list[str]] = []
 
-        def close(self):
-            pass
+    def fake_filter(_q, docs, *, threshold=2.0, **_kw):
+        seen_filter_calls.append(list(docs))
+        scores = [2.9 if "keep_me_token" in d else 0.3 for d in docs]
+        kept = [idx for idx, s in enumerate(scores) if s >= threshold]
+        return kept, scores, {"degraded_reason": None, "calls": 1}
+
+    monkeypatch.setattr(seam, "filter_off_topic_docs", fake_filter)
 
     app.dependency_overrides[get_current_org_gated] = lambda: {
         "org_id": "org_test",
@@ -221,16 +269,18 @@ def test_rest_v1_search_passes_relevance_filter(monkeypatch):
         import tortoise.hosted_api as api_mod
 
         async def fake_offload(_org, attach_projection=False):
-            return FakeSDK()
+            return sdk
 
         monkeypatch.setattr(api_mod, "_data_sdk_offloaded", fake_offload)
         client = TestClient(app)
-        resp = client.get("/v1/search", params={"q": "EU residency", "limit": 5})
-        assert resp.status_code == 200
-        assert len(captured) == 1
-        assert captured[0]["_relevance_filter"] is True
+        resp = client.get("/v1/search", params={"q": "storage", "limit": 5})
+        assert resp.status_code == 200, resp.text
+        assert len(seen_filter_calls) == 1
+        body = resp.json()
+        assert [row["id"] for row in body["results"]] == [kept_id]
     finally:
         app.dependency_overrides.pop(get_current_org_gated, None)
+        sdk.close()
 
 
 def test_score_relevance_enforces_chunk_deadline(monkeypatch):
@@ -379,6 +429,7 @@ def test_relevance_filter_loads_cold_non_point_entity_texts(tmp_path, monkeypatc
         cases = [
             ("event", "cold-evt-1", {"name": "EU residency decision", "eventKind": "decision"}, "EU residency decision"),
             ("event", "cold-evt-2", {"name": "", "subject": "Fallback event subject", "eventKind": "decision"}, "Fallback event subject"),
+            ("event", "cold-evt-3", {"name": "   ", "subject": "Whitespace fallback subject", "eventKind": "decision"}, "Whitespace fallback subject"),
             ("source", "cold-src-1", {"title": "Compliance source doc", "sourceKind": "spec"}, "Compliance source doc"),
             ("document", "cold-doc-1", {"title": "Architecture doc title", "documentKind": "memo"}, "Architecture doc title"),
             ("object", "cold-obj-1", {"name": "Cold Object Name", "objectKind": "component", "status": "live"}, "Cold Object Name"),
@@ -422,5 +473,29 @@ def test_relevance_filter_loads_cold_non_point_entity_texts(tmp_path, monkeypatc
             rel_entries = [e for e in trace if e.get("leg") == "relevance_filter"]
             assert rel_entries and rel_entries[0]["ran"] is True and rel_entries[0]["count"] == 1
             assert any((h.get("id") if isinstance(h, dict) else h.id) == cid for h in hits)
+
+        # P3 regression: a resident named_entity row (pid in entity_data) with blank
+        # name must NOT trigger _read_hit_props / load_cold_props.
+        res_id = "res-blank-obj-1"
+        sdk._get_proj().g.query(
+            "CREATE (:Object {id: $id, name: '   ', objectKind: 'component', status: 'live'})",
+            params={"id": res_id},
+        )
+        read_prop_calls: list[list[str]] = []
+        monkeypatch.setattr(
+            rec_lex, "_read_hit_props",
+            lambda _et, ids, **_kw: (read_prop_calls.append(list(ids)) or {}),
+        )
+        monkeypatch.setattr(sdk_mod, "_fetch_rerank_pool_texts", lambda *_a, **_kw: {})
+        monkeypatch.setattr(
+            se, "degradation_chain",
+            lambda *_a, _rid=res_id, **_kw: {"fts": [(_rid, 1.0)]},
+        )
+        monkeypatch.setattr(
+            seam, "filter_off_topic_docs",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("blank resident row should not be scored")),
+        )
+        sdk._tortoise_fts_query("query", entity_type="object", limit=5, _relevance_filter=True)
+        assert read_prop_calls == []
     finally:
         sdk.close()
