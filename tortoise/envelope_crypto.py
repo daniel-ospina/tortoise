@@ -443,14 +443,31 @@ class DekCache:
         self._lock = threading.Lock()
         self._entries: OrderedDict[tuple[str, int], tuple[float, bytearray]] = OrderedDict()
         self._inflight: dict[tuple[str, int], _Flight] = {}
+        # Monotonic per-org / global generations: a load that was in flight when
+        # its org was shredded (or the cache cleared) must not re-insert the DEK
+        # it just unwrapped.
+        self._org_epoch: dict[str, int] = {}
+        self._global_epoch = 0
         self.loads = 0
+
+    def _purge_expired_locked(self) -> int:
+        now = self._clock()
+        doomed = [
+            key for key, (expires_at, _buf) in self._entries.items() if now >= expires_at
+        ]
+        for key in doomed:
+            _expires, buf = self._entries.pop(key)
+            _wipe(buf)
+        return len(doomed)
 
     def __len__(self) -> int:
         with self._lock:
+            self._purge_expired_locked()
             return len(self._entries)
 
     def keys(self) -> list[tuple[str, int]]:
         with self._lock:
+            self._purge_expired_locked()
             return list(self._entries)
 
     def get(self, key: tuple[str, int]) -> bytes | None:
@@ -476,6 +493,7 @@ class DekCache:
             self._put_locked(key, bytearray(dek))
 
     def _put_locked(self, key: tuple[str, int], buf: bytearray) -> None:
+        self._purge_expired_locked()
         old = self._entries.pop(key, None)
         if old is not None:
             _wipe(old[1])
@@ -500,6 +518,8 @@ class DekCache:
             if leader:
                 flight = _Flight()
                 self._inflight[key] = flight
+            org_epoch = self._org_epoch.get(key[0], 0)
+            global_epoch = self._global_epoch
         assert flight is not None
         if not leader:
             flight.event.wait()
@@ -519,8 +539,13 @@ class DekCache:
                 # Copy before storing so caller-owned buffers are never aliased.
                 value = bytes(value)
             with self._lock:
+                if self._org_epoch.get(key[0], 0) != org_epoch:
+                    raise EnvelopeKeyDestroyedError(
+                        f"org {key[0]} was shredded while key v{key[1]} was loading"
+                    )
+                if self._global_epoch == global_epoch:
+                    self._put_locked(key, bytearray(value))
                 self.loads += 1
-                self._put_locked(key, bytearray(value))
             flight.value = value
             return value
         except BaseException as exc:  # propagate to waiters, then re-raise
@@ -544,6 +569,7 @@ class DekCache:
     def evict_org(self, org_id: str) -> int:
         """Drop and zeroize every cached DEK for `org_id`; return the count."""
         with self._lock:
+            self._org_epoch[org_id] = self._org_epoch.get(org_id, 0) + 1
             doomed = [key for key in self._entries if key[0] == org_id]
             for key in doomed:
                 _expires, buf = self._entries.pop(key)
@@ -552,6 +578,7 @@ class DekCache:
 
     def clear(self) -> int:
         with self._lock:
+            self._global_epoch += 1
             count = len(self._entries)
             for _expires, buf in self._entries.values():
                 _wipe(buf)
@@ -746,8 +773,7 @@ class OrgEnvelopeCipher:
         ).decode("utf-8")
 
     def shred_org(self, org_id: str) -> int:
-        """Destroy the org's key rows AND evict its cached DEKs immediately."""
-        evicted = self._cache.evict_org(org_id)
-        destroyed = self._repo.destroy_org(org_id)
-        return destroyed if destroyed else evicted
+        """Destroy the org's key rows AND evict its cached DEKs; return rows destroyed."""
+        self._cache.evict_org(org_id)
+        return self._repo.destroy_org(org_id)
 

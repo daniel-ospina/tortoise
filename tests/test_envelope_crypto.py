@@ -148,6 +148,12 @@ def test_dek_cache_ttl_expires_and_zeroizes():
     assert cache.get(("org", 1)) is None
     assert bytes(buf) == b"\x00" * DEK_SIZE
     assert len(cache) == 0
+    # An entry nobody reads still expires: the sweep zeroizes it without a get.
+    cache.put(("org", 2), b"\x06" * DEK_SIZE)
+    buf2 = cache._entries[("org", 2)][1]  # type: ignore[attr-defined]
+    clock.now += 10.0
+    assert len(cache) == 0 and cache.keys() == []
+    assert bytes(buf2) == b"\x00" * DEK_SIZE
 
 
 def test_dek_cache_singleflight_coalesces_concurrent_loads():
@@ -190,6 +196,49 @@ def test_dek_cache_evict_org_clears_only_that_org():
     assert cache.evict_org("org_a") == 2
     assert cache.get(("org_a", 1)) is None and cache.get(("org_a", 2)) is None
     assert cache.get(("org_b", 1)) == b"\x03" * DEK_SIZE
+
+
+def test_shred_during_an_in_flight_dek_load_never_re_caches_the_dek():
+    """shred_org must win over a load that was already running (#17521 review)."""
+    from tortoise.envelope_crypto import OrgEnvelopeCipher
+
+    started = threading.Event()
+    release = threading.Event()
+    base = _env_provider()
+
+    class _BlockingProvider:
+        name = base.name
+        kms_key_uri = getattr(base, "kms_key_uri", "")
+
+        def wrap(self, dek: bytes) -> bytes:
+            return base.wrap(dek)
+
+        def unwrap(self, wrapped: bytes) -> bytes:
+            started.set()
+            release.wait(timeout=5)
+            return base.unwrap(wrapped)
+
+    cipher = OrgEnvelopeCipher(
+        repository=InMemoryOrgKeyRepository(), provider=_BlockingProvider()
+    )
+    blob = cipher.encrypt(b"shred me", **_CTX)
+    cipher.cache.clear()  # force the decrypt below to load the DEK cold
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            cipher.decrypt(blob, **_CTX)
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    assert started.wait(timeout=5)
+    cipher.shred_org("org_1")
+    release.set()
+    thread.join(timeout=5)
+    assert len(cipher.cache) == 0
+    assert errors and isinstance(errors[0], EnvelopeKeyDestroyedError)
 
 
 # ── KeyWrappingProvider seam ────────────────────────────────────────────────

@@ -51,6 +51,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -787,6 +788,27 @@ def test_the_drill_restores_the_artifact_and_reports_a_measured_row_count():
     assert storage.list(f"{rb.RECORD_BACKUP_PREFIX}{report['backup_id']}/") != []
     # The target ended populated and was refused nothing — it started empty.
     assert db.scratch == SOURCE_COUNTS
+
+
+def test_the_restore_drill_keeps_all_staging_inside_workdir(tmp_path, monkeypatch):
+    """A supplied --workdir must hold EVERY staging dir.
+
+    An unthreaded mkdtemp stages the full encrypted artifact in the ambient
+    temp dir — the ENOSPC-on-a-big-dump the bounded path exists to avoid (#16225).
+    """
+    stray = tmp_path / "ambient"
+    stray.mkdir()
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(stray))
+    db = FakeDB(SOURCE_COUNTS)
+    runner = FakeRunner(on_restore=db.populate_scratch_from_source)
+    report = rb.run_restore_drill(
+        DSN, MemoryStorage(), SCRATCH_DSN, run=runner, connect=db.connect, key=KEY,
+        workdir=workdir,
+    )
+    assert report["verdict"] == "RESTORED"
+    assert list(stray.iterdir()) == []
 
 
 def test_the_drill_refuses_a_scratch_target_that_is_the_record_itself():

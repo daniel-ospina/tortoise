@@ -1613,10 +1613,6 @@ def _verify_manifest_digest(manifest: dict[str, Any], *, sha256_hex: str) -> Non
         )
 
 
-def _verify_manifest(manifest: dict[str, Any], blob: bytes) -> None:
-    _verify_manifest_digest(manifest, sha256_hex=hashlib.sha256(blob).hexdigest())
-
-
 def _sha256_file(path: str | os.PathLike[str]) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -1761,7 +1757,7 @@ def restore_record_backup(
             )
             payload_path = Path(own_tmp) / "record.dump"
             manifest, _ = load_verified_artifact(
-                storage, backup_key, key=key, to_path=payload_path
+                storage, backup_key, key=key, workdir=workdir, to_path=payload_path
             )
         else:
             manifest, payload = artifact
@@ -2297,7 +2293,7 @@ def run_restore_drill(
         try:
             payload_path = Path(drill_tmp) / "record.dump"
             manifest, payload_path = load_verified_artifact(
-                storage, backup_key, key=key, to_path=payload_path
+                storage, backup_key, key=key, workdir=workdir, to_path=payload_path
             )
             if reset_scratch:
                 reset_record_tables(scratch_dsn, source_dsn=dsn, connect=connect)
