@@ -32578,7 +32578,7 @@ class TortoiseSDK:
         # #17485 — disclose a record-only edge instead of a plain success.
         _disclosure = _cache_fold_disclosure_payload()
         if _disclosure and isinstance(_out, dict):
-            return {**_out, **_disclosure}
+            return _merge_cache_fold_disclosure(_out, _disclosure)
         return _out
 
     def _link_entities_body(self, relation: str, from_id: str, to_id: str, *,
@@ -41036,7 +41036,8 @@ class TortoiseSDK:
                 "The record holds OperatorAdded; FalkorDB fold, promote_source, "
                 "_mark_dirty and invalidate_messages are skipped until replay.",
                 pid, getattr(_cache_denial, "detail", _cache_denial))
-            return {**result, **_cache_fold_disclosure_payload()}
+            return _merge_cache_fold_disclosure(
+                result, _cache_fold_disclosure_payload())
 
         from tortoise.ep import MECHANISM_REL_TYPES as _MECH_REL_TYPES
         edge_type = _MECH_REL_TYPES.get(op_type, "hasPart")
@@ -41092,14 +41093,14 @@ class TortoiseSDK:
         # call) lands here, so a record-only operator discloses it too.
         _disclosure = _cache_fold_disclosure_payload()
         if _skip_readback:
-            return {**result, **_disclosure}
+            return _merge_cache_fold_disclosure(result, _disclosure)
         _fetched = self._get_point(pid)
         if _fetched and _fetched.get("id"):
             for _k in ("warnings", "relation_declaration"):
                 if _k in result:
                     _fetched[_k] = result[_k]
-            return {**_fetched, **_disclosure}
-        return {**result, **_disclosure}
+            return _merge_cache_fold_disclosure(_fetched, _disclosure)
+        return _merge_cache_fold_disclosure(result, _disclosure)
 
     # ── Operator action consolidation (epic #888 W2) ──────────────────
     def adjust_relationship(self, operator_id: str, *,
@@ -89597,7 +89598,7 @@ class TortoiseSDK:
                                                     entity_type="document"))
             _doc_disclosure = _cache_fold_disclosure_payload()
             if _doc_disclosure:
-                result = {**result, **_doc_disclosure}
+                result = _merge_cache_fold_disclosure(result, _doc_disclosure)
             return result
 
     def _resolve_source_url(self, url: str) -> str:
@@ -90508,7 +90509,7 @@ class TortoiseSDK:
             out.setdefault("id", source_id)
             out.setdefault("url", (_stored_before or {}).get("url") or url)
             out["version"] = _out_version
-            return {**out, **_cache_fold_disclosure_payload()}
+            return _merge_cache_fold_disclosure(out, _cache_fold_disclosure_payload())
         prior_id = _resolved_src.id
         _resolved_src, _, _, _, previous_record = self._source_write_state(_resolved_src)
         if url == prior_id and prior_id != _resolved_src.id:
@@ -92703,7 +92704,7 @@ class TortoiseSDK:
                                  for note in _declaration_notes]
         _edge_disclosure = _cache_fold_disclosure_payload()
         if _edge_disclosure:
-            return {**result, **_edge_disclosure}
+            return _merge_cache_fold_disclosure(result, _edge_disclosure)
         return result
 
     # ── Query Helpers ─────────────────────────────────────────────
