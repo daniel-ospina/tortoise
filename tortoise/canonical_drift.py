@@ -796,11 +796,18 @@ def classify_signal_against_official(
     if text:
         stage_values = _official_stage_values(official_state)
         # Mixed official state (``status: active`` + ``stage: on hold`` / ``closed
-        # lost``): any negative stage/status value means pause/churn prose
-        # AGREES with official state rather than contradicting it.
-        official_negative = any(
-            v in _NEGATIVE_OFFICIAL_STAGES for v in stage_values
+        # lost``): a negative stage/status value means pause/churn prose AGREES
+        # with official state rather than contradicting it — EXCEPT a positive
+        # closing stage (Closed Won), where the lifecycle word "closed" is not
+        # negative and fresh churn/pause prose is genuine drift.
+        positive_closing = any(
+            v == "won" or v.startswith("signed") for v in stage_values
         )
+        official_negative = any(
+            v in _NEGATIVE_OFFICIAL_STAGES
+            and not (v == "closed" and positive_closing)
+            for v in stage_values
+        ) and not positive_closing
         active_like = bool(stage_values) and not official_negative
 
         # 1. Churn / pause / cancel prose. Bare "churn" (a metric noun) needs
@@ -825,7 +832,7 @@ def classify_signal_against_official(
                     "prose_churn_or_pause",
                     {"matched": matched, "official_stages": stage_values},
                 )
-            elif any(v in _NEGATIVE_OFFICIAL_STAGES for v in stage_values):
+            elif official_negative:
                 _record(
                     "confirms",
                     "prose_churn_or_pause_match",

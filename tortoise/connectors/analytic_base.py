@@ -2212,7 +2212,11 @@ def canonical_sync_fields(
             else:
                 prop = entry.get("canonical_property") or entry.get("label") or "field"
                 entry["field_id"] = f"{str(system).strip().lower()}.{prop}"
-            if entry.get("value_type") is None and not entry.get("type"):
+            if (
+                entry.get("value_type") is None
+                and not entry.get("type")
+                and not entry.get("valueType")
+            ):
                 value = entry.get("value")
                 if isinstance(value, bool):
                     entry["value_type"] = "boolean"

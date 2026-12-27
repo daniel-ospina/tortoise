@@ -572,6 +572,12 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
                 {"content": text_}, official_, binding, deal_id,
             )
             assert mixed["verdict"] == "confirms", (text_, mixed)
+        # Closed Won is positive: fresh churn/pause prose is genuine drift.
+        won_closed = classify_signal_against_official(
+            {"content": "The customer churned"},
+            {"status": "closed", "stage": "Closed Won"}, binding, deal_id,
+        )
+        assert won_closed["verdict"] == "contradicts"
 
         # A contradicting mention in the same prose is not masked by a matching one.
         downgrade = classify_signal_against_official(
@@ -994,6 +1000,18 @@ def test_canonical_sync_fields_preserves_camelcase_field_ids():
         "CRM", None, [{"key": "k_1", "label": "Owner", "value": "alice"}]
     )
     assert fields_key[0]["field_id"] == "k_1"
+    # An explicit camelCase valueType is preserved, not overwritten by inference.
+    typed = canonical_sync_fields(
+        "CRM", None,
+        [{"fieldId": "fld_ts", "label": "Timestamp",
+          "value": "2026-01-01T00:00:00Z", "valueType": "timestamp"}],
+    )
+    assert typed[0].get("value_type") is None
+    assert typed[0]["valueType"] == "timestamp"
+    reconciled = canonical_schema.reconcile_canonical_sync(
+        None, typed, system="CRM", external_id="T-1",
+    )
+    assert reconciled["field_schema"]["fld_ts"]["type"] == "timestamp"
 
 
 def test_analytic_connector_base_stamps_canonical_state(live_env, tmp_path):
