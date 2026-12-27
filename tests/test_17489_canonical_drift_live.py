@@ -201,7 +201,21 @@ def test_normalization_contracts_money_period_fx_and_timezone():
         parse_money("$55k/yr"), parse_money("€50k/yr"), as_of="2026-06-01"
     )
     assert cmp.status == "equivalent"
-    assert parse_money("€9.2k").amount == parse_money("€9.2k").amount
+    assert parse_money("€9.2k").amount == parse_money("€9,200").amount
+
+    # Currency-code word boundaries: ordinary words ending in a code are not money.
+    assert parse_money("The account is open 30 days with no movement") is None
+    assert parse_money("fraud 500") is None
+
+    # Week/day periods and canonicalized default periods.
+    wk = parse_money("$100 per week")
+    assert wk is not None and wk.period == "week"
+    assert parse_money("$100 weekly").period == "week"
+    assert parse_money("$100 per day").period == "day"
+    assert compare_money(wk, parse_money("$20,000/yr")).status == "contradicts"
+    defaulted = parse_money("$10k", default_currency="USD", default_period="monthly")
+    assert defaulted.period == "month"
+    assert compare_money(defaulted, parse_money("$120k/yr")).status == "equivalent"
 
     # ISO-8601 timezone offsets normalize to canonical UTC (#11708).
     assert normalize_timestamp("2026-01-01T12:00:00+02:00") == "2026-01-01T10:00:00Z"
@@ -215,6 +229,7 @@ def test_normalization_contracts_money_period_fx_and_timezone():
     # Quarter / date period hints.
     assert normalize_period_hint("renewal Q4 2026") == "2026-Q4"
     assert normalize_period_hint("2026-09-30") == "2026-09-30"
+    assert normalize_period_hint("2027-01") == "2027-01"
     assert period_hints_compatible("2026-Q3", "2026-08") is True
     assert period_hints_compatible("2026-Q3", "2026-Q4") is False
     # Partial granularity overlaps: Q3 covers 2026-09-30; month covers day.
@@ -520,6 +535,8 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             "Deal stage is now Closed Won",
             "Stage is now Negotiation for Acme",
             "Deal moved to Closed Won last week",
+            "Stage is now Negotiation",
+            "The deal moved to the Negotiation stage",
         ):
             target_official = (
                 {"status": "open", "stage": "Negotiation"}
@@ -539,6 +556,33 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             {"status": "open"}, binding, deal_id,
         )
         assert churn_metric["verdict"] == "neutral"
+
+        # A contradicting mention in the same prose is not masked by a matching one.
+        downgrade = classify_signal_against_official(
+            {"content": "Renewal dropped from $50,000/yr to $40,000/yr"},
+            official, binding, deal_id,
+        )
+        assert downgrade["verdict"] == "contradicts"
+        assert "amount_contradiction" in downgrade["reasons"]
+
+        # A prose date matching closeDate does not confirm a wrong renewalDate,
+        # and YYYY-MM official dates participate in the comparison.
+        masked = classify_signal_against_official(
+            {"content": "Renewal moved to 2027-01-15"},
+            {
+                "status": "Negotiation",
+                "renewalDate": "2026-09-30",
+                "closeDate": "2027-01-15",
+            },
+            binding, deal_id,
+        )
+        assert masked["verdict"] == "contradicts"
+        yyyy_mm = classify_signal_against_official(
+            {"content": "Renewal moved to 2028-01"},
+            {"status": "Negotiation", "renewalDate": "2027-01"},
+            binding, deal_id,
+        )
+        assert yyyy_mm["verdict"] == "contradicts"
     finally:
         sdk.close()
 
@@ -793,12 +837,33 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
         assert merged["stage"]["unresolved"] is True
         assert len(merged["stage"]["candidates"]) == 2
         assert unresolved_authority_properties(merged) == ["stage"]
+        # The merged map is JSON-encodable (no self-referential candidates).
+        assert len(json.loads(json.dumps(merged))["stage"]["candidates"]) == 2
+
+        same_owner = merge_property_authority(
+            {"stage": {"authority": "CRM", "fieldId": "fld_a"}},
+            {"stage": {"authority": "CRM", "fieldId": "fld_b"}},
+        )
+        assert unresolved_authority_properties(same_owner) == ["stage"]
+
+        dup = canonical_schema.reconcile_canonical_sync(
+            None,
+            [
+                {"field_id": "f1", "label": "Stage", "value": "A",
+                 "canonical_property": "stage"},
+                {"field_id": "f2", "label": "Stage", "value": "B",
+                 "canonical_property": "stage"},
+            ],
+            system="CRM",
+            external_id="DUP-1",
+        )
+        assert dup["unresolved_authority"] == ["stage"]
     finally:
         sdk.close()
 
 
 # ── 5. Provider-agnostic analytic/CRM connector contract ─────────────────────
-def test_analytic_connector_base_stamps_canonical_state(live_env):
+def test_analytic_connector_base_stamps_canonical_state(live_env, tmp_path):
     _client, seed_sdk = live_env
     register_canonical_system("BillingSystem")
     sdk = seed_sdk()
@@ -860,3 +925,33 @@ def test_analytic_connector_base_stamps_canonical_state(live_env):
         assert all(item["entity_id"] != entity_id for item in queue["items"])
     finally:
         sdk.close()
+
+    # The stamped canonical binding writes through the journaled door, so an
+    # event-log rebuild reproduces it (derived = replay(journal)).
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    logged = TortoiseSDK(
+        db_path=str(tmp_path / "unused.db"),
+        namespace="team-17489",
+        event_log_path=str(events_dir / "events.jsonl"),
+    )
+    try:
+        journaled_id = _create_entity(
+            logged, "Journaled Billing Account", objectKind="core:Project"
+        )
+        stamp_canonical_record(
+            logged,
+            journaled_id,
+            canonical_system="BillingSystem",
+            external_id="acct_journal",
+            official_state={"status": "active", "mrr": "$10k/mo"},
+            fields=fields,
+            synced_at=_days_ago(1),
+        )
+        assert _raw_props(logged, journaled_id)["canonicalSystem"] == "BillingSystem"
+        logged._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+        rebuilt = _raw_props(logged, journaled_id)
+        assert rebuilt.get("canonicalSystem") == "BillingSystem"
+        assert json.loads(rebuilt["officialState"])["mrr"] == "$10k/mo"
+    finally:
+        logged.close()

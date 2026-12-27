@@ -921,18 +921,20 @@ def classify_signal_against_official(
                         else:
                             if cmp.reason not in incomparable_reasons:
                                 incomparable_reasons.append(cmp.reason)
-                if any_equivalent:
-                    _record(
-                        "confirms",
-                        "amount_normalized_equivalent",
-                        {"amount_comparison": normalization.get("amount_comparison")},
-                    )
-                elif contradicting:
+                if contradicting:
+                    # A contradicting mention is never masked by another mention
+                    # that happens to match (e.g. "from $50k to $40k").
                     normalization["amount_comparison"] = contradicting[0]
                     _record(
                         "contradicts",
                         "amount_contradiction",
                         {"amount_comparison": contradicting[0]},
+                    )
+                elif any_equivalent:
+                    _record(
+                        "confirms",
+                        "amount_normalized_equivalent",
+                        {"amount_comparison": normalization.get("amount_comparison")},
                     )
                 elif incomparable_reasons:
                     for reason in incomparable_reasons:
@@ -948,11 +950,17 @@ def classify_signal_against_official(
         # 4. Renewal / close date prose vs official dates.
         date_cues = list(_RENEWAL_CUE_RE.finditer(text))
         if date_cues:
-            prose_hints = []
+            cue_hints: list[tuple[str, str]] = []
             for match in date_cues:
+                cue_text = match.group(0).lower()
+                cue_kind = "close" if "close" in cue_text else "renewal"
                 window = text[match.end(): match.end() + 70]
                 hint = normalize_period_hint(window)
-                if hint and hint not in prose_hints:
+                if hint:
+                    cue_hints.append((cue_kind, hint))
+            prose_hints: list[str] = []
+            for _cue_kind, hint in cue_hints:
+                if hint not in prose_hints:
                     prose_hints.append(hint)
             official_dates = _official_date_targets(official_state)
             if prose_hints:
@@ -963,23 +971,40 @@ def classify_signal_against_official(
                 if official_dates:
                     matched_any = False
                     contradicted_any = False
-                    for hint in prose_hints:
-                        for _key, official_hint in official_dates:
+                    contradiction_evidence: dict[str, Any] | None = None
+                    for cue_kind, hint in cue_hints:
+                        scoped_targets = [
+                            (key, official_hint)
+                            for key, official_hint in official_dates
+                            if ("close" in key.lower()) == (cue_kind == "close")
+                        ] or official_dates
+                        for key, official_hint in scoped_targets:
                             compatible = period_hints_compatible(hint, official_hint)
                             if compatible is True:
                                 matched_any = True
                             elif compatible is False:
                                 contradicted_any = True
-                    if matched_any:
-                        _record(
-                            "confirms",
-                            "renewal_date_match",
-                            {"prose_dates": prose_hints, "official_dates": official_dates},
-                        )
-                    elif contradicted_any:
+                                if contradiction_evidence is None:
+                                    contradiction_evidence = {
+                                        "prose_hint": hint,
+                                        "cue": cue_kind,
+                                        "official_field": key,
+                                        "official_date": official_hint,
+                                    }
+                    if contradicted_any:
                         _record(
                             "contradicts",
                             "renewal_date_contradiction",
+                            {
+                                "prose_dates": prose_hints,
+                                "official_dates": official_dates,
+                                "comparison": contradiction_evidence,
+                            },
+                        )
+                    elif matched_any:
+                        _record(
+                            "confirms",
+                            "renewal_date_match",
                             {"prose_dates": prose_hints, "official_dates": official_dates},
                         )
 

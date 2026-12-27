@@ -118,7 +118,10 @@ _PERIOD_FACTORS: dict[str, Decimal] = {
     "day": Decimal("365"),
 }
 
-_CUR_TOKEN = r"(?:\$|€|£|¥|(?i:USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|BRL|MXN|ARS|CLP|COP|PEN|SEK|NOK|DKK|NZD|SGD|HKD|ZAR|PLN|CZK))"
+_CURRENCY_CODE_ALT = "|".join(sorted(_CURRENCY_CODES))
+_CUR_TOKEN = (
+    rf"(?:(?<![A-Za-z])(?:{_CURRENCY_CODE_ALT})(?![A-Za-z])|\$|€|£|¥)"
+)
 _NUM_TOKEN = r"\d[\d,]*(?:\.\d+)?"
 _SUFFIX_TOKEN = (
     r"(?:thousand|million|billion|bn|mm|[kKmMbB](?![A-Za-z]))?"
@@ -128,12 +131,12 @@ _MONEY_RE = re.compile(
     rf"(?P<cur>{_CUR_TOKEN})\s*(?P<num>{_NUM_TOKEN})\s*(?P<suf>{_SUFFIX_TOKEN})"
     rf"(?P<tail>\s*(?:/\s*(?P<slash_period>mo(?:nth)?|m|yr|year|qtr|quarter|wk|week|day|d)\b"
     rf"|(?:per\s+(?:month|year|quarter|week|day)|a\s+(?:month|year|quarter|week|day))\b"
-    rf"|(?P<code_period>ARR|MRR|ACV|TCV|annual(?:ly)?|monthly|quarterly)\b))?"
+    rf"|(?P<code_period>ARR|MRR|ACV|TCV|annual(?:ly)?|monthly|quarterly|weekly|daily)\b))?"
     rf"|"
     rf"(?P<num2>{_NUM_TOKEN})\s*(?P<suf2>{_SUFFIX_TOKEN})\s*(?P<cur2>{_CUR_TOKEN})"
     rf"(?P<tail2>\s*(?:/\s*(?P<slash_period2>mo(?:nth)?|m|yr|year|qtr|quarter|wk|week|day|d)\b"
     rf"|(?:per\s+(?:month|year|quarter|week|day)|a\s+(?:month|year|quarter|week|day))\b"
-    rf"|(?P<code_period2>ARR|MRR|ACV|TCV|annual(?:ly)?|monthly|quarterly)\b))?",
+    rf"|(?P<code_period2>ARR|MRR|ACV|TCV|annual(?:ly)?|monthly|quarterly|weekly|daily)\b))?",
     re.IGNORECASE,
 )
 
@@ -148,6 +151,14 @@ def _currency_code(token: str) -> str | None:
     if up in _CURRENCY_CODES:
         return up
     return None
+
+
+def _normalize_period_token(token: str | None) -> str | None:
+    if not token:
+        return None
+    low = token.strip().lower().lstrip("/").strip()
+    low = re.sub(r"^(?:per|a)\s+", "", low)
+    return _period_from_token(low)
 
 
 def _period_from_token(token: str | None) -> str | None:
@@ -231,18 +242,7 @@ def _parse_match(match: re.Match[str]) -> NormalizedMoney | None:
         mult = _MAGNITUDE.get(suffix)
         if mult is not None:
             amount = amount * mult
-    period = _period_from_token(period_raw)
-    # If the regex matched a compound "tail" (e.g. "/mo" inside it), the
-    # period token may be the tail itself; _period_from_token handles slashes
-    # poorly, so inspect the raw tail when needed.
-    if period is None and period_raw:
-        low = period_raw.lower()
-        if "mo" in low or "mrr" in low:
-            period = "month"
-        elif "yr" in low or "year" in low or "annual" in low or "arr" in low:
-            period = "year"
-        elif "qtr" in low or "quarter" in low:
-            period = "quarter"
+    period = _normalize_period_token(period_raw)
     return NormalizedMoney(
         amount=amount,
         currency=cur,
@@ -272,14 +272,17 @@ def parse_money(
     default_period: str | None = None,
 ) -> NormalizedMoney | None:
     """Parse the first monetary mention in text (or a bare number with defaults)."""
+    canonical_default_period = _period_from_token(
+        (default_period or "").strip().lower()
+    ) if default_period else None
     mentions = extract_money_mentions(text)
     if mentions:
         mention = mentions[0]
-        if mention.period is None and default_period is not None:
+        if mention.period is None and canonical_default_period is not None:
             mention = NormalizedMoney(
                 amount=mention.amount,
                 currency=mention.currency,
-                period=default_period,
+                period=canonical_default_period,
                 verbatim=mention.verbatim,
                 start=mention.start,
                 end=mention.end,
@@ -301,7 +304,7 @@ def parse_money(
         return NormalizedMoney(
             amount=amount,
             currency=_currency_code(default_currency) or default_currency.upper(),
-            period=default_period,
+            period=canonical_default_period,
             verbatim=raw,
         )
     return None
@@ -477,8 +480,17 @@ def compare_money(
     # Period normalization: both known → annualize; both unknown → compare raw
     # amounts; only one known → incomparable (do not guess a period).
     if a.period is not None and b.period is not None:
-        a_val = converted * _PERIOD_FACTORS[a.period]
-        b_val = b.amount * _PERIOD_FACTORS[b.period]
+        a_factor = _PERIOD_FACTORS.get(a.period)
+        b_factor = _PERIOD_FACTORS.get(b.period)
+        if a_factor is None or b_factor is None:
+            return MoneyComparison(
+                status="incomparable",
+                reason="period_not_comparable",
+                a=a,
+                b=b,
+            )
+        a_val = converted * a_factor
+        b_val = b.amount * b_factor
         unit = "annual"
     elif a.period is None and b.period is None:
         a_val, b_val = converted, b.amount
@@ -527,6 +539,7 @@ _MONTHS = {
 _Q_RE_YEAR_FIRST = re.compile(r"\b(20\d{2})\s*[-/ ]?\s*[Qq]([1-4])\b")
 _Q_RE_Q_FIRST = re.compile(r"\b[Qq]([1-4])\s*(?:of\s+)?(?:FY\s*)?(20\d{2})\b")
 _ISO_DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
+_ISO_MONTH_RE = re.compile(r"\b(20\d{2})-(\d{2})\b")
 _MONTH_YEAR_RE = re.compile(
     r"\b(" + "|".join(_MONTHS) + r")\.?\s+(20\d{2})\b", re.IGNORECASE
 )
@@ -543,6 +556,11 @@ def normalize_period_hint(text: str) -> str | None:
         day = int(m.group(3))
         if 1 <= month <= 12 and 1 <= day <= 31:
             return f"{m.group(1)}-{month:02d}-{day:02d}"
+    m = _ISO_MONTH_RE.search(raw)
+    if m:
+        month = int(m.group(2))
+        if 1 <= month <= 12:
+            return f"{m.group(1)}-{month:02d}"
     m = _Q_RE_YEAR_FIRST.search(raw) or _Q_RE_Q_FIRST.search(raw)
     if m:
         groups = m.groups()

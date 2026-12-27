@@ -170,17 +170,27 @@ def merge_property_authority(
                 # Same system + same immutable field: update label/type metadata.
                 prior.update(entry)
                 continue
-            if prior_owner == owner and owner:
-                prior.update(entry)
-                continue
             # Distinct providers (or distinct immutable fields) both claim the
             # property: keep the prior owner entry but mark unresolved with
             # every candidate, never silently overwritten by arrival order.
+            # Snapshot the prior entry (without candidates) so the candidate
+            # list never holds a reference to the dict that contains it.
             prior_snapshot = {
                 k: v for k, v in prior.items() if k != "candidates"
             }
-            candidates = list(prior.get("candidates") or [prior_snapshot])
-            candidates.append(dict(entry))
+            candidates = [
+                dict(c) if isinstance(c, Mapping) else c
+                for c in (prior.get("candidates") or [prior_snapshot])
+            ]
+            entry_snapshot = dict(entry)
+            already = any(
+                isinstance(c, Mapping)
+                and str(c.get("authority") or c.get("system") or "").strip() == owner
+                and str(c.get("fieldId") or "") == str(entry_snapshot.get("fieldId") or "")
+                for c in candidates
+            )
+            if not already:
+                candidates.append(entry_snapshot)
             prior["conflict"] = True
             prior["unresolved"] = True
             prior["candidates"] = candidates
@@ -357,13 +367,21 @@ def reconcile_canonical_sync(
     incoming_authority: dict[str, dict[str, Any]] = {}
     for field_id, fld in incoming.items():
         prop = resolved_props[field_id]
-        incoming_authority[prop] = {
+        entry = {
             "authority": str(system or "").strip(),
             "system": str(system or "").strip(),
             "fieldId": field_id,
             "label": fld.label,
             "type": fld.value_type,
         }
+        if prop in incoming_authority:
+            # Two immutable fields in the SAME sync claim the same canonical
+            # property: record the conflict instead of letting the last win.
+            incoming_authority = merge_property_authority(
+                incoming_authority, {prop: entry}
+            )
+        else:
+            incoming_authority[prop] = entry
     merged_authority = merge_property_authority(
         prev.get("propertyAuthority"), incoming_authority
     )
@@ -467,16 +485,21 @@ def apply_canonical_sync(
 ) -> dict[str, Any]:
     """Persist one canonical sync's binding props onto an existing entity.
 
-    Provider-agnostic write helper reused by the GitHub indexer and the
-    analytic/CRM connector base. Reads the current node props first so schema
-    reconciliation and health-card accumulation are relative to stored state.
+    Provider-agnostic write helper for the analytic/CRM connector base. Reads
+    the current entity props first so schema reconciliation and health-card
+    accumulation are relative to stored state, then writes through the
+    journaled entity-update door so a rebuild (``derived = replay(journal)``)
+    reproduces the canonical binding. Refuses a missing entity rather than
+    reporting a sync that wrote nothing.
     """
-    from .projection_eviction import _graph_query
-
-    proj = sdk._get_proj()
-    previous = read_entity_props(proj, entity_id)
+    previous = sdk.get_entity(entity_id)
+    if not previous or (
+        "residency" in previous
+        and not any(k in previous for k in ("id", "eventId", "url"))
+    ):
+        raise LookupError(f"canonical sync target entity {entity_id!r} not found")
     reconciled = reconcile_canonical_sync(
-        previous,
+        dict(previous),
         fields,
         system=system,
         external_id=external_id,
@@ -493,16 +516,7 @@ def apply_canonical_sync(
         "canonicalFieldSchema": reconciled["field_schema_json"],
         "driftHealthCards": _encode(reconciled["health_cards"]),
     }
-    set_parts = []
-    params: dict[str, Any] = {"eid": entity_id}
-    for idx, (key, value) in enumerate(updates.items()):
-        pk = f"p{idx}"
-        params[pk] = value
-        set_parts.append(f"n.{key} = ${pk}")
-    _graph_query(
-        proj.g,
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $eid SET "
-        + ", ".join(set_parts),
-        params,
-    )
+    result = sdk.update_knowledge(entity_id, **updates)
+    if not result:
+        raise LookupError(f"canonical sync update did not land for {entity_id!r}")
     return reconciled
