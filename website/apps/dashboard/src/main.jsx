@@ -8670,9 +8670,18 @@ function claimIntentInFlight() {
           // empty body) left the customer at a tier ceiling with no way to talk
           // to us. The server's own copies of this sentence are routed, so this
           // one was the only silent copy (round 6).
-          setError({ message: typeof b.detail === 'string'
-            ? b.detail
-            : withLimitContact('Invites require the Builder or Team tier — upgrade to invite members.'), status: res.status })
+          // #5208: a STRUCTURED detail ({"code", "message", …}) — a member cap
+          // (`quota_exceeded`) vs a tier gate (`tier_required`) — must render
+          // its own message and carry its code; falling through to the tier
+          // copy below would tell a Builder-tier user at the seat cap to
+          // upgrade to the tier they already hold.
+          const d = b.detail
+          setError({ message: typeof d === 'string'
+            ? d
+            : (d && typeof d.message === 'string' ? d.message
+              : withLimitContact('Invites require the Builder or Team tier — upgrade to invite members.')),
+          code: d && typeof d === 'object' && typeof d.code === 'string' ? d.code : undefined,
+          status: res.status })
           setBusy(false)
           return
         }

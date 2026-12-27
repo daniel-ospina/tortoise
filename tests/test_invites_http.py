@@ -196,7 +196,12 @@ class TestInviteCreate:
         r = client.post("/v1/invites",
                         json={"org_id": "team-free", "email": "bob@example.com"})
         assert r.status_code == 402
-        assert "Builder or Team tier" in r.json()["detail"]
+        detail = r.json()["detail"]
+        assert "Builder or Team tier" in detail["message"]
+        # #5208: the entitlement refusal is machine-distinguishable
+        assert detail["code"] == "tier_required"
+        assert detail["feature"] == "invites"
+        assert detail["current_tier"] == "free"
 
     def test_solo_tier_402(self, client, reg):
         """#1875: Solo (1 user) is also upgrade-gated."""
@@ -204,7 +209,10 @@ class TestInviteCreate:
         r = client.post("/v1/invites",
                         json={"org_id": "team-solo", "email": "bob@example.com"})
         assert r.status_code == 402
-        assert "Builder or Team tier" in r.json()["detail"]
+        detail = r.json()["detail"]
+        assert "Builder or Team tier" in detail["message"]
+        assert detail["code"] == "tier_required"
+        assert detail["feature"] == "invites"
 
     def test_pro_tier_one_invite_allowed_then_capacity(self, client, reg):
         """#1875: Pro (max 2 users) — the owner + 1 invite fit; a second
@@ -216,7 +224,12 @@ class TestInviteCreate:
         r2 = client.post("/v1/invites",
                          json={"org_id": "team-pro", "email": "carol@example.com"})
         assert r2.status_code == 402
-        assert "member limit" in r2.json()["detail"].lower()
+        detail = r2.json()["detail"]
+        assert "member limit" in detail["message"].lower()
+        # #5208: a member cap is the `users` QUOTA, not the tier gate beside it
+        assert detail["code"] == "quota_exceeded"
+        assert detail["resource"] == "users"
+        assert (detail["used"], detail["limit"]) == (2, 2)
 
     def test_pro_capacity_consumed_invite_frees_seat(self, client, reg):
         """#1875 regression: capacity counts PENDING invitations — an
@@ -272,7 +285,8 @@ class TestInviteCreate:
         codes = sorted(r.status_code for r in results)
         assert codes == [200, 402, 402], [r.text for r in results]
         body = next(r for r in results if r.status_code == 402).json()
-        assert "member limit" in body["detail"].lower()
+        assert "member limit" in body["detail"]["message"].lower()
+        assert body["detail"]["code"] == "quota_exceeded"
         # exactly one Invitation node was minted — pending + active == 2
         # (owner + 1 invite), never 3.
         rows = reg.query(
@@ -947,6 +961,9 @@ class TestMembersRbac:
         _as_user(_U_BOB, "bob@example.com")
         r = client.post(f"/v1/invites/pending/{iid}/accept")
         assert r.status_code == 402
+        assert r.json()["detail"]["code"] == "quota_exceeded"
+        assert (r.json()["detail"]["used"],
+                r.json()["detail"]["limit"]) == (2, 2)
         rows = reg.query(
             "MATCH (i:Invitation {id:$id}) RETURN i.accepted_at",
             params={"id": iid},
@@ -1187,7 +1204,10 @@ class TestPendingInvites:
         _as_user(_U_BOB, "bob@example.com")
         r2 = client.post("/v1/invites/accept", json={"token": token})
         assert r2.status_code == 402
-        assert "free team" in r2.json()["detail"]
+        detail = r2.json()["detail"]
+        assert "free team" in detail["message"]
+        assert detail["code"] == "tier_required"
+        assert detail["feature"] == "team_join"
 
     def test_decline_idempotent(self, client, reg):
         inv = self._invite(client, reg, org_id="team-t", email="bob@example.com")
@@ -1216,7 +1236,10 @@ class TestAcceptFreeCap:
         _as_user(_U_BOB, "bob@example.com")
         r = client.post(f"/v1/invites/pending/{iid}/accept")
         assert r.status_code == 402
-        assert "free team" in r.json()["detail"]
+        detail = r.json()["detail"]
+        assert "free team" in detail["message"]
+        assert detail["code"] == "tier_required"
+        assert detail["feature"] == "team_join"
 
     def test_free_capped_invitee_paid_team_ok(self, client, reg):
         """#1875/#1877: joining a SUBSCRIBED team is always allowed."""
