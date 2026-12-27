@@ -69,7 +69,9 @@ def test_cursor_post_tool_use_emits_strict_additional_context_contract(tmp_path)
 
     payload = json.dumps(
         {
-            "session_id": "cur-sess-1",
+            # Cursor's postToolUse base schema carries conversation_id (not
+            # session_id); the hook must key state/continuity on it.
+            "conversation_id": "cur-sess-1",
             "cwd": str(tmp_path),
             "hook_event_name": "postToolUse",
             "tool_name": "readFile",
@@ -94,6 +96,8 @@ def test_cursor_post_tool_use_emits_strict_additional_context_contract(tmp_path)
     # Verify forwarded payload carries min_confidence=0.80, max_pointers=2, session_id.
     recorded = json.loads(log_file.read_text(encoding="utf-8").splitlines()[0])
     assert "--harness" in recorded["argv"] and "cursor" in recorded["argv"]
+    assert "--dir" in recorded["argv"]
+    assert recorded["argv"][recorded["argv"].index("--dir") + 1] == str(tmp_path)
     sent = json.loads(recorded["stdin"])
     assert sent["session_id"] == "cur-sess-1"
     assert sent["min_confidence"] == 0.80
@@ -113,7 +117,12 @@ def test_cursor_post_tool_use_enforces_noise_budget_self_filter_and_kill_switch(
 
     # 1. Self-referential tortoise MCP tools must be skipped with zero spawns.
     env_cool0 = _hook_env(tmp_path, bindir, TORTOISE_CURSOR_POST_TOOL_COOLDOWN_S="0")
-    for tool in ("tortoise_search_knowledge", "mcp_tortoise_recall", "mcp__tortoise__get_entity"):
+    for tool in (
+        "tortoise_search_knowledge",
+        "mcp_tortoise_recall",
+        "mcp__tortoise__get_entity",
+        "MCP:tortoise_search_knowledge",
+    ):
         r = subprocess.run(
             ["bash", str(POST_TOOL_HOOK)],
             input=json.dumps(
@@ -132,6 +141,24 @@ def test_cursor_post_tool_use_enforces_noise_budget_self_filter_and_kill_switch(
         )
         assert r.returncode == 0
         assert r.stdout == ""
+    # A long tool name with trivial/empty content must NOT satisfy the signal gate.
+    r_thin = subprocess.run(
+        ["bash", str(POST_TOOL_HOOK)],
+        input=json.dumps(
+            {
+                "conversation_id": "cur-sess-thin",
+                "hook_event_name": "postToolUse",
+                "tool_name": "mcp__playwright__browser_take_screenshot",
+                "tool_input": {},
+                "tool_output": "",
+            }
+        ),
+        env=env_cool0,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r_thin.returncode == 0 and r_thin.stdout == ""
     assert not log_file.exists()
 
     # 2. Kill switch TORTOISE_INJECT=0 emits nothing with zero spawns.

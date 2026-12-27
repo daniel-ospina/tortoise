@@ -168,7 +168,7 @@ def test_cursor_install_registers_session_start_flat_idempotently(
     root = home / ".cursor"
     doc = json.loads((root / "hooks.json").read_text(encoding="utf-8"))
     assert doc["version"] == 1
-    assert set(doc["hooks"]) == {"sessionStart", "sessionEnd"}
+    assert set(doc["hooks"]) == {"sessionStart", "sessionEnd", "postToolUse"}
     entry = doc["hooks"]["sessionStart"][0]
     assert "hooks" not in entry and "matcher" not in entry, entry
     assert entry["command"] == str(root / "hooks" / "tortoise-session-start.sh")
