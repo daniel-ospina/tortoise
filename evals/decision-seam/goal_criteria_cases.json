@@ -10,7 +10,8 @@
         {"key": "standard", "kind": "core:standard", "name": "Canary release standard"},
         {"key": "strategy", "kind": "core:strategy", "name": "Canary rollout strategy for releases"},
         {"key": "indicator", "kind": "core:indicator", "name": "Deployment failure rate"},
-        {"key": "priority", "kind": "core:priority", "name": "Release reliability priority"}
+        {"key": "priority", "kind": "core:priority", "name": "Release reliability priority"},
+        {"key": "requirement", "kind": "dev:requirement", "name": "Rollout safety requirement"}
       ],
       "links": [
         {"from": "parent_goal", "relation": "hasPart", "to": "child_goal"},
@@ -18,7 +19,8 @@
         {"from": "strategy", "relation": "addresses", "to": "child_goal"},
         {"from": "rule", "relation": "addresses", "to": "child_goal"},
         {"from": "standard", "relation": "addresses", "to": "child_goal"},
-        {"from": "priority", "relation": "addresses", "to": "child_goal"}
+        {"from": "priority", "relation": "addresses", "to": "child_goal"},
+        {"from": "requirement", "relation": "supports", "to": "child_goal"}
       ]
     },
     "unrelated_org": {
@@ -46,7 +48,7 @@
         "must_include_goals": ["parent_goal", "child_goal"],
         "must_exclude_goals": ["unrelated_goal"],
         "require_ancestry_for": ["child_goal"],
-        "require_linked_buckets": ["indicators", "rules", "standards", "strategies", "priorities"]
+        "require_linked_buckets": ["indicators", "rules", "standards", "strategies", "priorities", "requirements"]
       }
     },
     {

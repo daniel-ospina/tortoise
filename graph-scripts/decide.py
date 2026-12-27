@@ -105,11 +105,8 @@ def _load_input(args) -> dict:
             loaded = yaml.safe_load(raw)
         else:
             loaded = json.loads(raw)
-        if isinstance(loaded, dict):
-            if getattr(args, "no_org_criteria", False):
-                loaded["include_org_criteria"] = False
-            if getattr(args, "graph", None):
-                loaded["graph"] = args.graph
+        if isinstance(loaded, dict) and getattr(args, "no_org_criteria", False):
+            loaded["include_org_criteria"] = False
         return loaded
 
     # Inline mode: read from CLI arguments
@@ -131,7 +128,6 @@ def _load_input(args) -> dict:
         "truth_edges": truth_edges,
         "relevance_edges": relevance_edges,
         **({"include_org_criteria": False} if getattr(args, "no_org_criteria", False) else {}),
-        **({"graph": args.graph} if getattr(args, "graph", None) else {}),
     }
 
 
@@ -155,8 +151,8 @@ if _REPO_ROOT not in sys.path:
 from tortoise.decide_wiring import (  # noqa: E402
     create_decision_nodes,
     damped_factor_ids,
-    discover_goal_criteria,
     participation_roles,
+    prepare_goal_criteria_discovery,
     resolve_or_create_operator,
     select_damp_targets,
     select_decision_option,
@@ -240,38 +236,9 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # #16784 — Graph-First Criteria Discovery runs before fresh criteria are
     # invented. Read-only; cleanly abstains when no active Goal Cascade matches,
     # and honours the explicit soft opt-out for hypothetical scenarios.
-    include_org_criteria = data.get("include_org_criteria", True) is not False
-    discovery = discover_goal_criteria(
-        sdk,
-        str(data.get("title") or ctx or ""),
-        context=str(data.get("decision_context") or ctx or ""),
-        include_org_criteria=include_org_criteria,
-        graph=data.get("graph"),
+    criteria, discovery, discovered_goal_ids = prepare_goal_criteria_discovery(
+        sdk, {**data, "context": data.get("context") or ctx}, criteria, report=print,
     )
-    discovered_goal_ids = [
-        str(c.get("id")) for c in discovery.get("candidates") or []
-        if isinstance(c, dict) and c.get("id")
-    ]
-    if discovery.get("opted_out"):
-        print(f"  ⚖ org criteria: {discovery.get('disclosure')}")
-    elif discovery.get("candidates"):
-        existing_criterion_ids = {
-            str(spec.get("id"))
-            for spec in criteria.values()
-            if isinstance(spec, dict) and spec.get("id")
-        }
-        for cand in discovery["candidates"]:
-            gid = str(cand["id"])
-            print(f"  ✓ org criterion {gid} ({cand.get('title') or gid}) — "
-                  f"{cand.get('rationale') or 'matched active Goal Cascade'}")
-            if gid not in existing_criterion_ids:
-                key = f"goal:{gid}"
-                while key in criteria:
-                    key += "_"
-                criteria[key] = {"id": gid}
-                existing_criterion_ids.add(gid)
-    elif discovery.get("abstained"):
-        print("  • org criteria: no active Goal Cascade matched (abstained)")
 
     def _entity_exists(eid: str) -> bool:
         try:
@@ -457,22 +424,25 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             print(f"  ⚠ {src_key} --{op_type}--> {tgt_key}: {note}")
         return op_id
 
-    # ── Discovered Goal Cascades attach as criteria (idempotent, #6671) ──
-    if discovered_goal_ids:
-        if selected_tokens:
-            option_id_values = set(option_ids.values())
-            auto_targets: list[str] = []
-            for token in selected_tokens:
-                if token in option_ids:
-                    auto_targets.append(option_ids[token])
-                elif token in declared_option_id_by_key:
-                    auto_targets.append(declared_option_id_by_key[token])
-                elif token in option_id_values:
-                    auto_targets.append(token)
-            if not auto_targets:
-                auto_targets = list(option_ids.values())
+    # ── Regular edges (IMPL/NAND from criteria/findings → options) ──
+    explicit_pairs: set[tuple[str, str]] = set()
+    for edge in edges:
+        if isinstance(edge, list):
+            src, op_type, tgt = edge[0], edge[1], edge[2]
+            label = edge[3] if len(edge) > 3 else None
+        elif isinstance(edge, dict):
+            src = edge["source"]
+            op_type = edge["op_type"]
+            tgt = edge["target"]
+            label = edge.get("label")
         else:
-            auto_targets = list(option_ids.values())
+            print(f"  ⚠ Unknown edge format: {edge}")
+            continue
+        explicit_pairs.add((_resolve(src), _resolve(tgt)))
+        _wire(src, op_type, tgt, label, "✓")
+
+    # ── Discovered Goal Cascades attach as criteria (idempotent, #6671) ──
+    if discovered_goal_ids and option_ids:
         def _record_goal_op(row: dict) -> None:
             op_id = row.get("operator_id")
             if op_id and op_id not in all_operator_ids:
@@ -486,25 +456,10 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                 "reused": bool(row.get("reused")),
             })
         wire_goal_criteria(
-            sdk, proj, discovered_goal_ids, auto_targets,
-            direction="->", cache=created_ops, report=print,
-            on_operator=_record_goal_op,
+            sdk, proj, discovered_goal_ids, list(option_ids.values()),
+            direction="->", cache=created_ops, skip_pairs=explicit_pairs,
+            report=print, on_operator=_record_goal_op,
         )
-
-    # ── Regular edges (IMPL/NAND from criteria/findings → options) ──
-    for edge in edges:
-        if isinstance(edge, list):
-            src, op_type, tgt = edge[0], edge[1], edge[2]
-            label = edge[3] if len(edge) > 3 else None
-        elif isinstance(edge, dict):
-            src = edge["source"]
-            op_type = edge["op_type"]
-            tgt = edge["target"]
-            label = edge.get("label")
-        else:
-            print(f"  ⚠ Unknown edge format: {edge}")
-            continue
-        _wire(src, op_type, tgt, label, "✓")
 
     # ── Truth edges: NAND the target finding POINT (it's FALSE) ──
     for te in truth_edges:
@@ -927,8 +882,6 @@ def main():
                    help="Soft opt-out (#16784): skip Graph-First discovery of active "
                         "Goal Cascades/priorities/rules/standards/strategies for a "
                         "hypothetical decision, with explicit disclosure")
-    p.add_argument("--graph", type=str, default=None,
-                   help="Optional graph-name override for Goal Cascade discovery")
 
     args = p.parse_args()
 

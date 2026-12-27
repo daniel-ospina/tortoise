@@ -8,8 +8,9 @@ Deterministic behavioral coverage over a real embedded FalkorDB fixture:
 3. the soft opt-out (`include_org_criteria=False`) bypasses org criteria with
    explicit disclosure;
 4. re-running discovery/wiring is idempotent (no duplicate operators, #6671/#9631);
-5. both decide entry points (`graph-scripts/decide.py::file_decision` and the
-   helper seam) honour the same contract.
+5. both decide entry points (`graph-scripts/decide.py::file_decision` and
+   `tortoise decide` via `tortoise/__main__.py::_cmd_decide`) honour the same
+   contract against a real embedded FalkorDB.
 
 The eval cases live in `evals/decision-seam/goal_criteria_cases.json`.
 """
@@ -201,7 +202,8 @@ def test_file_decision_auto_discovers_wires_and_is_idempotent(sdk_factory):
         }
         wired = _operators_from(sdk, goal_ids, option_ids)
         assert {row["source"] for row in wired} == goal_ids
-        assert len(wired) == len(goal_ids)  # only the selected option is wired
+        assert {row["target"] for row in wired} == option_ids
+        assert len(wired) == len(goal_ids) * len(option_ids)
         assert all(row["direction"] == "->" for row in wired)
         # Existing Goal entities were used as criteria: no shadow statement Points.
         after_points = sdk._get_proj().g.ro_query(
@@ -274,3 +276,110 @@ def test_file_decision_opt_out_and_negative_control_attach_no_goals(sdk_factory)
         assert _operators_from(sdk2, goal_ids2) == []
     finally:
         sdk2.close()
+
+
+def test_cmd_decide_real_graph_discovers_and_opt_out(tmp_path, monkeypatch, capsys):
+    from tortoise import __main__ as m
+    from tortoise.sdk import TortoiseSDK
+
+    fixture = _load_fixture()
+    real_sdk_cls = TortoiseSDK
+
+    def _run_cli(db_name: str, data: dict, extra_args: list[str]):
+        db_path = tmp_path / db_name
+        sdk = real_sdk_cls(str(db_path))
+        ids = _seed_graph(sdk, fixture["seeds"]["seeded_org"])
+        proj = sdk._get_proj()
+        monkeypatch.setattr("tortoise.sdk.TortoiseSDK", lambda *a, **kw: sdk)
+        monkeypatch.setattr(m, "_projection_for", lambda target: proj)
+        input_file = tmp_path / f"{db_name}.json"
+        input_file.write_text(json.dumps(data), encoding="utf-8")
+        rc = m.main(["decide", "--input", str(input_file), "--db", str(db_path),
+                     *extra_args])
+        return rc, ids, sdk, db_path
+
+    data = {
+        "context": "release reliability rollout strategy",
+        "title": "Choose rollout strategy for zero-downtime releases",
+        "options": {"opt:a": "Canary rollout", "opt:b": "Big-bang rollout"},
+        "criteria": {},
+        "findings": {},
+        "edges": [],
+    }
+    rc, ids, sdk, db_path = _run_cli("cmd_discover.db", data, [])
+    assert rc == 0
+    goal_ids = {ids[k] for k in ("parent_goal", "child_goal")}
+    sdk.close()
+    sdk2 = real_sdk_cls(str(db_path))
+    try:
+        option_ids = {
+            row[0] for row in sdk2._get_proj().g.ro_query(
+                "MATCH (o:Object) WHERE o.name IN "
+                "['Canary rollout', 'Big-bang rollout'] RETURN o.id"
+            ).result_set
+        }
+        wired = _operators_from(sdk2, goal_ids, option_ids)
+        assert {row["source"] for row in wired} == goal_ids
+        assert {row["target"] for row in wired} == option_ids
+        assert all(row["direction"] == "->" for row in wired)
+    finally:
+        sdk2.close()
+
+    rc2, ids2, sdk_opt, db_path2 = _run_cli(
+        "cmd_optout.db", data, ["--no-org-criteria"]
+    )
+    assert rc2 == 0
+    out = capsys.readouterr().out
+    assert "include_org_criteria=False" in out
+    assert "NOT consulted" in out
+    goal_ids2 = {ids2[k] for k in ("parent_goal", "child_goal")}
+    sdk_opt.close()
+    sdk3 = real_sdk_cls(str(db_path2))
+    try:
+        assert _operators_from(sdk3, goal_ids2) == []
+    finally:
+        sdk3.close()
+
+
+def test_explicit_caller_edge_is_not_overridden_by_auto_wiring(sdk_factory):
+    fixture = _load_fixture()
+    sdk = sdk_factory()
+    try:
+        ids = _seed_graph(sdk, fixture["seeds"]["seeded_org"])
+        decide = _load_decide_script()
+        child = ids["child_goal"]
+        parent = ids["parent_goal"]
+        data = {
+            "context": "release reliability rollout strategy",
+            "title": "Choose rollout strategy for zero-downtime releases",
+            "options": {
+                "opt:a": {"text": "Canary rollout", "status": "live"},
+                "opt:b": {"text": "Big-bang rollout", "status": "live"},
+            },
+            "criteria": {},
+            "findings": {},
+            "edges": [[child, "NAND", "opt:b"]],
+        }
+        decide.file_decision(sdk, data)
+        option_ids = {
+            row[0] for row in sdk._get_proj().g.ro_query(
+                "MATCH (o:Object) WHERE o.name IN "
+                "['Canary rollout', 'Big-bang rollout'] RETURN o.id"
+            ).result_set
+        }
+        opt_a = next(oid for oid in option_ids if sdk._get_entity(oid)["name"] == "Canary rollout")
+        opt_b = next(oid for oid in option_ids if sdk._get_entity(oid)["name"] == "Big-bang rollout")
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (s)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
+            "WHERE s.id IN $goals AND t.id IN $opts "
+            "RETURN op.op_type, s.id, t.id",
+            params={"goals": [child, parent], "opts": [opt_a, opt_b]},
+        ).result_set
+        pairs = {(row[0], row[1], row[2]) for row in rows or ()}
+        assert ("NAND", child, opt_b) in pairs
+        assert ("IMPL", child, opt_b) not in pairs, "auto-wiring overrode caller NAND edge"
+        assert ("IMPL", child, opt_a) in pairs
+        assert ("IMPL", parent, opt_a) in pairs
+        assert ("IMPL", parent, opt_b) in pairs
+    finally:
+        sdk.close()
