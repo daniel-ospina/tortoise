@@ -293,12 +293,11 @@ def _live_entity_target(
         seen.add(current)
         row = _entity_row(sdk, current)
         if row is None:
-            raise ValueError(f"No entity {current!r}")
+            raise ValueError("Entity target not found")
         if not _is_id_admitted(current, visibility=visibility):
             from .sense_making import SenseMakingNotFoundError
 
-            raise SenseMakingNotFoundError(
-                f"Clarify item not found: {current!r}")
+            raise SenseMakingNotFoundError("Entity not found")
         nxt = row.get("resolved_from")
         if isinstance(nxt, str) and nxt and nxt != current:
             current = nxt

@@ -1987,3 +1987,41 @@ def test_merge_history_and_unmerge_hide_guard_partner(rest_env):
         assert c_id in (b_guard or [])
     finally:
         sdk2.close()
+
+
+def test_unmerge_response_redacts_hidden_post_merge_guard_ids(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    a_id = sdk.create_entity(
+        "object", "Redact Guard A", objectKind="core:plan"
+    )["node"]["id"]
+    c_id = sdk.create_entity(
+        "object", "Redact Guard C", objectKind="core:plan"
+    )["node"]["id"]
+    h_id = sdk.create_entity(
+        "object", "Redact Guard Hidden", objectKind="core:plan"
+    )["node"]["id"]
+    merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
+    write_never_merge_guard(sdk, c_id, h_id, reason="post-merge")
+    sdk.close()
+
+    class _Vis:
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id in {a_id, c_id}
+
+    orig_vis = smr._resolve_read_visibility
+    smr._resolve_read_visibility = lambda _org: _Vis()
+    try:
+        r = client.post(
+            f"/v1/sense-making/entities/{a_id}/unmerge",
+            json={"merge_id": merged["merge_id"]},
+        )
+        assert r.status_code == 200, r.text
+        assert h_id not in r.text
+        body = r.json()
+        guard = body.get("never_merge_guard") or {}
+        stored = guard.get("never_merge_with") or {}
+        assert h_id not in (stored.get(c_id) or [])
+        assert a_id in (stored.get(c_id) or [])
+    finally:
+        smr._resolve_read_visibility = orig_vis
