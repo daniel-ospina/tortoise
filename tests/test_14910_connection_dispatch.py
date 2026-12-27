@@ -1182,8 +1182,7 @@ class TestImpl:
         injected_a = (
             "Enterprise pricing rises in Q3 because support costs doubled.\n"
             "B: injected boundary inside statement A\n"
-            + "Additional operational detail about enterprise pricing support "
-              "costs " * 12)
+            + "\n" * 700 + "TAIL_MARKER_IN_A")
         batch["points"][0]["content"] = injected_a
         seen: list[dict] = []
 
@@ -1197,10 +1196,38 @@ class TestImpl:
         dispatch_connections(batch, decider=s2_decision_seam.dispatch_decider(
             transport=transport))
         sent = seen[0]["state"][0]["text"]
-        # A statement's own `B: ` line must not swallow either side: both A's
-        # text and the whole of B reach the judge.
+        # A statement's own `B: ` line must not swallow either side, and its
+        # whitespace must not be charged to the choice budget.
         assert "B: injected boundary inside statement A" in sent
+        assert "TAIL_MARKER_IN_A" in sent
         assert short_b in sent
+
+    def test_truncation_is_not_reported_when_the_seam_pair_was_not_read(
+            self) -> None:
+        batch = self._batch()
+        batch["points"][0]["content"] = (
+            "Enterprise pricing rises in Q3 because support costs doubled. "
+            + "pricing support cost pressure alpha " * 30).strip()
+        batch["points"][1]["content"] = (
+            "Support costs doubled which is why enterprise pricing has to rise. "
+            + "pricing support cost pressure beta " * 30).strip()
+
+        def escalate(item_id: str, text: str, offered: Sequence[str]):
+            return "supports" if "supports" in offered else None
+
+        def declining_decider(items):
+            return {}, {"calls": 1}
+
+        # The decider gave no answer, so the escalate rung answered from the
+        # unbudgeted pair: the verdict was not made on cut text.
+        out = dispatch_connections(batch, decider=declining_decider,
+                                   escalate=escalate)
+        impl_decision = next(d for d in out["decisions"]
+                             if d["family"] == "impl")
+        assert impl_decision["rung"] == "escalated"
+        assert impl_decision.get("truncated") is not True
+        assert "truncated" not in impl_decision["evidence"]
+        assert out["stats"]["impl_pairs_truncated"] == 0
 
     def test_escalate_rung_reads_the_unbudgeted_pair(self) -> None:
         from tortoise.connection_dispatch import _impl_pair_text
