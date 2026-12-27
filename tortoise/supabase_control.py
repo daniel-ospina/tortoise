@@ -3884,6 +3884,95 @@ def connector_list_by_sync_eligible(cp) -> list[dict]:
     return rows
 
 
+# ── Connector sync job queue (migration 20261227020000, #2639) ──────────────
+#
+# Durable Postgres lease queue for the connector sync engine (AD-1: SELECT ...
+# FOR UPDATE SKIP LOCKED — no Temporal / Inngest / Redis). Every RPC is
+# service_role only. The queue carries SCOPED WORK REFERENCES ONLY (org_id,
+# connector_id, trigger, config_generation) — never credentials or payloads.
+
+def _connector_sync_rpc(cp, fn: str, body: dict) -> dict:
+    result = cp.rpc_value(fn, body)
+    if not isinstance(result, dict):
+        raise RuntimeError(f"{fn} returned non-dict result: {result!r}")
+    return result
+
+
+def connector_sync_job_enqueue(cp, *, org_id: str, connector_id: str,
+                               trigger: str = "schedule",
+                               idempotency_key: str | None = None,
+                               max_attempts: int = 5,
+                               now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_trigger": trigger,
+        "p_idempotency_key": idempotency_key,
+        "p_max_attempts": max_attempts,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "enqueue_connector_sync_job", body)
+
+
+def connector_sync_job_claim(cp, *, worker_id: str, lease_seconds: int = 120,
+                             max_tenant_running: int = 1,
+                             now: str | None = None) -> dict:
+    body: dict = {
+        "p_worker_id": worker_id,
+        "p_lease_seconds": lease_seconds,
+        "p_max_tenant_running": max_tenant_running,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "claim_connector_sync_job", body)
+
+
+def connector_sync_job_complete(cp, *, org_id: str, connector_id: str,
+                                job_id: str, lock_token: str,
+                                new_cursor: dict | None = None,
+                                result: dict | None = None,
+                                now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_job_id": job_id,
+        "p_lock_token": lock_token,
+        "p_new_cursor": new_cursor,
+        "p_result": result,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "complete_connector_sync_job", body)
+
+
+def connector_sync_job_fail(cp, *, org_id: str, connector_id: str,
+                            job_id: str, lock_token: str, error: str,
+                            retryable: bool = True,
+                            retry_delay_seconds: float = 0.0,
+                            now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_job_id": job_id,
+        "p_lock_token": lock_token,
+        "p_error": error,
+        "p_retryable": retryable,
+        "p_retry_delay_seconds": retry_delay_seconds,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "fail_connector_sync_job", body)
+
+
+def connector_sync_queue_health(cp, *, org_id: str | None = None,
+                                now: str | None = None) -> dict:
+    body: dict = {"p_org_id": org_id}
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "connector_sync_queue_health", body)
+
+
 # ── Analytic-feed staging (migration 20261217020000, #16575) ───────────────
 #
 # Shared Postgres staging bridge for provider-neutral analytic feeds. Strictly

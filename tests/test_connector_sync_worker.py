@@ -1,0 +1,1188 @@
+"""#2639 — durable connector sync engine worker (AD-1 / AD-4).
+
+Covers the full queue lifecycle against the control-plane double AND (when the
+PGlite package is installed) the real SQL RPCs migrated by
+``supabase/migrations/20261227020000_connector_sync_jobs.sql``:
+
+1. enqueue -> SKIP LOCKED claim -> poll -> draft admission with provenance ->
+   atomic cursor completion -> health/lag telemetry;
+2. crash recovery: lease expiry reaps and re-claims, stale lock tokens cannot
+   complete or fail;
+3. retry with exponential + jittered backoff, dead-letter, parked dead-letter;
+4. per-tenant isolation (a failing tenant never stalls a peer) and per-tenant
+   running cap;
+5. concurrent workers zero double-processing;
+6. idempotent cursor resume after a complete-RPC fault (admitted items dedupe,
+   cursor stays at the committed prefix until completion lands);
+7. config-generation fencing before and during polling;
+8. real PGlite SQL end-to-end (job state transition + cursor advance + graph
+   points landed with provenance and draft status).
+
+The SQL-level RPC assertions live in
+``supabase/tests/20261227020000_connector_sync_jobs.sql`` (schema-drill CI).
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import subprocess
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from cryptography.fernet import Fernet
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("TORTOISE_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+import pytest
+
+from tests.fake_control_plane import FakeControlPlane
+from tortoise import supabase_control as sc
+from tortoise.connectors.sync_worker import (
+    ConnectorSyncItem,
+    ConnectorSyncWorker,
+    StaleSyncGenerationError,
+    SyncBatch,
+    SyncPermanentError,
+    SyncRetryableError,
+    build_admission_bundle,
+    compute_backoff_seconds,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+T0 = datetime(2026, 1, 5, 12, 0, 0, tzinfo=UTC)
+ORG_A = "org-sync-a"
+ORG_B = "org-sync-b"
+CONN_A = "11111111-0000-0000-0000-00000000000a"
+CONN_A2 = "11111111-0000-0000-0000-0000000000a2"
+CONN_B = "22222222-0000-0000-0000-00000000000b"
+
+
+# ── fakes ───────────────────────────────────────────────────────────────────
+
+
+class _RecordingSDK:
+    """Minimal authoritative write-door double: gated draft admission + dedup."""
+
+    def __init__(self) -> None:
+        self.batches: list[dict] = []
+        self.points: dict[tuple, dict] = {}
+        self.sources: dict[str, dict] = {}
+        self._lock = threading.Lock()
+
+    def write_knowledge_batch(self, bundle: dict, *, promotion_policy: str = "gated") -> dict:
+        assert promotion_policy == "gated", "worker must use draft-by-default admission"
+        created_points = 0
+        created_sources = 0
+        refs: dict[str, dict] = {}
+        with self._lock:
+            for src in bundle.get("sources") or []:
+                url = src["url"]
+                if url not in self.sources:
+                    self.sources[url] = {
+                        "id": f"src-{len(self.sources) + 1}",
+                        "url": url,
+                        "sourceKind": src["sourceKind"],
+                    }
+                    created_sources += 1
+                refs[src["ref"]] = self.sources[url]
+            for pt in bundle.get("points") or []:
+                key = (pt.get("kind"), pt["content"])
+                if key not in self.points:
+                    source = refs.get(pt.get("extractedFrom"))
+                    self.points[key] = {
+                        "id": f"pt-{len(self.points) + 1}",
+                        "kind": pt.get("kind"),
+                        "content": pt["content"],
+                        "status": "draft",
+                        "props": dict(pt.get("props") or {}),
+                        "source_url": source["url"] if source else None,
+                        "source_kind": source["sourceKind"] if source else None,
+                    }
+                    created_points += 1
+                else:
+                    self.points[key]["props"].update(pt.get("props") or {})
+            self.batches.append(bundle)
+        return {
+            "created": {
+                "points": created_points,
+                "sources": created_sources,
+                "entities": 0,
+                "connections": 0,
+            }
+        }
+
+
+class _StaticAdapter:
+    def __init__(self, *, items=(), cursor=None, error=None, side_effect=None):
+        self.items = tuple(items)
+        self.cursor = dict(cursor or {})
+        self.error = error
+        self.side_effect = side_effect
+        self.calls: list[dict] = []
+
+    def poll(self, *, connector, cursor, credential):
+        self.calls.append({
+            "connector_id": str(connector.get("id")),
+            "cursor": dict(cursor) if cursor is not None else None,
+            "credential": credential,
+        })
+        if self.side_effect is not None:
+            self.side_effect(connector=connector, cursor=cursor)
+        if self.error is not None:
+            raise self.error
+        return SyncBatch(
+            items=self.items,
+            next_cursor=self.cursor,
+            metrics={"scanned": len(self.items)},
+        )
+
+
+def _item(coord: str, content: str | None = None) -> ConnectorSyncItem:
+    return ConnectorSyncItem(
+        external_coordinate=coord,
+        content=content or f"statement for {coord}",
+        kind="statement",
+        source_url=f"https://source.example.test/{coord}",
+        source_kind="document",
+    )
+
+
+def _cp() -> FakeControlPlane:
+    return FakeControlPlane(tables={
+        "organizations": [
+            {"id": ORG_A, "name": "Org A", "graph_name": "org_sync_a"},
+            {"id": ORG_B, "name": "Org B", "graph_name": "org_sync_b"},
+        ],
+        "connectors": [
+            {"id": CONN_A, "org_id": ORG_A, "source_type": "synthetic_feed",
+             "config": {}, "sync_status": "idle", "sync_cursor": None,
+             "credential_enc": None, "config_generation": 1,
+             "created_at": T0.isoformat()},
+            {"id": CONN_A2, "org_id": ORG_A, "source_type": "synthetic_feed",
+             "config": {}, "sync_status": "idle", "sync_cursor": None,
+             "credential_enc": None, "config_generation": 1,
+             "created_at": T0.isoformat()},
+            {"id": CONN_B, "org_id": ORG_B, "source_type": "synthetic_feed",
+             "config": {}, "sync_status": "idle", "sync_cursor": None,
+             "credential_enc": None, "config_generation": 1,
+             "created_at": T0.isoformat()},
+        ],
+        "connector_sync_jobs": [],
+    })
+
+
+def _connector(cp: FakeControlPlane, connector_id: str) -> dict:
+    return next(c for c in cp.tables["connectors"] if c["id"] == connector_id)
+
+
+def _job_rows(cp: FakeControlPlane) -> list[dict]:
+    return cp.tables["connector_sync_jobs"]
+
+
+def _add_org_connector(cp: FakeControlPlane, org: str, conn: str,
+                       *, source_type: str = "synthetic_feed",
+                       config_generation: int = 1) -> None:
+    cp.tables.setdefault("organizations", []).append(
+        {"id": org, "name": org, "graph_name": f"org_{org}"})
+    cp.tables["connectors"].append({
+        "id": conn, "org_id": org, "source_type": source_type,
+        "config": {}, "sync_status": "idle", "sync_cursor": None,
+        "credential_enc": None, "config_generation": config_generation,
+        "created_at": T0.isoformat(),
+    })
+
+
+# ── 1. backoff math ─────────────────────────────────────────────────────────
+
+
+def test_compute_backoff_is_exponential_bounded_and_jittered() -> None:
+    assert compute_backoff_seconds(1, base=10, cap=100, jitter=0.0) == 10
+    assert compute_backoff_seconds(2, base=10, cap=100, jitter=0.0) == 20
+    assert compute_backoff_seconds(3, base=10, cap=100, jitter=0.0) == 40
+    assert compute_backoff_seconds(4, base=10, cap=100, jitter=0.0) == 80
+    assert compute_backoff_seconds(5, base=10, cap=100, jitter=0.0) == 100
+
+    for attempt in (1, 2, 3, 4):
+        raw = min(100.0, 10.0 * (2 ** (attempt - 1)))
+        for seed in range(5):
+            val = compute_backoff_seconds(
+                1 if attempt == 1 else attempt, base=10, cap=100,
+                jitter=0.2, rng=random.Random(seed))
+            assert 0 <= val <= 100
+            if attempt >= 2:
+                lo = raw * 0.8
+                assert lo - 1 <= val <= raw * 1.2 + 1
+    with pytest.raises(ValueError):
+        compute_backoff_seconds(0)
+
+
+# ── 2. admission bundle provenance + validation ─────────────────────────────
+
+
+def test_build_admission_bundle_dedupes_and_carries_provenance() -> None:
+    job = _make_job(config_generation=3)
+    connector = {"id": CONN_A, "source_type": "synthetic_feed"}
+    items = [_item("coord-1"), _item("coord-1"), _item("coord-2")]
+    bundle = build_admission_bundle(job=job, connector=connector, items=items)
+    assert len(bundle["sources"]) == 2
+    assert len(bundle["points"]) == 2
+    for src, pt in zip(bundle["sources"], bundle["points"], strict=True):
+        assert pt["extractedFrom"] == src["ref"]
+        assert src["sourceKind"] == "document"
+        assert src["url"].startswith("https://source.example.test/")
+        props = pt["props"]
+        assert props["connectorId"] == CONN_A
+        assert props["configGeneration"] == 3
+        assert props["sourceUrl"] == src["url"]
+        assert props["externalCoordinate"] in ("coord-1", "coord-2")
+    assert "status" not in bundle["points"][0]
+
+    with pytest.raises(SyncPermanentError, match="item_missing_external_coordinate"):
+        build_admission_bundle(
+            job=job, connector=connector,
+            items=[ConnectorSyncItem(external_coordinate="  ", content="x")])
+    with pytest.raises(SyncPermanentError, match="item_missing_content"):
+        build_admission_bundle(
+            job=job, connector=connector,
+            items=[ConnectorSyncItem(external_coordinate="c", content="  ")])
+
+
+def _make_job(**kwargs):
+    from tortoise.connectors.sync_worker import SyncJob
+
+    base = dict(
+        job_id="job-1", org_id=ORG_A, connector_id=CONN_A, trigger="manual",
+        idempotency_key=None, config_generation=1, status="running",
+        attempt=1, max_attempts=5,
+    )
+    base.update(kwargs)
+    return SyncJob(**base)
+
+
+# ── 3. full happy path: enqueue -> claim -> admit -> cursor -> metrics ──────
+
+
+def test_enqueue_claim_complete_advances_cursor_and_emits_metrics() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    adapter = _StaticAdapter(
+        items=[_item("coord-1"), _item("coord-2")],
+        cursor={"page": 1, "last": "coord-2"},
+    )
+    events: list[dict] = []
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter},
+        metrics_sink=events.append, clock=lambda: T0,
+    )
+
+    enq = worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    assert enq["enqueued"] is True
+    assert _job_rows(cp)[0]["status"] == "queued"
+    assert _job_rows(cp)[0]["attempt"] == 0
+
+    outcome = worker.run_one(T0)
+    assert outcome is not None
+    assert outcome.status == "done"
+    assert outcome.items_admitted == 2
+    assert outcome.cursor_advanced is True
+    assert outcome.error is None
+
+    conn = _connector(cp, CONN_A)
+    assert conn["sync_cursor"] == {"page": 1, "last": "coord-2"}
+    assert conn["sync_status"] == "idle"
+    assert conn["last_error"] is None
+    assert conn["last_sync_at"] is not None
+
+    job = _job_rows(cp)[0]
+    assert job["status"] == "done"
+    assert job["attempt"] == 1
+    assert job["finished_at"] is not None
+    assert job["locked_until"] is None
+    assert job["result"] == {
+        "items_seen": 2, "items_admitted": 2,
+        "adapter_metrics": {"scanned": 2},
+    }
+    assert adapter.calls[0]["cursor"] is None
+
+    # draft admission + provenance through the authoritative write door
+    assert len(sdk.batches) == 1
+    assert len(sdk.points) == 2
+    for pt in sdk.points.values():
+        assert pt["status"] == "draft"
+        assert pt["source_url"].startswith("https://source.example.test/")
+        assert pt["props"]["externalCoordinate"] in ("coord-1", "coord-2")
+
+    # structured telemetry: enqueue metric + sync outcome metric
+    assert events[0]["event"] == "connector_sync_enqueue"
+    sync_ev = next(e for e in events if e["event"] == "connector_sync")
+    assert sync_ev["status"] == "done"
+    assert sync_ev["items_admitted"] == 2
+    assert sync_ev["cursor_advanced"] is True
+    assert sync_ev["duration_seconds"] >= 0
+
+    health = worker.health(now=T0)
+    assert health["totals"]["done"] == 1
+    assert health["totals"]["queued"] == 0
+    assert health["by_org"][0]["org_id"] == ORG_A
+
+    # Resume: the second job polls from the committed cursor.
+    adapter.cursor = {"page": 2, "last": "coord-3"}
+    adapter.items = (_item("coord-3"),)
+    assert worker.enqueue(ORG_A, CONN_A, trigger="schedule", now=T0)["enqueued"] is True
+    outcome2 = worker.run_one(T0)
+    assert outcome2 is not None and outcome2.status == "done"
+    assert adapter.calls[1]["cursor"] == {"page": 1, "last": "coord-2"}
+    assert _connector(cp, CONN_A)["sync_cursor"] == {"page": 2, "last": "coord-3"}
+    assert outcome2.cursor_advanced is True
+
+
+def test_worker_decrypts_credential_for_adapter() -> None:
+    cp = _cp()
+    from tortoise.crypto import encrypt_token
+
+    _connector(cp, CONN_A)["credential_enc"] = encrypt_token('{"access_token":"tok-abc"}')
+    adapter = _StaticAdapter(items=(), cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert adapter.calls[0]["credential"] == '{"access_token":"tok-abc"}'
+
+
+def test_worker_decrypts_per_org_envelope_credential() -> None:
+    """The worker's AAD context matches the hosted_api writer's exactly."""
+    import base64
+
+    from tortoise import secret_store as ss
+    from tortoise.crypto import encrypt_token
+    from tortoise.envelope_crypto import (
+        InMemoryOrgKeyRepository,
+        OrgEnvelopeCipher,
+        use_org_cipher,
+    )
+
+    cipher = OrgEnvelopeCipher(
+        repository=InMemoryOrgKeyRepository(),
+        provider=ss.EnvKeyWrappingProvider(
+            {ss.ORG_MASTER_KEY_ENV: base64.b64encode(b"\x11" * 32).decode()}),
+    )
+    cp = _cp()
+    with use_org_cipher(cipher):
+        encrypted = encrypt_token(
+            '{"access_token":"tok-env"}',
+            org_id=ORG_A, table="connectors", column="credential_enc",
+        )
+        assert encrypted.startswith("tenv1:")
+        _connector(cp, CONN_A)["credential_enc"] = encrypted
+        adapter = _StaticAdapter(items=(), cursor={"page": 1})
+        worker = ConnectorSyncWorker(
+            cp, sdk=_RecordingSDK(), worker_id="w1",
+            adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        )
+        worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+        outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert adapter.calls[0]["credential"] == '{"access_token":"tok-env"}'
+
+
+# ── 4. retry backoff, dead-letter and parked dead-letter ────────────────────
+
+
+def test_retry_backoff_dead_letter_and_schedule_parking() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    adapter = _StaticAdapter(error=SyncRetryableError("upstream 429"))
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        max_attempts=2, backoff_base_seconds=10.0,
+        backoff_cap_seconds=100.0, backoff_jitter=0.0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+
+    first = worker.run_one(T0)
+    assert first is not None
+    assert first.status == "queued"
+    assert first.retry_delay_seconds == 10
+    assert "upstream 429" in (first.error or "")
+    job = _job_rows(cp)[0]
+    assert job["status"] == "queued"
+    assert job["attempt"] == 1
+    assert job["last_error"].endswith("upstream 429")
+    conn = _connector(cp, CONN_A)
+    assert conn["sync_status"] == "error"
+    assert "upstream 429" in conn["last_error"]
+    assert sdk.batches == []
+
+    # Inside the backoff window: nothing is due.
+    assert worker.run_one(T0 + timedelta(seconds=5)) is None
+    # After the backoff window: second attempt fails -> dead_letter.
+    second = worker.run_one(T0 + timedelta(seconds=11))
+    assert second is not None
+    assert second.status == "dead_letter"
+    assert second.attempt == 2
+    job = _job_rows(cp)[0]
+    assert job["status"] == "dead_letter"
+    assert job["finished_at"] is not None
+    assert _connector(cp, CONN_A)["sync_status"] == "error"
+
+    # Scheduled sweep cannot resurrect a parked dead-letter job.
+    parked = worker.enqueue(ORG_A, CONN_A, trigger="schedule", now=T0 + timedelta(seconds=20))
+    assert parked["enqueued"] is False
+    assert parked["reason"] == "dead_letter_parked"
+    # An explicit manual replay creates fresh work.
+    replay = worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0 + timedelta(seconds=20))
+    assert replay["enqueued"] is True
+
+
+def test_permanent_failure_dead_letters_on_first_attempt() -> None:
+    cp = _cp()
+    adapter = _StaticAdapter(error=SyncRetryableError("placeholder"))
+    adapter.error = SyncPermanentError("bad scope")
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "dead_letter"
+    assert outcome.attempt == 1
+    assert "bad scope" in (outcome.error or "")
+
+
+# ── 5. lease expiry recovery + token fencing ────────────────────────────────
+
+
+def test_lease_expiry_recovery_reclaims_and_old_token_cannot_complete() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w-new",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=[_item("coord-1")], cursor={"page": 1})},
+        clock=lambda: T0 + timedelta(seconds=61),
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+
+    crashed = sc.connector_sync_job_claim(
+        cp, worker_id="crashed", lease_seconds=60, now=T0.isoformat())
+    assert crashed["claimed"] is True
+    old_token = crashed["job"]["lock_token"]
+    old_job = crashed["job"]["job_id"]
+
+    # A new worker reaps the expired lease and re-claims the same job (attempt 2).
+    reaped = sc.connector_sync_job_claim(
+        cp, worker_id="w-new", lease_seconds=60,
+        now=(T0 + timedelta(seconds=61)).isoformat())
+    assert reaped["claimed"] is True
+    assert reaped["reaped"] == 1
+    new_token = reaped["job"]["lock_token"]
+    assert reaped["job"]["attempt"] == 2
+    assert reaped["job"]["job_id"] == old_job
+
+    # The crashed worker's old token can no longer complete or fail the job.
+    stale_complete = sc.connector_sync_job_complete(
+        cp, org_id=ORG_A, connector_id=CONN_A, job_id=old_job,
+        lock_token=old_token, new_cursor={"page": 99},
+        now=(T0 + timedelta(seconds=62)).isoformat(),
+    )
+    assert stale_complete["completed"] is False
+    assert stale_complete["reason"] == "lock_token_mismatch"
+    stale_fail = sc.connector_sync_job_fail(
+        cp, org_id=ORG_A, connector_id=CONN_A, job_id=old_job,
+        lock_token=old_token, error="crashed", retryable=True,
+        retry_delay_seconds=1,
+        now=(T0 + timedelta(seconds=62)).isoformat(),
+    )
+    assert stale_fail["failed"] is False
+    assert stale_fail["reason"] == "lock_token_mismatch"
+    assert _connector(cp, CONN_A)["sync_cursor"] is None
+
+    done = sc.connector_sync_job_complete(
+        cp, org_id=ORG_A, connector_id=CONN_A, job_id=old_job,
+        lock_token=new_token, new_cursor={"page": 1},
+        now=(T0 + timedelta(seconds=63)).isoformat(),
+    )
+    assert done["completed"] is True and done["cursor_advanced"] is True
+    assert _connector(cp, CONN_A)["sync_cursor"] == {"page": 1}
+
+    # Now the worker path: a crashed lease on another connector is reclaimed by
+    # a fresh worker and completes through the normal flow.
+    worker.enqueue(ORG_B, CONN_B, trigger="manual", now=T0)
+    crashed_b = sc.connector_sync_job_claim(
+        cp, worker_id="crashed-2", lease_seconds=60, now=T0.isoformat())
+    assert crashed_b["claimed"] is True
+    outcome = worker.run_one(T0 + timedelta(seconds=61))
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.attempt == 2
+    jobs_b = [j for j in _job_rows(cp) if j["connector_id"] == CONN_B]
+    assert jobs_b[0]["attempt"] == 2
+    assert jobs_b[0]["status"] == "done"
+    assert _connector(cp, CONN_B)["sync_cursor"] == {"page": 1}
+
+
+def test_lease_expiry_after_max_attempts_dead_letters() -> None:
+    cp = _cp()
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w",
+        adapters={"synthetic_feed": _StaticAdapter()},
+        clock=lambda: T0 + timedelta(seconds=61), max_attempts=1,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    claimed = sc.connector_sync_job_claim(
+        cp, worker_id="crashed", lease_seconds=60, now=T0.isoformat())
+    assert claimed["claimed"] is True
+
+    outcome = worker.run_one(T0 + timedelta(seconds=61))
+    assert outcome is None  # nothing claimable: the job dead-lettered on reap
+    job = _job_rows(cp)[0]
+    assert job["status"] == "dead_letter"
+    assert job["last_error"] == "lease_expired_after_max_attempts"
+    assert _connector(cp, CONN_A)["sync_status"] == "error"
+
+
+# ── 6. config-generation fencing ────────────────────────────────────────────
+
+
+def test_stale_generation_is_cancelled_at_claim_and_mid_poll() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    adapter = _StaticAdapter(
+        items=[_item("coord-1")], cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+
+    # (a) rotation between enqueue and claim: the claim cancels the stale job.
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    _connector(cp, CONN_A)["config_generation"] = 2
+    assert worker.run_one(T0) is None
+    job = _job_rows(cp)[0]
+    assert job["status"] == "cancelled"
+    assert job["last_error"] == "stale_config_generation"
+    assert adapter.calls == []
+
+    # (b) rotation DURING poll: the pre-admission fence stops the write.
+    def _rotate(**kwargs):
+        if kwargs["connector"].get("id") == CONN_A2:
+            _connector(cp, CONN_A2)["config_generation"] = 2
+
+    adapter.side_effect = _rotate
+    adapter.error = None
+    worker.enqueue(ORG_A, CONN_A2, trigger="manual", now=T0 + timedelta(seconds=1))
+    outcome = worker.run_one(T0 + timedelta(seconds=1))
+    assert outcome is not None
+    assert outcome.status == "cancelled"
+    assert "stale_config_generation" in (outcome.error or "")
+    assert outcome.items_admitted == 0
+    assert sdk.batches == []
+    assert _connector(cp, CONN_A2)["sync_cursor"] is None
+    jobs = {j["connector_id"]: j for j in _job_rows(cp)}
+    assert jobs[CONN_A2]["status"] == "cancelled"
+
+    # StaleSyncGenerationError is the exception class callers can branch on.
+    assert issubclass(StaleSyncGenerationError, Exception)
+
+
+# ── 7. per-tenant isolation + tenant running cap ────────────────────────────
+
+
+def test_per_tenant_isolation_failing_tenant_does_not_stall_peer() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+
+    class _Adapter:
+        def __init__(self) -> None:
+            self.seen = []
+
+        def poll(self, *, connector, cursor, credential):
+            self.seen.append(connector.get("id"))
+            if connector.get("org_id") == ORG_A:
+                raise SyncRetryableError("tenant A rate limited")
+            return SyncBatch(
+                items=(_item("b-1"),), next_cursor={"page": 1})
+
+    adapter = _Adapter()
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        backoff_base_seconds=60.0, backoff_jitter=0.0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="schedule", now=T0)
+    worker.enqueue(ORG_A, CONN_A2, trigger="schedule", now=T0)
+    worker.enqueue(ORG_B, CONN_B, trigger="schedule", now=T0)
+
+    out_a = worker.run_one(T0)
+    assert out_a is not None and out_a.status == "queued"
+    out_a2 = worker.run_one(T0)
+    assert out_a2 is not None and out_a2.status == "queued"
+    out_b = worker.run_one(T0)
+    assert out_b is not None and out_b.status == "done"
+    assert out_b.org_id == ORG_B
+    assert _connector(cp, CONN_B)["sync_cursor"] == {"page": 1}
+    assert _connector(cp, CONN_A)["sync_status"] == "error"
+    assert _connector(cp, CONN_A)["sync_cursor"] is None
+
+    # Per-tenant cap: one org cannot occupy two running slots.
+    _add_org_connector(cp, "org-sync-c", "33333333-0000-0000-0000-00000000000c")
+    _add_org_connector(cp, "org-sync-c", "33333333-0000-0000-0000-0000000000c2")
+    sc.connector_sync_job_enqueue(
+        cp, org_id="org-sync-c", connector_id="33333333-0000-0000-0000-00000000000c",
+        trigger="manual", max_attempts=5, now=T0.isoformat())
+    sc.connector_sync_job_enqueue(
+        cp, org_id="org-sync-c", connector_id="33333333-0000-0000-0000-0000000000c2",
+        trigger="manual", max_attempts=5, now=T0.isoformat())
+    first = sc.connector_sync_job_claim(
+        cp, worker_id="holder", lease_seconds=120, max_tenant_running=1,
+        now=T0.isoformat())
+    assert first["claimed"] is True
+    assert first["job"]["org_id"] == "org-sync-c"
+    second = sc.connector_sync_job_claim(
+        cp, worker_id="other", lease_seconds=120, max_tenant_running=1,
+        now=T0.isoformat())
+    assert second["claimed"] is False
+
+
+# ── 8. concurrent workers: zero double-processing ───────────────────────────
+
+
+def test_concurrent_workers_process_each_job_exactly_once() -> None:
+    cp = FakeControlPlane(tables={"organizations": [], "connectors": [],
+                                  "connector_sync_jobs": []})
+    n_jobs = 8
+    conn_ids = []
+    for i in range(n_jobs):
+        org = f"org-conc-{i}"
+        conn = f"44444444-0000-0000-0000-{i:012d}"
+        conn_ids.append(conn)
+        _add_org_connector(cp, org, conn)
+        sc.connector_sync_job_enqueue(
+            cp, org_id=org, connector_id=conn, trigger="manual",
+            max_attempts=5, now=T0.isoformat())
+
+    sdk = _RecordingSDK()
+    processed: list[str] = []
+    processed_lock = threading.Lock()
+
+    class _SlowAdapter:
+        def poll(self, *, connector, cursor, credential):
+            with processed_lock:
+                processed.append(str(connector.get("id")))
+            time.sleep(0.01)
+            return SyncBatch(
+                items=(_item(f"coord-{connector.get('id')}"),),
+                next_cursor={"page": 1})
+
+    outcomes: list = []
+    outcomes_lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    def _run(worker_num: int) -> None:
+        worker = ConnectorSyncWorker(
+            cp, sdk=sdk, worker_id=f"w-{worker_num}",
+            adapters={"synthetic_feed": _SlowAdapter()},
+            clock=lambda: T0,
+        )
+        barrier.wait()
+        while True:
+            out = worker.run_one(T0)
+            if out is None:
+                return
+            with outcomes_lock:
+                outcomes.append(out)
+
+    threads = [threading.Thread(target=_run, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+        assert not t.is_alive()
+
+    assert sorted(processed) == sorted(conn_ids)
+    assert len(processed) == n_jobs
+    assert len(outcomes) == n_jobs
+    assert all(o.status == "done" for o in outcomes)
+    assert len(sdk.points) == n_jobs
+    for job in _job_rows(cp):
+        assert job["status"] == "done"
+        assert job["attempt"] == 1
+
+    # Single job, four racing workers: exactly one claims it.
+    cp2 = FakeControlPlane(tables={"organizations": [], "connectors": [],
+                                   "connector_sync_jobs": []})
+    _add_org_connector(cp2, "org-race", "55555555-0000-0000-0000-000000000001")
+    sc.connector_sync_job_enqueue(
+        cp2, org_id="org-race", connector_id="55555555-0000-0000-0000-000000000001",
+        trigger="manual", max_attempts=5, now=T0.isoformat())
+    wins: list = []
+    wins_lock = threading.Lock()
+    barrier2 = threading.Barrier(4)
+
+    def _race(num: int) -> None:
+        worker = ConnectorSyncWorker(
+            cp2, sdk=sdk, worker_id=f"race-{num}",
+            adapters={"synthetic_feed": _SlowAdapter()},
+            clock=lambda: T0,
+        )
+        barrier2.wait()
+        out = worker.run_one(T0)
+        if out is not None:
+            with wins_lock:
+                wins.append(out)
+
+    threads2 = [threading.Thread(target=_race, args=(i,)) for i in range(4)]
+    for t in threads2:
+        t.start()
+    for t in threads2:
+        t.join(timeout=10)
+    assert len(wins) == 1
+    assert wins[0].status == "done"
+
+
+# ── 9. idempotent cursor resume after a completion fault ────────────────────
+
+
+class _FailCompleteOnceCP:
+    """Proxy cp whose first complete RPC fails, modelling a lost response."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.failed = False
+
+    def rpc_value(self, fn, body=None):
+        if fn == "complete_connector_sync_job" and not self.failed:
+            self.failed = True
+            raise RuntimeError("simulated complete RPC transport failure")
+        return self._inner.rpc_value(fn, body)
+
+    def query(self, *args, **kwargs):
+        return self._inner.query(*args, **kwargs)
+
+    def query_with_total(self, *args, **kwargs):
+        return self._inner.query_with_total(*args, **kwargs)
+
+
+def test_idempotent_cursor_resume_after_complete_fault() -> None:
+    inner = _cp()
+    cp = _FailCompleteOnceCP(inner)
+    sdk = _RecordingSDK()
+    adapter = _StaticAdapter(
+        items=[_item("coord-1"), _item("coord-2")],
+        cursor={"page": 1, "last": "coord-2"},
+    )
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        backoff_base_seconds=5.0, backoff_jitter=0.0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+
+    # First attempt: items admitted, complete RPC faults -> job requeues and
+    # the cursor remains at the last committed prefix (None).
+    first = worker.run_one(T0)
+    assert first is not None
+    assert first.status == "queued"
+    assert first.retry_delay_seconds == 5
+    assert _connector(inner, CONN_A)["sync_cursor"] is None
+    job = _job_rows(inner)[0]
+    assert job["status"] == "queued"
+    assert job["attempt"] == 1
+    assert len(sdk.points) == 2
+
+    # Retry after backoff: the adapter polls from the SAME cursor, re-submits
+    # the same items (admission dedupes -> still 2 points), and the cursor
+    # advances only now that completion landed.
+    second = worker.run_one(T0 + timedelta(seconds=6))
+    assert second is not None
+    assert second.status == "done"
+    assert second.attempt == 2
+    assert adapter.calls[1]["cursor"] is None
+    assert len(sdk.points) == 2  # idempotent admission, no duplicate points
+    assert _connector(inner, CONN_A)["sync_cursor"] == {"page": 1, "last": "coord-2"}
+    assert second.cursor_advanced is True
+    assert _job_rows(inner)[0]["status"] == "done"
+
+
+# ── 10. sweep + health telemetry loop ───────────────────────────────────────
+
+
+def test_run_forever_sweeps_drains_and_emits_health() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    adapter = _StaticAdapter(items=[_item("coord-1")], cursor={"page": 1})
+    events: list[dict] = []
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w-loop",
+        adapters={"synthetic_feed": adapter},
+        metrics_sink=events.append, clock=lambda: T0,
+    )
+    iterations = worker.run_forever(
+        poll_interval=0.0, sweep_interval=0.0, max_iterations=1)
+    assert iterations == 1
+    # Sweep enqueued a job for every sync-eligible connector (3 connectors),
+    # the drain processed what the tenant cap allowed.
+    assert worker.stats()["jobs_claimed"] >= 1
+    assert worker.stats()["jobs_done"] >= 1
+    health_metrics = [e for e in events if e["event"] == "connector_sync_queue_health"]
+    assert len(health_metrics) == 1
+    hm = health_metrics[0]
+    assert "totals" in hm and "by_org" in hm
+    assert hm["totals"]["done"] >= 1
+
+
+# ── 11. real PGlite SQL end-to-end ──────────────────────────────────────────
+
+_PGLITE_DRIVER = r"""
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const db = new PGlite();
+await db.exec(readFileSync('bootstrap.sql', 'utf8'));
+function stripSqlComments(sql) {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === "'") {
+      out += ch;
+      i += 1;
+      while (i < sql.length) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") { out += sql[i + 1]; i += 2; continue; }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      while (i < sql.length && sql[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      i += 2;
+      while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1;
+      i += 2;
+      out += '\n';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+const migDir = process.env.MIG_DIR;
+const versionOf = (f) => (f.match(/^([0-9]+)_/) || [, f])[1];
+const files = readdirSync(migDir)
+  .filter((f) => f.endsWith('.sql'))
+  .sort((a, b) => (versionOf(a) < versionOf(b) ? -1 : versionOf(a) > versionOf(b) ? 1 : 0));
+for (const f of files) {
+  const sql = readFileSync(`${migDir}/${f}`, 'utf8');
+  const executable = stripSqlComments(sql);
+  if (/CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?["']?vector\b/i.test(executable)) continue;
+  if (f === '20260813000002_metering_nodes_written.sql') {
+    await db.exec('DROP FUNCTION IF EXISTS public.metering_increment(text, text, integer);');
+  }
+  try {
+    await db.exec(sql);
+  } catch (err) {
+    throw new Error(`migration ${f} failed: ${err && err.message || err}`);
+  }
+}
+process.stdout.write(JSON.stringify({ ready: true }) + '\n');
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of rl) {
+  if (!line.trim()) continue;
+  const req = JSON.parse(line);
+  try {
+    if (req.op === 'exec') {
+      await db.exec(req.sql);
+      process.stdout.write(JSON.stringify({ ok: true }) + '\n');
+    } else if (req.op === 'query') {
+      const res = await db.query(req.sql, req.params || []);
+      process.stdout.write(JSON.stringify({
+        ok: true,
+        fields: res.fields || [],
+        rows: res.rows || [],
+        affectedRows: res.affectedRows ?? 0,
+      }, (k, v) => (typeof v === 'bigint' ? Number(v) : v)) + '\n');
+    } else if (req.op === 'close') {
+      await db.close();
+      process.stdout.write(JSON.stringify({ ok: true }) + '\n');
+      process.exit(0);
+    }
+  } catch (err) {
+    process.stdout.write(JSON.stringify({ ok: false, error: String(err && err.message || err) }) + '\n');
+  }
+}
+"""
+
+
+class _PGliteConn:
+    def __init__(self) -> None:
+        env = dict(os.environ)
+        env["MIG_DIR"] = str(REPO_ROOT / "supabase" / "migrations")
+        self._proc = subprocess.Popen(
+            ["node", "--input-type=module", "-e", _PGLITE_DRIVER],
+            cwd=str(REPO_ROOT / "supabase" / "tests" / "pglite"),
+            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True,
+        )
+        assert self._proc.stdout is not None
+        ready_line = self._proc.stdout.readline()
+        if not ready_line:
+            err = self._proc.stderr.read() if self._proc.stderr else ""
+            raise RuntimeError(f"PGlite helper failed to boot: {err}")
+        if not json.loads(ready_line).get("ready"):
+            raise RuntimeError(f"PGlite helper not ready: {ready_line}")
+
+    def rpc(self, op: str, payload: dict) -> dict:
+        assert self._proc.stdin is not None and self._proc.stdout is not None
+        self._proc.stdin.write(json.dumps({"op": op, **payload}) + "\n")
+        self._proc.stdin.flush()
+        line = self._proc.stdout.readline()
+        if not line:
+            err = self._proc.stderr.read() if self._proc.stderr else ""
+            raise RuntimeError(f"PGlite EOF on {op}: {err}")
+        res = json.loads(line)
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or f"PGlite error on {op}")
+        return res
+
+    def exec_raw(self, sql: str) -> None:
+        self.rpc("exec", {"sql": sql})
+
+    def query(self, sql: str, params: list | None = None) -> list[dict]:
+        # Translate DB-API %s placeholders to Postgres $1..$n (the PGlite
+        # protocol binds positional params; no driver wrapper is in play).
+        out: list[str] = []
+        idx = 0
+        n = 1
+        while idx < len(sql):
+            if sql[idx:idx + 2] == "%s":
+                out.append(f"${n}")
+                n += 1
+                idx += 2
+                continue
+            out.append(sql[idx])
+            idx += 1
+        return self.rpc("query", {"sql": "".join(out), "params": params or []})["rows"]
+
+    def close(self) -> None:
+        if self._proc.poll() is None:
+            try:
+                self.rpc("close", {})
+            except Exception:
+                self._proc.kill()
+            self._proc.wait(timeout=5)
+
+
+_RPC_CASTS = {
+    "p_connector_id": "uuid",
+    "p_job_id": "uuid",
+    "p_lock_token": "uuid",
+    "p_new_cursor": "jsonb",
+    "p_result": "jsonb",
+    "p_max_attempts": "integer",
+    "p_lease_seconds": "integer",
+    "p_max_tenant_running": "integer",
+    "p_retry_delay_seconds": "double precision",
+    "p_retryable": "boolean",
+    "p_at": "timestamptz",
+}
+
+
+class _PGliteCP:
+    """Minimal control-plane double over real PGlite SQL RPCs + SELECTs."""
+
+    def __init__(self, pg: _PGliteConn) -> None:
+        self.pg = pg
+
+    def rpc_value(self, fn: str, body: dict | None = None):
+        body = dict(body or {})
+        parts: list[str] = []
+        params: list = []
+        for idx, (key, value) in enumerate(body.items(), start=1):
+            cast = _RPC_CASTS.get(key, "text")
+            parts.append(f"{key} => ${idx}::{cast}")
+            if isinstance(value, (dict, list)):
+                params.append(json.dumps(value))
+            elif value is None:
+                params.append(None)
+            elif cast in ("integer", "double precision", "boolean"):
+                params.append(value)
+            else:
+                params.append(str(value))
+        sql = f"SELECT to_jsonb(public.{fn}({', '.join(parts)})) AS res"
+        rows = self.pg.query(sql, params)
+        res = rows[0]["res"]
+        return json.loads(res) if isinstance(res, str) else res
+
+    def query_with_total(self, table, *, select=None, filters=None,
+                         method="GET", json_body=None, order=None,
+                         limit=None, **kwargs):
+        if method != "GET":
+            raise AssertionError(f"PGliteCP only models GET, got {method}")
+        cols = ", ".join(select) if select else "*"
+        where: list[str] = []
+        params: list = []
+        for col, op, value in filters or []:
+            sql_op = {"eq": "=", "neq": "<>", "gt": ">", "gte": ">=",
+                      "lt": "<", "lte": "<="}.get(op)
+            if op == "is":
+                if value is None:
+                    where.append(f"{col} IS NULL")
+                else:
+                    where.append(f"{col} IS NOT NULL")
+                continue
+            if sql_op is None:
+                raise AssertionError(f"unsupported filter op {op!r}")
+            cast = "::uuid" if col in ("id", "connector_id", "job_id") else ""
+            params.append(value)
+            where.append(f"{col} {sql_op} %s{cast}")
+        sql = f"SELECT {cols} FROM public.{table}"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        if order:
+            sql += f" ORDER BY {order}"
+        if limit is not None:
+            sql += f" LIMIT {int(limit)}"
+        rows = self.pg.query(sql, params)
+        return rows, len(rows)
+
+    def query(self, table, **kwargs):
+        rows, _ = self.query_with_total(table, **kwargs)
+        return rows
+
+
+def test_pglite_worker_end_to_end_state_cursor_and_draft_admission(sdk_factory) -> None:
+    pglite_pkg = (REPO_ROOT / "supabase" / "tests" / "pglite" / "node_modules"
+                  / "@electric-sql" / "pglite")
+    if not pglite_pkg.exists():
+        pytest.skip("pglite node_modules not installed; SQL suite runs in schema-drill")
+
+    pg = _PGliteConn()
+    try:
+        org_id = "org-pg-2639"
+        conn_id = "66666666-0000-0000-0000-000000000001"
+        graph_id = "graph-pg-2639"
+        pg.exec_raw(
+            f"INSERT INTO public.organizations (id, name, graph_name) "
+            f"VALUES ('{org_id}', '{org_id}', 'org_{org_id}');\n"
+            f"INSERT INTO public.graphs (id, org_id, name, namespace) "
+            f"VALUES ('{graph_id}', '{org_id}', '{graph_id}', "
+            f"'org_{org_id}_{graph_id}');\n"
+            f"INSERT INTO public.connectors "
+            f"(id, org_id, source_type, config, graph_id, config_generation, "
+            f" logical_source_key) VALUES "
+            f"('{conn_id}', '{org_id}', 'synthetic_feed', '{{}}'::jsonb, "
+            f"'{graph_id}', 1, 'synthetic_feed:acct');"
+        )
+        cp = _PGliteCP(pg)
+        sdk = sdk_factory()
+        adapter = _StaticAdapter(
+            items=[
+                ConnectorSyncItem(
+                    external_coordinate="acct:item:1",
+                    content="Acme Corp signed an annual contract",
+                    kind="statement",
+                    source_url="https://crm.example.test/acct/item/1",
+                    source_kind="document",
+                ),
+                ConnectorSyncItem(
+                    external_coordinate="acct:item:2",
+                    content="Acme Corp expanded to 40 seats",
+                    kind="statement",
+                    source_url="https://crm.example.test/acct/item/2",
+                    source_kind="document",
+                ),
+            ],
+            cursor={"page": 1, "last": "acct:item:2"},
+        )
+        worker = ConnectorSyncWorker(
+            cp, sdk=sdk, worker_id="pg-worker",
+            adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        )
+
+        enq = worker.enqueue(org_id, conn_id, trigger="manual", now=T0)
+        assert enq["enqueued"] is True
+        job_id = enq["job_id"]
+        before = pg.query(
+            "SELECT status, attempt FROM public.connector_sync_jobs WHERE job_id = %s::uuid",
+            [job_id])[0]
+        assert before["status"] == "queued" and before["attempt"] == 0
+
+        outcome = worker.run_one(T0)
+        assert outcome is not None and outcome.status == "done"
+        assert outcome.items_admitted == 2
+        assert outcome.cursor_advanced is True
+
+        job_after = pg.query(
+            "SELECT status, attempt, result, finished_at, locked_until "
+            "FROM public.connector_sync_jobs WHERE job_id = %s::uuid",
+            [job_id])[0]
+        assert job_after["status"] == "done"
+        assert job_after["attempt"] == 1
+        assert job_after["result"]["items_admitted"] == 2
+        assert job_after["finished_at"] is not None
+        assert job_after["locked_until"] is None
+
+        conn_after = pg.query(
+            "SELECT sync_cursor, sync_status, last_sync_at, last_error "
+            "FROM public.connectors WHERE id = %s::uuid",
+            [conn_id])[0]
+        assert conn_after["sync_cursor"] == {"page": 1, "last": "acct:item:2"}
+        assert conn_after["sync_status"] == "idle"
+        assert conn_after["last_sync_at"] is not None
+        assert conn_after["last_error"] is None
+
+        health = worker.health(now=T0)
+        assert health["totals"]["done"] == 1
+        assert health["by_org"][0]["org_id"] == org_id
+
+        # Extracted items landed in the graph with provenance + draft status.
+        g = sdk._get_proj().g
+        point_rows = g.ro_query(
+            "MATCH (p:Point) WHERE p.externalCoordinate IN $coords "
+            "RETURN p.content, p.status, p.externalCoordinate, p.connectorId, "
+            "       p.sourceUrl",
+            params={"coords": ["acct:item:1", "acct:item:2"]},
+        ).result_set
+        assert len(point_rows) == 2
+        for content, status, coord, cid, src_url in point_rows:
+            del content
+            assert status == "draft"
+            assert cid == conn_id
+            assert coord in ("acct:item:1", "acct:item:2")
+            assert src_url.startswith("https://crm.example.test/")
+        assert {r[0] for r in point_rows} == {
+            "Acme Corp signed an annual contract",
+            "Acme Corp expanded to 40 seats",
+        }
+        source_rows = g.ro_query(
+            "MATCH (s:Source) WHERE s.url STARTS WITH 'https://crm.example.test/' "
+            "RETURN s.url, s.sourceKind"
+        ).result_set
+        assert len(source_rows) == 2
+        assert all(row[1] == "document" for row in source_rows)
+
+        # Cleanup SQL fixtures.
+        pg.exec_raw(
+            f"DELETE FROM public.connector_sync_jobs WHERE org_id = '{org_id}';\n"
+            f"DELETE FROM public.connectors WHERE org_id = '{org_id}';\n"
+            f"DELETE FROM public.organizations WHERE id = '{org_id}';"
+        )
+    finally:
+        pg.close()

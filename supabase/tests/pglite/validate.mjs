@@ -816,6 +816,12 @@ const suites = [
   // planner proof for the journal probes. NOTE: this list is EXPLICIT, not a
   // glob — add the entry in the same commit as the file.
   '20261226000000_capacity_census.sql',  // #17427
+  // #2639 — the durable connector sync job queue: enqueue -> SKIP LOCKED claim
+  // -> lease expiry recovery -> retry/backoff -> dead-letter -> atomic cursor
+  // completion, per-tenant isolation, fencing and health/lag metrics, driven
+  // against the REAL SQL RPCs. NOTE: this list is EXPLICIT, not a glob — add
+  // the entry in the same commit as the file.
+  '20261227020000_connector_sync_jobs.sql',  // #2639
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite

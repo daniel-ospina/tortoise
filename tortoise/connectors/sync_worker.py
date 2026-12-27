@@ -1,0 +1,906 @@
+"""Durable connector sync engine worker (#2639, epic #17497).
+
+WHY THIS MODULE EXISTS
+======================
+The connector control plane already had a ``connectors`` row (cursor, sync
+status, encrypted credential) and a CRUD surface, but **no durable scheduler**:
+``connector_list_by_sync_eligible`` had no product caller. AD-1 decided the
+substrate: a Postgres queue claimed with ``SELECT ... FOR UPDATE SKIP LOCKED``
+(migration ``20261227020000_connector_sync_jobs.sql``) — no Temporal, Inngest
+or Redis operational tax. This module is the Python half of that decision:
+
+* enqueue scoped sync work (scheduled sweep, webhook trigger, manual replay),
+* claim a job under a lease (crash recovery reaps expired leases),
+* poll the connector adapter from the connector's committed cursor,
+* admit extracted items through the existing authoritative write door with
+  provenance and **draft-by-default** admission (AD-4),
+* commit the new cursor atomically with job completion (never advance past an
+  unaccounted prefix),
+* fail into retry-with-backoff or dead-letter (parked, never silently lost),
+* emit structured health / lag / error telemetry and isolate per-tenant
+  failures (one broken credential or rate-limited tenant never stalls peers).
+
+BOUNDARIES, STATED SO THEY CANNOT DRIFT
+=======================================
+* The queue is a **transport of scoped work references**, never the authority
+  for knowledge, source versions or durable completion (INTEGRATION-ARCHITECTURE
+  §6a). No credential, raw transcript or payload is written into a job row.
+* The visibility lease is **at-least-once**, not exactly-once processing. A
+  crashed worker's job is reclaimed and re-polled from the connector's last
+  **committed** cursor; admission is idempotent (the SDK bundle deduplicates
+  points/sources) and the cursor only advances after admission succeeded.
+* ``complete_connector_sync_job`` is fenced on the connector's
+  ``config_generation`` and the claim's ``lock_token``: a stale worker cannot
+  advance a rotated connector's cursor and cannot complete a re-claimed job.
+* Adapters are an injected seam. The built-in bridge wraps the existing
+  ``GitHubConnector`` / ``SlackConnector`` / ``LinearConnector`` pollers; any
+  other source registers an adapter implementing :class:`ConnectorSyncAdapter`.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import random
+import socket
+import threading
+import time
+import uuid
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from tortoise import supabase_control as sc
+
+__all__ = [
+    "DEFAULT_BACKOFF_BASE_SECONDS",
+    "DEFAULT_BACKOFF_CAP_SECONDS",
+    "DEFAULT_BACKOFF_JITTER",
+    "DEFAULT_LEASE_SECONDS",
+    "DEFAULT_MAX_ATTEMPTS",
+    "DEFAULT_MAX_TENANT_RUNNING",
+    "DEFAULT_POLL_INTERVAL_SECONDS",
+    "DEFAULT_SWEEP_INTERVAL_SECONDS",
+    "ConnectorSyncAdapter",
+    "ConnectorSyncError",
+    "ConnectorSyncItem",
+    "ConnectorSyncWorker",
+    "StaleSyncGenerationError",
+    "SyncBatch",
+    "SyncCycleOutcome",
+    "SyncJob",
+    "SyncPermanentError",
+    "SyncRetryableError",
+    "build_admission_bundle",
+    "compute_backoff_seconds",
+]
+
+_logger = logging.getLogger(__name__)
+
+DEFAULT_LEASE_SECONDS = 120
+DEFAULT_MAX_ATTEMPTS = 5
+DEFAULT_BACKOFF_BASE_SECONDS = 30.0
+DEFAULT_BACKOFF_CAP_SECONDS = 3600.0
+DEFAULT_BACKOFF_JITTER = 0.2
+DEFAULT_POLL_INTERVAL_SECONDS = 15.0
+DEFAULT_SWEEP_INTERVAL_SECONDS = 60.0
+DEFAULT_MAX_TENANT_RUNNING = 1
+
+
+class ConnectorSyncError(Exception):
+    """Base error for connector sync execution."""
+
+
+class SyncRetryableError(ConnectorSyncError):
+    """Transient failure: requeue with exponential backoff."""
+
+
+class SyncPermanentError(ConnectorSyncError):
+    """Permanent failure: dead-letter immediately, keep the job parked."""
+
+
+class StaleSyncGenerationError(ConnectorSyncError):
+    """The connector's configuration rotated after the job was enqueued."""
+
+
+# ── time helpers ────────────────────────────────────────────────────────────
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _as_utc(value: datetime | None) -> datetime:
+    if value is None:
+        return _utc_now()
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _iso(value: datetime | None) -> str:
+    return _as_utc(value).isoformat()
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return _as_utc(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return _as_utc(parsed)
+
+
+def compute_backoff_seconds(
+    attempt: int,
+    *,
+    base: float = DEFAULT_BACKOFF_BASE_SECONDS,
+    cap: float = DEFAULT_BACKOFF_CAP_SECONDS,
+    jitter: float = DEFAULT_BACKOFF_JITTER,
+    rng: random.Random | None = None,
+) -> int:
+    """Exponential backoff with bounded jitter for a failed attempt (1-based).
+
+    ``base * 2**(attempt-1)`` capped at ``cap``, then multiplied by a uniform
+    factor in ``[1 - jitter, 1 + jitter]`` and re-clamped to ``cap``. Returning
+    whole seconds keeps the SQL ``make_interval(secs => ...)`` receipt exact.
+    """
+    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 1:
+        raise ValueError(f"attempt must be a positive integer, got {attempt!r}")
+    if base <= 0 or cap <= 0 or not (0.0 <= jitter <= 1.0):
+        raise ValueError("invalid backoff parameters")
+    raw = min(float(cap), float(base) * (2 ** (attempt - 1)))
+    rand = rng if rng is not None else random.Random()
+    spread = raw * float(jitter)
+    delay = raw + rand.uniform(-spread, spread)
+    return int(max(0.0, min(float(cap), delay)))
+
+
+# ── adapter contract ────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ConnectorSyncItem:
+    """One extracted item ready for provenance-bearing draft admission."""
+
+    external_coordinate: str
+    content: str
+    kind: str = "statement"
+    source_url: str = ""
+    source_kind: str = "document"
+    occurred_at: str | None = None
+    properties: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SyncBatch:
+    """One adapter poll result: items plus the cursor checkpoint they imply."""
+
+    items: tuple[ConnectorSyncItem, ...] = ()
+    next_cursor: Mapping[str, Any] = field(default_factory=dict)
+    metrics: Mapping[str, Any] = field(default_factory=dict)
+
+
+class ConnectorSyncAdapter(Protocol):
+    """Poll one connector from its committed cursor."""
+
+    def poll(
+        self,
+        *,
+        connector: Mapping[str, Any],
+        cursor: Mapping[str, Any] | None,
+        credential: str | None,
+    ) -> SyncBatch: ...
+
+
+class _BuiltinPollingAdapter:
+    """Bridge the existing ``poll()`` connectors into the durable worker.
+
+    The legacy pollers return the current window rather than a resumable page,
+    so their cursor records the last successful poll and admission deduplication
+    (deterministic source URL + point content hash) makes replay idempotent.
+    """
+
+    def __init__(self, source_type: str) -> None:
+        self.source_type = source_type
+
+    def _poller(self, connector: Mapping[str, Any]):
+        config = dict(connector.get("config") or {})
+        if self.source_type == "github":
+            from tortoise.connectors.github import GitHubConnector
+
+            return GitHubConnector(config=config)
+        if self.source_type == "slack":
+            from tortoise.connectors.slack import SlackConnector
+
+            return SlackConnector(config=config)
+        if self.source_type == "linear":
+            from tortoise.connectors.linear import LinearConnector
+
+            return LinearConnector(config=config)
+        raise SyncPermanentError(
+            f"no sync adapter registered for source_type {self.source_type!r}")
+
+    def poll(
+        self,
+        *,
+        connector: Mapping[str, Any],
+        cursor: Mapping[str, Any] | None,
+        credential: str | None,
+    ) -> SyncBatch:
+        del credential  # built-in pollers read their env/CLI credentials
+        poller = self._poller(connector)
+        events = poller.poll() or []
+        items: list[ConnectorSyncItem] = []
+        last_coordinate = None
+        for ev in events:
+            if not isinstance(ev, Mapping):
+                continue
+            ev_id = ev.get("eventId") or ev.get("id")
+            if not ev_id:
+                continue
+            event_kind = str(ev.get("eventKind") or "")
+            if self.source_type == "github":
+                default_source_kind = (
+                    "github_pr" if ".pr." in event_kind or event_kind.startswith("github.pr")
+                    else "github_issue"
+                )
+            elif self.source_type == "slack":
+                default_source_kind = "slack_message"
+            else:
+                default_source_kind = "linear_card"
+            content = (
+                ev.get("content")
+                or ev.get("summary")
+                or ev.get("text")
+                or ev.get("title")
+                or (ev.get("object") if isinstance(ev.get("object"), str) else "")
+                or event_kind
+                or str(ev_id)
+            )
+            coordinate = str(ev_id)
+            source_url = (
+                ev.get("sourceUrl")
+                or ev.get("url")
+                or f"connector://{connector.get('id')}/{coordinate}"
+            )
+            properties: dict[str, Any] = {}
+            if event_kind:
+                properties["eventKind"] = event_kind
+            if isinstance(ev.get("subject"), str) and ev["subject"]:
+                properties["subject"] = ev["subject"]
+            items.append(ConnectorSyncItem(
+                external_coordinate=coordinate,
+                content=str(content),
+                kind="statement",
+                source_url=str(source_url),
+                source_kind=str(ev.get("sourceKind") or default_source_kind),
+                occurred_at=ev.get("startedAt") or None,
+                properties=properties,
+            ))
+            last_coordinate = coordinate
+        next_cursor = dict(cursor or {})
+        next_cursor["last_polled_at"] = _iso(_utc_now())
+        if last_coordinate is not None:
+            next_cursor["last_coordinate"] = last_coordinate
+        return SyncBatch(
+            items=tuple(items),
+            next_cursor=next_cursor,
+            metrics={"events_polled": len(events)},
+        )
+
+
+_BUILTIN_SOURCE_TYPES = frozenset({"github", "slack", "linear"})
+
+
+# ── admission (provenance + draft-by-default, AD-4) ─────────────────────────
+
+
+def build_admission_bundle(
+    *,
+    job: SyncJob,
+    connector: Mapping[str, Any],
+    items: Sequence[ConnectorSyncItem],
+) -> dict[str, Any]:
+    """Turn extracted items into one provenance-bearing ingest bundle.
+
+    Every point is written with ``promotion_policy='gated'`` by the caller, so
+    with no explicit status it is born ``draft`` (AD-4 draft-by-default messy
+    prose admission — never an in-force belief on first capture). Provenance is
+    the bundle's ``sources[]`` row (URL + registered sourceKind) linked through
+    ``extractedFrom``; the durable external coordinate and connector generation
+    ride the point props so a replay and a fence are both checkable.
+    """
+    sources: list[dict[str, Any]] = []
+    points: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    connector_id = str(connector.get("id") or job.connector_id)
+    for item in items:
+        coordinate = (item.external_coordinate or "").strip()
+        if not coordinate:
+            raise SyncPermanentError("item_missing_external_coordinate")
+        if coordinate in seen:
+            continue
+        seen.add(coordinate)
+        if not item.content or not str(item.content).strip():
+            raise SyncPermanentError(f"item_missing_content: {coordinate}")
+        idx = len(points)
+        src_ref = f"csrc-{idx}"
+        pt_ref = f"cpt-{idx}"
+        url = item.source_url or f"connector://{connector_id}/{coordinate}"
+        sources.append({
+            "ref": src_ref,
+            "url": url,
+            "sourceKind": item.source_kind or "document",
+        })
+        props: dict[str, Any] = dict(item.properties or {})
+        props.update({
+            "externalCoordinate": coordinate,
+            "connectorId": connector_id,
+            "configGeneration": int(job.config_generation),
+            "sourceUrl": url,
+        })
+        if item.occurred_at:
+            props["occurredAt"] = item.occurred_at
+        points.append({
+            "ref": pt_ref,
+            "kind": item.kind or "statement",
+            "content": str(item.content),
+            "extractedFrom": src_ref,
+            "props": props,
+        })
+    return {"sources": sources, "points": points}
+
+
+# ── job + outcome records ───────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class SyncJob:
+    job_id: str
+    org_id: str
+    connector_id: str
+    trigger: str
+    idempotency_key: str | None
+    config_generation: int
+    status: str
+    attempt: int
+    max_attempts: int
+    available_at: str | None = None
+    locked_by: str | None = None
+    lock_token: str | None = None
+    locked_until: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    last_error: str | None = None
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> SyncJob:
+        if not isinstance(row, Mapping):
+            raise ValueError("sync job row must be a mapping")
+        try:
+            job_id = str(row["job_id"])
+            org_id = str(row["org_id"])
+            connector_id = str(row["connector_id"])
+            config_generation = int(row["config_generation"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"invalid sync job row: {exc}") from exc
+        lock_token = row.get("lock_token")
+        return cls(
+            job_id=job_id,
+            org_id=org_id,
+            connector_id=connector_id,
+            trigger=str(row.get("trigger") or "schedule"),
+            idempotency_key=row.get("idempotency_key"),
+            config_generation=config_generation,
+            status=str(row.get("status") or "queued"),
+            attempt=int(row.get("attempt") or 0),
+            max_attempts=int(row.get("max_attempts") or DEFAULT_MAX_ATTEMPTS),
+            available_at=row.get("available_at"),
+            locked_by=row.get("locked_by"),
+            lock_token=str(lock_token) if lock_token else None,
+            locked_until=row.get("locked_until"),
+            started_at=row.get("started_at"),
+            finished_at=row.get("finished_at"),
+            last_error=row.get("last_error"),
+        )
+
+
+@dataclass(frozen=True)
+class SyncCycleOutcome:
+    """What one claimed job did, plus the structured telemetry payload."""
+
+    job_id: str
+    org_id: str
+    connector_id: str
+    status: str  # done | queued | dead_letter | cancelled | error
+    attempt: int
+    max_attempts: int
+    trigger: str = "schedule"
+    items_admitted: int = 0
+    cursor_advanced: bool = False
+    retry_delay_seconds: int | None = None
+    error: str | None = None
+    duration_seconds: float = 0.0
+    adapter_metrics: Mapping[str, Any] = field(default_factory=dict)
+
+    def as_metrics(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "event": "connector_sync",
+            "job_id": self.job_id,
+            "org_id": self.org_id,
+            "connector_id": self.connector_id,
+            "trigger": self.trigger,
+            "status": self.status,
+            "attempt": self.attempt,
+            "max_attempts": self.max_attempts,
+            "items_admitted": self.items_admitted,
+            "cursor_advanced": self.cursor_advanced,
+            "retry_delay_seconds": self.retry_delay_seconds,
+            "error": self.error,
+            "duration_seconds": round(self.duration_seconds, 6),
+        }
+        if self.adapter_metrics:
+            payload["adapter_metrics"] = dict(self.adapter_metrics)
+        return payload
+
+
+AdmitItemsFn = Callable[
+    ["SyncJob", Mapping[str, Any], Sequence[ConnectorSyncItem]], int]
+
+
+# ── worker ──────────────────────────────────────────────────────────────────
+
+
+class ConnectorSyncWorker:
+    """Claim and execute durable connector sync jobs from Postgres.
+
+    One instance is one worker identity; run several instances in threads or
+    processes against the same control plane for concurrent processing — the
+    SQL claim's ``SKIP LOCKED`` + per-tenant lock keep them disjoint.
+    """
+
+    def __init__(
+        self,
+        cp: Any,
+        *,
+        sdk: Any = None,
+        worker_id: str | None = None,
+        adapters: Mapping[str, ConnectorSyncAdapter] | None = None,
+        admit_items: AdmitItemsFn | None = None,
+        metrics_sink: Callable[[dict[str, Any]], None] | None = None,
+        clock: Callable[[], datetime] | None = None,
+        rng: random.Random | None = None,
+        lease_seconds: int = DEFAULT_LEASE_SECONDS,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS,
+        backoff_cap_seconds: float = DEFAULT_BACKOFF_CAP_SECONDS,
+        backoff_jitter: float = DEFAULT_BACKOFF_JITTER,
+        max_tenant_running: int = DEFAULT_MAX_TENANT_RUNNING,
+    ) -> None:
+        self.cp = cp
+        self.sdk = sdk
+        self.worker_id = worker_id or (
+            f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        )
+        self._adapters: dict[str, ConnectorSyncAdapter] = dict(adapters or {})
+        self._admit = admit_items or self._default_admit_items
+        self._metrics_sink = metrics_sink
+        self._clock = clock or _utc_now
+        self._rng = rng or random.Random()
+        self.lease_seconds = int(lease_seconds)
+        self.max_attempts = int(max_attempts)
+        self.backoff_base_seconds = float(backoff_base_seconds)
+        self.backoff_cap_seconds = float(backoff_cap_seconds)
+        self.backoff_jitter = float(backoff_jitter)
+        self.max_tenant_running = int(max_tenant_running)
+        self._recent_metrics: deque[dict[str, Any]] = deque(maxlen=100)
+        self._stats: dict[str, Any] = {
+            "jobs_claimed": 0,
+            "jobs_done": 0,
+            "jobs_retried": 0,
+            "jobs_dead_lettered": 0,
+            "jobs_cancelled": 0,
+            "jobs_errored": 0,
+            "items_admitted": 0,
+            "last_error": None,
+            "last_success_at": None,
+            "last_outcome": None,
+        }
+
+    # -- public API ---------------------------------------------------------
+
+    def register_adapter(self, source_type: str, adapter: ConnectorSyncAdapter) -> None:
+        if not isinstance(source_type, str) or not source_type.strip():
+            raise ValueError("source_type must be a non-empty string")
+        if not callable(getattr(adapter, "poll", None)):
+            raise ValueError("adapter must expose poll(connector=, cursor=, credential=)")
+        self._adapters[source_type] = adapter
+
+    def enqueue(
+        self,
+        org_id: str,
+        connector_id: str,
+        *,
+        trigger: str = "schedule",
+        idempotency_key: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        result = sc.connector_sync_job_enqueue(
+            self.cp,
+            org_id=org_id,
+            connector_id=str(connector_id),
+            trigger=trigger,
+            idempotency_key=idempotency_key,
+            max_attempts=self.max_attempts,
+            now=_iso(now) if now is not None else None,
+        )
+        self._emit_metric({
+            "event": "connector_sync_enqueue",
+            "org_id": org_id,
+            "connector_id": str(connector_id),
+            "trigger": trigger,
+            "enqueued": bool(result.get("enqueued")),
+            "reason": result.get("reason"),
+            "job_id": result.get("job_id"),
+        })
+        return result
+
+    def sweep_due(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """Enqueue scheduled sync jobs for sync-eligible connectors.
+
+        Enqueue is idempotent/coalescing: a connector with an active or parked
+        dead-letter job reports ``active_job_exists``/``dead_letter_parked``
+        instead of stacking duplicate work.
+        """
+        when = _as_utc(now) if now is not None else _as_utc(self._clock())
+        results: list[dict[str, Any]] = []
+        for connector in sc.connector_list_by_sync_eligible(self.cp):
+            org_id = connector.get("org_id")
+            connector_id = connector.get("id")
+            if not org_id or not connector_id:
+                continue
+            results.append(self.enqueue(
+                str(org_id),
+                str(connector_id),
+                trigger="schedule",
+                now=when,
+            ))
+        return results
+
+    def health(
+        self,
+        *,
+        org_id: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        return sc.connector_sync_queue_health(
+            self.cp,
+            org_id=org_id,
+            now=_iso(now) if now is not None else _iso(self._clock()),
+        )
+
+    def stats(self) -> dict[str, Any]:
+        return dict(self._stats)
+
+    def recent_metrics(self) -> list[dict[str, Any]]:
+        return list(self._recent_metrics)
+
+    def run_one(self, now: datetime | None = None) -> SyncCycleOutcome | None:
+        """Claim one due job and execute it. Returns None when nothing is due."""
+        when = _as_utc(now) if now is not None else _as_utc(self._clock())
+        claim = sc.connector_sync_job_claim(
+            self.cp,
+            worker_id=self.worker_id,
+            lease_seconds=self.lease_seconds,
+            max_tenant_running=self.max_tenant_running,
+            now=_iso(when),
+        )
+        if not claim.get("claimed"):
+            return None
+        raw_job = claim.get("job")
+        if not isinstance(raw_job, Mapping):
+            raise RuntimeError(f"claim returned no job row: {claim!r}")
+        job = SyncJob.from_row(raw_job)
+        outcome = self._execute(job, when)
+        self._stats["jobs_claimed"] += 1
+        self._record_outcome(outcome)
+        return outcome
+
+    def run_forever(
+        self,
+        stop_event: threading.Event | None = None,
+        *,
+        poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
+        sweep_interval: float = DEFAULT_SWEEP_INTERVAL_SECONDS,
+        run_sweep: bool = True,
+        max_iterations: int | None = None,
+    ) -> int:
+        """Drain due jobs, wait, repeat until ``stop_event`` is set.
+
+        Returns the number of iterations executed. Each iteration emits one
+        queue-health metric payload (totals + per-org lag/errors).
+        """
+        stop = stop_event or threading.Event()
+        iterations = 0
+        last_sweep: datetime | None = None
+        while not stop.is_set():
+            iterations += 1
+            now = _as_utc(self._clock())
+            if run_sweep and (
+                last_sweep is None
+                or (now - last_sweep).total_seconds() >= sweep_interval
+            ):
+                self.sweep_due(now)
+                last_sweep = now
+            while True:
+                outcome = self.run_one()
+                if outcome is None:
+                    break
+            self._emit_metric({
+                "event": "connector_sync_queue_health",
+                **self.health(now=_as_utc(self._clock())),
+            })
+            if max_iterations is not None and iterations >= max_iterations:
+                break
+            if stop.wait(poll_interval):
+                break
+        return iterations
+
+    # -- execution ----------------------------------------------------------
+
+    def _execute(self, job: SyncJob, now: datetime) -> SyncCycleOutcome:
+        started = time.monotonic()
+
+        def elapsed() -> float:
+            return time.monotonic() - started
+
+        try:
+            connector = sc.connector_by_id_with_secret(
+                self.cp, job.org_id, job.connector_id)
+            if connector is None:
+                raise SyncPermanentError(
+                    f"connector_not_found: {job.connector_id}")
+            actual_gen = int(connector.get("config_generation") or 1)
+            if actual_gen != job.config_generation:
+                raise StaleSyncGenerationError(
+                    f"stale_config_generation: job={job.config_generation} "
+                    f"connector={actual_gen}")
+            credential = self._decrypt_credential(connector)
+            raw_cursor = connector.get("sync_cursor")
+            cursor = raw_cursor if isinstance(raw_cursor, Mapping) else None
+            adapter = self._adapter_for(connector.get("source_type") or "")
+            batch = adapter.poll(
+                connector=connector,
+                cursor=dict(cursor) if cursor is not None else None,
+                credential=credential,
+            )
+            if not isinstance(batch, SyncBatch):
+                raise SyncPermanentError("adapter_returned_invalid_batch")
+            items = tuple(batch.items)
+            next_cursor = dict(batch.next_cursor) if batch.next_cursor is not None else None
+            if next_cursor is not None and not isinstance(next_cursor, dict):
+                raise SyncPermanentError("invalid_cursor_shape")
+            # Re-check the fence before admitting: a rotation during the poll
+            # must not let stale items reach the authoritative write door.
+            fresh = sc.connector_by_id(self.cp, job.org_id, job.connector_id)
+            fresh_gen = (
+                int(fresh.get("config_generation") or 1)
+                if isinstance(fresh, Mapping) else None
+            )
+            if fresh_gen != job.config_generation:
+                raise StaleSyncGenerationError(
+                    f"stale_config_generation: job={job.config_generation} "
+                    f"connector={fresh_gen}")
+            admitted = int(self._admit(job, connector, items) or 0)
+            result: dict[str, Any] = {
+                "items_seen": len(items),
+                "items_admitted": admitted,
+            }
+            if batch.metrics:
+                result["adapter_metrics"] = dict(batch.metrics)
+            completed = sc.connector_sync_job_complete(
+                self.cp,
+                org_id=job.org_id,
+                connector_id=job.connector_id,
+                job_id=job.job_id,
+                lock_token=job.lock_token or "",
+                new_cursor=next_cursor,
+                result=result,
+                now=_iso(now),
+            )
+            if not completed.get("completed") and not completed.get("already_completed"):
+                reason = str(completed.get("reason") or "complete_refused")
+                status = "cancelled" if reason == "stale_config_generation" else "error"
+                return SyncCycleOutcome(
+                    job_id=job.job_id,
+                    org_id=job.org_id,
+                    connector_id=job.connector_id,
+                    status=status,
+                    attempt=job.attempt,
+                    max_attempts=job.max_attempts,
+                    trigger=job.trigger,
+                    items_admitted=admitted,
+                    cursor_advanced=False,
+                    error=reason,
+                    duration_seconds=elapsed(),
+                    adapter_metrics=dict(batch.metrics or {}),
+                )
+            return SyncCycleOutcome(
+                job_id=job.job_id,
+                org_id=job.org_id,
+                connector_id=job.connector_id,
+                status="done",
+                attempt=job.attempt,
+                max_attempts=job.max_attempts,
+                trigger=job.trigger,
+                items_admitted=admitted,
+                cursor_advanced=bool(completed.get("cursor_advanced")),
+                duration_seconds=elapsed(),
+                adapter_metrics=dict(batch.metrics or {}),
+            )
+        except StaleSyncGenerationError as exc:
+            return self._fail_job(job, now, exc, retryable=False, elapsed=elapsed)
+        except SyncPermanentError as exc:
+            return self._fail_job(job, now, exc, retryable=False, elapsed=elapsed)
+        except SyncRetryableError as exc:
+            return self._fail_job(job, now, exc, retryable=True, elapsed=elapsed)
+        except Exception as exc:
+            _logger.warning(
+                "connector_sync unexpected error job=%s org=%s: %s",
+                job.job_id, job.org_id, exc,
+            )
+            return self._fail_job(job, now, exc, retryable=True, elapsed=elapsed)
+
+    def _fail_job(
+        self,
+        job: SyncJob,
+        now: datetime,
+        exc: BaseException,
+        *,
+        retryable: bool,
+        elapsed: Callable[[], float],
+    ) -> SyncCycleOutcome:
+        error_text = f"{type(exc).__name__}: {exc}"[:2000]
+        delay = 0
+        if retryable:
+            delay = compute_backoff_seconds(
+                job.attempt,
+                base=self.backoff_base_seconds,
+                cap=self.backoff_cap_seconds,
+                jitter=self.backoff_jitter,
+                rng=self._rng,
+            )
+        try:
+            receipt = sc.connector_sync_job_fail(
+                self.cp,
+                org_id=job.org_id,
+                connector_id=job.connector_id,
+                job_id=job.job_id,
+                lock_token=job.lock_token or "",
+                error=error_text,
+                retryable=retryable,
+                retry_delay_seconds=float(delay),
+                now=_iso(now),
+            )
+        except Exception as fail_exc:
+            _logger.error(
+                "connector_sync fail RPC failed job=%s org=%s: %s",
+                job.job_id, job.org_id, fail_exc,
+            )
+            return SyncCycleOutcome(
+                job_id=job.job_id,
+                org_id=job.org_id,
+                connector_id=job.connector_id,
+                status="error",
+                attempt=job.attempt,
+                max_attempts=job.max_attempts,
+                trigger=job.trigger,
+                error=f"{error_text}; fail_rpc_error={fail_exc}"[:2000],
+                duration_seconds=elapsed(),
+            )
+        if not receipt.get("failed"):
+            return SyncCycleOutcome(
+                job_id=job.job_id,
+                org_id=job.org_id,
+                connector_id=job.connector_id,
+                status="error",
+                attempt=job.attempt,
+                max_attempts=job.max_attempts,
+                trigger=job.trigger,
+                error=str(receipt.get("reason") or "fail_refused"),
+                duration_seconds=elapsed(),
+            )
+        status = str(receipt.get("status") or "dead_letter")
+        return SyncCycleOutcome(
+            job_id=job.job_id,
+            org_id=job.org_id,
+            connector_id=job.connector_id,
+            status=status,
+            attempt=int(receipt.get("attempt") or job.attempt),
+            max_attempts=int(receipt.get("max_attempts") or job.max_attempts),
+            trigger=job.trigger,
+            cursor_advanced=False,
+            retry_delay_seconds=delay if status == "queued" else None,
+            error=error_text,
+            duration_seconds=elapsed(),
+        )
+
+    # -- helpers ------------------------------------------------------------
+
+    def _adapter_for(self, source_type: str) -> ConnectorSyncAdapter:
+        adapter = self._adapters.get(source_type)
+        if adapter is not None:
+            return adapter
+        if source_type in _BUILTIN_SOURCE_TYPES:
+            return _BuiltinPollingAdapter(source_type)
+        raise SyncPermanentError(
+            f"no sync adapter registered for source_type {source_type!r}")
+
+    def _decrypt_credential(self, connector: Mapping[str, Any]) -> str | None:
+        encrypted = connector.get("credential_enc")
+        if not encrypted:
+            return None
+        try:
+            from tortoise.crypto import decrypt_token_for
+
+            return decrypt_token_for(
+                str(encrypted),
+                org_id=str(connector.get("org_id") or ""),
+                table="connectors",
+                column="credential_enc",
+            )
+        except Exception as exc:
+            raise SyncPermanentError(f"credential_decrypt_failed: {exc}") from exc
+
+    def _default_admit_items(
+        self,
+        job: SyncJob,
+        connector: Mapping[str, Any],
+        items: Sequence[ConnectorSyncItem],
+    ) -> int:
+        if not items:
+            return 0
+        if self.sdk is None:
+            raise SyncPermanentError("no_admission_door_configured")
+        bundle = build_admission_bundle(job=job, connector=connector, items=items)
+        if not bundle["points"]:
+            return 0
+        # promotion_policy="gated" is the draft-by-default admission contract:
+        # every point with no explicit status is born draft (AD-4).
+        self.sdk.write_knowledge_batch(bundle, promotion_policy="gated")
+        return len(bundle["points"])
+
+    def _emit_metric(self, payload: dict[str, Any]) -> None:
+        self._recent_metrics.append(payload)
+        if self._metrics_sink is not None:
+            try:
+                self._metrics_sink(payload)
+            except Exception:
+                _logger.warning("connector_sync metrics_sink failed", exc_info=True)
+        _logger.info("connector_sync metric", extra={"connector_sync": payload})
+
+    def _record_outcome(self, outcome: SyncCycleOutcome) -> None:
+        self._stats["last_outcome"] = outcome.status
+        if outcome.status == "done":
+            self._stats["jobs_done"] += 1
+            self._stats["items_admitted"] += outcome.items_admitted
+            self._stats["last_success_at"] = _iso(self._clock())
+            self._stats["last_error"] = None
+        elif outcome.status == "queued":
+            self._stats["jobs_retried"] += 1
+            self._stats["last_error"] = outcome.error
+        elif outcome.status == "dead_letter":
+            self._stats["jobs_dead_lettered"] += 1
+            self._stats["last_error"] = outcome.error
+        elif outcome.status == "cancelled":
+            self._stats["jobs_cancelled"] += 1
+            self._stats["last_error"] = outcome.error
+        else:
+            self._stats["jobs_errored"] += 1
+            self._stats["last_error"] = outcome.error
+        self._emit_metric(outcome.as_metrics())
