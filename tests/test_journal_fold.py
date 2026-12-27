@@ -687,3 +687,36 @@ def test_subject_state_op_by_url_alias_is_not_applied():
          "id": "shared", "state": {"summary": "B"}},
     ])
     assert ev.typed_nodes[("Event", "shared")]["summary"] == "B"
+
+
+def test_repoint_pre_delete_does_not_attach_to_event_reincarnation():
+    direct = fold_events([
+        _pt("b"),
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "DirectEdgeRepoint", "src": "e1", "tgt": "b",
+         "source_label": "Event", "target_label": "Point",
+         "edge_type": "IMPL"},
+        {"type": "EntityMutated", "op": "delete", "label": "Event",
+         "id": "e1"},
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "newkey", "eventKind": "decision",
+            "summary": "B"}},
+    ])
+    assert all(e["tgt"] != "newkey" for e in direct.edges.values())
+    structural = fold_events([
+        _pt("a"), _pt("c"),
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "e1",
+         "target_label": "Event", "edge_type": "aboutAction"},
+        {"type": "EntityMutated", "op": "delete", "label": "Event",
+         "id": "e1"},
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "newkey", "eventKind": "decision",
+            "summary": "B"}},
+    ])
+    assert all(e["rel"] != "aboutAction" for e in structural.edges.values())

@@ -1621,8 +1621,12 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                     and _edge_tgt != ("Point", dest)
                     and ev_seq >= state.last_deleted_typed.get(("Point", dest), -1)
                     and not state._absent_between_incarnations(ev_seq, ("Point", dest))
+                    and not state._suppressed_at(
+                        ev_seq, ("Point", dest), dest, "Point", allow_raw=False)
                     and (ev_seq >= state.last_deleted_typed.get(_edge_tgt, -1)
                          and not state._absent_between_incarnations(ev_seq, _edge_tgt))
+                    and not state._suppressed_at(
+                        ev_seq, _edge_tgt, _edge_tgt[1], None, allow_raw=False)
                 )
                 if (tgt_hit is not None
                         and (src, norm_rel, tgt_hit)
@@ -1706,6 +1710,12 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                         or ev_seq < state.last_deleted_typed.get(resolved_tgt, -1)
                         or state._absent_between_incarnations(ev_seq, resolved_src)
                         or state._absent_between_incarnations(ev_seq, resolved_tgt)
+                        or state._suppressed_at(
+                            ev_seq, resolved_src, src, src_lbl_hint,
+                            allow_raw=False)
+                        or state._suppressed_at(
+                            ev_seq, resolved_tgt, tgt, tgt_lbl_hint,
+                            allow_raw=False)
                     ):
                         continue
                     if resolved_src == resolved_tgt:
