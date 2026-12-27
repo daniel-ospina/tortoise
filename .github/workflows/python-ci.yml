@@ -5244,6 +5244,10 @@ jobs:
           # would never see them (review finding 2). Placed BEFORE the capstone for
           # the same reason every other entry is: D10's policy drill re-applies the
           # tenancy migration last.
+          # #17507: cold/evicted structural edges must land in the Postgres record
+          # (consideredIn/selectedIn/hasPart/realises/references/aboutObject) —
+          # its Postgres leg SKIPS without this job's DSN, so it is armed here
+          # rather than passing by absence in the fast matrix.
           timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
             tests/test_16154_empty_issue_lookup.py \
             tests/test_15103_update_knowledge_record_parity.py \
@@ -5275,6 +5279,7 @@ jobs:
             tests/test_15094_skos_seed_savepoint.py \
             tests/test_13094_graphevent_record_home.py \
             tests/test_16228_direct_edge_endpoint_types.py \
+            tests/test_17507_cold_structural_edges.py \
             tests/test_memory_injection_feedback_17224.py \
             tests/test_9567_record_capstone.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \

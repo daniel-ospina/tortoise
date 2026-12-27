@@ -23182,9 +23182,11 @@ class TortoiseSDK:
         self, starts: list[str], goals: set[str], *, max_hops: int,
     ) -> bool:
         """JSONL truth-store bounded ``ownedBy`` reachability check (#16385)."""
-        if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+        if not getattr(self, "_event_log_path", None):
             return False
+        # The graph cache may have evicted an endpoint or an intermediate
+        # ``ownedBy`` node even when no write is pending, so the journal is
+        # authoritative here just like the Postgres arm (#17507).
         import json as _json
 
         adj: dict[str, set[str]] = {}
