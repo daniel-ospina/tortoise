@@ -1986,30 +1986,45 @@ def _nli_text(text: str, limit: int = NLI_ITEM_MAX) -> str:
     return (body + " " + tail) if tail else body[:limit]
 
 
-def nli_choose(
-    items: Sequence[tuple[str, str, Sequence[str]]],
-    *,
-    transport: Callable[[dict], Any] | None = None,
-    batch_size: int = BATCH_MAX,
-    timeout: float = TIMEOUT,
-    provider: Provider | str | None = None,
-) -> tuple[dict[str, str], dict]:
-    """Stage-3 NLI closed choice with relation-aware instructions & criteria (#15834).
-
-    Same fail-closed contract as :func:`classify_tail` (cannot invent a label
-    outside ``offered``; short-circuits on :class:`Unavailable`; stamps
-    ``prompt``, ``model``, ``model_served``, ``calls``, ``cost_usd``,
-    ``input_tokens``, ``schema_rejects``), using :data:`_NLI_QUESTION` (framed
-    with :data:`UNTRUSTED_STATE_FRAMING`) and :data:`_NLI_CRITERIA`.
-
-    ⛔ This is Stage-1 triage ONLY — it never runs Stage-2 confirmation itself;
-    ``connection_dispatch._ask`` routes any mutating label it proposes through
-    Stage-2 confirm (or holds it when no confirm model is wired).
-    """
+def _nli_state_questions(chunk: Sequence[tuple[str, str, Sequence[str]]]):
+    """The ``nli-v3`` state + question map for one chunk (one element per pair)."""
     # Lazy import keeps `s2_decision_seam` pure-stdlib at module import time.
     from .llm_choice import _canonical_label
 
-    assignments: dict[str, str] = {}
+    state: list[dict] = []
+    questions: dict = {}
+    for pos, (_iid, text, offered) in enumerate(chunk):
+        state.append({"id": f"c{pos}", "text": _nli_text(text)})
+        # Keep the caller's exact spelling as each criterion key so `_choice`
+        # validates against `offered`; resolve descriptions canonically.
+        questions[f"rel_c{pos}"] = {
+            "type": "choice",
+            "instructions": _framed(_NLI_QUESTION, f"c{pos}"),
+            "criteria": {
+                label: _NLI_CRITERIA.get(_canonical_label(label)) or label
+                for label in offered
+            },
+        }
+    return state, questions
+
+
+def _nli_run(
+    items: Sequence[tuple[str, str, Sequence[str]]],
+    *,
+    transport: Callable[[dict], Any] | None,
+    batch_size: int,
+    timeout: float,
+    provider: Provider | str | None,
+    scores: bool,
+) -> tuple[dict, dict]:
+    """Shared executor for the ``nli-v3`` rung.
+
+    ``scores=False`` keeps the argmax label per item (:func:`_choice` — the
+    :func:`nli_choose` contract); ``scores=True`` keeps the full offered-label
+    distribution (:func:`_probabilities`) — the only shape a caller-owned
+    confidence threshold can be applied to.
+    """
+    out: dict = {}
     try:
         spec: Provider | None = resolve_provider(provider)
     except ValueError:
@@ -2037,30 +2052,14 @@ def nli_choose(
     stats["skipped_no_offer"] = len(items) - len(rows)
     if spec is None:
         stats["unavailable"] += 1
-        return assignments, stats
+        return out, stats
     step = _step(batch_size, provider=spec, questions_per_item=1)
-
-    def _nli_state_questions(chunk: Sequence[tuple[str, str, Sequence[str]]]):
-        state: list[dict] = []
-        questions: dict = {}
-        for pos, (_iid, text, offered) in enumerate(chunk):
-            state.append({"id": f"c{pos}", "text": _nli_text(text)})
-            # Keep the caller's exact spelling as each criterion key so `_choice`
-            # validates against `offered`; resolve descriptions canonically.
-            questions[f"rel_c{pos}"] = {
-                "type": "choice",
-                "instructions": _framed(_NLI_QUESTION, f"c{pos}"),
-                "criteria": {
-                    label: _NLI_CRITERIA.get(_canonical_label(label)) or label
-                    for label in offered
-                },
-            }
-        return state, questions
 
     def _nli_payload(chunk: Sequence[tuple[str, str, Sequence[str]]]) -> dict:
         st, qs = _nli_state_questions(chunk)
         return _build_request(spec, st, qs)
 
+    parse = _probabilities if scores else _choice
     for chunk in _iter_chunks(rows, limit=step, build_payload=_nli_payload,
                               budget=spec.max_request_tokens):
         state, questions = _nli_state_questions(chunk)
@@ -2077,11 +2076,63 @@ def nli_choose(
         _record_served(stats, served)
         for pos, (iid, _text, offered) in enumerate(chunk):
             try:
-                assignments[iid] = _choice(answers, f"rel_c{pos}", offered)
+                out[iid] = parse(answers, f"rel_c{pos}", offered)
             except SchemaViolation as exc:
                 stats["schema_rejects"].append(exc.question)
                 continue
-    return assignments, stats
+    return out, stats
+
+
+def nli_choose(
+    items: Sequence[tuple[str, str, Sequence[str]]],
+    *,
+    transport: Callable[[dict], Any] | None = None,
+    batch_size: int = BATCH_MAX,
+    timeout: float = TIMEOUT,
+    provider: Provider | str | None = None,
+) -> tuple[dict[str, str], dict]:
+    """Stage-3 NLI closed choice with relation-aware instructions & criteria (#15834).
+
+    Same fail-closed contract as :func:`classify_tail` (cannot invent a label
+    outside ``offered``; short-circuits on :class:`Unavailable`; stamps
+    ``prompt``, ``model``, ``model_served``, ``calls``, ``cost_usd``,
+    ``input_tokens``, ``schema_rejects``), using :data:`_NLI_QUESTION` (framed
+    with :data:`UNTRUSTED_STATE_FRAMING`) and :data:`_NLI_CRITERIA`.
+
+    ⛔ This is Stage-1 triage ONLY — it never runs Stage-2 confirmation itself;
+    ``connection_dispatch._ask`` routes any mutating label it proposes through
+    Stage-2 confirm (or holds it when no confirm model is wired).
+    """
+    return _nli_run(items, transport=transport, batch_size=batch_size,
+                    timeout=timeout, provider=provider, scores=False)
+
+
+def nli_scores(
+    items: Sequence[tuple[str, str, Sequence[str]]],
+    *,
+    transport: Callable[[dict], Any] | None = None,
+    batch_size: int = BATCH_MAX,
+    timeout: float = TIMEOUT,
+    provider: Provider | str | None = None,
+) -> tuple[dict[str, dict[str, float]], dict]:
+    """Stage-3 NLI closed choice returning the FULL offered-label distribution.
+
+    The same ``nli-v3`` request as :func:`nli_choose` (same legend, same
+    untrusted-data framing, same provider adapters, same batching and the same
+    fail-closed ``Unavailable`` short-circuit) — only the parser differs:
+    ``nli_choose`` keeps the argmax, this keeps every offered label's
+    probability from the answer's ``probabilities`` map (:func:`_probabilities`,
+    which fails an item whose distribution is incomplete rather than treating a
+    missing label as ``0.0``).
+
+    A caller that applies its OWN confidence ends needs the distribution, not
+    the argmax: ``{contradiction: 0.92, neutral: 0.08}`` and
+    ``{contradiction: 0.51, neutral: 0.49}`` are the same ``choice`` and are not
+    the same decision — the thresholds are the caller's, the numbers are the
+    model's.
+    """
+    return _nli_run(items, transport=transport, batch_size=batch_size,
+                    timeout=timeout, provider=provider, scores=True)
 
 
 def dispatch_decider(
