@@ -1670,6 +1670,36 @@ def test_merge_provenance_props_are_server_managed(rest_env):
                 entity, props={"merge_receipt": json.dumps({"merge_id": "y"})}
             )
         with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.update_knowledge(
+                entity, props={"props": {"merge_receipt": json.dumps(
+                    {"merge_id": "deep"})}}
+            )
+        with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.update_knowledge(
+                entity, props={"props": {"props": {"merge_history": json.dumps([])}}}
+            )
+
+        class _EvilStr(str):
+            def __hash__(self):
+                return hash("not-the-merge-key")
+
+            def __eq__(self, other):
+                return False
+
+            def __ne__(self, other):
+                return True
+
+        with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.update_knowledge(
+                entity,
+                props={_EvilStr("merge_receipt"): json.dumps({"merge_id": "evil"})},
+            )
+        with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.create_entity(
+                "object", "Evil Key New", objectKind="core:plan",
+                props={_EvilStr("merge_receipt"): json.dumps({"merge_id": "evil"})},
+            )
+        with pytest.raises(ValueError, match="internal merge provenance"):
             sdk.create_entity(
                 "object", "Forged Provenance New", objectKind="core:plan",
                 merge_receipt=json.dumps({"merge_id": "x"}),

@@ -5409,6 +5409,9 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # in `sdk._sanitize_props` (the fail-closed backstop) matches the two
     # discriminators above.
     "targetObjectId",
+    # #17488: merge provenance is written only by approve_merge /
+    # reverse_entity_merge through the internal provenance door.
+    "merge_receipt", "merge_history",
     # #16527: the sibling connector SOURCE reference coordinate
     # (`sourceObjectId`) wires `(Source)-[:references]->(Object)` when the
     # event folds; a tenant able to set it could forge that edge onto any
