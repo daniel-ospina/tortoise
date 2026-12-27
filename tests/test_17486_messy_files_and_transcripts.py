@@ -190,6 +190,24 @@ def test_scanned_pdf_ocr_is_bounded_and_refuses_by_name(monkeypatch):
     assert failed.value.reason == doc_parser.REASON_OCR_FAILED
 
 
+def test_corrupt_transcript_bytes_are_a_named_refusal_not_a_codec_error():
+    with pytest.raises(doc_parser.DocumentParseError) as corrupt:
+        doc_parser.parse_document_bytes(
+            b"WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\n\xff\n",
+            filename="bad.vtt")
+    assert corrupt.value.reason == doc_parser.REASON_CORRUPT
+
+
+def test_calamine_zip_bounds_reject_a_prefixed_bomb_container():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("content.xml", b"x" * 60_000_000)
+    prefixed = b"STUB" + buf.getvalue()
+    with pytest.raises(Exception) as bomb:
+        parse_tabular_payload(prefixed, "bomb.ods")
+    assert "decompression bound" in str(bomb.value)
+
+
 def test_scanned_pdf_ocr_ingests_as_a_source_with_provenance(monkeypatch, tmp_path):
     sdk, tok, _log = _install_sdk(monkeypatch, tmp_path)
     monkeypatch.setattr(
@@ -250,6 +268,7 @@ def test_legacy_and_opendocument_spreadsheets_ingest_end_to_end(monkeypatch, tmp
         ws.append(["Driver", "Value"])
         ws.append(["Assumption: churn", 0.05])
         ws.append(["Total ARR", 1000000])
+        ws["C2"] = "=1+1"
         raw = io.BytesIO()
         wb.save(raw)
         xlsm = io.BytesIO()
@@ -276,7 +295,12 @@ def test_legacy_and_opendocument_spreadsheets_ingest_end_to_end(monkeypatch, tmp
             assert res["status"] == "extracted", (filename, res)
             assert res["points"] > 0, (filename, res)
             assert res["tabular_metadata"]["kind"] == filename.rsplit(".", 1)[-1]
-            assert "Spreadsheet source" in res.get("warnings", [""])[0] or True
+            if filename in ("assumptions.xls", "binary.xlsb", "model.ods"):
+                assert res["tabular_metadata"]["formulas_unmeasured"] is True
+            else:
+                assert res["tabular_metadata"]["formulas_unmeasured"] is False
+            if filename == "macro.xlsm":
+                assert res["tabular_metadata"]["formula_count"] >= 1
             # The brief keeps business assumptions, not raw numeric rows.
             if filename == "assumptions.xls":
                 brief = parse_tabular_payload(payload, filename).brief_markdown

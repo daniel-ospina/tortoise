@@ -522,6 +522,15 @@ _INTERACTIVE_WRITE_EXECUTOR = ThreadPoolExecutor(
 _SESSION_COMMIT_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="tortoise-session-commit")
 
+#: #17486: document-upload ingestion runs parse (+ optional OCR) + LLM extraction
+#: synchronously for the Dashboard's upload receipt. It needs a completion-
+#: preserving pool (like session commit), not the graph lane's bounded wait:
+#: `_graph_offload` abandons a slow worker at ~30 s while its writes continue,
+#: so a Dashboard retry could start a duplicate extraction. Two workers bounds
+#: concurrent uploads on the hosted box.
+_DOCUMENT_INGEST_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-document-ingest")
+
 
 def run_interactive_write(fn, /, *args, **kwargs):
     """Run ONE interactive write body on the dedicated interactive-write pool.
@@ -576,6 +585,8 @@ def _dispose_capture_executor() -> None:
         _INTERACTIVE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _SESSION_COMMIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _DOCUMENT_INGEST_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -44799,7 +44810,7 @@ async def ingest_document_upload(
         )
 
     try:
-        result = await _graph_offload(_write, op="document_ingest")
+        result = await _run_off_loop(_DOCUMENT_INGEST_EXECUTOR, _write)
     except (DocumentIngestError, TabularIngestError) as exc:
         quota = getattr(exc, "code", None) == "ERR_QUOTA"
         detail: dict = {

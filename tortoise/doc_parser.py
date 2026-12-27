@@ -746,7 +746,14 @@ def _parse_transcript(data: bytes, fmt: str) -> ParsedDocument:
             "not installed on this server",
         ) from exc
 
-    raw_text = data.decode("utf-8-sig")
+    try:
+        raw_text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise DocumentParseError(
+            REASON_CORRUPT,
+            f"this {fmt.upper()} transcript is not valid UTF-8 "
+            f"({type(exc).__name__}: {exc})",
+        ) from exc
     try:
         captions = (
             webvtt.from_string(raw_text)

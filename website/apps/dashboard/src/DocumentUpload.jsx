@@ -8,13 +8,14 @@ import {
   sourcesEndpoint,
   summarizeUploadResult,
   uploadDocument,
+  uploadOutcome,
   validateUploadFile,
 } from './documentUpload.js'
 
-function statusLabel(status, progress) {
-  if (status === 'uploading') return `Uploading… ${progress}%`
-  if (status === 'done') return 'Ingested'
-  if (status === 'error') return 'Failed'
+function statusLabel(item) {
+  if (item.status === 'uploading') return `Uploading… ${item.progress}%`
+  if (item.status === 'done') return item.result?.outcome?.label || 'Ingested'
+  if (item.status === 'error') return 'Failed'
   return 'Queued'
 }
 
@@ -131,9 +132,18 @@ export function DocumentUpload({
         onProgress: (pct) => updateItem(item.id, { progress: Math.max(0, Math.min(100, Number(pct) || 0)) }),
       })
       const summary = summarizeUploadResult(rawResult)
-      updateItem(item.id, { status: 'done', progress: 100, result: summary, error: '' })
+      const outcome = uploadOutcome(summary)
+      const uploadTarget = { orgId, graphId: targetGraphId }
+      const result = { ...summary, outcome, ...uploadTarget }
+      if (outcome.kind === 'error') {
+        updateItem(item.id, {
+          status: 'error', progress: 0, result, error: outcome.message,
+        })
+        return
+      }
+      updateItem(item.id, { status: 'done', progress: 100, result, error: '' })
       if (typeof onUploaded === 'function') {
-        onUploaded(rawResult, { ...summary, file: item.file, itemId: item.id })
+        onUploaded(rawResult, { ...result, file: item.file, itemId: item.id })
       }
       void refreshSources()
     } catch (err) {
@@ -256,7 +266,7 @@ export function DocumentUpload({
             <li key={item.id} style={{ marginBottom: '0.6rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '0.5rem' }}>
               <div className="row" style={{ alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <strong>{item.file?.name || item.title}</strong>
-                <span className="dim small">{statusLabel(item.status, item.progress)}</span>
+                <span className="dim small">{statusLabel(item)}</span>
               </div>
               {item.status === 'uploading' && (
                 <progress max="100" value={item.progress} aria-label={`Upload progress for ${item.file?.name || item.title}`} />
@@ -293,30 +303,41 @@ export function DocumentUpload({
               {item.status === 'error' && item.error && (
                 <p className="error small" role="alert" style={{ margin: '0.25rem 0' }}>{item.error}</p>
               )}
-              {item.status === 'done' && item.result && (
-                <div className="dim small" style={{ marginTop: '0.25rem' }}>
-                  <p style={{ margin: '0.25rem 0' }}>
-                    {item.result.status === 'stored_no_extractor'
-                      ? 'Stored — no extraction provider is configured, so claims were not extracted yet.'
-                      : `Extracted ${item.result.points} claim${item.result.points === 1 ? '' : 's'}.`}
-                    {item.result.redactions > 0 ? ` ${item.result.redactions} secret${item.result.redactions === 1 ? '' : 's'} redacted.` : ''}
-                  </p>
-                  {(item.result.pointIds.length > 0 || item.result.sourceUrl) && (
-                    <div className="row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
-                      {item.result.pointIds.length > 0 && (
-                        <a href={mapLink({ orgId, graphId: targetGraphId, entityId: item.result.pointIds[0] })}>
-                          Open extracted claim in Business Map
-                        </a>
-                      )}
-                      {item.result.sourceUrl && (
-                        <a href={mapLink({ orgId, graphId: targetGraphId, entityId: item.result.sourceUrl })}>
-                          View source in Business Map
-                        </a>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
+              {item.status === 'done' && item.result && (() => {
+                const outcome = item.result.outcome || uploadOutcome(item.result)
+                const linkOrg = item.result.orgId ?? orgId
+                const linkGraph = item.result.graphId ?? targetGraphId
+                const notices = [...(item.result.failedSections || []), ...(item.result.warnings || [])]
+                return (
+                  <div className="dim small" style={{ marginTop: '0.25rem' }}>
+                    <p style={{ margin: '0.25rem 0' }}>
+                      {outcome.message}
+                      {item.result.redactions > 0 ? ` ${item.result.redactions} secret${item.result.redactions === 1 ? '' : 's'} redacted.` : ''}
+                    </p>
+                    {notices.length > 0 && (
+                      <ul className="dim small" style={{ margin: '0.25rem 0', paddingLeft: '1rem' }}>
+                        {notices.slice(0, 3).map((notice, index) => (
+                          <li key={index}>{notice}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {(item.result.pointIds.length > 0 || item.result.sourceUrl) && (
+                      <div className="row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
+                        {item.result.pointIds.length > 0 && (
+                          <a href={mapLink({ orgId: linkOrg, graphId: linkGraph, entityId: item.result.pointIds[0] })}>
+                            Open extracted claim in Business Map
+                          </a>
+                        )}
+                        {item.result.sourceUrl && (
+                          <a href={mapLink({ orgId: linkOrg, graphId: linkGraph, entityId: item.result.sourceUrl })}>
+                            View source in Business Map
+                          </a>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
               <div className="row" style={{ gap: '0.4rem', marginTop: '0.25rem' }}>
                 {item.status === 'error' && !item.validationError && (
                   <button type="button" className="ghost small" disabled={busy} onClick={() => retryItem(item.id)}>

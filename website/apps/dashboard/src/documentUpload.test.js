@@ -11,6 +11,7 @@ import {
   uploadDocument,
   uploadEndpoint,
   uploadErrorMessage,
+  uploadOutcome,
   validateUploadFile,
 } from './documentUpload.js'
 
@@ -47,11 +48,25 @@ test('#17486: endpoint carries graph and org, and refusals map to actionable cop
   )
   assert.match(
     uploadErrorMessage({ detail: { reason: 'pdf_ocr_page_limit' } }, 422),
-    /OCR page limit/,
+    /OCR limit/,
   )
   assert.match(uploadErrorMessage({ detail: { message: 'typed refusal' } }, 422), /typed refusal/)
   assert.match(uploadErrorMessage(null, 403), /permission/)
   assert.match(uploadErrorMessage(null, 429), /busy/)
+  // BFF proxy machine tokens must fall through to the friendly status copy.
+  assert.match(uploadErrorMessage({ error: 'not_signed_in' }, 401), /session expired/)
+  assert.match(uploadErrorMessage({ error: 'upstream_unavailable' }, 503), /went wrong/)
+  // A server sentence wins over the generic reason label.
+  assert.match(uploadErrorMessage({ detail: { reason: 'scanned_pdf_no_text',
+    message: "OCR is not enabled on this server; install the 'ocr' extra." } }, 422), /ocr' extra/)
+})
+
+test('#17486: uploadOutcome reflects non-success 200 receipt statuses honestly', () => {
+  assert.equal(uploadOutcome({ status: 'extracted', points: 2 }).label, 'Ingested')
+  assert.match(uploadOutcome({ status: 'skipped_already_processed' }).message, /Already ingested/)
+  assert.match(uploadOutcome({ status: 'stored_pending' }).message, /deferred/)
+  assert.equal(uploadOutcome({ status: 'failed', points: 0 }).kind, 'error')
+  assert.match(uploadOutcome({ status: 'partial', points: 1 }).message, /some sections failed/)
 })
 
 test('#17486: uploadDocument posts base64 JSON and reports progress', async () => {

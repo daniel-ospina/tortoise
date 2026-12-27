@@ -115,3 +115,21 @@ test('#17486: failed upload shows the named reason and Retry re-runs only that f
   await waitFor(() => expect(view.getByText(/Extracted 1 claim/)).toBeTruthy())
   expect(uploadImpl).toHaveBeenCalledTimes(2)
 })
+
+test('#17486: a 200 receipt with status stored_pending is not shown as extracted', async () => {
+  const fetchImpl = vi.fn(async () => sourcesResponse())
+  const uploadImpl = vi.fn(async () => ({
+    title: 'deferred doc', source_url: 'urn:tortoise:doc:deferred',
+    status: 'stored_pending', points: 0, point_ids: [],
+    warnings: ['document extraction deferred: token allowance exhausted'],
+  }))
+  const view = render(
+    <DocumentUpload orgId="org1" fetchImpl={fetchImpl} uploadImpl={uploadImpl} />,
+  )
+  fireEvent.drop(view.getByTestId('upload-dropzone'), {
+    dataTransfer: { files: [file('deferred.pdf', 120, 'application/pdf')] },
+  })
+  fireEvent.click(view.getByRole('button', { name: /Upload 1 file/ }))
+  await waitFor(() => expect(view.getByText(/extraction is deferred/)).toBeTruthy())
+  expect(view.getByText('Stored (pending)')).toBeTruthy()
+})
