@@ -2115,6 +2115,10 @@ surfaces:
   # when nothing else matched — so a PR that reintroduced the bug in that file
   # alone would otherwise never run the guard.
   - test_boot_regressions.py
+  # #17514: transport-TLS fail-closed gate pins `_connect_record` /
+  # `hosted_api` audit-adjacent record seams; dual-registered with `core` so a
+  # `__main__.py`-only diff also runs it.
+  - test_transport_tls_fail_closed.py
   # #13674: the `api` arm of the quad registration (its `core` row states the
   # whole reason). The subject this row is load-bearing for is
   # `tortoise/hosted_api.py` — an EXACT `api` SOURCE_PATTERN, and a named-surface
@@ -12397,6 +12401,9 @@ surfaces:
   # the armed leg is `test-record-postgres` in python-ci.yml, which owns the
   # DSN and psycopg2 this test skips without.
   - test_17218_record_document_version_22p02.py
+  # #17514: hermetic record/backup/entrypoint transport-TLS gate matrix
+  # (core fallback; dual-registered with `api` for the `__main__.py` seam).
+  - test_transport_tls_fail_closed.py
   ep:
   # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
   # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
@@ -15608,6 +15615,7 @@ durations:
   test_15138_filing_quality.py: 2.0  # new in #15138 (the filing-quality measurement), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_15138_retirement_gates.py: 2.0  # new in #15138 (the retirement gates), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14342_capture_intake_door.py: 2.0  # new in #14342 (the intake door), flat DEFAULT_FAST_WEIGHT until a sweep measures it
+  test_transport_tls_fail_closed.py: 2.0  # new in #17514, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_record_restore_production_guard.py: 2.0  # new in #16802, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it. Dual-registered `api` + `core`, so the row must EXIST ("a default is not a reading").
   test_capture_intake.py: 2.0  # new in #14342 (the queue), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14718_doc_parser_and_bulk_ingest.py: 3.1  # new in #14718. Hermetic: the documents are assembled in memory by `tools/measure_doc_corpus.py` (no fixture blobs, no network), and the graph is a per-test embedded FalkorDBLite. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
