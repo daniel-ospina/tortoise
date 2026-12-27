@@ -2044,3 +2044,65 @@ def test_unmerge_response_redacts_hidden_post_merge_guard_ids(rest_env):
         assert a_id in (stored.get(c_id) or [])
     finally:
         smr._resolve_read_visibility = orig_vis
+
+
+def test_batch_accept_gates_merge_guard_partners(rest_env):
+    """Clarify batch-accept admits the pair's guard partners before merging."""
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    try:
+        primary = sdk.create_entity(
+            "object", "Acme Billing Cloud", objectKind="product",
+            description="Automated enterprise billing platform",
+        )["node"]["id"]
+        dup = sdk.create_entity(
+            "object", "Acme Billing Cloud Platform", objectKind="product",
+            description="Enterprise billing cloud duplicate entry",
+        )["node"]["id"]
+        hidden = sdk.create_entity(
+            "object", "Hidden Guard Partner", objectKind="product",
+        )["node"]["id"]
+        sdk.register_source("https://docs.acme.test/billing-spec-ba", "T1")
+        sdk.register_source("https://crm.acme.test/enterprise-deals-ba", "T2")
+        sdk.link_entities(
+            "references", "https://docs.acme.test/billing-spec-ba", primary,
+            entity_label="Object")
+        sdk.link_entities(
+            "references", "https://crm.acme.test/enterprise-deals-ba", primary,
+            entity_label="Object")
+        cycle = run_consolidation_cycle(sdk)
+        item = next(
+            it for it in cycle["clarify_items"]
+            if it["kind"] == "merge_entities"
+            and set(it["entity_ids"]) == {primary, dup}
+        )
+        # The candidate guards a hidden third entity the caller cannot see.
+        write_never_merge_guard(sdk, dup, hidden, reason="keep-separate")
+    finally:
+        sdk.close()
+
+    class _Vis:
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id in {primary, dup}
+
+    orig_vis = smr._resolve_read_visibility
+    smr._resolve_read_visibility = lambda _org: _Vis()
+    try:
+        r = client.post(
+            "/v1/sense-making/clarify/batch-accept",
+            json={"item_ids": [item["id"]], "min_confidence": 0.0},
+        )
+        assert r.status_code == 404, r.text
+        assert hidden not in r.text
+    finally:
+        smr._resolve_read_visibility = orig_vis
+
+    sdk2 = seed_sdk()
+    try:
+        row = sdk2._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from",
+            params={"id": dup},
+        ).result_set[0]
+        assert row[0] is None
+    finally:
+        sdk2.close()
