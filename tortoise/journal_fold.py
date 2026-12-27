@@ -1366,7 +1366,50 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                 ev_seq, "tgt", tgt, tgt_lbl_hint,
                 allow_legacy_point_fallback=True,
             )
+            if (resolved_tgt is None and tgt_lbl_hint == "Subject"
+                    and isinstance(tgt, str) and tgt):
+                # #9833: pass-2 materializes an aboutSubject stub for a Point
+                # snapshot's aboutEntities name; mirror that stub in the fold.
+                for (lbl, _k), pr in state.typed_nodes.items():
+                    if lbl != "Point":
+                        continue
+                    _about = pr.get("aboutEntities") or pr.get("about_entities")
+                    if isinstance(_about, (list, tuple)) and tgt in _about:
+                        resolved_tgt = ("Subject", tgt)
+                        break
+
+            def _lookup_or_pin(tkey, raw, pin):
+                if tkey is not None:
+                    return state._lookup_for(tkey, raw, pin)
+                if pin is not None and isinstance(raw, str) and raw:
+                    return EndpointLookup(
+                        label=pin, key=raw, id_value=raw,
+                        alias_field=ALIAS_FIELD_BY_LABEL.get(pin),
+                        alias_value=raw if pin in ("Event", "Subject", "Source") else None,
+                        raw=raw, pin=pin)
+                return None
+
+            _src_lookup = _lookup_or_pin(resolved_src, src, src_lbl_hint)
+            _tgt_lookup = _lookup_or_pin(resolved_tgt, tgt, tgt_lbl_hint)
+            if _src_lookup is None or _tgt_lookup is None:
+                continue
             if resolved_src is None or resolved_tgt is None:
+                state._emit("create", ev_seq, ev, {
+                    "rel": rel_str,
+                    "norm_rel": norm_rel,
+                    "raw_src": src,
+                    "raw_tgt": tgt,
+                    "src_pin": src_lbl_hint,
+                    "tgt_pin": tgt_lbl_hint,
+                    "pin_invalid": False,
+                    "is_tests": False,
+                    "src_lookup": _src_lookup,
+                    "tgt_lookup": _tgt_lookup,
+                    "pinned_fallback": False,
+                    "idx": idx,
+                    "attrs": attrs,
+                    "record_at_terminal": False,
+                })
                 continue
             if (
                 state._suppressed_at(ev_seq, resolved_src, src, src_lbl_hint, allow_raw=True)
@@ -1401,8 +1444,8 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                 "tgt_pin": tgt_lbl_hint,
                 "pin_invalid": False,
                 "is_tests": False,
-                "src_lookup": state._lookup_for(resolved_src, src, src_lbl_hint),
-                "tgt_lookup": state._lookup_for(resolved_tgt, tgt, tgt_lbl_hint),
+                "src_lookup": _src_lookup,
+                "tgt_lookup": _tgt_lookup,
                 "pinned_fallback": False,
                 "idx": idx,
                 "attrs": attrs,
