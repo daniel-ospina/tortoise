@@ -532,6 +532,15 @@ class DekCache:
                     del self._inflight[key]
             flight.event.set()
 
+    def evict_key(self, key: tuple[str, int]) -> bool:
+        """Drop and zeroize one cached DEK; return whether it was present."""
+        with self._lock:
+            item = self._entries.pop(key, None)
+            if item is None:
+                return False
+            _wipe(item[1])
+            return True
+
     def evict_org(self, org_id: str) -> int:
         """Drop and zeroize every cached DEK for `org_id`; return the count."""
         with self._lock:
@@ -583,7 +592,9 @@ class OrgEnvelopeCipher:
         if record.kms_provider == getattr(self._provider, "name", None):
             return self._provider
         if self._provider_resolver is not None:
-            return self._provider_resolver(record.kms_provider, record.kms_key_uri)
+            resolved = self._provider_resolver(record.kms_provider, record.kms_key_uri)
+            if resolved is not None:
+                return resolved
         raise EnvelopeError(
             f"org key row uses kms_provider={record.kms_provider!r}, but the "
             f"configured provider is {getattr(self._provider, 'name', None)!r}"
@@ -627,6 +638,15 @@ class OrgEnvelopeCipher:
 
     def _dek_for(self, record: OrgKeyRecord) -> bytes:
         key = (record.org_id, record.key_version)
+        # Validate status/provider BEFORE the cache: a warm entry must not let a
+        # destroyed key (e.g. crypto-shredded by another process) or a
+        # misconfigured provider keep decrypting.
+        if record.status == KEY_STATUS_DESTROYED or not record.wrapped_dek:
+            self._cache.evict_key(key)
+            raise EnvelopeKeyDestroyedError(
+                f"org {record.org_id} key v{record.key_version} was destroyed"
+            )
+        self._provider_for(record)
         cached = self._cache.get(key)
         if cached is not None:
             return cached

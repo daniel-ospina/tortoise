@@ -3183,3 +3183,16 @@ def test_a_legacy_v1_single_buffer_record_artifact_still_restores():
         storage, key, SCRATCH_DSN, run=runner, connect=db.connect, key=KEY
     )
     assert seen["dump"] == plaintext
+
+
+def test_dump_record_hashes_the_file_without_reading_it_whole(tmp_path, monkeypatch):
+    """#16225: dump_record must not read the entire dump into memory to hash it."""
+    runner = FakeRunner()
+
+    def _no_read_bytes(self):
+        raise AssertionError("dump_record read the whole dump into memory")
+
+    monkeypatch.setattr(Path, "read_bytes", _no_read_bytes)
+    facts = rb.dump_record(DSN, tmp_path / "o.dump", run=runner)
+    assert facts["bytes"] == len(b"PGDUMP-CUSTOM-FORMAT")
+    assert facts["sha256"]

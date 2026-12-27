@@ -1214,8 +1214,10 @@ def dump_record(
             f"pg_dump exited 0 but wrote no artifact at {out} — an absent dump is "
             "not a backup"
         )
-    payload = out.read_bytes()
-    if not payload:
+    # #16225: hash the dump file in fixed-size chunks — reading it into memory
+    # here defeated the streaming encrypt/upload leg for dumps over 2 GiB.
+    size = out.stat().st_size
+    if size == 0:
         raise RecordBackupError(
             f"pg_dump wrote an EMPTY artifact at {out} — refusing to publish a "
             "backup that would restore an empty record"
@@ -1224,8 +1226,8 @@ def dump_record(
         "format": RECORD_DUMP_FORMAT,
         "tables": list(record_tables()),
         "columns": record_columns(),
-        "bytes": len(payload),
-        "sha256": hashlib.sha256(payload).hexdigest(),
+        "bytes": size,
+        "sha256": _sha256_file(out),
         "dumped_at": datetime.now(UTC).isoformat(),
     }
 

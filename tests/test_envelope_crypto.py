@@ -362,3 +362,31 @@ def test_cipher_provider_mismatch_fails_closed_unless_resolved():
         provider_resolver=lambda name, uri: fake_aws if name == "aws_kms" else None,
     )
     assert resolved.decrypt(blob, **ctx) == b"value"
+
+
+def test_warm_cache_cannot_bypass_destroyed_status_or_provider_mismatch():
+    cipher, repo = _cipher()
+    blob = cipher.encrypt(b"secret", **_CTX)
+    assert cipher.decrypt(blob, **_CTX) == b"secret"  # cache is now warm
+    assert len(cipher.cache) == 1
+
+    # Another process flips the row to destroyed: the warm DEK must not keep
+    # decrypting. The cache entry is evicted on observing the destroyed row.
+    active = repo._keys["org_1"][1]
+    repo._keys["org_1"][1] = OrgKeyRecord(
+        **{**active.__dict__, "status": "destroyed"}
+    )
+    with pytest.raises(EnvelopeKeyDestroyedError):
+        cipher.decrypt(blob, **_CTX)
+    assert len(cipher.cache) == 0
+
+    # A cipher configured with a different provider but sharing the warm cache
+    # still fails closed on the provider mismatch.
+    cipher2, repo2 = _cipher()
+    blob2 = cipher2.encrypt(b"secret2", **_CTX)
+    aws = ss.AwsKmsKeyWrappingProvider("arn:aws:kms:key/abc", client=_FakeAwsClient())
+    wrong = OrgEnvelopeCipher(
+        repository=repo2, provider=aws, cache=cipher2.cache
+    )
+    with pytest.raises(EnvelopeError, match="kms_provider"):
+        wrong.decrypt(blob2, **_CTX)
