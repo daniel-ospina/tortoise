@@ -362,9 +362,14 @@ class TestEchoChamberGuard:
         assert _alpha(sdk, p) > TIER_PRIORS["T2"][0]
         evidence = sdk._provenance(p)["evidence_sources"]
         assert evidence["effective_independent_count"] == 2
-        one = next(c for c in evidence["citations"] if c["url"] == "https://one.example")
+        from urllib.parse import urlparse
+
+        one = next(
+            c for c in evidence["citations"]
+            if urlparse(c["url"]).hostname == "one.example")
         assert any(r == "verbatim_span_hash" for cl in evidence["clusters"]
-                   if "https://one.example" in cl["members"]
+                   if any(urlparse(m).hostname == "one.example"
+                          for m in cl["members"])
                    for r in cl["link_reasons"]) and one["cluster"] is not None
 
     def test_email_message_id_chain_links_copies(self, sdk):
