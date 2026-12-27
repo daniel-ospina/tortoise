@@ -106,12 +106,17 @@ from unittest import mock
 
 import pytest
 
+# ── the recording stub ───────────────────────────────────────────────────────
+import pytest as _v2_pytest
+
 import tortoise.mcp_server as mcp_server
 from tortoise.sdk import TortoiseSDK
 from tortoise.tool_registry import TOOL_REGISTRY
 
-# ── the recording stub ───────────────────────────────────────────────────────
-
+_v2_pytest.skip(
+    "MCP v2 clean break (#17543) retired the pre-v2 flat surface and Phase-0 bridge/rename tables; coverage lives in tests/test_mcp_v2_surface.py and tests/test_13036_capstone_v2.py",
+    allow_module_level=True,
+)
 
 class _Permissive:
     """A benign sentinel: every attribute/call/index yields another one and never raises.

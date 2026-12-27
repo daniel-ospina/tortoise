@@ -37,9 +37,16 @@ import re
 import sys
 from pathlib import Path
 
+import pytest as _v2_pytest
+
 from tests._docs_drift_step import (
     EXPECTED_DOCS_DRIFT_STEP,
     gate_scope_violations,
+)
+
+_v2_pytest.skip(
+    "MCP v2 clean break (#17543) retired the pre-v2 flat surface and Phase-0 bridge/rename tables; coverage lives in tests/test_mcp_v2_surface.py and tests/test_13036_capstone_v2.py",
+    allow_module_level=True,
 )
 
 ROOT = Path(__file__).resolve().parent.parent

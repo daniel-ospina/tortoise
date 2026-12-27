@@ -746,6 +746,55 @@ def live_return(entry: dict, surface: dict, root: Path | None = None) -> str | N
     return None
 
 
+# Closed allow-list of owner-approved reinstatements (#17543). A free-text
+# `reinstated_by` string is NOT consent: the gate accepts a reinstated entry only
+# when this map names the symbol AND the string matches the approved reference AND
+# the canonical owner-approval document carries the approved issue + decisions.
+APPROVED_REINSTATEMENTS: dict[str, dict[str, str]] = {
+    "tortoise_get": {
+        "ref": "daniel-ospina/tortoise#17543",
+        "issue": "17543",
+        "decisions": "AD-6/AD-6b/AD-6e/AD-6g/AD-6h",
+    },
+    "tortoise_ingest": {
+        "ref": "daniel-ospina/tortoise#17543",
+        "issue": "17543",
+        "decisions": "AD-6/AD-6b/AD-6e/AD-6g/AD-6h",
+    },
+    "tortoise_search": {
+        "ref": "daniel-ospina/tortoise#17543",
+        "issue": "17543",
+        "decisions": "AD-6/AD-6b/AD-6e/AD-6g/AD-6h",
+    },
+    "belief_timeline": {
+        "ref": "daniel-ospina/tortoise#17543",
+        "issue": "17543",
+        "decisions": "AD-6/AD-6b/AD-6e/AD-6g/AD-6h",
+    },
+}
+
+
+def _reinstatement_approved(entry: dict) -> bool:
+    ref = str(entry.get("reinstated_by") or "").strip()
+    if not ref:
+        return False
+    symbol = str(entry.get("symbol") or "")
+    allowed = APPROVED_REINSTATEMENTS.get(symbol)
+    if allowed is None or ref != allowed["ref"]:
+        return False
+    try:
+        canonical = (Path(__file__).resolve().parent.parent
+                     / "docs" / "product" / "canonical-mcp-tools.md").read_text(
+                         encoding="utf-8")
+    except OSError:
+        return False
+    return (
+        "approval_status: approved" in canonical
+        and f"#{allowed['issue']}" in canonical
+        and all(d in canonical for d in allowed["decisions"].split("/"))
+    )
+
+
 def surface_violations(
     entries: list[dict], surface: dict, root: Path | None = None
 ) -> list[str]:
@@ -767,7 +816,12 @@ def surface_violations(
             out.append(f"{symbol or '<no symbol>'}: unknown kind {kind!r} (expected one of {KINDS})")
             continue
         back = live_return(entry, surface, root)
-        reinstated = bool(str(entry.get("reinstated_by") or "").strip())
+        reinstated = _reinstatement_approved(entry)
+        if str(entry.get("reinstated_by") or "").strip() and not reinstated:
+            out.append(
+                f"{symbol}: reinstated_by names an owner approval that is not an "
+                "approved MCP v2 reinstatement (#17543 allow-list + canonical doc)"
+            )
         if kind == MCP_TOOL:
             if back is not None and not reinstated:
                 out.append(

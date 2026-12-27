@@ -1030,7 +1030,7 @@
           "sha256": "15522e0100d3fe00f6170f9c80bd8bf4d4ba252de151deb96d3fb518f535261c"
         }
       ],
-      "reinstated_by": "daniel-ospina/tortoise#17543 (owner-approved MCP v2 surface: AD-6/AD-6b/AD-6e/AD-6g/AD-6h)",
+      "reinstated_by": "daniel-ospina/tortoise#17543",
       "reinstated_at": "71c15b5a278a7a350479325e228084bcd644c10f"
     },
     {
@@ -1462,7 +1462,7 @@
           "sha256": "3000974338dc29403c0fa5f435d5d34f77ad5db4f62f69c0385ea64c2dbb5dd0"
         }
       ],
-      "reinstated_by": "daniel-ospina/tortoise#17543 (owner-approved MCP v2 surface: AD-6/AD-6b/AD-6e/AD-6g/AD-6h)",
+      "reinstated_by": "daniel-ospina/tortoise#17543",
       "reinstated_at": "71c15b5a278a7a350479325e228084bcd644c10f"
     },
     {
@@ -1591,8 +1591,8 @@
         },
         {
           "path": "tortoise/mcp_server.py",
-          "node": "FunctionDef:_wrapped_call_tool",
-          "sha256": "e56edecae973ba9672a18e61de8395fadf88dc220ed8b785191b724c7e5d370c"
+          "node": "FunctionDef:tortoise_link_entities",
+          "sha256": "511b4042c175fd70773d9b2d12ee753179a4f1e17882d1ceda80885f42c6a23b"
         }
       ]
     },
@@ -2581,7 +2581,7 @@
           "sha256": "05cdff4661dad847bc286c1f353bae14c9079ef66f8560456130071ce24325cc"
         }
       ],
-      "reinstated_by": "daniel-ospina/tortoise#17543 (owner-approved MCP v2 surface: AD-6/AD-6b/AD-6e/AD-6g/AD-6h)",
+      "reinstated_by": "daniel-ospina/tortoise#17543",
       "reinstated_at": "71c15b5a278a7a350479325e228084bcd644c10f"
     },
     {
@@ -3103,8 +3103,8 @@
         },
         {
           "path": "tortoise/mcp_server.py",
-          "node": "FunctionDef:_wrapped_call_tool",
-          "sha256": "e56edecae973ba9672a18e61de8395fadf88dc220ed8b785191b724c7e5d370c"
+          "node": "FunctionDef:tortoise_write_question",
+          "sha256": "bf0970ae1bc5c112b0c654ee373106a32e9b6db3baf3541c33cea0a4e989e8ff"
         }
       ]
     },
@@ -3150,7 +3150,7 @@
       "kind": "module",
       "symbol": "tortoise.embed_compose",
       "batch": "retire-embed-flags-11739",
-      "reason": "Retired rejected TORTOISE_COMPOSED_EMBED_TEXT experiment \u2014 all 4 designs failed live 15,008-Point gate (#11739/#12436)",
+      "reason": "Retired rejected TORTOISE_COMPOSED_EMBED_TEXT experiment — all 4 designs failed live 15,008-Point gate (#11739/#12436)",
       "file": "archive/modules/retire-embed-flags-11739/tortoise/embed_compose.py",
       "archived_from": "tortoise/embed_compose.py",
       "archived_at": "cca42fa5999141616d3b32ab85018bbc8487a593",
@@ -3354,7 +3354,7 @@
           "sha256": "56fe01449c2c79943480c81f6db64c636b99afa64d15127dab4a20991eb8e92c"
         }
       ],
-      "reinstated_by": "daniel-ospina/tortoise#17543 (owner-approved MCP v2 surface: AD-6/AD-6b/AD-6e/AD-6g/AD-6h)",
+      "reinstated_by": "daniel-ospina/tortoise#17543",
       "reinstated_at": "71c15b5a278a7a350479325e228084bcd644c10f"
     },
     {

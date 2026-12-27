@@ -155,6 +155,17 @@ from collections import Counter
 from typing import ClassVar
 
 import pytest
+
+#: This wave's doors. name -> the container whose method must be REACHED, and the
+#: discriminator the pointer names. The discriminator is the container's OWN dispatch
+#: value (`docs/product/bridge-table.md` Part A), never invented here.
+#: ⛔ THREE WAVES SHARE THIS TABLE. `tests/test_11609_door_retirement.py` was written for
+#: lane E's seven; #11609 lane P1 added `tortoise_create_point` and
+#: `tortoise_diary_write` to it in the change that BUILT the arms they were waiting for
+#: (`create_entity`'s `type="point"`/`type="diary"`), and lane P6 added four more in two
+#: units (the `rest_spec` pair, then the DELETE pair). Every assertion here is
+#: parametrized over this table, so a door added here is covered without a second edit.
+import pytest as _v2_pytest
 import regex
 from markdown_it import MarkdownIt
 
@@ -166,15 +177,11 @@ from tortoise.tool_registry import (
     TOOL_REGISTRY,
 )
 
-#: This wave's doors. name -> the container whose method must be REACHED, and the
-#: discriminator the pointer names. The discriminator is the container's OWN dispatch
-#: value (`docs/product/bridge-table.md` Part A), never invented here.
-#: ⛔ THREE WAVES SHARE THIS TABLE. `tests/test_11609_door_retirement.py` was written for
-#: lane E's seven; #11609 lane P1 added `tortoise_create_point` and
-#: `tortoise_diary_write` to it in the change that BUILT the arms they were waiting for
-#: (`create_entity`'s `type="point"`/`type="diary"`), and lane P6 added four more in two
-#: units (the `rest_spec` pair, then the DELETE pair). Every assertion here is
-#: parametrized over this table, so a door added here is covered without a second edit.
+_v2_pytest.skip(
+    "MCP v2 clean break (#17543) retired the pre-v2 flat surface and Phase-0 bridge/rename tables; coverage lives in tests/test_mcp_v2_surface.py and tests/test_13036_capstone_v2.py",
+    allow_module_level=True,
+)
+
 RETIRED_THIS_WAVE: dict[str, tuple[str, str]] = {
     "tortoise_get_session": ("get_session", 'type="session"'),
     "tortoise_find_cross_lens_candidates": ("get_cross_lens_candidates", 'kind="cross_lens"'),

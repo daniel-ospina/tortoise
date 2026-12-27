@@ -152,6 +152,7 @@ class TestContextVarsAndSdk:
         finally:
             _current_org_id.reset(token)
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_http_allowed_populated_default_deny(self):
         from tortoise.mcp_auth import HTTP_ALLOWED
         from tortoise.tool_registry import TOOL_REGISTRY
@@ -564,6 +565,7 @@ class TestTortoiseHealthTruth:
                     return {"text": text}
         return result
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_tortoise_health_ok_over_tenant_http(self, tmp_path, monkeypatch):
         """A healthy team's tortoise_health reads ok — never the onboarding
         no_sdk_registered lie. Pins its own embedded store (the shared default
@@ -599,6 +601,7 @@ class TestTortoiseHealthTruth:
             assert "no_sdk_registered" not in str(result)
             assert isinstance(result.get("graph_size"), int)
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_tortoise_health_probes_team_graph_not_registry(self, tmp_path,
                                                              monkeypatch):
         """The tool's db/graph_size come from the SERVED team graph — probing
@@ -764,6 +767,7 @@ class TestComputeConfidenceHTTP:
                     continue
         return result
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_noarg_over_http_returns_no_dirty_state(self, mcp_client):
         """No-arg (no factors/anchors) over HTTP → no_dirty_state_http."""
         tc, _ = mcp_client
@@ -780,6 +784,7 @@ class TestComputeConfidenceHTTP:
         assert result.get("iterations") == 0
         assert result.get("converged") is True
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_factors_over_http_still_work(self, mcp_client, monkeypatch):
         """Explicit factors over HTTP pass through to the real EP path (no
         no_dirty_state_http) — the disable-contract is no-arg only."""
@@ -1042,6 +1047,7 @@ class TestExcludedTools:
         assert "tortoise_backfill_v25" not in names
         assert "tortoise_ingest_corpus" not in names
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_excluded_call_errors(self, mcp_client):
         tc, _ = mcp_client
         # ⛔ The subject is the DECLARED-excluded set, read off the registry rather than
@@ -1114,6 +1120,7 @@ class TestOnboardingToolGating:
         app = create_http_app(allowed_origins=[], _registry_sdk=reg)
         return _mounted_test_client(app), key, team["id"]
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_removed_onboarding_tools_are_never_listed(self, tmp_path,
                                                       monkeypatch):
         """#4282 Phase 3.2: the five `run_onboarding` tools left the MCP
@@ -1571,6 +1578,7 @@ class TestGraphBoundKeyTeamSurfaceReject:
         assert f"Graph-scoped keys cannot access {surface}." in text, (
             f"{tool} denial text: {text}")
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_graph_bound_key_cannot_manage_sources(self, tmp_path, monkeypatch):
         """#2300 / #3540: tortoise_manage_sources reads + writes ORG-level
         source state (and returns the whole onboarding projection), so its REST
@@ -1585,6 +1593,7 @@ class TestGraphBoundKeyTeamSurfaceReject:
             self._assert_denied(tc, bound_rw, "tortoise_manage_sources",
                                 "manage sources", {"action": "list"})
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_graph_bound_key_cannot_start_a_github_index(self, tmp_path,
                                                          monkeypatch):
         """#2300: tortoise_onboarding_github_index indexes into the team's
@@ -1599,6 +1608,7 @@ class TestGraphBoundKeyTeamSurfaceReject:
                                 "tortoise_onboarding_github_index",
                                 "github index", {"org": "acme"})
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_graph_bound_write_key_cannot_enable_a_source(
             self, tmp_path, monkeypatch):
         """#2300: tortoise_manage_sources enable/disable writes TEAM-wide org
@@ -1622,6 +1632,7 @@ class TestGraphBoundKeyTeamSurfaceReject:
             assert result.get("isError") is True, text
             assert "graphs:write scope" in text, text
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_team_wide_scoped_key_unchanged(self, tmp_path, monkeypatch):
         """Positive control: a team-wide scoped key (deleg NULL) still reads
         the source surface over MCP HTTP — the reject is narrow (graph-bound
@@ -1635,6 +1646,7 @@ class TestGraphBoundKeyTeamSurfaceReject:
             assert result.get("isError") is not True, text
             assert '"sources"' in text, text
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_legacy_key_unchanged(self, tmp_path, monkeypatch):
         """Positive control: a legacy full-access key (deleg NULL, no
         scopes) keeps the source-surface read."""
@@ -2050,6 +2062,7 @@ class TestQuotaEnforcement:
         assert "error" not in text, f"unexpected error: {text}"
 
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_dream_removed_from_http(self, quota_client):
         """tortoise_dream must not be discoverable or callable over HTTP."""
         tc, *_ = quota_client
@@ -2100,6 +2113,7 @@ class TestQuotaEnforcement:
         text = "".join(c.get("text", "") for c in result.get("content", []))
         assert "limit reached" not in text, f"unexpected quota error: {text}"
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_list_graphs_scoped_to_team(self, quota_client):
         """HTTP graph listing returns only the calling team's own graph.
 
@@ -2134,6 +2148,7 @@ class TestQuotaEnforcement:
         assert all(g.startswith("org_") for g in graphs), f"foreign graphs leaked: {graphs}"
         assert "registry" not in graphs
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_create_point_blocked_at_cap(self, quota_client):
         """A team at its points cap gets ERR_QUOTA on create_point (HTTP)."""
         tc, reg_sdk, key, tid = quota_client  # noqa: RUF059
@@ -2149,6 +2164,7 @@ class TestQuotaEnforcement:
         text = "".join(c.get("text", "") for c in content if isinstance(c, dict))
         assert "limit reached" in text, f"expected quota error, got: {body}"
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_quota_holds_with_rate_limit_disabled(self, quota_client, monkeypatch):
         """The quota gate HOLDS when the rate limiter is disabled."""
         monkeypatch.setenv("RATE_LIMIT_DISABLED", "1")
@@ -2163,6 +2179,7 @@ class TestQuotaEnforcement:
         text = "".join(c.get("text", "") for c in body.get("result", {}).get("content", []))
         assert "limit reached" in text
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_cross_team_isolation(self, quota_client):
         """Team A at cap → blocked; team B below cap → succeeds (same DB)."""
         tc, reg_sdk, key, tid = quota_client  # noqa: RUF059
@@ -2199,6 +2216,7 @@ class TestQuotaEnforcement:
             assert "limit reached" not in text_b, f"team B should not be blocked: {text_b}"
             assert "error" not in text_b, f"team B unexpected error: {text_b}"
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_assess_source_blocked_at_cap(self, quota_client):
         """#684: tortoise_assess_source is quota-gated — blocked at cap."""
         tc, reg_sdk, key, tid = quota_client  # noqa: RUF059
@@ -2217,6 +2235,7 @@ class TestQuotaEnforcement:
         text = "".join(c.get("text", "") for c in content if isinstance(c, dict))
         assert "limit reached" in text, f"expected quota error, got: {body}"
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_file_human_approval_blocked_at_cap(self, quota_client):
         """#684: tortoise_file_human_approval is quota-gated — blocked at cap."""
         tc, reg_sdk, key, tid = quota_client  # noqa: RUF059
@@ -2237,6 +2256,7 @@ class TestQuotaEnforcement:
 
 
 class TestIntrospectiveQuotaCompleteness:
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_every_node_creating_tool_is_quota_gated(self):
         """#329 structural completeness: every HTTP_ALLOWED tool whose body
         creates/MERGEs nodes or edges (or calls bulk writers) must be in
@@ -2330,6 +2350,7 @@ class TestSC5IndexFilesSurface:
     legacy tools (MCP tool-description surface), tool count net +1.
     """
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_index_files_registered_and_http_excluded(self):
         """The index surface exists, http_policy=False, absent from HTTP_ALLOWED.
 
@@ -2396,6 +2417,7 @@ class TestSC5IndexFilesSurface:
             assert name in ms._QUOTA_GATED, (
                 f"{name} creates nodes AND edges — must be quota-gated")
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_legacy_tools_deprecation_markers(self):
         """Both legacy tools are RETIRED (#3883): they keep the DEPRECATED
         description naming the replacement, and stay http-excluded.
@@ -2450,6 +2472,7 @@ class TestSC5IndexFilesSurface:
             f"{sorted(n for n in names if 'index' in n)}")
         assert "tortoise_index_files" not in names  # retired; stripped by the transform
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_index_files_http_call_refused(self, mcp_client):
         """E2E-17(e): tools/call over HTTP → _http_excluded_error (-32004)."""
         tc, _ = mcp_client
@@ -2488,6 +2511,7 @@ class TestGraphSetRecordingHTTP:
                     continue
         return result
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_registered_and_callable_set_clear_default_graph(self, tmp_path,
                                                              monkeypatch):
         from tortoise.mcp_server import create_http_app
@@ -2878,6 +2902,7 @@ class TestToolCallAdmissionBoundary:
         assert _tools_call_rejection(self.ISSUE_REQUEST) is None
         assert self._sdk_session_verdict(self.ISSUE_REQUEST) is None
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_a_hidden_tool_is_not_an_admission_error(
             self, tmp_path, monkeypatch):
         """#3656's third hypothesis, MEASURED: a tool that is absent from
@@ -3631,6 +3656,7 @@ class TestAgentEnableToolHolderRefusals:
         })
 
     @pytest.mark.parametrize("holder_kind", ["revoked", "expired"])
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion; see test_mcp_v2_surface.py")
     def test_invalid_holder_refuses_with_no_state_write(self, holder, holder_kind):
         reg, org_id, keys, client_for = holder
         # Positive control: the SAME call with a valid key reaches the tool
