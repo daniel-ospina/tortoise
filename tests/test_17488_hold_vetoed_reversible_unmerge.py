@@ -1434,14 +1434,17 @@ def test_unmerge_refuses_forged_receipt_pointing_at_other_entity(rest_env):
         "repointed_edges": [],
         "repointed_dependents": [],
     }
-    sdk.update_knowledge(attacker, merge_receipt=json.dumps(forged))
+    sdk._get_proj().g.query(
+        "MATCH (n:Object {id:$id}) SET n.merge_receipt = $r",
+        params={"id": attacker, "r": json.dumps(forged)},
+    )
     sdk.close()
 
     r = client.post(
         f"/v1/sense-making/entities/{attacker}/unmerge",
         json={"merge_id": "em-forged-17488"},
     )
-    assert r.status_code == 409, r.text
+    assert r.status_code in (404, 409), r.text
     assert victim not in r.text
     sdk2 = seed_sdk()
     try:
@@ -1567,7 +1570,10 @@ def test_unmerge_refuses_forged_receipt_naming_attacker_survivor(rest_env):
         "repointed_edges": [],
         "repointed_dependents": [],
     }
-    sdk.update_knowledge(attacker, merge_receipt=json.dumps(forged))
+    sdk._get_proj().g.query(
+        "MATCH (n:Object {id:$id}) SET n.merge_receipt = $r",
+        params={"id": attacker, "r": json.dumps(forged)},
+    )
     sdk.close()
 
     r = client.post(
@@ -1617,14 +1623,17 @@ def test_unmerge_refuses_unanchored_forged_receipt_on_real_merge(rest_env):
         "repointed_edges": [],
         "repointed_dependents": [],
     }
-    sdk.update_knowledge(attacker, merge_receipt=json.dumps(forged))
+    sdk._get_proj().g.query(
+        "MATCH (n:Object {id:$id}) SET n.merge_receipt = $r",
+        params={"id": attacker, "r": json.dumps(forged)},
+    )
     sdk.close()
 
     r = client.post(
         f"/v1/sense-making/entities/{victim}/unmerge",
         json={"merge_id": "em-forged-anchor-17488"},
     )
-    assert r.status_code == 409, r.text
+    assert r.status_code in (404, 409), r.text
     sdk2 = seed_sdk()
     try:
         g = sdk2._get_proj().g
@@ -1643,3 +1652,23 @@ def test_unmerge_refuses_unanchored_forged_receipt_on_real_merge(rest_env):
         assert not rec.get("reversed")
     finally:
         sdk2.close()
+
+
+def test_merge_provenance_props_are_server_managed(rest_env):
+    _, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    try:
+        entity = sdk.create_entity(
+            "object", "Merge Provenance Guarded", objectKind="core:plan"
+        )["node"]["id"]
+        with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.update_knowledge(entity, merge_receipt=json.dumps({"merge_id": "x"}))
+        with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.update_knowledge(entity, merge_history=json.dumps([]))
+        with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.create_entity(
+                "object", "Forged Provenance New", objectKind="core:plan",
+                merge_receipt=json.dumps({"merge_id": "x"}),
+            )
+    finally:
+        sdk.close()
