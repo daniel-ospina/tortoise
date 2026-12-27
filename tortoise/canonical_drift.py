@@ -488,6 +488,19 @@ _RENEWAL_CUE_RE = re.compile(
     r"expires?|close\s+date|closes)\b",
     re.IGNORECASE,
 )
+_DATE_LIKE_STAGE_RE = re.compile(
+    r"^(?:q[1-4](?:\s+20\d{2})?|fy\s*20\d{2}|20\d{2}|\d{4}-\d{2}(?:-\d{2})?|"
+    r"(?:jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|"
+    r"aug|august|sep|sept|september|oct|october|nov|november|dec|december)"
+    r"(?:\s+20\d{2})?)$",
+    re.IGNORECASE,
+)
+_KNOWN_STAGE_WORDS = (
+    "discovery", "qualified", "proposal", "negotiation", "contract",
+    "closed", "won", "lost", "signed", "onboarding", "customer",
+    "churned", "paused", "active", "open", "review", "demo", "trial",
+    "committed", "pending", "assigned", "resolved", "verified", "doing",
+)
 
 
 def _norm_stage(value: Any) -> str:
@@ -778,7 +791,18 @@ def classify_signal_against_official(
         if stage_cue:
             mentioned_raw = stage_cue.group(1).strip(" .'\"")
             mentioned = _norm_stage(mentioned_raw)
-            if mentioned and stage_values:
+            looks_like_date = bool(
+                normalize_period_hint(mentioned_raw)
+                or _DATE_LIKE_STAGE_RE.match(mentioned_raw.strip())
+                or re.search(r"\d", mentioned_raw)
+            )
+            recognised_stage = bool(mentioned) and (
+                any(
+                    word in mentioned
+                    for word in (*_KNOWN_STAGE_WORDS, *stage_values)
+                )
+            )
+            if mentioned and stage_values and not looks_like_date and recognised_stage:
                 if any(
                     mentioned == official or mentioned.startswith(official)
                     or official.startswith(mentioned)

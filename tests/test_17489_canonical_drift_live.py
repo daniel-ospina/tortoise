@@ -217,6 +217,22 @@ def test_normalization_contracts_money_period_fx_and_timezone():
     assert normalize_period_hint("2026-09-30") == "2026-09-30"
     assert period_hints_compatible("2026-Q3", "2026-08") is True
     assert period_hints_compatible("2026-Q3", "2026-Q4") is False
+    # Partial granularity overlaps: Q3 covers 2026-09-30; month covers day.
+    assert period_hints_compatible("2026-Q3", "2026-09-30") is True
+    assert period_hints_compatible("2027-01", "2027-01-15") is True
+    assert period_hints_compatible("2026-Q3", "2026-10-01") is False
+
+    # Suffix words must not be swallowed as magnitude letters: "$42,000 monthly"
+    # is monthly (not 42,000 million), and "$5 million per year" is annual.
+    monthly = parse_money("$42,000 monthly")
+    assert monthly is not None
+    assert monthly.amount == parse_money("$42,000").amount
+    assert monthly.period == "month"
+    assert compare_money(monthly, parse_money("$504,000/yr")).status == "equivalent"
+    annual_millions = parse_money("$5 million per year")
+    assert annual_millions is not None
+    assert annual_millions.period == "year"
+    assert compare_money(annual_millions, parse_money("$5,000,000/yr")).status == "equivalent"
 
 
 # ── 2. Live GitHub indexer stamps canonical binding + drift queue ────────────
@@ -368,6 +384,44 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             text="They agreed to $40k annual",
             observed_at=_days_ago(0.5),
         )
+        # Renewal-date congruence at partial granularity: "Q3 2026" must match
+        # official 2026-09-30 with no false stage/date contradiction.
+        date_ok_id = _create_entity(
+            sdk,
+            "Renewal Match Deal",
+            canonicalSystem="CRM",
+            externalId="DEAL-5",
+            lastSyncedAt=old_sync,
+            officialState=encode_official_state(
+                {**official, "renewalDate": "2026-09-30"}
+            ),
+        )
+        _attach_prose_signal(
+            sdk,
+            date_ok_id,
+            slug="deal-5-renewal-ok",
+            text="Renewal moved to Q3 2026",
+            observed_at=_days_ago(0.5),
+        )
+        # "January 2027" after "moved to" is a date, not a stage contradiction.
+        date_ok2_id = _create_entity(
+            sdk,
+            "Renewal Month Deal",
+            canonicalSystem="CRM",
+            externalId="DEAL-6",
+            lastSyncedAt=old_sync,
+            officialState=encode_official_state(
+                {**official, "renewalDate": "2027-01-15"}
+            ),
+        )
+        _attach_prose_signal(
+            sdk,
+            date_ok2_id,
+            slug="deal-6-renewal-ok",
+            text="Renewal moved to January 2027",
+            observed_at=_days_ago(0.5),
+        )
+
         # Renewal date contradiction.
         date_id = _create_entity(
             sdk,
@@ -398,6 +452,8 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
         assert "amount_contradiction" in by_id[amt_id]["contradicting_signals"][0]["reasons"]
         assert date_id in by_id
         assert "renewal_date_contradiction" in by_id[date_id]["contradicting_signals"][0]["reasons"]
+        assert date_ok_id not in by_id, "partial-quarter renewal false-alarmed"
+        assert date_ok2_id not in by_id, "month date parsed as a stage contradiction"
         assert equiv_id not in by_id, "normalized-equivalent amount false-alarmed"
 
         # Structured classifier verdicts for #17545 symmetric consumers.
@@ -579,12 +635,12 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
 # ── 5. Provider-agnostic analytic/CRM connector contract ─────────────────────
 def test_analytic_connector_base_stamps_canonical_state(live_env):
     _client, seed_sdk = live_env
-    register_canonical_system("Stripe")
+    register_canonical_system("BillingSystem")
     sdk = seed_sdk()
     try:
-        entity_id = _create_entity(sdk, "Stripe Account", objectKind="core:Project")
+        entity_id = _create_entity(sdk, "Billing Account", objectKind="core:Project")
         fields = canonical_sync_fields(
-            "Stripe",
+            "BillingSystem",
             {"status": "active", "mrr": "$10k/mo"},
             fields=[
                 {
@@ -602,13 +658,13 @@ def test_analytic_connector_base_stamps_canonical_state(live_env):
             ],
         )
         props = canonical_sync_props(
-            canonical_system="Stripe",
+            canonical_system="BillingSystem",
             external_id="acct_123",
             official_state={"status": "active", "mrr": "$10k/mo"},
             fields=fields,
             synced_at=_days_ago(1),
         )
-        assert props["canonicalSystem"] == "Stripe"
+        assert props["canonicalSystem"] == "BillingSystem"
         assert props["externalId"] == "acct_123"
         assert json.loads(props["officialState"])["mrr"] == "$10k/mo"
         authority = json.loads(props["propertyAuthority"])
@@ -617,7 +673,7 @@ def test_analytic_connector_base_stamps_canonical_state(live_env):
         reconciled = stamp_canonical_record(
             sdk,
             entity_id,
-            canonical_system="Stripe",
+            canonical_system="BillingSystem",
             external_id="acct_123",
             official_state={"status": "active", "mrr": "$10k/mo"},
             fields=fields,
@@ -625,13 +681,13 @@ def test_analytic_connector_base_stamps_canonical_state(live_env):
         )
         assert reconciled["unresolved_authority"] == []
         stored = _raw_props(sdk, entity_id)
-        assert stored["canonicalSystem"] == "Stripe"
+        assert stored["canonicalSystem"] == "BillingSystem"
         assert stored["externalId"] == "acct_123"
         # $120k/yr note is equivalent to the live $10k/mo Official State.
         _attach_prose_signal(
             sdk,
             entity_id,
-            slug="stripe-equiv",
+            slug="billing-equiv",
             text="Customer said $120k/yr run rate",
             observed_at=_days_ago(0.2),
         )

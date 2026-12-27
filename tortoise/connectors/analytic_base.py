@@ -2252,8 +2252,8 @@ def stamp_canonical_record(
 ) -> dict[str, Any]:
     """Persist canonical binding props + schema-drift health cards onto an entity.
 
-    Hosted commercial/CRM adapters (Stripe, PostHog, Attio, …) call this from
-    their sync path; the OSS core stays provider-agnostic (no provider names).
+    Hosted commercial/CRM adapters call this from their sync path; the OSS
+    core stays provider-agnostic (no provider-specific code or names).
     """
     from tortoise.canonical_schema import apply_canonical_sync
 

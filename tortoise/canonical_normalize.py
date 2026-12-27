@@ -120,7 +120,9 @@ _PERIOD_FACTORS: dict[str, Decimal] = {
 
 _CUR_TOKEN = r"(?:\$|€|£|¥|(?i:USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|BRL|MXN|ARS|CLP|COP|PEN|SEK|NOK|DKK|NZD|SGD|HKD|ZAR|PLN|CZK))"
 _NUM_TOKEN = r"\d[\d,]*(?:\.\d+)?"
-_SUFFIX_TOKEN = r"(?:[kKmMbB]|thousand|million|billion|bn|mm)?"
+_SUFFIX_TOKEN = (
+    r"(?:thousand|million|billion|bn|mm|[kKmMbB](?![A-Za-z]))?"
+)
 
 _MONEY_RE = re.compile(
     rf"(?P<cur>{_CUR_TOKEN})\s*(?P<num>{_NUM_TOKEN})\s*(?P<suf>{_SUFFIX_TOKEN})"
@@ -557,20 +559,62 @@ def normalize_period_hint(text: str) -> str | None:
     return None
 
 
+def _period_hint_parts(
+    hint: str,
+) -> tuple[int, int | None, int | None, int | None] | None:
+    """Parse ``YYYY-Qn`` / ``YYYY-MM`` / ``YYYY-MM-DD`` into (year, q, m, d)."""
+    raw = hint.strip()
+    if len(raw) == 7 and "-Q" in raw:
+        year_s, q_s = raw.split("-Q", 1)
+        if year_s.isdigit() and q_s.isdigit() and 1 <= int(q_s) <= 4:
+            return int(year_s), int(q_s), None, None
+        return None
+    parts = raw.split("-")
+    if len(parts) in (2, 3) and parts[0].isdigit():
+        year = int(parts[0])
+        if parts[1].isdigit() and 1 <= int(parts[1]) <= 12:
+            month = int(parts[1])
+            if len(parts) == 2:
+                return year, None, month, None
+            if parts[2].isdigit() and 1 <= int(parts[2]) <= 31:
+                return year, None, month, int(parts[2])
+    return None
+
+
 def period_hints_compatible(a: str | None, b: str | None) -> bool | None:
-    """Compare two canonical period hints; ``None`` when one cannot be parsed."""
+    """Compare two canonical period hints; ``None`` when one cannot be parsed.
+
+    Partial granularity is compatible when the intervals OVERLAP (e.g.
+    ``2026-Q3`` vs ``2026-09-30``, ``2027-01`` vs ``2027-01-15``), never a false
+    contradiction; disjoint intervals are incompatible.
+    """
     if not a or not b:
         return None
     if a == b:
         return True
-    # A quarter covers three months; treat YYYY-Qn and YYYY-MM within it as
-    # compatible rather than a contradiction.
-    if len(a) == 7 and "-Q" in a and len(b) == 7 and "-Q" not in b:
-        year, q = a.split("-Q")
-        mon = int(b.split("-")[1])
-        return (year == b.split("-")[0]) and ((mon - 1) // 3 + 1 == int(q))
-    if len(b) == 7 and "-Q" in b and len(a) == 7 and "-Q" not in a:
-        return period_hints_compatible(b, a)
+    pa, pb = _period_hint_parts(a), _period_hint_parts(b)
+    if pa is None or pb is None:
+        return None
+    ya, qa, ma, da = pa
+    yb, qb, mb, db = pb
+    if ya != yb:
+        return False
+    if qa is not None and qb is not None:
+        return qa == qb
+    if qa is not None:
+        if mb is None:
+            return False
+        return (mb - 1) // 3 + 1 == qa
+    if qb is not None:
+        if ma is None:
+            return False
+        return (ma - 1) // 3 + 1 == qb
+    if ma is not None and mb is not None:
+        if ma != mb:
+            return False
+        if da is not None and db is not None:
+            return da == db
+        return True
     return False
 
 
