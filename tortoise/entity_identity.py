@@ -510,6 +510,16 @@ def _collapse_resolved_holders(g, label: str, holder_ids, *,
             live = {str(r[0]) for r in rows}
             collapsed = [c for c in collapsed
                          if not (c and str(c) not in live)]
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _collapse_vis = resolve_visible_ids()
+    except Exception:
+        _collapse_vis = frozenset()
+    if _collapse_vis is not None:
+        collapsed = [
+            c for c in collapsed
+            if isinstance(c, str) and is_id_visible(c, _collapse_vis)
+        ]
     return collapsed
 
 

@@ -427,6 +427,11 @@ def write_scope_ids_for_entity(
             return []
     if label and node_id:
         neighbours = collect_entity_scope_ids(graph, label=label, node_id=node_id)
+        if not neighbours:
+            # collect_entity_scope_ids returns [] on a provenance-read error
+            # (and on success always includes node_id): fail closed rather than
+            # backfilling the visible entity id (#17495).
+            return []
         ids.update(neighbours)
     if node_id:
         ids.add(str(node_id))

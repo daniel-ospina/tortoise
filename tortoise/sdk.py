@@ -77508,6 +77508,7 @@ class TortoiseSDK:
 
             if not is_internal_entity_provenance_write():
                 _stamp_existing = None
+                _stamp_read_ok = True
                 try:
                     _stamp_rows = self._get_proj().g.ro_query(
                         f"MATCH (n:{label} {{id:$id}}) RETURN properties(n)",
@@ -77516,12 +77517,13 @@ class TortoiseSDK:
                     if _stamp_rows and _stamp_rows[0] and _stamp_rows[0][0]:
                         _stamp_existing = dict(_stamp_rows[0][0])
                 except Exception:
-                    _stamp_existing = None
-                props = stamp_entity_provenance_props(
-                    self._get_proj().g, label=label, node_id=str(id_val),
-                    props=props, existing_props=_stamp_existing,
-                    source_url=_provenance_source_url,
-                )
+                    _stamp_read_ok = False
+                if _stamp_read_ok:
+                    props = stamp_entity_provenance_props(
+                        self._get_proj().g, label=label, node_id=str(id_val),
+                        props=props, existing_props=_stamp_existing,
+                        source_url=_provenance_source_url,
+                    )
         event = {"type": event_type, "id": id_val, **props}
         event["type"] = event_type
         if event_type == "EventRecorded":
@@ -79910,6 +79912,7 @@ class TortoiseSDK:
                 _stamp_label = None
             if _stamp_label is not None:
                 _existing_props = {}
+                _stamp_read_ok = True
                 try:
                     _stamp_existing_rows = _stamp_g.ro_query(
                         f"MATCH (n:{_stamp_label} {{id:$id}}) RETURN properties(n)",
@@ -79919,12 +79922,13 @@ class TortoiseSDK:
                             and _stamp_existing_rows[0][0]):
                         _existing_props = dict(_stamp_existing_rows[0][0])
                 except Exception:
-                    _existing_props = {}
-                props = stamp_entity_provenance_props(
-                    _stamp_g, label=_stamp_label, node_id=id_val,
-                    props=props, existing_props=_existing_props,
-                    source_url=_provenance_source_url,
-                )
+                    _stamp_read_ok = False
+                if _stamp_read_ok:
+                    props = stamp_entity_provenance_props(
+                        _stamp_g, label=_stamp_label, node_id=id_val,
+                        props=props, existing_props=_existing_props,
+                        source_url=_provenance_source_url,
+                    )
         # E4 (#5007, re-review P2): the span invariant has to hold HERE too.
         # This is the generic tenant surface (`tortoise_update_entity`) and
         # its Point branch below writes caller props straight through

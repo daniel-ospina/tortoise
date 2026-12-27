@@ -20356,6 +20356,16 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             f"emit (a NOOP/duplicate/MERGE folded it away): "
             + ", ".join(sorted({str(m.get("surface")) for m in unresolved})[:8]))
 
+    if held and _hold_visible_ids is not None:
+        from .entity_visibility import filter_hold_record
+
+        try:
+            held = [
+                r for r in held
+                if filter_hold_record(r, visible_ids=_hold_visible_ids)
+            ]
+        except Exception:
+            held = []
     if held:
         _held_ids = {r.get("key") or (r["content"], r["where"]) for r in held}
         # #11653: HOW MANY, AND WHY, per reason. `held` now carries two classes —
@@ -20381,13 +20391,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # entity record there would re-mint a claim for a node), so counting them
         # as "persisted=False" compressions would report a store failure that
         # never happened.
-        if _hold_visible_ids is not None:
-            from .entity_visibility import filter_hold_record
-
-            held = [
-                r for r in held
-                if filter_hold_record(r, visible_ids=_hold_visible_ids)
-            ]
         _endpoint_holds = [r for r in held
                            if r.get("kind") != _HELD_ENTITY_KIND]
         _entity_held = [r for r in held if r.get("kind") == _HELD_ENTITY_KIND]

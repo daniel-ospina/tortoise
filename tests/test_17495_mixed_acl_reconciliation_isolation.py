@@ -1723,3 +1723,97 @@ def test_17495_round7_point_actions_and_failclosed_provenance(mixed_env):
         assert None in raw_ids
         assert new_id in raw_ids
 
+
+def test_17495_round8_collapse_survivor_and_provenance_errors(mixed_env, monkeypatch):
+    """Round-8: hidden collapse survivors excluded; metadata read errors fail closed."""
+    from tortoise.entity_identity import resolve_entity_id
+    from tortoise.entity_visibility import (
+        collect_entity_scope_ids,
+        write_scope_ids_for_entity,
+    )
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── resolved_from collapse must re-check survivor visibility ──
+    hidden_survivor_id = "obj-r8-hidden-survivor-17495"
+    visible_carrier_id = "obj-r8-visible-carrier-17495"
+    carrier_name = "Visible Carrier Collapse 17495"
+    _graph_query(
+        g,
+        "MERGE (h:Object {id:$hid}) SET h.name='Hidden Survivor R8 17495', "
+        "h.canonical_name='hidden survivor r8 17495', "
+        "h.objectKind='core:company', h.status='live', "
+        "h.createdAt='2026-12-01T00:00:00+00:00' "
+        "MERGE (c:Object {id:$cid}) SET c.name=$cname, "
+        "c.canonical_name='visible carrier collapse 17495', "
+        "c.objectKind='core:company', c.status='live', "
+        "c.resolved_from=$hid, "
+        "c.createdAt='2026-12-01T00:01:00+00:00'",
+        {"hid": hidden_survivor_id, "cid": visible_carrier_id, "cname": carrier_name},
+    )
+    with ep_visibility_scope(frozenset({visible_carrier_id})):
+        assert resolve_entity_id(g, "Object", carrier_name) is None
+        created = sdk.create_entity(
+            "object", carrier_name, objectKind="core:company",
+        )
+        created_id = created["identity"]["id"]
+        assert created["identity"]["outcome"] == "minted"
+        assert created_id not in {hidden_survivor_id, visible_carrier_id}
+        assert hidden_survivor_id not in json.dumps(created, default=str)
+
+    # ── Provenance metadata read errors fail closed ──
+    class _Result:
+        def __init__(self, rows):
+            self.result_set = rows
+
+    class _FailChainGraph:
+        def ro_query(self, cypher, params=None):
+            if "extractedFrom" in cypher:
+                raise RuntimeError("chain read failed")
+            return _Result([("public-source-id",)])
+
+    assert collect_entity_scope_ids(
+        _FailChainGraph(), label="Object", node_id="obj-r8-fail-graph-17495",
+    ) == []
+    assert write_scope_ids_for_entity(
+        _FailChainGraph(), label="Object", node_id="obj-r8-fail-graph-17495",
+    ) == []
+
+    legacy_id = "obj-r8-legacy-props-17495"
+    legacy_alias = "r8 legacy unprovenced alias"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name='R8 Legacy Props 17495', "
+        "n.canonical_name='r8 legacy props 17495', "
+        "n.objectKind='core:company', n.status='live', n.aliases=[$a], "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": legacy_id, "a": legacy_alias},
+    )
+    guarded_cls = type(g)
+    orig_ro_query = guarded_cls.ro_query
+
+    def _failing_props_read(self, cypher, params=None, **kwargs):
+        if ("RETURN properties(n)" in cypher
+                and "MATCH (n:Object" in cypher
+                and isinstance(params, dict)
+                and params.get("id") == legacy_id):
+            raise RuntimeError("existing props read failed")
+        return orig_ro_query(self, cypher, params=params, **kwargs)
+
+    monkeypatch.setattr(guarded_cls, "ro_query", _failing_props_read)
+    try:
+        sdk.create_entity(
+            "object", "R8 Legacy Props 17495",
+            aliases=[legacy_alias], is_episodic=False,
+        )
+    finally:
+        monkeypatch.setattr(guarded_cls, "ro_query", orig_ro_query)
+    raw_legacy = _raw_props(sdk, "Object", legacy_id)
+    raw_alias_sources = json.loads(raw_legacy.get("aliasSources", "[]") or "[]")
+    assert all(
+        rec.get("alias") != legacy_alias
+        for rec in raw_alias_sources
+    )
+
