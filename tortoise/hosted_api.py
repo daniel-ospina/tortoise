@@ -522,6 +522,15 @@ _INTERACTIVE_WRITE_EXECUTOR = ThreadPoolExecutor(
 _SESSION_COMMIT_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="tortoise-session-commit")
 
+#: #17486: document-upload ingestion runs parse (+ optional OCR) + LLM extraction
+#: synchronously for the Dashboard's upload receipt. It needs a completion-
+#: preserving pool (like session commit), not the graph lane's bounded wait:
+#: `_graph_offload` abandons a slow worker at ~30 s while its writes continue,
+#: so a Dashboard retry could start a duplicate extraction. Two workers bounds
+#: concurrent uploads on the hosted box.
+_DOCUMENT_INGEST_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-document-ingest")
+
 
 def run_interactive_write(fn, /, *args, **kwargs):
     """Run ONE interactive write body on the dedicated interactive-write pool.
@@ -576,6 +585,8 @@ def _dispose_capture_executor() -> None:
         _INTERACTIVE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _SESSION_COMMIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _DOCUMENT_INGEST_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -8128,6 +8139,9 @@ _APP_BODY_CAP_EXEMPT_REGEXES = (
     # `TORTOISE_BATCH_MAX_INLINE_BYTES` at call time) — exempting here is what
     # keeps that bound reachable instead of a dead setting.
     re.compile(r"^/v1/graphs/[^/]+/ingest/?$"),
+    # #17486: dashboard document upload — base64 inflates by 4/3 and the
+    # handler owns the larger streaming cap (`_document_upload_wire_cap`).
+    re.compile(r"^/v1/graphs/[^/]+/documents/?$"),
     re.compile(r"^/webhooks/stripe/?$"),              # _STRIPE_WEBHOOK_MAX_BYTES (1 MiB)
     re.compile(r"^/v1/organizations/[^/]+/import/?$"),  # _IMPORT_MAX_BYTES (64 MiB)
 )
@@ -10628,6 +10642,15 @@ _READ_QUERY_OMITTED = object()
 #: on an internal route.
 _TRANSPORT_WAIT_BOUND_EXEMPT_PREFIX = "/v1/internal/"
 
+#: OVERRIDES: uniform per-route timeout bounds — the #17486 document upload
+#: carries a multi-MB request body (ingress time is inside the bound) and can
+#: run OCR/LLM extraction; it owns its own bounds (body cap + 202 job polling),
+#: so the 10 s transport wait must not abandon the request mid-upload. Only the
+#: POST upload path is exempt; the GET list/poll reads stay bounded.
+_TRANSPORT_WAIT_BOUND_EXEMPT_RE = (
+    re.compile(r"^/v1/graphs/[^/]+/documents/?$"),
+)
+
 #: Analytics event name for a breach. Recorded through the EXISTING writer (no
 #: new table, no new metric endpoint). The `org_id` comes from
 #: ``scope["state"]["org_id"]`` — populated by the auth dependency, which has
@@ -10726,6 +10749,9 @@ _WAIT_BOUND_LONG_ROUTES = (
     # awaits the whole restore/commit)
     re.compile(r"^/v1/organizations/[^/]+/import/?$"),
     re.compile(r"^/v1/sessions/commit/?$"),
+    # #17486: dashboard document upload — parse (+ OCR / LLM extraction) can
+    # outlast the bound, so a refusal here is not plane-failure evidence.
+    re.compile(r"^/v1/graphs/[^/]+/documents/?$"),
     re.compile(r"^/v1/packs/manifests/?$"),
     re.compile(r"^/webhooks/stripe/?$"),
     # whole-graph operations (a full dump, or a whole-graph rebuild)
@@ -11518,6 +11544,11 @@ class WaitBoundMiddleware:
         if route_path.startswith(_TRANSPORT_WAIT_BOUND_EXEMPT_PREFIX):
             # #4939: a class the #3834 ruling never reached — internal operator /
             # cron endpoints, which publish their own patience. See the constant.
+            await self.app(scope, receive, send)
+            return
+        if (scope.get("method", "").upper() == "POST"
+                and any(p.search(route_path)
+                        for p in _TRANSPORT_WAIT_BOUND_EXEMPT_RE)):
             await self.app(scope, receive, send)
             return
 
@@ -18471,6 +18502,7 @@ async def _check_turnstile(request: Request, body: dict) -> None:
 # ── Pydantic Models ───────────────────────────────────────────────
 
 from pydantic import (  # noqa: E402
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -44244,6 +44276,46 @@ def _ingest_wire_cap() -> tuple[int, str]:
     )
 
 
+def _document_upload_wire_cap() -> tuple[int, str]:
+    """The wire cap for `POST /v1/graphs/{graph_id}/documents` (#17486).
+
+    Sized from the document arm's own decoded bound (base64 inflates 4/3 plus
+    envelope room), and resolved at CALL time like `_ingest_wire_cap` so a
+    retuned parser bound cannot leave a stale 413 copy behind.
+    """
+    from tortoise.document_ingest import MAX_INGEST_BINARY_BYTES
+
+    cap = MAX_INGEST_BINARY_BYTES * 4 // 3 + 64 * 1024
+    shown = f"{cap // (1024 * 1024)} MiB"
+    return cap, (
+        f"document upload body exceeds the size cap ({shown}); the decoded "
+        "file must stay within the document ingestion bound"
+    )
+
+
+class DocumentIngestRequest(BaseModel):
+    """`POST /v1/graphs/{graph_id}/documents` body (#17486).
+
+    One file per request: filename + base64 bytes + the optional metadata the
+    Dashboard collects (title, sourceKind, sourceDate, source url/domain).
+    Extra fields are refused so a caller cannot smuggle a tenant or target.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(validation_alias=AliasChoices("filename", "name"))
+    content_base64: str = Field(
+        validation_alias=AliasChoices("content_base64", "contentBase64"))
+    title: str | None = None
+    source_url: str | None = Field(
+        default=None, validation_alias=AliasChoices("source_url", "sourceUrl"))
+    source_kind: str | None = Field(
+        default=None, validation_alias=AliasChoices("source_kind", "sourceKind"))
+    source_date: str | None = Field(
+        default=None, validation_alias=AliasChoices("source_date", "sourceDate"))
+    domain: str | None = None
+
+
 class GraphIngest(BaseModel):
     """POST /v1/graphs/{graph_id}/ingest body (#14919) — the bundle triple.
 
@@ -44770,6 +44842,529 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     # tenant is the pair the FK holds (never the displayed sentinel).
     return {**(result or {}), "target_graph_id": real_id,
             "target_namespace": namespace}
+
+
+#: #17486: document upload ingestion can outlast the 10 s transport wait bound
+#: (LLM extraction / multi-page OCR). The route waits briefly for the common
+#: fast case and then hands back a polling job id; the background task keeps
+#: running on the dedicated executor (no abandoned write / duplicate retry).
+_DOCUMENT_UPLOAD_SYNC_WAIT_S = 8.0
+_DOCUMENT_UPLOAD_JOB_TTL_S = 600.0
+_DOCUMENT_UPLOAD_RESERVED_TTL_S = 60.0
+_DOCUMENT_UPLOAD_MAX_ACTIVE = 4
+_DOCUMENT_UPLOAD_MAX_ACTIVE_PER_ORG = 2
+_DOCUMENT_UPLOAD_MAX_JOBS = 64
+_DOCUMENT_UPLOAD_JOBS: dict[str, dict] = {}
+
+
+def _prune_document_upload_jobs() -> None:
+    """Drop finished upload jobs past TTL (and bound the completed backlog)."""
+    now = time.monotonic()
+    for jid, job in list(_DOCUMENT_UPLOAD_JOBS.items()):
+        created = float(job.get("created_at") or now)
+        if job.get("status") == "started" and job.get("reserved"):
+            if now - created > _DOCUMENT_UPLOAD_RESERVED_TTL_S:
+                # The request never got as far as starting its task: drop the
+                # reservation so a stalled prepare phase cannot hold capacity.
+                _DOCUMENT_UPLOAD_JOBS.pop(jid, None)
+            continue
+        if job.get("status") == "started" and now - created > _DOCUMENT_UPLOAD_JOB_TTL_S:
+            task = job.get("task")
+            if task is None or getattr(task, "done", lambda: False)():
+                # A cancelled/lost task must not leave a permanently pending job.
+                job.update(
+                    status="failed", http_status=500,
+                    detail={"error_code": "DOCUMENT_INGEST_FAILED",
+                            "message": "the upload job was lost before completing — retry"},
+                    finished_at=now,
+                )
+        if (job.get("status") != "started"
+                and now - float(job.get("finished_at") or now) > _DOCUMENT_UPLOAD_JOB_TTL_S):
+            _DOCUMENT_UPLOAD_JOBS.pop(jid, None)
+    completed = [
+        (jid, job) for jid, job in _DOCUMENT_UPLOAD_JOBS.items()
+        if job.get("status") != "started"
+    ]
+    overflow = len(_DOCUMENT_UPLOAD_JOBS) - _DOCUMENT_UPLOAD_MAX_JOBS
+    if overflow > 0:
+        completed.sort(key=lambda kv: float(kv[1].get("finished_at") or 0))
+        for jid, _job in completed[:overflow]:
+            _DOCUMENT_UPLOAD_JOBS.pop(jid, None)
+
+
+_DOCUMENT_REASON_COPY = {
+    "scanned_pdf_no_text": (
+        "This PDF is a scan and OCR didn't produce usable text — upload a "
+        "clearer scan or the source text."),
+    "pdf_ocr_page_limit": (
+        "This scanned PDF is over the OCR limit (5 pages or its pixel budget) "
+        "— split it and upload the pages you need."),
+    "pdf_ocr_failed": (
+        "We couldn't read this scanned PDF with OCR. Try a clearer scan or "
+        "the source text."),
+    "encrypted_pdf": (
+        "This PDF is password-protected — remove the password and upload it "
+        "again."),
+    "corrupt_document": (
+        "This file looks corrupt or truncated — re-export it and try again."),
+    "zip_bomb_refused": (
+        "This file was refused because it expands too far — re-export it as "
+        "a normal document."),
+    "empty_document": "This file contains no text to extract.",
+    "payload_too_large": (
+        "This file is over the ingestion size limit — split it and upload "
+        "the parts."),
+    "unsupported_format": "That file type isn't supported yet.",
+}
+
+
+def _document_ingest_error(exc: BaseException,
+                           org_id: str | None = None) -> tuple[int, dict]:
+    quota = getattr(exc, "code", None) == "ERR_QUOTA"
+    reason = getattr(exc, "reason", None)
+    message = _DOCUMENT_REASON_COPY.get(reason) if reason else None
+    if message is None:
+        from tortoise.mcp_auth import SELFHOST_ORG_ID
+        hosted = org_id not in (None, "", SELFHOST_ORG_ID)
+        raw = str(exc)
+        if hosted:
+            from tortoise.hosted_errors import (
+                has_internal_error_markers,
+                record_hosted_fault,
+            )
+            if has_internal_error_markers(raw):
+                ref = record_hosted_fault(
+                    surface="document_ingest_refusal", raw=exc, org_id=org_id,
+                    exc_info=False)
+                message = ("This file couldn't be read — check it and try "
+                           f"again. Quote the reference ({ref}) if it persists.")
+            else:
+                message = raw[:600]
+        else:
+            message = raw[:600]
+    detail: dict = {
+        "error_code": ("DOCUMENT_INGEST_QUOTA" if quota
+                       else "DOCUMENT_INGEST_REFUSED"),
+        "message": message,
+        "fix": ("split the file or use a smaller export" if quota else
+                "fix the file named in the message and re-upload — nothing "
+                "was filed"),
+    }
+    if reason:
+        detail["reason"] = reason
+    return (413 if quota else 422), detail
+
+
+async def _meter_document_upload(
+    request: Request, org: dict, org_id: str, real_id: str,
+    filename: str, result: dict,
+) -> None:
+    from tortoise.security import redact_secrets
+
+    scrubbed_filename, _ = redact_secrets(str(filename or ""))
+    created_points = int((result or {}).get("points") or 0)
+    try:
+        await _async_record_write_op(org, nodes_written=created_points)
+    except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
+        _alert_unmetered("document_ingest_op", org_id, e)
+    await _abuse_record_points(request, org, created_points)
+    await _async_audit(
+        request, org_id, "document_ingest",
+        resource_type="graph", resource_id=real_id,
+        detail={"source_url": (result or {}).get("source_url"),
+                "filename": scrubbed_filename,
+                "status": (result or {}).get("status"),
+                "points": created_points},
+    )
+
+
+def _sanitize_document_upload_result(result, org_id: str | None):
+    """#16026: hosted upload receipts must not carry self-host/internal warnings."""
+    from tortoise.mcp_auth import SELFHOST_ORG_ID
+
+    if org_id in (None, "", SELFHOST_ORG_ID) or not isinstance(result, dict):
+        return result
+    warnings = result.get("warnings")
+    if not isinstance(warnings, list) or not warnings:
+        return result
+    from tortoise.hosted_errors import has_internal_error_markers, record_hosted_fault
+    from tortoise.sdk import _INGEST_NO_EXTRACTOR_WARNING
+
+    safe_warnings: list[str] = []
+    seen: set[str] = set()
+    changed = False
+    for raw in warnings:
+        text = str(raw)
+        if text == _INGEST_NO_EXTRACTOR_WARNING:
+            ref = record_hosted_fault(
+                surface="document_ingest_no_extractor", raw=text, org_id=org_id,
+                level="warning")
+            keep = ("The document was registered, but its claims could not be "
+                    f"extracted ({ref}) — extraction is not available for this "
+                    "team right now. Your document is searchable. Quote the "
+                    "reference if you report this.")
+            changed = True
+        elif has_internal_error_markers(text):
+            ref = record_hosted_fault(
+                surface="document_ingest_warning", raw=text, org_id=org_id,
+                level="warning")
+            keep = ("Part of this ingest did not complete "
+                    f"({ref}). Quote the reference if you report this.")
+            changed = True
+        else:
+            keep = text
+        if keep not in seen:
+            seen.add(keep)
+            safe_warnings.append(keep)
+    if not changed:
+        return result
+    out = dict(result)
+    out["warnings"] = safe_warnings
+    return out
+
+
+async def _run_document_upload_job(
+    job_id: str, request: Request, org: dict, org_id: str, real_id: str,
+    filename: str, write,
+) -> dict | None:
+    from tortoise.document_ingest import DocumentIngestError
+    from tortoise.tabular_ingest import TabularIngestError
+
+    job = _DOCUMENT_UPLOAD_JOBS.get(job_id)
+    try:
+        result = await _run_off_loop(_DOCUMENT_INGEST_EXECUTOR, write)
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        if job is not None:
+            if isinstance(exc, _ep.EPWriteQuarantinedError):
+                refusal_status, refusal_content = 202, exc.as_dict()
+            else:
+                refusal_status = 403
+                refusal_content = {"detail": "Write denied by policy."}
+            job.update(
+                status="failed", http_status=refusal_status,
+                refusal_content=refusal_content, finished_at=time.monotonic(),
+            )
+        return None
+    except (DocumentIngestError, TabularIngestError, ValueError) as exc:
+        http_status, detail = _document_ingest_error(exc, org_id)
+        if job is not None and job.get("status") == "started":
+            job.update(status="failed", http_status=http_status, detail=detail,
+                       finished_at=time.monotonic())
+        return None
+    except Exception as exc:
+        from tortoise.hosted_errors import record_hosted_fault
+
+        ref = record_hosted_fault(
+            surface="document_ingest_unexpected", raw=exc, org_id=org_id,
+            exc_info=True)
+        if job is not None:
+            job.update(
+                status="failed", http_status=500,
+                detail={"error_code": "DOCUMENT_INGEST_FAILED",
+                        "message": ("the upload could not be completed "
+                                    f"({ref}) — retry; if it continues, quote "
+                                    "the reference when you report it")},
+                finished_at=time.monotonic(),
+            )
+        return None
+    result = _sanitize_document_upload_result(result, org_id)
+    try:
+        await _meter_document_upload(request, org, org_id, real_id, filename, result)
+    except Exception as exc:  # noqa: BLE001, RUF100 — telemetry never loses the write
+        _logger.warning("document upload metering/audit failed: %s", exc)
+        _alert_unmetered("document_ingest_metering", org_id, exc)
+    finally:
+        if job is not None and job.get("status") == "started":
+            job.update(status="completed", result=result,
+                       finished_at=time.monotonic())
+    return result
+
+
+@app.post("/v1/graphs/{graph_id}/documents")
+async def ingest_document_upload(
+    graph_id: str,
+    request: Request,
+    org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
+):
+    """#17486: upload ONE document/transcript/spreadsheet into a named graph.
+
+    The REST twin of `tortoise_ingest_knowledge(content_base64=…)` that the
+    Dashboard's drag-and-drop upload uses. It runs the SAME SDK ingestion door
+    (parsing, #4911 secret scrubbing, `contentHash` idempotency, `:Source`
+    registration, extraction with `extractedFrom` provenance) — no second
+    pipeline. Writes are tenant-bound through `_resolve_ingest_target` exactly
+    like `POST /v1/graphs/{graph_id}/ingest`.
+
+    A fast upload returns the SDK receipt (`source_url`, `title`, `status`,
+    `points`, `point_ids`, `document`/`tabular_metadata`, `capture_redactions`,
+    …) plus `target_graph_id`/`target_namespace`. An extraction that outlasts
+    the transport wait returns **202** `{job_id, status: "started",
+    status_url}` and the client polls `GET …/documents/uploads/{job_id}` —
+    the write continues on the dedicated executor rather than being abandoned.
+    A named parser refusal keeps its `reason` (`scanned_pdf_no_text`,
+    `pdf_ocr_page_limit`, …) and files NOTHING.
+    """
+    _require_scope(org, "graphs:write", "document ingest", skip_policy_target=True)
+    org_id = org.get("org_id")
+    if not org_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    def _raise_upload_busy() -> None:
+        raise HTTPException(
+            status_code=429,
+            detail={"error_code": "DOCUMENT_UPLOAD_BUSY",
+                    "message": "too many document uploads are already in progress — wait for one to finish and retry"},
+            headers={"Retry-After": "10"},
+        )
+
+    def _upload_capacity_available() -> bool:
+        active = [j for j in _DOCUMENT_UPLOAD_JOBS.values()
+                  if j.get("status") == "started"]
+        org_active = sum(1 for j in active if j.get("org_id") == org_id)
+        return (len(active) < _DOCUMENT_UPLOAD_MAX_ACTIVE
+                and org_active < _DOCUMENT_UPLOAD_MAX_ACTIVE_PER_ORG)
+
+    _prune_document_upload_jobs()
+    if not _upload_capacity_available():
+        _raise_upload_busy()
+
+    cap, cap_detail = _document_upload_wire_cap()
+    raw = await _read_capped_body(request, cap, cap_detail)
+    try:
+        body = DocumentIngestRequest.model_validate(_json.loads(raw or b"{}"))
+    except ValidationError as exc:
+        fields = sorted({str(err.get("loc", ())[0]) for err in exc.errors()
+                         if err.get("loc")})
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_DOCUMENT_BODY",
+                "message": (f"the document upload body is not valid "
+                            f"({', '.join(fields) or 'body'})"),
+                "fix": ("send {\"filename\": \"report.pdf\", "
+                        "\"content_base64\": \"<base64>\", \"title\": …, "
+                        "\"source_kind\": …, \"source_date\": …} — the graph "
+                        "is the URL path and the tenant is the credential"),
+            }) from None
+    except ValueError:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "INVALID_DOCUMENT_BODY",
+                "message": "the document upload body is not valid JSON",
+                "fix": "send a JSON object with filename and content_base64",
+            }) from None
+
+    import secrets as _secrets
+    from urllib.parse import quote as _quote
+    # Reserve the slot SYNCHRONOUSLY after the body is read and validated, and
+    # before the next await: stalled bodies cannot hold upload capacity, while
+    # concurrent admitted requests cannot race past the global/per-org bounds.
+    _prune_document_upload_jobs()
+    if not _upload_capacity_available():
+        _raise_upload_busy()
+    job_id = _secrets.token_hex(16)
+    job = {
+        "job_id": job_id,
+        "org_id": org_id,
+        "graph_id": None,
+        "namespace": None,
+        "status": "started",
+        "reserved": True,
+        "created_at": time.monotonic(),
+    }
+    _DOCUMENT_UPLOAD_JOBS[job_id] = job
+    task = None
+    try:
+        real_id, namespace = await _resolve_ingest_target(org_id, graph_id, org)
+        job.update(graph_id=real_id, namespace=namespace)
+        target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+        sdk = await _data_sdk_offloaded(target_org)
+        await _check_org_limit_off_loop(org, "points", sdk=sdk)
+
+        if _DOCUMENT_UPLOAD_JOBS.get(job_id) is not job or job.get("status") != "started":
+            raise HTTPException(
+                status_code=503,
+                detail={"error_code": "DOCUMENT_UPLOAD_BUSY",
+                        "message": "the upload request timed out before it could start — retry"},
+                headers={"Retry-After": "5"},
+            )
+
+        def _write() -> dict:
+            return sdk.ingest_knowledge(
+                content_base64=body.content_base64,
+                filename=body.filename,
+                title=body.title,
+                source_url=body.source_url,
+                source_kind=body.source_kind,
+                date=body.source_date,
+                domain=body.domain,
+            )
+
+        task = asyncio.ensure_future(_run_document_upload_job(
+            job_id, request, org, org_id, real_id, body.filename, _write))
+        job.update(reserved=False, task=task)
+        done, _pending = await asyncio.wait(
+            {task}, timeout=_DOCUMENT_UPLOAD_SYNC_WAIT_S)
+        if not done:
+            # The background task owns the write now; the handler returns a job
+            # handle and the client polls the status route.
+            return JSONResponse(status_code=202, content={
+                "job_id": job_id,
+                "status": "started",
+                "status_url": (
+                    f"/v1/graphs/{graph_id}/documents/uploads/{job_id}"
+                    f"?org_id={_quote(org_id, safe='')}"
+                ),
+            })
+
+        if job.get("refusal_content") is not None:
+            refusal_status = int(job.get("http_status") or 403)
+            refusal_content = job.get("refusal_content")
+            _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+            return JSONResponse(status_code=refusal_status, content=refusal_content)
+        if job.get("status") == "failed":
+            status = int(job.get("http_status") or 422)
+            detail = job.get("detail") or {
+                "error_code": "DOCUMENT_INGEST_REFUSED",
+                "message": "document ingestion failed",
+            }
+            _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+            raise HTTPException(status_code=status, detail=detail)
+        if job.get("status") != "completed":
+            _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+            raise HTTPException(
+                status_code=500,
+                detail={"error_code": "DOCUMENT_INGEST_FAILED",
+                        "message": "document ingestion did not report a result"},
+            )
+        result = job.get("result") or {}
+        _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+        return {**result, "target_graph_id": real_id,
+                "target_namespace": namespace}
+    except BaseException:
+        if task is None:
+            _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+        raise
+
+
+@app.get("/v1/graphs/{graph_id}/documents/uploads/{job_id}")
+async def get_document_upload_job(
+    graph_id: str,
+    job_id: str,
+    org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
+):
+    """#17486: poll a long-running document upload job (see POST above)."""
+    _require_scope(org, "graphs:read", "document upload status",
+                   skip_policy_target=True)
+    org_id = org.get("org_id")
+    if not org_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    real_id, _namespace = await _resolve_ingest_target(
+        org_id, graph_id, org, require_write=False)
+    _prune_document_upload_jobs()
+    job = _DOCUMENT_UPLOAD_JOBS.get(job_id)
+    if (job is None or job.get("org_id") != org_id
+            or job.get("graph_id") != real_id):
+        raise HTTPException(
+            status_code=404,
+            detail={"error_code": "DOCUMENT_UPLOAD_NOT_FOUND",
+                    "message": "that upload job no longer exists — refresh the Sources list"})
+    if job.get("refusal_content") is not None:
+        # A quarantined refusal is a terminal 200 on the poll surface (202 is
+        # the "still running" status the client expects); a policy denial is
+        # returned with its own 403 status.
+        status = 200 if job.get("http_status") == 202 else int(job.get("http_status") or 403)
+        return JSONResponse(status_code=status, content=job.get("refusal_content"))
+    if job.get("status") == "failed":
+        raise HTTPException(status_code=int(job.get("http_status") or 422),
+                            detail=job.get("detail") or {
+                                "error_code": "DOCUMENT_INGEST_REFUSED",
+                                "message": "document ingestion failed"})
+    if job.get("status") != "completed":
+        return {"job_id": job_id, "status": "started"}
+    return {
+        "job_id": job_id,
+        "status": "completed",
+        "result": {
+            **(job.get("result") or {}),
+            "target_graph_id": job.get("graph_id"),
+            "target_namespace": job.get("namespace"),
+        },
+    }
+
+
+@app.get("/v1/graphs/{graph_id}/documents")
+async def list_documents(
+    graph_id: str,
+    limit: int = Query(50, ge=1, le=200),
+    org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
+):
+    """#17486: list document `:Source` nodes (the upload/source picker read).
+
+    `GET /v1/sources` deliberately serves the provenance-Source partition
+    (`documentKind IS NULL`, D10/#5082), so a document upload is invisible there
+    by design. This companion route answers the question the Dashboard's
+    Sources list asks: which documents exist in this graph, with their title,
+    kind/date metadata and extracted-claim count — never their raw text (D30).
+    """
+    _require_scope(org, "graphs:read", "list_documents", skip_policy_target=True)
+    org_id = org.get("org_id")
+    if not org_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    real_id, namespace = await _resolve_ingest_target(
+        org_id, graph_id, org, require_write=False)
+    target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+
+    visible_ids = resolve_visible_ids()
+    if visible_ids is not None and len(visible_ids) == 0:
+        return {"documents": [], "count": 0,
+                "target_graph_id": real_id, "target_namespace": namespace}
+    sdk = await _data_sdk_offloaded(target_org, attach_projection=True)
+
+    def _read():
+        if visible_ids is None:
+            cypher = (
+                "MATCH (s:Source) WHERE s.documentKind IS NOT NULL "
+                "OPTIONAL MATCH (p:Point)-[:extractedFrom]->(s) "
+                "RETURN s.url, s.title, s.sourceKind, s.sourceDate, "
+                "s.documentKind, count(p) AS points, s.id, "
+                "coalesce(s.ingestedAt, s.createdAt, '') AS sort "
+                "ORDER BY sort DESC, s.url ASC LIMIT $limit"
+            )
+            params = {"limit": limit}
+        else:
+            cypher = (
+                "MATCH (s:Source) WHERE s.documentKind IS NOT NULL "
+                "  AND (s.id IN $_ep_vis_ids OR s.url IN $_ep_vis_ids) "
+                "OPTIONAL MATCH (p:Point)-[:extractedFrom]->(s) "
+                "WHERE p.id IN $_ep_vis_ids "
+                "RETURN s.url, s.title, s.sourceKind, s.sourceDate, "
+                "s.documentKind, count(p) AS points, s.id, "
+                "coalesce(s.ingestedAt, s.createdAt, '') AS sort "
+                "ORDER BY sort DESC, s.url ASC LIMIT $limit"
+            )
+            params = {"limit": limit, "_ep_vis_ids": sorted(visible_ids)}
+        return sdk._get_proj().g.ro_query(cypher, params=params).result_set
+
+    rows = await _read_offload(_read, op="list_documents")
+    documents = []
+    for row in rows:
+        if visible_ids is not None and not (
+                is_id_visible(row[6], visible_ids)
+                or is_id_visible(row[0], visible_ids)):
+            continue
+        documents.append({
+            "url": row[0],
+            "title": row[1] or "",
+            "source_kind": row[2] or "document",
+            "source_date": row[3],
+            "document_kind": row[4] or "",
+            "points": int(row[5] or 0),
+        })
+    return {"documents": documents, "count": len(documents),
+            "target_graph_id": real_id, "target_namespace": namespace}
 
 
 # ── #2304 trash surface (delete = quarantine → restore within grace) ───────

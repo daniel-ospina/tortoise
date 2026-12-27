@@ -110,20 +110,16 @@ MAX_RETAINED_ROWS = 120
 #: Fraction of non-empty, non-numeric cells at which a sheet reads as prose.
 TEXT_RATIO_QUALITATIVE = 0.5
 
-TABULAR_EXTENSIONS = (".csv", ".tsv", ".xlsx")
+TABULAR_EXTENSIONS = (".csv", ".tsv", ".xlsx", ".xls", ".xlsm", ".xlsb", ".ods")
+
+#: Legacy/OpenDocument spreadsheet extensions read through calamine (#17486):
+#: openpyxl handles only OOXML .xlsx, so these go through the Rust-backed
+#: reader instead of being refused with a "save as .xlsx" dead end.
+CALAMINE_EXTENSIONS = (".xls", ".xlsb", ".ods")
 
 #: Extensions we RECOGNISE as tabular but do not parse, each with the reason.
-#: Naming them is the difference between "unsupported" and "you sent the wrong
-#: thing": ``.xls`` is the legacy OLE2 binary that ``openpyxl`` cannot open at
-#: all, and ``.xlsm``/``.xlsb`` are macro/binary variants this slice does not
-#: read. Silence here would send a caller looking for a bug in their file.
-UNSUPPORTED_TABULAR_EXTENSIONS: dict[str, str] = {
-    ".xls": "legacy binary .xls (Excel 97-2003) is not supported — save as .xlsx",
-    ".xlsm": "macro-enabled .xlsm is not supported — save as .xlsx (macros are "
-             "never executed, only the value/formula cells are read)",
-    ".xlsb": "binary .xlsb is not supported — save as .xlsx",
-    ".ods": "OpenDocument .ods is not supported — save as .xlsx or .csv",
-}
+#: Kept as a mapping (empty today) so a future unreadable variant has one home.
+UNSUPPORTED_TABULAR_EXTENSIONS: dict[str, str] = {}
 
 CLASSIFICATION_QUALITATIVE = "qualitative_or_assumptions"
 CLASSIFICATION_NUMERIC = "numeric_model"
@@ -215,13 +211,16 @@ class SheetStats:
 class TabularParseResult:
     """The two layers, ready to hand to ``_ingest_document_text``."""
 
-    #: ``"csv"`` | ``"tsv"`` | ``"xlsx"``
+    #: ``"csv"`` | ``"tsv"`` | ``"xlsx"`` | ``"xls"`` | ``"xlsm"`` | ``"xlsb"`` | ``"ods"``
     kind: str
     filename: str
     sheets: tuple[SheetStats, ...]
     total_rows: int
     classification: str
     formula_count: int
+    #: True when the reader cannot expose formula cells (legacy/OpenDocument
+    #: formats via calamine) — the brief/metadata must not claim "0 formulas".
+    formulas_unmeasured: bool = False
     #: Layer 1: JSON-serialisable structure, for ``:Source.summary`` and the
     #: response's ``tabular_metadata``.
     schema_summary: dict[str, Any] = field(default_factory=dict)
@@ -237,6 +236,7 @@ class TabularParseResult:
             "sheet_count": len(self.sheets),
             "total_rows": self.total_rows,
             "formula_count": self.formula_count,
+            "formulas_unmeasured": self.formulas_unmeasured,
             "classification": self.classification,
         }
 
@@ -247,11 +247,17 @@ class TabularParseResult:
         with the Assumptions tab"), which is the whole point of registering it
         rather than only extracting claims from it.
         """
+        if self.formulas_unmeasured:
+            formula_phrase = "formula cells not read for this format"
+        else:
+            formula_phrase = (
+                f"{self.formula_count} formula cell"
+                f"{'s' if self.formula_count != 1 else ''}"
+            )
         parts = [
             f"Spreadsheet source ({self.kind}) with {len(self.sheets)} "
             f"sheet{'s' if len(self.sheets) != 1 else ''}, "
-            f"{self.total_rows} data rows, {self.formula_count} formula "
-            f"cell{'s' if self.formula_count != 1 else ''}; "
+            f"{self.total_rows} data rows, {formula_phrase}; "
             f"classified {self.classification}."
         ]
         for sheet in self.sheets:
@@ -259,9 +265,11 @@ class TabularParseResult:
                 f"; columns: {', '.join(sheet.headers[:12])}"
                 if sheet.headers else ""
             )
+            sheet_formulas = ("formulas not read" if self.formulas_unmeasured
+                              else f"{sheet.formula_count} formulas")
             parts.append(
                 f"[{sheet.name}] {sheet.rows}x{sheet.cols}, "
-                f"{sheet.classification}, {sheet.formula_count} formulas"
+                f"{sheet.classification}, {sheet_formulas}"
                 f"{header_note}"
             )
         return " ".join(parts)
@@ -329,8 +337,10 @@ def parse_tabular_payload(raw_bytes: bytes, filename: str) -> TabularParseResult
             f"{', '.join(TABULAR_EXTENSIONS)}"
         )
 
-    if ext == ".xlsx":
-        return _parse_xlsx(raw, name)
+    if ext in (".xlsx", ".xlsm"):
+        return _parse_xlsx(raw, name, kind=ext.lstrip("."))
+    if ext in CALAMINE_EXTENSIONS:
+        return _parse_calamine(raw, name, ext)
     return _parse_delimited(raw, name, ext)
 
 
@@ -417,20 +427,23 @@ def _delimited_table_name(filename: str) -> str:
 # ── XLSX ─────────────────────────────────────────────────────────────────────
 
 
-def _refuse_if_encrypted_or_not_a_zip(raw: bytes, filename: str) -> None:
+def _refuse_if_encrypted_or_not_a_zip(raw: bytes, filename: str,
+                                      *, kind: str = "xlsx") -> None:
     if raw.startswith(_OLE2_MAGIC):
         # An OOXML workbook saved with a password is wrapped in an OLE2
         # container, NOT a zip — this is the common password-protected shape.
         raise TabularIngestError(
             f"{filename!r} is password-protected (an OLE2 container, not a zip) "
-            "— remove the password and re-send the .xlsx")
+            f"— remove the password and re-send the .{kind}")
     if not zipfile.is_zipfile(io.BytesIO(raw)):
         raise TabularIngestError(
-            f"{filename!r} is not a readable .xlsx (no zip container — the file "
-            "is corrupt, truncated, or not actually a workbook)")
+            f"{filename!r} is not a readable .{kind} (no zip container — the "
+            "file is corrupt, truncated, or not actually a workbook)")
 
 
-def _measure_archive(zf: zipfile.ZipFile, filename: str) -> list[zipfile.ZipInfo]:
+def _measure_archive(zf: zipfile.ZipFile, filename: str, *,
+                     required_part: str | None = _XLSX_REQUIRED_PART,
+                     kind: str = "xlsx") -> list[zipfile.ZipInfo]:
     """Bound the container before openpyxl ever opens it."""
     infos = zf.infolist()
     if len(infos) > MAX_ZIP_ENTRIES:
@@ -450,10 +463,10 @@ def _measure_archive(zf: zipfile.ZipFile, filename: str) -> list[zipfile.ZipInfo
             f"{filename!r} has a {ratio:.0f}x compression ratio, over the "
             f"{MAX_COMPRESSION_RATIO}x bound — refusing a possible "
             "decompression bomb", code="ERR_QUOTA")
-    if _XLSX_REQUIRED_PART not in zf.namelist():
+    if required_part is not None and required_part not in zf.namelist():
         raise TabularIngestError(
-            f"{filename!r} is a zip but not an .xlsx workbook (no "
-            f"{_XLSX_REQUIRED_PART} part)")
+            f"{filename!r} is a zip but not a .{kind} workbook (no "
+            f"{required_part} part)")
     return infos
 
 
@@ -537,15 +550,15 @@ def _formulas_by_sheet(
     return out
 
 
-def _parse_xlsx(raw: bytes, filename: str) -> TabularParseResult:
-    _refuse_if_encrypted_or_not_a_zip(raw, filename)
+def _parse_xlsx(raw: bytes, filename: str, *, kind: str = "xlsx") -> TabularParseResult:
+    _refuse_if_encrypted_or_not_a_zip(raw, filename, kind=kind)
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile as exc:
         raise TabularIngestError(
-            f"{filename!r} is not a readable .xlsx zip container: {exc}") from exc
+            f"{filename!r} is not a readable .{kind} zip container: {exc}") from exc
     with zf:
-        infos = _measure_archive(zf, filename)
+        infos = _measure_archive(zf, filename, kind=kind)
         carries_formulas = _has_formula_elements(zf, infos)
 
     try:
@@ -569,7 +582,7 @@ def _parse_xlsx(raw: bytes, filename: str) -> TabularParseResult:
             io.BytesIO(raw), read_only=True, data_only=True)
     except Exception as exc:  # openpyxl raises a zoo of types here
         raise TabularIngestError(
-            f"{filename!r} could not be opened as an .xlsx workbook "
+            f"{filename!r} could not be opened as an .{kind} workbook "
             f"({type(exc).__name__}: {exc}) — it may be corrupt, truncated, or "
             "not really a workbook") from exc
 
@@ -629,18 +642,130 @@ def _parse_xlsx(raw: bytes, filename: str) -> TabularParseResult:
         else CLASSIFICATION_QUALITATIVE
     )
     brief = _build_brief(
-        kind="xlsx", filename=filename,
+        kind=kind, filename=filename,
         sheets=list(zip(stats_list, bodies, formula_notes, strict=True)),
         formula_count=formula_total,
     )
     return TabularParseResult(
-        kind="xlsx",
+        kind=kind,
         filename=filename,
         sheets=tuple(stats_list),
         total_rows=total_rows,
         classification=classification,
         formula_count=formula_total,
         schema_summary=_schema_summary(stats_list),
+        brief_markdown=brief,
+    )
+
+
+def _parse_calamine(raw: bytes, filename: str, ext: str) -> TabularParseResult:
+    """Parse .xls/.xlsb/.ods through python-calamine (Rust-backed).
+
+    The zip-shaped variants are measured BEFORE calamine opens them (the same
+    zip-bomb/entry-count bounds the xlsx path applies); a legacy .xls is an
+    OLE2 compound file and is bounded by the decoded-byte cap alone. Errors are
+    mapped to the module's named refusals — never a silent empty workbook.
+    """
+    kind = ext.lstrip(".")
+    # Trust `zipfile.is_zipfile`, not the extension or magic prefix: calamine
+    # sniffs content, so an OOXML/ODS ZIP renamed `.xls` would otherwise reach
+    # the Rust reader with no decompression bounds; and `is_zipfile` tolerates a
+    # prepended stub that a startswith check would let bypass them.
+    is_zip = zipfile.is_zipfile(io.BytesIO(raw))
+    if kind in ("xlsb", "ods") and not is_zip:
+        raise TabularIngestError(
+            f"{filename!r} is not a readable .{kind} zip container")
+    if is_zip:
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(raw))
+        except (zipfile.BadZipFile, OSError, ValueError) as exc:
+            raise TabularIngestError(
+                f"{filename!r} is not a readable .{kind} zip container") from exc
+        with zf:
+            required = {"xlsb": "xl/workbook.bin",
+                        "ods": "content.xml"}.get(kind)
+            _measure_archive(zf, filename, required_part=required, kind=kind)
+
+    try:
+        from python_calamine import CalamineWorkbook
+    except ImportError as exc:  # pragma: no cover - declared dependency
+        raise TabularIngestError(
+            "spreadsheet ingestion is not available on this server") from exc
+
+    try:
+        workbook = CalamineWorkbook.from_filelike(io.BytesIO(raw))
+        titles = list(workbook.sheet_names or [])
+    except Exception as exc:
+        lowered = f"{type(exc).__name__}: {exc}".lower()
+        if "password" in lowered or "encrypt" in lowered:
+            raise TabularIngestError(
+                f"{filename!r} is password-protected — remove the password and "
+                f"re-send the .{kind}") from exc
+        raise TabularIngestError(
+            f"{filename!r} could not be opened as a .{kind} workbook — it "
+            "may be corrupt, truncated, or not really a workbook") from exc
+
+    if not titles:
+        raise TabularIngestError(
+            f"{filename!r} contains no worksheets — nothing to ingest")
+    if len(titles) > MAX_SHEETS:
+        raise TabularIngestError(
+            f"{filename!r} has {len(titles)} worksheets, over the "
+            f"{MAX_SHEETS}-worksheet bound; split the workbook and ingest the "
+            "tabs you need", code="ERR_QUOTA")
+
+    stats_list: list[SheetStats] = []
+    bodies: list[list[str]] = []
+    formula_notes: list[list[str]] = []
+    for title in titles:
+        try:
+            sheet = workbook.get_sheet_by_name(title)
+            rows = sheet.iter_rows()
+        except Exception as exc:
+            raise TabularIngestError(
+                f"{filename!r} sheet {title!r} could not be read "
+                f"({type(exc).__name__}: {exc})") from exc
+        accumulated = _accumulate_rows(
+            (tuple(row or ()) for row in rows), name=title, formula_count=0)
+        if accumulated is None:
+            stats_list.append(SheetStats(
+                name=title, rows=0, cols=0, headers=(),
+                text_ratio=0.0, formula_count=0,
+                classification=CLASSIFICATION_QUALITATIVE))
+            bodies.append([])
+            formula_notes.append([])
+            continue
+        stats, body, _uncached = accumulated
+        stats_list.append(stats)
+        bodies.append(body)
+        formula_notes.append([])
+
+    if not any(s.rows for s in stats_list):
+        raise TabularIngestError(
+            f"{filename!r} contains no data rows in any of its "
+            f"{len(stats_list)} worksheet(s) — nothing to ingest")
+    total_rows = sum(s.rows for s in stats_list)
+    classification = (
+        CLASSIFICATION_NUMERIC
+        if any(s.classification == CLASSIFICATION_NUMERIC for s in stats_list)
+        else CLASSIFICATION_QUALITATIVE
+    )
+    brief = _build_brief(
+        kind=kind, filename=filename,
+        sheets=list(zip(stats_list, bodies, formula_notes, strict=True)),
+        formula_count=0,
+        formulas_unmeasured=True,
+    )
+    return TabularParseResult(
+        kind=kind,
+        filename=filename,
+        sheets=tuple(stats_list),
+        total_rows=total_rows,
+        classification=classification,
+        formula_count=0,
+        formulas_unmeasured=True,
+        schema_summary={**_schema_summary(stats_list),
+                         "formulas_unmeasured": True},
         brief_markdown=brief,
     )
 
@@ -941,6 +1066,7 @@ def _build_brief(
     *, kind: str, filename: str,
     sheets: list[tuple[SheetStats, str, list[str]]],
     formula_count: int = 0,
+    formulas_unmeasured: bool = False,
 ) -> str:
     """Assemble the bounded Markdown brief — the ONLY thing the extractor sees.
 
@@ -954,8 +1080,10 @@ def _build_brief(
         f"# Spreadsheet brief — {filename}",
         "",
         f"Source format: {kind}. Sheets: {len(sheets)}. "
-        f"Formula cells: {formula_count}. "
-        "Raw numeric rows are summarised, not reproduced: the file itself "
+        + ("Formula cells: not read for this legacy/OpenDocument format "
+           "(cached values only). " if formulas_unmeasured else
+           f"Formula cells: {formula_count}. ")
+        + "Raw numeric rows are summarised, not reproduced: the file itself "
         "remains the authoritative calculation artifact.",
         "",
     ]
@@ -963,7 +1091,9 @@ def _build_brief(
     for stats, body, formula_samples in sheets:
         out.append(
             f"## Sheet: {stats.name} — {stats.rows} rows x {stats.cols} cols, "
-            f"{stats.classification}, {stats.formula_count} formulas")
+            f"{stats.classification}, "
+            + ("formulas not read" if formulas_unmeasured else
+               f"{stats.formula_count} formulas"))
         if stats.headers:
             out.append("")
             out.append("Columns: " + " | ".join(stats.headers[:24]))

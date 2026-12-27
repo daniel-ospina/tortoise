@@ -93394,8 +93394,8 @@ class TortoiseSDK:
             `contentHash` idempotency, and extracted into Points + IMPL/NAND
             operators with `extractedFrom` provenance.
           * `content_base64=` + `filename=` — the file's BYTES, base64-encoded.
-            The name selects the pipeline: `.csv`/`.tsv`/`.xlsx` take the
-            two-layer TABULAR route (Slice 3 — the spreadsheet is registered as
+            The name selects the pipeline: `.csv`/`.tsv`/`.xlsx`/`.xls`/
+            `.xlsm`/`.xlsb`/`.ods` take the two-layer TABULAR route (Slice 3 — the spreadsheet is registered as
             a `:Source` carrying its structure and only a bounded brief reaches
             the extractor, so a 1,000-row model yields a handful of Points
             rather than one per row); anything else goes through the #14718
@@ -93440,9 +93440,9 @@ class TortoiseSDK:
             if not filename:
                 raise ValueError(
                     "ingest_knowledge: `content_base64=` needs `filename=` — the "
-                    "filename is what selects the parser (.csv, .tsv, .xlsx for "
-                    "spreadsheets; .pdf, .docx, .html or any text file for "
-                    "documents)")
+                    "filename is what selects the parser (.csv/.tsv/.xlsx/.xls/"
+                    ".xlsm/.xlsb/.ods for spreadsheets; .pdf, .docx, .html, "
+                    ".vtt/.srt transcripts or any text file for documents)")
             from tortoise.tabular_ingest import (
                 is_tabular_filename as _is_tabular,
             )
@@ -93511,8 +93511,8 @@ class TortoiseSDK:
             # silently ignored — the dropped-argument shape this door refuses.
             raise ValueError(
                 "ingest_knowledge: `filename=` needs the payload it describes — "
-                "pass `content_base64=` (binary/base64: .csv/.tsv/.xlsx/.pdf/"
-                ".docx/.html), `url=` (public document URL), or `text=` "
+                "pass `content_base64=` (binary/base64: .csv/.tsv/.xlsx/.xls/"
+                ".xlsm/.xlsb/.ods/.pdf/.docx/.html/.vtt/.srt), `url=` (public document URL), or `text=` "
                 "(inline CSV table)")
         if items is not None:
             out = self._checkpoint(items, agent_name=agent_name, threshold=threshold)
@@ -93621,14 +93621,18 @@ class TortoiseSDK:
                                         mime_type=mime_type)
         text = require_ingestible_text(
             parsed, source=f"document {filename!r}" if filename else "document")
+        from tortoise.doc_parser import FORMAT_SRT, FORMAT_VTT
+        is_transcript = parsed.format in (FORMAT_VTT, FORMAT_SRT)
         result = self._ingest_document_text(
             text,
             title=(title or filename),
             source_url=source_url,
-            # `sourceKind` is set-on-create only, so the inherited "document"
-            # default is the honest one for a parsed file; a caller that named
-            # its own kind keeps it.
-            source_kind=(source_kind or "document"),
+            # `sourceKind` is set-on-create only: transcripts register under the
+            # meeting-transcript kind (neutral tier, #2726) and keep the
+            # document genre axis; a caller that named its own kind keeps it.
+            source_kind=(source_kind or ("meeting_transcript" if is_transcript
+                                        else "document")),
+            document_kind=("transcript" if is_transcript else None),
             date=date,
             domain=domain,
         )
@@ -93695,11 +93699,15 @@ class TortoiseSDK:
             mime_type=fetched.content_type)
         text = require_ingestible_text(
             parsed, source=f"document from {scrubbed_url}")
+        from tortoise.doc_parser import FORMAT_SRT, FORMAT_VTT
+        is_transcript = parsed.format in (FORMAT_VTT, FORMAT_SRT)
         result = self._ingest_document_text(
             text,
             title=(title or hint_name or scrubbed_url),
             source_url=(source_url or scrubbed_url),
-            source_kind=(source_kind or "document"),
+            source_kind=(source_kind or ("meeting_transcript" if is_transcript
+                                        else "document")),
+            document_kind=("transcript" if is_transcript else None),
             date=date,
             domain=domain,
         )
