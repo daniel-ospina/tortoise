@@ -452,6 +452,53 @@ def test_cold_source_hot_target_provenance_references_recorded(journal_sdk):
     assert rows[0][2] == "2026-01-02", rows
 
 
+def test_cold_object_superseded_event_blocks_resurrection(journal_sdk):
+    sdk = journal_sdk
+    obj = sdk.create_entity(
+        "object", "Cold ObjectSuperseded event object",
+        objectKind="core:concept", status="live")["node"]["id"]
+    sdk._emit_event(
+        "ObjectSuperseded", id=obj, name="Cold ObjectSuperseded event object",
+        supersedes_by="successor")
+    sdk._get_proj()._fold_object_superseded({
+        "id": obj, "name": "Cold ObjectSuperseded event object",
+        "supersedes_by": "successor",
+    })
+    _evict_from_falkor(sdk, [obj])
+    with pytest.raises(ValueError):
+        sdk.update_knowledge(obj, status="live")
+    rec = sdk._lookup_nodes_in_record([obj], labels=("Object",))[obj][1]
+    assert rec.get("status") == "superseded", rec
+
+
+def test_partial_evicted_reading_does_not_duplicate(journal_sdk):
+    from tortoise import decision_readings
+
+    sdk = journal_sdk
+    dec = sdk._create_event("Partial eviction decision", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "Partial option A", objectKind="core:concept",
+        status="live")["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "Partial option B", objectKind="core:concept",
+        status="live")["node"]["id"]
+    assert sdk.link_entities("consideredIn", opt_a, dec)["created"] is True
+    assert sdk.link_entities("consideredIn", opt_b, dec)["created"] is True
+    sel = sdk.link_entities("selectedIn", opt_a, dec)
+    assert sel["close_readings"]["written"] == 2, sel["close_readings"]
+    reading_ids = [
+        ((e.get("event") or e).get("eventId") or (e.get("event") or e).get("id"))
+        for e in _journal_events(sdk)
+        if e.get("type") == "EventRecorded"
+        and (e.get("event") or e).get("eventKind") == "decisionReading"
+    ]
+    assert len(reading_ids) == 2
+    _evict_from_falkor(sdk, [reading_ids[0]])
+    again = decision_readings.close_readings(sdk, dec, if_absent=True)
+    assert again["written"] == [], again
+    assert again["reason"] == "already recorded", again
+
+
 def test_cold_superseded_status_still_requires_successor(journal_sdk):
     sdk = journal_sdk
     obj = sdk.create_entity(

@@ -21033,7 +21033,23 @@ class TortoiseSDK:
             from . import record_serve
 
             with self._scoped_pg_record(org_id) as (conn, cur):
-                for nid in sorted(want or ()):
+                _pg_want = sorted(want) if want is not None else None
+                if _pg_want is None:
+                    from .cache_projection import NODE_TABLES
+                    _pg_want = []
+                    for _lbl in labels:
+                        _tbl = NODE_TABLES.get(_lbl)
+                        if not _tbl:
+                            continue
+                        cur.execute(
+                            f"SELECT node_key FROM public.{_tbl} "
+                            "WHERE org_id = %s AND graph_id = %s",
+                            (org_id, graph_id),
+                        )
+                        for (_nkey,) in cur.fetchall() or ():
+                            if isinstance(_nkey, str) and _nkey and _nkey not in _pg_want:
+                                _pg_want.append(_nkey)
+                for nid in _pg_want:
                     for label in labels:
                         props = record_serve.read_node(
                             conn,
@@ -21080,7 +21096,8 @@ class TortoiseSDK:
         _envelope = {
             "event_id", "ts", "recorded_ts", "seq", "type", "initiated_by",
             "projection_version", "actor_user_id", "recorded_by",
-            "_skos_inferred",
+            "_skos_inferred", "previousContentHash", "previousValidTo",
+            "_stub_completion",
         }
         from .record_projection import _project_operator_identity
 
@@ -21206,6 +21223,21 @@ class TortoiseSDK:
                         {**replayed[_key], **_props}
                         if _key in replayed else dict(_props)
                     )
+            elif etype == "ObjectSuperseded":
+                oid = ev.get("id")
+                if "Object" in label_set and isinstance(oid, str) and (want is None or oid in want):
+                    _key = ("Object", oid)
+                    cur = dict(replayed.get(_key) or {"id": oid})
+                    cur["status"] = "superseded"
+                    cur["supersededBy"] = str(ev.get("supersedes_by") or "")
+                    _sa = ev.get("ts") or ev.get("recorded_ts")
+                    if _sa is not None:
+                        cur["supersededAt"] = _sa
+                    if "valid_to" in ev:
+                        cur["validTo"] = ev.get("valid_to")
+                        if "valid_to_precision" in ev:
+                            cur["validToPrecision"] = ev.get("valid_to_precision")
+                    replayed[_key] = cur
             elif etype == "SubjectAdded":
                 sid = ev.get("id")
                 if "Subject" in label_set and isinstance(sid, str) and (want is None or sid in want):
@@ -21903,7 +21935,8 @@ class TortoiseSDK:
         envelope = {
             "event_id", "ts", "recorded_ts", "seq", "type", "initiated_by",
             "projection_version", "actor_user_id", "recorded_by",
-            "_skos_inferred",
+            "_skos_inferred", "previousContentHash", "previousValidTo",
+            "_stub_completion",
         }
         nodes: dict[str, dict] = {}
         labels: dict[str, str] = {}
@@ -22060,6 +22093,21 @@ class TortoiseSDK:
                     props = {k: v for k, v in ev.items()
                              if k not in envelope and k != "id"}
                     props["id"] = oid
+                    _merge_node(oid, "Object", props)
+            elif etype == "ObjectSuperseded":
+                oid = ev.get("id")
+                if isinstance(oid, str) and oid:
+                    props = {
+                        "status": "superseded",
+                        "supersededBy": str(ev.get("supersedes_by") or ""),
+                    }
+                    _sa = ev.get("ts") or ev.get("recorded_ts")
+                    if _sa is not None:
+                        props["supersededAt"] = _sa
+                    if "valid_to" in ev:
+                        props["validTo"] = ev.get("valid_to")
+                        if "valid_to_precision" in ev:
+                            props["validToPrecision"] = ev.get("valid_to_precision")
                     _merge_node(oid, "Object", props)
             elif etype == "SubjectAdded":
                 sid = ev.get("id")
@@ -93440,9 +93488,14 @@ class TortoiseSDK:
         if _cold_source_props is not None:
             _src_id = (_cold_source_props.get("id")
                        or _cold_source_props.get("url") or source_url)
+            _journal_only = {
+                "previousContentHash", "previousValidTo", "_stub_completion",
+            }
             _seed_props = {
                 k: v for k, v in _cold_source_props.items()
                 if k != "id" and v is not None
+                and k not in _journal_only
+                and not (isinstance(k, str) and k.startswith("_"))
             }
             if _seed_props:
                 proj.g.query(

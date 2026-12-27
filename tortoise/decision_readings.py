@@ -335,6 +335,16 @@ def _reading_name(decision_id: str, option_id: str) -> str:
     return f"Close reading: {option_id} (decision {decision_id})"
 
 
+def _recorded_readings_need_journal(sdk, decision_id: str,
+                                     out: dict[str, str]) -> bool:
+    """True when the hot graph misses an option the decision weighed."""
+    try:
+        expected = set(_menu_option_ids(sdk, decision_id))
+    except Exception:  # noqa: BLE001, RUF100
+        return True
+    return bool(expected - set(out))
+
+
 def _recorded_readings(sdk, decision_id: str) -> dict[str, str]:
     """The close readings this decision already has, as ``option id -> reading id``.
 
@@ -373,7 +383,9 @@ def _recorded_readings(sdk, decision_id: str) -> dict[str, str]:
                 rid = _id or _eid or _key
                 if isinstance(option_id, str) and option_id and rid:
                     out.setdefault(option_id, str(rid))
-    elif not out and getattr(sdk, "_event_log_path", None):
+    elif getattr(sdk, "_event_log_path", None) and (
+        not out or _recorded_readings_need_journal(sdk, decision_id, out)
+    ):
         lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
         if callable(lookup):
             try:
