@@ -378,18 +378,23 @@ def test_verbatim_span_hash_is_none_without_a_span_address():
 def test_the_extractor_span_addresses_the_quote_it_hashes():
     """Contract coherence: the span the extractor stamps addresses the point's
     own verbatim quote, so hashing the quote equals hashing the addressed
-    source text — the hash a consumer derives from the node is the source's."""
+    source text — the hash a consumer derives from the node is the source's.
+
+    The source text differs from the quote by CASE and a whitespace RUN (the
+    verbatim anchor matches both tolerantly), so the two hashes agree only
+    when the content hash applies that same normalisation."""
     from tortoise.commit_schema import span_content_hash
     from tortoise.extractor_v2 import execute_embed
 
-    turn = "ok so my 5K best is 27:12, split 3:20 over 5k"
+    turn = "The TTL is 2   Hours under load"
     edus = [{"index": 0, "role": "user", "text": turn}]
     payload = {"entities": [], "events": [], "operators": [],
-               "points": [{"content": "the user's 5K best is 27:12",
+               "points": [{"content": "the ttl is 2 hours",
                            "pointKind": "statement",
-                           "quote": "my 5K best is 27:12"}]}
+                           "quote": "the ttl is 2 hours"}]}
     out = execute_embed(payload, {}, session_id="s1", edus=edus)
     pt = out["payload"]["points"][0]
     addressed = turn[pt["span_start"]:pt["span_end"]]
-    assert addressed == "my 5K best is 27:12"
+    assert addressed == "The TTL is 2   Hours"
+    assert addressed != pt["quote"], "fixture no longer differs from the quote"
     assert span_content_hash(addressed) == span_content_hash(pt["quote"])
