@@ -21613,6 +21613,18 @@ class TortoiseSDK:
             holder["snapshot"] = snapshot
         return snapshot
 
+    @staticmethod
+    def _snapshot_endpoint_tokens(snap: dict) -> dict[tuple[str, str], set[str]]:
+        """Map a typed endpoint key back to every id/alias spelling callers use."""
+        out: dict[tuple[str, str], set[str]] = {}
+        for field in ("id_targets", "alias_targets"):
+            for tok, targets in (snap.get(field) or {}).items():
+                if not isinstance(tok, str) or not tok:
+                    continue
+                for tkey in targets or ():
+                    out.setdefault(tkey, set()).add(tok)
+        return out
+
     def _record_decision_lookup(self, decision: str) -> dict | None:
         """Look up a decision Event (or retired decision Point) in the truth store."""
         source = self._truth_store_source()
@@ -22810,14 +22822,22 @@ class TortoiseSDK:
         # supersession, tombstones) comes from the ONE journal_fold snapshot;
         # this reader does not re-fold edges.
         snap = self._journal_truth_snapshot()
+        token_map = self._snapshot_endpoint_tokens(snap)
         for ed in snap.get("edges") or ():
             rel_type = ed.get("rel")
             if rel_type not in ("IMPL", "NAND"):
                 continue
             src = ed.get("src")
             tgt = ed.get("tgt")
-            if isinstance(src, str) and isinstance(tgt, str):
-                bare_edges.add((src, tgt, rel_type))
+            if not (isinstance(src, str) and isinstance(tgt, str)):
+                continue
+            src_toks = token_map.get(
+                (ed.get("src_label"), src), set()) or {src}
+            tgt_toks = token_map.get(
+                (ed.get("tgt_label"), tgt), set()) or {tgt}
+            for st in src_toks:
+                for tt in tgt_toks:
+                    bare_edges.add((st, tt, rel_type))
 
         rec_pop: dict[str, tuple[str | None, set[frozenset]]] = {}
         for oid, info in op_nodes.items():
@@ -22903,14 +22923,22 @@ class TortoiseSDK:
         if not force and not self._has_unprojected_jsonl_writes():
             return False
         snap = self._journal_truth_snapshot()
+        token_map = self._snapshot_endpoint_tokens(snap)
         adj: dict[str, set[str]] = {}
         for ed in snap.get("edges") or ():
             if ed.get("rel") != "ownedBy":
                 continue
             src = ed.get("src")
             tgt = ed.get("tgt")
-            if isinstance(src, str) and isinstance(tgt, str):
-                adj.setdefault(src, set()).add(tgt)
+            if not (isinstance(src, str) and isinstance(tgt, str)):
+                continue
+            src_toks = token_map.get(
+                (ed.get("src_label"), src), set()) or {src}
+            tgt_toks = token_map.get(
+                (ed.get("tgt_label"), tgt), set()) or {tgt}
+            for st in src_toks:
+                for tt in tgt_toks:
+                    adj.setdefault(st, set()).add(tt)
         if not adj:
             return False
         visited: set[str] = set(starts)

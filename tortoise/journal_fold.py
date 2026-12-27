@@ -766,13 +766,23 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
     elif etype == "SubjectAdded":
         sid = ev.get("id")
         if isinstance(sid, str) and sid:
-            raw_url = ev.get("url")
-            al_val = raw_url if isinstance(raw_url, str) and raw_url else None
+            if "url" in ev:
+                raw_url = ev.get("url")
+                al_val = raw_url if isinstance(raw_url, str) and raw_url else None
+            else:
+                prev = state.live_tokens.get(("Subject", sid))
+                al_val = prev[1] if prev else None
             state._set_live(("Subject", sid), sid, al_val)
     elif etype == "EventRecorded":
         src_ev = ev.get("event") if isinstance(ev.get("event"), dict) else ev
         eid = src_ev.get("id")
         ev_id = src_ev.get("eventId")
+        if ev_id is None and isinstance(eid, str) and eid:
+            hits = state.live_id.get(("Event", eid))
+            if hits and len(hits) == 1:
+                prev_al = state.live_tokens.get(next(iter(hits)), (None, None))[1]
+                if isinstance(prev_al, str) and prev_al:
+                    ev_id = prev_al
         id_val = eid if isinstance(eid, str) and eid else (ev_id if isinstance(ev_id, str) and ev_id else None)
         al_val = ev_id if isinstance(ev_id, str) and ev_id else id_val
         if id_val is not None or al_val is not None:
@@ -781,6 +791,17 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
     elif etype in ("DocumentCreated", "SourceCreated"):
         raw_id = ev.get("id") if isinstance(ev.get("id"), str) and ev.get("id") else None
         raw_url = ev.get("url") if isinstance(ev.get("url"), str) and ev.get("url") else None
+        if raw_id is not None and raw_url is None:
+            prev = state.live_tokens.get(("Source", raw_id))
+            if prev and prev[1]:
+                raw_url = prev[1]
+        if raw_id is None and raw_url is not None:
+            hits = state.live_alias.get(("Source", raw_url))
+            if hits and len(hits) == 1:
+                prev_tk = next(iter(hits))
+                prev = state.live_tokens.get(prev_tk)
+                if prev and prev[0]:
+                    raw_id = prev[0]
         if raw_id is not None or raw_url is not None:
             ckey = raw_id or raw_url
             if raw_id is not None and raw_url is not None and raw_url != raw_id:
@@ -1015,14 +1036,18 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
             props = {k: v for k, v in ev.items()
                      if k not in envelope and k != "id"}
             props["id"] = oid
-            state._merge_node(oid, "Object", props, birth_seq=seq)
+            state._merge_node(
+                oid, "Object", props,
+                birth_seq=seq if ("Object", oid) not in state.typed_nodes else None)
     elif etype == "SubjectAdded":
         sid = ev.get("id")
         if isinstance(sid, str) and sid:
             props = {k: v for k, v in ev.items()
                      if k not in envelope and k != "id"}
             props["id"] = sid
-            state._merge_node(sid, "Subject", props, birth_seq=seq)
+            state._merge_node(
+                sid, "Subject", props,
+                birth_seq=seq if ("Subject", sid) not in state.typed_nodes else None)
     elif etype == "EventRecorded":
         src_ev = (ev.get("event")
                   if isinstance(ev.get("event"), dict) else ev)
@@ -1033,13 +1058,17 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
             props = {k: v for k, v in src_ev.items() if k not in envelope}
             props["id"] = eid or canonical
             props["eventId"] = ev_id or canonical
-            state._merge_node(canonical, "Event", props, birth_seq=seq)
+            state._merge_node(
+                canonical, "Event", props,
+                birth_seq=seq if ("Event", canonical) not in state.typed_nodes else None)
     elif etype in ("DocumentCreated", "SourceCreated"):
         sid = ev.get("id") or ev.get("url")
         if isinstance(sid, str) and sid:
             props = {k: v for k, v in ev.items() if k not in envelope}
             props.setdefault("id", sid)
-            state._merge_node(sid, "Source", props, birth_seq=seq)
+            state._merge_node(
+                sid, "Source", props,
+                birth_seq=seq if ("Source", sid) not in state.typed_nodes else None)
     elif etype == "EntityMutated":
         nid = ev.get("id")
         if isinstance(nid, str) and nid:
@@ -1493,6 +1522,22 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                             if lbl == expected_tgt_lbl and pr.get("name") == tgt
                         ]
                         tgt_hit = name_hits[0] if len(name_hits) == 1 else None
+                if (rel_str == "aboutDocument" and tgt_hit is not None
+                        and (state.typed_nodes.get(tgt_hit) or {}).get(
+                            "documentKind") is None):
+                    # D10: aboutDocument's target is a DOCUMENT Source; the
+                    # graph resolver requires documentKind IS NOT NULL, so a
+                    # provenance Source must not materialize in the snapshot.
+                    tgt_hit = None
+                _mint_hit = None
+                if (tgt_hit is None and rel_str == "aboutSubject"
+                        and isinstance(tgt, str) and tgt):
+                    _mint_hit = ("Subject", tgt)
+                elif (tgt_hit is None and rel_str == "extractedFrom"
+                      and isinstance(tgt, str) and tgt):
+                    from .source_identity import deterministic_source_id
+                    _mint_hit = ("Source", deterministic_source_id(tgt))
+                _edge_tgt = tgt_hit if tgt_hit is not None else _mint_hit
                 if not _is_terminal_point(src):
                     continue
                 if ev_seq < state.last_deleted_typed.get(("Point", src), -1):
@@ -1502,50 +1547,46 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                 # Old-side delete + move eligibility (the delete-leg runs even
                 # when the create leg is skipped, matching the graph replay).
                 dest = state.point_succ.get(src)
-                # The graph resolver can mint a pass-2 Source stub the typed
-                # state does not carry (extractedFrom); when the kernel could
-                # not resolve the target it still lets the projection resolve
-                # it, and the projection re-applies the delete/self guards on
-                # its resolved identity.
                 create_allowed = (
-                    dest is not None
+                    _edge_tgt is not None
+                    and dest is not None
                     and ("Point", dest) in state.typed_nodes
-                    and (tgt_hit is None or tgt_hit != ("Point", dest))
+                    and _edge_tgt != ("Point", dest)
                     and ev_seq >= state.last_deleted_typed.get(("Point", dest), -1)
                     and not state._absent_between_incarnations(ev_seq, ("Point", dest))
-                    and (tgt_hit is None
-                         or (ev_seq >= state.last_deleted_typed.get(tgt_hit, -1)
-                             and not state._absent_between_incarnations(ev_seq, tgt_hit)))
+                    and (ev_seq >= state.last_deleted_typed.get(_edge_tgt, -1)
+                         and not state._absent_between_incarnations(ev_seq, _edge_tgt))
                 )
-                if tgt_hit is not None:
-                    if (src, norm_rel, tgt_hit) not in state.replayed_at_terminal:
-                        for ek, ed in list(state.edges.items()):
-                            if (
-                                _norm_rel(ed.get("rel") or "") == norm_rel
-                                and ed.get("src_label") == "Point"
-                                and ed.get("src") == src
-                                and (ed.get("tgt_label"), ed.get("tgt")) == tgt_hit
-                            ):
-                                state.edges.pop(ek, None)
-                    if create_allowed:
-                        try:
-                            idx = int(ev.get("idx") or 0)
-                        except (TypeError, ValueError):
-                            idx = 0
-                        move_key = (norm_rel, dest, tgt_hit[1], "Point", tgt_hit[0], idx)
-                        if move_key not in state.edges:
-                            _move_edge = {
-                                "rel": rel_str, "src": dest, "tgt": tgt_hit[1],
-                                "src_label": "Point", "tgt_label": tgt_hit[0],
-                                "idx": idx,
-                                "direction": ev.get("direction"),
-                                "weight": ev.get("weight"),
-                                "label": ev.get("label"),
-                                "confidence": ev.get("confidence"),
-                            }
-                            for _ak, _av in attrs.items():
-                                _move_edge[_ak] = _av
-                            state.edges[move_key] = _move_edge
+                if (tgt_hit is not None
+                        and (src, norm_rel, tgt_hit)
+                        not in state.replayed_at_terminal):
+                    for ek, ed in list(state.edges.items()):
+                        if (
+                            _norm_rel(ed.get("rel") or "") == norm_rel
+                            and ed.get("src_label") == "Point"
+                            and ed.get("src") == src
+                            and (ed.get("tgt_label"), ed.get("tgt")) == tgt_hit
+                        ):
+                            state.edges.pop(ek, None)
+                if create_allowed and _edge_tgt is not None:
+                    try:
+                        idx = int(ev.get("idx") or 0)
+                    except (TypeError, ValueError):
+                        idx = 0
+                    move_key = (norm_rel, dest, _edge_tgt[1], "Point", _edge_tgt[0], idx)
+                    if move_key not in state.edges:
+                        _move_edge = {
+                            "rel": rel_str, "src": dest, "tgt": _edge_tgt[1],
+                            "src_label": "Point", "tgt_label": _edge_tgt[0],
+                            "idx": idx,
+                            "direction": ev.get("direction"),
+                            "weight": ev.get("weight"),
+                            "label": ev.get("label"),
+                            "confidence": ev.get("confidence"),
+                        }
+                        for _ak, _av in attrs.items():
+                            _move_edge[_ak] = _av
+                        state.edges[move_key] = _move_edge
                 state._emit("repoint_structural", ev_seq, ev, {
                     "rel": rel_str,
                     "norm_rel": norm_rel,

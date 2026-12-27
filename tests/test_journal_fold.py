@@ -384,3 +384,89 @@ def test_structural_repoint_snapshot_carries_batch_id_attr():
     edge = next(e for e in state.edges.values()
                 if e["rel"] == "aboutAction" and e["src"] == "c")
     assert edge.get("batch_id") == "B2"
+
+
+def test_non_point_reregistration_does_not_advance_incarnation_birth():
+    events = [
+        {"type": "SubjectAdded", "id": "s", "name": "S",
+         "subjectKind": "naturalPerson"},
+        {"type": "SubjectAdded", "id": "b", "name": "B",
+         "subjectKind": "naturalPerson"},
+        {"type": "EntityMutated", "op": "delete", "label": "Subject", "id": "s"},
+        {"type": "SubjectAdded", "id": "s", "name": "S2",
+         "subjectKind": "naturalPerson"},
+        {"type": "DirectEdgeCreated", "src": "s", "tgt": "b",
+         "source_label": "Subject", "target_label": "Subject",
+         "edge_type": "ownedBy"},
+        {"type": "SubjectAdded", "id": "s", "name": "S3",
+         "subjectKind": "naturalPerson"},
+    ]
+    state = fold_events(events)
+    assert state.typed_nodes[("Subject", "s")]["name"] == "S3"
+    assert any(e["rel"] == "ownedBy" for e in state.edges.values())
+
+
+def test_reregistration_omitting_url_preserves_live_alias():
+    state = fold_events([
+        {"type": "SubjectAdded", "id": "s", "url": "https://e/s",
+         "name": "S", "subjectKind": "naturalPerson"},
+        {"type": "SubjectAdded", "id": "b", "name": "B",
+         "subjectKind": "naturalPerson"},
+        {"type": "SubjectAdded", "id": "s", "name": "S2",
+         "subjectKind": "naturalPerson"},
+        {"type": "DirectEdgeCreated", "src": "https://e/s", "tgt": "b",
+         "source_label": "Subject", "target_label": "Subject",
+         "edge_type": "ownedBy"},
+    ])
+    assert state.typed_nodes[("Subject", "s")]["url"] == "https://e/s"
+    assert any(e["rel"] == "ownedBy" for e in state.edges.values())
+
+
+def test_structural_repoint_snapshot_matches_mint_and_document_guards():
+    base = [
+        _pt("a"), _pt("c"),
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+    ]
+    stub = fold_events([
+        *base,
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "GhostSubject",
+         "target_label": "Subject", "edge_type": "aboutSubject"},
+    ])
+    assert any(
+        e["rel"] == "aboutSubject" and e["src"] == "c"
+        and e["tgt"] == "GhostSubject" and e["tgt_label"] == "Subject"
+        for e in stub.edges.values()
+    )
+    prov = fold_events([
+        *base,
+        {"type": "SourceCreated", "id": "prov", "url": "https://e/prov",
+         "title": "P"},
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "https://e/prov",
+         "target_label": "Source", "edge_type": "aboutDocument"},
+    ])
+    assert all(e["rel"] != "aboutDocument" for e in prov.edges.values())
+
+
+def test_jsonl_owned_by_path_and_mechanism_resolve_event_id_tokens(tmp_path):
+    from tortoise.sdk import TortoiseSDK
+
+    log = tmp_path / "events.jsonl"
+    events = [
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "SubjectAdded", "id": "b", "name": "B",
+         "subjectKind": "naturalPerson"},
+        {"type": "DirectEdgeCreated", "src": "e1", "tgt": "b",
+         "source_label": "Event", "target_label": "Subject",
+         "edge_type": "ownedBy"},
+    ]
+    log.write_text("\n".join(json.dumps(e) for e in events) + "\n",
+                   encoding="utf-8")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "e.db"), namespace="test_jf_ev",
+                      event_log_path=str(log))
+    try:
+        assert sdk._owned_by_path_jsonl(["e1"], {"b"}, max_hops=2, force=True)
+        assert sdk._owned_by_path_jsonl(["shared"], {"b"}, max_hops=2, force=True)
+    finally:
+        sdk.close()
