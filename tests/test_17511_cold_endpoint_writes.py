@@ -228,6 +228,31 @@ def test_cold_point_content_update_and_lifecycle_guard(journal_sdk):
         sdk._update_entity(dead, status="live")
 
 
+def test_cold_point_status_update_persists(journal_sdk):
+    sdk = journal_sdk
+    point = sdk._create_point(
+        "statement", "Cold point status update", status="draft")["id"]
+    _evict_from_falkor(sdk, [point])
+
+    res = sdk.update_knowledge(point, status="live")
+    assert res.get("status") == "live", res
+    rec = sdk._lookup_nodes_in_record([point], labels=("Point",)).get(point)
+    assert rec is not None and rec[1].get("status") == "live"
+    assert sdk._has_unprojected_jsonl_writes() is True
+
+    point2 = sdk._create_point(
+        "statement", "Cold point status combo", status="draft")["id"]
+    _evict_from_falkor(sdk, [point2])
+    res2 = sdk.update_knowledge(
+        point2, status="live", content="Revised content")
+    assert res2.get("status") == "live", res2
+    assert res2.get("content") == "Revised content", res2
+    rec2 = sdk._lookup_nodes_in_record([point2], labels=("Point",)).get(point2)
+    assert rec2 is not None
+    assert rec2[1].get("status") == "live"
+    assert rec2[1].get("content") == "Revised content"
+
+
 def test_cold_update_point_tags_reconcile_on_jsonl(journal_sdk):
     sdk = journal_sdk
     point = sdk._create_point("statement", "cold tagged point")["id"]

@@ -80220,7 +80220,8 @@ class TortoiseSDK:
                         "RETURN count(n)",
                         params={"ids": _lifecycle_ids, "s": {"status": _status}},
                     ).result_set
-                    if _wrote and _wrote[0][0]:
+                    _wrote_count = _wrote[0][0] if _wrote else 0
+                    if _wrote_count:
                         # Journaled against the POINT id the node replays as, once
                         # per resolved id (#3311's label rule) — never against the
                         # address the caller typed.
@@ -80228,6 +80229,24 @@ class TortoiseSDK:
                             self._journal_entity_mutation(
                                 "Point", _lifecycle_id, "restatus",
                                 state={"status": _status})
+                    elif (_ue_cache_denial is None
+                          and (self._pg_record_scope() is not None
+                               or self._has_unprojected_jsonl_writes()
+                               or bool(getattr(self, "_event_log_path", None)))):
+                        _cold_pt_ids = {
+                            _jid
+                            for _lbl, _jid, _p in
+                            self._lookup_entity_for_update_in_record(id_val)
+                            if _lbl == "Point" and isinstance(_jid, str)
+                        }
+                        for _lifecycle_id in _lifecycle_ids:
+                            if (_lifecycle_id in _cold_pt_ids
+                                    or _rec_pt_for_lifecycle is not None):
+                                self._journal_entity_mutation(
+                                    "Point", _lifecycle_id, "restatus",
+                                    state={"status": _status})
+                                self._mark_cache_skipped_write()
+                                _ue_point_status_updated = _status
                 # ⛔ #9649 review 13: drop EVERY key that renders as `status`,
                 # not the literal name. `k != "status"` hashes the name, so a
                 # `str` SUBCLASS key survived the drop and the generic label-loop
@@ -82395,6 +82414,19 @@ class TortoiseSDK:
             return self._get_entity(post_write_id) or (
                 strip_internal_ep_props(_evicted_result) if _evicted_result else {}
             )
+        elif _ue_point_status_updated is not None:
+            from .ep_visibility import strip_internal_ep_props
+            _rec_status = self._lookup_nodes_by_label_in_record(
+                [post_write_id, id_val], labels=("Point",))
+            for (_sl, _snid), _sprops in (_rec_status or {}).items():
+                if not isinstance(_sprops, dict):
+                    continue
+                if post_write_id in (
+                        _snid, _sprops.get("id"), _sprops.get("eventId")):
+                    _out_rec = dict(_sprops)
+                    _out_rec["status"] = _ue_point_status_updated
+                    return strip_internal_ep_props(_out_rec)
+            return {"id": post_write_id, "status": _ue_point_status_updated}
         elif _props_base or (_has_tags_prop and not tag_target_found):
             # A read by URL can find an unrelated Source even though the
             # guarded write found no target. Never acknowledge that as a hit.
