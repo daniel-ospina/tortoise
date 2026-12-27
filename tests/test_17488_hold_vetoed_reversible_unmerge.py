@@ -1972,6 +1972,25 @@ def test_merge_history_and_unmerge_hide_guard_partner(rest_env):
         assert h_id not in ru.text
     finally:
         smr._resolve_read_visibility = orig_vis
+
+    # With the guard partner visible and ONLY the survivor's prior guard hidden,
+    # the prior_survivor_never_merge admission is the sole gate on that id — its
+    # revert would let the unmerge reverse the merge and echo the hidden id.
+    class _VisPartnerVisible:
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id in {a_id, b_id, c_id}
+
+    smr._resolve_read_visibility = lambda _org: _VisPartnerVisible()
+    try:
+        ru2 = client.post(
+            f"/v1/sense-making/entities/{a_id}/unmerge",
+            json={"merge_id": merged["merge_id"]},
+        )
+        assert ru2.status_code == 404, ru2.text
+        assert h_id not in ru2.text
+    finally:
+        smr._resolve_read_visibility = orig_vis
+
     sdk2 = seed_sdk()
     try:
         g = sdk2._get_proj().g
