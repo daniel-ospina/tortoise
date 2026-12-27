@@ -144,6 +144,25 @@ def supersede_took_edge(
     return ev_seq < superseded_at[0]
 
 
+def _read_canonical_label(ev_obj: dict, primary: str, alt: str) -> tuple[str | None, bool]:
+    """Read an EntityMutated label against the EXACT canonical entity allowlist.
+
+    Unlike edge pins, a retired ``Document`` label is NOT a legacy alias here:
+    it is refused for state ops and falls back to id-wide delete, matching
+    ``_canonical_entity_label`` in the projection fold.
+    """
+    raw = ev_obj.get(primary)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = ev_obj.get(alt)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None, False
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if cleaned in ALLOWED_EDGE_LABELS:
+            return cleaned, False
+    return None, True
+
+
 def _moved_rels() -> frozenset[str]:
     """Every edge type a supersede MOVES live (2a direct + 2b structural)."""
     from .projection import _supersede_moved_rels
@@ -780,7 +799,7 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
         if ev.get("op") == "delete":
             if ev.get("cache_tier") == "record_only":
                 return
-            pinned, inv = _read_label(ev, "label", "entity_label")
+            pinned, inv = _read_canonical_label(ev, "label", "entity_label")
             branches = allowed if inv else (
                 (pinned,) if pinned is not None else allowed
             )
@@ -802,7 +821,7 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
             for tkey in drop:
                 state._rem_live(tkey)
         elif isinstance(ev.get("state"), dict):
-            pinned, inv = _read_label(ev, "label", "entity_label")
+            pinned, inv = _read_canonical_label(ev, "label", "entity_label")
             if inv:
                 return
             st = ev["state"]
@@ -863,8 +882,24 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
         if not isinstance(pid, str) or not pid:
             return state
         base = {k: v for k, v in pt.items() if k != "operator"}
-        merged = state._merge_node(pid, "Point", base, reset_terminal=True, birth_seq=seq)
-        state.supersede_last.pop(pid, None)
+        _is_new_incarnation = etype in ("PointAdded", "OperatorAdded")
+        _birth = seq if (
+            _is_new_incarnation or ("Point", pid) not in state.typed_nodes
+        ) else None
+        if not _is_new_incarnation:
+            # #6239: a promotion is a same-node draft->live snapshot; over a
+            # status it could not have overwritten live (a supersede is
+            # terminal) the status column is a no-op.
+            from .projection.entities import promote_status_applies
+
+            _prior_status = state.typed_nodes.get(("Point", pid), {}).get("status")
+            if not promote_status_applies(_prior_status):
+                base.pop("status", None)
+        merged = state._merge_node(
+            pid, "Point", base,
+            reset_terminal=_is_new_incarnation, birth_seq=_birth)
+        if _is_new_incarnation:
+            state.supersede_last.pop(pid, None)
         op_desc = pt.get("operator") if isinstance(pt.get("operator"), dict) else None
         if op_desc:
             op_type = op_desc.get("op_type") or "IMPL"
@@ -990,10 +1025,10 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
         if isinstance(nid, str) and nid:
             if ev.get("op") == "delete":
                 if ev.get("cache_tier") != "record_only":
-                    _del_lbl, _del_inv = _read_label(ev, "label", "entity_label")
+                    _del_lbl, _del_inv = _read_canonical_label(ev, "label", "entity_label")
                     state._drop_node(nid, pinned_label=_del_lbl, cur_seq=seq)
             elif isinstance(ev.get("state"), dict):
-                upd_lbl, _upd_inv = _read_label(ev, "label", "entity_label")
+                upd_lbl, _upd_inv = _read_canonical_label(ev, "label", "entity_label")
                 _state = ev["state"]
                 if upd_lbl is not None:
                     state._update_typed_node(

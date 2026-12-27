@@ -243,3 +243,34 @@ def test_dead_window_edge_does_not_attach_to_later_incarnation():
     assert ("ownedBy", "p", "b") not in edges
     assert all(op.kind != "create" or op.payload["rel"] != "ownedBy"
                for op in state.direct_edge_ops)
+
+
+def test_promotion_is_not_a_recreate_boundary():
+    events = [
+        _pt("a"), _pt("b"), _pt("c"),
+        {"type": "DirectEdgeCreated", "src": "a", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "IMPL"},
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+        {"type": "DirectEdgeRepoint", "src": "c", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "IMPL"},
+        {"type": "PointPromoted",
+         "point": {"id": "a", "content": "a", "pointKind": "statement",
+                   "status": "live"}},
+    ]
+    state = fold_events(events)
+    assert state.point_succ == {"a": "c"}
+    assert state.typed_nodes[("Point", "a")].get("status") == "superseded"
+    edges = {(e["rel"], e["src"], e["tgt"]) for e in state.edges.values()}
+    assert ("IMPL", "c", "b") in edges
+    assert ("IMPL", "a", "b") not in edges
+
+
+def test_document_entity_mutation_label_is_not_legacy_for_state_ops():
+    state = fold_events([
+        _pt("p"),
+        {"type": "EntityMutated", "op": "revise", "label": "Document",
+         "id": "p", "state": {"content": "new"}},
+    ])
+    assert state.typed_nodes[("Point", "p")]["content"] == "p"
