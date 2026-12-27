@@ -1,5 +1,10 @@
 """#10084 — the `graph` description states the argument is OPTIONAL, with no omit imperative.
 
+#17513: the detailed operational rules now live once in
+`mcp_server._MCP_INSTRUCTIONS` (the per-session `initialize.instructions`);
+`GRAPH_ARGUMENT_DESCRIPTION` keeps a compact <= 180-char self-sufficient guard
+for hosts that ignore instructions, and the total `tools/list` payload is pinned.
+
 The measurement behind this file: on the ChatGPT venue a `tortoise_create_point`
 carrying a `graph` argument is refused client-side —
 
@@ -167,10 +172,13 @@ def test_the_total_tools_list_schema_payload_stays_small():
         f"tools/list payload is ~{(len(payload) + 3) // 4} tokens (ceiling 14,000)")
     advertised = _advertised()
     graph_bytes = sum(
-        len(json.dumps(props["graph"]["description"], ensure_ascii=False))
+        len(json.dumps((props.get("properties") or {})["graph"]["description"],
+                       ensure_ascii=False))
         for name, props in advertised.items()
-        if name not in GRAPH_ARGUMENT_EXCLUDED and "graph" in props
+        if name not in GRAPH_ARGUMENT_EXCLUDED
+        and "graph" in (props.get("properties") or {})
     )
+    assert graph_bytes > 0, "the per-tool `graph` description scan found nothing"
     assert graph_bytes <= 5_000, (
         f"the copied `graph` descriptions total {graph_bytes} bytes (ceiling 5,000)")
 

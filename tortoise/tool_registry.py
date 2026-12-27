@@ -2391,63 +2391,24 @@ GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET: frozenset[str] = frozenset({
     "tortoise_onboarding_github_index",
 })
 
-#: ⛔ The OPENING of this description is load-bearing, not prose (#10084). A model
-#: shapes the call payload FROM this text, and a host may refuse a WRITE payload
-#: that carries a routing argument: measured on the ChatGPT venue, a
-#: `tortoise_create_point` carrying `graph` was blocked client-side while the same
-#: call without it succeeded — and the blocked no-op form `graph="default"` is
-#: the one this text used to bless as an equivalent alternative. The block is
-#: value-independent (a non-existent graph id was refused the same way), so the
-#: text does NOT promise that a non-redundant argument is safe.
+#: `graph` per-tool description (#9340, #10084, #17513).
 #:
-#: ⛔ The description states that `graph` is OPTIONAL — the FACT #9340 decided —
-#: and states what omission means. It does not INSTRUCT omission as the form to
-#: send (#10084 decision card, comment 6576482268 / `NOT-A-DECISION(10504, re-brief to the
-#: optional-graph form)`): `tortoise_list_graphs()` returns flat names with no
-#: `is_default`, so in a workspace with two or more graphs an "omit it" rule makes
-#: the model GUESS, and the guess that rule rewards lands the write on the
-#: default graph. The redundant no-op form `graph="default"` is still described
-#: as what it is — the same target as omitting it — as a FACT, never as
-#: permission to drop the argument.
-#:
-#: ⛔ The SEND rule is TARGET-based, never ask-based, and carries its anti-bypass
-#: clause on purpose: "omit unless the user asked" would let a target established
-#: by a system prompt or an earlier turn be omitted, and teaching that a host
-#: refuses routing arguments invites the obvious retry — drop `graph` after a
-#: block — which lands the write on the DEFAULT graph. That is the silent
-#: wrong-graph write #9340 names as this feature's most likely failure.
-#:
-#: Two qualifications the wording must keep, both measured against the code (a
-#: #10084 review round found the first draft without them):
-#:   * OMISSION is only "the default" for an UNBOUND credential —
-#:     `mcp_auth._get_org_sdk` opens a graph-bound key's OWN graph on the
-#:     `mcp_auth.py::plan_graph_target(None) -> None` path, so an unqualified
-#:     "omission targets the default" would tell a bound key's caller to omit
-#:     its way into the WRONG graph.
-#:   * The host observation is VALUE-INDEPENDENT and names its object — "a host
-#:     may refuse a write that carries `graph`, whatever its value" — never
-#:     "hosts refuse a routing argument", which the nearest-noun reading turns
-#:     into the very drop-the-argument bypass the next sentence forbids.
-#:   * The anti-bypass clause needs a STOP: a resend after a refusal is right
-#:     (the venue's filter is intermittent), an unbounded loop is not, and the
-#:     only acceptable exit is telling the user — never a retry with the
-#:     argument dropped.
-#:
-#: What may change here is what the model is TOLD TO SEND, never what the surface
-#: ACCEPTS: `graph` is still advertised and honoured everywhere it was
-#: (`tests/test_10084_graph_argument_omit_first.py`).
-#:
-#: ⛔ BUDGETED, because this string is served ONCE PER ADVERTISING TOOL — the
-#: parameter schema is copied onto every non-excluded tool, so every character
-#: here costs `N_tools x len` in the payload a client sends (and, on the venue
-#: #10084 is about, in the payload that was being refused). The rationale and
-#: the detailed `graph` rules live once in `mcp_server._MCP_INSTRUCTIONS` (the
-#: server `instructions` field, sent once per session) instead of here; what
-#: stays is the compact, self-sufficient guard that must reach the model even
-#: on a host that ignores or truncates `initialize.instructions` (#17513).
+#: ⛔ COMPACT + SELF-SUFFICIENT: this string is copied onto EVERY advertising
+#: tool's input schema, so its length is paid N_tools times in every client
+#: payload (and on the venue #10084 is about, in the payload being refused).
+#: The detailed operational rules and rationale live ONCE in
+#: `mcp_server._MCP_INSTRUCTIONS` (the per-session `initialize.instructions`);
+#: what stays here is the guard a model needs even on a host that ignores or
+#: discards `initialize.instructions`:
+#:   * `graph` is OPTIONAL, and omission means the workspace default (or the
+#:     credential's own bound graph) — never an omit imperative (#10504).
+#:   * an explicit `graph="default"` is the same target as omitting it.
+#:   * the SEND rule is TARGET-based, with the anti-bypass clause: never drop a
+#:     non-default `graph` to get a write through after a host refusal.
+#: What may change here is what the model is TOLD TO SEND, never what the
+#: surface ACCEPTS: `graph` is advertised and honoured everywhere it was.
 #: `tests/test_10084_graph_argument_omit_first.py` pins the 180-character
-#: ceiling so the rules cannot drift back in one well-meaning paragraph at a
-#: time.
+#: ceiling so the rules cannot drift back one paragraph at a time.
 GRAPH_ARGUMENT_DESCRIPTION = (
     "Optional `graph`: omit for default or credential-bound graph; pass "
     "id/namespace/unique name for another hosted graph. Never drop a "

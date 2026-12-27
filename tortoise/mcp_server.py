@@ -3115,7 +3115,7 @@ def _graph_disclosure(graph_ref: str | None,
     reachable rows to confirm the bound graph IS the default (#16890), which
     `_resolve_graph_argument` offloads and bounds — so it still resolves to
     exactly what omission resolves to, and the sibling sentence in
-    `GRAPH_ARGUMENT_DESCRIPTION` says so ("An explicit `graph=\"default\"`
+    `_MCP_INSTRUCTIONS` says so ("An explicit `graph=\"default\"`
     targets the same graph as omitting it"). Echoing the caller's spelling as the
     TARGET would name a graph id that does not exist on the no-workspace lanes
     (where `_get_org_sdk` opens `namespace='selfhost'` / the URI's graph) and
