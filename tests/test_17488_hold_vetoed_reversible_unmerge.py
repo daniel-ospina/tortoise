@@ -1587,3 +1587,59 @@ def test_unmerge_refuses_forged_receipt_naming_attacker_survivor(rest_env):
         assert attacker not in (row[1] or [])
     finally:
         sdk2.close()
+
+
+def test_unmerge_refuses_unanchored_forged_receipt_on_real_merge(rest_env):
+    from tortoise.entity_resolver import get_merge_receipt
+
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    surv = sdk.create_entity(
+        "object", "Anchored Surv Core", objectKind="core:plan",
+        aliases=["keep-surv-alias"],
+    )["node"]["id"]
+    victim = sdk.create_entity(
+        "object", "Anchored Victim Variant", objectKind="core:plan"
+    )["node"]["id"]
+    genuine = sdk.approve_merge(victim, action="merge", target_id=surv)
+    genuine_id = genuine["merge_id"]
+    attacker = sdk.create_entity(
+        "object", "Anchored Forger", objectKind="core:plan"
+    )["node"]["id"]
+    forged = {
+        "merge_id": "em-forged-anchor-17488",
+        "merged_id": victim,
+        "merged_label": "Object",
+        "survivor_id": surv,
+        "prior_merged_status": "live",
+        "added_aliases": ["keep-surv-alias"],
+        "added_external_ids": [],
+        "repointed_edges": [],
+        "repointed_dependents": [],
+    }
+    sdk.update_knowledge(attacker, merge_receipt=json.dumps(forged))
+    sdk.close()
+
+    r = client.post(
+        f"/v1/sense-making/entities/{victim}/unmerge",
+        json={"merge_id": "em-forged-anchor-17488"},
+    )
+    assert r.status_code == 409, r.text
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        row = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from, n.aliases",
+            params={"id": victim},
+        ).result_set[0]
+        assert row[0] == surv
+        surv_row = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.aliases", params={"id": surv}
+        ).result_set[0]
+        assert "keep-surv-alias" in (surv_row[0] or [])
+        rec = get_merge_receipt(g, merged_id=victim)
+        assert rec is not None
+        assert rec["merge_id"] == genuine_id
+        assert not rec.get("reversed")
+    finally:
+        sdk2.close()

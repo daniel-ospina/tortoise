@@ -1587,6 +1587,45 @@ def _repoint_entity_edges(
     return moved
 
 
+def merge_receipt_is_anchored(graph, receipt: dict) -> bool:
+    """True when ``receipt`` is recorded on the merged node or survivor history.
+
+    A ``merge_receipt`` is an ordinary writable property; a receipt found by a
+    graph-wide ``merge_id`` scan is only trustworthy when the merged entity's
+    own receipt or the survivor's merge_history carries the same merge_id and
+    merged_id (#17488).
+    """
+    rec_merge_id = str(receipt.get("merge_id") or "")
+    rec_merged_id = str(receipt.get("merged_id") or "")
+    rec_survivor_id = str(receipt.get("survivor_id") or "")
+    if not rec_merge_id or not rec_merged_id:
+        return False
+    row = _identity_row(
+        graph, rec_merged_id, "m",
+        "RETURN m.merge_receipt, m.resolved_from")
+    if row is None:
+        return False
+    own = _decode_merge_receipt(row[0])
+    if (own is not None
+            and str(own.get("merge_id")) == rec_merge_id
+            and str(own.get("merged_id")) == rec_merged_id):
+        return True
+    actual_survivor = str(row[1] or "")
+    if actual_survivor and rec_survivor_id and actual_survivor != rec_survivor_id:
+        return False
+    for sid in {actual_survivor, rec_survivor_id}:
+        if not sid:
+            continue
+        s_row = _identity_row(graph, sid, "s", "RETURN s.merge_history")
+        if s_row is None:
+            continue
+        for item in _decode_merge_history(s_row[0]):
+            if (str(item.get("merge_id")) == rec_merge_id
+                    and str(item.get("merged_id")) == rec_merged_id):
+                return True
+    return False
+
+
 def get_merge_receipt(
     graph,
     *,
@@ -1991,6 +2030,12 @@ def reverse_entity_merge(
         raise ValueError(
             f"Merge receipt {rec_merge_id!r} belongs to merged entity "
             f"{rec_merged_id!r}, not {merged_id!r} — refusing to reverse"
+        )
+    if not merge_receipt_is_anchored(graph, receipt):
+        raise ValueError(
+            f"Merge receipt {rec_merge_id!r} is not recorded on merged entity "
+            f"{rec_merged_id!r} or the survivor's merge_history — refusing "
+            "to reverse unanchored receipt"
         )
 
     if receipt.get("reversed") is True:
