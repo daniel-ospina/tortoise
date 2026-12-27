@@ -21,19 +21,33 @@
 --   (and restore session_key_mint from 20261001000002)
 -- ============================================================================
 
-ALTER TABLE public.api_keys
-    ADD COLUMN IF NOT EXISTS owner_user_id text;
+DO $$
+BEGIN
+    -- Bind the one-time legacy bootstrap backfill to FIRST creation of the
+    -- column so replaying this migration against an already-migrated database
+    -- never overwrites an explicitly org-owned (owner_user_id IS NULL) row.
+    IF NOT EXISTS (
+        SELECT 1
+          FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'api_keys'
+           AND column_name = 'owner_user_id'
+    ) THEN
+        ALTER TABLE public.api_keys
+            ADD COLUMN owner_user_id text;
+
+        UPDATE public.api_keys
+           SET owner_user_id = created_by
+         WHERE created_via = 'bootstrap'
+           AND owner_user_id IS NULL
+           AND created_by IS NOT NULL
+           AND created_by <> ''
+           AND created_by <> 'api';
+    END IF;
+END $$;
 
 COMMENT ON COLUMN public.api_keys.owner_user_id IS
     'Key holder user_id (#8692), distinct from created_by (minter). NULL = org-owned/shared (admin-managed only).';
-
-UPDATE public.api_keys
-   SET owner_user_id = created_by
- WHERE created_via = 'bootstrap'
-   AND owner_user_id IS NULL
-   AND created_by IS NOT NULL
-   AND created_by <> ''
-   AND created_by <> 'api';
 
 CREATE INDEX IF NOT EXISTS idx_api_keys_org_owner_user_id
     ON public.api_keys (org_id, owner_user_id)

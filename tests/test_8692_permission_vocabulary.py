@@ -531,6 +531,46 @@ def _assert_session_key_operations_per_backend(
         f"observed={rep_observed}, declared={{{rep_perm}}}"
     )
 
+    # Also verify each backend's `if replace_key_id is not None:` block routes
+    # exclusively through `_resolve_replace_target` with zero extra inline gates.
+    for backend_fn in ("session_key", "_session_key_supabase"):
+        fn_node = func_nodes[backend_fn]
+        replace_blocks = 0
+        for node in ast.walk(fn_node):
+            if not isinstance(node, ast.If):
+                continue
+            test = node.test
+            if (
+                isinstance(test, ast.Compare)
+                and isinstance(test.left, ast.Name)
+                and test.left.id == "replace_key_id"
+                and len(test.ops) == 1
+                and isinstance(test.ops[0], ast.IsNot)
+                and len(test.comparators) == 1
+                and isinstance(test.comparators[0], ast.Constant)
+                and test.comparators[0].value is None
+            ):
+                replace_blocks += 1
+                calls_resolver = any(
+                    isinstance(c, ast.Call)
+                    and isinstance(c.func, ast.Name)
+                    and c.func.id == "_resolve_replace_target"
+                    for stmt in node.body
+                    for c in ast.walk(stmt)
+                )
+                assert calls_resolver, (
+                    f"{backend_fn} replace_key_id branch must call _resolve_replace_target"
+                )
+                extra_perms = _extract_permissions_in_stmts(node.body)
+                assert extra_perms <= {rep_perm}, (
+                    f"{backend_fn} replace_key_id branch extra permission drift: "
+                    f"observed={extra_perms}, declared={{{rep_perm}}}"
+                )
+        assert replace_blocks == 1, (
+            f"{backend_fn} expected 1 `if replace_key_id is not None:` branch, "
+            f"found {replace_blocks}"
+        )
+
 
 def _assert_no_raw_role_comparisons(
     tree: ast.Module,
@@ -765,14 +805,52 @@ def test_ast_validator_rejects_swapped_operation_or_backend_drift():
     with pytest.raises(AssertionError, match="session_key bootstrap branch permission drift"):
         _assert_surface_table_matches_hosted_api(SURFACE_PERMISSIONS, source=mutated_src)
 
+    # 3. Adding an extra owner/admin gate or bypassing _resolve_replace_target in
+    #    ONLY ONE backend's replace_key_id branch must fail.
+    mutated_reg_replace = original.replace(
+        "    if replace_key_id is not None:\n"
+        "        replace_target = await _resolve_replace_target(tid, replace_key_id, user_id)",
+        "    if replace_key_id is not None:\n"
+        "        await _require_owner_admin(user_id, tid, permission=Permission.KEYS_RECOVER_ANY)\n"
+        "        replace_target = await _resolve_replace_target(tid, replace_key_id, user_id)",
+        1,
+    )
+    assert mutated_reg_replace != original
+    with pytest.raises(AssertionError, match="replace_key_id branch extra permission drift"):
+        _assert_surface_table_matches_hosted_api(SURFACE_PERMISSIONS, source=mutated_reg_replace)
+
+    mutated_sb_replace = original.replace(
+        "    if replace_key_id is not None:\n"
+        "        replace_target = await _resolve_replace_target(tid, replace_key_id, user_id)",
+        "    if replace_key_id is not None:\n"
+        "        replace_target = None",
+        1,
+    )
+    assert mutated_sb_replace != original
+    with pytest.raises(AssertionError, match="replace_key_id branch must call _resolve_replace_target"):
+        _assert_surface_table_matches_hosted_api(SURFACE_PERMISSIONS, source=mutated_sb_replace)
+
 
 def test_migration_20261227010000_owner_user_id_contract():
     sql = MIGRATION_PATH.read_text(encoding="utf-8")
-    assert "ADD COLUMN IF NOT EXISTS owner_user_id text" in sql
-    assert "UPDATE public.api_keys" in sql
-    assert "SET owner_user_id = created_by" in sql
-    assert "created_via = 'bootstrap'" in sql
-    assert "created_by <> 'api'" in sql
+    guard_match = re.search(
+        r"IF NOT EXISTS\s*\(.*?information_schema\.columns.*?column_name\s*=\s*'owner_user_id'.*?\)\s*THEN(.*?)END IF;",
+        sql,
+        re.DOTALL | re.IGNORECASE,
+    )
+    assert guard_match is not None, (
+        "owner_user_id ADD COLUMN and legacy backfill must be gated on first creation "
+        "so migration replay cannot overwrite explicit SQL NULL holders"
+    )
+    guarded_block = guard_match.group(1)
+    assert "ADD COLUMN owner_user_id text" in guarded_block
+    assert "UPDATE public.api_keys" in guarded_block
+    assert "SET owner_user_id = created_by" in guarded_block
+    assert "created_via = 'bootstrap'" in guarded_block
+    assert "created_by <> 'api'" in guarded_block
+    # Ensure no unguarded backfill UPDATE exists outside the first-creation block.
+    outside_guard = sql[:guard_match.start()] + sql[guard_match.end():]
+    assert "SET owner_user_id = created_by" not in outside_guard
     assert "idx_api_keys_org_owner_user_id" in sql
     assert "CREATE OR REPLACE FUNCTION public.session_key_mint(" in sql
     assert "CASE WHEN p_purpose = 'bootstrap' THEN p_user_id ELSE NULL END" in sql
