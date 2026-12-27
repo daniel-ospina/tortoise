@@ -22380,6 +22380,19 @@ class FalkorProjection(
                         f"WHERE ID(a) = $aid AND ID(b) = $bid SET r += $attrs",
                         params={"aid": gids["src"], "bid": gids["tgt"], "attrs": attrs},
                     )
+                _sv = ev.get("source_version")
+                if isinstance(_sv, str) and _sv.strip():
+                    # #17511: the cold provenance carrier carries the record
+                    # column `source_version`; reapply it as the graph's
+                    # `sourceVersion` anchor (coalesce keeps an existing anchor,
+                    # matching the record route's ON CREATE rule).
+                    self.g.query(
+                        f"MATCH (a)-[r:{etype}]->(b) "
+                        "WHERE ID(a) = $aid AND ID(b) = $bid "
+                        "SET r.sourceVersion = coalesce(r.sourceVersion, $sv)",
+                        params={"aid": gids["src"], "bid": gids["tgt"],
+                                "sv": _sv},
+                    )
             if supersede_last:
                 def _op_would_collapse(
                         _op_id: str, _oid: str, _nid: str,

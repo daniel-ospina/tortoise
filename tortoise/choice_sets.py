@@ -568,6 +568,14 @@ def _jsonl_truth_snapshot(proj) -> dict | None:
     return provider()
 
 
+def _normalized_record_props(props: dict) -> dict:
+    from .skos_kind_resolver import normalize_kind_aliases
+
+    out = dict(props)
+    normalize_kind_aliases(out)
+    return out
+
+
 def _jsonl_nodes_for_ids(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
     """Resolve *ids* from the JSONL truth snapshot (#17511)."""
     from .live import EPISTEMIC_LABELS
@@ -593,6 +601,7 @@ def _jsonl_nodes_for_ids(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
         label = labels.get(key)
         if label not in EPISTEMIC_LABELS:
             continue
+        props = _normalized_record_props(props)
         canonical = str(props.get("id") or props.get("eventId") or key)
         node_aliases = [str(key), canonical, *alias_map.get(str(key), ())]
         if label == "Event":
@@ -625,6 +634,7 @@ def _jsonl_name_holders(proj, value: str) -> dict[str, NodeInfo]:
         label = labels.get(key)
         if label not in EPISTEMIC_LABELS:
             continue
+        props = _normalized_record_props(props)
         if not any(
             isinstance(props.get(field), str)
             and props[field].lower() == needle
@@ -648,6 +658,7 @@ def _jsonl_anchors(proj, kind: str) -> list[tuple[str, dict]]:
     for key, props in nodes.items():
         if not isinstance(props, dict) or labels.get(key) != "Subject":
             continue
+        props = _normalized_record_props(props)
         subject_kind = props.get("subjectKind")
         if not (isinstance(subject_kind, str)
                 and needle in subject_kind.lower()):
@@ -1646,27 +1657,67 @@ def _resolvable(proj, states: Iterable[SetState]) -> list[SetState]:
     return [s for s in candidates if s.source in edges]
 
 
+def _rollback_member_edges(sdk, proj, source: str, members: list[str]) -> None:
+    """Best-effort undo of carrier edges written before a later member failed."""
+    for member in members:
+        src_node = read_nodes(proj, [source]).get(source)
+        tgt_node = read_nodes(proj, [member]).get(member)
+        src_label = (src_node.labels[0]
+                     if src_node and src_node.labels else None)
+        tgt_label = (tgt_node.labels[0]
+                     if tgt_node and tgt_node.labels else None)
+        with contextlib.suppress(Exception):
+            sdk._emit_event(
+                "DirectEdgeDeleted",
+                id=f"{source}->{member}:hasMember",
+                src=source, tgt=member, edge_type="hasMember",
+                source_label=src_label, target_label=tgt_label,
+                write_sink=[],
+            )
+        with contextlib.suppress(Exception):
+            if src_label and tgt_label:
+                proj.g.query(
+                    f"MATCH (a:{src_label} {{id:$s}})-[r:hasMember]->"
+                    f"(b:{tgt_label} {{id:$t}}) DELETE r",
+                    params={"s": source, "t": member},
+                )
+            else:
+                proj.g.query(
+                    "MATCH (a)-[r:hasMember]->(b) "
+                    "WHERE a.id = $s AND b.id = $t DELETE r",
+                    params={"s": source, "t": member},
+                )
+
+
 def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
                         readd: set[str] | frozenset[str] = frozenset()) -> None:
     """Write the bare ``hasMember`` carrier edges before any journal records."""
-    for member in members:
-        was_live = member in state.live
-        if was_live and member not in readd:
-            continue
-        if not was_live:
-            _created = proj.create_edge(state.source, member, "hasMember")
-            if not _created:
-                # #17511: an evicted/cold endpoint makes the cache MERGE miss;
-                # fall through to the SDK's record-first structural-edge path
-                # so the carrier edge and its DirectEdgeCreated still land.
-                _fallback = getattr(sdk, "_create_structural_edge_with_denial", None)
-                if callable(_fallback):
-                    _created = bool(
-                        _fallback(state.source, member, "hasMember"))
-            if not _created:
-                raise RuntimeError(
-                    f"hasMember edge {state.source}->{member} did not land "
-                    "in the cache or the truth store")
+    written: list[str] = []
+    try:
+        for member in members:
+            was_live = member in state.live
+            if was_live and member not in readd:
+                continue
+            if not was_live:
+                _created = proj.create_edge(state.source, member, "hasMember")
+                if not _created:
+                    # #17511: an evicted/cold endpoint makes the cache MERGE miss;
+                    # fall through to the SDK's record-first structural-edge path
+                    # so the carrier edge and its DirectEdgeCreated still land.
+                    _fallback = getattr(
+                        sdk, "_create_structural_edge_with_denial", None)
+                    if callable(_fallback):
+                        _created = bool(
+                            _fallback(state.source, member, "hasMember"))
+                if not _created:
+                    raise RuntimeError(
+                        f"hasMember edge {state.source}->{member} did not land "
+                        "in the cache or the truth store")
+                written.append(member)
+    except BaseException:
+        if written:
+            _rollback_member_edges(sdk, proj, state.source, written)
+        raise
 
 
 def _write_membership(sdk, proj, state: SetState, members: list[str], *,

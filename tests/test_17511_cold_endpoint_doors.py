@@ -346,6 +346,33 @@ def test_cold_provenance_references_records_direct_edge(
         entity_label="Object")
     assert len(_journal_events(sdk)) == before
 
+    # Derivation link: the cold record carrier carries source_version and a
+    # journal rebuild re-applies it as the edge's sourceVersion anchor.
+    evt = sdk._create_event("cold referenced event", "meeting")["id"]
+    pg_nodes[("Event", evt)] = {
+        "id": evt, "eventId": evt, "eventKind": "meeting",
+        "name": "cold referenced event",
+    }
+    pg_nodes[("Source", src_id)]["contentHash"] = "h-cold-17511"
+    _evict_from_falkor(sdk, [evt])
+    sdk.link_entities(
+        "references", src_url, evt, entity_label="Event")
+    derived = [
+        e for e in _journal_events(sdk)
+        if e.get("type") == "DirectEdgeCreated"
+        and e.get("edge_type") == "references"
+        and e.get("tgt") == evt
+    ]
+    assert derived and derived[-1].get("source_version") == "h-cold-17511", derived
+    sdk._get_proj().rebuild_all(
+        os.path.dirname(sdk._event_log_path), confirm_destructive=True)
+    rows = sdk._get_proj().g.query(
+        "MATCH (s:Source)-[r:references]->(e:Event {id:$id}) "
+        "RETURN r.sourceVersion",
+        params={"id": evt},
+    ).result_set
+    assert rows and rows[0][0] == "h-cold-17511", rows
+
 
 # ── 3. Choice sets on cold endpoints via the record fallback ───────────────
 
@@ -509,6 +536,29 @@ def test_cold_choice_set_jsonl_fallback(journal_sdk):
     assert added.get("set_id") == set_id
     assert "source unresolved" not in added.get("receipt", "")
 
+    # Snake-case kind props in the journal must still drive grammar checks.
+    market = sdk.create_entity(
+        "object", "JSONL Market", object_kind="market",
+    )["node"]["id"]
+    _evict_from_falkor(sdk, [market])
+    charged = sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive",
+        source="JSONL Market", members=[opt_c],
+    )
+    assert not charged["ok"], charged
+    assert "market source charged" in charged.get("receipt", "")
+
+    # A snake-case organisation anchor still resolves when cold.
+    anchor = sdk.create_entity(
+        "subject", "JSONL Anchor", subject_kind="organization",
+    )["node"]["id"]
+    _evict_from_falkor(sdk, [anchor])
+    anchor_set = sdk._choice_set_write(
+        operation="add", word="hasMember",
+        members=["JSONL Option C"],
+    )
+    assert anchor_set["ok"], anchor_set
+
 
 def test_cold_membership_edge_failure_emits_no_journal(
     journal_sdk, monkeypatch,
@@ -561,6 +611,80 @@ def test_cold_membership_edge_failure_emits_no_journal(
     new_types = [e.get("type") for e in _journal_events(sdk)[before:]]
     assert "SetCreated" not in new_types, new_types
     assert "MemberAdded" not in new_types, new_types
+
+
+def test_partial_member_edges_roll_back_before_journal(
+    journal_sdk, monkeypatch,
+):
+    """A failure on a later member edge removes earlier carriers too."""
+    sdk = journal_sdk
+    decision = sdk._create_event("cold partial decision", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "Partial A", objectKind="core:concept", status="draft",
+    )["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "Partial B", objectKind="core:concept", status="draft",
+    )["node"]["id"]
+    pg_nodes = {
+        ("Event", decision): {
+            "id": decision, "eventId": decision, "eventKind": "decision",
+            "name": "cold partial decision",
+        },
+        ("Object", opt_a): {
+            "id": opt_a, "name": "Partial A",
+            "objectKind": "core:concept", "status": "draft",
+        },
+        ("Object", opt_b): {
+            "id": opt_b, "name": "Partial B",
+            "objectKind": "core:concept", "status": "draft",
+        },
+    }
+
+    @contextlib.contextmanager
+    def _fake_choice_scope(_proj):
+        yield (_FakeConn(pg_nodes), "org-1", "graph-1")
+
+    monkeypatch.setattr(
+        choice_sets, "_pg_record_scope_for_proj", _fake_choice_scope)
+
+    def _fake_read_nodes_batch(conn, *, org_id, graph_id, label, keys, **kw):
+        return {
+            key: dict(props)
+            for (lbl, key), props in pg_nodes.items()
+            if lbl == label and key in set(keys)
+        }
+
+    monkeypatch.setattr(
+        record_serve, "read_nodes_batch", _fake_read_nodes_batch)
+    _evict_from_falkor(sdk, [decision])
+    real_fallback = sdk._create_structural_edge_with_denial
+    calls = 0
+
+    def _flaky_fallback(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return False
+        return real_fallback(*args, **kwargs)
+
+    monkeypatch.setattr(
+        sdk, "_create_structural_edge_with_denial", _flaky_fallback)
+    before = len(_journal_events(sdk))
+    with pytest.raises(RuntimeError, match="did not land"):
+        sdk._choice_set_write(
+            operation="add", word="mutuallyExclusive",
+            source=decision, members=[opt_a, opt_b],
+        )
+    new_events = _journal_events(sdk)[before:]
+    new_types = [e.get("type") for e in new_events]
+    assert "SetCreated" not in new_types, new_types
+    assert "MemberAdded" not in new_types, new_types
+    assert any(
+        e.get("type") == "DirectEdgeDeleted"
+        and e.get("edge_type") == "hasMember"
+        and e.get("src") == decision and e.get("tgt") == opt_a
+        for e in new_events
+    ), new_events
 
 
 # ── Real Postgres record integration leg ───────────────────────────────────
