@@ -8,7 +8,7 @@ import {
   RESUME_STEP_CONNECT, RESUME_STEP_DATA_SOURCES, RESUME_STEP_DONE,
 } from './wizardResume.js'
 import { setupGuide } from './setupGuide.js'
-import { WIZARD_STEPS } from './wizardFlow.js'
+import { WIZARD_STEPS, attributionEligible, attributionAwaitingStatus } from './wizardFlow.js'
 
 // A FLOW projection as GET /v1/onboarding/state serves it (jsonb operational
 // keys omitted where they are irrelevant to the FLOW derivation).
@@ -353,6 +353,40 @@ test('#4628 wiring: main.jsx derives the graph fact once and hands it to the doo
   // …and the door is told it
   assert.match(src, /resumeStep\(onboarding, \{ hasOrg: welcomeHasOrg, graphMissing: overviewGraphMissing \}\)/,
     'the resume door must receive the graph fact')
+})
+
+test('#17566 D8: the attribution screen is not a sixth step — indices 0–4 and the fork door stay intact', () => {
+  // The pre-fork D8 screen keeps the five human steps untouched: its Continue or
+  // recorded skip returns to the fork index (1), and an already answered/skipped
+  // org resumes at the same fork door as any unanswered-fork org.
+  assert.equal(WIZARD_STEPS.length, 5)
+  assert.equal(RESUME_STEP_FORK, 1)
+  assert.equal(resumeStep(active(), { hasOrg: true }), RESUME_STEP_FORK)
+  // pending D8 is eligible at the fork index; an answered/skipped org is NOT
+  // shown D8 again and its resume step is still the fork index
+  assert.equal(attributionEligible({
+    hasOrg: true, orgId: 'o1', statusOrgId: 'o1', status: 'pending',
+    step: RESUME_STEP_FORK, completed: false, oauthReturn: false,
+  }), true)
+  for (const status of ['answered', 'skipped']) {
+    assert.equal(attributionEligible({
+      hasOrg: true, orgId: 'o1', statusOrgId: 'o1', status,
+      step: RESUME_STEP_FORK, completed: false, oauthReturn: false,
+    }), false)
+    assert.equal(attributionAwaitingStatus({
+      hasOrg: true, orgId: 'o1', statusOrgId: 'o1', status,
+      step: RESUME_STEP_FORK, completed: false, oauthReturn: false,
+    }), false)
+    assert.equal(resumeStep(active(), { hasOrg: true }), RESUME_STEP_FORK)
+  }
+  // every state still derives a real step in 0..4 after the helper exists
+  for (const s of [null, active(), active({ fork: 'self' }), active({ status: 'complete' })]) {
+    for (const hasOrg of [true, false]) {
+      const step = resumeStep(s, { hasOrg })
+      assert.ok(Number.isInteger(step) && step >= 0 && step < WIZARD_STEPS.length,
+        `resume step must stay within 0..4 (got ${step})`)
+    }
+  }
 })
 
 test('#16013 wiring: Step 4 Continue persists data_sources_reviewed via PATCH /v1/onboarding/state', async () => {

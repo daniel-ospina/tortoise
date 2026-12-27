@@ -437,6 +437,15 @@ routes:
     path: /v1/objects/{entity_id}
     class: tenant
   - method: GET
+    path: /v1/onboarding/attribution
+    class: tenant
+  - method: POST
+    path: /v1/onboarding/attribution
+    class: tenant
+  - method: POST
+    path: /v1/onboarding/attribution/shown
+    class: tenant
+  - method: GET
     path: /v1/onboarding/github/branches
     class: tenant
   - method: GET

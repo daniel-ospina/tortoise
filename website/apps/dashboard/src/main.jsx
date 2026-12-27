@@ -46,6 +46,7 @@ import { HARNESS_POLL, makeBoundedPoller } from './wizardPoll.js'
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
 import { useNavOverflowFade } from './navOverflowFade.js'
 import { OrganizationLoading } from './OrganizationLoading.jsx'
+import { WizardAttribution } from './WizardAttribution.jsx'
 import { startOnboardingWebsite, useOnboardingWebsite } from './onboardingWebsite.js'
 import { validateWebsiteSeedInput } from './websiteSeed.js'
 import { FirstActions } from './FirstActions.jsx'
@@ -91,7 +92,7 @@ import { MemberEmptyStateKeyNote, OwnerEmptyStateKeyNote, ownerCardProps, keyTab
   GRAPH_MISSING_BUILD_LEAD_IN, GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
 // #1997 (W1): the human onboarding steps — pure structure + copy + fork
 // options + org-name validation, node --test unit-tested (wizardFlow.test.js).
-import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, normalizeOrgName, orgNameCollisionPrefix, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkAnswerChangeable } from './wizardFlow.js'
+import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, normalizeOrgName, orgNameCollisionPrefix, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkAnswerChangeable, attributionEligible, attributionAwaitingStatus } from './wizardFlow.js'
 // #3513 (epic #1714 R1): the integration tile inventory + the grid's pure
 // presentation rules (order, the coming-soon bound, state-bearing aria-labels,
 // the monogram fallback). node --test unit-tested (integrationsGrid.test.js).
@@ -2133,6 +2134,13 @@ function claimIntentInFlight() {
   )
   const [wizardDecideOption, setWizardDecideOption] = React.useState('product')
   const setWizardStep = React.useCallback((n) => { setWizardStepRaw(n); setWizardCopied((c) => (c === 'harness' ? '' : c)); setCopiedStep('') }, [])
+  // #17566 D8: server status for the selected org's attribution question
+  // ('' not loaded | loading | pending | answered | skipped | unavailable).
+  // The loaded org id is tracked alongside so a stale response from another
+  // org can never be used (discarded on switch).
+  const [wizardAttributionStatus, setWizardAttributionStatus] = React.useState('')
+  const [wizardAttributionOrgId, setWizardAttributionOrgId] = React.useState('')
+  const wizardAttributionSeqRef = React.useRef(0)
   // #14907: NO harness is pre-selected. This used to start as 'claude' (and
   // the mount effect below re-seated any other value on 'pi'), so the whole
   // connect page rendered at once — instructions for a harness the user had
@@ -3396,6 +3404,81 @@ function claimIntentInFlight() {
   React.useEffect(() => {
     setWizardLocalLanes({})
   }, [welcomeMode, authed, currentOrgId])
+
+  // #17566 D8 attribution gating: pending status for the selected org at the
+  // pre-fork point only. Never on later steps (2–4), OAuth returns or completed
+  // setups. While the selected org's status is loading, main holds the pre-fork
+  // area (no fork flash).
+  const wizardAttributionOauthReturn =
+    hostedOAuthReturnCtx?.surface === 'wizard' || Boolean(hostedConnectorReturn)
+  const wizardAttributionCompleted =
+    onboardingComplete === true || (onboarding && onboarding.status === 'complete')
+  const wizardAttributionStatusForOrg =
+    wizardAttributionOrgId && wizardAttributionOrgId === currentOrgId
+      ? wizardAttributionStatus
+      : ''
+  const wizardAttributionActive = attributionEligible({
+    hasOrg: welcomeHasOrg,
+    orgId: currentOrgId || '',
+    statusOrgId: wizardAttributionOrgId || '',
+    status: wizardAttributionStatusForOrg,
+    step: wizardStep,
+    completed: wizardAttributionCompleted,
+    oauthReturn: wizardAttributionOauthReturn,
+  })
+  const wizardAttributionWaiting = attributionAwaitingStatus({
+    hasOrg: welcomeHasOrg,
+    orgId: currentOrgId || '',
+    statusOrgId: wizardAttributionOrgId || '',
+    status: wizardAttributionStatusForOrg,
+    step: wizardStep,
+    completed: wizardAttributionCompleted,
+    oauthReturn: wizardAttributionOauthReturn,
+  })
+
+  React.useEffect(() => {
+    if (!(welcomeMode && authed)) return
+    if (!welcomeHasOrg || !currentOrgId) return
+    if (wizardAttributionCompleted || wizardAttributionOauthReturn) return
+    if (wizardStep !== 0 && wizardStep !== 1) return
+    const orgId = currentOrgId
+    if (wizardAttributionOrgId === orgId
+      && wizardAttributionStatus !== '' && wizardAttributionStatus !== 'loading') return
+    const seq = ++wizardAttributionSeqRef.current
+    setWizardAttributionOrgId(orgId)
+    setWizardAttributionStatus('loading')
+    api(`/v1/onboarding/attribution?org_id=${encodeURIComponent(orgId)}`, { useSession: true })
+      .then((res) => {
+        if (wizardAttributionSeqRef.current !== seq) return
+        if (orgIdRef.current !== orgId) return
+        const next = res && (res.status === 'pending' || res.status === 'answered' || res.status === 'skipped')
+          ? res.status
+          : 'unavailable'
+        setWizardAttributionOrgId(orgId)
+        setWizardAttributionStatus(next)
+      })
+      .catch(() => {
+        if (wizardAttributionSeqRef.current !== seq) return
+        if (orgIdRef.current !== orgId) return
+        setWizardAttributionOrgId(orgId)
+        setWizardAttributionStatus('unavailable')
+      })
+  }, [welcomeMode, authed, welcomeHasOrg, currentOrgId, wizardStep,
+      wizardAttributionCompleted, wizardAttributionOauthReturn,
+      wizardAttributionOrgId, wizardAttributionStatus])
+
+  // #17566: when the D8 screen completes (Continue or Skip for now) and the
+  // fork card takes over, move focus to it so the transition is announced.
+  const wizardAttributionWasActiveRef = React.useRef(false)
+  React.useEffect(() => {
+    const was = wizardAttributionWasActiveRef.current
+    wizardAttributionWasActiveRef.current = wizardAttributionActive
+    if (!was || wizardAttributionActive) return
+    if (!(welcomeMode && authed)) return
+    if (wizardCardRef.current && typeof wizardCardRef.current.focus === 'function') {
+      wizardCardRef.current.focus()
+    }
+  }, [wizardAttributionActive, welcomeMode, authed])
 
   // #1893 one-shot hydration: reconcile the persisted scope against the
   // live org repo list, exactly once per team session. Gated on the pure
@@ -11458,6 +11541,21 @@ function claimIntentInFlight() {
                   <p className="dim">Still stuck? Contact <a href="mailto:hello@premiselabs.co">hello@premiselabs.co</a>.</p>
                 </div>
               </>
+            ) : wizardAttributionActive ? (
+              <WizardAttribution
+                key={wizardAttributionOrgId}
+                orgId={wizardAttributionOrgId}
+                orgName={welcomeHasOrg && shownOrgName ? shownOrgName : ''}
+                onDone={(status) => {
+                  setWizardAttributionOrgId(orgIdRef.current || currentOrgId || '')
+                  setWizardAttributionStatus(status === 'skipped' ? 'skipped' : 'answered')
+                  setWizardStep(1)
+                }}
+              />
+            ) : wizardAttributionWaiting ? (
+              <div className="wizard" ref={wizardCardRef} tabIndex={-1} aria-busy="true">
+                <span className="sr-only" role="status" aria-live="polite">Loading</span>
+              </div>
             ) : (
               <>
                 {/* #2912: the header names the STAGE ("Connect your agent"),
