@@ -1383,3 +1383,99 @@ def test_17495_round4_poll_events_and_scope_predicates(mixed_env):
         assert hidden_src_url not in scoped_ev_dump
         assert not (hidden_src_ids & set(scoped_ev_dump.split('"')))
 
+
+def test_17495_round5_source_attribution_and_restamp(mixed_env):
+    """Round-5: extraction source attribution and create re-mention provenance."""
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    pub_url = "https://public.example.test/attr-17495"
+    priv_url = "https://private.example.test/attr-17495"
+    sdk.register_source(
+        pub_url, "document", title="Public attr source",
+        tier="T2", sourceDate=_days_ago(2),
+    )
+    sdk.register_source(
+        priv_url, "meeting_transcript", title="Private attr source",
+        tier="T1", sourceDate=_days_ago(1),
+    )
+    pub_ids = _source_identities(sdk, pub_url)
+    priv_ids = _source_identities(sdk, priv_url)
+    shared = sdk.create_entity(
+        "object", "Source Attr Shared 17495", objectKind="core:company",
+        aliases=["sourcesharedpublic17495"],
+    )["node"]
+    shared_id = str(shared["id"])
+    _link_source_to_entity(sdk, pub_url, shared_id)
+
+    # Simulate the extraction chain: (Point)-[:aboutObject]->(Object) plus
+    # (Point)-[:extractedFrom]->(Source) and the extractedFrom property.
+    point_id = "pt-attr-extract-17495"
+    _graph_query(
+        g,
+        "MERGE (p:Point {id:$pid}) SET p.content='Extracted claim 17495', "
+        "p.pointKind='statement', p.status='live', p.extractedFrom=$src, "
+        "p.createdAt='2026-12-01T00:00:00+00:00' "
+        "WITH p MATCH (o:Object {id:$oid}) MERGE (p)-[:aboutObject]->(o) "
+        "WITH p MATCH (s:Source) WHERE s.url=$src OR s.id=$src "
+        "MERGE (p)-[:extractedFrom]->(s)",
+        {"pid": point_id, "oid": shared_id, "src": priv_url},
+    )
+
+    # Create/update doors with an explicit source key attribute new aliases to
+    # the private source, not to the public neighbours.
+    sdk.create_entity(
+        "object", "Source Attr Shared 17495",
+        aliases=["sourcesharedpublic17495", "source attr secret alias"],
+        _provenance_source_url=priv_url,
+        is_episodic=False,
+    )
+    sdk.update_knowledge(
+        shared_id,
+        externalIds=[{"provider": "crm", "id": "ATTR-SECRET-17495"}],
+        _provenance_source_url=priv_url,
+    )
+    # Even without an explicit source key, the extraction chain attributes the
+    # enrichment to the contributing private source.
+    sdk.update_knowledge(
+        shared_id,
+        aliases=["sourcesharedpublic17495", "source attr secret alias",
+                 "source attr chained secret"],
+    )
+
+    raw = _raw_props(sdk, "Object", shared_id)
+    alias_sources = {
+        rec["alias"]: set(rec.get("sources") or [])
+        for rec in json.loads(raw["aliasSources"])
+    }
+    assert (priv_ids - {priv_url}) <= alias_sources["source attr secret alias"]
+    assert (priv_ids - {priv_url}) <= alias_sources["source attr chained secret"]
+    ext_sources = {
+        rec["id"]: set(rec.get("sources") or [])
+        for rec in json.loads(raw["externalIdSources"])
+    }
+    assert (priv_ids - {priv_url}) <= ext_sources["ATTR-SECRET-17495"]
+
+    restricted = frozenset({shared_id} | pub_ids)
+    with ep_visibility_scope(restricted):
+        ent = sdk.get_entity(shared_id)
+        assert "sourcesharedpublic17495" in ent["aliases"]
+        assert "source attr secret alias" not in ent["aliases"]
+        assert "source attr chained secret" not in ent["aliases"]
+        assert "ATTR-SECRET-17495" not in json.dumps(ent)
+
+    # Round-5 P2: an unscoped create re-mention must preserve the stored
+    # per-alias provenance (public alias remains visible; no clobbering).
+    sdk.create_entity(
+        "object", "Source Attr Shared 17495",
+        aliases=["sourcesharedpublic17495", "source attr secret alias",
+                 "source attr chained secret"],
+        is_episodic=False,
+    )
+    with ep_visibility_scope(restricted):
+        ent_after = sdk.get_entity(shared_id)
+        assert "sourcesharedpublic17495" in ent_after["aliases"]
+        assert "source attr secret alias" not in ent_after["aliases"]
+        assert "source attr chained secret" not in ent_after["aliases"]
+

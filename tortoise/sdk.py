@@ -30989,6 +30989,7 @@ class TortoiseSDK:
                         **({"subjectKind": _ekind} if _ekind is not None else {}),
                         **({"aliases": _aliases_for_name}
                            if _aliases_for_name else {}),
+                        _provenance_source_url=source_key,
                         is_episodic=False)
                 else:
                     _written = self.create_entity(
@@ -30996,6 +30997,7 @@ class TortoiseSDK:
                         **({"objectKind": _ekind} if _ekind is not None else {}),
                         **({"aliases": _aliases_for_name}
                            if _aliases_for_name else {}),
+                        _provenance_source_url=source_key,
                         is_episodic=False)
                 # #11237: the S5 Job 1 relation write leg needs the GRAPH id
                 # each emitted entity resolved to — a relation names two
@@ -31131,7 +31133,10 @@ class TortoiseSDK:
                         str(_row.get("name") or ""),
                         filter_generic=False):
                     continue
-                self.update_knowledge(_rid, aliases=_union)
+                self.update_knowledge(
+                    _rid, aliases=_union,
+                    _provenance_source_url=source_key,
+                )
             except Exception as exc:  # noqa: BLE001, RUF100 — warning-grade
                 # An alias is a courtesy lookup key; losing one must never fail a
                 # capture whose entities and claims are already written. NAMED,
@@ -33882,6 +33887,7 @@ class TortoiseSDK:
                          invalid_at: str | None = None,
                          corrected_by_id: str | None = None,
                          annotation: dict | None = None,
+                         _provenance_source_url: str | None = None,
                          **props) -> dict:
         """Change what a stored thing says — **a node or a link** — or retract it.
 
@@ -34056,7 +34062,8 @@ class TortoiseSDK:
         # undeclared transition by a fixed sentence. This relay is the one the
         # absorbed door used, so the container's behaviour IS the door's.
         with _cache_fold_denial_scope():
-            return self._update_entity_any(id, **props)
+            return self._update_entity_any(
+                id, _provenance_source_url=_provenance_source_url, **props)
 
     @_embed_seam.mark_interactive_write
     def delete_knowledge(self, id: str) -> bool:
@@ -77452,9 +77459,19 @@ class TortoiseSDK:
             )
 
             if not is_internal_entity_provenance_write():
+                _stamp_existing = None
+                try:
+                    _stamp_rows = self._get_proj().g.ro_query(
+                        f"MATCH (n:{label} {{id:$id}}) RETURN properties(n)",
+                        params={"id": str(id_val)},
+                    ).result_set
+                    if _stamp_rows and _stamp_rows[0] and _stamp_rows[0][0]:
+                        _stamp_existing = dict(_stamp_rows[0][0])
+                except Exception:
+                    _stamp_existing = None
                 props = stamp_entity_provenance_props(
                     self._get_proj().g, label=label, node_id=str(id_val),
-                    props=props, existing_props=None,
+                    props=props, existing_props=_stamp_existing,
                     source_url=_provenance_source_url,
                 )
         event = {"type": event_type, "id": id_val, **props}
@@ -79410,6 +79427,7 @@ class TortoiseSDK:
     @_cache_fold_disclosing
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
                        _target_label: str | None = None,
+                       _provenance_source_url: str | None = None,
                        **props) -> dict:
         if not isinstance(id_val, str):
             # #16297 review 6: a non-`str` id must reach a named refusal, never
@@ -79847,6 +79865,7 @@ class TortoiseSDK:
                 props = stamp_entity_provenance_props(
                     _stamp_g, label=_stamp_label, node_id=id_val,
                     props=props, existing_props=_existing_props,
+                    source_url=_provenance_source_url,
                 )
         # E4 (#5007, re-review P2): the span invariant has to hold HERE too.
         # This is the generic tenant surface (`tortoise_update_entity`) and
@@ -93720,7 +93739,9 @@ class TortoiseSDK:
             {**payload, **answer.as_wire()}, visible_ids=_vis,
         )
 
-    def _update_entity_any(self, id_val: str, **props) -> dict:
+    def _update_entity_any(self, id_val: str, *,
+                           _provenance_source_url: str | None = None,
+                           **props) -> dict:
         """Update any entity's properties. Implementation behind
         update(id, ...) — the consolidated Point/entity update (epic #888 W2).
 
@@ -93754,8 +93775,9 @@ class TortoiseSDK:
         props.pop("_reserved_supplied", None)
         _reserved = sorted(
             set(_drop_reserved_emit_props(props)) - _RESERVED_ACTOR_PROPS)
-        return self._update_entity(id_val, _reserved_supplied=_reserved,
-                                   **props)
+        return self._update_entity(
+            id_val, _reserved_supplied=_reserved,
+            _provenance_source_url=_provenance_source_url, **props)
 
     def _delete_entity__svc(self, id_val: str) -> bool:
         """Delete any entity by ID. Implementation behind delete(id) — the

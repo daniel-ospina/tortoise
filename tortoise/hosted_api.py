@@ -36894,6 +36894,7 @@ def _execute_commit_writes(
                 "subject", er.entity.name,
                 **_kind_kw,
                 passes_frequency_gate=er.entity.passes_frequency_gate,
+                _provenance_source_url=session_url,
                 is_episodic=False,
             )
         else:
@@ -36901,6 +36902,7 @@ def _execute_commit_writes(
                 "object", er.entity.name,
                 **_kind_kw,
                 passes_frequency_gate=er.entity.passes_frequency_gate,
+                _provenance_source_url=session_url,
                 is_episodic=False,
             )
         if (

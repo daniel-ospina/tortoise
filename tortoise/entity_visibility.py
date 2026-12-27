@@ -731,6 +731,33 @@ def collect_entity_scope_ids(
     for row in rows or ():
         if row and isinstance(row[0], str) and row[0]:
             ids.add(row[0])
+    # Extraction links the contributing source to the entity through a Point
+    # (`(Point)-[:aboutObject]->(entity)` and `(Point)-[:extractedFrom]->(Source)`),
+    # not a direct entity-Source edge. Follow that chain so a private capture's
+    # alias/externalId enrichment is attributed to the real source (#17495).
+    try:
+        rows = graph.ro_query(
+            f"MATCH (n:{label} {{id: $nid}})<-[r]-(m) "
+            "WHERE m.extractedFrom IS NOT NULL "
+            "RETURN DISTINCT m.extractedFrom",
+            params={"nid": node_id},
+        ).result_set
+        for row in rows or ():
+            if row and isinstance(row[0], str) and row[0]:
+                ids.add(row[0])
+    except Exception:
+        pass
+    try:
+        rows = graph.ro_query(
+            f"MATCH (n:{label} {{id: $nid}})-[r]-(m)-[:extractedFrom]-(s:Source) "
+            "RETURN DISTINCT coalesce(s.id, s.eventId, s.url)",
+            params={"nid": node_id},
+        ).result_set
+        for row in rows or ():
+            if row and isinstance(row[0], str) and row[0]:
+                ids.add(row[0])
+    except Exception:
+        pass
     # The entity itself is part of its own provenance: a hidden candidate can
     # never contribute visible identity entries to a shared survivor.
     ids.add(str(node_id))
