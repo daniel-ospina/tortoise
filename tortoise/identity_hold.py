@@ -404,11 +404,16 @@ class HoldStore:
                     updated["operators"] = _ops
                     updated.setdefault("operator", _ops[0])
                 if scope_ids is not None:
-                    _merged = list(existing.get("scope_ids") or [])
-                    for src in scope_ids:
-                        if isinstance(src, str) and src and src not in _merged:
-                            _merged.append(src)
-                    updated["scope_ids"] = _merged
+                    _existing_scope = existing.get("scope_ids")
+                    if (isinstance(_existing_scope, (list, tuple))
+                            and _existing_scope):
+                        _merged = list(_existing_scope)
+                        for src in scope_ids:
+                            if isinstance(src, str) and src and src not in _merged:
+                                _merged.append(src)
+                        updated["scope_ids"] = _merged
+                    # Existing absent/empty provenance stays absent: a re-hold
+                    # must not backfill it with the new run's scope (#17495).
                 return {**self._transition(updated), "reopened": True}
             rec = {
                 "key": key,

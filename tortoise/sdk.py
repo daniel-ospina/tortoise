@@ -40833,11 +40833,19 @@ class TortoiseSDK:
                     f"{_tlabel} — a forced merge needs the SAME label on both "
                     "sides (#15708)")
             _tprops = _trow[0][1] or {}
-            if _tprops.get("resolved_from"):
+            _resolved_ref = _tprops.get("resolved_from")
+            if _resolved_ref:
+                _ref_visible = (
+                    _vis is None
+                    or _is_visible_id(str(_resolved_ref), _vis)
+                )
+                _ref_part = (
+                    f" (resolved_from={_resolved_ref!r})"
+                    if _ref_visible else ""
+                )
                 raise ValueError(
-                    f"Entity {target_id!r} was itself merged away "
-                    f"(resolved_from={_tprops.get('resolved_from')!r}) — a forced "
-                    "merge needs a LIVE survivor, not a retired carrier "
+                    f"Entity {target_id!r} was itself merged away{_ref_part} — "
+                    "a forced merge needs a LIVE survivor, not a retired carrier "
                     "(#15708)")
             # ⛔ AND NOT A TERMINAL ONE (#15708 review, P3): a preserved alias on a
             # `deprecated`/`superseded` node is an alias no read surface serves —
@@ -40866,9 +40874,21 @@ class TortoiseSDK:
                 _tprops.get(_k) for _k in ("supersededBy", "superseded_by",
                                            "supersededAt", "superseded_at"))
             if (_tstatus and _tstatus in _dead_statuses) or _superseded:
+                _status_show = _tstatus
+                if not _status_show:
+                    for _sk in ("supersededBy", "superseded_by"):
+                        _sv = _tprops.get(_sk)
+                        if _sv and (
+                            _vis is None
+                            or _is_visible_id(str(_sv), _vis)
+                        ):
+                            _status_show = str(_sv)
+                            break
+                _status_part = (
+                    f"status={_status_show!r}" if _status_show else "status=terminal"
+                )
                 raise ValueError(
-                    f"Entity {target_id!r} is TERMINAL "
-                    f"(status={_tstatus or _tprops.get('supersededBy')!r}) — "
+                    f"Entity {target_id!r} is TERMINAL ({_status_part}) — "
                     "preserved aliases must land on a live survivor or no read "
                     "surface will see them (#15708)")
             pair = {"survivor_id": str(target_id), "method": "user_forced",

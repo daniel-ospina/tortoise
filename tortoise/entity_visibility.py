@@ -26,9 +26,15 @@ EXTERNAL_ID_SOURCE_PROP = "externalIdSources"
 ENTITY_PROVENANCE_PROPS: frozenset[str] = frozenset({
     ALIAS_SOURCE_PROP,
     EXTERNAL_ID_SOURCE_PROP,
+    "alias_sources",
+    "external_id_sources",
 })
-_MERGE_HISTORY_PROPS: tuple[str, ...] = ("merge_history", "_mergeHistory")
-_MERGE_RECEIPT_PROPS: tuple[str, ...] = ("merge_receipt", "_mergeReceipt")
+_MERGE_HISTORY_PROPS: tuple[str, ...] = (
+    "merge_history", "mergeHistory", "_mergeHistory",
+)
+_MERGE_RECEIPT_PROPS: tuple[str, ...] = (
+    "merge_receipt", "mergeReceipt", "_mergeReceipt",
+)
 #: Write-side guard: provenance properties are server-managed on caller doors;
 #: only internal merge/reversal writers inside this ContextVar scope may set them.
 _PROVENANCE_WRITE_SCOPE: ContextVar[bool] = ContextVar(
@@ -630,12 +636,16 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
     def _visible_id(value: object) -> bool:
         return isinstance(value, str) and value in visible
 
-    for key in ("resolved_from", "mergedInto", "supersededBy"):
+    for key in (
+        "resolved_from", "resolvedFrom", "mergedInto", "merged_into",
+        "supersededBy", "superseded_by",
+    ):
         if key in out and out.get(key) is not None and not _visible_id(out.get(key)):
             out.pop(key, None)
-    if ("dedup_target_id" in out and out.get("dedup_target_id") is not None
-            and not _visible_id(out.get("dedup_target_id"))):
-        out.pop("dedup_target_id", None)
+    for _dk in ("dedup_target_id", "dedupTargetId"):
+        if (_dk in out and out.get(_dk) is not None
+                and not _visible_id(out.get(_dk))):
+            out.pop(_dk, None)
     if "dedup_rejected_targets" in out:
         raw = out.get("dedup_rejected_targets")
         if isinstance(raw, (list, tuple, set, frozenset)):
@@ -649,9 +659,12 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
 
 
 _ENTITY_SHAPE_KEYS = (
-    "aliasSources", "externalIdSources", "aliases", "externalIds",
-    "merge_history", "_mergeHistory", "merge_receipt", "_mergeReceipt",
-    "canonical_name", "objectKind", "subjectKind", "resolved_from",
+    "aliasSources", "externalIdSources", "alias_sources",
+    "external_id_sources", "aliases", "externalIds",
+    "merge_history", "mergeHistory", "_mergeHistory",
+    "merge_receipt", "mergeReceipt", "_mergeReceipt",
+    "canonical_name", "objectKind", "subjectKind",
+    "resolved_from", "resolvedFrom", "superseded_by", "supersededBy",
     "dedup_reviewed", "dedup_target_id", "dedup_rejected_targets",
 )
 _NON_ENTITY_SHAPE_KEYS = (
@@ -697,8 +710,10 @@ def filter_scoped_entity_payload(
         for key in (
             "aliases", "externalIds", "_aliasText",
             *_MERGE_HISTORY_PROPS, *_MERGE_RECEIPT_PROPS,
-            "resolved_from", "mergedInto", "supersededBy",
-            "dedup_target_id", "dedup_rejected_targets",
+            "resolved_from", "resolvedFrom", "mergedInto", "merged_into",
+            "supersededBy", "superseded_by",
+            "dedup_target_id", "dedupTargetId",
+            "dedup_rejected_targets",
             *ENTITY_PROVENANCE_PROPS,
         )
     ):

@@ -1817,3 +1817,113 @@ def test_17495_round8_collapse_survivor_and_provenance_errors(mixed_env, monkeyp
         for rec in raw_alias_sources
     )
 
+
+def test_17495_round9_target_errors_snake_refs_and_rehold(mixed_env, tmp_path):
+    """Round-9: forced target errors, snake-case refs, absent-scope re-hold."""
+    from tortoise.entity_visibility import filter_scoped_entity_payload
+    from tortoise.identity_hold import HoldStore
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── Forced target errors never echo hidden resolved_from / superseded_by ──
+    hidden_id = "obj-r9-hidden-ref-17495"
+    _graph_query(
+        g,
+        "MERGE (h:Object {id:$id}) SET h.name='Hidden R9 Ref 17495', "
+        "h.canonical_name='hidden r9 ref 17495', "
+        "h.objectKind='core:company', h.status='live', "
+        "h.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": hidden_id},
+    )
+    cand = sdk.create_entity(
+        "object", "R9 Candidate 17495", objectKind="core:company",
+    )["node"]
+    cand_id = str(cand["id"])
+    retired_target_id = "obj-r9-retired-target-17495"
+    _graph_query(
+        g,
+        "MERGE (t:Object {id:$id}) SET t.name='R9 Retired Target 17495', "
+        "t.canonical_name='r9 retired target 17495', "
+        "t.objectKind='core:company', t.status='live', "
+        "t.resolved_from=$hid, "
+        "t.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": retired_target_id, "hid": hidden_id},
+    )
+    superseded_target_id = "obj-r9-superseded-target-17495"
+    _graph_query(
+        g,
+        "MERGE (t:Object {id:$id}) SET t.name='R9 Superseded Target 17495', "
+        "t.canonical_name='r9 superseded target 17495', "
+        "t.objectKind='core:company', t.superseded_by=$hid, "
+        "t.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": superseded_target_id, "hid": hidden_id},
+    )
+    vis = frozenset({cand_id, retired_target_id, superseded_target_id})
+    with ep_visibility_scope(vis):
+        with pytest.raises(ValueError) as err_res:
+            sdk.approve_merge(
+                cand_id, action="merge", target_id=retired_target_id,
+            )
+        assert hidden_id not in str(err_res.value)
+        with pytest.raises(ValueError) as err_sup:
+            sdk.approve_merge(
+                cand_id, action="merge", target_id=superseded_target_id,
+            )
+        assert hidden_id not in str(err_sup.value)
+
+    # ── Snake-case refs and alternate server-managed spellings are stripped ──
+    visible_entity_id = "obj-r9-snake-17495"
+    receipt = {
+        "merge_id": "em-r9", "survivor_id": visible_entity_id,
+        "merged_id": hidden_id, "sourceScope": [visible_entity_id],
+        "added_aliases": ["hidden snake alias"],
+    }
+    payload = {
+        "id": visible_entity_id,
+        "name": "R9 Snake Payload 17495",
+        "superseded_by": hidden_id,
+        "merged_into": hidden_id,
+        "aliases": ["public snake alias", "hidden snake alias"],
+        "aliasSources": json.dumps([
+            {"alias": "public snake alias", "sources": [visible_entity_id]},
+            {"alias": "hidden snake alias", "sources": [hidden_id]},
+        ]),
+        "alias_sources": json.dumps([
+            {"alias": "hidden snake alias", "sources": [hidden_id]},
+        ]),
+        "mergeHistory": json.dumps([receipt]),
+        "mergeReceipt": json.dumps(receipt),
+    }
+    filtered = filter_scoped_entity_payload(
+        payload, visible_ids=frozenset({visible_entity_id}),
+    )
+    dump = json.dumps(filtered, default=str)
+    assert hidden_id not in dump
+    assert "hidden snake alias" not in dump
+    for _key in (
+        "superseded_by", "merged_into", "alias_sources",
+        "mergeHistory", "mergeReceipt",
+    ):
+        assert _key not in filtered
+    assert filtered.get("aliases") == ["public snake alias"]
+
+    # ── Re-holding an absent-scope hold must not backfill scope provenance ──
+    store = HoldStore(tmp_path / "r9-holds.jsonl")
+    first = store.hold(
+        "operator_endpoint", "R9 hold content 17495",
+        session_ref="private-session-r9",
+        ref="r9-private-ref", scope_ids=None,
+    )
+    assert "scope_ids" not in first
+    second = store.hold(
+        "operator_endpoint", "R9 hold content 17495",
+        scope_ids=["public-r9-scope"],
+    )
+    assert not second.get("scope_ids")
+    assert store.pending(visible_ids=frozenset({"public-r9-scope"})) == []
+    assert store.summary(visible_ids=frozenset({"public-r9-scope"}))[
+        "total"] == 0
+    assert len(store.pending()) == 1
+
