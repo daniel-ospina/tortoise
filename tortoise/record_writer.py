@@ -212,7 +212,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from . import derived_embedding as _derived_embedding
 from . import postgres_bytes, record_projection, status_vocabulary
@@ -261,6 +261,7 @@ def _record_write_substage(stage: str, started: float, *,
 
 __all__ = [
     "CONNECT_TIMEOUT_SECONDS",
+    "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
     "LIVE_WRITE_BREAKER_SECONDS",
     "LIVE_WRITE_REFUSALS",
     "NON_DURABLE_JOURNAL_REFUSAL",
@@ -286,7 +287,10 @@ __all__ = [
     "armed_but_uncut_reasons",
     "clear_uncut_graph",
     "current_record_tenant",
+    "discard_connection",
     "dsn_fingerprint",
+    "dsn_idle_in_transaction_timeout",
+    "dsn_sets_idle_in_transaction_timeout",
     "is_usable_tenant",
     "live_write_refusal",
     "note_uncut_graph",
@@ -410,8 +414,9 @@ PROVISION_CONNECT_TIMEOUT_SECONDS = 3
 #: How long a POOLED handle may sit **idle in transaction** before the SERVER ends
 #: it, in seconds (#9558 review cycle 4, P1). ``0`` — the server default — is
 #: unbounded, and pooling turns that into a lock leak: the READ door parks a
-#: handle INTRANS **on purpose** (``open_record`` issues its transaction-local
-#: ``set_config`` and never commits), so before this bound a parked handle held
+#: handle INTRANS **on purpose** (``open_record``'s read transaction stays open;
+#: only the #17069 idle-bound prologue commits before ``BEGIN``), so before this
+#: bound a parked handle held
 #: an ``AccessShareLock`` on the record tables until the SAME DSN was borrowed
 #: again *in that process* — which may be never.
 #:
@@ -1159,6 +1164,177 @@ def _refused_tenant_env_note() -> str:
     )
 
 
+_PG_ASCII_WHITESPACE = frozenset(" \t\n\r\v\f")
+
+#: PostgreSQL backend command-line switches from `process_postgres_switches`
+#: (`src/backend/tcop/postgres.c`, optstring
+#: `"B:bC:c:D:d:EeFf:h:ijk:lN:nOPp:r:S:sTt:v:W:-:"`) used when scanning
+#: combined short options (e.g. `-ecidle_in_transaction_session_timeout=5s`,
+#: `-Tcidle_in_transaction_session_timeout=5s`).
+_PG_BACKEND_SWITCHES_NO_ARG = frozenset("bEeFijlnOPsT")
+_PG_BACKEND_SWITCHES_WITH_ARG = frozenset("BCDdfhkNprStvW")
+
+
+def _libpq_uri_query(dsn: str) -> str:
+    """Locate the URI query string exactly as libpq does (`conninfo_uri_parse_options`).
+
+    libpq scans userinfo to the first ``@`` or ``/`` (so a literal ``?`` inside
+    a password is not treated as the query delimiter), then scans host/port/db
+    to the first ``?``. libpq has no URI fragment, so a literal ``#`` remains
+    part of the query string.
+    """
+    rest = dsn.split("://", 1)[1] if "://" in dsn else dsn
+    i = 0
+    while i < len(rest) and rest[i] not in "@/":
+        i += 1
+    if i < len(rest) and rest[i] == "@":
+        i += 1
+    else:
+        i = 0
+    while i < len(rest) and rest[i] != "?":
+        i += 1
+    return rest[i + 1:] if i < len(rest) else ""
+
+
+def _parse_libpq_uri_query(dsn: str) -> dict[str, str]:
+    """Parse URI query parameters with libpq's exact decoding semantics.
+
+    Matches `conninfo_uri_parse_options` / `conninfo_uri_parse_params`
+    (`src/interfaces/libpq/fe-connect.c`): locates the query via
+    `_libpq_uri_query`, splits on `&`, percent-decodes via `unquote` (never
+    `unquote_plus`, so literal `+` stays `+`), and applies last-occurrence-wins
+    (including empty values overriding earlier occurrences).
+    """
+    query = _libpq_uri_query(dsn)
+    if not query:
+        return {}
+    params: dict[str, str] = {}
+    for part in query.split("&"):
+        if not part:
+            continue
+        raw_key, sep, raw_val = part.partition("=")
+        if not sep:
+            continue
+        params[unquote(raw_key)] = unquote(raw_val)
+    return params
+
+
+def _split_pg_options(options_text: str) -> list[str]:
+    """Tokenise a libpq/PostgreSQL `options` string per `pg_split_opts`.
+
+    PostgreSQL splits `options` on ASCII whitespace only (`isspace` in C
+    locale: space, tab, newline, CR, VT, FF — never Unicode whitespace such as
+    U+00A0 NBSP) with backslash escaping the following character (and an
+    unmatched trailing backslash discarded per `src/backend/utils/init/postinit.c`).
+    """
+    tokens: list[str] = []
+    buf: list[str] = []
+    escaped = False
+    for ch in options_text:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch in _PG_ASCII_WHITESPACE:
+            if buf:
+                tokens.append("".join(buf))
+                buf.clear()
+        else:
+            buf.append(ch)
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def _pg_option_params(options_text: str) -> dict[str, str]:
+    """Extract normalized PostgreSQL parameter assignments from `options`.
+
+    Mirrors `process_postgres_switches` (`postgres.c`) and `ParseLongOption`
+    (`guc.c`): handles `-c name=val`, `-cname=val`, `--name=val`, combined
+    short switches such as `-ecname=val`, `-Tcidle...=5s`, or `-e-name=val`,
+    stops switch parsing at bare `--`, normalizes parameter names
+    case-insensitively with `-` mapped to `_`, and applies last-assignment-wins.
+    Parameter values (e.g.
+    `-c application_name=idle_in_transaction_session_timeout`) are never
+    mistaken for parameter names (#17069 review).
+    """
+    assigned: dict[str, str] = {}
+    tokens = _split_pg_options(options_text)
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            break
+        if not tok.startswith("-") or tok == "-":
+            i += 1
+            continue
+        assignment: str | None = None
+        j = 1
+        advanced = False
+        while j < len(tok):
+            ch = tok[j]
+            if ch in ("c", "-"):
+                if j + 1 < len(tok):
+                    assignment = tok[j + 1:]
+                    i += 1
+                elif i + 1 < len(tokens):
+                    assignment = tokens[i + 1]
+                    i += 2
+                else:
+                    i += 1
+                advanced = True
+                break
+            if ch in _PG_BACKEND_SWITCHES_WITH_ARG:
+                if j + 1 < len(tok):
+                    i += 1
+                elif i + 1 < len(tokens):
+                    i += 2
+                else:
+                    i += 1
+                advanced = True
+                break
+            if ch in _PG_BACKEND_SWITCHES_NO_ARG:
+                j += 1
+                continue
+            i += 1
+            advanced = True
+            break
+        if not advanced:
+            i += 1
+        if assignment and "=" in assignment:
+            raw_name, raw_val = assignment.split("=", 1)
+            name = raw_name.lower().replace("-", "_")
+            if name:
+                assigned[name] = raw_val
+    return assigned
+
+
+def dsn_idle_in_transaction_timeout(dsn: str) -> str | None:
+    """Return the operator's effective `idle_in_transaction_session_timeout`
+    value from `dsn`, or `None` when not explicitly configured.
+
+    Evaluated strictly against the libpq-decoded query string (exact normalized
+    parameter assignment in the effective final `options` parameter), never as
+    a substring of the full URI or `options` string (#9558 cycle 5, #17069). A
+    top-level `?idle_in_transaction_session_timeout=` key is not a libpq
+    parameter (libpq rejects it), so it does not count as an operator setting.
+    """
+    target = "idle_in_transaction_session_timeout"
+    params = _parse_libpq_uri_query(dsn)
+    effective_options = params.get("options", "")
+    if effective_options:
+        opt_map = _pg_option_params(effective_options)
+        if target in opt_map:
+            return opt_map[target]
+    return None
+
+
+def dsn_sets_idle_in_transaction_timeout(dsn: str) -> bool:
+    """Return True when `dsn` explicitly configures `idle_in_transaction_session_timeout`."""
+    return dsn_idle_in_transaction_timeout(dsn) is not None
+
+
 def _default_connect(dsn: str, *,
                      connect_timeout: int | None = None) -> Any:
     """Open the record's connection. The ONE place a driver choice lives.
@@ -1210,14 +1386,14 @@ def _default_connect(dsn: str, *,
         # (needs no percent-encoding, passes `_DSN_SCHEMES`) would otherwise take
         # the "already bounded" branch and restore libpq's wait-forever default on
         # the per-record connect this constant exists to cap (#9231 review P2).
-        # ⛔ `urlsplit().query` — never the whole `dsn` — is the surface EVERY one of
-        # these questions is asked against: the parked-handle bound below repeated
-        # the substring mistake for one cycle, and a password that merely ENDS in
-        # `idle_in_transaction_session_timeout` silently removed the bound (#9558
-        # review cycle 5).
-        query = parse_qs(urlsplit(dsn).query)
+        # ⛔ `_parse_libpq_uri_query(dsn)` — never the whole `dsn` — is the
+        # surface EVERY one of these questions is asked against: the parked-
+        # handle bound below repeated the substring mistake for one cycle, and
+        # a password that merely ENDS in `idle_in_transaction_session_timeout`
+        # silently removed the bound (#9558 review cycle 5, #17069).
+        params = _parse_libpq_uri_query(dsn)
         connect_kwargs: dict[str, Any] = {}
-        if "connect_timeout" in query:
+        if params.get("connect_timeout"):
             # The operator bounded it already; do not replace their number.
             pass
         else:
@@ -1232,17 +1408,21 @@ def _default_connect(dsn: str, *,
         # the DSN already carries (`extensions.make_dsn` — verified, not assumed), so
         # passing only our `-c` would silently drop the operator's own startup
         # options (`-c statement_timeout=…`, `-c search_path=…`, `application_name`)
-        # on every connect. Theirs is PRESERVED and the bound APPENDED.
-        operator_options = " ".join(query.get("options", []))
-        already_bounded = (
-            "idle_in_transaction_session_timeout" in query
-            or "idle_in_transaction_session_timeout" in operator_options
-        )
+        # on every connect. We PREPEND our default before the operator's effective
+        # final `options` value so (a) trailing `--` or trailing `\` in operator
+        # options cannot break option parsing (#17069 review round 2) and (b) any
+        # operator option parsed afterward naturally takes precedence.
+        operator_options = params.get("options", "")
+        already_bounded = dsn_sets_idle_in_transaction_timeout(dsn)
         if not already_bounded:
-            connect_kwargs["options"] = (
-                f"{operator_options} -c idle_in_transaction_session_timeout="
+            default_opt = (
+                f"-c idle_in_transaction_session_timeout="
                 f"{IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000}"
-            ).strip()
+            )
+            connect_kwargs["options"] = (
+                f"{default_opt} {operator_options}"
+                if operator_options else default_opt
+            )
         raw = psycopg2.connect(dsn, **connect_kwargs)
         return _pooled_connection(raw, dsn, holds_slot=True)
     except BaseException:
@@ -1520,8 +1700,9 @@ def _reset_parked_transaction(conn: Any) -> None:
 
     ⛔ THIS ROUND TRIP BELONGS ON THE BORROW PATH, AND THAT PLACEMENT IS THE
     CONTRACT (#9558 review cycle 3, P1). `_park_connection` used to roll back on
-    RELEASE. Every read-door borrow ends INTRANS (``open_record`` issues a
-    statement and never commits), so that put a server round trip on the release
+    RELEASE. Every read-door borrow ends INTRANS (``open_record`` leaves its
+    read transaction open; only the #17069 idle-bound prologue commits before
+    `BEGIN`), so that put a server round trip on the release
     of every read — after the rows were already fetched, and therefore before the
     answer was returned. libpq has no per-statement timeout, so a backend that
     wedged in that window blocked the release forever and DISCARDED a read that
@@ -1593,6 +1774,19 @@ def _take_idle_connection(dsn: str) -> Any | None:
         record_projection.invalidate_role_posture(candidate)
         with contextlib.suppress(Exception):
             candidate.close()
+
+
+def discard_connection(conn: Any) -> None:
+    """Close and discard ``conn`` without returning it to the idle pool (#17069).
+
+    For a :class:`_PooledConnection`, closes the underlying driver handle and
+    releases its concurrency slot without parking it. Non-pooled handles (and
+    test doubles/mocks) fall back to ``conn.close()``.
+    """
+    if isinstance(conn, _PooledConnection):
+        conn.discard()
+    else:
+        conn.close()
 
 
 def _pooled_connection(raw: Any, dsn: str, *,
@@ -1698,6 +1892,25 @@ class _PooledConnection:
 
     def rollback(self) -> None:
         self._live().rollback()
+
+    def discard(self) -> None:
+        """Close the underlying handle and drop it instead of parking it (#17069).
+
+        Used when session initialization fails before a safety bound (such as
+        ``idle_in_transaction_session_timeout``) is committed, so an aborted,
+        unbounded backend is never parked in the idle pool for reuse.
+        Idempotent, and never raises.
+        """
+        if self._returned:
+            return
+        object.__setattr__(self, "_returned", True)
+        self._close_issued_cursors()
+        try:
+            record_projection.invalidate_role_posture(self._raw)
+            with contextlib.suppress(Exception):
+                self._raw.close()
+        finally:
+            self._release_slot()
 
     def close(self) -> None:
         """Return the handle to the pool. Idempotent, and never raises.

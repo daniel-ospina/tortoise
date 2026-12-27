@@ -100,6 +100,16 @@ class _QueryCanceled(Exception):
     """
 
 
+def _statement_timeout_ms(sql: str, params) -> int:
+    """The value bound to `set_config('statement_timeout', %s, true)`.
+
+    Reads the placeholder AFTER the clause rather than assuming `params[0]`,
+    so the door's idle-bound prologue may bind parameters ahead of it (#17069).
+    """
+    at = sql.index("set_config('statement_timeout'")
+    return int(params[sql[:at].count("%s")])
+
+
 class _FakeCursor:
     """A cursor whose dense read takes exactly as long as the bound allows.
 
@@ -116,7 +126,7 @@ class _FakeCursor:
     def execute(self, sql: str, params=None):
         self._state["statements"].append(sql)
         if "set_config('statement_timeout'" in sql:
-            self._state["applied_ms"] = int(params[0])
+            self._state["applied_ms"] = _statement_timeout_ms(sql, params)
             return None
         if "set_config('hnsw.iterative_scan'" in sql:
             return None
@@ -1587,7 +1597,7 @@ class _ReadinessCursor:
                                     "ROLLBACK TO SAVEPOINT")):
             return None
         if "set_config('statement_timeout'" in sql:
-            self._state["applied_ms"] = int(params[0])
+            self._state["applied_ms"] = _statement_timeout_ms(sql, params)
             return None
         if "lead(seq)" in sql:
             self._state["gap_statements"] = self._state.get("gap_statements", 0) + 1

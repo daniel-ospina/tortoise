@@ -943,6 +943,74 @@ def test_the_points_door_carries_the_allowance_on_the_control_plane_lane(
                     ("graph", "check_org_limit.points")], seen
 
 
+def test_the_off_loop_gate_forwards_slot_credit_to_the_sync_helper(monkeypatch):
+    """#4451: the off-loop twin forwards `slot_credit` (the rotate door's
+    released-slot credit) to `_check_org_limit`."""
+    import asyncio
+
+    import tortoise.hosted_api as ha
+
+    seen: dict[str, object] = {}
+
+    async def _carry(org_dict, _resource, **_kw):
+        return dict(org_dict)
+
+    async def _graph(fn, *, op, **_kw):
+        return fn()
+
+    def _gate(carried, resource, *, slot_credit=0, sdk=None,
+              truth_carried=False):
+        seen.update(resource=resource, slot_credit=slot_credit, sdk=sdk)
+        return None
+
+    monkeypatch.setattr(ha, "_carry_allowances_off_loop", _carry)
+    monkeypatch.setattr(ha, "_graph_offload", _graph)
+    monkeypatch.setattr(ha, "_check_org_limit", _gate)
+
+    asyncio.run(ha._check_org_limit_off_loop(
+        _rest_org(), "api_keys", slot_credit=1))
+    assert seen == {"resource": "api_keys", "slot_credit": 1, "sdk": None}
+
+
+def test_the_api_key_count_rides_its_substrate_lane_without_a_carry(
+        monkeypatch):
+    """#4451: the api_keys gate submits ONLY the count, on its own lane.
+
+    The `api_keys` count is a registry graph MATCH in registry/self-host mode
+    and a PostgREST control-plane read in Supabase mode (`quota._count_resource`),
+    so it rides the graph pool or the control-plane pool respectively — never
+    the graph pool in Supabase mode. `api_keys` is outside
+    `ALLOWANCE_GATED_RESOURCES`, so no allowance-carry submission is made.
+    """
+    import asyncio
+
+    import tortoise.hosted_api as ha
+    from tortoise import quota, supabase_control
+
+    async def _run(supabase: bool) -> list[tuple[str, str]]:
+        seen: list[tuple[str, str]] = []
+
+        async def _cp(fn, *, op, **_kw):
+            seen.append(("cp", op))
+            return fn()
+
+        async def _graph(fn, *, op, **_kw):
+            seen.append(("graph", op))
+            return fn()
+
+        monkeypatch.setattr(ha, "_cp_offload", _cp)
+        monkeypatch.setattr(ha, "_graph_offload", _graph)
+        monkeypatch.setattr(supabase_control, "is_supabase_enabled",
+                            lambda: supabase)
+        monkeypatch.setattr(quota, "enforce_org_limit", lambda *a, **k: None)
+        await ha._check_org_limit_off_loop(
+            _rest_org(), "api_keys", op="check_org_limit.api_keys")
+        return seen
+
+    assert asyncio.run(_run(True)) == [("cp", "check_org_limit.api_keys")]
+    assert asyncio.run(_run(False)) == [("graph", "check_org_limit.api_keys")]
+
+
 def test_the_capture_door_carries_the_allowance_on_the_control_plane_lane(
         monkeypatch):
     """The CAPTURE door's (#10133) carry rides the control-plane pool; its

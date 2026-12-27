@@ -206,6 +206,8 @@ _SHIPPED_PARENT_OVERRIDES: dict[str, tuple[str, str]] = {
     "pm:issue": (CORE_OBJECT_TYPES_SCHEME, "pm:card"),
     "pm:card": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
     "marketing:content": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
+    # #17449: marketing:talkingPoint specializes core:statement in core:pointTypes.
+    "marketing:talkingPoint": (CORE_POINT_TYPES_SCHEME, "core:statement"),
     "venture:actionItem": (CORE_OBJECT_TYPES_SCHEME, "core:WorkItem"),
     "pm:sprint": (CORE_OBJECT_TYPES_SCHEME, "core:Object"),
     # Ruling 5: technical component/interface/infrastructure/code hierarchy

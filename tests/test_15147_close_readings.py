@@ -77,7 +77,8 @@ def _drop_about_edges(sdk, predicate: str, params: dict) -> None:
     _graph(sdk).query(
         "MATCH (e:Event)-[r]->() WHERE type(r) STARTS WITH 'about' "
         f"AND {predicate} DELETE r",
-        params=params)
+        params=params,
+        confirm_destructive=True)
 
 
 def _about_edges_to_option(sdk, option_id: str) -> int:

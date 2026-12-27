@@ -4427,8 +4427,10 @@ def _hand_built_master() -> dict:
             "marketing": "Durable: campaign strategy — which "
                           "campaigns/channels/audiences are being pursued and "
                           "why, the positioning decisions, the reasoning, the "
-                          "actual content pieces (they ARE the product), the "
-                          "metric snapshots showing whether a strategy is "
+                          "distilled marketing:talkingPoint claims with their "
+                          "EP confidence/variance and invalidation lifecycle, "
+                          "the actual content pieces (they ARE the product), "
+                          "the metric snapshots showing whether a strategy is "
                           "working, and the external System-of-Record mapping "
                           "boundary — audience segments map to "
                           "marketing:audience or product-strategy:customerSegment, "
@@ -4439,7 +4441,12 @@ def _hand_built_master() -> dict:
                           "mechanics, scheduling logistics, and bulk individual "
                           "end-users / leads / contact rows — those stay in "
                           "external systems of record and are referenced only "
-                          "via :Source provenance anchors and Indicator readings.",
+                          "via :Source provenance anchors and Indicator readings. "
+                          "Raw daily post bodies, reply text, and bulk "
+                          "competitor scrapes stay outside Tortoise in DMeer "
+                          "Tier-1 SQLite (D4); only distilled talking points, "
+                          "edit-drift telemetry, and aggregate metric snapshots "
+                          "enter.",
             "pm": "Durable: plan/goal/target state — what was decided, what's "
                    "committed, the reasoning, and milestone outcomes. "
                    "Ephemeral: card/board status, sprint burndown, assignment "
@@ -8882,6 +8889,10 @@ class TestCompactReferenceClosure:
         `_select_pack_kinds`' docstring rather than deleting the test.
         """
         m = v2.build_master_list()
+        # The marketing:talkingPoint point kind is part of the installed master
+        # vocabulary even though this dev story's reference closure does not
+        # surface it.
+        assert "marketing:talkingPoint" in m["pack_kinds"], sorted(m["pack_kinds"])
         hit = v2._select_pack_kinds(
             "deploy the hotfix and fix the CI test failure",
             m["pack_kinds"], m["pack_refs"])
