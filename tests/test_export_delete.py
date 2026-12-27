@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 import warnings
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -562,6 +562,11 @@ def sb_client(monkeypatch):
     fake = FakeControlPlane({"organizations": [], "api_keys": [],
                              "org_memberships": [], "invitations": []})
     _enable_supabase(monkeypatch, fake)
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid,
+                     "last_sign_in_at": datetime.now(UTC).isoformat()},
+    )
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = os.path.join(tmpdir, "export.db")
         # #2127: shared helper — patch __init__ → temp DB, #1950 pin,
@@ -671,7 +676,10 @@ def as_user():
     """Override get_current_user per test (JWT session user)."""
 
     def _set(user_id: str = OWNER):
-        app.dependency_overrides[get_current_user] = lambda: {"user_id": user_id}
+        app.dependency_overrides[get_current_user] = lambda: {
+            "user_id": user_id,
+            "auth_time": datetime.now(UTC).isoformat(),
+        }
 
     yield _set
     app.dependency_overrides.pop(get_current_user, None)
@@ -814,7 +822,8 @@ class TestExportSupabase:
         as_user()
         r = tc.get(f"/v1/organizations/{ORG_ID}/export")
         assert r.status_code == 403
-        assert "owner" in r.json()["detail"]
+        assert r.json()["detail"]["error_code"] == "EXPORT_FORBIDDEN"
+        assert "owner" in r.json()["detail"]["message"]
 
     def test_export_admin_denied(self, sb_client, as_user):
         """Strict owner — admin can manage members but cannot export."""

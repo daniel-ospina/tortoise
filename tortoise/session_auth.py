@@ -45,6 +45,7 @@ import math
 import os
 import secrets
 import time
+from datetime import UTC, datetime
 
 import httpx
 import jwt as pyjwt
@@ -57,6 +58,58 @@ _SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://ybetwichurajbfswfeqa.sup
 _JWKS_URL = f"{_SUPABASE_URL.rstrip('/')}/auth/v1/.well-known/jwks.json"
 _JWKS_TTL = float(os.environ.get("TORTOISE_JWKS_TTL", "300"))  # seconds
 _COOLDOWN_S = float(os.environ.get("TORTOISE_JWKS_COOLDOWN", "30"))  # failure/miss cooldown
+
+#: Step-up re-authentication freshness window for bulk exports (#17584): 15
+#: minutes. The timestamp is always a server-verified one (GoTrue's
+#: ``last_sign_in_at`` in hosted mode, or the signed JWT's ``auth_time`` in
+#: registry/self-host mode) — never a request header, query param or cookie.
+EXPORT_REAUTH_MAX_AGE_SECONDS = 900
+#: Tolerance for a server-verified timestamp slightly ahead of this process's clock.
+_REAUTH_FUTURE_SKEW_SECONDS = 60
+
+
+def _as_utc_datetime(value) -> datetime | None:
+    """Parse a server-verified re-auth timestamp (ISO string, datetime, epoch seconds)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, datetime):
+            dt = value
+        elif isinstance(value, (int, float)):
+            dt = datetime.fromtimestamp(float(value), tz=UTC)
+        elif isinstance(value, str):
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        else:
+            return None
+    except (OverflowError, OSError, ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt
+
+
+def reauth_fresh(
+    reauth_at,
+    *,
+    max_age_seconds: int = EXPORT_REAUTH_MAX_AGE_SECONDS,
+    now: datetime | None = None,
+) -> bool:
+    """True iff *reauth_at* is a server-verified timestamp inside the window.
+
+    Fail-closed: missing, malformed, non-positive-window, or implausibly future
+    timestamps are stale. Shared by the #1765 identity gates and the #17584
+    export step-up gate so the two cannot drift apart.
+    """
+    if not isinstance(max_age_seconds, (int, float)) or max_age_seconds <= 0:
+        return False
+    parsed = _as_utc_datetime(reauth_at)
+    if parsed is None:
+        return False
+    now_dt = now or datetime.now(UTC)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=UTC)
+    age = (now_dt - parsed).total_seconds()
+    return -_REAUTH_FUTURE_SKEW_SECONDS <= age <= max_age_seconds
 
 # ── the JWKS fetch budget: PER-PHASE narrowing under a HARD TOTAL (#3284) ──
 #
@@ -682,10 +735,18 @@ async def verify_session_jwt(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Invalid session token")
     if isinstance(session_id, str) and not session_id.strip():
         session_id = None
+    # #17584: a signed JWT's auth_time/reauth_at is a server-verified freshness
+    # stamp for the registry/self-host lane (hosted mode reads GoTrue instead).
+    auth_time = claims.get("auth_time")
+    if auth_time is None:
+        auth_time = claims.get("reauth_at")
+    if isinstance(auth_time, bool) or not isinstance(auth_time, (int, float, str)):
+        auth_time = None
     return {
         "user_id": user_id,
         "email": email,
         "session_id": session_id,
+        "auth_time": auth_time,
         # #1082 (claim path): app_metadata is user-level, always present,
         # survives token refresh — unlike `amr` which is optional and
         # refresh-mutated to `token_refresh`. The claim endpoint asserts

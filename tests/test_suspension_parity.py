@@ -85,6 +85,14 @@ def sb_client(monkeypatch):
         {"organizations": [], "api_keys": [], "org_memberships": [], "invitations": []}
     )
     _enable_supabase(monkeypatch, fake)
+    from datetime import UTC, datetime
+
+    import tortoise.hosted_api as ha_mod
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid,
+                     "last_sign_in_at": datetime.now(UTC).isoformat()},
+    )
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = os.path.join(tmpdir, "susp.db")
         with patched_tortoise_sdk(db_path), TestClient(app) as tc:
@@ -96,7 +104,11 @@ def as_user():
     """Override get_current_user per test (JWT session user)."""
 
     def _set(user_id: str = OWNER):
-        app.dependency_overrides[get_current_user] = lambda: {"user_id": user_id}
+        from datetime import UTC, datetime
+        app.dependency_overrides[get_current_user] = lambda: {
+            "user_id": user_id,
+            "auth_time": datetime.now(UTC).isoformat(),
+        }
 
     yield _set
     app.dependency_overrides.pop(get_current_user, None)
@@ -531,4 +543,5 @@ class TestHealthyTeamControl:
         as_user()
         r = tc.get(f"/v1/organizations/{ORG_ID}/export")
         assert r.status_code == 403
-        assert "owner" in r.json()["detail"]
+        assert r.json()["detail"]["error_code"] == "EXPORT_FORBIDDEN"
+        assert "owner" in r.json()["detail"]["message"]

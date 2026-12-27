@@ -916,6 +916,13 @@ def hosted_export_client(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ha_mod, "_async_audit", _cap_audit)
 
+    from datetime import UTC, datetime, timedelta
+    fresh_signin = (datetime.now(UTC) - timedelta(seconds=30)).isoformat()
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid, "last_sign_in_at": fresh_signin},
+    )
+
     with patched_tortoise_sdk(db_path), verdict_client(app) as tc:
         yield tc, fake, db_path, audit_events
     app.dependency_overrides.clear()
@@ -976,13 +983,15 @@ def test_hosted_export_org_and_graph_formats_authz_headers_and_redaction(hosted_
 
     # Enriched audit trail
     assert any(
-        e["operation"] == "team_export" and e["detail"]["format"] == "jsonld"
-        and e["detail"]["redacted"] is True
+        e["operation"] == "team_export" and e["detail"].get("status") == "allowed"
+        and e["detail"].get("format") == "jsonld"
+        and e["detail"].get("redacted") is True
         for e in audit_events
     )
     assert any(
         e["operation"] == "graph_export" and e["resource_id"] == "g-custom-2"
-        and e["detail"]["format"] == "turtle"
+        and e["detail"].get("status") == "allowed"
+        and e["detail"].get("format") == "turtle"
         for e in audit_events
     )
 
@@ -1029,6 +1038,108 @@ def test_hosted_graph_export_rate_limited(hosted_export_client, monkeypatch):
         assert "Retry-After" in r_429.headers
     finally:
         ha_mod._SENSITIVE_BUCKETS.clear()
+
+
+def test_hosted_export_requires_fresh_step_up_and_ignores_client_flags(
+    hosted_export_client, monkeypatch
+):
+    """#17584: both export routes fail closed on a stale interactive session.
+
+    Client-supplied freshness hints (header / query / cookie) are never trusted:
+    the gate reads the server-verified GoTrue sign-in timestamp only.
+    """
+    tc, _fake, _db_path, audit_events = hosted_export_client
+    stale = "2020-01-01T00:00:00+00:00"
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid, "last_sign_in_at": stale},
+    )
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+    for url in (
+        f"/v1/organizations/{ORG_ID}/export?format=jsonld&reauth_fresh=1",
+        f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle&reauth_fresh=1",
+    ):
+        r = tc.get(url, headers={
+            "X-Reauth-Fresh": "1",
+            "X-Auth-Time": "2099-01-01T00:00:00Z",
+            "Cookie": "reauth_fresh=1; reauth_at=2099-01-01T00:00:00Z",
+        })
+        assert r.status_code == 403, r.text
+        body = r.json()
+        assert body["code"] == "REAUTH_REQUIRED"
+        assert body["max_age_seconds"] == 900
+        assert body["detail"]["code"] == "REAUTH_REQUIRED"
+        assert "REAUTH_REQUIRED" in body["detail"]["message"]
+
+    refused = [e for e in audit_events if e["detail"].get("status") == "refused"]
+    assert len(refused) == 2
+    assert {e["operation"] for e in refused} == {"team_export", "graph_export"}
+    assert all(e["actor_user_id"] == OWNER_UID for e in refused)
+    assert all(e["detail"]["reason"] == "reauth_required" for e in refused)
+    assert any(e["detail"]["graph_id"] == "g-custom-2" for e in refused)
+
+    # Missing server-verified timestamp also fails closed.
+    monkeypatch.setattr(ha_mod, "_identity_admin_user", lambda uid: None)
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r.status_code == 403
+    assert r.json()["code"] == "REAUTH_REQUIRED"
+
+
+def test_hosted_export_step_up_window(hosted_export_client, monkeypatch):
+    """#17584: inside the 15-minute step-up window succeeds; outside refuses."""
+    from datetime import UTC, datetime, timedelta
+
+    tc, _fake, _db_path, _audit = hosted_export_client
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    def _admin_at(seconds_ago):
+        ts = (datetime.now(UTC) - timedelta(seconds=seconds_ago)).isoformat()
+        return lambda uid: {"id": uid, "last_sign_in_at": ts}
+
+    monkeypatch.setattr(ha_mod, "_identity_admin_user", _admin_at(850))
+    r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r.status_code == 200, r.text
+    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r.status_code == 200, r.text
+
+    monkeypatch.setattr(ha_mod, "_identity_admin_user", _admin_at(950))
+    r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r.status_code == 403
+    assert r.json()["code"] == "REAUTH_REQUIRED"
+
+
+def test_hosted_export_forbids_non_owner_with_typed_code(hosted_export_client):
+    """#17584: non-owner gets 403 EXPORT_FORBIDDEN even with a fresh session."""
+    tc, _fake, _db_path, audit_events = hosted_export_client
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": MEMBER_UID}
+    for url in (
+        f"/v1/organizations/{ORG_ID}/export?format=jsonld",
+        f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle",
+    ):
+        r = tc.get(url)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "EXPORT_FORBIDDEN"
+    forbidden = [
+        e for e in audit_events
+        if e["detail"].get("reason") == "export_forbidden"
+    ]
+    assert len(forbidden) == 2
+    assert all(e["actor_user_id"] == MEMBER_UID for e in forbidden)
+
+
+def test_hosted_export_refuses_api_key_and_agent_tokens(hosted_export_client):
+    """#17584: export is session-only — API keys / agent tokens are refused."""
+    tc, _fake, _db_path, _audit = hosted_export_client
+    app.dependency_overrides.pop(get_current_user, None)
+    for token in ("tt_live_secret", "oat_agent_token", "st_agent_token"):
+        r = tc.get(
+            f"/v1/organizations/{ORG_ID}/export",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "X-Reauth-Fresh": "1",
+            },
+        )
+        assert r.status_code == 401, r.text
 
 
 def test_build_portable_artifact_wrapper_compat():

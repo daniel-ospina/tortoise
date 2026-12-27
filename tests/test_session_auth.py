@@ -1539,3 +1539,19 @@ class TestColdStartBound:
         assert sa._resolve_fetch_total() == floor
         monkeypatch.setenv("TORTOISE_JWKS_TIMEOUT", "nan")
         assert sa._resolve_fetch_total() == floor
+
+
+def test_export_reauth_fresh_fails_closed_and_honours_window():
+    """#17584: the shared server-verified re-auth freshness predicate."""
+    from datetime import UTC, datetime, timedelta
+
+    assert sa.EXPORT_REAUTH_MAX_AGE_SECONDS == 900
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+    assert sa.reauth_fresh((now - timedelta(seconds=900)).isoformat(), now=now) is True
+    assert sa.reauth_fresh((now - timedelta(seconds=901)).isoformat(), now=now) is False
+    assert sa.reauth_fresh(None, now=now) is False
+    assert sa.reauth_fresh("not-a-timestamp", now=now) is False
+    assert sa.reauth_fresh((now - timedelta(seconds=10)).timestamp(), now=now) is True
+    assert sa.reauth_fresh((now + timedelta(seconds=120)).isoformat(), now=now) is False
+    assert sa.reauth_fresh((now - timedelta(seconds=10)).isoformat(),
+                           max_age_seconds=0, now=now) is False

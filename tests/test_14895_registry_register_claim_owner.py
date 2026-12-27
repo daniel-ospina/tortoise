@@ -56,6 +56,7 @@ class _Env:
             "sub": user_id,
             "email": email,
             "app_metadata": {"providers": ["email"]},
+            "auth_time": now,
             "iat": now,
             "exp": now + 3600,
         }
