@@ -73,10 +73,9 @@ import stat
 import sys
 import tempfile
 import unicodedata
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal
 
 #: The marker token.  A canonical marker is a column-0 comment line of the
 #: form ``# tortoise-hook-version: <int>`` (shell) or
@@ -626,12 +625,6 @@ _GROK_RUNNER_ALWAYS_SET_ENV: frozenset[str] = frozenset({
     "GROK_WORKSPACE_ROOT",
     "CLAUDE_PROJECT_DIR",
 })
-#: Non-empty sentinel values for runner-reserved variables during runtime
-#: ``sh -c`` expansion (Grok injects all five at spawn, after load-time
-#: stripping of user-supplied overrides).
-_GROK_RUNTIME_RESERVED_ENV: dict[str, str] = {
-    k: "__GROK_RUNTIME_SET__" for k in _GROK_RUNNER_ALWAYS_SET_ENV
-}
 #: Numeric and nesting bounds matching Grok Build's pinned ``serde_json 1.0.149``
 #: parser (default recursion limit 128 decrements before descending, rejecting
 #: depth > 127; integer range covers signed ``i64`` through unsigned ``u64``
@@ -3670,13 +3663,16 @@ def _expand_grok_env_pass(
     effective_env: dict[str, str],
     *,
     max_len: int = 65536,
-) -> str:
+) -> tuple[str, bool]:
     """Single-pass load-time ``$VAR`` / ``${VAR}`` expansion mirroring Grok Build.
 
-    Mirrors ``xai-grok-hooks/src/env_expand.rs``: plain ``$NAME`` and
-    ``${NAME}`` expand from ``effective_env`` while modifier forms, unset
-    references, unterminated braces, shell specials, and empty identifiers
-    survive verbatim for the runtime shell pass.
+    Returns ``(expanded, overflowed)``.  Mirrors
+    ``xai-grok-hooks/src/env_expand.rs``: plain ``$NAME`` and ``${NAME}``
+    expand from ``effective_env`` while modifier forms, unset references,
+    unterminated braces, shell specials, and empty identifiers survive verbatim
+    (runtime POSIX shell evaluation is outside static ownership).  When the
+    expanded string would exceed ``max_len``, returns ``(text, True)`` so
+    callers fail closed rather than silently dropping expansions.
     """
     parts: list[str] = []
     out_len = 0
@@ -3689,14 +3685,14 @@ def _expand_grok_env_pass(
             chunk = text[i:] if nxt == -1 else text[i:nxt]
             out_len += len(chunk)
             if out_len > max_len:
-                return text
+                return text, True
             parts.append(chunk)
             i = n if nxt == -1 else nxt
             continue
         if i + 1 >= n:
             out_len += 1
             if out_len > max_len:
-                return text
+                return text, True
             parts.append("$")
             break
         nxt_ch = text[i + 1]
@@ -3711,7 +3707,7 @@ def _expand_grok_env_pass(
             if close == -1:
                 out_len += 1
                 if out_len > max_len:
-                    return text
+                    return text, True
                 parts.append("$")
                 i += 1
                 continue
@@ -3720,7 +3716,7 @@ def _expand_grok_env_pass(
             emit = effective_env.get(name, raw_ref) if name and name_end == close else raw_ref
             out_len += len(emit)
             if out_len > max_len:
-                return text
+                return text, True
             parts.append(emit)
             i = close + 1
             continue
@@ -3734,1080 +3730,17 @@ def _expand_grok_env_pass(
             emit = effective_env.get(name, text[i:end_id])
             out_len += len(emit)
             if out_len > max_len:
-                return text
+                return text, True
             parts.append(emit)
             i = end_id
             continue
         chunk = text[i:i + 2]
         out_len += len(chunk)
         if out_len > max_len:
-            return text
+            return text, True
         parts.append(chunk)
         i += 2
-    return "".join(parts)
-
-
-def _find_balanced_brace(text: str, start: int) -> int:
-    """Return index of the ``}`` matching ``${`` opened at ``start - 2``, or ``-1``."""
-    depth = 1
-    i = start
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\\":
-            i += 2
-            continue
-        if ch == "$" and i + 1 < n and text[i + 1] == "{":
-            depth += 1
-            i += 2
-            continue
-        if ch == "}":
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return -1
-
-
-def _split_unescaped_slash(body: str) -> tuple[str, str]:
-    """Split ``${VAR/pat/rep}`` body on the first unquoted, top-level ``/``."""
-    in_single = False
-    in_double = False
-    brace_depth = 0
-    i = 0
-    n = len(body)
-    while i < n:
-        ch = body[i]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if ch == "$" and i + 1 < n and body[i + 1] == "{":
-            brace_depth += 1
-            i += 2
-            continue
-        if ch == "}" and brace_depth > 0:
-            brace_depth -= 1
-            i += 1
-            continue
-        if ch == '"' and not in_single:
-            in_double = not in_double
-            i += 1
-            continue
-        if ch == "'" and not in_double:
-            in_single = True
-            i += 1
-            continue
-        if ch == "/" and not in_single and not in_double and brace_depth == 0:
-            return body[:i], body[i + 1:]
-        i += 1
-    return body, ""
-
-
-def _read_shell_var_ref(raw: str, pos: int) -> tuple[str, str | None, int]:
-    """Read a shell ``$...`` reference starting at ``raw[pos] == '$'``."""
-    n = len(raw)
-    if pos + 1 >= n:
-        return "literal", "$", pos + 1
-    nxt = raw[pos + 1]
-    if nxt == "{":
-        close = _find_balanced_brace(raw, pos + 2)
-        if close == -1:
-            return "invalid", None, pos + 1
-        return "ref", raw[pos:close + 1], close + 1
-    if nxt.isascii() and (nxt.isalpha() or nxt == "_"):
-        end = pos + 2
-        while end < n and raw[end].isascii() and (raw[end].isalnum() or raw[end] == "_"):
-            end += 1
-        return "ref", raw[pos:end], end
-    if nxt == "(" or nxt in "@*#?$!-0123456789":
-        return "invalid", None, pos + 1
-    return "literal", "$", pos + 1
-
-
-class _ShellCharClass(NamedTuple):
-    negated: bool
-    literals: frozenset[str]
-    ranges: tuple[tuple[str, str], ...]
-
-
-def _glob_token_matches(token: tuple[str, object], ch: str) -> bool:
-    kind, arg = token
-    if kind == "lit":
-        return ch == arg
-    if kind == "any":
-        return True
-    if kind == "class" and isinstance(arg, _ShellCharClass):
-        hit = ch in arg.literals or any(lo <= ch <= hi for lo, hi in arg.ranges)
-        return (not hit) if arg.negated else hit
-    return False
-
-
-class _ShellGlobPattern:
-    """Polynomial-time POSIX shell glob matcher without regex backtracking."""
-
-    __slots__ = ("_accept_bit", "_rev_star_mask", "_rev_tokens", "_star_mask", "tokens")
-
-    def __init__(self, tokens: list[tuple[str, object]]) -> None:
-        collapsed: list[tuple[str, object]] = []
-        for tok in tokens:
-            if tok[0] == "star" and collapsed and collapsed[-1][0] == "star":
-                continue
-            collapsed.append(tok)
-        self.tokens = tuple(collapsed)
-        m = len(self.tokens)
-        self._accept_bit = 1 << m
-        sm = 0
-        for idx, tok in enumerate(self.tokens):
-            if tok[0] == "star":
-                sm |= 1 << idx
-        self._star_mask = sm
-        self._rev_tokens = tuple(reversed(self.tokens))
-        rsm = 0
-        for idx, tok in enumerate(self._rev_tokens):
-            if tok[0] == "star":
-                rsm |= 1 << idx
-        self._rev_star_mask = rsm
-
-    def fullmatch(self, text: str) -> bool:
-        tokens = self.tokens
-        ti = 0
-        si = 0
-        tn = len(tokens)
-        sn = len(text)
-        star_ti = -1
-        star_si = 0
-        while si < sn:
-            if ti < tn and tokens[ti][0] == "star":
-                star_ti = ti
-                star_si = si
-                ti += 1
-            elif ti < tn and _glob_token_matches(tokens[ti], text[si]):
-                ti += 1
-                si += 1
-            elif star_ti != -1:
-                star_si += 1
-                si = star_si
-                ti = star_ti + 1
-            else:
-                return False
-        while ti < tn and tokens[ti][0] == "star":
-            ti += 1
-        return ti == tn
-
-    def match_prefix_end(self, text: str, *, longest: bool) -> int | None:
-        tokens = self.tokens
-        star_mask = self._star_mask
-        accept = self._accept_bit
-        states = 1
-        best: int | None = None
-        n = len(text)
-        for i in range(n + 1):
-            states |= (states & star_mask) << 1
-            if states & accept:
-                if not longest:
-                    return i
-                best = i
-            if i == n or not states:
-                break
-            ch = text[i]
-            nxt = states & star_mask
-            rem = states & ~star_mask & ~accept
-            while rem:
-                lsb = rem & -rem
-                idx = lsb.bit_length() - 1
-                if _glob_token_matches(tokens[idx], ch):
-                    nxt |= lsb << 1
-                rem ^= lsb
-            states = nxt
-        return best
-
-    def match_suffix_start(self, text: str, *, longest: bool) -> int | None:
-        tokens = self._rev_tokens
-        star_mask = self._rev_star_mask
-        accept = self._accept_bit
-        states = 1
-        best: int | None = None
-        n = len(text)
-        for step in range(n + 1):
-            states |= (states & star_mask) << 1
-            if states & accept:
-                idx = n - step
-                if not longest:
-                    return idx
-                best = idx
-            if step == n or not states:
-                break
-            ch = text[n - 1 - step]
-            nxt = states & star_mask
-            rem = states & ~star_mask & ~accept
-            while rem:
-                lsb = rem & -rem
-                k = lsb.bit_length() - 1
-                if _glob_token_matches(tokens[k], ch):
-                    nxt |= lsb << 1
-                rem ^= lsb
-            states = nxt
-        return best
-
-    def _find_leftmost_longest(self, text: str, start_pos: int) -> tuple[int, int] | None:
-        tokens = self.tokens
-        m = len(tokens)
-        n = len(text)
-        dp: list[int | None] = [None] * (m + 1)
-        best_start: int | None = None
-        best_end = -1
-        for i in range(start_pos, n + 1):
-            if best_start is None and dp[0] is None:
-                dp[0] = i
-            for k in range(m):
-                dk = dp[k]
-                if dk is not None and tokens[k][0] == "star":
-                    dk1 = dp[k + 1]
-                    if dk1 is None or dk < dk1:
-                        dp[k + 1] = dk
-            dm = dp[m]
-            if dm is not None:
-                if best_start is None or dm < best_start:
-                    best_start = dm
-                    best_end = i
-                elif dm == best_start:
-                    best_end = i
-            if i == n:
-                break
-            if best_start is not None and not any(dk is not None and dk <= best_start for dk in dp[:m]):
-                break
-            ch = text[i]
-            nxt: list[int | None] = [None] * (m + 1)
-            for k in range(m):
-                dk = dp[k]
-                if dk is None or (best_start is not None and dk > best_start):
-                    continue
-                tok = tokens[k]
-                if tok[0] == "star":
-                    nk = nxt[k]
-                    if nk is None or dk < nk:
-                        nxt[k] = dk
-                elif _glob_token_matches(tok, ch):
-                    nk1 = nxt[k + 1]
-                    if nk1 is None or dk < nk1:
-                        nxt[k + 1] = dk
-            dp = nxt
-        if best_start is None:
-            return None
-        return best_start, best_end
-
-    def sub(self, rep: str, text: str, *, count: int = 0) -> str:
-        if not text:
-            return ""
-        out: list[str] = []
-        pos = 0
-        replaced = 0
-        n = len(text)
-        while True:
-            hit = self._find_leftmost_longest(text, pos)
-            if hit is None:
-                out.append(text[pos:])
-                break
-            s, e = hit
-            out.append(text[pos:s])
-            out.append(rep)
-            replaced += 1
-            if count and replaced >= count:
-                out.append(text[e:])
-                break
-            if e == s:
-                if e >= n:
-                    break
-                out.append(text[e])
-                pos = e + 1
-            else:
-                pos = e
-                if pos >= n:
-                    break
-        return "".join(out)
-
-
-def _compile_shell_bracket_expr(
-    raw: str,
-    start: int,
-    expand_ref: Callable[[str], tuple[bool, str]] | None = None,
-) -> tuple[str, tuple[str, object] | None, int]:
-    """Parse a POSIX shell bracket expression starting at ``raw[start] == '['``.
-
-    Honors single quotes, double quotes, backslash escapes, and quote-aware
-    ``$VAR`` expansion inside ``[...]``, so quoted ``]``, ``-``, ``^``, ``!``,
-    ``\\``, and ``$VAR`` values are treated as literals rather than closing the
-    class, forming a range, negating the class, or expanding inside ``'...'``.
-
-    Returns ``(status, token, next_index)`` where ``status`` is:
-    - ``"ok"``: compiled ``("class", ...)`` token and index after closing ``]``.
-    - ``"unclosed"``: no unquoted closing ``]``; caller should treat ``[`` literally.
-    - ``"invalid"``: unclosed quote, unresolved/unsafe expansion, unquoted leading
-      ``^`` (literal in ``dash``, negation in ``bash``), or locale-dependent POSIX
-      bracket sub-expression (``[:...:]``, ``[=...=]``, ``[....]``); callers
-      preserve uncertainty by emitting ``raw_ref``.
-    """
-    n = len(raw)
-    j = start + 1
-    negated = False
-    items: list[tuple[str, str]] = []
-    in_single = False
-    in_double = False
-    closed = False
-
-    while j < n:
-        ch = raw[j]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            else:
-                items.append(("lit", ch))
-            j += 1
-            continue
-        if in_double:
-            if ch == "\\" and j + 1 < n and raw[j + 1] in '$`"\\\n':
-                if raw[j + 1] != "\n":
-                    items.append(("lit", raw[j + 1]))
-                j += 2
-                continue
-            if ch == "`":
-                return "invalid", None, j
-            if ch == "$":
-                kind, ref, nxt = _read_shell_var_ref(raw, j)
-                if kind == "literal":
-                    items.append(("lit", "$"))
-                    j = nxt
-                    continue
-                if kind == "invalid" or ref is None or expand_ref is None:
-                    return "invalid", None, j
-                ok, expanded = expand_ref(ref)
-                if not ok:
-                    return "invalid", None, j
-                for c in expanded:
-                    items.append(("lit", c))
-                j = nxt
-                continue
-            if ch == '"':
-                in_double = False
-            else:
-                items.append(("lit", ch))
-            j += 1
-            continue
-        if ch == "\\":
-            if j + 1 >= n:
-                break
-            if raw[j + 1] != "\n":
-                items.append(("lit", raw[j + 1]))
-            j += 2
-            continue
-        if ch == "`":
-            return "invalid", None, j
-        if ch == "$":
-            kind, ref, nxt = _read_shell_var_ref(raw, j)
-            if kind == "literal":
-                items.append(("lit", "$"))
-                j = nxt
-                continue
-            if kind == "invalid" or ref is None or expand_ref is None:
-                return "invalid", None, j
-            ok, expanded = expand_ref(ref)
-            if not ok or any(c in "[]\\-^!" for c in expanded):
-                return "invalid", None, j
-            for c in expanded:
-                items.append(("lit", c))
-            j = nxt
-            continue
-        if ch == "'":
-            in_single = True
-            j += 1
-            continue
-        if ch == '"':
-            in_double = True
-            j += 1
-            continue
-        if ch == "!" and not negated and not items:
-            negated = True
-            j += 1
-            continue
-        if ch == "^" and not negated and not items:
-            return "invalid", None, j
-        if ch == "]":
-            if not items:
-                items.append(("lit", "]"))
-                j += 1
-                continue
-            closed = True
-            j += 1
-            break
-        if ch == "[" and j + 1 < n and raw[j + 1] in ":=.":
-            return "invalid", None, j
-        if ch == "-":
-            items.append(("dash", "-"))
-            j += 1
-            continue
-        items.append(("lit", ch))
-        j += 1
-
-    if in_single or in_double:
-        return "invalid", None, j
-    if not closed:
-        return "unclosed", None, start + 1
-
-    return "ok", ("class", _build_shell_char_class(negated, items)), j
-
-
-def _build_shell_char_class(
-    negated: bool,
-    items: list[tuple[str, str]],
-) -> _ShellCharClass:
-    literals: set[str] = set()
-    ranges: list[tuple[str, str]] = []
-    k = 0
-    m = len(items)
-    while k < m:
-        _kind, val = items[k]
-        if k + 2 < m and items[k + 1][0] == "dash":
-            lo = val
-            hi = items[k + 2][1]
-            if ord(lo) <= ord(hi):
-                ranges.append((lo, hi))
-            k += 3
-            continue
-        literals.add(val)
-        k += 1
-    return _ShellCharClass(negated, frozenset(literals), tuple(ranges))
-
-
-def _compile_unquoted_var_glob(
-    expanded: str,
-) -> tuple[list[tuple[str, object]] | None, bool]:
-    """Compile an unquoted ``$VAR`` expansion as a quote-free POSIX glob.
-
-    Quotes inside the expanded value are literal characters (never shell
-    quotes). Trailing backslashes, unclosed ``[``, unquoted leading ``^``
-    inside ``[...]`` (literal in ``dash``, negation in ``bash``), and
-    locale-dependent POSIX bracket sub-expressions return ``(None, True)`` so
-    callers preserve uncertainty via ``raw_ref``.
-    """
-    if len(expanded) > 4096:
-        return None, True
-    tokens: list[tuple[str, object]] = []
-    has_glob = False
-    k = 0
-    m = len(expanded)
-    while k < m:
-        ch = expanded[k]
-        if ch == "\\":
-            if k + 1 >= m:
-                return None, True
-            tokens.append(("lit", expanded[k + 1]))
-            k += 2
-            continue
-        if ch == "*":
-            has_glob = True
-            tokens.append(("star", None))
-            k += 1
-            continue
-        if ch == "?":
-            has_glob = True
-            tokens.append(("any", None))
-            k += 1
-            continue
-        if ch == "[":
-            j = k + 1
-            negated = False
-            items: list[tuple[str, str]] = []
-            closed = False
-            while j < m:
-                bch = expanded[j]
-                if bch == "\\":
-                    if j + 1 >= m:
-                        return None, True
-                    items.append(("lit", expanded[j + 1]))
-                    j += 2
-                    continue
-                if bch == "!" and not negated and not items:
-                    negated = True
-                    j += 1
-                    continue
-                if bch == "^" and not negated and not items:
-                    return None, True
-                if bch == "]":
-                    if not items:
-                        items.append(("lit", "]"))
-                        j += 1
-                        continue
-                    closed = True
-                    j += 1
-                    break
-                if bch == "[" and j + 1 < m and expanded[j + 1] in ":=.":
-                    return None, True
-                if bch == "-":
-                    items.append(("dash", "-"))
-                    j += 1
-                    continue
-                items.append(("lit", bch))
-                j += 1
-            if not closed:
-                return None, True
-            has_glob = True
-            tokens.append(("class", _build_shell_char_class(negated, items)))
-            k = j
-            continue
-        tokens.append(("lit", ch))
-        k += 1
-    return tokens, has_glob
-
-
-def _compile_shell_modifier_pattern(
-    raw: str,
-    *,
-    expand_ref: Callable[[str], tuple[bool, str]] | None = None,
-) -> tuple[_ShellGlobPattern | None, bool]:
-    """Compile a POSIX parameter-expansion pattern with quote-aware expansion.
-
-    Covers prefix/suffix stripping (``%``, ``%%``, ``#``, ``##``) and pattern
-    substitution (``/``, ``//``, ``/#``, ``/%``). Single-quoted text stays
-    literal (never expanding ``$VAR``), double-quoted ``$VAR`` expands as
-    literal characters, and unquoted metacharacters compile into a
-    polynomial-time :class:`_ShellGlobPattern`.
-
-    Returns ``(compiled, has_glob)``; ``compiled`` is ``None`` for unclosed
-    quotes (with ``has_glob`` reflecting whether a glob preceded the quote),
-    unresolved/unsafe expansions, unquoted leading ``^`` (literal in ``dash``,
-    negation in ``bash``), or locale-dependent POSIX bracket sub-expressions
-    (``[:...:]``, ``[=...=]``, ``[....]``), so callers preserve uncertainty
-    via ``raw_ref``.
-    """
-    tokens: list[tuple[str, object]] = []
-    has_glob = False
-    in_single = False
-    in_double = False
-    i = 0
-    n = len(raw)
-    while i < n:
-        ch = raw[i]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            else:
-                tokens.append(("lit", ch))
-            i += 1
-            continue
-        if in_double:
-            if ch == "\\" and i + 1 < n and raw[i + 1] in '$`"\\\n':
-                if raw[i + 1] != "\n":
-                    tokens.append(("lit", raw[i + 1]))
-                i += 2
-                continue
-            if ch == "`":
-                return None, True
-            if ch == "$":
-                kind, ref, nxt = _read_shell_var_ref(raw, i)
-                if kind == "literal":
-                    tokens.append(("lit", "$"))
-                    i = nxt
-                    continue
-                if kind == "invalid" or ref is None or expand_ref is None:
-                    return None, True
-                ok, expanded = expand_ref(ref)
-                if not ok:
-                    return None, True
-                for c in expanded:
-                    tokens.append(("lit", c))
-                i = nxt
-                continue
-            if ch == '"':
-                in_double = False
-            else:
-                tokens.append(("lit", ch))
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            if raw[i + 1] != "\n":
-                tokens.append(("lit", raw[i + 1]))
-            i += 2
-            continue
-        if ch == "`":
-            return None, True
-        if ch == "$":
-            kind, ref, nxt = _read_shell_var_ref(raw, i)
-            if kind == "literal":
-                tokens.append(("lit", "$"))
-                i = nxt
-                continue
-            if kind == "invalid" or ref is None or expand_ref is None:
-                return None, True
-            ok, expanded = expand_ref(ref)
-            if not ok:
-                return None, True
-            var_tokens, var_glob = _compile_unquoted_var_glob(expanded)
-            if var_tokens is None:
-                return None, True
-            if var_glob:
-                has_glob = True
-            tokens.extend(var_tokens)
-            i = nxt
-            continue
-        if ch == "'":
-            in_single = True
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            i += 1
-            continue
-        if ch == "*":
-            has_glob = True
-            tokens.append(("star", None))
-            i += 1
-            continue
-        if ch == "?":
-            has_glob = True
-            tokens.append(("any", None))
-            i += 1
-            continue
-        if ch == "[":
-            status, tok, nxt = _compile_shell_bracket_expr(raw, i, expand_ref)
-            if status == "invalid":
-                return None, True
-            if status == "ok" and tok is not None:
-                has_glob = True
-                tokens.append(tok)
-                i = nxt
-                continue
-            tokens.append(("lit", ch))
-            i += 1
-            continue
-        tokens.append(("lit", ch))
-        i += 1
-    if in_single or in_double:
-        return None, has_glob
-    return _ShellGlobPattern(tokens), has_glob
-
-
-def _expand_and_unquote_shell_word(
-    word: str,
-    expand_ref: Callable[[str], tuple[bool, str]] | None = None,
-) -> str | None:
-    """Expand ``$VAR`` and strip simple POSIX shell quoting from a word."""
-    out: list[str] = []
-    in_single = False
-    in_double = False
-    i = 0
-    n = len(word)
-    while i < n:
-        ch = word[i]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            else:
-                out.append(ch)
-            i += 1
-        elif in_double:
-            if ch == "\\" and i + 1 < n and word[i + 1] in '$`"\\\n':
-                if word[i + 1] != "\n":
-                    out.append(word[i + 1])
-                i += 2
-            elif ch == "`":
-                return None
-            elif ch == "$":
-                kind, ref, nxt = _read_shell_var_ref(word, i)
-                if kind == "literal":
-                    out.append("$")
-                    i = nxt
-                elif kind == "invalid" or ref is None or expand_ref is None:
-                    return None
-                else:
-                    ok, expanded = expand_ref(ref)
-                    if not ok:
-                        return None
-                    out.append(expanded)
-                    i = nxt
-            elif ch == '"':
-                in_double = False
-                i += 1
-            else:
-                out.append(ch)
-                i += 1
-        elif ch == "\\" and i + 1 < n:
-            if word[i + 1] != "\n":
-                out.append(word[i + 1])
-            i += 2
-        elif ch == "`":
-            return None
-        elif ch == "$":
-            kind, ref, nxt = _read_shell_var_ref(word, i)
-            if kind == "literal":
-                out.append("$")
-                i = nxt
-            elif kind == "invalid" or ref is None or expand_ref is None:
-                return None
-            else:
-                ok, expanded = expand_ref(ref)
-                if not ok:
-                    return None
-                out.append(expanded)
-                i = nxt
-        elif ch == "'":
-            in_single = True
-            i += 1
-        elif ch == '"':
-            in_double = True
-            i += 1
-        else:
-            out.append(ch)
-            i += 1
-    if in_single or in_double:
-        return None
-    return "".join(out)
-
-
-def _split_top_level_colons(text: str) -> list[str]:
-    """Split ``text`` on ``:`` characters outside nested ``${...}`` braces."""
-    parts: list[str] = []
-    buf: list[str] = []
-    depth = 0
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\\" and i + 1 < n:
-            buf.append(text[i:i + 2])
-            i += 2
-            continue
-        if ch == "$" and i + 1 < n and text[i + 1] == "{":
-            depth += 1
-            buf.append("${")
-            i += 2
-            continue
-        if ch == "}" and depth > 0:
-            depth -= 1
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == ":" and depth == 0:
-            parts.append("".join(buf))
-            buf = []
-            i += 1
-            continue
-        buf.append(ch)
-        i += 1
-    parts.append("".join(buf))
-    return parts
-
-
-def _eval_shell_int(expr: str, effective_env: dict[str, str]) -> int:
-    """Parse integer literals, bare env names, and simple ``+``/``-`` expressions."""
-    if not re.fullmatch(
-        r"\s*(?:[+-]\s*)*(?:[A-Za-z_][A-Za-z0-9_]*|\d+)"
-        r"(?:\s*[+-]\s*(?:[+-]\s*)*(?:[A-Za-z_][A-Za-z0-9_]*|\d+))*\s*",
-        expr,
-    ):
-        raise ValueError("unsupported arithmetic expression")
-    tokens = re.findall(r"[+-]|[A-Za-z_][A-Za-z0-9_]*|\d+", expr.strip())
-    if not tokens:
-        raise ValueError("empty arithmetic expression")
-    total = 0
-    sign = 1
-    expect_val = True
-    for tok in tokens:
-        if tok in ("+", "-"):
-            sign *= 1 if tok == "+" else -1
-            expect_val = True
-            continue
-        if not expect_val:
-            raise ValueError("unexpected token")
-        if tok.isdigit():
-            total += sign * int(tok)
-        else:
-            raw_v = effective_env.get(tok, "0").strip()
-            total += sign * (int(raw_v) if raw_v else 0)
-        sign = 1
-        expect_val = False
-    if expect_val:
-        raise ValueError("dangling operator")
-    return total
-
-
-def _expand_grok_shell_env(
-    text: str,
-    effective_env: dict[str, str],
-    *,
-    _depth: int = 0,
-    max_depth: int = 8,
-    max_len: int = 65536,
-) -> str:
-    """Expand runtime ``sh -c`` parameter expressions against ``effective_env``."""
-    def _sub(expr: str) -> str:
-        if _depth >= max_depth:
-            return expr
-        return _expand_grok_shell_env(
-            expr,
-            effective_env,
-            _depth=_depth + 1,
-            max_depth=max_depth,
-            max_len=max_len,
-        )
-
-    def _expand_modifier_ref(ref: str) -> tuple[bool, str]:
-        if _depth >= max_depth:
-            return False, ref
-        if ref.startswith("${") and ref.endswith("}"):
-            inner = ref[2:-1]
-            if (
-                inner
-                and inner.isascii()
-                and (inner[0].isalpha() or inner[0] == "_")
-                and inner.replace("_", "a").isalnum()
-            ):
-                if inner in effective_env:
-                    return True, effective_env[inner]
-                return False, ref
-            n_end = 0
-            while n_end < len(inner) and inner[n_end].isascii() and (
-                inner[n_end].isalnum() or inner[n_end] == "_"
-            ):
-                n_end += 1
-            vname = inner[:n_end]
-            if vname and (vname[0].isalpha() or vname[0] == "_"):
-                sub_mod = inner[n_end:]
-                v_set = vname in effective_env
-                v_val = effective_env.get(vname, "")
-                if sub_mod.startswith((":-", ":=", ":?")) and v_val != "":
-                    return True, v_val
-                if sub_mod.startswith(("-", "=", "?")) and v_set:
-                    return True, v_val
-                if sub_mod.startswith(":+") and v_val == "":
-                    return True, ""
-                if sub_mod.startswith("+") and not v_set:
-                    return True, ""
-                operand: str | None = None
-                if sub_mod.startswith((":-", ":=")) and v_val == "":
-                    operand = sub_mod[2:]
-                elif sub_mod.startswith(("-", "=")) and not v_set:
-                    operand = sub_mod[1:]
-                elif sub_mod.startswith(":+") and v_val != "":
-                    operand = sub_mod[2:]
-                elif sub_mod.startswith("+") and v_set:
-                    operand = sub_mod[1:]
-                if operand is not None and not any(c in "'\"\\$`*?[" for c in operand):
-                    return True, operand
-            return False, ref
-        vname = ref[1:]
-        if vname in effective_env:
-            return True, effective_env[vname]
-        return False, ref
-
-    parts: list[str] = []
-    out_len = 0
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch != "$":
-            nxt = text.find("$", i)
-            chunk = text[i:] if nxt == -1 else text[i:nxt]
-            out_len += len(chunk)
-            if out_len > max_len:
-                return text
-            parts.append(chunk)
-            i = n if nxt == -1 else nxt
-            continue
-        if i + 1 >= n:
-            out_len += 1
-            if out_len > max_len:
-                return text
-            parts.append("$")
-            break
-        nxt_ch = text[i + 1]
-        if nxt_ch == "{":
-            body_start = i + 2
-            close = _find_balanced_brace(text, body_start)
-            if close == -1:
-                out_len += 1
-                if out_len > max_len:
-                    return text
-                parts.append("$")
-                i += 1
-                continue
-            raw_ref = text[i:close + 1]
-            if body_start < close and text[body_start] == "!":
-                ind_name = text[body_start + 1:close]
-                if ind_name.isascii() and ind_name.replace("_", "a").isalnum():
-                    target_key = effective_env.get(ind_name, "")
-                    emit = effective_env.get(target_key, "") if target_key else ""
-                else:
-                    emit = raw_ref
-                out_len += len(emit)
-                if out_len > max_len:
-                    return text
-                parts.append(emit)
-                i = close + 1
-                continue
-            name_end = body_start
-            while name_end < close and text[name_end].isascii() and (
-                text[name_end].isalnum() or text[name_end] == "_"
-            ):
-                name_end += 1
-            name = text[body_start:name_end]
-            if not name:
-                emit = raw_ref
-            elif name_end == close:
-                emit = effective_env.get(name, raw_ref)
-            else:
-                is_set = name in effective_env
-                val = effective_env.get(name, "")
-                mod = text[name_end:close]
-                if mod.startswith((":-", ":=")):
-                    emit = val if val != "" else _sub(mod[2:])
-                elif mod.startswith(":?"):
-                    emit = val if val != "" else raw_ref
-                elif mod.startswith(":+"):
-                    emit = _sub(mod[2:]) if val != "" else ""
-                elif mod.startswith(("-", "=")):
-                    emit = val if is_set else _sub(mod[1:])
-                elif mod.startswith("?"):
-                    emit = val if is_set else raw_ref
-                elif mod.startswith("+"):
-                    emit = _sub(mod[1:]) if is_set else ""
-                elif mod.startswith(("%%", "%", "##", "#")):
-                    if not is_set:
-                        emit = ""
-                    elif len(val) > 4096:
-                        emit = raw_ref
-                    else:
-                        op = mod[:2] if mod.startswith(("%%", "##")) else mod[0]
-                        pat, _pat_glob = _compile_shell_modifier_pattern(
-                            mod[len(op):], expand_ref=_expand_modifier_ref,
-                        )
-                        if pat is None or len(pat.tokens) > 256:
-                            emit = raw_ref
-                        elif op == "%":
-                            idx = pat.match_suffix_start(val, longest=False)
-                            emit = val if idx is None else val[:idx]
-                        elif op == "%%":
-                            idx = pat.match_suffix_start(val, longest=True)
-                            emit = val if idx is None else val[:idx]
-                        elif op == "#":
-                            idx = pat.match_prefix_end(val, longest=False)
-                            emit = val if idx is None else val[idx:]
-                        else:
-                            idx = pat.match_prefix_end(val, longest=True)
-                            emit = val if idx is None else val[idx:]
-                elif mod.startswith("/"):
-                    if not is_set:
-                        emit = ""
-                    else:
-                        replace_all = mod.startswith("//")
-                        anchor_prefix = not replace_all and mod.startswith("/#")
-                        anchor_suffix = not replace_all and mod.startswith("/%")
-                        body = mod[2:] if (replace_all or anchor_prefix or anchor_suffix) else mod[1:]
-                        pat_raw, rep_raw = _split_unescaped_slash(body)
-                        pat, pat_glob = _compile_shell_modifier_pattern(
-                            pat_raw, expand_ref=_expand_modifier_ref,
-                        )
-                        rep = _expand_and_unquote_shell_word(
-                            rep_raw, expand_ref=_expand_modifier_ref,
-                        )
-                        if (
-                            pat is None
-                            or rep is None
-                            or "&" in rep
-                            or len(val) > 4096
-                            or len(pat.tokens) > 256
-                        ):
-                            emit = raw_ref
-                        elif not pat_glob:
-                            pat_lit = "".join(str(arg) for _k, arg in pat.tokens)
-                            if not pat_lit:
-                                if anchor_prefix:
-                                    emit = rep + val
-                                elif anchor_suffix:
-                                    emit = val + rep
-                                else:
-                                    emit = val
-                            elif anchor_prefix:
-                                emit = (rep + val[len(pat_lit):]) if val.startswith(pat_lit) else val
-                            elif anchor_suffix:
-                                emit = (val[:-len(pat_lit)] + rep) if val.endswith(pat_lit) else val
-                            else:
-                                emit = (
-                                    val.replace(pat_lit, rep)
-                                    if replace_all
-                                    else val.replace(pat_lit, rep, 1)
-                                )
-                        elif val == "" and pat.fullmatch(""):
-                            emit = raw_ref
-                        elif anchor_prefix:
-                            idx = pat.match_prefix_end(val, longest=True)
-                            emit = val if idx is None else (rep + val[idx:])
-                        elif anchor_suffix:
-                            idx = pat.match_suffix_start(val, longest=True)
-                            emit = val if idx is None else (val[:idx] + rep)
-                        else:
-                            emit = pat.sub(rep, val, count=0 if replace_all else 1)
-                elif mod in (",,", ",", "^^", "^"):
-                    if not is_set:
-                        emit = ""
-                    elif mod == ",,":
-                        emit = val.lower()
-                    elif mod == ",":
-                        emit = (val[0].lower() + val[1:]) if val else ""
-                    elif mod == "^^":
-                        emit = val.upper()
-                    else:
-                        emit = (val[0].upper() + val[1:]) if val else ""
-                elif mod.startswith(":"):
-                    slice_parts = _split_top_level_colons(mod[1:])
-                    if len(slice_parts) in (1, 2):
-                        try:
-                            off = _eval_shell_int(_sub(slice_parts[0]), effective_env)
-                            if off < 0:
-                                off = max(len(val) + off, 0)
-                            if len(slice_parts) == 1:
-                                emit = val[off:]
-                            else:
-                                length = _eval_shell_int(_sub(slice_parts[1]), effective_env)
-                                emit = val[off:length] if length < 0 else val[off:off + length]
-                        except ValueError:
-                            emit = raw_ref
-                    else:
-                        emit = raw_ref
-                else:
-                    emit = raw_ref
-            out_len += len(emit)
-            if out_len > max_len:
-                return text
-            parts.append(emit)
-            i = close + 1
-            continue
-        if nxt_ch.isascii() and (nxt_ch.isalpha() or nxt_ch == "_"):
-            end_id = i + 2
-            while end_id < n and text[end_id].isascii() and (
-                text[end_id].isalnum() or text[end_id] == "_"
-            ):
-                end_id += 1
-            name = text[i + 1:end_id]
-            emit = effective_env.get(name, text[i:end_id])
-            out_len += len(emit)
-            if out_len > max_len:
-                return text
-            parts.append(emit)
-            i = end_id
-            continue
-        chunk = text[i:i + 2]
-        out_len += len(chunk)
-        if out_len > max_len:
-            return text
-        parts.append(chunk)
-        i += 2
-    return "".join(parts)
+    return "".join(parts), False
 
 
 def _expand_grok_handler_env(
@@ -4815,15 +3748,17 @@ def _expand_grok_handler_env(
     handler_env: dict[str, str] | None,
     *,
     fallback_home: str | None = None,
-) -> tuple[str, list[str], dict[str, str]]:
-    """Expand handler ``env`` over process env matching Grok Build load + shell passes.
+) -> tuple[str, list[str], bool]:
+    """Expand handler ``env`` over process env matching Grok Build's load pass.
 
-    Returns ``(load_expanded, extra_candidates, runtime_env)``.  Runner-reserved
-    keys in :data:`_GROK_RUNNER_ALWAYS_SET_ENV` are stripped for the load-time
-    pass and modeled as non-empty during the runtime ``sh -c`` pass.
+    Returns ``(load_expanded, extra_candidates, overflowed)``.  Mirrors
+    ``xai-grok-hooks/src/env_expand.rs``: runner-reserved keys in
+    :data:`_GROK_RUNNER_ALWAYS_SET_ENV` are stripped, and one plain
+    ``$NAME`` / ``${NAME}`` pass runs without emulating runtime POSIX shell
+    parameter modifiers or shell-local execution.
     """
     if "$" not in command:
-        return command, [], {}
+        return command, [], False
     effective_env = {
         k: v
         for k, v in os.environ.items()
@@ -4840,819 +3775,20 @@ def _expand_grok_handler_env(
                 effective_env[k] = v
                 if k == "HOME":
                     has_handler_home = True
-    runtime_env = {**effective_env, **_GROK_RUNTIME_RESERVED_ENV}
-
-    def _expand_pair(env_map: dict[str, str]) -> tuple[str, str]:
-        ld = _expand_grok_env_pass(command, env_map)
-        rt_map = {**env_map, **_GROK_RUNTIME_RESERVED_ENV}
-        rt = _expand_grok_shell_env(ld, rt_map) if "$" in ld and len(ld) <= 65536 else ld
-        return ld, rt
-
-    load_cmd, rt_cmd = _expand_pair(effective_env)
+    load_cmd, overflowed = _expand_grok_env_pass(command, effective_env)
     extras: list[str] = []
-    if rt_cmd != load_cmd:
-        extras.append(rt_cmd)
     if (
         not has_handler_home
         and fallback_home is not None
         and effective_env.get("HOME") != fallback_home
     ):
-        alt_ld, alt_rt = _expand_pair({**effective_env, "HOME": fallback_home})
-        for cand in (alt_ld, alt_rt):
-            if cand != load_cmd and cand not in extras:
-                extras.append(cand)
-    return load_cmd, extras, runtime_env
-
-
-def _split_unresolved_shell_tokens(cmd: str, *, _depth: int = 0) -> list[str]:
-    """Split ``cmd`` into tokens while keeping ``${...}``, ``$(...)``, and `` `...` `` intact."""
-    raw_tokens: list[tuple[str, bool]] = []
-    buf: list[str] = []
-    brace_depth = 0
-    paren_depth = 0
-    in_backtick = False
-    in_single = False
-    in_double = False
-    was_quoted = False
-    i = 0
-    n = len(cmd)
-    while i < n:
-        ch = cmd[i]
-        in_exp = brace_depth > 0 or paren_depth > 0 or in_backtick
-        if in_single:
-            if ch == "'":
-                in_single = False
-                if in_exp:
-                    buf.append(ch)
-            else:
-                buf.append(ch)
-            i += 1
-            continue
-        if in_double:
-            if ch == "\\":
-                if i + 1 < n:
-                    nxt_c = cmd[i + 1]
-                    if in_exp:
-                        buf.append(ch)
-                        buf.append(nxt_c)
-                    elif nxt_c in '$`"\\\n':
-                        if nxt_c != "\n":
-                            buf.append(nxt_c)
-                    else:
-                        buf.append(ch)
-                        buf.append(nxt_c)
-                    i += 2
-                    continue
-                buf.append(ch)
-                i += 1
-                continue
-            if ch == "`":
-                in_backtick = not in_backtick
-                buf.append(ch)
-                i += 1
-                continue
-            if ch == "$" and i + 1 < n and cmd[i + 1] in "{(":
-                if cmd[i + 1] == "{":
-                    brace_depth += 1
-                else:
-                    paren_depth += 1
-                buf.append(cmd[i:i + 2])
-                i += 2
-                continue
-            if ch == "}" and brace_depth > 0:
-                brace_depth -= 1
-                buf.append(ch)
-                i += 1
-                continue
-            if ch == ")" and paren_depth > 0:
-                paren_depth -= 1
-                buf.append(ch)
-                i += 1
-                continue
-            if ch == '"':
-                in_double = False
-                if in_exp:
-                    buf.append(ch)
-            else:
-                buf.append(ch)
-            i += 1
-            continue
-        if ch == "\\":
-            if i + 1 < n:
-                nxt_c = cmd[i + 1]
-                if in_exp:
-                    buf.append(ch)
-                    buf.append(nxt_c)
-                elif nxt_c != "\n":
-                    buf.append(nxt_c)
-                i += 2
-                continue
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == "`":
-            in_backtick = not in_backtick
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == "$" and i + 1 < n and cmd[i + 1] in "{(":
-            if cmd[i + 1] == "{":
-                brace_depth += 1
-            else:
-                paren_depth += 1
-            buf.append(cmd[i:i + 2])
-            i += 2
-            continue
-        if ch == "}" and brace_depth > 0:
-            brace_depth -= 1
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == ")" and paren_depth > 0:
-            paren_depth -= 1
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == "'":
-            in_single = True
-            if in_exp:
-                buf.append(ch)
-            else:
-                was_quoted = True
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            if in_exp:
-                buf.append(ch)
-            else:
-                was_quoted = True
-            i += 1
-            continue
-        if not in_exp and ch in _SHELL_SPLIT_SEPS:
-            if buf:
-                raw_tokens.append(("".join(buf), was_quoted))
-                buf = []
-                was_quoted = False
-            i += 1
-            continue
-        buf.append(ch)
-        i += 1
-    if buf:
-        raw_tokens.append(("".join(buf), was_quoted))
-
-    def _has_top_level_sep(tok: str) -> bool:
-        bd = 0
-        pd = 0
-        bt = False
-        sq = False
-        dq = False
-        j = 0
-        m = len(tok)
-        while j < m:
-            c = tok[j]
-            if sq:
-                if c == "'":
-                    sq = False
-                j += 1
-                continue
-            if c == "\\" and j + 1 < m:
-                j += 2
-                continue
-            if c == "`" and not sq:
-                bt = not bt
-                j += 1
-                continue
-            if c == '"' and not sq:
-                dq = not dq
-                j += 1
-                continue
-            if c == "'" and not dq:
-                sq = True
-                j += 1
-                continue
-            if c == "$" and j + 1 < m and tok[j + 1] in "{(":
-                if tok[j + 1] == "{":
-                    bd += 1
-                else:
-                    pd += 1
-                j += 2
-                continue
-            if c == "}" and bd > 0:
-                bd -= 1
-            elif c == ")" and pd > 0:
-                pd -= 1
-            elif bd == 0 and pd == 0 and not bt and c in _SHELL_SPLIT_SEPS:
-                return True
-            j += 1
-        return False
-
-    out: list[str] = []
-    for tok, quoted in raw_tokens:
-        out.append(tok)
-        if _depth < 1:
-            if "=" in tok and not _has_top_level_sep(tok):
-                rhs = tok.split("=", 1)[1]
-                if rhs:
-                    out.append(rhs)
-            if quoted and ("$" in tok or "`" in tok) and _has_top_level_sep(tok):
-                out.extend(_split_unresolved_shell_tokens(tok, _depth=_depth + 1))
-    return out
-
-
-def _split_path_outside_shell_expansions(frag: str) -> list[str]:
-    """Split ``frag`` on ``/`` outside ``${...}``, ``$(...)``, and `` `...` ``."""
-    segs: list[str] = []
-    buf: list[str] = []
-    brace_depth = 0
-    paren_depth = 0
-    in_backtick = False
-    in_single = False
-    in_double = False
-    i = 0
-    n = len(frag)
-    while i < n:
-        ch = frag[i]
-        if in_single:
-            buf.append(ch)
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            buf.append(ch)
-            buf.append(frag[i + 1])
-            i += 2
-            continue
-        if ch == "`":
-            in_backtick = not in_backtick
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == "$" and i + 1 < n and frag[i + 1] in "{(":
-            if frag[i + 1] == "{":
-                brace_depth += 1
-            else:
-                paren_depth += 1
-            buf.append(frag[i:i + 2])
-            i += 2
-            continue
-        if ch == "}" and brace_depth > 0:
-            brace_depth -= 1
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == ")" and paren_depth > 0:
-            paren_depth -= 1
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == '"' and not in_single:
-            in_double = not in_double
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == "'" and not in_double:
-            in_single = True
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == "/" and brace_depth == 0 and paren_depth == 0 and not in_backtick:
-            segs.append("".join(buf))
-            buf = []
-            i += 1
-            continue
-        buf.append(ch)
-        i += 1
-    segs.append("".join(buf))
-    return segs
-
-
-def _has_unresolved_script_modifier_ref(
-    command: str,
-    runtime_cmds: list[str],
-    runtime_env: dict[str, str],
-    spec: HookScriptSpec,
-    target_parents: set[str],
-    *,
-    fs_case_insensitive: bool = False,
-    target_parent_inode: tuple[int, int] | None = None,
-    source_dir: Path | None = None,
-) -> bool:
-    """Conservative fallback when a shell modifier still leaves ``$`` unresolved."""
-    if not any(tok in command for tok in ("${", "$(", "`")):
-        return False
-    unresolved_cmds = [c for c in runtime_cmds if "$" in c or "`" in c]
-    if not unresolved_cmds:
-        return False
-
-    def _fold(s: str) -> str:
-        return unicodedata.normalize("NFD", s).casefold() if fs_case_insensitive else s
-
-    stem = Path(spec.name).stem
-    needle = _fold(stem)
-    spec_needle = _fold(spec.name)
-    spec_ext = _fold(Path(spec.name).suffix)
-    folded_parents = {_fold(p.rstrip("/")) for p in target_parents if p.rstrip("/")}
-    var_re = re.compile(r"\$\{!?([A-Za-z_][A-Za-z0-9_]*)|\$([A-Za-z_][A-Za-z0-9_]*)")
-    unresolved_tokens = [
-        tok
-        for c in unresolved_cmds
-        for tok in _split_unresolved_shell_tokens(c)
-        if "$" in tok or "`" in tok
-    ]
-
-    def _split_leaf_literal_affixes(leaf: str) -> tuple[str, str]:
-        first_dyn: int | None = None
-        last_dyn_end = 0
-        i = 0
-        n = len(leaf)
-        while i < n:
-            ch = leaf[i]
-            if ch == "`":
-                if first_dyn is None:
-                    first_dyn = i
-                end_bt = leaf.find("`", i + 1)
-                if end_bt == -1:
-                    last_dyn_end = n
-                    break
-                i = end_bt + 1
-                last_dyn_end = i
-                continue
-            if ch == "$":
-                if i + 1 < n and leaf[i + 1] == "(":
-                    if first_dyn is None:
-                        first_dyn = i
-                    pd = 1
-                    j = i + 2
-                    while j < n and pd > 0:
-                        if leaf[j] == "\\" and j + 1 < n:
-                            j += 2
-                            continue
-                        if leaf[j] == "$" and j + 1 < n and leaf[j + 1] == "(":
-                            pd += 1
-                            j += 2
-                            continue
-                        if leaf[j] == ")":
-                            pd -= 1
-                        j += 1
-                    last_dyn_end = j
-                    i = j
-                    continue
-                kind, _ref, nxt = _read_shell_var_ref(leaf, i)
-                if kind == "ref":
-                    if first_dyn is None:
-                        first_dyn = i
-                    last_dyn_end = nxt
-                    i = nxt
-                    continue
-                if kind == "invalid":
-                    if first_dyn is None:
-                        first_dyn = i
-                    last_dyn_end = n
-                    break
-                i = nxt
-                continue
-            i += 1
-        if first_dyn is None:
-            return leaf, ""
-        return leaf[:first_dyn], leaf[last_dyn_end:]
-
-    def _is_subsequence(sub: str, text: str) -> bool:
-        it = iter(text)
-        return all(ch in it for ch in sub)
-
-    def _var_sub_mode(var: str) -> Literal["none", "delete", "rewrite"]:
-        prefix = f"${{{var}/"
-        found_delete = False
-        for cmd_str in unresolved_cmds:
-            start = 0
-            while True:
-                idx = cmd_str.find(prefix, start)
-                if idx == -1:
-                    break
-                body_start = idx + 2
-                close = _find_balanced_brace(cmd_str, body_start)
-                if close == -1:
-                    return "rewrite"
-                mod = cmd_str[body_start + len(var):close]
-                replace_all = mod.startswith("//")
-                anchor_prefix = not replace_all and mod.startswith("/#")
-                anchor_suffix = not replace_all and mod.startswith("/%")
-                body = (
-                    mod[2:]
-                    if (replace_all or anchor_prefix or anchor_suffix)
-                    else mod[1:]
-                )
-                _pat_raw, rep_raw = _split_unescaped_slash(body)
-                if rep_raw != "":
-                    return "rewrite"
-                found_delete = True
-                start = close + 1
-        return "delete" if found_delete else "none"
-
-    def _dir_matches_target_parent(val_dir: str, *, allow_delete: bool = False) -> bool:
-        if "\x00" in val_dir:
-            return False
-        p_dir = Path(val_dir)
-        is_abs = p_dir.is_absolute()
-        cands: list[str] = [val_dir]
-        if ".." not in p_dir.parts:
-            cands.append(os.path.normpath(val_dir))
-        if is_abs:
-            with contextlib.suppress(OSError, ValueError, RuntimeError):
-                cands.append(str(p_dir.resolve(strict=False)))
-        elif source_dir is not None:
-            joined = source_dir / val_dir
-            cands.append(str(joined))
-            with contextlib.suppress(OSError, ValueError, RuntimeError):
-                cands.append(str(joined.resolve(strict=False)))
-        for cand in cands:
-            fc = _fold(cand.rstrip("/"))
-            if not fc:
-                continue
-            if fc in folded_parents:
-                return True
-            if any(fc.endswith(fp) for fp in folded_parents):
-                return True
-            if not is_abs and any(
-                fp.endswith("/" + fc.lstrip("/")) for fp in folded_parents
-            ):
-                return True
-            if allow_delete:
-                if any(_is_subsequence(fp, fc) for fp in folded_parents):
-                    return True
-                if not is_abs and p_dir.parts:
-                    for tp in target_parents:
-                        tp_parts = Path(tp.rstrip("/")).parts
-                        if len(p_dir.parts) <= len(tp_parts):
-                            tp_tail = "/".join(tp_parts[-len(p_dir.parts):])
-                            if _is_subsequence(_fold(tp_tail), fc.lstrip("/")):
-                                return True
-        if is_abs:
-            if target_parent_inode is not None:
-                try:
-                    st = os.stat(p_dir)
-                except (OSError, ValueError):
-                    st = None
-                if st is not None and (st.st_dev, st.st_ino) == target_parent_inode:
-                    return True
-            if allow_delete and p_dir.parent != p_dir:
-                try:
-                    parent_st = os.stat(p_dir.parent)
-                except (OSError, ValueError):
-                    parent_st = None
-                if parent_st is not None:
-                    for tp in target_parents:
-                        tp_path = Path(tp)
-                        try:
-                            tp_parent_st = os.stat(tp_path.parent)
-                        except (OSError, ValueError):
-                            continue
-                        if (
-                            (parent_st.st_dev, parent_st.st_ino)
-                            == (tp_parent_st.st_dev, tp_parent_st.st_ino)
-                            and _is_subsequence(_fold(tp_path.name), _fold(p_dir.name))
-                        ):
-                            return True
-        return False
-
-    def _leaf_can_match_spec(
-        val_leaf: str,
-        var: str,
-        sub_mode: Literal["none", "delete", "rewrite"],
-    ) -> bool:
-        fl = _fold(val_leaf)
-        if sub_mode == "delete":
-            if _is_subsequence(spec_needle, fl):
-                return True
-            if not _is_subsequence(needle, fl):
-                return False
-        else:
-            if needle not in fl:
-                return False
-            if spec_needle in fl or spec_needle.startswith(fl) or sub_mode == "rewrite":
-                return True
-        for tok in unresolved_tokens:
-            tok_vars = {b or n for b, n in var_re.findall(tok) if (b or n)}
-            if var not in tok_vars:
-                continue
-            segs = _split_path_outside_shell_expansions(tok)
-            _pre, suf = _split_leaf_literal_affixes(segs[-1])
-            f_suf = _fold(suf)
-            if f_suf and spec_needle.endswith(f_suf):
-                return True
-        return False
-
-    def _dyn_mid_can_produce(dyn_mid: str, req_mid: str) -> bool:
-        if not (dyn_mid.startswith("${") and dyn_mid.endswith("}")):
-            return True
-        if _find_balanced_brace(dyn_mid, 2) != len(dyn_mid) - 1:
-            return True
-        inner = dyn_mid[2:-1]
-        n_end = 0
-        while n_end < len(inner) and inner[n_end].isascii() and (
-            inner[n_end].isalnum() or inner[n_end] == "_"
-        ):
-            n_end += 1
-        vname = inner[:n_end]
-        if (
-            not vname
-            or not (vname[0].isalpha() or vname[0] == "_")
-            or vname in _GROK_RUNNER_ALWAYS_SET_ENV
-            or vname not in runtime_env
-        ):
-            return True
-        mod = inner[n_end:]
-        fv = _fold(runtime_env[vname])
-        if not mod:
-            return fv == req_mid
-        if mod.startswith("%"):
-            return fv.startswith(req_mid)
-        if mod.startswith("#"):
-            return fv.endswith(req_mid)
-        if mod.startswith("/"):
-            replace_all = mod.startswith("//")
-            anchor_prefix = not replace_all and mod.startswith("/#")
-            anchor_suffix = not replace_all and mod.startswith("/%")
-            body = (
-                mod[2:]
-                if (replace_all or anchor_prefix or anchor_suffix)
-                else mod[1:]
-            )
-            _pat_raw, rep_raw = _split_unescaped_slash(body)
-            if rep_raw == "":
-                return _is_subsequence(req_mid, fv)
-            return True
-        if mod.startswith(":") and not mod.startswith((":-", ":=", ":?", ":+")):
-            return req_mid in fv
-        return True
-
-    # Case 1: component-aware check when a referenced non-reserved env var carries our stem.
-    for braced_name, bare_name in var_re.findall(command):
-        var = braced_name or bare_name
-        if not var or var in _GROK_RUNNER_ALWAYS_SET_ENV:
-            continue
-        val = runtime_env.get(var)
-        if not val:
-            continue
-        if var == "HOME":
-            try:
-                resolved_val = str(Path(val).resolve())
-            except (OSError, ValueError, RuntimeError):
-                resolved_val = val
-            home_prefix = _fold(resolved_val.rstrip("/")) + "/"
-            if not any(fp.startswith(home_prefix) for fp in folded_parents):
-                continue
-        sub_mode = _var_sub_mode(var)
-        fv = _fold(val)
-        if needle not in fv and not (sub_mode == "delete" and _is_subsequence(needle, fv)):
-            continue
-        if "/" not in val:
-            if not _leaf_can_match_spec(val, var, sub_mode):
-                continue
-            var_tokens = [
-                tok
-                for tok in unresolved_tokens
-                if var in {b or n for b, n in var_re.findall(tok) if (b or n)}
-            ]
-            if var_tokens:
-                has_matching_tok = False
-                for tok in var_tokens:
-                    segs = _split_path_outside_shell_expansions(tok)
-                    if len(segs) < 2:
-                        has_matching_tok = True
-                        break
-                    dir_segs = segs[:-1]
-                    if any("$" in s or "`" in s for s in dir_segs):
-                        has_matching_tok = True
-                        break
-                    if _parent_matches_hooks_dir(
-                        "/".join(dir_segs) or "/",
-                        target_parents,
-                        target_parent_inode,
-                        fs_case_insensitive=fs_case_insensitive,
-                    ):
-                        has_matching_tok = True
-                        break
-                if has_matching_tok:
-                    return True
-            else:
-                return True
-        else:
-            vparts = val.split("/")
-            for pidx, vleaf in enumerate(vparts):
-                fl = _fold(vleaf)
-                if needle not in fl and not (
-                    sub_mode == "delete" and _is_subsequence(needle, fl)
-                ):
-                    continue
-                vdir = (
-                    "/"
-                    if pidx == 1 and vparts[0] == ""
-                    else "/".join(vparts[:pidx])
-                )
-                if _leaf_can_match_spec(vleaf, var, sub_mode) and (
-                    sub_mode == "rewrite"
-                    or _dir_matches_target_parent(vdir, allow_delete=(sub_mode == "delete"))
-                ):
-                    return True
-
-    # Case 2: component-aware path + filename match for unresolved path tokens.
-    def _val_matches_req(
-        val: str,
-        req_str: str,
-        req_is_abs: bool,
-        *,
-        min_extra_depth: int = 0,
-    ) -> bool:
-        if not val or "\x00" in val:
-            return False
-        req_folded = _fold(req_str.rstrip("/"))
-        req_rel = req_folded.lstrip("/")
-        p_val = Path(val)
-        is_abs = p_val.is_absolute()
-        cands: list[str] = [val]
-        if ".." not in p_val.parts:
-            cands.append(os.path.normpath(val))
-        if is_abs:
-            with contextlib.suppress(OSError, ValueError, RuntimeError):
-                cands.append(str(p_val.resolve(strict=False)))
-        elif source_dir is not None:
-            joined = source_dir / val
-            cands.append(str(joined))
-            with contextlib.suppress(OSError, ValueError, RuntimeError):
-                cands.append(str(joined.resolve(strict=False)))
-        for cand in cands:
-            fc = _fold(cand.rstrip("/"))
-            if not fc:
-                continue
-            if min_extra_depth == 0:
-                if fc == req_folded or fc.startswith(req_folded + "/"):
-                    return True
-                if fc.startswith(req_folded) and "/" not in fc[len(req_folded):]:
-                    return True
-                if req_rel and (
-                    fc.endswith("/" + req_rel) or ("/" + req_rel + "/") in fc
-                ):
-                    return True
-            else:
-                if fc.startswith(req_folded + "/"):
-                    extra = [
-                        p
-                        for p in fc[len(req_folded) + 1:].split("/")
-                        if p and p != "."
-                    ]
-                    if len(extra) >= min_extra_depth:
-                        return True
-                if req_rel:
-                    marker = "/" + req_rel + "/"
-                    mpos = fc.find(marker)
-                    if mpos != -1:
-                        extra = [
-                            p
-                            for p in fc[mpos + len(marker):].split("/")
-                            if p and p != "."
-                        ]
-                        if len(extra) >= min_extra_depth:
-                            return True
-        if req_is_abs and is_abs:
-            try:
-                rst = os.stat(Path(req_str))
-                req_inode: tuple[int, int] | None = (rst.st_dev, rst.st_ino)
-            except (OSError, ValueError):
-                req_inode = None
-            if req_inode is not None:
-                cur = p_val
-                for depth in range(16):
-                    if depth >= min_extra_depth:
-                        try:
-                            st = os.stat(cur)
-                        except (OSError, ValueError):
-                            st = None
-                        if st is not None and (st.st_dev, st.st_ino) == req_inode:
-                            return True
-                    if cur.parent == cur:
-                        break
-                    cur = cur.parent
-        return False
-
-    for tok in unresolved_tokens:
-        segs = _split_path_outside_shell_expansions(tok)
-        if len(segs) < 2:
-            continue
-        leaf = segs[-1]
-        dir_segs = segs[:-1]
-        if "$" not in leaf and "`" not in leaf:
-            if _fold(leaf) != spec_needle:
-                continue
-        else:
-            lit_pre, lit_suf = _split_leaf_literal_affixes(leaf)
-            f_pre = _fold(lit_pre)
-            f_suf = _fold(lit_suf)
-            if (
-                not spec_needle.startswith(f_pre)
-                or not spec_needle.endswith(f_suf)
-                or len(f_pre) + len(f_suf) > len(spec_needle)
-            ):
-                continue
-            req_mid = spec_needle[len(f_pre): len(spec_needle) - len(f_suf)]
-            dyn_mid = leaf[len(lit_pre): len(leaf) - len(lit_suf)]
-            if not _dyn_mid_can_produce(dyn_mid, req_mid):
-                continue
-            leaf_vars = [
-                b or n
-                for b, n in var_re.findall(leaf)
-                if (b or n) and (b or n) not in _GROK_RUNNER_ALWAYS_SET_ENV
-            ]
-            if not (
-                len(f_pre) > 0
-                or (len(f_suf) > 0 and f_suf != spec_ext)
-                or any(needle in _fold(runtime_env.get(v, "")) for v in leaf_vars)
-            ):
-                continue
-        dyn_indices = [
-            idx for idx, s in enumerate(dir_segs) if "$" in s or "`" in s
-        ]
-        if not dyn_indices:
-            dir_path = "/".join(dir_segs) or "/"
-            if _parent_matches_hooks_dir(
-                dir_path,
-                target_parents,
-                target_parent_inode,
-                fs_case_insensitive=fs_case_insensitive,
-            ):
-                return True
-            continue
-        first_dyn = dyn_indices[0]
-        last_dyn = dyn_indices[-1]
-        up_count = 0
-        tail_suffix: list[str] = []
-        for seg in dir_segs[last_dyn + 1:]:
-            if seg in ("", "."):
-                continue
-            if seg == "..":
-                if tail_suffix:
-                    tail_suffix.pop()
-                else:
-                    up_count += 1
-            else:
-                tail_suffix.append(seg)
-        seg_vars = [
-            b or n
-            for seg in dir_segs[first_dyn:last_dyn + 1]
-            for b, n in var_re.findall(seg)
-            if (b or n) and (b or n) not in _GROK_RUNNER_ALWAYS_SET_ENV
-        ]
-        if not seg_vars:
-            continue
-        lit_prefix_segs = [s for s in dir_segs[:first_dyn] if s not in ("", ".")]
-        has_leading_slash = first_dyn > 0 and dir_segs[0] == ""
-        folded_suffix = [_fold(s) for s in tail_suffix]
-        folded_prefix = [_fold(s) for s in lit_prefix_segs]
-        for tp in target_parents:
-            tp_parts = [p for p in Path(tp.rstrip("/")).parts if p != "/"]
-            if tail_suffix:
-                if len(tail_suffix) > len(tp_parts):
-                    continue
-                if [_fold(s) for s in tp_parts[-len(tail_suffix):]] != folded_suffix:
-                    continue
-                rem_parts = tp_parts[:-len(tail_suffix)]
-            else:
-                rem_parts = list(tp_parts)
-            if first_dyn > 0 and has_leading_slash:
-                if len(lit_prefix_segs) > len(rem_parts):
-                    continue
-                if [_fold(s) for s in rem_parts[:len(lit_prefix_segs)]] != folded_prefix:
-                    continue
-                req_parts = rem_parts[len(lit_prefix_segs):]
-                req_is_abs = len(lit_prefix_segs) == 0
-            else:
-                req_parts = rem_parts
-                req_is_abs = first_dyn == 0
-            if not req_parts:
-                if up_count == 0:
-                    if any(runtime_env.get(v) for v in seg_vars):
-                        return True
-                elif any(
-                    len([p for p in runtime_env.get(v, "").split("/") if p and p != "."])
-                    >= up_count
-                    for v in seg_vars
-                ):
-                    return True
-                continue
-            req_str = ("/" + "/".join(req_parts)) if req_is_abs else "/".join(req_parts)
-            if any(
-                _val_matches_req(
-                    runtime_env.get(v, ""),
-                    req_str,
-                    req_is_abs,
-                    min_extra_depth=up_count,
-                )
-                for v in seg_vars
-            ):
-                return True
-    return False
+        alt_ld, alt_overflowed = _expand_grok_env_pass(
+            command, {**effective_env, "HOME": fallback_home},
+        )
+        overflowed = overflowed or alt_overflowed
+        if not alt_overflowed and alt_ld != load_cmd:
+            extras.append(alt_ld)
+    return load_cmd, extras, overflowed
 
 
 def _path_leaf_is_spec(raw_path: str, spec_name: str) -> bool:
@@ -5851,6 +3987,65 @@ def _fragment_matches_companion_script(
     return False
 
 
+def _companion_fallback_home(layout: HarnessLayout, root: Path) -> str | None:
+    """Return ``root.parent`` when ``root`` is the harness's default home dir."""
+    root_path = Path(root)
+    if (
+        layout.root_home_default
+        and root_path.name == layout.root_home_default
+        and root_path.parent.is_absolute()
+    ):
+        return str(root_path.parent)
+    return None
+
+
+def _companion_env_overflow_refusal(
+    layout: HarnessLayout,
+    data: dict,
+    root: Path,
+    comp_path: Path,
+) -> tuple[str, str] | None:
+    """Return ``(event_name, detail)`` if any handler env expansion overflows 64 KiB."""
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return None
+    fallback_home = _companion_fallback_home(layout, root)
+    for ev_key in sorted(hooks):
+        if ev_key not in _GROK_KNOWN_EVENT_KEYS:
+            continue
+        entries = hooks.get(ev_key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            children = entry.get("hooks")
+            if not isinstance(children, list):
+                continue
+            for child in children:
+                if not isinstance(child, dict) or child.get("type") != "command":
+                    continue
+                cmd = child.get("command")
+                if not isinstance(cmd, str) or "$" not in cmd:
+                    continue
+                child_env = (
+                    child.get("env") if isinstance(child.get("env"), dict) else None
+                )
+                _load_cmd, _extras, overflowed = _expand_grok_handler_env(
+                    cmd, child_env, fallback_home=fallback_home,
+                )
+                if overflowed:
+                    return (
+                        ev_key,
+                        f"{comp_path} has a command in {ev_key} whose load-time "
+                        "environment expansion exceeds the 65,536-character safety "
+                        "limit, so Tortoise cannot verify whether it invokes a "
+                        f"Tortoise hook script — inspect {comp_path} manually or "
+                        f"move unrelated hooks to a separate file under {comp_path.parent}",
+                    )
+    return None
+
+
 def _classify_companion_handler_command(
     command: object,
     expected_command: str,
@@ -5860,8 +4055,12 @@ def _classify_companion_handler_command(
     *,
     handler_env: dict[str, str] | None = None,
     source_dir: Path | None = None,
-) -> Literal["exclusive", "ambiguous", "foreign"]:
-    """Classify a Grok companion handler command as exclusive, ambiguous, or foreign.
+) -> Literal["exclusive", "ambiguous", "overflow", "foreign"]:
+    """Classify a Grok companion handler command as exclusive, ambiguous, overflow, or foreign.
+
+    Uses a bounded deterministic ownership contract matching Grok Build's
+    load-time env expansion (``xai-grok-hooks/src/env_expand.rs``), the other
+    Tortoise harnesses, and Grok Build's fail-open runtime default:
 
     - ``"exclusive"``: exact ``expected_command``, or (when unexpanded and
       ``spec.command_args`` is empty) a bare/single-quoted/safe-double-quoted
@@ -5870,16 +4069,27 @@ def _classify_companion_handler_command(
       our hooks dir) with no redirects, wrappers, expansions, or extra
       arguments. Never resolves the script leaf itself, so an in-root symlink
       ``tortoise-session-end.sh -> audit.sh`` cannot steal ownership of ``audit.sh``.
-    - ``"ambiguous"``: references our script path (including normalized aliases
-      such as ``./hooks/tortoise-session-end.sh``, handler-level or process
-      ``env`` expansions, shell modifier forms, non-canonical ``source_dir``-relative
-      paths, same-inode case variants, and quoted redirects such as
-      ``shlex.quote(script) + ">/dev/null"``) inside a compound command,
-      redirect, arithmetic expansion, wrapper, or with extra arguments.
+    - ``"ambiguous"``: references our script path directly, via a single
+      load-time ``$NAME`` / ``${NAME}`` expansion (handler ``env`` over
+      ``os.environ``, minus ``_GROK_RUNNER_ALWAYS_SET_ENV``), via normalized,
+      tilde, same-inode, case-variant, or non-canonical ``source_dir``-relative
+      aliases, or inside a compound command, redirect, wrapper, or command with
+      extra arguments (or any literal script path token bounded outside
+      ``[A-Za-z0-9_./-]``, such as ``--script=/path/to/script`` or
+      ``H="/path/to/script"; "$H"``).
+    - ``"overflow"``: load-time ``$NAME`` / ``${NAME}`` expansion exceeded the
+      65,536-character safety bound, so ownership cannot be verified; callers
+      fail closed with an overflow-specific refusal without attributing the
+      command to a Tortoise script.
     - ``"foreign"``: unrelated command (including workspace-owned
       ``$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh``, Grok-local
       ``hooks/tortoise-session-end.sh`` under ``$GROK_HOME/hooks/``, and symlink
-      targets with a different basename such as ``audit.sh``) — leave untouched.
+      targets with a different basename such as ``audit.sh``) and dynamic
+      runtime shell constructs outside static ownership (POSIX parameter
+      modifiers such as ``${VAR%...}`` / ``${VAR:-...}``, multi-pass env
+      indirection, shell-local variables, ``eval``, ``cd`` chains, command
+      substitutions, and external symlinks outside ``.cursor/hooks``) — leave
+      untouched.
     """
     if not isinstance(command, str):
         return "foreign"
@@ -5889,15 +4099,7 @@ def _classify_companion_handler_command(
         if isinstance(handler_env, dict) and isinstance(handler_env.get("HOME"), str)
         else None
     )
-    fallback_home = (
-        str(root_path.parent)
-        if (
-            layout.root_home_default
-            and root_path.name == layout.root_home_default
-            and root_path.parent.is_absolute()
-        )
-        else None
-    )
+    fallback_home = _companion_fallback_home(layout, root_path)
     if override_home is not None:
         effective_homes: tuple[str, ...] = (override_home,)
     else:
@@ -5906,9 +4108,11 @@ def _classify_companion_handler_command(
             if h and h not in homes:
                 homes.append(h)
         effective_homes = tuple(homes)
-    load_cmd, extra_cmds, runtime_env = _expand_grok_handler_env(
+    load_cmd, extra_cmds, env_overflowed = _expand_grok_handler_env(
         command, handler_env, fallback_home=fallback_home,
     )
+    if env_overflowed:
+        return "overflow"
     env_expanded = load_cmd != command
     if not env_expanded and command == expected_command:
         return "exclusive"
@@ -6015,17 +4219,6 @@ def _classify_companion_handler_command(
         unescaped = re.sub(r"\\(.)", r"\1", cand_cmd)
         if pattern.search(cand_cmd) or pattern.search(unescaped):
             return "ambiguous"
-    if _has_unresolved_script_modifier_ref(
-        command,
-        extra_cmds if extra_cmds else [load_cmd],
-        runtime_env,
-        spec,
-        target_parents,
-        fs_case_insensitive=fs_case_insensitive,
-        target_parent_inode=target_parent_inode,
-        source_dir=source_dir,
-    ):
-        return "ambiguous"
     return "foreign"
 
 
@@ -6061,7 +4254,7 @@ def _companion_entry_handlers(
         )
         if cls == "exclusive":
             exclusive.append(child)
-        elif cls == "ambiguous":
+        elif cls in ("ambiguous", "overflow"):
             ambiguous.append(child)
     return exclusive, ambiguous
 
@@ -7442,6 +5635,16 @@ def _companion_settings_findings(
             source="companion",
         ))
         return findings
+    overflow_refusal = _companion_env_overflow_refusal(layout, data, root, comp_path)
+    if overflow_refusal is not None:
+        ov_event, ov_detail = overflow_refusal
+        findings.append(Finding(
+            "settings-unreadable-entry",
+            ov_detail,
+            event=ov_event,
+            source="companion",
+        ))
+        return findings
     comp_hooks = data.get("hooks") or {}
     for spec in layout.scripts:
         if (spec.optional_on_upgrade
@@ -7604,6 +5807,9 @@ def _merge_companion_settings(
     if not isinstance(hooks, dict):
         hooks = {}
         data["hooks"] = hooks
+    overflow_refusal = _companion_env_overflow_refusal(layout, data, root, comp_path)
+    if overflow_refusal is not None:
+        raise ValueError(overflow_refusal[1])
     for spec in layout.scripts:
         if spec.name in skip_missing_specs:
             continue

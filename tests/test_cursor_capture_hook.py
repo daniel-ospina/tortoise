@@ -24,7 +24,6 @@ import stat
 import subprocess
 import sys
 import time
-import warnings
 from pathlib import Path
 
 import pytest
@@ -4668,8 +4667,6 @@ def test_grok_companion_handler_env_expansion_and_source_dir_relative_paths(
     for label, cmd_tmpl, env_spec in (
         ("env-bare", "$MY_HOOK", lambda _h, _r, end: {"MY_HOOK": end}),
         ("env-braced-dir", "${MY_DIR}/tortoise-session-end.sh", lambda _h, r, _end: {"MY_DIR": str(r / "hooks")}),
-        ("env-modifier-default", "${MY_HOOK:-/bin/false}", lambda _h, _r, end: {"MY_HOOK": end}),
-        ("env-two-pass", "$OUTER", lambda _h, _r, end: {"OUTER": "$INNER", "INNER": end}),
         ("env-rel", "$REL", lambda _h, _r, _end: {"REL": "../../.cursor/hooks/tortoise-session-end.sh"}),
     ):
         home = tmp_path / label
@@ -4927,7 +4924,7 @@ def test_grok_companion_handler_env_expansion_and_source_dir_relative_paths(
     assert "b-dummy" not in nenv_diag and "MY_HOOK" not in nenv_diag, nenv_diag
 
 
-def test_grok_companion_round8_symlink_dir_shell_modifiers_process_env_and_case(
+def test_grok_companion_round8_symlink_dir_process_env_and_case(
     tmp_path, monkeypatch
 ):
     from tortoise.capture_install import remove_capture
@@ -4973,78 +4970,6 @@ def test_grok_companion_round8_symlink_dir_shell_modifiers_process_env_and_case(
     rm_sym = remove_capture("cursor", home=h_sym, include_inject=True)
     assert rm_sym.ok, rm_sym.error
     assert not (custom_grok / "hooks" / "tortoise.json").exists()
-
-    # Finding #2 (P2): nested shell modifiers and suffix removal under Stop and
-    # SessionEnd are caught across detect, install, upgrade, and remove.
-    for label, ev_name, cmd_fn, env_fn in (
-        (
-            "mod-nested-bare",
-            "Stop",
-            lambda _r: "${HOOK:-$FALLBACK}",
-            lambda end, _r: {"HOOK": "", "FALLBACK": end},
-        ),
-        (
-            "mod-nested-braced",
-            "Stop",
-            lambda _r: "${HOOK:-${FALLBACK}}",
-            lambda end, _r: {"HOOK": "", "FALLBACK": end},
-        ),
-        (
-            "mod-unset-nested",
-            "SessionEnd",
-            lambda _r: "${UNSET_VAR:-$FALLBACK}",
-            lambda end, _r: {"FALLBACK": end},
-        ),
-        (
-            "mod-suffix-strip",
-            "Stop",
-            lambda _r: "${HOOK%/}/tortoise-session-end.sh",
-            lambda _end, r: {"HOOK": str(r / "hooks") + "/"},
-        ),
-    ):
-        home = tmp_path / label
-        home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.delenv("GROK_HOME", raising=False)
-        assert install_capture("cursor", home=home).ok
-        root = home / ".cursor"
-        gp = home / ".grok" / "hooks" / "tortoise.json"
-        end_script = str(root / "hooks" / "tortoise-session-end.sh")
-        start_script = str(root / "hooks" / "tortoise-session-start.sh")
-        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
-        doc: dict = {
-            "hooks": {
-                "SessionStart": [{"hooks": [{"type": "command", "command": start_script}]}],
-            }
-        }
-        handler = {"type": "command", "command": cmd_fn(root), "env": env_fn(end_script, root)}
-        if ev_name == "Stop":
-            doc["hooks"]["SessionEnd"] = [{"hooks": [{"type": "command", "command": end_script}]}]
-            doc["hooks"]["Stop"] = [{"hooks": [handler]}]
-        else:
-            doc["hooks"]["SessionEnd"] = [{"hooks": [handler]}]
-        raw_doc = json.dumps(doc)
-        gp.write_text(raw_doc, encoding="utf-8")
-        findings = hook_install.detect_install(root, "cursor", home=home)
-        assert any(
-            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
-            for f in findings
-        ), (label, findings)
-        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
-        assert not install_capture("cursor", home=home).ok, label
-        assert not remove_capture("cursor", home=home).ok, label
-        assert gp.read_text(encoding="utf-8") == raw_doc
-        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
-        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
-
-    # Direct balanced-brace check: nested ${HOOK:-${FALLBACK}} must resolve
-    # cleanly without leaving a stray trailing brace for the fallback guard.
-    assert (
-        hook_install._expand_grok_shell_env(
-            "${HOOK:-${FALLBACK}}", {"HOOK": "", "FALLBACK": "/opt/hook.sh"},
-        )
-        == "/opt/hook.sh"
-    )
 
     # Finding #3 (P2): process env vars and physical $HOME/~/ symlink aliases.
     h_penv = tmp_path / "r8-proc-env"
@@ -5160,7 +5085,7 @@ def test_grok_companion_round8_symlink_dir_shell_modifiers_process_env_and_case(
         ) == "foreign"
 
 
-def test_grok_companion_round9_discoverability_modifiers_symlink_ledger_and_nonexistent_home(
+def test_grok_companion_round9_discoverability_symlink_ledger_and_nonexistent_home(
     tmp_path, monkeypatch
 ):
     from tortoise.capture_install import remove_capture
@@ -5210,93 +5135,6 @@ def test_grok_companion_round9_discoverability_modifiers_symlink_ledger_and_none
         finally:
             grok_0311.chmod(0o755)
 
-    # Finding #2 (P2): runner-reserved env vars are non-empty at runtime.
-    h_res = tmp_path / "r9-runtime-reserved"
-    h_res.mkdir()
-    monkeypatch.setenv("HOME", str(h_res))
-    monkeypatch.delenv("GROK_HOME", raising=False)
-    assert install_capture("cursor", home=h_res).ok
-    r_res = h_res / ".cursor"
-    gp_res = h_res / ".grok" / "hooks" / "tortoise.json"
-    end_res = str(r_res / "hooks" / "tortoise-session-end.sh")
-    start_res = str(r_res / "hooks" / "tortoise-session-start.sh")
-    raw_res = json.dumps({
-        "hooks": {
-            "SessionEnd": [{"hooks": [{"type": "command", "command": end_res}]}],
-            "SessionStart": [{"hooks": [{"type": "command", "command": start_res}]}],
-            "Stop": [{"hooks": [{
-                "type": "command",
-                "command": "${GROK_HOOK_EVENT:+$END}",
-                "env": {"END": end_res},
-            }]}],
-        }
-    })
-    gp_res.write_text(raw_res, encoding="utf-8")
-    res_findings = hook_install.detect_install(r_res, "cursor", home=h_res)
-    assert any(f.kind == "settings-unreadable-entry" and f.blocking for f in res_findings), res_findings
-    assert hook_install.upgrade_install(r_res, "cursor", home=h_res).refused is not None
-    assert not install_capture("cursor", home=h_res).ok
-    assert not remove_capture("cursor", home=h_res).ok
-    assert (r_res / "hooks" / "tortoise-session-end.sh").is_file()
-    assert gp_res.read_text(encoding="utf-8") == raw_res
-
-    # Reserved CLAUDE_PROJECT_DIR fallback does not falsely claim $END.
-    layout = hook_install.get_layout("cursor")
-    end_spec = next(s for s in layout.scripts if s.name == "tortoise-session-end.sh")
-    expected_res = hook_install._companion_spec_command(layout, end_spec, r_res)
-    assert hook_install._classify_companion_handler_command(
-        "${CLAUDE_PROJECT_DIR:-$END}",
-        expected_res,
-        end_spec,
-        layout,
-        r_res,
-        handler_env={"END": end_res},
-        source_dir=gp_res.parent,
-    ) == "foreign"
-
-    # Finding #3 (P2): quoted suffix strip, anchored substitutions, nested
-    # substring operand, and conservative unresolved-modifier fallback.
-    for mod_label, mod_cmd, mod_env in (
-        ("quoted-suffix", '${HOOK%".bak"}', lambda e: {"HOOK": f"{e}.bak"}),
-        ("anchor-prefix", "${HOOK/#abc/}", lambda e: {"HOOK": f"abc{e}"}),
-        ("anchor-suffix", "${HOOK/%tmp/sh}", lambda e: {"HOOK": e[:-2] + "tmp"}),
-        ("nested-substr", "${HOOK:1:${LEN}}", lambda e: {"HOOK": f"_{e}.bak", "LEN": str(len(e))}),
-        ("quoted-slash-sub", '${HOOK/"/old/"//hooks/}', lambda e: {"HOOK": e.replace("/hooks/", "/old/", 1)}),
-        ("unsupported-arith", "${HOOK:0:1*200}", lambda e: {"HOOK": e}),
-        ("unresolved-op", "${HOOK@Q}", lambda e: {"HOOK": e}),
-    ):
-        h_mod = tmp_path / f"r9-{mod_label}"
-        h_mod.mkdir()
-        monkeypatch.setenv("HOME", str(h_mod))
-        monkeypatch.delenv("GROK_HOME", raising=False)
-        assert install_capture("cursor", home=h_mod).ok
-        r_mod = h_mod / ".cursor"
-        gp_mod = h_mod / ".grok" / "hooks" / "tortoise.json"
-        end_mod = str(r_mod / "hooks" / "tortoise-session-end.sh")
-        start_mod = str(r_mod / "hooks" / "tortoise-session-start.sh")
-        raw_mod = json.dumps({
-            "hooks": {
-                "SessionEnd": [{"hooks": [{"type": "command", "command": end_mod}]}],
-                "SessionStart": [{"hooks": [{"type": "command", "command": start_mod}]}],
-                "Stop": [{"hooks": [{
-                    "type": "command",
-                    "command": mod_cmd,
-                    "env": mod_env(end_mod),
-                }]}],
-            }
-        })
-        gp_mod.write_text(raw_mod, encoding="utf-8")
-        mod_findings = hook_install.detect_install(r_mod, "cursor", home=h_mod)
-        assert any(
-            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
-            for f in mod_findings
-        ), (mod_label, mod_findings)
-        assert hook_install.upgrade_install(r_mod, "cursor", home=h_mod).refused is not None, mod_label
-        assert not install_capture("cursor", home=h_mod).ok, mod_label
-        assert not remove_capture("cursor", home=h_mod).ok, mod_label
-        assert (r_mod / "hooks" / "tortoise-session-end.sh").is_file()
-        assert gp_mod.read_text(encoding="utf-8") == raw_mod
-
     # Finding #4 (P2): custom $GROK_HOME matching symlinked ~/.grok is still recorded.
     h_sl = tmp_path / "r9-symlink-default-grok"
     h_sl.mkdir()
@@ -5338,6 +5176,7 @@ def test_grok_companion_round9_discoverability_modifiers_symlink_ledger_and_none
     custom_ne = tmp_path / "r9-custom-ne"
     monkeypatch.setenv("HOME", str(nonexistent_home))
     monkeypatch.setenv("GROK_HOME", str(custom_ne))
+    layout = hook_install.get_layout("cursor")
     resolved_ne = hook_install.explicit_dir_root(layout, Path.home() / ".cursor")
     up_ne = hook_install.upgrade_install(resolved_ne, "cursor")
     assert up_ne.ok, up_ne.refused
@@ -5346,7 +5185,7 @@ def test_grok_companion_round9_discoverability_modifiers_symlink_ledger_and_none
     assert not (nonexistent_home / ".grok").exists()
 
 
-def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
+def test_grok_companion_refuses_path_overlap_and_dormant_foreign(
     tmp_path, monkeypatch
 ):
     from tortoise.capture_install import remove_capture
@@ -5370,494 +5209,6 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
         h_ov / ".cursor", "cursor", home=h_ov
     ).refused is not None
     monkeypatch.delenv("GROK_HOME", raising=False)
-
-    # 2. Quoted-glob parameter-modifier forms treat quoted metacharacters as
-    #    literals under /bin/sh, so they resolve to our script: ambiguous → refuse
-    #    everywhere rather than delete the script under a surviving registration.
-    #    (Shell-local variable tracking moved to #17416 per decision 1a2b02fd573.)
-    for label, cmd, handler_env in (
-        ("quoted-glob-modifier", '${HOOK%%"*"}', lambda end: {"HOOK": end + "*"}),
-        ("quoted-glob-modifier-single", "${HOOK%%'*'}", lambda end: {"HOOK": end + "*"}),
-        ("quoted-bracket-dq-hyphen", '${HOOK%["-"]}', lambda end: {"HOOK": end + "-"}),
-        ("quoted-bracket-sq-hyphen", "${HOOK%['-']}", lambda end: {"HOOK": end + "-"}),
-        ("quoted-bracket-bs-hyphen", r'${HOOK%[\-]}', lambda end: {"HOOK": end + "-"}),
-        ("quoted-bracket-dq-rbracket", '${HOOK%["]"]}', lambda end: {"HOOK": end + "]"}),
-        ("quoted-bracket-bs-rbracket", r'${HOOK%[\]]}', lambda end: {"HOOK": end + "]"}),
-        ("quoted-bracket-dq-caret", '${HOOK%["^"]}', lambda end: {"HOOK": end + "^"}),
-        ("quoted-bracket-dq-range-hyphen", '${HOOK%["a-z"]}', lambda end: {"HOOK": end + "-"}),
-        ("quoted-sub-dq-star", '${HOOK/"*"/}', lambda end: {"HOOK": end + "*"}),
-        ("quoted-sub-suffix-dq-hyphen", '${HOOK/%["-"]/}', lambda end: {"HOOK": end + "-"}),
-        ("quoted-sub-prefix-dq-hyphen", '${HOOK/#["-"]/}', lambda end: {"HOOK": "-" + end}),
-    ):
-        home = tmp_path / label
-        home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.delenv("GROK_HOME", raising=False)
-        assert install_capture("cursor", home=home).ok
-        root = home / ".cursor"
-        gp = home / ".grok" / "hooks" / "tortoise.json"
-        end_script = str(root / "hooks" / "tortoise-session-end.sh")
-        start_script = str(root / "hooks" / "tortoise-session-start.sh")
-        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
-        handler = {
-            "type": "command",
-            "command": cmd.replace("{hooks}", str(root / "hooks")),
-        }
-        if handler_env is not None:
-            handler["env"] = handler_env(end_script)
-        raw_grok = json.dumps({
-            "hooks": {
-                "SessionEnd": [{"hooks": [handler]}],
-                "SessionStart": [{"hooks": [{"type": "command", "command": start_script}]}],
-            }
-        })
-        gp.write_text(raw_grok, encoding="utf-8")
-        findings = hook_install.detect_install(root, "cursor", home=home)
-        assert any(
-            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
-            for f in findings
-        ), (label, findings)
-        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
-        assert not install_capture("cursor", home=home).ok, label
-        assert not remove_capture("cursor", home=home).ok, label
-        assert gp.read_text(encoding="utf-8") == raw_grok
-        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
-        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
-
-    # 2b. Stop-event reproduction: standard SessionEnd/SessionStart plus a Stop
-    #     handler whose quoted bracket resolves to our script must refuse removal.
-    h_stop_qb = tmp_path / "quoted-bracket-stop-repro"
-    h_stop_qb.mkdir()
-    monkeypatch.setenv("HOME", str(h_stop_qb))
-    monkeypatch.delenv("GROK_HOME", raising=False)
-    assert install_capture("cursor", home=h_stop_qb).ok
-    r_stop_qb = h_stop_qb / ".cursor"
-    gp_stop_qb = h_stop_qb / ".grok" / "hooks" / "tortoise.json"
-    end_stop_qb = str(r_stop_qb / "hooks" / "tortoise-session-end.sh")
-    doc_stop_qb = json.loads(gp_stop_qb.read_text(encoding="utf-8"))
-    doc_stop_qb["hooks"]["Stop"] = [{
-        "hooks": [{
-            "type": "command",
-            "command": '${HOOK%["-"]}',
-            "env": {"HOOK": end_stop_qb + "-"},
-        }]
-    }]
-    raw_stop_qb = json.dumps(doc_stop_qb)
-    gp_stop_qb.write_text(raw_stop_qb, encoding="utf-8")
-    stop_qb_findings = hook_install.detect_install(r_stop_qb, "cursor", home=h_stop_qb)
-    assert any(
-        f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
-        for f in stop_qb_findings
-    ), stop_qb_findings
-    assert hook_install.upgrade_install(r_stop_qb, "cursor", home=h_stop_qb).refused is not None
-    assert not install_capture("cursor", home=h_stop_qb).ok
-    assert not remove_capture("cursor", home=h_stop_qb).ok
-    assert gp_stop_qb.read_text(encoding="utf-8") == raw_stop_qb
-    assert (r_stop_qb / "hooks" / "tortoise-session-end.sh").is_file()
-
-    # 2b-ii. Additional Stop-event regressions: unquoted variable patterns (glob,
-    #        bracket, and component-aware fallback), nested braced defaults /
-    #        alternates / command substitution, empty-value wildcard substitution,
-    #        and empty anchored suffix insertion must refuse removal rather than dangle.
-    for label, cmd, handler_env in (
-        (
-            "stop-unquoted-var-glob",
-            "${HOOK%$X}/tortoise-session-end.sh",
-            lambda _home, hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/*"},
-        ),
-        (
-            "stop-unquoted-var-bracket-hooks",
-            "${HOOK%$X}/tortoise-session-end.sh",
-            lambda _home, hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
-        ),
-        (
-            "stop-unquoted-var-eq-hooks",
-            "${HOOK%$X}/tortoise-session-end.sh",
-            lambda _home, hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/[[=Q=]]*"},
-        ),
-        (
-            "stop-unquoted-var-bracket-home",
-            "${HOOK%$X}/.cursor/hooks/tortoise-session-end.sh",
-            lambda home, _hooks, _end: {"HOOK": f"{home}/unused", "X": "/[a-z]*"},
-        ),
-        (
-            "stop-unquoted-var-eq-home",
-            "${HOOK%$X}/.cursor/hooks/tortoise-session-end.sh",
-            lambda home, _hooks, _end: {"HOOK": f"{home}/unused", "X": "/[[=Q=]]*"},
-        ),
-        (
-            "stop-unset-plain-nested-home",
-            "${HOOK%X${MISSING}}/.cursor/hooks/tortoise-session-end.sh",
-            lambda home, _hooks, _end: {"HOOK": f"{home}X"},
-        ),
-        (
-            "stop-unset-nested-colon-plus",
-            "${HOOK%X${MISSING:+Y}}/.cursor/hooks/tortoise-session-end.sh",
-            lambda home, _hooks, _end: {"HOOK": f"{home}X"},
-        ),
-        (
-            "stop-unset-nested-plus",
-            "${HOOK%X${MISSING+Y}}/.cursor/hooks/tortoise-session-end.sh",
-            lambda home, _hooks, _end: {"HOOK": f"{home}X"},
-        ),
-        (
-            "stop-dynamic-leaf-plain-default",
-            "$HOME/.cursor/hooks/tortoise-session-${EVENT%${MISSING:-X}}.sh",
-            lambda _home, _hooks, _end: {"EVENT": "endX"},
-        ),
-        (
-            "stop-dynamic-leaf-cmdsub-default",
-            "$HOME/.cursor/hooks/tortoise-session-${EVENT%${MISSING:-$(echo X)}}.sh",
-            lambda _home, _hooks, _end: {"EVENT": "endX"},
-        ),
-        (
-            "stop-dotdot-plain-default",
-            "${HOOK%${MISSING:-/unused}}/../hooks/tortoise-session-end.sh",
-            lambda _home, hooks, _end: {"HOOK": f"{hooks}/unused"},
-        ),
-        (
-            "stop-dotdot-cmdsub-default",
-            "${HOOK%${MISSING:-$(echo /unused)}}/../hooks/tortoise-session-end.sh",
-            lambda _home, hooks, _end: {"HOOK": f"{hooks}/unused"},
-        ),
-        (
-            "stop-strip-log-append-sh",
-            "${LOG%$X}.sh",
-            lambda _home, hooks, _end: {"LOG": f"{hooks}/tortoise-session-end.log", "X": ".[[=l=]]og"},
-        ),
-        (
-            "stop-rewrite-log-to-sh",
-            "${LOG/[[=l=]]og/sh}",
-            lambda _home, hooks, _end: {"LOG": f"{hooks}/tortoise-session-end.log"},
-        ),
-        (
-            "stop-delete-sub-leaf-xsh",
-            "${LOG//[[=X=]]/}",
-            lambda _home, hooks, _end: {"LOG": f"{hooks}/tortoise-session-end.Xsh"},
-        ),
-        (
-            "stop-delete-sub-dir-hooksx",
-            "${LOG//[[=X=]]/}",
-            lambda _home, hooks, _end: {"LOG": f"{hooks}X/tortoise-session-end.sh"},
-        ),
-        (
-            "stop-delete-sub-leaf-xend",
-            "${LOG//[[=X=]]/}",
-            lambda _home, hooks, _end: {"LOG": f"{hooks}/tortoise-session-Xend.sh"},
-        ),
-        (
-            "stop-dynamic-leaf-prefix-strip-xend",
-            "$HOME/.cursor/hooks/tortoise-session-${EVENT#${MISSING:-$(echo X)}}.sh",
-            lambda _home, _hooks, _end: {"EVENT": "Xend"},
-        ),
-        (
-            "stop-dynamic-leaf-delete-sub-exnd",
-            "$HOME/.cursor/hooks/tortoise-session-${EVENT//[[=X=]]/}.sh",
-            lambda _home, _hooks, _end: {"EVENT": "eXnd"},
-        ),
-        (
-            "stop-nested-dquote-default",
-            '${HOOK%${MISSING:-"X"}}',
-            lambda _home, _hooks, end: {"HOOK": end + "X"},
-        ),
-        (
-            "stop-nested-cmdsub-default",
-            '${HOOK%${MISSING:-$(echo X)}}',
-            lambda _home, _hooks, end: {"HOOK": end + "X"},
-        ),
-        (
-            "stop-empty-val-wildcard-sub",
-            "${HOOK/*/$X}",
-            lambda _home, _hooks, end: {"HOOK": "", "X": end},
-        ),
-        (
-            "stop-empty-anchored-suffix",
-            "${HOOK/%/.sh}",
-            lambda _home, _hooks, end: {"HOOK": end.removesuffix(".sh")},
-        ),
-    ):
-        home = tmp_path / label
-        home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.delenv("GROK_HOME", raising=False)
-        assert install_capture("cursor", home=home).ok, label
-        root = home / ".cursor"
-        gp = home / ".grok" / "hooks" / "tortoise.json"
-        hooks_dir = str(root / "hooks")
-        end_script = str(root / "hooks" / "tortoise-session-end.sh")
-        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
-        doc = json.loads(gp.read_text(encoding="utf-8"))
-        doc["hooks"]["Stop"] = [{
-            "hooks": [{
-                "type": "command",
-                "command": cmd,
-                "env": handler_env(str(home), hooks_dir, end_script),
-            }]
-        }]
-        raw_doc = json.dumps(doc)
-        gp.write_text(raw_doc, encoding="utf-8")
-        findings = hook_install.detect_install(root, "cursor", home=home)
-        assert any(
-            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
-            for f in findings
-        ), (label, findings)
-        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
-        assert not install_capture("cursor", home=home).ok, label
-        assert not remove_capture("cursor", home=home).ok, label
-        assert gp.read_text(encoding="utf-8") == raw_doc, label
-        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before, label
-        assert (root / "hooks" / "tortoise-session-end.sh").is_file(), label
-
-    # 2c. Foreign controls: quoted bracket expressions that do NOT match our
-    #     script under /bin/sh (and unresolved POSIX bracket sub-expressions on
-    #     unrelated env vars) stay foreign and are preserved on uninstall.
-    for label, cmd, handler_env in (
-        ("foreign-bracket-dq-hyphen-vs-x", '${HOOK%["-"]}', lambda end: {"HOOK": end + "x"}),
-        ("foreign-bracket-dq-caret-vs-hyphen", '${HOOK%["^"]}', lambda end: {"HOOK": end + "-"}),
-        ("foreign-bracket-dq-az-vs-b", '${HOOK%["a-z"]}', lambda end: {"HOOK": end + "b"}),
-        ("foreign-posix-alpha-utf8", '${LOG%["x"][[:alpha:]]}', lambda _end: {"LOG": "/tmp/other.logxé"}),
-        ("foreign-posix-neg-alpha-utf8", '${LOG%["x"][![:alpha:]]}', lambda _end: {"LOG": "/tmp/other.logxé"}),
-        ("foreign-posix-eq", '${LOG%["X"[=Q=]]}', lambda _end: {"LOG": "/tmp/other.logX"}),
-        ("foreign-posix-nosuch-suball", '${LOG//[[:nosuch:]]/}', lambda _end: {"LOG": "/tmp/other.logX"}),
-        ("foreign-leading-caret", '${LOG%[^"X"]}', lambda _end: {"LOG": "/tmp/other.logX"}),
-        ("foreign-quoted-env-sq-bracket", "${HOOK%['$X']}", lambda end: {"HOOK": end + "B", "X": "A-Z"}),
-        ("foreign-quoted-env-dq-bracket", '${HOOK%["$X"]}', lambda end: {"HOOK": end + "B", "X": "A-Z"}),
-        ("foreign-unquoted-env-bracket", "${LOG%[$X]}", lambda _end: {"LOG": "/tmp/other.logX", "X": "A-Z"}),
-    ):
-        home = tmp_path / label
-        home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.delenv("GROK_HOME", raising=False)
-        assert install_capture("cursor", home=home).ok, label
-        root = home / ".cursor"
-        gp = home / ".grok" / "hooks" / "tortoise.json"
-        end_script = str(root / "hooks" / "tortoise-session-end.sh")
-        stop_entry = [{
-            "hooks": [{
-                "type": "command",
-                "command": cmd,
-                "env": handler_env(end_script),
-            }]
-        }]
-        doc = json.loads(gp.read_text(encoding="utf-8"))
-        doc["hooks"]["Stop"] = stop_entry
-        gp.write_text(json.dumps(doc), encoding="utf-8")
-        assert hook_install.detect_install(root, "cursor", home=home) == [], label
-        rm_res = remove_capture("cursor", home=home)
-        assert rm_res.ok, (label, rm_res)
-        assert not (root / "hooks" / "tortoise-session-end.sh").exists(), label
-        remaining = json.loads(gp.read_text(encoding="utf-8"))
-        assert remaining["hooks"]["Stop"] == stop_entry, (label, remaining)
-
-    for label, cmd, handler_env in (
-        (
-            "foreign-unquoted-var-glob-other-dir",
-            "${OTHER%$X}/tortoise-session-end.sh",
-            lambda _root, _hooks: {"OTHER": "/opt/other/hooks/unused", "X": "/*"},
-        ),
-        (
-            "foreign-unquoted-var-bracket-other-dir",
-            "${OTHER%$X}/tortoise-session-end.sh",
-            lambda _root, _hooks: {"OTHER": "/opt/other/hooks/unused", "X": "/[a-z]*"},
-        ),
-        (
-            "foreign-unquoted-var-bracket-other-script",
-            "${HOOK%$X}/other-script.sh",
-            lambda _root, hooks: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
-        ),
-        (
-            "foreign-unquoted-var-bracket-plugins",
-            "${HOOK%$X}/tortoise-session-end.sh",
-            lambda root, _hooks: {"HOOK": f"{root}/plugins/unused", "X": "/[a-z]*"},
-        ),
-        (
-            "foreign-unquoted-var-eq-plugins",
-            "${HOOK%$X}/tortoise-session-end.sh",
-            lambda root, _hooks: {"HOOK": f"{root}/plugins/unused", "X": "/[[=Q=]]*"},
-        ),
-        (
-            "foreign-unquoted-var-bracket-log",
-            "${HOOK%$X}/tortoise-session-end.log",
-            lambda _root, hooks: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
-        ),
-        (
-            "foreign-unquoted-var-eq-log",
-            "${HOOK%$X}/tortoise-session-end.log",
-            lambda _root, hooks: {"HOOK": f"{hooks}/unused", "X": "/[[=Q=]]*"},
-        ),
-        (
-            "foreign-unquoted-var-eq-hooks-backup",
-            "${HOOK%$X}/tortoise-session-end.sh",
-            lambda _root, hooks: {"HOOK": f"{hooks}-backup/unused", "X": "/[[=Q=]]*"},
-        ),
-        (
-            "foreign-unquoted-var-eq-plugins-suffix",
-            "${HOOK%$X}/plugins/tortoise-session-end.sh",
-            lambda root, _hooks: {"HOOK": f"{root}/unused", "X": "/[[=Q=]]*"},
-        ),
-        (
-            "foreign-unquoted-var-eq-other-home",
-            "${HOOK%$X}/.cursor/hooks/tortoise-session-end.sh",
-            lambda _root, _hooks: {"HOOK": "/opt/other/unused", "X": "/[[=Q=]]*"},
-        ),
-        (
-            "foreign-unset-nested-colon-plus-other-home",
-            "${HOOK%X${MISSING:+Y}}/.cursor/hooks/tortoise-session-end.sh",
-            lambda _root, _hooks: {"HOOK": "/opt/otherX"},
-        ),
-        (
-            "foreign-echo-log-eq",
-            "/bin/echo ${LOG%$X}",
-            lambda _root, hooks: {"LOG": f"{hooks}/tortoise-session-end.log", "X": "/[[=Q=]]*"},
-        ),
-        (
-            "foreign-echo-plugins-eq",
-            "/bin/echo ${LOG%$X}",
-            lambda root, _hooks: {"LOG": f"{root}/plugins/tortoise-session-end.sh", "X": "/[[=Q=]]*"},
-        ),
-        (
-            "foreign-echo-log-delete-sub",
-            "/bin/echo ${LOG//[[=Q=]]/}",
-            lambda _root, hooks: {"LOG": f"{hooks}/tortoise-session-end.log"},
-        ),
-        (
-            "foreign-echo-plugins-delete-sub",
-            "/bin/echo ${LOG//[[=Q=]]/}",
-            lambda root, _hooks: {"LOG": f"{root}/plugins/tortoise-session-end.sh"},
-        ),
-        (
-            "foreign-dynamic-leaf-cmdsub-log",
-            "$HOME/.cursor/hooks/tortoise-session-${EVENT%${MISSING:-$(echo X)}}.log",
-            lambda _root, _hooks: {"EVENT": "endX"},
-        ),
-        (
-            "foreign-dynamic-leaf-suffix-strip-audit",
-            "$HOME/.cursor/hooks/tortoise-session-${EVENT%${MISSING:-$(echo X)}}.sh",
-            lambda _root, _hooks: {"EVENT": "auditX"},
-        ),
-        (
-            "foreign-dynamic-leaf-prefix-strip-audit",
-            "$HOME/.cursor/hooks/tortoise-session-${EVENT#${MISSING:-$(echo X)}}.sh",
-            lambda _root, _hooks: {"EVENT": "Xaudit"},
-        ),
-        (
-            "foreign-dynamic-leaf-delete-sub-audit",
-            "$HOME/.cursor/hooks/tortoise-session-${EVENT//[[=X=]]/}.sh",
-            lambda _root, _hooks: {"EVENT": "auditX"},
-        ),
-        (
-            "foreign-dotdot-cmdsub-plugins",
-            "${HOOK%${MISSING:-$(echo /unused)}}/../plugins/tortoise-session-end.sh",
-            lambda _root, hooks: {"HOOK": f"{hooks}/unused"},
-        ),
-        (
-            "foreign-dotdot-cmdsub-other-dir",
-            "${HOOK%${MISSING:-$(echo /unused)}}/../hooks/tortoise-session-end.sh",
-            lambda _root, _hooks: {"HOOK": "/opt/other/hooks/unused"},
-        ),
-        (
-            "foreign-nested-dquote-default",
-            '${LOG%${MISSING:-"X"}}',
-            lambda _root, _hooks: {"LOG": "/tmp/other.logX"},
-        ),
-        (
-            "foreign-nested-cmdsub-default",
-            '${LOG%${MISSING:-$(echo X)}}',
-            lambda _root, _hooks: {"LOG": "/tmp/other.logX"},
-        ),
-        (
-            "foreign-empty-val-wildcard-sub",
-            "${LOG/*/$X}",
-            lambda _root, _hooks: {"LOG": "", "X": "/tmp/other.sh"},
-        ),
-    ):
-        home = tmp_path / label
-        home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.delenv("GROK_HOME", raising=False)
-        assert install_capture("cursor", home=home).ok, label
-        root = home / ".cursor"
-        gp = home / ".grok" / "hooks" / "tortoise.json"
-        stop_entry = [{
-            "hooks": [{
-                "type": "command",
-                "command": cmd,
-                "env": handler_env(str(root), str(root / "hooks")),
-            }]
-        }]
-        doc = json.loads(gp.read_text(encoding="utf-8"))
-        doc["hooks"]["Stop"] = stop_entry
-        gp.write_text(json.dumps(doc), encoding="utf-8")
-        assert hook_install.detect_install(root, "cursor", home=home) == [], label
-        rm_res = remove_capture("cursor", home=home)
-        assert rm_res.ok, (label, rm_res)
-        assert not (root / "hooks" / "tortoise-session-end.sh").exists(), label
-        remaining = json.loads(gp.read_text(encoding="utf-8"))
-        assert remaining["hooks"]["Stop"] == stop_entry, (label, remaining)
-
-    # 2d. Unmodelable and locale-dependent POSIX bracket sub-expressions must
-    #     preserve uncertainty via raw_ref across all 8 modifier operators and
-    #     refuse removal when the referenced env var carries our script stem.
-    for label, cmd, handler_env in (
-        ("unmodeled-eq-pct", '${HOOK%["X"[=Q=]]}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-eq-pct2", '${HOOK%%["X"[=Q=]]}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-eq-hash", '${HOOK#["X"[=Q=]]}', lambda end: {"HOOK": "X" + end}),
-        ("unmodeled-eq-hash2", '${HOOK##["X"[=Q=]]}', lambda end: {"HOOK": "X" + end}),
-        ("unmodeled-eq-sub", '${HOOK/["X"[=Q=]]/}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-eq-suball", '${HOOK//["X"[=Q=]]/}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-eq-subpre", '${HOOK/#["X"[=Q=]]/}', lambda end: {"HOOK": "X" + end}),
-        ("unmodeled-eq-subsuf", '${HOOK/%["X"[=Q=]]/}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-eq-quoted-inner", '${HOOK%["X"[="Q"=]]}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-eq-quoted-close", '${HOOK%["X"[=Q"=]"]]}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-utf8-alpha", '${HOOK%["x"][[:alpha:]]}', lambda end: {"HOOK": end + "xé"}),
-        ("unmodeled-utf8-neg-alpha", '${HOOK%["x"][![:alpha:]]}', lambda end: {"HOOK": end + "xé"}),
-        ("unmodeled-nosuch-suball", '${HOOK//[[:nosuch:]]/}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-leading-caret-dash", '${HOOK%[^"X"]}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-leading-caret-pct2", '${HOOK%%[^"X"]}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-leading-caret-hash", '${HOOK#[^"X"]}', lambda end: {"HOOK": "X" + end}),
-        ("unmodeled-leading-caret-hash2", '${HOOK##[^"X"]}', lambda end: {"HOOK": "X" + end}),
-        ("unmodeled-leading-caret-sub", '${HOOK/[^"X"]/}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-leading-caret-suball", '${HOOK//[^"X"]/}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-leading-caret-subpre", '${HOOK/#[^"X"]/}', lambda end: {"HOOK": "X" + end}),
-        ("unmodeled-leading-caret-subsuf", '${HOOK/%[^"X"]/}', lambda end: {"HOOK": end + "X"}),
-        ("unmodeled-leading-caret-bash", '${HOOK%[^"X"]}', lambda end: {"HOOK": end + "Y"}),
-        ("quoted-env-sq-bracket", "${HOOK%['$X']}", lambda end: {"HOOK": end + "X", "X": "A-Z"}),
-        ("quoted-env-dq-bs-bracket", r'${HOOK%["\$X"]}', lambda end: {"HOOK": end + "X", "X": "A-Z"}),
-        ("quoted-env-bs-bracket", r'${HOOK%[\$X]}', lambda end: {"HOOK": end + "X", "X": "A-Z"}),
-        ("quoted-env-dq-range-bracket", '${HOOK%["$X"]}', lambda end: {"HOOK": end + "-", "X": "A-Z"}),
-        ("quoted-env-dq-star", '${HOOK%%"$STAR"}', lambda end: {"HOOK": end + "*", "STAR": "*"}),
-        ("quoted-env-sub-sq-bracket", "${HOOK/['$X']/}", lambda end: {"HOOK": end + "X", "X": "A-Z"}),
-        ("unquoted-env-bracket-range", "${HOOK%[$X]}", lambda end: {"HOOK": end + "X", "X": "A-Z"}),
-        ("cmd-subst-in-pattern", "${HOOK%$(echo X)}", lambda end: {"HOOK": end + "X"}),
-    ):
-        home = tmp_path / label
-        home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.delenv("GROK_HOME", raising=False)
-        assert install_capture("cursor", home=home).ok, label
-        root = home / ".cursor"
-        gp = home / ".grok" / "hooks" / "tortoise.json"
-        end_script = str(root / "hooks" / "tortoise-session-end.sh")
-        doc = json.loads(gp.read_text(encoding="utf-8"))
-        doc["hooks"]["Stop"] = [{
-            "hooks": [{
-                "type": "command",
-                "command": cmd,
-                "env": handler_env(end_script),
-            }]
-        }]
-        raw_doc = json.dumps(doc)
-        gp.write_text(raw_doc, encoding="utf-8")
-        findings = hook_install.detect_install(root, "cursor", home=home)
-        assert any(
-            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
-            for f in findings
-        ), (label, findings)
-        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
-        assert not install_capture("cursor", home=home).ok, label
-        assert not remove_capture("cursor", home=home).ok, label
-        assert gp.read_text(encoding="utf-8") == raw_doc
-        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
 
     # 3. A wrong-case companion file holding a FOREIGN handler is never renamed
     #    into Grok Build's discoverable name (that would activate a dormant command).
@@ -6428,279 +5779,272 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
                 )
             assert not (h_led_ci / ".tortoise").exists()
 
+def test_grok_companion_bounded_deterministic_ownership_contract(tmp_path, monkeypatch):
+    """Dynamic runtime shell forms stay foreign and preserved on remove while
+    deterministic direct/load-time/compound/literal references refuse as ambiguous."""
+    from tortoise.capture_install import remove_capture
 
-def test_shell_modifier_pattern_regex_quoted_brackets():
-    """Quote-aware glob compilation matches POSIX shell rules without backtracking."""
-    match_cases = [
-        # Quoted literal -, ], ^, !, \ inside [...]
-        ('["-"]', ["-"], ['"', "a"]),
-        ("['-']", ["-"], ["'", "a"]),
-        (r"[\-]", ["-"], ["\\", "a"]),
-        ('["]"]', ["]"], ['"', "a"]),
-        (r"[\]]", ["]"], ["\\", "a"]),
-        ('["]"a]', ["]", "a"], ['"', "b"]),
-        ('["^"]', ["^"], ["-", "a"]),
-        ('["!"]', ["!"], ["-", "a"]),
-        (r'["\\"]', ["\\"], ['"', "a"]),
-        (r"[\\]", ["\\"], ["a"]),
-        # Quoted hyphen disables range; unquoted hyphen with quoted endpoints forms range
-        ('[a"-"z]', ["a", "-", "z"], ["b", "m"]),
-        ('["a-z"]', ["a", "-", "z"], ["b", "m"]),
-        (r"[a\-z]", ["a", "-", "z"], ["b", "m"]),
-        ('["a"-z]', ["a", "b", "m", "z"], ["-", '"']),
-        ('["-"-z]', ["-", ".", "a", "z"], [","]),
-        ("[--z]", ["-", ".", "a", "z"], [","]),
-        # Leading unquoted ], empty quotes, unclosed brackets, reversed ranges
-        ("[]a]", ["]", "a"], ["b"]),
-        ("[!]]", ["a", "-"], ["]"]),
-        ('[""a]', ["a"], ['"', "b"]),
-        ('[""]', ["[]"], ["a", "[", "]"]),
-        ('[""]]', ["]"], ["a"]),
-        ('[""!a]', ["!", "b"], ["a"]),
-        (r"[\]", ["[]"], ["[", "]"]),
-        ("[]", ["[]"], ["[", "]"]),
-        ('["a"b', ["[ab"], ["[a", "[b"]),
-        ("[z-a]", [], ["a", "b", "z", "-"]),
-        ("[0z-a]", ["0"], ["a", "b", "z", "-"]),
-        ("[!z-a]", ["a", "b", "z", "-"], []),
-        # Non-leading caret stays literal
-        ("[a^]", ["a", "^"], ["b"]),
-        ("[!^a]", ["b", "-"], ["^", "a"]),
-        # Quoted POSIX class syntax stays literal characters
-        ('["[:alpha:]"]', ["[", ":", "a", "l", "p", "h", "]"], ["b", "Z"]),
-        # Special regex characters stay literal without warnings
-        ("[--]", ["-"], ["a"]),
-        ("[&&]", ["&"], ["a"]),
-        ("[~~]", ["~"], ["a"]),
-        ("[||]", ["|"], ["a"]),
-        ("[[[]", ["["], ["a"]),
-    ]
-    invalid_cases = [
-        "[[:alpha:]]",
-        "[![:alpha:]]",
-        "[[:digit:]]",
-        "[[:nosuch:]]",
-        "[[=a=]]",
-        '["X"[=Q=]]',
-        '["X"[="Q"=]]',
-        '["X"[=Q"=]"]]',
-        '["X"[=Q\\=]]',
-        '["X"[:al"ph"a:]]',
-        "[[.ch.]]",
-        "[a-[:digit:]]",
-        "[[:digit:]-z]",
-        "[^a]",
-        '[^"X"]',
-        "[^]]",
-        '[""^a]',
-        '["unclosed',
-    ]
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    layout = hook_install.get_layout("cursor")
+    end_spec = next(s for s in layout.scripts if s.name == "tortoise-session-end.sh")
 
-    with warnings.catch_warnings(record=True):
-        warnings.simplefilter("error")
-        for pat, should_match, should_not_match in match_cases:
-            compiled, has_glob = hook_install._compile_shell_modifier_pattern(pat)
-            assert compiled is not None, pat
-            if pat not in (r"[\]", "[]", '[""]', '["a"b'):
-                assert has_glob is True, pat
-            else:
-                assert has_glob is False, pat
-            for sample in should_match:
-                assert compiled.fullmatch(sample) is True, (pat, sample, compiled.tokens)
-            for sample in should_not_match:
-                assert compiled.fullmatch(sample) is False, (pat, sample, compiled.tokens)
-        for pat in invalid_cases:
-            compiled, has_glob = hook_install._compile_shell_modifier_pattern(pat)
-            assert compiled is None and has_glob is True, (pat, compiled, has_glob)
-        assert hook_install._compile_shell_modifier_pattern('"unclosed') == (None, False)
-        assert (
-            hook_install._expand_grok_shell_env('${HOOK//[[:nosuch:]]/}', {"HOOK": "/tmp/hook"})
-            == '${HOOK//[[:nosuch:]]/}'
-        )
-        assert (
-            hook_install._expand_grok_shell_env('${HOOK%["X"[=Q=]]}', {"HOOK": "/tmp/hookX"})
-            == '${HOOK%["X"[=Q=]]}'
-        )
-        assert (
-            hook_install._expand_grok_shell_env('${HOOK%["x"][[:alpha:]]}', {"HOOK": "/tmp/hookxé"})
-            == '${HOOK%["x"][[:alpha:]]}'
-        )
-        assert (
-            hook_install._expand_grok_shell_env('${HOOK%["x"][![:alpha:]]}', {"HOOK": "/tmp/hookxé"})
-            == '${HOOK%["x"][![:alpha:]]}'
-        )
-        assert (
-            hook_install._expand_grok_shell_env('${HOOK%[^"X"]}', {"HOOK": "/tmp/hookX"})
-            == '${HOOK%[^"X"]}'
-        )
-        assert (
-            hook_install._expand_grok_shell_env('${HOOK/[^"X"]/}', {"HOOK": "/tmp/hookX"})
-            == '${HOOK/[^"X"]/}'
-        )
-        # Single-quoted replacement and pattern $VAR references never expand.
-        assert (
-            hook_install._expand_grok_shell_env("${HOOK/foo/'$X'}", {"HOOK": "/tmp/foo", "X": "BAR"})
-            == "/tmp/$X"
-        )
-        assert (
-            hook_install._expand_grok_shell_env("${HOOK%['$X']}", {"HOOK": "/tmp/endX", "X": "A-Z"})
-            == "/tmp/end"
-        )
-        assert (
-            hook_install._expand_grok_shell_env("${HOOK%['$X']}", {"HOOK": "/tmp/endB", "X": "A-Z"})
-            == "/tmp/endB"
-        )
+    # Out-of-bound dynamic runtime shell forms under Stop classify as "foreign",
+    # keep detect_install clean, allow install/upgrade/remove, remove Tortoise's
+    # own entries and scripts, and preserve the custom Stop handler verbatim.
+    for label, cmd_fn, env_fn in (
+        ("env-modifier-default", lambda _r, _e: "${MY_HOOK:-/bin/false}", lambda _r, e: {"MY_HOOK": e}),
+        ("quoted-glob-modifier", lambda _r, _e: '${HOOK%%"*"}', lambda _r, e: {"HOOK": e + "*"}),
+        ("quoted-bracket-dq-hyphen", lambda _r, _e: '${HOOK%["-"]}', lambda _r, e: {"HOOK": e + "-"}),
+        ("anchor-prefix", lambda _r, _e: "${HOOK/#abc/}", lambda _r, e: {"HOOK": "abc" + e}),
+        ("runner-reserved-alt", lambda _r, _e: "${GROK_HOOK_EVENT:+$END}", lambda _r, e: {"END": e}),
+        ("unresolved-op-q", lambda _r, _e: "${HOOK@Q}", lambda _r, e: {"HOOK": e}),
+        ("env-two-pass", lambda _r, _e: "$OUTER", lambda _r, e: {"OUTER": "$INNER", "INNER": e}),
+        ("reserved-fallback", lambda _r, _e: "${CLAUDE_PROJECT_DIR:-$END}", lambda _r, e: {"END": e}),
+        (
+            "shell-local-parts",
+            lambda r, _e: f'D="{r / "hooks"}"; S=tortoise-session-end.sh; "$D/$S"',
+            lambda _r, _e: None,
+        ),
+        (
+            "cd-chain",
+            lambda r, _e: f'cd "{r / "hooks"}" && ./tortoise-session-end.sh',
+            lambda _r, _e: None,
+        ),
+        (
+            "eval-printf",
+            lambda r, _e: f"""eval "$(printf '%s%s' '{r / "hooks"}/' 'tortoise-session-end.sh')" """,
+            lambda _r, _e: None,
+        ),
+    ):
+        home = tmp_path / f"foreign-{label}"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        assert install_capture("cursor", home=home).ok, label
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        expected_cmd = hook_install._companion_spec_command(layout, end_spec, root)
+        cmd = cmd_fn(root, end_script).rstrip()
+        handler_env = env_fn(root, end_script)
+        assert hook_install._classify_companion_handler_command(
+            cmd,
+            expected_cmd,
+            end_spec,
+            layout,
+            root,
+            handler_env=handler_env,
+            source_dir=gp.parent,
+        ) == "foreign", (label, cmd)
+        handler: dict[str, object] = {"type": "command", "command": cmd}
+        if handler_env is not None:
+            handler["env"] = handler_env
+        doc = json.loads(gp.read_text(encoding="utf-8"))
+        doc["hooks"]["Stop"] = [{"hooks": [handler]}]
+        gp.write_text(json.dumps(doc), encoding="utf-8")
+        assert hook_install.detect_install(root, "cursor", home=home) == [], label
+        assert install_capture("cursor", home=home).ok, label
+        assert hook_install.upgrade_install(root, "cursor", home=home).refused is None, label
+        rm_res = remove_capture("cursor", home=home)
+        assert rm_res.ok, (label, rm_res)
+        assert not (root / "hooks" / "tortoise-session-end.sh").exists(), label
+        kept = json.loads(gp.read_text(encoding="utf-8"))
+        assert kept["hooks"]["Stop"] == [{"hooks": [handler]}], (label, kept)
 
-    assert hook_install._expand_grok_shell_env('${HOOK%["-"]}', {"HOOK": '/tmp/hook"'}) == '/tmp/hook"'
-    assert hook_install._expand_grok_shell_env('${HOOK%["-"]}', {"HOOK": "/tmp/hook-"}) == "/tmp/hook"
+    # In-bound deterministic references remain "ambiguous" and refuse across
+    # detect, install, upgrade, and remove without mutating .cursor/ or scripts.
+    for label, cmd_fn, env_fn in (
+        ("direct-env", lambda _r, _e: "$MY_HOOK", lambda _r, e: {"MY_HOOK": e}),
+        (
+            "braced-dir-env",
+            lambda _r, _e: "${MY_DIR}/tortoise-session-end.sh",
+            lambda r, _e: {"MY_DIR": str(r / "hooks")},
+        ),
+        ("compound-and", lambda _r, e: f"true && {e}", lambda _r, _e: None),
+        ("flag-literal-path", lambda _r, e: f"--script={e}", lambda _r, _e: None),
+        ("shell-local-literal-path", lambda _r, e: f'H="{e}"; "$H"', lambda _r, _e: None),
+    ):
+        home = tmp_path / f"ambig-{label}"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        assert install_capture("cursor", home=home).ok, label
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        expected_cmd = hook_install._companion_spec_command(layout, end_spec, root)
+        cmd = cmd_fn(root, end_script)
+        handler_env = env_fn(root, end_script)
+        assert hook_install._classify_companion_handler_command(
+            cmd,
+            expected_cmd,
+            end_spec,
+            layout,
+            root,
+            handler_env=handler_env,
+            source_dir=gp.parent,
+        ) == "ambiguous", (label, cmd)
+        handler = {"type": "command", "command": cmd}
+        if handler_env is not None:
+            handler["env"] = handler_env
+        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
+        doc = json.loads(gp.read_text(encoding="utf-8"))
+        doc["hooks"]["Stop"] = [{"hooks": [handler]}]
+        raw_doc = json.dumps(doc)
+        gp.write_text(raw_doc, encoding="utf-8")
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in findings
+        ), (label, findings)
+        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
+        assert not install_capture("cursor", home=home).ok, label
+        assert not remove_capture("cursor", home=home).ok, label
+        assert gp.read_text(encoding="utf-8") == raw_doc
+        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
+        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
 
-    # Unquoted $X compiles *, ?, quote-free brackets, and escapes;
-    # unclosed [, leading ^, [=...=], trailing \, and >4096 preserve raw_ref;
-    # double-quoted "$X" stays literal.
-    assert hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/c", "X": "/*"}) == "/a/b"
-    assert hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abcX", "X": "?"}) == "abc"
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/c", "X": "/[a-z]*"})
-        == "/a/b"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/123", "X": "/[!a-z]*"})
-        == "/a/b"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/123", "X": "/[^a-z]*"})
-        == "${HOOK%$X}"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/c", "X": "/[[=Q=]]*"})
-        == "${HOOK%$X}"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%${X}z]}", {"HOOK": "abcb", "X": "[a-"})
-        == "${HOOK%${X}z]}"
-    )
-    assert hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abc*", "X": r"\*"}) == "abc"
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abc\\", "X": "\\"})
-        == "${HOOK%$X}"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": 'abc"', "X": '["-"]'})
-        == "abc"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abc-", "X": '["-"]'})
-        == "abc-"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abcx", "X": '["-"]'})
-        == "abcx"
-    )
-    assert (
-        hook_install._expand_grok_shell_env('${HOOK%"$X"}', {"HOOK": "/a/b/c", "X": "/*"})
-        == "/a/b/c"
-    )
-    assert (
-        hook_install._expand_grok_shell_env('${HOOK%"$X"}', {"HOOK": "/a/b/*", "X": "/*"})
-        == "/a/b"
-    )
-    # Nested braced modifiers: plain ${S} and unevaluated defaults/alternates resolve cleanly,
-    # while evaluated default/alternate operands preserve raw_ref.
-    assert (
-        hook_install._expand_grok_shell_env('${HOOK%${MISSING:-"X"}}', {"HOOK": "abcX"})
-        == '${HOOK%${MISSING:-"X"}}'
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%${MISSING:-$(echo X)}}", {"HOOK": "abcX"})
-        == "${HOOK%${MISSING:-$(echo X)}}"
-    )
-    assert hook_install._expand_grok_shell_env("${HOOK%${S}}", {"HOOK": "abcX", "S": "X"}) == "abc"
-    assert (
-        hook_install._expand_grok_shell_env('${HOOK%${S:-"Y"}}', {"HOOK": "abcX", "S": "X"})
-        == "abc"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%X${MISSING:+Y}}", {"HOOK": "abcX"})
-        == "abc"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%X${MISSING+Y}}", {"HOOK": "abcX"})
-        == "abc"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%X${S:+Y}}", {"HOOK": "abcX", "S": ""})
-        == "abc"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%X${S+Y}}", {"HOOK": "abcXY", "S": ""})
-        == "abc"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%X${S:+Y}}", {"HOOK": "abcXY", "S": "1"})
-        == "abc"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${EVENT%${MISSING:-X}}", {"EVENT": "endX"})
-        == "end"
-    )
-    assert (
-        hook_install._expand_grok_shell_env(
-            "${HOOK%${MISSING:-/unused}}", {"HOOK": "/a/b/unused"},
-        )
-        == "/a/b"
-    )
-    assert (
-        hook_install._expand_grok_shell_env(
-            "${HOOK%${S:+/unused}}", {"HOOK": "/a/b/unused", "S": "1"},
-        )
-        == "/a/b"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%${MISSING:-*}}", {"HOOK": "abcX"})
-        == "${HOOK%${MISSING:-*}}"
-    )
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK/X${MISSING:+Y}/Z}", {"HOOK": "abcX"})
-        == "abcZ"
-    )
-    assert (
-        hook_install._expand_grok_shell_env('${HOOK/X/${MISSING:-"Y"}}', {"HOOK": "abcX"})
-        == '${HOOK/X/${MISSING:-"Y"}}'
-    )
-    # Empty-value wildcard substitution preserves raw_ref (Bash 3.2 vs 5.3 diverge);
-    # empty anchored /# and /% insert cleanly; & replacement preserves raw_ref;
-    # length bound applies uniformly to literal substitution too.
-    for expr in ("${HOOK/*/$X}", "${HOOK//*/*}", "${HOOK/#*/$X}", "${HOOK/%*/$X}"):
-        assert hook_install._expand_grok_shell_env(expr, {"HOOK": "", "X": "REP"}) == expr
-    assert hook_install._expand_grok_shell_env("${HOOK/?/$X}", {"HOOK": "", "X": "REP"}) == ""
-    assert hook_install._expand_grok_shell_env("${HOOK/#/.sh}", {"HOOK": "foo"}) == ".shfoo"
-    assert hook_install._expand_grok_shell_env("${HOOK/%/.sh}", {"HOOK": "foo"}) == "foo.sh"
-    assert hook_install._expand_grok_shell_env("${HOOK/#/.sh}", {"HOOK": ""}) == ".sh"
-    assert hook_install._expand_grok_shell_env("${HOOK/%/.sh}", {"HOOK": ""}) == ".sh"
-    assert hook_install._expand_grok_shell_env("${HOOK/foo/&.sh}", {"HOOK": "foo"}) == "${HOOK/foo/&.sh}"
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK/foo/bar}", {"HOOK": "a" * 4097})
-        == "${HOOK/foo/bar}"
-    )
+    # Load-time env expansion overflow (> 65,536 chars) fails closed as
+    # "overflow" with an overflow-specific refusal (never attributing the entry
+    # to a Tortoise script or telling users to remove foreign hooks), while
+    # exact at-bound (65,536 chars) unrelated commands remain "foreign".
+    for label, cmd in (
+        ("overflow-end-first", '"${END}" "$ARG"'),
+        ("overflow-arg-first", '"$ARG" "${END}"'),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        assert install_capture("cursor", home=home).ok, label
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        expected_cmd = hook_install._companion_spec_command(layout, end_spec, root)
+        overflow_env = {"END": end_script, "ARG": "x" * (65536 - len(end_script) - 4)}
+        assert hook_install._classify_companion_handler_command(
+            cmd,
+            expected_cmd,
+            end_spec,
+            layout,
+            root,
+            handler_env=overflow_env,
+            source_dir=gp.parent,
+        ) == "overflow", label
+        handler = {"type": "command", "command": cmd, "env": overflow_env}
+        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
+        doc = json.loads(gp.read_text(encoding="utf-8"))
+        doc["hooks"]["Stop"] = [{"hooks": [handler]}]
+        raw_doc = json.dumps(doc)
+        gp.write_text(raw_doc, encoding="utf-8")
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        blocking = [f for f in findings if f.blocking]
+        assert len(blocking) == 1, (label, findings)
+        ov_finding = blocking[0]
+        assert ov_finding.kind == "settings-unreadable-entry"
+        assert ov_finding.script is None
+        assert ov_finding.event == "Stop"
+        assert ov_finding.source == "companion"
+        assert hook_install.is_manual_fix(ov_finding.kind)
+        assert "65,536" in ov_finding.detail
+        assert "remove that entry manually" not in ov_finding.detail
+        assert "tortoise-session-end.sh" not in ov_finding.detail
+        assert "tortoise-session-start.sh" not in ov_finding.detail
+        for dry_flag in (True, False):
+            up_res = hook_install.upgrade_install(root, "cursor", home=home, dry_run=dry_flag)
+            assert up_res.refused is not None and "65,536" in up_res.refused, (label, dry_flag, up_res)
+            assert "remove that entry manually" not in up_res.refused
+            assert "tortoise-session-end.sh" not in up_res.refused
+            assert "tortoise-session-start.sh" not in up_res.refused
+            inst_res = install_capture("cursor", home=home, dry_run=dry_flag)
+            assert not inst_res.ok and "65,536" in (inst_res.error or ""), (label, dry_flag, inst_res)
+            assert "remove that entry manually" not in (inst_res.error or "")
+            assert "tortoise-session-end.sh" not in (inst_res.error or "")
+            assert "tortoise-session-start.sh" not in (inst_res.error or "")
+            rm_res = remove_capture("cursor", home=home, dry_run=dry_flag)
+            assert not rm_res.ok and "65,536" in (rm_res.error or ""), (label, dry_flag, rm_res)
+            assert "remove that entry manually" not in (rm_res.error or "")
+            assert "tortoise-session-end.sh" not in (rm_res.error or "")
+            assert "tortoise-session-start.sh" not in (rm_res.error or "")
+        assert gp.read_text(encoding="utf-8") == raw_doc
+        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
+        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
 
-    # Repeated and separated wildcards collapse and stay polynomial-time (no backtracking blowup).
-    compiled_stars, stars_glob = hook_install._compile_shell_modifier_pattern("******Z")
-    assert compiled_stars is not None and stars_glob
-    assert compiled_stars.tokens == (("star", None), ("lit", "Z"))
-    sample_path = "/Users/test/.cursor/hooks/tortoise-session-end.sh"
-    t0 = time.perf_counter()
-    assert hook_install._expand_grok_shell_env("${HOOK%%******Z}", {"HOOK": sample_path}) == sample_path
-    assert (time.perf_counter() - t0) < 2.0
-    t0 = time.perf_counter()
-    assert hook_install._expand_grok_shell_env("${HOOK%%******sh}", {"HOOK": sample_path}) == ""
-    assert (
-        hook_install._expand_grok_shell_env("${HOOK%******sh}", {"HOOK": sample_path})
-        == "/Users/test/.cursor/hooks/tortoise-session-end."
-    )
-    assert (time.perf_counter() - t0) < 2.0
-    long_a = "a" * 4000
-    sep_pat = "*a" * 15 + "*Z"
-    t0 = time.perf_counter()
-    assert hook_install._expand_grok_shell_env(f"${{HOOK%%{sep_pat}}}", {"HOOK": long_a}) == long_a
-    assert hook_install._expand_grok_shell_env(f"${{HOOK//{sep_pat}/X}}", {"HOOK": long_a}) == long_a
-    assert (time.perf_counter() - t0) < 2.0
+    # Exact foreign handler at/over 65,536 chars (/bin/echo "$ARG").
+    h_bound = tmp_path / "overflow-exact-bound"
+    h_bound.mkdir()
+    monkeypatch.setenv("HOME", str(h_bound))
+    assert install_capture("cursor", home=h_bound).ok
+    root_bound = h_bound / ".cursor"
+    gp_bound = h_bound / ".grok" / "hooks" / "tortoise.json"
+    exp_bound = hook_install._companion_spec_command(layout, end_spec, root_bound)
+    echo_cmd = '/bin/echo "$ARG"'
+    at_bound_env = {"ARG": "x" * 65524}
+    over_bound_env = {"ARG": "x" * 65525}
+    assert hook_install._classify_companion_handler_command(
+        echo_cmd, exp_bound, end_spec, layout, root_bound,
+        handler_env=at_bound_env, source_dir=gp_bound.parent,
+    ) == "foreign"
+    assert hook_install._classify_companion_handler_command(
+        echo_cmd, exp_bound, end_spec, layout, root_bound,
+        handler_env=over_bound_env, source_dir=gp_bound.parent,
+    ) == "overflow"
+    bound_handler = {"type": "command", "command": echo_cmd, "env": at_bound_env}
+    bound_doc = json.loads(gp_bound.read_text(encoding="utf-8"))
+    bound_doc["hooks"]["Stop"] = [{"hooks": [bound_handler]}]
+    gp_bound.write_text(json.dumps(bound_doc), encoding="utf-8")
+    assert hook_install.detect_install(root_bound, "cursor", home=h_bound) == []
+    assert install_capture("cursor", home=h_bound).ok
+    assert hook_install.upgrade_install(root_bound, "cursor", home=h_bound).refused is None
+    rm_bound = remove_capture("cursor", home=h_bound)
+    assert rm_bound.ok, rm_bound
+    assert json.loads(gp_bound.read_text(encoding="utf-8"))["hooks"]["Stop"] == [{"hooks": [bound_handler]}]
+
+    assert install_capture("cursor", home=h_bound).ok
+    over_handler = {"type": "command", "command": echo_cmd, "env": over_bound_env}
+    over_cursor_before = (root_bound / "hooks.json").read_text(encoding="utf-8")
+    over_doc = json.loads(gp_bound.read_text(encoding="utf-8"))
+    over_doc["hooks"]["Stop"] = [{"hooks": [over_handler]}]
+    over_raw = json.dumps(over_doc)
+    gp_bound.write_text(over_raw, encoding="utf-8")
+    over_findings = hook_install.detect_install(root_bound, "cursor", home=h_bound)
+    over_blocking = [f for f in over_findings if f.blocking]
+    assert len(over_blocking) == 1, over_findings
+    assert over_blocking[0].kind == "settings-unreadable-entry"
+    assert over_blocking[0].script is None
+    assert over_blocking[0].event == "Stop"
+    assert over_blocking[0].source == "companion"
+    assert "65,536" in over_blocking[0].detail
+    assert "remove that entry manually" not in over_blocking[0].detail
+    assert "tortoise-session-end.sh" not in over_blocking[0].detail
+    assert "tortoise-session-start.sh" not in over_blocking[0].detail
+    for dry_flag in (True, False):
+        up_ov = hook_install.upgrade_install(root_bound, "cursor", home=h_bound, dry_run=dry_flag)
+        assert up_ov.refused is not None and "65,536" in up_ov.refused
+        assert "remove that entry manually" not in up_ov.refused
+        assert "tortoise-session-end.sh" not in up_ov.refused
+        assert "tortoise-session-start.sh" not in up_ov.refused
+        inst_ov = install_capture("cursor", home=h_bound, dry_run=dry_flag)
+        assert not inst_ov.ok and "65,536" in (inst_ov.error or "")
+        assert "remove that entry manually" not in (inst_ov.error or "")
+        assert "tortoise-session-end.sh" not in (inst_ov.error or "")
+        assert "tortoise-session-start.sh" not in (inst_ov.error or "")
+        rm_ov = remove_capture("cursor", home=h_bound, dry_run=dry_flag)
+        assert not rm_ov.ok and "65,536" in (rm_ov.error or "")
+        assert "remove that entry manually" not in (rm_ov.error or "")
+        assert "tortoise-session-end.sh" not in (rm_ov.error or "")
+        assert "tortoise-session-start.sh" not in (rm_ov.error or "")
+    assert gp_bound.read_text(encoding="utf-8") == over_raw
+    assert (root_bound / "hooks.json").read_text(encoding="utf-8") == over_cursor_before
+    assert (root_bound / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # fallback_home overflow: short process HOME fits within 65,536 chars,
+    # while fallback_home (str(h_fb)) pushes the alternate expansion over.
+    h_fb = tmp_path / "overflow-fallback-home"
+    h_fb.mkdir()
+    monkeypatch.setenv("HOME", "/a")
+    root_fb = h_fb / ".cursor"
+    exp_fb = hook_install._companion_spec_command(layout, end_spec, root_fb)
+    fb_cmd = '"$HOME/x" "$ARG"'
+    fb_env = {"ARG": "x" * (65536 - len('"/a/x" ""'))}
+    assert hook_install._classify_companion_handler_command(
+        fb_cmd, exp_fb, end_spec, layout, root_fb,
+        handler_env=fb_env, source_dir=h_fb / ".grok" / "hooks",
+    ) == "overflow"
