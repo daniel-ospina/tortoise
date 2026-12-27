@@ -3393,20 +3393,31 @@ class TortoiseEP:
             {"ids": list(op_info.keys())}, hop=None,
             phase="factor_extraction", frontier_size=len(op_info),
         )
+        _merged_ops: set[str] = set()
         if overlay:
+            _seen_op_inputs = {(r[0], r[1]) for r in rows}
+            _falkor_ops = {r[0] for r in rows}
             for _op_id in op_info:
-                if _op_id in resident_op_ids:
+                _entry = ov_ops.get(_op_id)
+                if not isinstance(_entry, dict):
                     continue
-                _entry = ov_ops.get(_op_id) or {}
                 _oedges = sorted(
                     _entry.get("edges") or [],
                     key=lambda e: (
-                        e.get("idx") if isinstance(e.get("idx"), int) else 0,
+                        e.get("idx")
+                        if isinstance(e.get("idx"), int) and not isinstance(e.get("idx"), bool)
+                        else 0,
                         str(e.get("tgt")),
                     ),
                 )
+                _added_any = False
                 for _e in _oedges:
                     _cid = _e.get("tgt")
+                    if not isinstance(_cid, str) or not _cid:
+                        continue
+                    if (_op_id, _cid) in _seen_op_inputs:
+                        continue
+                    _seen_op_inputs.add((_op_id, _cid))
                     _props = ov_nodes.get(_cid) or {}
                     _lbl = ov_labels.get(_cid) or "Point"
                     rows.append((
@@ -3418,6 +3429,32 @@ class TortoiseEP:
                         _props.get("claimClass") or "asserted",
                         [_lbl], _props.get("is_operator"),
                     ))
+                    _added_any = True
+                if _added_any and _op_id in _falkor_ops:
+                    _merged_ops.add(_op_id)
+            if _merged_ops:
+                # #17480: partially-resident operators merge evicted endpoints
+                # from the truth-store overlay; re-sort merged operators by
+                # (coalesce(idx, 0), claim_id) so an overlay-hydrated idx=0
+                # source is never appended after a resident idx=1 target.
+                _by_op: dict[str, list] = {}
+                _other_rows: list = []
+                for _row in rows:
+                    if _row[0] in _merged_ops:
+                        _by_op.setdefault(_row[0], []).append(_row)
+                    else:
+                        _other_rows.append(_row)
+                for _op_id in sorted(_by_op):
+                    _by_op[_op_id].sort(
+                        key=lambda r: (
+                            r[2]
+                            if isinstance(r[2], int) and not isinstance(r[2], bool)
+                            else 0,
+                            str(r[1]),
+                        ),
+                    )
+                    _other_rows.extend(_by_op[_op_id])
+                rows = _other_rows
         for (op_id, claim_id, idx, status, outdated, is_closed, stage_slot,
              input_cls, input_labels, is_operator) in rows:
             op_inputs[op_id].append(claim_id)
@@ -3479,10 +3516,23 @@ class TortoiseEP:
 
         # Assemble factors. Resident operators are priced in ONE batched
         # 3-query pass (#16472) instead of a per-operator N+1; overlay-only
-        # operators keep the record-hydrated pure-props path below.
+        # operators and partially-resident operators whose overlay carries
+        # missing endpoints or truth-store mitigations (#17480) use the
+        # record-hydrated pure-props path below.
+        _overlay_weight_ops: set[str] = set()
+        if overlay:
+            for op_id in op_info:
+                _entry = ov_ops.get(op_id)
+                if not isinstance(_entry, dict):
+                    continue
+                if (
+                    op_id not in resident_op_ids
+                    or op_id in _merged_ops
+                    or bool(_entry.get("mitigations"))
+                ):
+                    _overlay_weight_ops.add(op_id)
         resident_weight_ops = [
-            op_id for op_id in op_info
-            if not (overlay and op_id not in resident_op_ids and op_id in ov_ops)
+            op_id for op_id in op_info if op_id not in _overlay_weight_ops
         ]
         resident_weights = (
             compute_operator_weights_batch(self.proj, resident_weight_ops)
@@ -3643,9 +3693,11 @@ class TortoiseEP:
                     })
                 continue
             direction = effective
-            if overlay and op_id not in resident_op_ids and op_id in ov_ops:
+            if op_id in _overlay_weight_ops:
                 _entry = ov_ops.get(op_id) or {}
-                _op_props = _entry.get("props") or {}
+                _op_props = dict(_entry.get("props") or {})
+                if not _op_props.get("op_type") and op_type:
+                    _op_props["op_type"] = op_type
                 _oedges = _entry.get("edges") or []
                 _input_ops = sum(
                     1 for _e in _oedges
