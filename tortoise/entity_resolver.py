@@ -133,6 +133,7 @@ from .entity_visibility import (
     merge_external_id_source_map,
     parse_alias_sources,
     parse_external_id_sources,
+    receipt_visible,
     sources_visible,
 )
 
@@ -1673,16 +1674,54 @@ def get_merge_receipt(
     merged_id: str | None = None,
     merge_id: str | None = None,
     visible_ids: object = None,
+    _unfiltered: bool = False,
 ) -> dict | None:
-    """Look up a recorded merge provenance receipt by ``merged_id`` and/or ``merge_id``."""
-    vis = _resolve_entity_visibility(visible_ids)
+    """Look up a recorded merge provenance receipt by ``merged_id`` and/or ``merge_id``.
+
+    ``_unfiltered`` is internal mutation-only: a caller must authorize through the
+    scoped read first (``reverse_entity_merge`` does) before loading the raw
+    receipt to reverse it faithfully.
+    """
+    vis = None if _unfiltered else _resolve_entity_visibility(visible_ids)
 
     def _visible(rec: dict | None) -> dict | None:
         if rec is None:
             return None
         if vis is None:
             return rec
-        return filter_scoped_merge_receipt(rec, vis)
+        if not receipt_visible(rec, vis):
+            return None
+        alias_records: list[dict] = []
+        ext_records: list[dict] = []
+        for role, rid in (
+            ("s", rec.get("survivor_id")), ("c", rec.get("merged_id")),
+        ):
+            if not isinstance(rid, str) or not rid:
+                continue
+            if not _entity_visible(rid, vis):
+                continue
+            try:
+                prow = _identity_row(
+                    graph, rid, role,
+                    f"RETURN {role}.aliasSources, {role}.externalIdSources")
+            except Exception:
+                prow = None
+            if prow is None:
+                continue
+            for a_rec in parse_alias_sources(prow[0]):
+                alias_records = merge_alias_source_map(
+                    alias_records, {a_rec["alias"]: a_rec.get("sources") or []})
+            for e_rec in parse_external_id_sources(prow[1]):
+                ext_records = merge_external_id_source_map(
+                    ext_records,
+                    {(e_rec["provider"], e_rec["id"]):
+                     e_rec.get("sources") or []})
+        return filter_scoped_merge_receipt(
+            rec, vis,
+            alias_sources=encode_alias_sources(alias_records) if alias_records else None,
+            external_id_sources=(
+                encode_external_id_sources(ext_records) if ext_records else None),
+        )
 
     if merged_id is not None:
         if vis is not None and not _entity_visible(str(merged_id), vis):
@@ -1766,30 +1805,41 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     _vis = _resolve_entity_visibility()
     _orig_survivor_id = survivor_id
     _orig_candidate_id = candidate_id
+    if _vis is not None and (
+        not _entity_visible(str(_orig_survivor_id), _vis)
+        or not _entity_visible(str(_orig_candidate_id), _vis)
+    ):
+        raise ValueError(f"No entity {candidate_id!r}")
     # #12296 (M-4's positive half): a merge must not CREATE a chain. Detected by
     # hopping the survivor to its fixpoint BEFORE any write, so the redirect this
     # function records always points at an entity that is not itself retired.
-    survivor_id, survivor_hops = _survivor_fixpoint(graph, survivor_id)
-    if str(candidate_id) == str(survivor_id):
-        raise ValueError(
-            "a merge needs two distinct entities — the requested survivor was "
-            f"itself retired and resolves onto the candidate {survivor_id!r}")
+    try:
+        survivor_id, survivor_hops = _survivor_fixpoint(graph, survivor_id)
+        candidate_fixpoint, candidate_hops = _survivor_fixpoint(
+            graph, candidate_id)
+    except EntityScanUnavailable:
+        if _vis is not None:
+            raise ValueError(f"No entity {candidate_id!r}") from None
+        raise
     # The CANDIDATE side of the same invariant (see the docstring): merging a node
     # that is already retired would write `fixpoint -> survivor` on top of the
     # existing hop. The fixpoint is the entity; the caller's id is stale.
-    candidate_fixpoint, candidate_hops = _survivor_fixpoint(graph, candidate_id)
-    if candidate_hops or str(candidate_fixpoint) != str(candidate_id):
-        raise ValueError(
-            f"a merge needs a LIVE candidate — {candidate_id!r} was already "
-            f"retired and resolves onto {candidate_fixpoint!r}")
-    # #17495: the visibility guard checks the FINAL resolved endpoints too, so a
-    # visible carrier cannot redirect a merge onto a hidden survivor.
+    # #17495: the visibility guard checks the FINAL resolved endpoints before any
+    # error text names a fixpoint, so a hidden carrier/survivor id never leaks.
     if _vis is not None and not all(
         _entity_visible(str(x), _vis)
         for x in (_orig_survivor_id, _orig_candidate_id,
                   survivor_id, candidate_fixpoint)
     ):
         raise ValueError(f"No entity {candidate_id!r}")
+    if str(candidate_id) == str(survivor_id):
+        raise ValueError(
+            "a merge needs two distinct entities — the requested survivor was "
+            f"itself retired and resolves onto the candidate {survivor_id!r}")
+    if candidate_hops or str(candidate_fixpoint) != str(candidate_id):
+        raise ValueError(
+            f"a merge needs a LIVE candidate — {candidate_id!r} was already "
+            f"retired and resolves onto {candidate_fixpoint!r}")
     # LABEL-SCOPED probes, never `MATCH (n) WHERE n.id = $id` (this module's own
     # rule — an unlabelled id probe full-scans every label in the graph, and
     # `id` is a natural key on exactly two of them).
@@ -2173,10 +2223,22 @@ def reverse_entity_merge(
         raise ValueError(
             f"No recorded merge provenance receipt found for entity {merged_id!r} — "
             "refusing to reverse merge without provenance")
-    receipt = get_merge_receipt(
-        graph, merged_id=merged_id, merge_id=merge_id,
-        **({} if _vis is None else {"visible_ids": _vis}),
-    )
+    if _vis is None:
+        receipt = get_merge_receipt(
+            graph, merged_id=merged_id, merge_id=merge_id)
+    else:
+        # Authorize against the scoped receipt (endpoints + sourceScope must be
+        # visible), then mutate from the RAW receipt: a filtered receipt has
+        # hidden added_aliases / repointed edges stripped and would corrupt
+        # reversal (#17495).
+        _visible_receipt = get_merge_receipt(
+            graph, merged_id=merged_id, merge_id=merge_id, visible_ids=_vis)
+        if _visible_receipt is None:
+            receipt = None
+        else:
+            receipt = get_merge_receipt(
+                graph, merged_id=merged_id, merge_id=merge_id,
+                _unfiltered=True)
     if receipt is None:
         target_desc = (
             f"merge_id={merge_id!r}" if merge_id and not merged_id
@@ -2437,6 +2499,15 @@ def reverse_entity_merge(
         _result["restored_dependents"] = [
             d for d in restored_dependents if _entity_visible(d, _vis)
         ]
+        if "restored_edges" in _result:
+            _visible_edges = 0
+            for _entry in repointed_edges:
+                if not isinstance(_entry, dict):
+                    continue
+                _peer = _entry.get("peer_id")
+                if isinstance(_peer, str) and _entity_visible(_peer, _vis):
+                    _visible_edges += 1
+            _result["restored_edges"] = _visible_edges
     return _result
 
 

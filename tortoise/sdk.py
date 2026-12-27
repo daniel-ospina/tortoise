@@ -16783,7 +16783,8 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
     from .entity_visibility import filter_scoped_entity_payload
     from .ep_visibility import is_id_visible
 
-    tokens = [t for t in _re.findall(r"[a-z0-9_]+", str(query or "").casefold()) if t]
+    query_text = str(query or "").casefold()
+    tokens = [t for t in _re.findall(r"[^\W_]+", query_text, flags=_re.UNICODE) if t]
     visible = visible_ids if isinstance(visible_ids, frozenset) else frozenset(visible_ids)
     clean_ids = [str(i) for i in ids if isinstance(i, str) and i and i in visible]
     if not clean_ids:
@@ -16804,9 +16805,6 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
         props = by_id.get(eid)
         if props is None or not is_id_visible(eid, visible):
             continue
-        if not tokens:
-            out.append(eid)
-            continue
         filtered = filter_scoped_entity_payload(
             props, visible_ids=visible, entity=True)
         aliases = filtered.get("aliases")
@@ -16822,8 +16820,21 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
                 raw_aliases if isinstance(raw_aliases, list) else (raw_aliases or ""),
             )
         ).casefold()
-        hidden_match = any(t in full_alias_text for t in tokens)
-        if hidden_match and not any(t in visible_text for t in tokens):
+        q_raw = query_text.strip()
+        if not tokens:
+            # A punctuation/symbol-only query carries no token to compare:
+            # surface only when it plainly matches a visible spelling, else
+            # fail closed (hidden non-Latin/symbol aliases hit this arm).
+            if q_raw and q_raw in visible_text:
+                out.append(eid)
+            continue
+        # Fail closed on any query token that occurs only in hidden alias text
+        # (including non-Latin tokens mixed with ASCII); a visible occurrence
+        # is an authorized match.
+        if any(
+            t in full_alias_text and t not in visible_text
+            for t in tokens
+        ):
             continue
         out.append(eid)
     return out
@@ -40567,12 +40578,24 @@ class TortoiseSDK:
             # pair the reviewer had already answered. `dedup_rejected_targets` is
             # the authoritative list; the scalar is kept for readers written
             # before it existed.
-            prior_targets = [str(t) for t in
-                             (props.get("dedup_rejected_targets") or [])
-                             if t is not None]
-            prior_scalar = props.get("dedup_target_id")
-            if prior_scalar is not None and str(prior_scalar) not in prior_targets:
-                prior_targets.append(str(prior_scalar))
+            # #17495: the filtered payload drops hidden targets; preserve the
+            # stored (raw) reject set so a scoped reject cannot erase hidden
+            # pair suppressions. The response below still uses `props` and
+            # never echoes these hidden ids.
+            raw_prior_targets = (
+                raw_props.get("dedup_rejected_targets")
+                if isinstance(raw_props, dict) else None
+            )
+            prior_targets = [
+                str(t) for t in (raw_prior_targets or [])
+                if t is not None
+            ]
+            raw_scalar = (
+                raw_props.get("dedup_target_id")
+                if isinstance(raw_props, dict) else None
+            )
+            if raw_scalar is not None and str(raw_scalar) not in prior_targets:
+                prior_targets.append(str(raw_scalar))
             if reviewed == "reject" and (
                     target_id is None or str(target_id) in prior_targets):
                 # Already answered: either there is no pair left to act on (the
@@ -79703,15 +79726,17 @@ class TortoiseSDK:
 
         if (not is_internal_entity_provenance_write()
                 and any(k in props for k in ("aliases", "externalIds"))):
-            _stamp_label = next(
-                (lbl for lbl in ("Object", "Subject")
-                 if lbl in (_guard_labels or ())),
-                None,
-            )
+            _stamp_g = self._get_proj().g
+            if self._label_reachable_by(_stamp_g, "Object", id_val):
+                _stamp_label = "Object"
+            elif self._label_reachable_by(_stamp_g, "Subject", id_val):
+                _stamp_label = "Subject"
+            else:
+                _stamp_label = None
             if _stamp_label is not None:
                 _existing_props = self._get_entity(id_val) or {}
                 props = stamp_entity_provenance_props(
-                    self._get_proj().g, label=_stamp_label, node_id=id_val,
+                    _stamp_g, label=_stamp_label, node_id=id_val,
                     props=props, existing_props=_existing_props,
                 )
         # E4 (#5007, re-review P2): the span invariant has to hold HERE too.

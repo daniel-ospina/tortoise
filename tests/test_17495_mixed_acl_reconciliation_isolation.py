@@ -919,3 +919,352 @@ def test_untrusted_source_prompt_containment_and_authority_guards():
     from tortoise.sense_making import resolve_item_capabilities
 
     assert resolve_item_capabilities("obj-shared", can_write=True)["can_writeback"] is False
+
+
+def _raw_props(sdk, label: str, node_id: str) -> dict:
+    rows = sdk._get_proj().g.ro_query(
+        f"MATCH (n:{label} {{id:$id}}) RETURN properties(n)",
+        params={"id": node_id},
+    ).result_set
+    assert rows and rows[0] and rows[0][0]
+    return dict(rows[0][0])
+
+
+def test_17495_second_review_security_hardening(mixed_env):
+    """Regression coverage for the five P1/P2 second-review findings."""
+    from tortoise.canonical_drift import list_drift_queue
+    from tortoise.sdk import _filter_scoped_entity_search_ids
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── 1. Private merged externalId cannot become a restricted binding ──
+    binding_url = "https://public.example.test/binding-17495"
+    sdk.register_source(
+        binding_url, "document", title="Public binding source",
+        tier="T2", sourceDate=_days_ago(1),
+    )
+    binding_src_ids = _source_identities(sdk, binding_url)
+    pub_binding = sdk.create_entity(
+        "object", "Public Binding 17495", objectKind="core:company",
+    )["node"]
+    pub_binding_id = str(pub_binding["id"])
+    _link_source_to_entity(sdk, binding_url, pub_binding_id)
+    priv_binding = sdk.create_entity(
+        "object", "Private Binding 17495", objectKind="core:company",
+        externalIds=[{"provider": "github", "id": "GH-PRIV-BIND-17495"}],
+    )["node"]
+    priv_binding_id = str(priv_binding["id"])
+    apply_entity_merge(
+        sdk, priv_binding_id, pub_binding_id, method="exact", similarity=1.0,
+    )
+    raw_binding_props = _raw_props(sdk, "Object", pub_binding_id)
+    owner_state = read_visible_drift_state(
+        sdk._get_proj(), raw_binding_props,
+    )
+    assert owner_state is not None
+    assert owner_state["external_id"] == "GH-PRIV-BIND-17495"
+    vis_binding = frozenset({pub_binding_id} | binding_src_ids)
+    assert read_visible_drift_state(
+        sdk._get_proj(), raw_binding_props, visible_ids=vis_binding,
+    ) is None
+    assert read_visible_drift_state(
+        sdk._get_proj(), raw_binding_props,
+        visibility=_StaticVisibility(set(vis_binding)),
+    ) is None
+    queue = list_drift_queue(
+        sdk, visible_ids=vis_binding, limit=100,
+    )
+    assert pub_binding_id not in {
+        it.get("entity_id") for it in queue.get("items", [])
+    }
+    with ep_visibility_scope(vis_binding):
+        meta, url = mcp_server._build_ui_enrichment_sync(
+            "tortoise_get_entity", {"id": pub_binding_id},
+            {"node": {"id": pub_binding_id}},
+        )
+        assert "GH-PRIV-BIND-17495" not in json.dumps(meta, default=str)
+        assert "drawer=drift" not in str(url or "")
+
+    # ── 2. Subject update stamps provenance with the real label ──
+    subj_url = "https://private.example.test/subject-17495"
+    sdk.register_source(
+        subj_url, "meeting_transcript", title="Private subject source",
+        tier="T1", sourceDate=_days_ago(1),
+    )
+    subj_src_ids = _source_identities(sdk, subj_url)
+    subject = sdk.create_entity(
+        "subject", "Subject Label 17495", subjectKind="person",
+        aliases=["subject public alias"],
+    )["node"]
+    subject_id = str(subject["id"])
+    _graph_query(
+        g,
+        "MATCH (s:Source) WHERE s.url = $u OR s.id = $u "
+        "MATCH (n:Subject {id: $nid}) MERGE (s)-[:references]->(n)",
+        {"u": subj_url, "nid": subject_id},
+    )
+    sdk.update_knowledge(
+        subject_id,
+        aliases=["subject public alias", "subject secret alias"],
+        externalIds=[{"provider": "crm", "id": "SUBJ-PRIV-17495"}],
+    )
+    raw_subj = _raw_props(sdk, "Subject", subject_id)
+    _alias_src_union = set(
+        s for rec in json.loads(raw_subj["aliasSources"])
+        for s in rec.get("sources", [])
+    )
+    assert (subj_src_ids - {subj_url}) <= _alias_src_union
+    with ep_visibility_scope(frozenset({subject_id})):
+        subj_read = sdk.get_entity(subject_id)
+        assert "subject public alias" in subj_read["aliases"]
+        assert "subject secret alias" not in subj_read["aliases"]
+        assert "SUBJ-PRIV-17495" not in json.dumps(subj_read)
+    point_id = sdk._create_point("statement", "Point update 17495")["id"]
+    sdk.update_knowledge(point_id, aliases=["point alias 17495"])
+    assert "aliasSources" not in _raw_props(sdk, "Point", point_id)
+
+    # ── 3. Scoped reversal uses the raw receipt + visible receipt filters ──
+    rev_url = "https://public.example.test/reverse-17495"
+    sdk.register_source(
+        rev_url, "document", title="Public reverse source",
+        tier="T2", sourceDate=_days_ago(1),
+    )
+    rev_src_ids = _source_identities(sdk, rev_url)
+    rev_survivor = sdk.create_entity(
+        "object", "Reverse Survivor 17495", objectKind="core:company",
+    )["node"]
+    rev_survivor_id = str(rev_survivor["id"])
+    _link_source_to_entity(sdk, rev_url, rev_survivor_id)
+    rev_cand = sdk.create_entity(
+        "object", "Reverse Candidate 17495", objectKind="core:company",
+        aliases=["cand reverse alias"],
+        externalIds=[{"provider": "crm", "id": "CAND-REV-17495"}],
+    )["node"]
+    rev_cand_id = str(rev_cand["id"])
+    _link_source_to_entity(sdk, rev_url, rev_cand_id)
+    hidden_dep_id = "obj-hidden-dep-rev-17495"
+    hidden_peer_id = "pt-hidden-peer-rev-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name='Hidden dependent 17495', "
+        "n.canonical_name='hidden dependent 17495', "
+        "n.objectKind='core:company', n.status='live', "
+        "n.resolved_from=$target, n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": hidden_dep_id, "target": rev_cand_id},
+    )
+    _graph_query(
+        g,
+        "MERGE (p:Point {id:$pid}) SET p.content='Hidden peer 17495', "
+        "p.pointKind='statement', p.status='live', "
+        "p.createdAt='2026-12-01T00:00:00+00:00'",
+        {"pid": hidden_peer_id},
+    )
+    _graph_query(
+        g,
+        "MATCH (p:Point {id:$pid}), (o:Object {id:$oid}) "
+        "MERGE (p)-[:aboutObject]->(o)",
+        {"pid": hidden_peer_id, "oid": rev_cand_id},
+    )
+    rev_merge = apply_entity_merge(
+        sdk, rev_cand_id, rev_survivor_id, method="exact", similarity=1.0,
+    )
+    assert hidden_dep_id in rev_merge["merge_receipt"]["repointed_dependents"]
+    assert hidden_peer_id in json.dumps(
+        rev_merge["merge_receipt"]["repointed_edges"])
+    vis_rev = frozenset({rev_survivor_id, rev_cand_id} | rev_src_ids)
+    with ep_visibility_scope(vis_rev):
+        scoped_rec = get_merge_receipt(g, merged_id=rev_cand_id)
+        assert scoped_rec is not None
+        assert "cand reverse alias" in scoped_rec.get("added_aliases", [])
+        assert any(
+            r.get("id") == "CAND-REV-17495"
+            for r in scoped_rec.get("added_external_ids", [])
+        )
+        assert hidden_dep_id not in json.dumps(scoped_rec)
+        reversed_out = reverse_entity_merge(sdk, merged_id=rev_cand_id)
+        assert reversed_out["reversed"]
+        assert "cand reverse alias" in reversed_out["removed_aliases"]
+        assert hidden_dep_id not in json.dumps(reversed_out)
+        assert _raw_props(sdk, "Object", hidden_dep_id).get(
+            "resolved_from") == rev_cand_id
+        restored_edges = g.ro_query(
+            "MATCH (p:Point {id:$pid})-[:aboutObject]->(o:Object {id:$oid}) "
+            "RETURN count(*)", params={"pid": hidden_peer_id, "oid": rev_cand_id},
+        ).result_set[0][0]
+        assert restored_edges == 1
+        assert _raw_props(sdk, "Object", rev_cand_id).get("status") == "live"
+        assert "cand reverse alias" not in _raw_props(
+            sdk, "Object", rev_survivor_id).get("aliases", [])
+
+    # ── 4. Hidden fixpoint ids are never echoed in merge errors ──
+    hidden_surv_id = "obj-hidden-survivor-err-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name='Hidden Survivor Err 17495', "
+        "n.canonical_name='hidden survivor err 17495', "
+        "n.objectKind='core:company', n.status='live', "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": hidden_surv_id},
+    )
+    carrier_err = sdk.create_entity(
+        "object", "Visible Carrier Err 17495", objectKind="core:company",
+    )["node"]
+    carrier_err_id = str(carrier_err["id"])
+    apply_entity_merge(
+        sdk, carrier_err_id, hidden_surv_id, method="exact", similarity=1.0,
+    )
+    new_cand_err = sdk.create_entity(
+        "object", "New Candidate Err 17495", objectKind="core:company",
+    )["node"]
+    new_cand_err_id = str(new_cand_err["id"])
+    with ep_visibility_scope(frozenset({carrier_err_id, new_cand_err_id})):
+        with pytest.raises(ValueError) as err_retired:
+            apply_entity_merge(
+                sdk, new_cand_err_id, carrier_err_id,
+                method="exact", similarity=1.0,
+            )
+        assert hidden_surv_id not in str(err_retired.value)
+
+    cyc_vis_id = "obj-cyc-vis-17495"
+    cyc_hidden_id = "obj-cyc-hidden-17495"
+    _graph_query(
+        g,
+        "MERGE (a:Object {id:$a}) SET a.name='Cycle Visible 17495', "
+        "a.objectKind='core:company', a.status='live', a.resolved_from=$b "
+        "MERGE (b:Object {id:$b}) SET b.name='Cycle Hidden 17495', "
+        "b.objectKind='core:company', b.status='live', b.resolved_from=$a",
+        {"a": cyc_vis_id, "b": cyc_hidden_id},
+    )
+    new_cand_cyc = sdk.create_entity(
+        "object", "New Candidate Cycle 17495", objectKind="core:company",
+    )["node"]
+    new_cand_cyc_id = str(new_cand_cyc["id"])
+    with ep_visibility_scope(frozenset({cyc_vis_id, new_cand_cyc_id})):
+        with pytest.raises(ValueError) as err_cycle:
+            apply_entity_merge(
+                sdk, new_cand_cyc_id, cyc_vis_id,
+                method="exact", similarity=1.0,
+            )
+        assert cyc_hidden_id not in str(err_cycle.value)
+
+    # ── 5. Non-Latin private aliases never leak via entity search ──
+    search_visible = sdk.create_entity(
+        "object", "Public Search 17495", objectKind="core:company",
+    )["node"]
+    search_visible_id = str(search_visible["id"])
+    search_private = sdk.create_entity(
+        "object", "秘密株式会社", objectKind="core:company",
+        aliases=["秘密計画", "★秘密"],
+    )["node"]
+    search_private_id = str(search_private["id"])
+    apply_entity_merge(
+        sdk, search_private_id, search_visible_id,
+        method="exact", similarity=1.0,
+    )
+    vis_search = frozenset({search_visible_id})
+    with ep_visibility_scope(vis_search):
+        assert _filter_scoped_entity_search_ids(
+            g, "Object", [search_visible_id], "秘密計画", vis_search,
+        ) == []
+        assert _filter_scoped_entity_search_ids(
+            g, "Object", [search_visible_id], "Public Search", vis_search,
+        ) == [search_visible_id]
+        assert _filter_scoped_entity_search_ids(
+            g, "Object", [search_visible_id], "public 秘密計画", vis_search,
+        ) == []
+        assert _filter_scoped_entity_search_ids(
+            g, "Object", [search_visible_id], "★秘密", vis_search,
+        ) == []
+        assert _filter_scoped_entity_search_ids(
+            g, "Object", [search_visible_id], "★", vis_search,
+        ) == []
+        hits = sdk.search_knowledge(
+            query="秘密計画", entity_type="object", limit=10,
+        )
+        assert search_visible_id not in json.dumps(hits, default=str)
+
+    # ── 6. Scoped reject preserves hidden prior rejections ──
+    reject_target = sdk.create_entity(
+        "object", "Reject Target 17495", objectKind="core:company",
+        externalIds=[{"provider": "crm", "id": "SHARED-REJECT-17495"}],
+    )["node"]
+    reject_target_id = str(reject_target["id"])
+    reject_cand = sdk.create_entity(
+        "object", "Reject Candidate 17495", objectKind="core:company",
+        externalIds=[{"provider": "crm", "id": "SHARED-REJECT-17495"}],
+    )["node"]
+    reject_cand_id = str(reject_cand["id"])
+    hidden_prior_target = "obj-hidden-prior-reject-17495"
+    sdk.update_knowledge(
+        reject_cand_id,
+        dedup_rejected_targets=[hidden_prior_target],
+        dedup_target_id=hidden_prior_target,
+    )
+    with ep_visibility_scope(
+        frozenset({reject_cand_id, reject_target_id})
+    ):
+        rej = sdk.approve_merge(reject_cand_id, action="reject")
+        assert rej is not None
+        assert hidden_prior_target not in json.dumps(rej, default=str)
+    raw_rej = _raw_props(sdk, "Object", reject_cand_id)
+    assert hidden_prior_target in list(
+        raw_rej.get("dedup_rejected_targets") or [])
+    assert reject_target_id in list(
+        raw_rej.get("dedup_rejected_targets") or [])
+
+    # ── 7. Write-path name resolution is scope-filtered ──
+    with ep_visibility_scope(env["restricted_vis"]):
+        private_alias_create = sdk.create_entity(
+            "object", env["private_alias"], objectKind="core:company",
+        )
+        assert private_alias_create["identity"]["outcome"] == "minted"
+        assert private_alias_create["identity"]["id"] != env["shared_id"]
+        hidden_name_create = sdk.create_entity(
+            "object", env["private_entity_name"], objectKind="core:company",
+        )
+        assert hidden_name_create["identity"]["id"] != env["private_entity_id"]
+        # Hidden same-name holders must not trigger AmbiguousEntityName.
+        hidden_dup_a = "obj-hidden-dup-a-17495"
+        hidden_dup_b = "obj-hidden-dup-b-17495"
+        _graph_query(
+            g,
+            "MERGE (a:Object {id:$a}) SET a.name='Hidden Duo 17495', "
+            "a.canonical_name='hidden duo 17495', "
+            "a.objectKind='core:company', a.status='live', "
+            "a.createdAt='2026-12-01T00:00:00+00:00' "
+            "MERGE (b:Object {id:$b}) SET b.name='Hidden Duo 17495', "
+            "b.canonical_name='hidden duo 17495', "
+            "b.objectKind='core:company', b.status='live', "
+            "b.createdAt='2026-12-01T00:01:00+00:00'",
+            {"a": hidden_dup_a, "b": hidden_dup_b},
+        )
+        duo = sdk.create_entity(
+            "object", "Hidden Duo 17495", objectKind="core:company",
+        )
+        assert duo["identity"]["id"] not in {hidden_dup_a, hidden_dup_b}
+
+    # Rename collision against a hidden holder is not disclosed.
+    rename_target = sdk.create_entity(
+        "object", "Rename Target 17495", objectKind="core:company",
+    )["node"]
+    rename_target_id = str(rename_target["id"])
+    hidden_collision_id = "obj-hidden-collision-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name='Hidden Collision 17495', "
+        "n.canonical_name='hidden collision 17495', "
+        "n.objectKind='core:company', n.status='live', "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": hidden_collision_id},
+    )
+    with ep_visibility_scope(frozenset({rename_target_id})):
+        renamed_out = sdk.update_knowledge(
+            rename_target_id, name="Hidden Collision 17495",
+        )
+        assert renamed_out is not None
+        assert hidden_collision_id not in json.dumps(renamed_out, default=str)
+    assert _raw_props(sdk, "Object", rename_target_id).get(
+        "name") == "Hidden Collision 17495"
+
