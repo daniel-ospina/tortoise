@@ -2844,6 +2844,11 @@ def _capture_gate_window(windowed: list[dict]) -> list[dict]:
     text is unaffected because the module writes its marker with nothing after
     it, and dropping trailing whitespace from a blankness signal cannot turn a
     non-blank conversation blank.
+
+    ⛔ AND THE TOLERATED SET IS ``_CAPTURE_BLANK_CHARS``, NOT ``str.rstrip()``'s
+    builtin set (#7229). The builtin and the clipper's blank contract differ on
+    U+FEFF (JS ``trim()`` strips it, Python's doesn't), so ``marker + "\ufeff"``
+    escaped the strip and the gate admitted a marker-only turn.
     """
     out: list[dict] = []
     for turn in windowed:
@@ -2851,7 +2856,8 @@ def _capture_gate_window(windowed: list[dict]) -> list[dict]:
         if not isinstance(content, str):
             out.append(turn)
             continue
-        body, _marker = _split_truncation_marker(content.rstrip())
+        body, _marker = _split_truncation_marker(
+            content.rstrip(_CAPTURE_BLANK_CHARS))
         out.append({**turn, "content": body} if body != content else turn)
     return out
 
@@ -3343,7 +3349,6 @@ def _redact_turn_contents(
                 out.append({**turn, "role": scrubbed_role})
             else:
                 out.append(turn)
-            continue
             continue
         scrubbed, counts = redact_secrets(body)
         if role_counts:
