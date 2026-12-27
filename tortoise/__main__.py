@@ -8061,7 +8061,8 @@ def _cmd_install_hooks(args) -> int:
       their merged ``settings.json`` entries at timeouts 60 / 60 / 30),
       codex (the SessionEnd capture hook + its merged ``$CODEX_HOME/
       hooks.json`` registration), cursor (the sessionEnd capture hook PLUS the
-      sessionStart cold-context injection hook, #2122), pi (the in-repo
+      sessionStart cold-context injection hook, #2122, and the throttled
+      postToolUse mid-turn injection hook, #8109), pi (the in-repo
       capture extension, written in the SAME run as the per-turn read
       extension, and the pair is graded as ONE contract number, #2119) and
       openclaw (the plugin DIRECTORY above plus its
@@ -8303,8 +8304,9 @@ def _cmd_install_hooks(args) -> int:
         return 0
     if harness == "cursor":
         # Cursor has no shell-hook read seam either: the sessionEnd capture
-        # hook and the sessionStart injection hook are its whole seam (the
-        # per-turn beforeSubmitPrompt event cannot inject), and
+        # hook, the sessionStart cold-context injection hook, and the
+        # throttled postToolUse mid-turn injection hook are its whole seam
+        # (the per-turn beforeSubmitPrompt event cannot inject), and
         # `_install_capture_seam` already reported the install, the no-op, and
         # the IDE-only disclosure.  Falling through to `_install_read_hook`
         # would inspect (and could rewrite) a CLINE registration as if it were
@@ -8732,13 +8734,14 @@ def _install_capture_seam(args, install_capture) -> int:
         if result.changed:
             print(
                 f"Cursor memory is installed in {cursor_root / 'hooks.json'}: "
-                "the sessionEnd capture hook, plus the sessionStart hook that "
-                "injects the cold-context digest as Cursor's "
-                "`additional_context` (sessionStart is Cursor's only context-"
-                "injection seam — its per-turn beforeSubmitPrompt event can "
-                "observe/block a prompt but cannot inject). Grok Build CLI "
+                "the sessionEnd capture hook, the sessionStart hook that injects "
+                "the cold-context digest as Cursor's `additional_context`, and "
+                "the throttled postToolUse hook that injects mid-turn context "
+                "as `additional_context` (the per-turn beforeSubmitPrompt has "
+                "no injection field — it can only observe/block a prompt). "
+                "Grok Build CLI "
                 f"matcher-group hooks are registered in {grok_reg_path} "
-                "pointing at the same installed scripts.")
+                "pointing at the same installed sessionStart/sessionEnd scripts.")
         # #2122: BOTH hooks miss a HOSTED cloud-agent session — not just capture.
         # HOSTED per #11810: a Self-Hosted Machines worker fires project hooks (plus
         # team/enterprise-managed hooks on Enterprise), so the unscoped version of
@@ -8786,7 +8789,7 @@ def _install_capture_seam(args, install_capture) -> int:
         # hooks reach their workers. That is the same defect the PR removes, one
         # level down.
         print(
-            f"Both Cursor hooks are registered in "
+            f"All three Cursor hooks are registered in "
             f"{cursor_root / 'hooks.json'}, the USER-level file, which a "
             "hosted Cursor cloud agent VM cannot read. So a session running "
             "in a hosted cloud agent VM is NOT captured and is NOT injected: "
@@ -9399,12 +9402,13 @@ def _install_read_hook_impl(args) -> int:
               "message). Pi's hooks ARE extensions, so there is no shell-hook "
               "registration to merge)")
         print("  tortoise install cursor  → ~/.cursor/hooks.json "
-              "(the sessionEnd capture hook + the sessionStart cold-context "
-              "injection hook; Cursor has no per-turn shell-hook read seam — "
-              "its beforeSubmitPrompt event cannot inject. A HOSTED CURSOR "
-              "CLOUD AGENT VM gets neither hook — that file is user-level and "
-              "the VM cannot read it; Self-Hosted Machines workers DO fire "
-              "both, from project hooks (plus team and enterprise-managed "
+              "(the sessionEnd capture hook, the sessionStart cold-context "
+              "injection hook, and the throttled postToolUse mid-turn "
+              "injection hook; Cursor's per-turn beforeSubmitPrompt event "
+              "has no injection field. A HOSTED CURSOR CLOUD AGENT VM gets "
+              "none of these hooks — that file is user-level and the VM "
+              "cannot read it; Self-Hosted Machines workers DO fire all "
+              "three, from project hooks (plus team and enterprise-managed "
               "hooks on Enterprise) this installer does not write)")
         print("  tortoise install hermes  → <dir>/.hermes/plugins/"
               "tortoise-volunteer/ (the pre_llm_call PLUGIN — Hermes' per-turn "
