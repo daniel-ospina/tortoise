@@ -1335,6 +1335,10 @@ def test_commit_session_runs_off_capture_and_default_executors(
     monkeypatch.setattr(ha, "_carry_allowances_off_loop", _fake_carry)
     monkeypatch.setattr(pack_state, "graph_installed_namespaces",
                         lambda sdk: None)
+    import tortoise.pack_manifest_store as pms
+    monkeypatch.setattr(pms, "tenant_view",
+                        lambda sdk: {"installed_namespaces": None,
+                                     "yaml": {}, "brief": {}})
     monkeypatch.setattr(commit_schema, "compile_vocab", lambda **kw: {})
     monkeypatch.setattr(
         commit_schema, "validate_payload_dict",

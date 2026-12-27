@@ -27792,10 +27792,10 @@ class TortoiseSDK:
                     from tortoise.pack_manifest_store import tenant_view
                     _view = tenant_view(self)
                     gate = _view["installed_namespaces"]
-                    _tenant_brief = _view["brief"]
+                    _tenant_manifests = _view["yaml"]
                 else:
                     gate = None
-                    _tenant_brief = None
+                    _tenant_manifests = None
             except Exception as e:  # noqa: BLE001, RUF100 — an outage must
                 # never raise out of a public method, and must never widen
                 # the gate to the catalog union (see above).
@@ -27805,7 +27805,7 @@ class TortoiseSDK:
                 l1, _model = validate_payload_dict(
                     payload, vocab=compile_vocab(
                         installed_namespaces=gate,
-                        tenant_brief=_tenant_brief))
+                        tenant_manifests=_tenant_manifests))
                 if not l1.ok:
                     for field, reasons in l1.errors.items():
                         for r in reasons:

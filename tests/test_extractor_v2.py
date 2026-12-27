@@ -4636,7 +4636,8 @@ class TestClassifyStage:
         tenant_hr = (
             "namespace: tenant-hr\nname: Tenant HR\nversion: 0.1.0\n"
             "tier: free\nontology:\n  extends: core\n"
-            "  objectKinds:\n  - jobOpening\n")
+            "  objectKinds:\n  - jobOpening\n"
+            "  eventKinds:\n  - onboardingDone\n")
         gates = (None, frozenset({"dev"}), frozenset({"finance"}))
         for gate in gates:
             if gate is None:
@@ -4651,18 +4652,22 @@ class TestClassifyStage:
             assert declared <= set(vocab.object_kinds), \
                 sorted(declared - set(vocab.object_kinds))[:10]
         tenant_gate = frozenset({"tenant-hr"})
+        tenant_manifests = {"tenant-hr": tenant_hr}
         tenant_brief = compile_value_brief(
-            tenant_manifests={"tenant-hr": tenant_hr},
+            tenant_manifests=tenant_manifests,
             installed_namespaces=tenant_gate)
         tenant_master = v2._build_master_from_brief(
             tenant_brief, installed_namespaces=tenant_gate)
         tenant_vocab = compile_vocab(
-            installed_namespaces=tenant_gate, tenant_brief=tenant_brief)
+            installed_namespaces=tenant_gate,
+            tenant_manifests=tenant_manifests)
         tenant_declared = set(
             v2._object_kind_canonical(tenant_master).exact.values())
         assert "tenant-hr:jobOpening" in tenant_declared
         assert tenant_declared <= set(tenant_vocab.object_kinds), \
             sorted(tenant_declared - set(tenant_vocab.object_kinds))[:10]
+        assert "onboardingDone" in tenant_vocab.event_kinds
+        assert "tenant-hr:onboardingDone" in tenant_vocab.event_kinds
 
     def test_point_item_never_assigned_pack_point_kind(self, monkeypatch):
         """FIX A: a point item is never assigned a pack point kind — the

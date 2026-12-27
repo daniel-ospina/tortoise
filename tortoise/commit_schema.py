@@ -34,6 +34,7 @@ payload caps (MAX_PAYLOAD_POINTS / MAX_ENTITIES / MAX_OPERATORS) are Layer-1
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -176,7 +177,7 @@ class Vocab:
 
 def compile_vocab(packs_dir: Path | str | None = None,
                   installed_namespaces: Collection[str] | None = None, *,
-                  tenant_brief: Mapping[str, object] | None = None) -> Vocab:
+                  tenant_manifests: Mapping[str, str] | None = None) -> Vocab:
     """Compile the closed vocab from PackRegistry at RUNTIME.
 
     Point kinds = core §5 point kinds (incl. ``humanApproval`` + ``event``)
@@ -201,10 +202,10 @@ def compile_vocab(packs_dir: Path | str | None = None,
     so the set the extractor is *offered* and the set it may *write* are
     derived from one decision.
 
-    ``tenant_brief`` is the optional already-compiled tenant value brief
-    (``pack_manifest_store.tenant_view()``'s ``brief``), whose declared kinds
-    join the ``entities[].kind`` vocabulary; the tenant's keys are part of
-    the memo key.
+    ``tenant_manifests`` is the optional ``{namespace: manifest_yaml}`` tenant
+    overlay (``pack_manifest_store.tenant_view()``'s ``yaml``); its declared
+    kinds join every pack leg like any catalog pack's, and a digest of the
+    overlay is part of the memo key.
 
     ``get_vocab``/``refresh_vocab`` still compile the union (a process-global
     default), but the PRODUCTION callers now pass a graph-scoped vocab
@@ -278,26 +279,34 @@ def compile_vocab(packs_dir: Path | str | None = None,
     if packs_dir is None:
         gate_key = (None if installed_namespaces is None
                     else frozenset(installed_namespaces))
-        tenant_key = (None if tenant_brief is None
-                      else frozenset(str(k) for k in tenant_brief))
+        if tenant_manifests is None:
+            tenant_key = None
+        else:
+            _h = hashlib.sha256()
+            for _ns in sorted(tenant_manifests):
+                _h.update(str(_ns).encode("utf-8"))
+                _h.update(b"\0")
+                _h.update(str(tenant_manifests[_ns]).encode("utf-8"))
+                _h.update(b"\0")
+            tenant_key = _h.hexdigest()
         key = (gate_key, tenant_key)
         cached = _vocab_gate_cache.get(key)
         if cached is not None:
             return cached
         vocab = _compile_vocab_uncached(None, installed_namespaces,
-                                        tenant_brief=tenant_brief)
+                                        tenant_manifests=tenant_manifests)
         # Atomic evict-and-insert under the memo's own lock (#5339 review):
         # the first-cut `len`/`next(iter)`/`pop` was a check-then-act that a
         # concurrent capture worker could lose, raising KeyError out of the
         # write gate. `put_if_absent` also refreshes recency (LRU).
         return _vocab_gate_cache.put_if_absent(key, vocab)
     return _compile_vocab_uncached(packs_dir, installed_namespaces,
-                                   tenant_brief=tenant_brief)
+                                   tenant_manifests=tenant_manifests)
 
 
 def _compile_vocab_uncached(packs_dir: Path | str | None,
                             installed_namespaces: Collection[str] | None,
-                            *, tenant_brief: Mapping[str, object] | None = None
+                            *, tenant_manifests: Mapping[str, str] | None = None
                             ) -> Vocab:
     """The raw compile — see ``compile_vocab`` for the contract."""
     if packs_dir is None:
@@ -333,17 +342,45 @@ def _compile_vocab_uncached(packs_dir: Path | str | None,
         for k in declared:
             pack_objects.add(k)
             pack_objects.add(f"{ns}:{k}")
-    if tenant_brief is not None:
-        from .value_extractor import RESERVED_BRIEF_KEYS
-        for key in tenant_brief:
-            if key in RESERVED_BRIEF_KEYS:
+    if tenant_manifests:
+        from .pack_registry import load_pack_yaml, normalize_concepts_ontology
+        for ns, manifest_yaml in tenant_manifests.items():
+            if _gate is not None and ns not in _gate:
                 continue
-            ns, _, kind = str(key).rpartition(":")
-            if _gate is not None and ns and ns != "core" and ns not in _gate:
-                continue
-            pack_objects.add(str(key))
-            if kind:
-                pack_objects.add(kind)
+            try:
+                raw = load_pack_yaml(str(manifest_yaml)) or {}
+                if not isinstance(raw, dict):
+                    continue
+                raw_onto = raw.get("ontology") or {}
+                if not isinstance(raw_onto, dict):
+                    continue
+                onto = normalize_concepts_ontology(raw_onto, ns)
+            except Exception:  # noqa: BLE001, RUF100 — one malformed
+                continue  # tenant manifest must not take down the compile
+            for k in (onto.get("pointKinds") or []):
+                if isinstance(k, str):
+                    pack_point.add(k)
+                    pack_point.add(f"{ns}:{k}")
+            for k in (onto.get("eventKinds") or []):
+                if isinstance(k, str):
+                    pack_events.add(k)
+                    pack_events.add(f"{ns}:{k}")
+            extraction = raw.get("extraction")
+            if isinstance(extraction, dict):
+                for source in (extraction.get("sourceTypes") or []):
+                    if isinstance(source, str):
+                        pack_sources.add(source)
+            declared = set()
+            for attr in ("objectKinds", "subjectKinds", "documentKinds",
+                         "pointKinds", "eventKinds"):
+                declared.update(k for k in (onto.get(attr) or [])
+                                if isinstance(k, str))
+            if isinstance(onto.get("kindDefs"), dict):
+                declared.update(k for k in onto["kindDefs"]
+                                if isinstance(k, str))
+            for k in declared:
+                pack_objects.add(k)
+                pack_objects.add(f"{ns}:{k}")
     # `dev:risk` is a RETIRED pack spelling kept as a read alias; admit it only
     # where the dev pack is installed (mirrors extractor_v2._object_kind_forms).
     if _gate is None or "dev" in _gate:

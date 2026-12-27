@@ -37108,6 +37108,7 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # the gate removal; the off-switch lives in _capture_session_impl only).
     from tortoise.commit_idempotency import CommitRecordStore
     from tortoise.commit_schema import (
+        MAX_ENTITIES,
         compile_vocab,
         plan_commit,
         validate_payload_dict,
@@ -37160,7 +37161,7 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         view = tenant_view(sdk)
         installed = view["installed_namespaces"]
         return installed, compile_vocab(
-            installed_namespaces=installed, tenant_brief=view["brief"])
+            installed_namespaces=installed, tenant_manifests=view["yaml"])
 
     _gate_ns, _gate_vocab = await _graph_offload(
         _resolve_gate, op="commit_gate_vocab")
@@ -37186,6 +37187,7 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     from tortoise.quota import MAX_ENTITIES as _MAX_ENTITIES
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
     _raw_entities = raw.get("entities") if isinstance(raw, dict) else None
+<<<<<<< HEAD
     # #5202 review P1: this scan runs BEFORE Layer-1's rejection, so it is not
     # bounded by MAX_ENTITIES the way walking ``payload.entities`` was. An
     # over-cap list is already invalid — let Layer-1's own cap 422 refuse it
@@ -37196,6 +37198,20 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         _kind = _entity.get("kind") if isinstance(_entity, dict) else None
         if not isinstance(_kind, str) or not _kind:
             continue
+||||||| parent of 042ae5a1f0 (fix(5202): restore the gate seams, bound the precheck, align tenant kinds)
+    for _entity in (_raw_entities if isinstance(_raw_entities, list) else []):
+        _kind = _entity.get("kind") if isinstance(_entity, dict) else None
+        if not isinstance(_kind, str) or not _kind:
+            continue
+=======
+    _bounded = (isinstance(_raw_entities, list)
+                and len(_raw_entities) <= MAX_ENTITIES)
+    _unique_kinds = dict.fromkeys(
+        _kind for _e in (_raw_entities if _bounded else [])
+        if isinstance(_e, dict)
+        and isinstance((_kind := _e.get("kind")), str) and _kind)
+    for _kind in _unique_kinds:
+>>>>>>> 042ae5a1f0 (fix(5202): restore the gate seams, bound the precheck, align tenant kinds)
         _prop = "subjectKind" if _is_subject_kind(_kind) else "objectKind"
         _refusal = sdk._unapproved_kind_refusal(_prop, _kind, _gate_ns)
         if _refusal is not None:
