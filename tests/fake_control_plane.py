@@ -2273,6 +2273,8 @@ class FakeControlPlane:
                     "created_via": ("bootstrap" if p.get("p_purpose") == "bootstrap"
                                     else "recovery"),
                     "created_by": user_id,
+                    "owner_user_id": (user_id if p.get("p_purpose") == "bootstrap"
+                                      else None),
                     "created_at": now,
                     "revoked_at": None,
                     "expires_at": p.get("p_expires_at"),
@@ -2316,6 +2318,7 @@ class FakeControlPlane:
                     "key_prefix": p.get("p_key_prefix"),
                     "created_via": p.get("p_created_via"),
                     "created_by": p.get("p_created_by"),
+                    "owner_user_id": None,
                     "created_at": p.get("p_created_at"),
                     "revoked_at": None,
                     "expires_at": p.get("p_expires_at"),
@@ -2399,6 +2402,7 @@ class FakeControlPlane:
                     "key_prefix": p.get("p_key_prefix"),
                     "created_via": p.get("p_created_via"),
                     "created_by": p.get("p_created_by"),
+                    "owner_user_id": None,
                     "created_at": p.get("p_created_at"),
                     "revoked_at": None,
                     "expires_at": p.get("p_expires_at"),

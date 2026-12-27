@@ -5184,14 +5184,26 @@ def owned_org_replay_by_name(cp, user_id: str, name: str) -> dict | None:
 
 def _api_keys_query_with_read_scope(cp, cp_select: list[str],
                                     filters: list[tuple]) -> list[dict]:
-    """api_keys read with the #17316 columns, drift-safe only (never outage-safe)."""
-    full_select = [*cp_select, "read_scope_mode", "read_graph_ids"]
+    """api_keys read with the #17316 + #8692 additive columns, drift-safe only.
+
+    Retry ladder drops NEWEST-FIRST so a pre-#8692 schema never drops #17316's
+    read_scope columns. When ``owner_user_id`` is dropped due to pre-migration
+    drift, the key is deliberately left absent from each row so
+    ``key_holder_user_id`` falls back to the pre-#8692 bootstrap derivation.
+    """
+    select_with_owner = [*cp_select, "read_scope_mode", "read_graph_ids", "owner_user_id"]
+    select_with_scope = [*cp_select, "read_scope_mode", "read_graph_ids"]
     try:
-        rows = cp.query("api_keys", select=full_select, filters=filters)
+        rows = cp.query("api_keys", select=select_with_owner, filters=filters)
     except Exception as e:
         if not _is_schema_drift_error(e):
             raise
-        rows = cp.query("api_keys", select=list(cp_select), filters=filters)
+        try:
+            rows = cp.query("api_keys", select=select_with_scope, filters=filters)
+        except Exception as e2:
+            if not _is_schema_drift_error(e2):
+                raise
+            rows = cp.query("api_keys", select=list(cp_select), filters=filters)
     for row in rows:
         if row.get("read_scope_mode") is None:
             row["read_scope_mode"] = "legacy"
