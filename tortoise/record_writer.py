@@ -1251,16 +1251,18 @@ def _urlsplit_error_detail(exc: ValueError) -> str:
 
 
 def _pq_strip_port(entry: str) -> str:
-    """Strip `[IPv6]` brackets and a numeric port from one authority entry."""
+    """Strip `[IPv6]` brackets and the port from one authority entry.
+
+    libpq reads an unbracketed host up to the FIRST `:` (so `::1` becomes an
+    empty host plus a port, not loopback).
+    """
     h = entry.strip()
     if h.startswith("["):
         close = h.find("]")
         if close != -1:
             h = h[1:close]
-    elif h.count(":") == 1:
-        head, _, tail = h.partition(":")
-        if tail.isdigit():
-            h = head
+    elif ":" in h:
+        h = h.partition(":")[0]
     return h
 
 

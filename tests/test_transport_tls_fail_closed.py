@@ -116,6 +116,7 @@ def test_postgres_tls_gate_agrees_with_libpq_conninfo_parse(monkeypatch):
         "postgresql://u@localhost?hostaddr=203.0.113.9",
         "postgresql://u@localhost/db?host=db.example.com",
         "postgresql://u@db.example.com:5432/db?host=localhost",
+        "postgresql://u@::1/db?port=5432",
         "postgresql://u@localhost/db?service=prod",
         "host=127.0.0.1 dbname=db user=u",
         "host=db.example.com dbname=db user=u",
@@ -238,6 +239,16 @@ def test_postgres_tls_refusal_blocks_service_and_ambient_redirects(monkeypatch):
         "postgresql://u@:5432/postgres", ambient=True) is not None
     assert postgres_tls_refusal(
         "postgresql://u@:5432/postgres", ambient=False) is None
+    # Unbracketed IPv6 is an empty host to libpq (host ends at the first ':')
+    # and the port is replaced by ?port=, so ambient PGHOST still applies.
+    assert postgres_tls_refusal(
+        "postgresql://u@::1/db?port=5432", ambient=True) is not None
+    assert postgres_tls_refusal(
+        "postgresql://u@::1/db?port=5432&sslmode=disable", ambient=True) is not None
+    assert postgres_tls_refusal(
+        "postgresql://u@::1/db?port=5432&sslmode=require", ambient=True) is None
+    assert postgres_tls_refusal(
+        "postgresql://u@::1/db?port=5432", ambient=False) is None
     monkeypatch.delenv("PGHOST")
     keyword = "host=127.0.0.1 dbname=postgres user=u"
     assert postgres_tls_refusal(keyword, ambient=True) is None
