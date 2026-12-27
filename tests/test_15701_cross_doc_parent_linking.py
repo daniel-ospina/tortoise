@@ -26,7 +26,6 @@ import pytest
 from tortoise.connection_dispatch import (
     CONTAINER_FIRST,
     CONTAINMENT_DIRECTION,
-    MAX_ESCALATE_CALLS_PER_CAPTURE,
     NONE,
     containment_declarations,
     dispatch_connections,
@@ -448,10 +447,14 @@ class TestTheDecisionLadder:
         assert available is False
         assert warnings and "credential" in warnings[0]
 
-    def test_the_escalation_ceiling_holds_across_families(self) -> None:
-        """A capture cannot buy an unbounded number of chat-model decisions."""
+    def test_escalation_has_no_flat_call_ceiling_across_families(self) -> None:
+        """``#16069``/``#4010``: >16 decisions are all verified, not silently held.
+
+        The bound is the plan-backed ``DocumentBudget`` token allowance plus
+        per-call HTTP timeouts — never a flat per-capture call ceiling.
+        """
         entities = [{"name": f"feature {i}", "kind": "product-strategy:feature"}
-                    for i in range(MAX_ESCALATE_CALLS_PER_CAPTURE + 4)]
+                    for i in range(20)]
         batch = {
             "entities": entities,
             "points": [{"content": f"feature {i} exists.",
@@ -462,13 +465,14 @@ class TestTheDecisionLadder:
         escalated = _Escalate(None)
         out = dispatch_connections(batch, escalate=escalated,
                                    store_entities=[STORED_PRODUCT])
-        assert len(escalated.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE
-        assert out["stats"]["escalate_budget_exhausted"] is True
+        assert len(escalated.calls) == len(entities), (
+            len(escalated.calls), len(entities))
+        assert out["stats"]["escalate_budget_exhausted"] is False
         ceiling = out["stats"]["escalate"]["ceiling"]
-        assert ceiling["attempts"] == MAX_ESCALATE_CALLS_PER_CAPTURE
-        assert ceiling["cap"] == MAX_ESCALATE_CALLS_PER_CAPTURE
-        assert ceiling["exhausted"] is True
-        # A refused escalation writes nothing — the ceiling holds down, not up.
+        assert ceiling["attempts"] == len(entities)
+        assert ceiling["cap"] is None
+        assert ceiling["exhausted"] is False
+        # Each unanswered pair is still held/reported, never guessed.
         assert out["relations"] == []
 
 
