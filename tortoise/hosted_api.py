@@ -37184,26 +37184,11 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # promise from every other 422 on this route (a pre-write rejection). The
     # boundary clause below stays as the last resort for any kind leg this
     # pre-check does not enumerate.
-    from tortoise.quota import MAX_ENTITIES as _MAX_ENTITIES
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
     _raw_entities = raw.get("entities") if isinstance(raw, dict) else None
-<<<<<<< HEAD
-    # #5202 review P1: this scan runs BEFORE Layer-1's rejection, so it is not
-    # bounded by MAX_ENTITIES the way walking ``payload.entities`` was. An
-    # over-cap list is already invalid — let Layer-1's own cap 422 refuse it
-    # rather than paying the per-kind test on every item.
-    if not isinstance(_raw_entities, list) or len(_raw_entities) > _MAX_ENTITIES:
-        _raw_entities = []
-    for _entity in _raw_entities:
-        _kind = _entity.get("kind") if isinstance(_entity, dict) else None
-        if not isinstance(_kind, str) or not _kind:
-            continue
-||||||| parent of 042ae5a1f0 (fix(5202): restore the gate seams, bound the precheck, align tenant kinds)
-    for _entity in (_raw_entities if isinstance(_raw_entities, list) else []):
-        _kind = _entity.get("kind") if isinstance(_entity, dict) else None
-        if not isinstance(_kind, str) or not _kind:
-            continue
-=======
+    # Bounded by MAX_ENTITIES: this scan runs BEFORE Layer-1's rejection, so an
+    # over-cap list — already invalid, and refused by Layer-1's own cap 422 —
+    # must not be walked, and each distinct kind is tested once.
     _bounded = (isinstance(_raw_entities, list)
                 and len(_raw_entities) <= MAX_ENTITIES)
     _unique_kinds = dict.fromkeys(
@@ -37211,7 +37196,6 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         if isinstance(_e, dict)
         and isinstance((_kind := _e.get("kind")), str) and _kind)
     for _kind in _unique_kinds:
->>>>>>> 042ae5a1f0 (fix(5202): restore the gate seams, bound the precheck, align tenant kinds)
         _prop = "subjectKind" if _is_subject_kind(_kind) else "objectKind"
         _refusal = sdk._unapproved_kind_refusal(_prop, _kind, _gate_ns)
         if _refusal is not None:
