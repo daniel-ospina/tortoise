@@ -641,6 +641,18 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
         )
         assert postponed["verdict"] == "confirms", postponed
         assert "prose_churn_or_pause" not in postponed["reasons"]
+        for phrase in (
+            "Renewal was postponed and moved to Q1 2027",
+            "The renewal was postponed and the new date is 2027-03-31",
+            "Renewal was postponed, and the new date is Q1 2027",
+            "Renewal was postponed and is now Q1 2027",
+        ):
+            shifted = classify_signal_against_official(
+                {"content": phrase},
+                {"status": "Negotiation", "renewalDate": "2027-03-31"},
+                binding, deal_id,
+            )
+            assert shifted["verdict"] != "contradicts", (phrase, shifted)
         # Negated status prose is not a closed-status contradiction.
         for neg_text, neg_official in (
             ("The issue is not closed", {"status": "open"}),

@@ -749,11 +749,29 @@ def _is_renewal_date_postponement(text: str, match: Any) -> bool:
     after = _CLAUSE_BREAK_RE.search(text, match.end())
     end = after.start() if after else len(text)
     clause = text[start:end]
+    cue_in_clause = _RENEWAL_CUE_RE.search(clause) is not None
     for cue in _RENEWAL_CUE_RE.finditer(clause):
         window = clause[cue.end(): cue.end() + 70]
         if normalize_period_hint(window) or re.search(r"\b[Qq][1-4]\b", window):
             return True
-    return False
+    if not cue_in_clause:
+        return False
+    # A renewal postponement's new date often continues after and/comma:
+    # "Renewal was postponed and moved to Q1 2027" / "..., and the new date is
+    # Q1 2027". Only a date-continuation phrase counts; an unrelated clause
+    # ("the deal was postponed to Q4 2026") has no renewal cue in its clause.
+    tail = text[after.end(): after.end() + 80] if after else ""
+    if not re.match(
+        r"\s*(?:and\s+|then\s+|so\s+)?(?:moved\s+to|is\s+now|now\b|"
+        r"the\s+new\s+date\s+is|new\s+date\s+is|the\s+date\s+is|date\s+is|"
+        r"to\b)",
+        tail,
+        re.IGNORECASE,
+    ):
+        return False
+    return bool(
+        normalize_period_hint(tail) or re.search(r"\b[Qq][1-4]\b", tail)
+    )
 
 
 _NEGATION_RE = re.compile(
