@@ -752,46 +752,59 @@ def rpc_text_statement(
     ex_kinds_arg = list(excluded_kinds) if excluded_kinds else None
     ex_kcids_arg = list(excluded_kind_concept_ids) if excluded_kind_concept_ids else None
 
+    from .ep_visibility import current_allowed_space_ids, current_graph_namespace
+
+    _allowed_spaces = current_allowed_space_ids()
+    allowed_spaces_arg = (
+        list(sorted(_allowed_spaces)) if _allowed_spaces is not None else None
+    )
+    graph_namespace_arg = current_graph_namespace()
     if entity_type == "point":
         ex_statuses, ex_outdated, ex_terminal = _point_status_rpc_args(excluded_statuses)
         call_sql = (
             "public.record_lexical_search_point("
             "%s::text, %s::text, %s::text[], %s::integer, "
-            "%s::text[], %s::boolean, %s::boolean, %s::text[], %s::text[])"
+            "%s::text[], %s::boolean, %s::boolean, %s::text[], %s::text[], "
+            "%s::text[], %s::text)"
         )
         call_params: tuple[Any, ...] = (
             scope.graph_id, query, list(terms), int(limit),
             ex_statuses, ex_outdated, ex_terminal, kinds_arg, kcids_arg,
+            allowed_spaces_arg, graph_namespace_arg,
         )
     elif entity_type in ("object", "subject"):
         call_sql = (
             f"public.{fn_name}("
             "%s::text, %s::text, %s::text[], %s::integer, "
-            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[])"
+            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text[], "
+            "%s::text[], %s::text)"
         )
         call_params = (
             scope.graph_id, query, list(terms), int(limit),
             ex_keys_arg, kinds_arg, kcids_arg, ex_kinds_arg, ex_kcids_arg,
+            allowed_spaces_arg, graph_namespace_arg,
         )
     elif entity_type == "event":
         call_sql = (
             "public.record_lexical_search_event("
             "%s::text, %s::text, %s::text[], %s::integer, "
-            "%s::text[], %s::text[], %s::text[])"
+            "%s::text[], %s::text[], %s::text[], %s::text[], %s::text)"
         )
         call_params = (
             scope.graph_id, query, list(terms), int(limit),
-            ex_keys_arg, kinds_arg, kcids_arg,
+            ex_keys_arg, kinds_arg, kcids_arg, allowed_spaces_arg,
+            graph_namespace_arg,
         )
     else:  # source / document
         call_sql = (
             "public.record_lexical_search_source("
             "%s::text, %s::text, %s::text[], %s::integer, "
-            "%s::boolean, %s::text[], %s::text[])"
+            "%s::boolean, %s::text[], %s::text[], %s::text[], %s::text)"
         )
         call_params = (
             scope.graph_id, query, list(terms), int(limit),
-            entity_type == "document", kinds_arg, kcids_arg,
+            entity_type == "document", kinds_arg, kcids_arg, allowed_spaces_arg,
+            graph_namespace_arg,
         )
 
     node_key_col = ", r.node_key AS _node_key" if include_node_key else ""
@@ -1026,6 +1039,17 @@ def pg_search_statement(
         excluded_statuses=excluded_statuses, kinds=kinds,
         kind_concept_ids=kind_concept_ids,
     )
+    from .ep_visibility import current_allowed_space_ids, current_graph_namespace
+
+    _allowed_spaces = current_allowed_space_ids()
+    if _allowed_spaces is not None:
+        where = [
+            *where,
+            "public.record_item_allowed_by_space("
+            "%s, coalesce(t.id, t.node_key), %s::text[], %s::text)",
+        ]
+        key_params = (*key_params, scope.org_id, sorted(_allowed_spaces),
+                      current_graph_namespace())
     order_tail = _order_tail(entity_type, key_column, recency)
     detail = _hit_detail(entity_type, include_hit_props)
     node_key_col = ", t.node_key AS _node_key" if include_node_key else ""
@@ -1108,6 +1132,17 @@ def text_statement(
         excluded_statuses=excluded_statuses, kinds=kinds,
         kind_concept_ids=kind_concept_ids,
     )
+    from .ep_visibility import current_allowed_space_ids, current_graph_namespace
+
+    _allowed_spaces = current_allowed_space_ids()
+    if _allowed_spaces is not None:
+        where = [
+            *where,
+            "public.record_item_allowed_by_space("
+            "%s, coalesce(t.id, t.node_key), %s::text[], %s::text)",
+        ]
+        key_params = (*key_params, scope.org_id, sorted(_allowed_spaces),
+                      current_graph_namespace())
     # ⛔ THE UNION, NOT EITHER HALF ALONE. Two tokenisers are in play and both
     # are RIGHT about different shapes, so the read asks for both:
     #
