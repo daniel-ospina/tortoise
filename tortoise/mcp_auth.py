@@ -98,6 +98,17 @@ _current_cred_bound_graph_id: ContextVar[str | None] = ContextVar(
     "_current_cred_bound_graph_id", default=None)
 _current_read_scope_asymmetric: ContextVar[bool] = ContextVar(
     "_current_read_scope_asymmetric", default=False)
+# #17583: agent-principal ceiling (User ∩ Agent). None for non-agent principals.
+_current_agent_capabilities: ContextVar[list | None] = ContextVar(
+    "_current_agent_capabilities", default=None)
+_current_agent_graph_scope: ContextVar[dict | None] = ContextVar(
+    "_current_agent_graph_scope", default=None)
+_current_agent_id: ContextVar[str | None] = ContextVar(
+    "_current_agent_id", default=None)
+_current_acting_for_user_id: ContextVar[str | None] = ContextVar(
+    "_current_acting_for_user_id", default=None)
+_current_write_scope_explicit: ContextVar[bool] = ContextVar(
+    "_current_write_scope_explicit", default=False)
 _current_project_narrowed: ContextVar[bool] = ContextVar(
     "_current_project_narrowed", default=False)
 _transport_mode: ContextVar[str | None] = ContextVar("_transport_mode", default=None)
@@ -616,6 +627,9 @@ def _default_allowed(policy: object, *, writes: bool, default_id: str | None) ->
         return mode == "all" or (
             mode == "single" and bool(default_id)
             and can_write_graph(policy, default_id)
+        ) or (
+            mode == "selected" and bool(default_id)
+            and can_write_graph(policy, default_id)
         )
     mode = getattr(policy, "read_mode", "none")
     return mode == "all" or (
@@ -723,6 +737,18 @@ def _plan_omitted_target(policy: object, *, writes: bool) -> dict | None:
         return _openable_row_plan(default_row)
     if writes:
         wmode = getattr(policy, "write_mode", "none")
+        if wmode == "selected":
+            accessible = _accessible_rows(rows, policy, writes=writes)
+            if len(accessible) == 1:
+                target_row = accessible[0]
+                if (target_row.get("kind") or "") == _DEFAULT_GRAPH_ID and not bound:
+                    return None
+                return _openable_row_plan(target_row)
+            names = ", ".join(_describe_graph(r) for r in accessible) or "none"
+            raise GraphTargetError(
+                "This credential is restricted to specific graphs and the call "
+                "omitted `graph`. The workspace default is not writable; pass "
+                f"`graph` with one of: {names}.")
         if wmode == "single":
             wid = getattr(policy, "write_graph_id", None)
             if wid and (bound == wid or default_id == wid):
@@ -1478,6 +1504,7 @@ _REFUSAL_AUTHZ_READ_SCOPE_LEAD = "Key lacks a graph data scope (graphs:read) for
 _REFUSAL_AUTHZ_GRAPH_SCOPED_LEAD = "Graph-scoped keys cannot access "
 _REFUSAL_AUTHZ_POLICY_WRITE_LEAD = "Writes are disabled by this credential's or request's graph policy for tool "
 _REFUSAL_AUTHZ_POLICY_READ_LEAD = "Reads are disabled by this credential's or request's graph policy for tool "
+_REFUSAL_AUTHZ_AGENT_ACTION_LEAD = "Agent credential lacks the required capability for tool "
 _REFUSAL_AUTHZ_LEADS = (
     _REFUSAL_AUTHZ_UNKNOWN_TOOL_LEAD,      # "… — denied (not present in the registry)."
     _REFUSAL_AUTHZ_WRITE_SCOPE_LEAD,
@@ -1485,6 +1512,7 @@ _REFUSAL_AUTHZ_LEADS = (
     _REFUSAL_AUTHZ_GRAPH_SCOPED_LEAD,
     _REFUSAL_AUTHZ_POLICY_WRITE_LEAD,
     _REFUSAL_AUTHZ_POLICY_READ_LEAD,
+    _REFUSAL_AUTHZ_AGENT_ACTION_LEAD,
 )
 
 #: The refusal as a caller of a MUTATING tool must read it (#10849).
@@ -2649,6 +2677,15 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                     self._cache.pop(token, None)
                     self._cache_epochs.pop(token, None)
                 cached = None
+            # #17583: an agent principal (OAuth token / user-owned API key) is
+            # re-resolved LIVE on every request — its effective User ∩ Agent
+            # ceiling depends on the owning human's current role, membership,
+            # and graph access, which can change without touching the token.
+            if cached is not None and cached[1].get("agent_scoped"):
+                with self._cache_lock:
+                    self._cache.pop(token, None)
+                    self._cache_epochs.pop(token, None)
+                cached = None
         if cached and now - cached[0] < AUTH_CACHE_TTL_S:
             org, limits = cached[1], cached[2]
             with self._cache_lock:
@@ -2826,8 +2863,27 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # release instead does NOT close this: ``if _key_id:`` reads the same
             # name, so an assignment that raised still leaves it unbound.
             _key_id: str | None = None
+            _oauth_id: str | None = None
             try:
                 _key_id = org.get("key_id")
+                if is_oauth:
+                    _oauth_id = org.get("oauth_token_id")
+                    if (isinstance(_oauth_id, str) and _oauth_id
+                            and last_used_due("oat:" + _oauth_id)
+                            and is_supabase_enabled()):
+                        from tortoise.monitoring import (
+                            confine_context,
+                            run_control_plane_call,
+                        )
+                        from tortoise.oauth import update_oauth_last_used
+                        from tortoise.supabase_control import get_control_plane
+                        if await run_control_plane_call(
+                            confine_context(functools.partial(
+                                update_oauth_last_used,
+                                get_control_plane(), _oauth_id)),
+                            op="oauth.update_last_used", pool="auth",
+                        ) is False:
+                            release_last_used("oat:" + _oauth_id)
                 if _key_id and last_used_due(_key_id):
                     from datetime import UTC, datetime
 
@@ -2885,6 +2941,8 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                 # a release with nothing to release is a no-op, never a raise.
                 if _key_id:
                     release_last_used(_key_id)
+                if _oauth_id:
+                    release_last_used("oat:" + _oauth_id)
             # #308 (R5): durable suspension check — the sole rejection
             # authority. Pop the LRU entry so a re-resolution is required
             # after un-suspension; clear the signal when the fresh
@@ -2943,7 +3001,8 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # #16444: only cache if no invalidation occurred while resolution
             # was in flight (and if an external reader is configured, it
             # succeeded so we have a valid epoch baseline).
-            if ((not ext_configured or ext_epoch is not None)
+            if (not org.get("agent_scoped")
+                    and (not ext_configured or ext_epoch is not None)
                     and not _is_cache_entry_invalidated(
                         resolve_epoch, ext_epoch, token=token, org=org)):
                 with self._cache_lock:
@@ -3000,6 +3059,12 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             org.get("read_scope_mode", "legacy") != "legacy"
             or bool(org.get("read_graph_ids") or [])
         )
+        _current_write_scope_explicit.set(
+            org.get("write_scope_mode") is not None)
+        _current_agent_capabilities.set(org.get("agent_capabilities"))
+        _current_agent_graph_scope.set(org.get("agent_graph_scope"))
+        _current_agent_id.set(org.get("agent_id"))
+        _current_acting_for_user_id.set(org.get("acting_for_user_id"))
         try:
             from tortoise.project_routing import parse_project_narrowing_headers
             _pn = parse_project_narrowing_headers(request.headers)
@@ -3223,6 +3288,8 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                 "authenticated": True,
                 "org_id": org.get("org_id"),
                 "user_id": org.get("actor_user_id") or org.get("created_by"),
+                "agent_id": org.get("agent_id"),
+                "acting_for_user_id": org.get("acting_for_user_id"),
                 "key_id": org.get("key_id"),
                 "graph_id": org.get("graph_id"),
                 "graph_namespace": org.get("graph_namespace"),
@@ -3291,6 +3358,11 @@ class TransportModeMiddleware(BaseHTTPMiddleware):
         _current_key_id.set(None)
         _current_cred_bound_graph_id.set(None)
         _current_read_scope_asymmetric.set(False)
+        _current_write_scope_explicit.set(False)
+        _current_agent_capabilities.set(None)
+        _current_agent_graph_scope.set(None)
+        _current_agent_id.set(None)
+        _current_acting_for_user_id.set(None)
         _current_project_narrowed.set(False)
         # #2600: selfhost/static transports have no tenant resolution → no
         # human actor (ContextVar default is None per request; explicit reset

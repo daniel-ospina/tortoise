@@ -16077,6 +16077,8 @@ def _http_ep_visibility_context(
         "authenticated": True,
         "org_id": org.get("org_id"),
         "user_id": user_id,
+        "agent_id": org.get("agent_id"),
+        "acting_for_user_id": org.get("acting_for_user_id"),
         "key_id": org.get("key_id"),
         "graph_id": org.get("graph_id"),
         "graph_namespace": org.get("graph_namespace"),
@@ -16959,17 +16961,56 @@ def _require_scope(org: dict, scope: str, surface: str, *,
     """
     from tortoise.read_stages import note as _note_stage
     _note_stage("dispatch")
-    if not (org.get("legacy_full_access") or org.get("key_id") is None):
-        have = set(org.get("scopes") or [])
-        # Read op: graphs:read OR graphs:write (write implies read). Write op:
-        # graphs:write only (read never satisfies a write).
-        if not (scope in have or (scope == "graphs:read" and "graphs:write" in have)):
-            raise HTTPException(
-                status_code=403,
-                detail={"error_code": "INSUFFICIENT_SCOPE",
-                        "message": f"Key lacks {scope} scope for {surface}."})
+    from tortoise.agent_permissions import API_SCOPE_TO_ACTION as _API_ACTION
+    if org.get("agent_scoped"):
+        # #17583 — User ∩ Agent ceiling: the resolved agent capabilities (already
+        # intersected with the owning human's live rights) decide every action
+        # scope, regardless of the legacy_full_access bypass.
+        _action = _API_ACTION.get(scope)
+        if _action is not None:
+            _caps = set(org.get("agent_capabilities") or [])
+            _ok = _action in _caps or (_action == "read" and "write" in _caps)
+            if not _ok:
+                raise _scope_denied(
+                    surface, scope,
+                    f"Agent credential lacks the '{_action}' capability for {surface}.")
+            if _action in ("delete", "share_internal", "share_external") \
+                    and not skip_policy_target:
+                from tortoise.agent_permissions import graph_scope_allows
+                _target = _policy_data_target_id(org)
+                if not graph_scope_allows(
+                        org.get("agent_graph_scope"), _caps, _action, _target):
+                    raise _scope_denied(
+                        surface, scope,
+                        f"This agent credential cannot {_action} the graph "
+                        f"targeted by {surface}.")
+        elif not (org.get("legacy_full_access")
+                  or (org.get("key_id") is None
+                      and not org.get("agent_scoped"))):
+            _have = set(org.get("scopes") or [])
+            if scope not in _have:
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "INSUFFICIENT_SCOPE",
+                            "message": f"Key lacks {scope} scope for {surface}."})
+    else:
+        _effective_scope = (
+            "graphs:write" if scope == "graphs:delete_content" else scope)
+        if not (org.get("legacy_full_access") or org.get("key_id") is None):
+            have = set(org.get("scopes") or [])
+            # Read op: graphs:read OR graphs:write (write implies read). Write op:
+            # graphs:write only (read never satisfies a write). A legacy
+            # graphs:write key keeps its historical delete permission.
+            if not (_effective_scope in have
+                    or (_effective_scope == "graphs:read"
+                        and "graphs:write" in have)):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "INSUFFICIENT_SCOPE",
+                            "message": f"Key lacks {scope} scope for {surface}."})
     if (scope == "graphs:write" and org.get("graph_id") is None
             and org.get("read_scope_mode", "legacy") != "legacy"
+            and org.get("write_scope_mode") is None
             and "graphs:write" in set(org.get("scopes") or [])):
         # A malformed/legacy-row shape the mint validation matrix forbids
         # (#17317): unbound write + asymmetric read scope must never write,
@@ -16982,12 +17023,15 @@ def _require_scope(org: dict, scope: str, surface: str, *,
     # routing disabled a direction). A graph-addressed route skips the default
     # target check here and validates its explicit target after resolution.
     if not skip_policy_target:
-        _check_policy_scope_target(org, scope, surface)
+        _check_policy_scope_target(org, scope, surface, raw_scope=scope)
 
 
-def _check_policy_scope_target(org: dict, scope: str, surface: str) -> None:
+def _check_policy_scope_target(org: dict, scope: str, surface: str, *,
+                               raw_scope: str | None = None) -> None:
     """#17317 target-level policy check used by `_require_scope`."""
     from tortoise.key_permissions import can_read_graph, can_write_graph
+    if scope == "graphs:delete_content":
+        scope = "graphs:write"
     policy = _effective_policy_for_org(org)
     if scope == "graphs:write" and getattr(policy, "write_mode", "") == "all":
         return
@@ -17016,6 +17060,35 @@ def _check_policy_scope_target(org: dict, scope: str, surface: str) -> None:
         elif getattr(policy, "read_mode", "none") != "all":
             raise _scope_denied(surface, scope,
                 f"This credential's read grant cannot be resolved for {surface}.")
+
+
+def _require_action(org: dict, action: str, surface: str, *,
+                    graph_id: str | None = None) -> None:
+    """#17583 action-level gate (read/write/delete/share_internal/share_external).
+
+    Enforces the Agent's User ∩ Agent capability ceiling (and the per-graph
+    matrix) while preserving legacy session/API-key behaviour via the mapped
+    `_require_scope` call.
+    """
+    scope = {
+        "read": "graphs:read",
+        "write": "graphs:write",
+        "delete": "graphs:delete_content",
+        "share_internal": "graphs:share_internal",
+        "share_external": "graphs:share_external",
+    }.get(action)
+    if scope is None:
+        raise HTTPException(status_code=400, detail=f"Unknown action: {action}")
+    _require_scope(org, scope, surface,
+                   skip_policy_target=graph_id is not None)
+    if graph_id is not None and org.get("agent_scoped"):
+        from tortoise.agent_permissions import graph_scope_allows
+        if not graph_scope_allows(
+                org.get("agent_graph_scope"),
+                org.get("agent_capabilities") or [], action, graph_id):
+            raise _scope_denied(
+                surface, scope,
+                f"This agent credential cannot {action} the graph targeted by {surface}.")
 
 
 def _reject_graph_bound_org_surface(org: dict, surface: str) -> None:
@@ -40230,9 +40303,9 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
     mid-delete outage self-heals on the retry.
     """
     # #17320: deletion resolves the same project destination target as capture.
-    _require_scope(org, "graphs:write", "delete_session", skip_policy_target=True)
+    _require_scope(org, "graphs:delete_content", "delete_session", skip_policy_target=True)
     org = await _resolve_capture_target_org(org, request, require_write=True)
-    _require_scope(org, "graphs:write", "delete_session")
+    _require_scope(org, "graphs:delete_content", "delete_session")
     from tortoise.ep_visibility import (
         is_id_visible,
         require_action,
@@ -48368,6 +48441,18 @@ async def remove_member(org_id: str, user_id: str, user: dict = Depends(get_curr
                 lambda: set_membership(
                     get_control_plane(), org_id, user_id, status="removed"),
                 op="set_membership")
+            # #17583: revoke this member's connected-agent grants so a
+            # re-invite cannot silently revive them.
+            try:
+                from tortoise.agent_permissions import revoke_user_agent_grants
+                await _cp_offload(
+                    lambda: revoke_user_agent_grants(
+                        get_control_plane(), user_id, org_id),
+                    op="agent_grants.revoke_user")
+            except Exception:
+                _logger.exception(
+                    "#17583: failed to mark agent grants revoked for removed "
+                    "member %s in org %s", user_id, org_id)
             # #16444: revoke outstanding org-scoped OAuth access & refresh
             # tokens for the removed member and evict warm MCP auth cache
             # entries immediately (best-effort on the OAuth table PATCH so an
@@ -48439,6 +48524,10 @@ async def change_member_role(org_id: str, user_id: str, body: dict, user: dict =
                 lambda: set_membership(
                     get_control_plane(), org_id, user_id, role=new_role),
                 op="set_membership")
+            # #17583: a role downgrade must take effect on the very next MCP
+            # call — evict warm auth-cache entries for this user in this org
+            # (the REST lane re-resolves every request and sees it already).
+            _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
         except HTTPException:
             raise
         except Exception:
@@ -55145,7 +55234,7 @@ async def delete_context_subscription(
     that failed ``TORTOISE_WEBHOOK_MAX_ATTEMPTS`` times is disabled rather than
     retried forever) — recreate it to resume delivery from the tail.
     """
-    _require_scope(org, "graphs:write", "context subscription delete")
+    _require_scope(org, "graphs:delete_content", "context subscription delete")
     from tortoise.ep_visibility import require_action
     require_action("can_delete")
     from tortoise import webhook_delivery as _webhook_delivery
@@ -62288,6 +62377,7 @@ async def delete_connector(
     org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
 ):
     """Delete a connector (disconnect source, clean up), scoped to the org."""
+    _require_scope(org, "graphs:delete_content", "delete connector")
     from tortoise.supabase_control import (
         connector_by_id as _sb_conn_by_id,
     )
@@ -70526,6 +70616,265 @@ async def oauth_authorization_server_metadata(request: Request):
     return authorization_server_metadata(_oauth_base(request))
 
 
+# ── Connected Agents self-service (#17583) ─────────────────────────────────
+
+
+def _my_agents_control_plane():
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+    if not is_supabase_enabled():
+        raise HTTPException(
+            status_code=501,
+            detail="Connected agents require the hosted control plane")
+    return get_control_plane()
+
+
+def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
+                                body: dict) -> tuple[str, object]:
+    from tortoise import agent_permissions as ap
+    allowed = {"capabilities", "actions", "graph_scope", "status"}
+    unknown = set(body) - allowed
+    if unknown:
+        return "bad_request", f"Unknown fields: {sorted(unknown)}"
+    if ("capabilities" in body and "actions" in body
+            and body["capabilities"] != body["actions"]):
+        return "bad_request", "capabilities and actions disagree"
+    raw_caps = body.get("capabilities", body.get("actions"))
+    req_caps = None
+    if raw_caps is not None:
+        try:
+            req_caps = ap.normalize_actions(raw_caps)
+        except ValueError as exc:
+            return "bad_request", str(exc)
+    status_req = body.get("status")
+    if status_req is not None and status_req not in ("active", "paused"):
+        return "bad_request", "status must be 'active' or 'paused'"
+    agent = ap.find_connected_agent(cp, user_id, agent_id, include_inactive=True)
+    if agent is None or agent.get("status") == "revoked":
+        return "not_found", None
+    org_id = agent["org_id"]
+    caps_info = ap.user_capabilities(cp, user_id, org_id)
+    if caps_info is None:
+        return "forbidden", "You are no longer a member of this organization."
+    user_actions = set(caps_info["actions"])
+    current_caps = list(agent.get("capabilities") or [])
+    new_caps = set(req_caps) if req_caps is not None else set(current_caps)
+    if new_caps - user_actions:
+        return "forbidden", "Requested capabilities exceed your current access."
+    if "graph_scope" in body:
+        try:
+            new_scope = ap.normalize_graph_scope(body["graph_scope"])
+        except ValueError as exc:
+            return "bad_request", str(exc)
+        if new_scope["mode"] == "selected":
+            org_graphs = {g["graph_id"]: g
+                          for g in ap.list_org_graphs(cp, org_id)}
+            allowed_ids = caps_info.get("graph_ids")
+            for gid, acts in new_scope["graphs"].items():
+                if gid not in org_graphs:
+                    return "bad_request", "Unknown graph in graph_scope."
+                if allowed_ids is not None and gid not in allowed_ids:
+                    return "forbidden", ("Requested graph exceeds your current "
+                                         "access.")
+                if set(acts) - new_caps:
+                    return "bad_request", ("Graph actions exceed the agent "
+                                            "capability ceiling.")
+    else:
+        new_scope = ap.normalize_graph_scope(agent.get("graph_scope"))
+    if new_scope["mode"] == "selected":
+        clamped: dict[str, list[str]] = {}
+        for gid, acts in new_scope["graphs"].items():
+            kept = [a for a in ap.ACTIONS if a in new_caps and a in acts]
+            if kept:
+                clamped[gid] = kept
+        new_scope = {"mode": "selected", "graphs": clamped}
+    new_status = status_req or agent.get("status") or "active"
+    if agent["kind"] == "oauth":
+        ap.upsert_agent_grant(
+            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
+            credential_kind="oauth", client_id=agent.get("client_id"),
+            capabilities=new_caps, graph_scope=new_scope,
+            label=agent.get("label") or "", status=new_status)
+        token_rows = ap._safe_query(
+            cp, "oauth_access_tokens", select=["scope"],
+            filters=[("user_id", "eq", user_id), ("org_id", "eq", org_id),
+                     ("client_id", "eq", agent.get("client_id"))])
+        offline = any(
+            "offline_access" in str(r.get("scope") or "").split()
+            for r in token_rows)
+        new_scope_text = ap.oauth_scope_for_actions(
+            new_caps, keep_offline=offline)
+        for table in ("oauth_access_tokens", "oauth_refresh_tokens"):
+            try:
+                cp.query(
+                    table, method="PATCH",
+                    filters=[("user_id", "eq", user_id),
+                             ("org_id", "eq", org_id),
+                             ("client_id", "eq", agent.get("client_id")),
+                             ("revoked_at", "is", None)],
+                    json_body={"scope": new_scope_text})
+            except Exception as exc:
+                if not ap._schema_drift(exc):
+                    raise
+        _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
+    else:
+        key_id = agent.get("key_id")
+        ap.upsert_agent_grant(
+            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
+            credential_kind="api_key", key_id=key_id,
+            capabilities=new_caps, graph_scope=new_scope,
+            label=agent.get("label") or "", status=new_status)
+        krows = cp.query(
+            "api_keys",
+            select=["scopes", "created_via", "delegation_depth"],
+            filters=[("id", "eq", key_id), ("org_id", "eq", org_id)])
+        raw_scopes = list((krows[0].get("scopes") if krows else []) or [])
+        deleg = krows[0].get("delegation_depth") if krows else None
+        was_legacy = (not raw_scopes) and deleg is None
+        if (was_legacy and new_caps == set(ap.DEFAULT_AGENT_ACTIONS)
+                and new_status == "active"):
+            new_scopes: list[str] = []
+        else:
+            extras = [s for s in raw_scopes
+                      if isinstance(s, str) and s
+                      and s not in ap.DATA_ACTION_API_SCOPES]
+            if "write" not in user_actions:
+                extras = []
+            new_scopes = ap.api_scopes_for_actions(new_caps) + extras
+        cp.query("api_keys", method="PATCH",
+                 filters=[("id", "eq", key_id), ("org_id", "eq", org_id)],
+                 json_body={"scopes": new_scopes})
+        _invalidate_mcp_auth_cache(key_id=key_id, org_id=org_id,
+                                   user_id=user_id)
+    updated = ap.find_connected_agent(cp, user_id, agent_id,
+                                      include_inactive=True)
+    return "ok", {
+        "agent": updated,
+        "before": {
+            "capabilities": sorted(current_caps),
+            "graph_scope": agent.get("graph_scope"),
+            "status": agent.get("status"),
+        },
+    }
+
+
+def _delete_connected_agent_sync(cp, user_id: str, agent_id: str,
+                                 now: str) -> tuple[str, object]:
+    from tortoise import agent_permissions as ap
+    agent = ap.find_connected_agent(cp, user_id, agent_id, include_inactive=True)
+    if agent is None:
+        return "not_found", None
+    if agent.get("status") == "revoked":
+        return "already", {"agent": agent}
+    org_id = agent["org_id"]
+    if agent["kind"] == "oauth":
+        for table in ("oauth_access_tokens", "oauth_refresh_tokens"):
+            try:
+                cp.query(
+                    table, method="PATCH",
+                    filters=[("user_id", "eq", user_id),
+                             ("org_id", "eq", org_id),
+                             ("client_id", "eq", agent.get("client_id")),
+                             ("revoked_at", "is", None)],
+                    json_body={"revoked_at": now})
+            except Exception as exc:
+                if not ap._schema_drift(exc):
+                    raise
+        ap.upsert_agent_grant(
+            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
+            credential_kind="oauth", client_id=agent.get("client_id"),
+            capabilities=agent.get("capabilities") or [],
+            graph_scope=agent.get("graph_scope"),
+            label=agent.get("label") or "", status="revoked", now=now)
+        _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
+    else:
+        key_id = agent.get("key_id")
+        cp.query(
+            "api_keys", method="PATCH",
+            filters=[("id", "eq", key_id), ("org_id", "eq", org_id)],
+            json_body={"revoked_at": now})
+        ap.upsert_agent_grant(
+            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
+            credential_kind="api_key", key_id=key_id,
+            capabilities=agent.get("capabilities") or [],
+            graph_scope=agent.get("graph_scope"),
+            label=agent.get("label") or "", status="revoked", now=now)
+        _invalidate_mcp_auth_cache(key_id=key_id, org_id=org_id,
+                                   user_id=user_id)
+    return "revoked", {"agent": agent}
+
+
+@app.get("/v1/me/agents")
+async def list_my_agents(user: dict = Depends(get_current_user)):  # noqa: B008
+    """List the authenticated user's connected agents (OAuth grants + keys)."""
+    from tortoise.agent_permissions import list_connected_agents
+    cp = _my_agents_control_plane()
+    agents = await _cp_offload(
+        lambda: list_connected_agents(cp, user["user_id"]),
+        op="agents.list")
+    return {"agents": agents}
+
+
+@app.patch("/v1/me/agents/{agent_id}")
+async def patch_my_agent(agent_id: str, request: Request, body: dict,
+                         user: dict = Depends(get_current_user)):  # noqa: B008
+    """Live scope adjustment for one connected agent (bounded by User ∩ Agent)."""
+    if not isinstance(body, dict) or not body:
+        raise HTTPException(status_code=400, detail="Invalid request body")
+    cp = _my_agents_control_plane()
+    outcome, payload = await _cp_offload(
+        lambda: _patch_connected_agent_sync(cp, user["user_id"], agent_id, body),
+        op="agents.patch")
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="Connected agent not found")
+    if outcome == "bad_request":
+        raise HTTPException(status_code=400, detail=payload)
+    if outcome == "forbidden":
+        raise HTTPException(status_code=403, detail=payload)
+    agent = payload["agent"]
+    try:
+        await _async_audit(
+            request, agent["org_id"], "agent_scope_update",
+            resource_type="agent", resource_id=agent_id,
+            actor_user_id=user["user_id"],
+            detail={"agent_id": agent_id, "kind": agent["kind"],
+                    "before": payload["before"],
+                    "after": {"capabilities": agent.get("capabilities"),
+                              "graph_scope": agent.get("graph_scope"),
+                              "status": agent.get("status")}})
+    except Exception:
+        _logger.exception("agent_scope_update audit failed")
+    return {"agent": agent}
+
+
+@app.delete("/v1/me/agents/{agent_id}")
+async def delete_my_agent(agent_id: str, request: Request,
+                          user: dict = Depends(get_current_user)):  # noqa: B008
+    """Immediately revoke a connected agent (tokens/key + audit record)."""
+    from datetime import datetime as _dt
+    cp = _my_agents_control_plane()
+    now = _dt.now(UTC).isoformat()
+    outcome, payload = await _cp_offload(
+        lambda: _delete_connected_agent_sync(cp, user["user_id"], agent_id, now),
+        op="agents.delete")
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="Connected agent not found")
+    agent = payload["agent"]
+    if outcome != "already":
+        try:
+            await _async_audit(
+                request, agent["org_id"], "agent_revoke",
+                resource_type="agent", resource_id=agent_id,
+                actor_user_id=user["user_id"],
+                detail={"agent_id": agent_id, "kind": agent["kind"],
+                        "capabilities": agent.get("capabilities"),
+                        "graph_scope": agent.get("graph_scope")})
+        except Exception:
+            _logger.exception("agent_revoke audit failed")
+    return {"revoked": True, "already": outcome == "already",
+            "agent_id": agent_id, "kind": agent.get("kind"),
+            "revoked_at": now if outcome != "already" else None}
+
+
 @app.get("/oauth/authorize")
 async def oauth_authorize(request: Request):
     """Authorization endpoint (P2) — validates the request, then either renders
@@ -71057,7 +71406,8 @@ async def oauth_consent(request: Request):
                 code_challenge=mint["code_challenge"],
                 state=mint["state"],
                 scope=resolve_authorize_scope(body.get("scope"), client),
-                resource=body.get("resource") or None)),
+                resource=body.get("resource") or None,
+                graph_scope=body.get("graph_scope"))),
             op="oauth_issue_auth_code", no_wait_bound=True)
     except OAuthError as exc:
         return _oauth_error_response(exc)

@@ -2318,6 +2318,39 @@ def _enforce_mcp_tool_scope(name: str) -> None:
             and isinstance(_args, dict)
             and _args.get("section") == "graphs")
     )
+    # #17583: an agent principal (OAuth token / user-owned API key) is bound by
+    # its User ∩ Agent action ceiling on every tool call, including destructive
+    # tools that a plain graphs:write scope used to permit unconditionally.
+    _agent_caps = _mcp_auth._current_agent_capabilities.get()
+    if _agent_caps is not None:
+        if entry is None:
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_UNKNOWN_TOOL_LEAD}{name} — denied "
+                "(not present in the registry).")
+        _caps = set(_agent_caps)
+        _is_destructive = getattr(entry, "risk", "") == "destructive"
+        if _is_destructive:
+            _action = "delete"
+        elif entry.writes:
+            _action = "write"
+        else:
+            _action = "read"
+        _ok = ("read" in _caps or "write" in _caps) if _action == "read" \
+            else (_action in _caps)
+        if not _ok:
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_AGENT_ACTION_LEAD}{name} "
+                f"({_action}).")
+        if _action in ("delete", "share_internal", "share_external"):
+            from tortoise.agent_permissions import graph_scope_allows
+            _gscope = _mcp_auth._current_agent_graph_scope.get()
+            _target_gid = (getattr(entry, "graph_scoped", True)
+                           and (_mcp_auth._current_graph_id.get()
+                                or _mcp_auth._current_default_graph_id.get()))
+            if not graph_scope_allows(_gscope, _caps, _action, _target_gid):
+                raise AuthorizationError(
+                    f"{_mcp_auth._REFUSAL_AUTHZ_AGENT_ACTION_LEAD}{name} "
+                    f"({_action} on the targeted graph).")
     if scopes is None or legacy:
         if entry is not None:
             if entry.writes and policy.write_mode == "none":
@@ -2346,7 +2379,8 @@ def _enforce_mcp_tool_scope(name: str) -> None:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
         if (_mcp_auth._current_cred_bound_graph_id.get() is None
-                and _mcp_auth._current_read_scope_asymmetric.get()):
+                and _mcp_auth._current_read_scope_asymmetric.get()
+                and not _mcp_auth._current_write_scope_explicit.get()):
             # Mirror of the REST `_require_scope` malformed-row refusal (#17317):
             # an unbound write + asymmetric read scope must never write.
             raise AuthorizationError(

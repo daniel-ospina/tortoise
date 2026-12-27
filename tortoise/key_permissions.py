@@ -19,12 +19,13 @@ MAX_READ_GRAPH_IDS = 50
 
 @dataclass(frozen=True)
 class EffectiveKeyPolicy:
-    write_mode: Literal["none", "single", "all"]
+    write_mode: Literal["none", "single", "selected", "all"]
     write_graph_id: str | None
     read_mode: Literal["none", "selected", "all"]
     read_graph_ids: frozenset[str]
     is_legacy_full: bool
     is_restricted: bool
+    write_graph_ids: frozenset[str] = frozenset()
 
 
 def _valid_graph_id(value: Any, *, field: str) -> str:
@@ -143,7 +144,7 @@ def normalize_credential_policy(org: Mapping[str, Any]) -> EffectiveKeyPolicy:
     has_read = legacy or "graphs:read" in scopes or "graphs:write" in scopes
 
     if not has_write:
-        write_mode: Literal["none", "single", "all"] = "none"
+        write_mode: Literal["none", "single", "selected", "all"] = "none"
         write_graph_id = None
     elif graph_id is not None:
         write_mode = "single"
@@ -151,6 +152,35 @@ def normalize_credential_policy(org: Mapping[str, Any]) -> EffectiveKeyPolicy:
     else:
         write_mode = "all"
         write_graph_id = None
+    write_set: set[str] = set()
+    raw_wmode = org.get("write_scope_mode")
+    raw_wids = org.get("write_graph_ids")
+    if raw_wmode is not None or raw_wids is not None:
+        if raw_wmode is None:
+            raw_wmode = "selected"
+        if raw_wmode not in ("none", "selected", "all"):
+            raise ValueError(f"invalid write_scope_mode: {raw_wmode!r}")
+        if raw_wids is None:
+            raw_wids = []
+        if not isinstance(raw_wids, (list, tuple)):
+            raise ValueError(
+                f"write_graph_ids must be a list of strings, got {type(raw_wids).__name__}")
+        for raw in raw_wids:
+            write_set.add(_valid_graph_id(raw, field="write_graph_ids"))
+        if len(write_set) > MAX_READ_GRAPH_IDS:
+            raise ValueError(
+                f"write_graph_ids carries more than {MAX_READ_GRAPH_IDS} graphs")
+        if raw_wmode in ("all", "none") and write_set:
+            raise ValueError(
+                f"write_graph_ids must be empty when write_scope_mode={raw_wmode!r}")
+        if not has_write or raw_wmode == "none":
+            write_mode, write_graph_id, write_set = "none", None, set()
+        elif raw_wmode == "all":
+            write_mode, write_graph_id, write_set = "all", None, set()
+        elif write_set:
+            write_mode, write_graph_id = "selected", None
+        else:
+            write_mode, write_graph_id, write_set = "none", None, set()
 
     if not has_read:
         read_mode: Literal["none", "selected", "all"] = "none"
@@ -194,6 +224,7 @@ def normalize_credential_policy(org: Mapping[str, Any]) -> EffectiveKeyPolicy:
         read_graph_ids=frozenset(read_set),
         is_legacy_full=is_legacy_full,
         is_restricted=is_restricted,
+        write_graph_ids=frozenset(write_set),
     )
 
 
@@ -211,6 +242,8 @@ def can_write_graph(policy: EffectiveKeyPolicy, graph_id: str | None) -> bool:
             _is_grant_graph_id(policy.write_graph_id)
             and policy.write_graph_id == graph_id
         )
+    if policy.write_mode == "selected":
+        return graph_id in policy.write_graph_ids
     return False
 
 
@@ -257,9 +290,10 @@ def intersect_project_narrowing(
     """Strictly narrow a credential by a project's requested targets."""
     write_mode = policy.write_mode
     write_graph_id = policy.write_graph_id
+    write_graph_ids = policy.write_graph_ids
     if write_graph_present:
         if write_graph is None:
-            write_mode, write_graph_id = "none", None
+            write_mode, write_graph_id, write_graph_ids = "none", None, frozenset()
         else:
             if not isinstance(write_graph, str) or not write_graph:
                 raise ValueError(f"write_graph must be a non-empty string, got {write_graph!r}")
@@ -269,10 +303,13 @@ def intersect_project_narrowing(
                 or policy.write_mode == "none"
                 or (policy.write_mode == "single"
                     and policy.write_graph_id != target)
+                or (policy.write_mode == "selected"
+                    and target not in policy.write_graph_ids)
             ):
-                write_mode, write_graph_id = "none", None
+                write_mode, write_graph_id, write_graph_ids = "none", None, frozenset()
             else:
-                write_mode, write_graph_id = "single", target
+                write_mode, write_graph_id, write_graph_ids = (
+                    "single", target, frozenset())
 
     read_mode = policy.read_mode
     read_ids = policy.read_graph_ids
@@ -331,6 +368,7 @@ def intersect_project_narrowing(
         read_graph_ids=read_ids,
         is_legacy_full=is_legacy_full,
         is_restricted=is_restricted,
+        write_graph_ids=write_graph_ids,
     )
 
 
@@ -346,6 +384,15 @@ def child_within_issuer(
             if child.write_mode != "single":
                 return False
             if child.write_graph_id != issuer.write_graph_id:
+                return False
+        elif issuer.write_mode == "selected":
+            if child.write_mode == "all":
+                return False
+            child_ids = (
+                {child.write_graph_id} if child.write_mode == "single"
+                else set(child.write_graph_ids)
+            )
+            if not child_ids or not child_ids <= set(issuer.write_graph_ids):
                 return False
         # issuer write_mode == "all" permits any child write grant.
 

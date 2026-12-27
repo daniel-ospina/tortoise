@@ -51,6 +51,8 @@ from datetime import datetime, timedelta, timezone
 from typing import NoReturn
 from urllib.parse import parse_qs, unquote_plus, urlencode, urlparse, urlsplit, urlunsplit
 
+from . import agent_permissions as _agent_perm
+
 # #8218 — the client-identity decision (SCOPE §9 class 4(i)) is its own module so
 # the invariant has ONE enumerable home; the consent page only renders it.
 from .client_identity import consent_client_line, resolve_client_identity
@@ -69,7 +71,11 @@ logger = logging.getLogger("tortoise.oauth")
 # test (#3128), so SCOPES_ACCEPTED is the whole scope policy — never mint a
 # scope that is not in it.
 SCOPES_SUPPORTED = ["mcp"]
-SCOPES_ACCEPTED = [*SCOPES_SUPPORTED, "offline_access"]
+SCOPES_ACCEPTED = [
+    *SCOPES_SUPPORTED,
+    *_agent_perm.OAUTH_GRANULAR_SCOPES,
+    "offline_access",
+]
 ACCESS_TOKEN_TTL_S = int(os.environ.get("TORTOISE_OAUTH_ACCESS_TTL", "3600"))
 REFRESH_TOKEN_TTL_S = int(os.environ.get("TORTOISE_OAUTH_REFRESH_TTL",
                                           str(30 * 24 * 3600)))
@@ -1228,6 +1234,11 @@ def consent_preview(cp, user_id: str, base: str, resource: str | None) -> dict:
     org or, for several, returns the selectable list for the page's chooser.
     Zero active orgs keeps the 403 so an account with no usable org cannot
     mint a code.
+
+    #17583: each resolved org also carries its accessible graphs with the
+    4-column consent matrix defaults (Read/Write/Delete ON, Share OFF,
+    restricted graphs unchecked) so the consent screen renders the matrix
+    without a second round trip.
     """
     _, org_id = parse_resource(base, resource)
     if org_id is not None:
@@ -1241,6 +1252,8 @@ def consent_preview(cp, user_id: str, base: str, resource: str | None) -> dict:
             "org_name": _org_name(cp, org_id),
             "resource": (org_resource_url(base, org_id) if resource
                          else mcp_resource_url(base)),
+            "graphs": _consent_graph_entries(cp, user_id, org_id),
+            "permission_defaults": _agent_perm.default_consent_actions(),
         }
     orgs = _selectable_orgs(cp, user_id)
     if len(orgs) == 1:
@@ -1251,6 +1264,8 @@ def consent_preview(cp, user_id: str, base: str, resource: str | None) -> dict:
             # or origin echo) keeps the org-scoped resource field.
             "resource": (org_resource_url(base, orgs[0]["org_id"])
                          if resource else mcp_resource_url(base)),
+            "graphs": _consent_graph_entries(cp, user_id, orgs[0]["org_id"]),
+            "permission_defaults": _agent_perm.default_consent_actions(),
         }
     if len(orgs) > 1:
         return {
@@ -1258,18 +1273,44 @@ def consent_preview(cp, user_id: str, base: str, resource: str | None) -> dict:
             "org_name": None,
             "resource": mcp_resource_url(base),
             "memberships": [
-                {**t, "resource": org_resource_url(base, t["org_id"])}
+                {**t, "resource": org_resource_url(base, t["org_id"]),
+                 "graphs": _consent_graph_entries(cp, user_id, t["org_id"])}
                 for t in orgs
             ],
+            "permission_defaults": _agent_perm.default_consent_actions(),
         }
     raise OAuthError(403, "invalid_grant",
                      "This account has no active team. Create a team "
                      "before connecting an MCP client.")
 
 
+def _consent_graph_entries(cp, user_id: str, org_id: str) -> list[dict]:
+    """Accessible graphs for the consent matrix, with safe default actions."""
+    caps = _agent_perm.user_capabilities(cp, user_id, org_id)
+    if caps is None:
+        return []
+    allowed_ids = caps.get("graph_ids")
+    allowed_actions = caps.get("actions") or frozenset()
+    out: list[dict] = []
+    for graph in _agent_perm.list_org_graphs(cp, org_id):
+        if allowed_ids is not None and graph["graph_id"] not in allowed_ids:
+            continue
+        out.append({
+            "graph_id": graph["graph_id"],
+            "name": graph["name"],
+            "kind": graph["kind"],
+            "restricted": bool(graph.get("restricted")),
+            "default_actions": _agent_perm.default_consent_actions(
+                restricted=bool(graph.get("restricted"))),
+            "allowed_actions": sorted(allowed_actions),
+        })
+    return out
+
+
 def issue_auth_code(cp, *, client_id: str, user_id: str, base: str,
                     redirect_uri: str, code_challenge: str, state: str | None,
-                    scope: str | None, resource: str | None) -> tuple[str, str]:
+                    scope: str | None, resource: str | None,
+                    graph_scope: dict | None = None) -> tuple[str, str]:
     """Bind a (user, org) grant to a single-use PKCE code (P2 + P4).
 
     Resolves the org from the client-declared resource indicator (RFC 8707)
@@ -1277,9 +1318,37 @@ def issue_auth_code(cp, *, client_id: str, user_id: str, base: str,
     #1701 R1: the org must be USABLE (not suspended) — a suspended org can
     never mint a code (suspension surfaces at consent, not at a later
     exchange). Returns (code, org_id).
+
+    #17583: when the consent carries the granular 4-column matrix (or a
+    graph selection), validate it against the user's live capabilities and
+    persist the connected-agent grant row (`agent_grants`) that the token
+    resolver intersects with the user's live rights on every request.
     """
     org_id = _resolve_org(cp, user_id, base, resource)
     _assert_org_usable(cp, org_id)
+    raw_scope = scope or " ".join(SCOPES_SUPPORTED)
+    tokens = raw_scope.split()
+    granular = any(t in _agent_perm.OAUTH_SCOPE_TO_ACTION for t in tokens)
+    if graph_scope is None and not granular:
+        stored_scope = raw_scope
+    else:
+        caps, normalized_scope = _validate_consent_graph_selection(
+            cp, user_id, org_id, raw_scope, graph_scope)
+        keep_offline = "offline_access" in tokens
+        stored_scope = _agent_perm.oauth_scope_for_actions(
+            caps, keep_offline=keep_offline)
+        client_rows = cp.query("oauth_clients", select=["client_name"],
+                               filters=[("id", "eq", client_id)])
+        label = (client_rows[0].get("client_name") if client_rows else "") or ""
+        _agent_perm.upsert_agent_grant(
+            cp,
+            agent_id=_agent_perm.agent_id_for(
+                kind="oauth", org_id=org_id, user_id=user_id,
+                credential_id=client_id),
+            org_id=org_id, user_id=user_id, credential_kind="oauth",
+            client_id=client_id, label=label,
+            capabilities=caps, graph_scope=normalized_scope,
+            status="active")
     code = secrets.token_urlsafe(32)
     cp.query("oauth_codes", method="POST", json_body={
         "code_hash": _sha256(code),
@@ -1289,7 +1358,7 @@ def issue_auth_code(cp, *, client_id: str, user_id: str, base: str,
         "redirect_uri": redirect_uri,
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
-        "scope": scope or " ".join(SCOPES_SUPPORTED),
+        "scope": stored_scope,
         "resource": resource,
         "expires_at": _expires_iso(AUTH_CODE_TTL_S),
         "used_at": None,
@@ -1303,6 +1372,52 @@ def issue_auth_code(cp, *, client_id: str, user_id: str, base: str,
         "created_at": _now_iso(),
     })
     return code, org_id
+
+
+def _validate_consent_graph_selection(
+    cp, user_id: str, org_id: str, scope_text: str,
+    graph_scope: dict | None,
+) -> tuple[frozenset[str], dict]:
+    """Validate the consent matrix against the granted scope and user rights.
+
+    Fail-closed: an unknown graph, an action outside the granted scope, or a
+    graph the enabling user cannot access refuses the consent (400/403).
+    """
+    caps = set(_agent_perm.actions_from_oauth_scope(scope_text))
+    if not caps:
+        raise OAuthError(400, "invalid_scope",
+                         "The requested scope grants no data capability.")
+    try:
+        normalized = _agent_perm.normalize_graph_scope(graph_scope)
+    except ValueError as exc:
+        raise OAuthError(400, "invalid_request",
+                         f"Invalid graph selection: {exc}") from None
+    if normalized["mode"] == "all":
+        return frozenset(caps), normalized
+    user_caps = _agent_perm.user_capabilities(cp, user_id, org_id)
+    if user_caps is None:
+        raise OAuthError(403, "invalid_grant", "No active membership in team.")
+    org_graphs = {g["graph_id"]: g
+                  for g in _agent_perm.list_org_graphs(cp, org_id)}
+    allowed_graphs = user_caps.get("graph_ids")
+    union: set[str] = set()
+    for gid in normalized["graphs"]:
+        if gid not in org_graphs:
+            raise OAuthError(400, "invalid_request",
+                             "Unknown graph in the consent selection.")
+        if allowed_graphs is not None and gid not in allowed_graphs:
+            raise OAuthError(403, "invalid_grant",
+                             "The selected graph is not accessible to you.")
+        actions = set(normalized["graphs"][gid])
+        if actions - caps:
+            raise OAuthError(400, "invalid_scope",
+                             "The selected graph actions exceed the granted scope.")
+        if actions - set(user_caps.get("actions") or ()):
+            raise OAuthError(403, "invalid_grant",
+                             "The selected actions exceed your current access.")
+        union |= actions
+    effective = _agent_perm.normalize_actions(caps & union)
+    return frozenset(effective), normalized
 
 
 def _consume_state(cp, code: str) -> str:
@@ -2180,6 +2295,27 @@ def revoke_token(cp, body: dict) -> None:
 
 # ── MCP-boundary introspection (D6) ─────────────────────────────────────────
 
+def update_oauth_last_used(cp, token_id: str) -> bool:
+    """Best-effort telemetry: stamp oauth_access_tokens.last_used_at (#17583)."""
+    if not isinstance(token_id, str) or not token_id:
+        return False
+    try:
+        cp.query(
+            "oauth_access_tokens", method="PATCH",
+            filters=[("id", "eq", token_id), ("revoked_at", "is", None)],
+            json_body={"last_used_at": _now_iso()})
+        return True
+    except Exception as exc:
+        try:
+            from tortoise.supabase_control import _is_schema_drift_error
+            if _is_schema_drift_error(exc):
+                return False
+        except Exception:
+            pass
+        logger.debug("oauth last_used_at bump failed: %s", exc)
+        return False
+
+
 def resolve_oauth_access_token(cp, token: str) -> dict | None:
     """Introspect an ``oat_`` access token → org dict (same shape as
     resolve_api_key) or None. This is the OAuth half of the MCP auth
@@ -2194,7 +2330,7 @@ def resolve_oauth_access_token(cp, token: str) -> dict | None:
     if not isinstance(token, str) or not token.startswith(ACCESS_TOKEN_PREFIX):
         return None
     rows = cp.query("oauth_access_tokens", select=[
-        "token_hash", "client_id", "user_id", "org_id", "scope",
+        "id", "token_hash", "client_id", "user_id", "org_id", "scope",
         "expires_at", "revoked_at",
     ], filters=[("token_hash", "eq", _sha256(token))])
     if not rows:
@@ -2262,6 +2398,49 @@ def resolve_oauth_access_token(cp, token: str) -> dict | None:
     # (the resolver never aliases; the seam gates UUID shape).
     org["user_id"] = row.get("user_id")
     org["client_id"] = row.get("client_id")
+    # #17583 — User ∩ Agent effective ceiling. The token row carries the
+    # consented scope; the OWNING HUMAN's membership/role/accessible graphs are
+    # resolved LIVE here on every request, so a role downgrade, seat removal,
+    # or lost graph access narrows every connected agent immediately.
+    caps = _agent_perm.user_capabilities(cp, user_id, row["org_id"])
+    if caps is None:
+        return None
+    grant = _agent_perm.get_agent_grant(
+        cp, org_id=row["org_id"], user_id=user_id,
+        credential_kind="oauth", client_id=row.get("client_id"))
+    if grant is not None:
+        if grant.get("status") == "revoked":
+            return None
+        paused = grant.get("status") == "paused"
+        try:
+            agent_actions = _agent_perm.normalize_actions(
+                grant.get("capabilities") or [])
+            agent_scope = _agent_perm.normalize_graph_scope(
+                grant.get("graph_scope"))
+        except ValueError as exc:
+            _log_and_capture(exc, where="oauth.resolve grant")
+            return None
+        agent_id = grant.get("agent_id") or _agent_perm.agent_id_for(
+            kind="oauth", org_id=row["org_id"], user_id=user_id,
+            credential_id=row.get("client_id") or "")
+    else:
+        paused = False
+        agent_actions = _agent_perm.actions_from_oauth_scope(row.get("scope"))
+        agent_scope = {"mode": "all"}
+        agent_id = _agent_perm.agent_id_for(
+            kind="oauth", org_id=row["org_id"], user_id=user_id,
+            credential_id=row.get("client_id") or "")
+    effective = (frozenset() if paused
+                 else _agent_perm.intersect_actions(caps["actions"],
+                                                    agent_actions))
+    eff_scope = _agent_perm.effective_graph_scope(
+        agent_scope, caps.get("graph_ids"), effective_actions=effective)
+    org = _agent_perm.stamp_agent_principal(
+        org, agent_id=agent_id, acting_for_user_id=user_id,
+        capabilities=effective, graph_scope=eff_scope,
+        legacy_full_access=False, paused=paused)
+    org["membership_role"] = caps.get("role")
+    org["oauth_token_id"] = row.get("id")
     return org
 
 
@@ -2398,6 +2577,19 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
            max-width: 60%; text-align: left; }
   select.on { display: block; }
   .spinner { color: var(--text-dim); font-size: 13px; margin-top: 1rem; }
+  #perm-card { margin-top: .25rem; }
+  .linkish { background: transparent; border: none; color: var(--accent);
+             font-family: var(--mono); font-size: 13px; cursor: pointer;
+             padding: .4rem 0; display: block; }
+  .matrix { width: 100%; border-collapse: collapse; margin-top: .5rem;
+            font-size: 12px; }
+  .matrix th, .matrix td { border-bottom: 1px solid var(--border);
+                          padding: .35rem .2rem; text-align: center; }
+  .matrix th:first-child, .matrix td:first-child { text-align: left;
+            max-width: 130px; word-break: break-word; }
+  .matrix input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .matrix select { display: inline-block; max-width: 100%; padding: 2px 3px;
+                   font-size: 12px; }
 </style>
 </head>
 <body>
@@ -2410,6 +2602,17 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
   <div class="row"><span class="k">Org</span>
     <span class="v" id="org-line">resolving…</span>
     <select id="org-select" aria-label="Org for this connection"></select>
+  </div>
+  <div id="perm-card" style="display:none">
+    <div class="row"><span class="k">Access</span><span class="v" id="perm-summary"></span></div>
+    <button type="button" id="customize-toggle" class="linkish">Customize graphs &#9656;</button>
+    <div id="graph-matrix" style="display:none">
+      <table class="matrix" aria-label="Per-graph permissions">
+        <thead><tr><th>Graph</th><th>Read</th><th>Write</th><th>Delete</th><th>Share</th></tr></thead>
+        <tbody id="graph-rows"></tbody>
+      </table>
+      <p class="muted" id="matrix-hint">Delete defaults ON with Write. Share defaults OFF for agents.</p>
+    </div>
   </div>
   <div class="actions">
     <button class="btn-deny" id="btn-deny">Deny</button>
@@ -2473,8 +2676,139 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
   // missing. (Found in review: the picker's onchange re-armed the button after a
   // 401 had deliberately disabled it, because it only looked at the pick.)
   let orgReady = false;
+  // #17583: per-graph consent matrix (Read | Write | Delete | Share). null =
+  // legacy preview (no graph list) — the page keeps the original scope flow.
+  let graphMatrix = null;
+  let membershipsByResource = {};
+  function matrixHasActions() {
+    if (!graphMatrix) return true;
+    return graphMatrix.some((g) => Object.values(g.actions).some(Boolean));
+  }
   function refreshArm() {
-    authBtn().disabled = !(consentToken && orgReady);
+    authBtn().disabled = !(consentToken && orgReady && matrixHasActions());
+  }
+  function updateSummary() {
+    const el = byId("perm-summary");
+    if (!el) return;
+    if (!graphMatrix) { el.textContent = ""; return; }
+    const any = (a) => graphMatrix.some((g) => g.actions[a]);
+    const labels = [];
+    if (any("read")) labels.push("Read");
+    if (any("write")) labels.push("Write");
+    if (any("delete")) labels.push("Delete");
+    if (any("share_internal") || any("share_external")) labels.push("Share");
+    el.textContent = labels.length
+      ? (labels.join(" \u00b7 ") + " on " + graphMatrix.length + " graph"
+         + (graphMatrix.length === 1 ? "" : "s"))
+      : "No access selected";
+  }
+  function applyGraphs(graphs) {
+    const card = byId("perm-card");
+    const tbody = byId("graph-rows");
+    if (!card || !tbody) return;
+    while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+    byId("graph-matrix").style.display = "none";
+    byId("customize-toggle").textContent = "Customize graphs \u25b8";
+    if (!Array.isArray(graphs) || !graphs.length) {
+      graphMatrix = null;
+      card.style.display = "none";
+      return;
+    }
+    graphMatrix = graphs.map((g) => {
+      const def = g.default_actions ||
+        {read: true, write: true, delete: true,
+         share_internal: false, share_external: false};
+      const allowed = Array.isArray(g.allowed_actions) ? g.allowed_actions : null;
+      const actions = {};
+      ["read", "write", "delete", "share_internal", "share_external"]
+        .forEach((a) => {
+          actions[a] = !!def[a] && (!allowed || allowed.indexOf(a) !== -1);
+        });
+      if (!actions.write) actions.delete = false;
+      return {graph_id: g.graph_id, name: g.name || g.graph_id,
+              restricted: !!g.restricted, actions: actions};
+    });
+    card.style.display = "";
+    graphMatrix.forEach((g) => {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.textContent = g.name + (g.restricted ? " (restricted)" : "");
+      tr.appendChild(td);
+      ["read", "write", "delete"].forEach((a) => {
+        const cell = document.createElement("td");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.setAttribute("data-graph", g.graph_id);
+        cb.setAttribute("data-action", a);
+        cb.setAttribute("aria-label", a + " " + g.name);
+        cb.checked = !!g.actions[a];
+        cb.disabled = g.restricted;
+        cb.onchange = () => {
+          g.actions[a] = cb.checked;
+          if (a === "write") {
+            const del = tr.querySelector('input[data-action="delete"]');
+            g.actions.delete = cb.checked;
+            if (del) del.checked = cb.checked;
+          }
+          updateSummary();
+          refreshArm();
+        };
+        cell.appendChild(cb);
+        tr.appendChild(cell);
+      });
+      const shareCell = document.createElement("td");
+      const sel = document.createElement("select");
+      sel.setAttribute("data-graph", g.graph_id);
+      sel.setAttribute("data-action", "share");
+      sel.setAttribute("aria-label", "Share " + g.name);
+      [["", "Off"], ["share_internal", "Internal"], ["share_external", "External"]]
+        .forEach(([val, label]) => {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = label;
+          sel.appendChild(opt);
+        });
+      sel.value = g.actions.share_internal ? "share_internal"
+        : (g.actions.share_external ? "share_external" : "");
+      sel.disabled = g.restricted;
+      sel.onchange = () => {
+        g.actions.share_internal = sel.value === "share_internal";
+        g.actions.share_external = sel.value === "share_external";
+        updateSummary();
+        refreshArm();
+      };
+      shareCell.appendChild(sel);
+      tr.appendChild(shareCell);
+      tbody.appendChild(tr);
+    });
+    updateSummary();
+  }
+  function selectedScopeTokens() {
+    const tokens = new Set();
+    (graphMatrix || []).forEach((g) => {
+      if (g.actions.read) tokens.add("mcp:read");
+      if (g.actions.write) tokens.add("mcp:write");
+      if (g.actions.delete) tokens.add("mcp:delete");
+      if (g.actions.share_internal) tokens.add("mcp:share_internal");
+      if (g.actions.share_external) tokens.add("mcp:share_external");
+    });
+    const order = ["mcp:read", "mcp:write", "mcp:delete",
+                   "mcp:share_internal", "mcp:share_external"];
+    const parts = order.filter((t) => tokens.has(t));
+    const raw = String(PARAMS.scope || "").split(/\s+/).filter(Boolean);
+    if (raw.indexOf("offline_access") !== -1) parts.push("offline_access");
+    return parts.join(" ");
+  }
+  function matrixPayload() {
+    if (!graphMatrix) return null;
+    const graphs = {};
+    graphMatrix.forEach((g) => {
+      const acts = ["read", "write", "delete",
+                    "share_internal", "share_external"]
+        .filter((a) => g.actions[a]);
+      if (acts.length) graphs[g.graph_id] = acts;
+    });
+    return {mode: "selected", graphs: graphs};
   }
 
   function showError(msg) {
@@ -2530,6 +2864,8 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
     // must keep the pick its retry will re-post (see the consent handler).
     orgResource = null;
     orgReady = false;
+    membershipsByResource = {};
+    applyGraphs(null);
     refreshArm();
     orgLine.style.display = "";
     orgSelect.classList.remove("on");
@@ -2578,6 +2914,7 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
         opt.value = m.resource;
         opt.textContent = (m.org_name || m.org_id) + " (" + m.org_id + ")";
         orgSelect.appendChild(opt);
+        membershipsByResource[m.resource] = m;
       });
       orgSelect.classList.add("on");
       byId("resource-line").textContent =
@@ -2591,6 +2928,7 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
       byId("resource-line").textContent = PARAMS.resource || "default (sole org)";
       orgLine.textContent = (preview.org_name || preview.org_id) +
           " (" + preview.org_id + ")";
+      applyGraphs(preview.graphs);
       orgReady = true;          // sole active team — auto-bound, nothing to pick
       refreshArm();
       return;
@@ -2601,7 +2939,16 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
   byId("org-select").onchange = (ev) => {
     orgResource = ev.target.value;
     orgReady = !!orgResource;
+    const picked = membershipsByResource[orgResource];
+    applyGraphs(picked ? picked.graphs : null);
     refreshArm();               // never more than the two halves allow
+  };
+  byId("customize-toggle").onclick = () => {
+    const m = byId("graph-matrix");
+    const on = m.style.display === "none";
+    m.style.display = on ? "block" : "none";
+    byId("customize-toggle").textContent = on
+      ? "Hide graph permissions \u25be" : "Customize graphs \u25b8";
   };
 
   // ── step 1: ask the session origin for the bound assertion ────────────────
@@ -2681,7 +3028,7 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: JSON.stringify(Object.assign({
           consent_token: consentToken,
           client_id: PARAMS.client_id,
           redirect_uri: PARAMS.redirect_uri,
@@ -2689,11 +3036,13 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
           code_challenge: PARAMS.code_challenge,
           code_challenge_method: PARAMS.code_challenge_method || "S256",
           state: PARAMS.state,
-          scope: PARAMS.scope,
           // the picker's selection wins over the client-declared indicator, and
           // an untouched chooser cannot get here (Authorize is disabled)
           resource: orgResource || PARAMS.resource || null,
-        }),
+        }, graphMatrix ? {
+          scope: selectedScopeTokens(),
+          graph_scope: matrixPayload(),
+        } : { scope: PARAMS.scope })),
       });
     } catch (e) {
       spinner(false);

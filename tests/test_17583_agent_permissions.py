@@ -1,0 +1,811 @@
+"""Perm-W3 (#17583) — User ∩ Agent enforcement, OAuth consent matrix parity,
+multi-org agent isolation, and Connected Agents self-service."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import secrets
+import tempfile
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi import HTTPException
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from starlette.testclient import TestClient
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
+
+from tests._http_fixtures import (
+    patched_tortoise_sdk,
+    quiesce_testclient_background_work,
+)
+from tests._verdict import verdict_client
+from tests.fake_control_plane import FakeControlPlane
+from tortoise import agent_permissions as ap
+from tortoise import hosted_api as ha
+from tortoise import mcp_auth as ma
+from tortoise import oauth
+
+ORG_A = "org-17583-a"
+ORG_B = "org-17583-b"
+OWNER_A = "9f2c1a40-0000-4a00-8000-000000175831"
+ADMIN_A = "9f2c1a40-0000-4a00-8000-000000175832"
+MEMBER_A = "9f2c1a40-0000-4a00-8000-000000175833"
+OWNER_B = "9f2c1a40-0000-4a00-8000-000000175834"
+
+GA_DEFAULT = "g_17583adefault001"
+GA_CUSTOM = "g_17583acustom0002"
+GB_DEFAULT = "g_17583bdefault001"
+CLIENT_ID = "client-17583"
+REDIRECT = "http://127.0.0.1:8765/callback"
+TEST_BASE = "http://testserver"
+
+
+def _future(hours: int = 1) -> str:
+    return (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+
+
+def _pkce() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def _seed_cp() -> FakeControlPlane:
+    cp = FakeControlPlane({
+        "organizations": [
+            {"id": ORG_A, "name": "Org A", "tier": "team",
+             "graph_name": f"org_{ORG_A}", "max_users": 10,
+             "max_graphs": 5, "max_points": 10000, "graph_size_cap": 10000,
+             "suspended_at": None, "flagged_at": None,
+             "dashboard_key_login": True},
+            {"id": ORG_B, "name": "Org B", "tier": "team",
+             "graph_name": f"org_{ORG_B}", "max_users": 10,
+             "max_graphs": 5, "max_points": 10000, "graph_size_cap": 10000,
+             "suspended_at": None, "flagged_at": None,
+             "dashboard_key_login": True},
+        ],
+        "graphs": [
+            {"id": GA_DEFAULT, "org_id": ORG_A, "name": "default",
+             "kind": "default", "status": "active",
+             "namespace": f"org_{ORG_A}"},
+            {"id": GA_CUSTOM, "org_id": ORG_A, "name": "work",
+             "kind": "custom", "status": "active",
+             "namespace": f"org_{ORG_A}_{GA_CUSTOM}"},
+            {"id": GB_DEFAULT, "org_id": ORG_B, "name": "default",
+             "kind": "default", "status": "active",
+             "namespace": f"org_{ORG_B}"},
+        ],
+        "org_memberships": [
+            {"id": "m-owner-a", "org_id": ORG_A, "user_id": OWNER_A,
+             "role": "owner", "status": "active"},
+            {"id": "m-admin-a", "org_id": ORG_A, "user_id": ADMIN_A,
+             "role": "admin", "status": "active"},
+            {"id": "m-member-a", "org_id": ORG_A, "user_id": MEMBER_A,
+             "role": "member", "status": "active"},
+            {"id": "m-owner-b", "org_id": ORG_B, "user_id": OWNER_B,
+             "role": "owner", "status": "active"},
+        ],
+        "api_keys": [],
+        "oauth_clients": [{
+            "id": CLIENT_ID, "client_name": "Test Agent Client",
+            "redirect_uris": [REDIRECT],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "scope": "mcp",
+        }],
+        "oauth_access_tokens": [],
+        "oauth_refresh_tokens": [],
+        "agent_grants": [],
+        "org_permission_settings": [],
+        "org_permission_grants": [],
+    })
+    return cp
+
+
+def _seed_oauth_token(cp: FakeControlPlane, *, user_id: str, token: str,
+                      scope: str = "mcp", org_id: str = ORG_A,
+                      client_id: str = CLIENT_ID,
+                      last_used_at: str | None = None) -> None:
+    cp.tables["oauth_access_tokens"].append({
+        "id": f"at-{secrets.token_hex(4)}",
+        "token_hash": oauth._sha256(token),
+        "client_id": client_id,
+        "user_id": user_id,
+        "org_id": org_id,
+        "scope": scope,
+        "expires_at": _future(1),
+        "revoked_at": None,
+        "created_at": datetime.now(UTC).isoformat(),
+        "last_used_at": last_used_at,
+    })
+    cp.tables["oauth_refresh_tokens"].append({
+        "id": f"rt-{secrets.token_hex(4)}",
+        "token_hash": oauth._sha256(token + "_refresh"),
+        "client_id": client_id,
+        "user_id": user_id,
+        "org_id": org_id,
+        "scope": scope,
+        "expires_at": _future(24),
+        "revoked_at": None,
+        "created_at": datetime.now(UTC).isoformat(),
+    })
+
+
+def _seed_grant(cp: FakeControlPlane, *, kind: str, org_id: str,
+                user_id: str, capabilities: list[str],
+                graph_scope: dict | None = None, status: str = "active",
+                client_id: str | None = None, key_id: str | None = None,
+                agent_id: str | None = None, label: str = "seeded") -> str:
+    credential_id = client_id if kind == "oauth" else (key_id or "")
+    aid = agent_id or ap.agent_id_for(
+        kind=kind, org_id=org_id, user_id=user_id, credential_id=credential_id)
+    ap.upsert_agent_grant(
+        cp, agent_id=aid, org_id=org_id, user_id=user_id,
+        credential_kind=kind, client_id=client_id, key_id=key_id,
+        capabilities=capabilities,
+        graph_scope=graph_scope or {"mode": "all"},
+        label=label, status=status)
+    return aid
+
+
+def _seed_key(cp: FakeControlPlane, *, key_id: str, plaintext: str,
+              owner_user_id: str | None, org_id: str = ORG_A,
+              scopes: list[str] | None = None, name: str = "agent key",
+              delegation_depth: int | None = None,
+              created_via: str = "dashboard",
+              last_used_at: str | None = None,
+              graph_id: str | None = None) -> None:
+    from tortoise.auth import lookup_hash
+    cp.tables["api_keys"] = [r for r in cp.tables["api_keys"]
+                            if r.get("id") != key_id]
+    cp.tables["api_keys"].append({
+        "id": key_id,
+        "org_id": org_id,
+        "lookup_hash": lookup_hash(plaintext),
+        "key_prefix": plaintext[:10],
+        "name": name,
+        "created_via": created_via,
+        "created_by": owner_user_id or "api",
+        "owner_user_id": owner_user_id,
+        "enabled": True,
+        "revoked_at": None,
+        "expires_at": None,
+        "graph_id": graph_id,
+        "scopes": scopes or [],
+        "delegation_depth": delegation_depth,
+        "created_by_key_id": None,
+        "read_scope_mode": "legacy",
+        "read_graph_ids": [],
+        "last_used_at": last_used_at,
+        "created_at": datetime.now(UTC).isoformat(),
+    })
+
+
+def _build_mcp_app():
+    from tortoise.mcp_server import create_http_app
+    mcp_app = create_http_app(allowed_origins=[])
+
+    @asynccontextmanager
+    async def _lifespan(parent_app):
+        async with mcp_app.lifespan(mcp_app):
+            yield
+
+    parent = Starlette(lifespan=_lifespan, routes=[Mount("/mcp", app=mcp_app)])
+    return TestClient(parent)
+
+
+def _mcp_headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+
+
+@pytest.fixture
+def env(monkeypatch):
+    import tortoise.abuse as abuse_mod
+    import tortoise.supabase_control as sc
+
+    quiesce_testclient_background_work(monkeypatch)
+    monkeypatch.setenv("TORTOISE_PEPPER", "test-pepper-17583")
+    monkeypatch.setenv("RATE_LIMIT_DISABLED", "1")
+    monkeypatch.setenv("ABUSE_DISABLED", "1")
+    monkeypatch.setenv("TORTOISE_TEST_CARVE_OUT", "1")
+    monkeypatch.setattr(abuse_mod, "abuse_disabled", lambda: True)
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+
+    cp = _seed_cp()
+    monkeypatch.setattr(sc, "get_control_plane", lambda: cp)
+    monkeypatch.setattr(ha, "_oauth_control_plane", lambda: (cp, True))
+
+    session = {"user_id": ADMIN_A, "email": "admin@example.com"}
+
+    async def _verify_session(request):
+        return dict(session)
+
+    monkeypatch.setattr(ha, "verify_session_jwt", _verify_session)
+
+    async def _fake_user():
+        return dict(session)
+
+    ha.app.dependency_overrides[ha.get_current_user] = _fake_user
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = os.path.join(tmpdir, "agents.db")
+        with patched_tortoise_sdk(db_path), verdict_client(ha.app) as api_tc:
+            mcp_tc = _build_mcp_app()
+            try:
+                with mcp_tc:
+                    yield api_tc, mcp_tc, cp, session
+            finally:
+                ha.app.dependency_overrides.pop(ha.get_current_user, None)
+                ma.set_auth_revocation_epoch_reader(None)
+
+
+# ── Pure policy ────────────────────────────────────────────────────────────
+
+def test_scope_vocabulary_and_defaults():
+    assert ap.actions_from_oauth_scope("mcp") == {"read", "write", "delete"}
+    assert ap.actions_from_oauth_scope("mcp:read") == {"read"}
+    assert ap.actions_from_oauth_scope("mcp:write") == {"read", "write"}
+    assert ap.actions_from_oauth_scope("mcp:read mcp:write") == {"read", "write"}
+    assert ap.actions_from_oauth_scope(
+        "mcp:read mcp:write mcp:delete") == {"read", "write", "delete"}
+    assert ap.actions_from_oauth_scope("mcp:share_external") == {
+        "share_external"}
+    assert ap.actions_from_oauth_scope("unknown:scope") == frozenset()
+    assert ap.actions_from_oauth_scope("") == frozenset()
+    assert ap.oauth_scope_for_actions(["read", "write", "delete"]) == (
+        "mcp:read mcp:write mcp:delete")
+    assert "offline_access" in ap.oauth_scope_for_actions(
+        ["read"], keep_offline=True)
+
+
+def test_consent_matrix_defaults_delete_on_share_off():
+    normal = ap.default_consent_actions()
+    assert normal == {"read": True, "write": True, "delete": True,
+                      "share_internal": False, "share_external": False}
+    restricted = ap.default_consent_actions(restricted=True)
+    assert not any(restricted.values())
+
+
+def test_role_capabilities_and_user_agent_intersection():
+    admin = ap.user_actions_for_role("admin")
+    assert {"read", "write", "delete", "share_internal",
+            "share_external"} <= admin
+    member = ap.user_actions_for_role("member")
+    assert "share_external" not in member and "write" in member
+    assert ap.user_actions_for_role("viewer") == {"read"}
+    assert ap.user_actions_for_role("bogus") == frozenset()
+    # Agent ceiling caps an admin user.
+    assert ap.intersect_actions(admin, {"read"}) == {"read"}
+    # Downgrade to viewer strips write/delete from a write-capable agent.
+    assert ap.intersect_actions({"read"}, {"read", "write", "delete"}) == {
+        "read"}
+    # Unknown actions fail closed.
+    with pytest.raises(ValueError):
+        ap.normalize_actions(["read", "root"])
+
+
+def test_graph_scope_matrix_and_multi_graph_write_policy():
+    scope = ap.normalize_graph_scope({
+        "mode": "selected",
+        "graphs": {GA_CUSTOM: ["read", "write"], GA_DEFAULT: ["read"]},
+    })
+    assert scope["graphs"][GA_CUSTOM] == ["read", "write"]
+    eff = ap.effective_graph_scope(scope, None, effective_actions={
+        "read", "write", "delete"})
+    assert eff["mode"] == "selected"
+    assert ap.graph_scope_allows(eff, {"read", "write"}, "write", GA_CUSTOM)
+    assert not ap.graph_scope_allows(eff, {"read", "write"}, "write",
+                                     GA_DEFAULT)
+    assert not ap.graph_scope_allows(eff, {"read"}, "write", GA_CUSTOM)
+    with pytest.raises(ValueError):
+        ap.normalize_graph_scope({"mode": "selected", "graphs": {"default": ["read"]}})
+    with pytest.raises(ValueError):
+        ap.normalize_graph_scope({"mode": "weird"})
+
+    from tortoise.key_permissions import (
+        can_read_graph,
+        can_write_graph,
+        normalize_credential_policy,
+    )
+    org = {
+        "key_id": "k1", "legacy_full_access": False,
+        "scopes": ["graphs:read", "graphs:write"], "graph_id": None,
+        **ap.graph_scope_policy_fields(scope),
+    }
+    policy = normalize_credential_policy(org)
+    assert policy.write_mode == "selected"
+    assert policy.write_graph_ids == frozenset({GA_CUSTOM})
+    assert can_write_graph(policy, GA_CUSTOM)
+    assert not can_write_graph(policy, GA_DEFAULT)
+    assert can_read_graph(policy, GA_DEFAULT)
+
+
+# ── OAuth agent ceiling / downgrade ────────────────────────────────────────
+
+def test_oauth_agent_ceiling_caps_admin_and_downgrade_is_live(env):
+    _, _, cp, _ = env
+    token = "oat_agent_" + "a" * 40
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=token, scope="mcp")
+    grant_id = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+        capabilities=["read", "write", "delete"],
+        graph_scope={"mode": "selected", "graphs": {
+            GA_CUSTOM: ["read", "write", "delete"]}},
+        client_id=CLIENT_ID)
+
+    org = oauth.resolve_oauth_access_token(cp, token)
+    assert org is not None
+    assert org["agent_scoped"] is True
+    assert org["agent_id"] == grant_id
+    assert org["acting_for_user_id"] == ADMIN_A
+    assert set(org["agent_capabilities"]) == {"read", "write", "delete"}
+    assert org["legacy_full_access"] is False
+    # Graph matrix excludes the default graph.
+    ha._require_action(org, "read", "t", graph_id=GA_CUSTOM)
+    with pytest.raises(HTTPException) as exc:
+        ha._require_action(org, "read", "t", graph_id=GA_DEFAULT)
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:write", "t")
+    assert exc.value.status_code == 403  # default target not writable
+
+    # Agent ceiling caps an admin user: narrow the grant to read-only.
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                capabilities=["read"], graph_scope={"mode": "all"},
+                client_id=CLIENT_ID, agent_id=grant_id)
+    org = oauth.resolve_oauth_access_token(cp, token)
+    assert org["agent_capabilities"] == ["read"]
+    ha._require_scope(org, "graphs:read", "t")
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:write", "t")
+    assert exc.value.status_code == 403
+    # Share columns are OFF by default for agents — even an admin user's token
+    # cannot share unless the agent ceiling explicitly granted it.
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:share_internal", "t")
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:share_external", "t")
+    assert exc.value.status_code == 403
+
+    # Restore write, then downgrade the human to viewer: next request shrinks.
+    _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                capabilities=["read", "write", "delete"],
+                graph_scope={"mode": "all"}, client_id=CLIENT_ID,
+                agent_id=grant_id)
+    org = oauth.resolve_oauth_access_token(cp, token)
+    ha._require_scope(org, "graphs:write", "t")
+    mem = next(m for m in cp.tables["org_memberships"]
+               if m["user_id"] == ADMIN_A and m["org_id"] == ORG_A)
+    mem["role"] = "viewer"
+    org = oauth.resolve_oauth_access_token(cp, token)
+    assert org["agent_capabilities"] == ["read"]
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:write", "t")
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:delete_content", "t")
+    assert exc.value.status_code == 403
+
+    # Removing the human from the org fails closed (token rejected).
+    mem["status"] = "removed"
+    assert oauth.resolve_oauth_access_token(cp, token) is None
+
+
+# ── User-owned API key ceiling / downgrade ─────────────────────────────────
+
+def test_user_owned_api_key_intersection_and_live_downgrade(env):
+    _, _, cp, _ = env
+    from tortoise.supabase_control import resolve_api_key
+    token = "tt_16583agentkey" + "b" * 30
+    _seed_key(cp, key_id="key-agent", plaintext=token,
+              owner_user_id=ADMIN_A, scopes=["graphs:read"])
+    org = resolve_api_key(cp, token)
+    assert org is not None and org["agent_scoped"] is True
+    assert org["acting_for_user_id"] == ADMIN_A
+    assert org["agent_capabilities"] == ["read"]
+    ha._require_scope(org, "graphs:read", "t")
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:write", "t")
+    assert exc.value.status_code == 403
+
+    # A write-scoped key is capped by a user downgraded to viewer.
+    _seed_key(cp, key_id="key-agent", plaintext=token,
+              owner_user_id=ADMIN_A, scopes=["graphs:write"])
+    org = resolve_api_key(cp, token)
+    assert {"read", "write", "delete"} <= set(org["agent_capabilities"])
+    ha._require_scope(org, "graphs:write", "t")
+    mem = next(m for m in cp.tables["org_memberships"]
+               if m["user_id"] == ADMIN_A and m["org_id"] == ORG_A)
+    mem["role"] = "viewer"
+    org = resolve_api_key(cp, token)
+    assert org["agent_capabilities"] == ["read"]
+    assert org["legacy_full_access"] is False
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:write", "t")
+    assert exc.value.status_code == 403
+    mem["status"] = "removed"
+    assert resolve_api_key(cp, token) is None
+
+
+def test_user_losing_graph_access_narrows_connected_agent(env):
+    _, _, cp, _ = env
+    from tortoise.supabase_control import resolve_api_key
+    token = "tt_16583graphkey" + "c" * 30
+    _seed_key(cp, key_id="key-graph", plaintext=token,
+              owner_user_id=ADMIN_A, scopes=["graphs:read", "graphs:write"])
+    _seed_grant(cp, kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+                key_id="key-graph", capabilities=["read", "write"],
+                graph_scope={"mode": "selected", "graphs": {
+                    GA_CUSTOM: ["read", "write"], GA_DEFAULT: ["read"]}})
+    cp.tables["org_permission_settings"].append({
+        "org_id": ORG_A, "enabled": True, "mode": "enforce",
+    })
+    grant = {"grant_id": "g-1", "org_id": ORG_A, "principal_id": ADMIN_A,
+             "principal_type": "user", "scope_id": GA_CUSTOM,
+             "grant_kind": "steward", "status": "active",
+             "expires_at": None}
+    cp.tables["org_permission_grants"].append(grant)
+
+    org = resolve_api_key(cp, token)
+    assert org is not None
+    assert org["agent_graph_scope"] == {
+        "mode": "selected", "graphs": {GA_CUSTOM: ["read", "write"]}}
+    ha._require_action(org, "read", "t", graph_id=GA_CUSTOM)
+    with pytest.raises(HTTPException) as exc:
+        ha._require_action(org, "read", "t", graph_id=GA_DEFAULT)
+    assert exc.value.status_code == 403
+
+    # Losing access to the only granted graph empties the matrix immediately.
+    grant["status"] = "revoked"
+    org = resolve_api_key(cp, token)
+    assert org["agent_graph_scope"] == {"mode": "selected", "graphs": {}}
+    with pytest.raises(HTTPException) as exc:
+        ha._require_action(org, "read", "t", graph_id=GA_CUSTOM)
+    assert exc.value.status_code == 403
+
+
+# ── OAuth 2.1 consent matrix ───────────────────────────────────────────────
+
+def test_consent_preview_and_grant_validation(env):
+    _, _, cp, _ = env
+    preview = oauth.consent_preview(cp, ADMIN_A, TEST_BASE, None)
+    assert preview["org_id"] == ORG_A
+    assert preview["permission_defaults"]["delete"] is True
+    assert preview["permission_defaults"]["share_internal"] is False
+    assert preview["permission_defaults"]["share_external"] is False
+    graphs = {g["graph_id"]: g for g in preview["graphs"]}
+    assert set(graphs) == {GA_DEFAULT, GA_CUSTOM}
+    assert graphs[GA_CUSTOM]["default_actions"] == {
+        "read": True, "write": True, "delete": True,
+        "share_internal": False, "share_external": False}
+
+    # Restricted graphs default to all columns unchecked.
+    for row in cp.tables["graphs"]:
+        if row["id"] == GA_CUSTOM:
+            row["restricted"] = True
+    preview = oauth.consent_preview(cp, ADMIN_A, TEST_BASE, None)
+    restricted = next(g for g in preview["graphs"]
+                      if g["graph_id"] == GA_CUSTOM)
+    assert not any(restricted["default_actions"].values())
+    for row in cp.tables["graphs"]:
+        if row["id"] == GA_CUSTOM:
+            row["restricted"] = False
+
+    # Granular scope + per-graph matrix persists the grant and canonical scope.
+    _, challenge = _pkce()
+    code, _ = oauth.issue_auth_code(
+        cp, client_id=CLIENT_ID, user_id=ADMIN_A, base=TEST_BASE,
+        redirect_uri=REDIRECT, code_challenge=challenge, state="st",
+        scope="mcp:read mcp:write mcp:delete", resource=None,
+        graph_scope={"mode": "selected", "graphs": {
+            GA_CUSTOM: ["read", "write", "delete"], GA_DEFAULT: ["read"]}})
+    grant = ap.get_agent_grant(
+        cp, org_id=ORG_A, user_id=ADMIN_A, credential_kind="oauth",
+        client_id=CLIENT_ID)
+    assert grant is not None
+    assert sorted(grant["capabilities"]) == ["delete", "read", "write"]
+    assert grant["graph_scope"]["graphs"][GA_DEFAULT] == ["read"]
+    code_row = next(r for r in cp.tables["oauth_codes"]
+                    if r.get("code_hash") == oauth._sha256(code))
+    assert code_row["scope"] == "mcp:read mcp:write mcp:delete"
+
+    # Delete column checked without mcp:delete in scope is refused fail-closed.
+    with pytest.raises(oauth.OAuthError) as exc:
+        oauth.issue_auth_code(
+            cp, client_id=CLIENT_ID, user_id=ADMIN_A, base=TEST_BASE,
+            redirect_uri=REDIRECT, code_challenge=challenge, state="st",
+            scope="mcp:read mcp:write", resource=None,
+            graph_scope={"mode": "selected", "graphs": {
+                GA_CUSTOM: ["read", "write", "delete"]}})
+    assert exc.value.error == "invalid_scope"
+
+    # Share beyond the human's role is refused (member lacks share_external).
+    with pytest.raises(oauth.OAuthError) as exc:
+        oauth.issue_auth_code(
+            cp, client_id=CLIENT_ID, user_id=MEMBER_A, base=TEST_BASE,
+            redirect_uri=REDIRECT, code_challenge=challenge, state="st",
+            scope="mcp:read mcp:share_external", resource=None,
+            graph_scope={"mode": "selected", "graphs": {
+                GA_DEFAULT: ["read", "share_external"]}})
+    assert exc.value.status == 403
+
+    # Legacy scope keeps byte-identical code scope and creates no grant row.
+    cp.tables["agent_grants"].clear()
+    legacy_code, _ = oauth.issue_auth_code(
+        cp, client_id=CLIENT_ID, user_id=ADMIN_A, base=TEST_BASE,
+        redirect_uri=REDIRECT, code_challenge=challenge, state="st",
+        scope="mcp", resource=None)
+    legacy_row = next(r for r in cp.tables["oauth_codes"]
+                      if r.get("code_hash") == oauth._sha256(legacy_code))
+    assert legacy_row["scope"] == "mcp"
+    assert not cp.tables["agent_grants"]
+
+
+def test_end_to_end_consent_exchange_and_mcp_action_gates(env):
+    api_tc, mcp_tc, cp, _ = env
+    verifier, challenge = _pkce()
+    res = api_tc.post("/oauth/consent", json={
+        "client_id": CLIENT_ID,
+        "redirect_uri": REDIRECT,
+        "response_type": "code",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": "st-e2e",
+        "scope": "mcp:read mcp:write",
+        "graph_scope": {"mode": "selected", "graphs": {
+            GA_DEFAULT: ["read", "write"]}},
+    }, headers={"Authorization": "Bearer fake-session"})
+    assert res.status_code == 200, res.text
+    code = res.json()["code"]
+    tok = api_tc.post("/oauth/token", data={
+        "grant_type": "authorization_code", "code": code,
+        "redirect_uri": REDIRECT, "client_id": CLIENT_ID,
+        "code_verifier": verifier,
+    })
+    assert tok.status_code == 200, tok.text
+    access = tok.json()["access_token"]
+    org = oauth.resolve_oauth_access_token(cp, access)
+    assert org is not None
+    assert org["agent_capabilities"] == ["read", "write"]
+    ha._require_scope(org, "graphs:write", "t")
+    ha._require_scope(org, "graphs:read", "t")
+    with pytest.raises(HTTPException) as exc:
+        ha._require_scope(org, "graphs:delete_content", "t")
+    assert exc.value.status_code == 403
+
+    mcp_tc.headers.update(_mcp_headers(access))
+    # Write tool is allowed (read+write consented).
+    rr = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "tortoise_create_point", "arguments": {
+            "kind": "statement",
+            "content": "agent write allowed " + secrets.token_hex(4)}},
+    })
+    body = rr.text
+    assert rr.status_code == 200
+    assert "lacks the" not in body and '"isError": true' not in body, body
+    # Destructive tool is refused (Delete column was NOT granted).
+    rr2 = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "tortoise_delete_point",
+                   "arguments": {"id": "pt_does_not_exist"}},
+    })
+    assert rr2.status_code == 200 or rr2.status_code in (400, 403)
+    assert "delete" in rr2.text.lower() and (
+        "capability" in rr2.text.lower()
+        or "lacks" in rr2.text.lower()), rr2.text
+
+
+# ── Multi-org isolation ────────────────────────────────────────────────────
+
+def test_multi_org_isolation_token_and_graph_refusal(env):
+    api_tc, _, cp, _ = env
+    token = "oat_orgA_" + "d" * 40
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=token, scope="mcp",
+                      org_id=ORG_A)
+    org = oauth.resolve_oauth_access_token(cp, token)
+    assert org["org_id"] == ORG_A
+    # The org-A credential can never resolve an org-B graph row.
+    rows_a = [{"graph_id": "default", "stable_id": GA_DEFAULT,
+               "kind": "default", "namespace": f"org_{ORG_A}"}]
+    with pytest.raises(ma.GraphTargetError) as exc:
+        ma.resolve_graph_target(ORG_A, GB_DEFAULT, rows=rows_a)
+    # The refusal repeats only the caller's own argument; it never confirms
+    # another workspace's graph and names no org-B row.
+    assert "reachable from this workspace" in str(exc.value)
+    assert "Org B" not in str(exc.value) and ORG_B not in str(exc.value)
+    # Cross-org REST graph path is refused fail-closed (404, no data leak).
+    key = "tt_16583orgkey" + "e" * 32
+    _seed_key(cp, key_id="key-org-a", plaintext=key, owner_user_id=ADMIN_A,
+              scopes=["graphs:read"])
+    r = api_tc.get(
+        f"/v1/graphs/{GB_DEFAULT}/packs?org_id={ORG_A}",
+        headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 404, r.text
+    assert GB_DEFAULT not in r.text
+    r2 = api_tc.get(
+        f"/v1/graphs/{GA_DEFAULT}/packs?org_id={ORG_B}",
+        headers={"Authorization": f"Bearer {key}"})
+    assert r2.status_code == 404, r2.text
+
+
+# ── Connected Agents self-service + REST delete gate ───────────────────────
+
+def test_connected_agents_crud_revocation_and_live_patch(env):
+    api_tc, mcp_tc, cp, _ = env
+    oauth_token = "oat_me_" + "f" * 44
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=oauth_token, scope="mcp",
+                      last_used_at="2026-12-27T10:00:00+00:00")
+    oauth_agent_id = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+        capabilities=["read", "write", "delete"],
+        graph_scope={"mode": "selected", "graphs": {
+            GA_DEFAULT: ["read", "write", "delete"]}},
+        client_id=CLIENT_ID)
+    key_plain = "tt_16583meAgentKey" + "1" * 24
+    _seed_key(cp, key_id="key-me", plaintext=key_plain,
+              owner_user_id=ADMIN_A, name="Laptop agent",
+              scopes=["graphs:read", "graphs:write"],
+              last_used_at="2026-12-27T11:00:00+00:00")
+    # Write granted, Delete explicitly off (the column is configurable).
+    _seed_grant(cp, kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+                key_id="key-me", capabilities=["read", "write"],
+                graph_scope={"mode": "all"}, label="Laptop agent")
+
+    res = api_tc.get("/v1/me/agents")
+    assert res.status_code == 200, res.text
+    agents = res.json()["agents"]
+    assert {a["kind"] for a in agents} == {"oauth", "api_key"}
+    oauth_entry = next(a for a in agents if a["kind"] == "oauth")
+    key_entry = next(a for a in agents if a["kind"] == "api_key")
+    assert oauth_entry["agent_id"] == oauth_agent_id
+    assert oauth_entry["org_name"] == "Org A"
+    assert oauth_entry["last_used_at"].startswith("2026-12-27T10:00")
+    assert "delete" in oauth_entry["capabilities"]
+    assert key_entry["last_used_at"].startswith("2026-12-27T11:00")
+    assert key_entry["label"] == "Laptop agent"
+    key_agent_id = key_entry["agent_id"]
+
+    # REST delete action gate: a read/write key (no delete) gets 403.
+    del_res = api_tc.delete(
+        "/v1/sessions/whatever",
+        headers={"Authorization": f"Bearer {key_plain}"})
+    assert del_res.status_code == 403, del_res.text
+
+    # PATCH narrows the OAuth agent to read-only, live on the next MCP call.
+    mcp_tc.headers.update(_mcp_headers(oauth_token))
+    before = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "tortoise_create_point", "arguments": {
+            "kind": "statement",
+            "content": "before narrow " + secrets.token_hex(4)}},
+    })
+    assert before.status_code == 200 and "capability" not in before.text.lower(), before.text
+
+    patched = api_tc.patch(f"/v1/me/agents/{oauth_agent_id}",
+                           json={"capabilities": ["read"]})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["agent"]["capabilities"] == ["read"]
+    grant = ap.get_agent_grant(
+        cp, org_id=ORG_A, user_id=ADMIN_A, credential_kind="oauth",
+        client_id=CLIENT_ID)
+    assert grant["capabilities"] == ["read"]
+    token_row = next(r for r in cp.tables["oauth_access_tokens"]
+                     if r.get("id") and r["client_id"] == CLIENT_ID)
+    assert token_row["scope"] == "mcp:read"
+    org = oauth.resolve_oauth_access_token(cp, oauth_token)
+    assert org["agent_capabilities"] == ["read"]
+
+    after = mcp_tc.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "tortoise_create_point", "arguments": {
+            "kind": "statement",
+            "content": "after narrow " + secrets.token_hex(4)}},
+    })
+    assert "capability" in after.text.lower() or "lacks" in after.text.lower(), after.text
+
+    # PATCH on the API-key agent narrows it live too.
+    patched_key = api_tc.patch(f"/v1/me/agents/{key_agent_id}",
+                               json={"capabilities": ["read"]})
+    assert patched_key.status_code == 200, patched_key.text
+    krow = next(r for r in cp.tables["api_keys"] if r["id"] == "key-me")
+    assert krow["scopes"] == ["graphs:read"]
+    r = api_tc.get("/v1/team", headers={"Authorization": f"Bearer {key_plain}"})
+    assert r.status_code in (200, 403)
+    # Escalation beyond the user's current rights is refused (share_external
+    # is not a member capability).
+    from tortoise.supabase_control import resolve_api_key
+    assert resolve_api_key(cp, key_plain)["agent_capabilities"] == ["read"]
+
+    # A member cannot manage another user's agent (ownership isolation).
+    member_token = "tt_16583memberkey" + "2" * 20
+    _seed_key(cp, key_id="key-member", plaintext=member_token,
+              owner_user_id=MEMBER_A, scopes=["graphs:read"])
+    member_agent = ap.find_connected_agent(cp, MEMBER_A,
+                                           ap.agent_id_for(
+                                               kind="api_key", org_id=ORG_A,
+                                               user_id=MEMBER_A,
+                                               credential_id="key-member"))
+    assert member_agent is not None
+    # Switch the session identity to the member for the next requests.
+    session = ha.app.dependency_overrides[ha.get_current_user]
+
+    async def _as_member():
+        return {"user_id": MEMBER_A, "email": "member@example.com"}
+
+    async def _verify_member(request):
+        return {"user_id": MEMBER_A, "email": "member@example.com"}
+
+    ha.app.dependency_overrides[ha.get_current_user] = _as_member
+    import tortoise.hosted_api as _ha
+    old_verify = _ha.verify_session_jwt
+    _ha.verify_session_jwt = _verify_member
+    try:
+        # Member's own agent: escalation to share_external → 403.
+        esc = api_tc.patch(
+            f"/v1/me/agents/{member_agent['agent_id']}",
+            json={"capabilities": ["read", "share_external"]})
+        assert esc.status_code == 403, esc.text
+        # Unknown graph → 400.
+        badg = api_tc.patch(
+            f"/v1/me/agents/{member_agent['agent_id']}",
+            json={"graph_scope": {"mode": "selected",
+                                  "graphs": {"g_nope": ["read"]}}})
+        assert badg.status_code == 400, badg.text
+        # Member cannot patch the admin's agent → 404 (no existence oracle).
+        other = api_tc.patch(f"/v1/me/agents/{oauth_agent_id}",
+                             json={"capabilities": ["read"]})
+        assert other.status_code == 404
+        # Pause takes effect live (read denied while paused), resume restores.
+        pause = api_tc.patch(
+            f"/v1/me/agents/{member_agent['agent_id']}",
+            json={"status": "paused"})
+        assert pause.status_code == 200, pause.text
+        from tortoise.supabase_control import resolve_api_key as _res
+        paused_org = _res(cp, member_token)
+        assert paused_org["agent_capabilities"] == []
+        with pytest.raises(HTTPException):
+            ha._require_scope(paused_org, "graphs:read", "t")
+        resume = api_tc.patch(
+            f"/v1/me/agents/{member_agent['agent_id']}",
+            json={"status": "active"})
+        assert resume.status_code == 200, resume.text
+        resumed_org = _res(cp, member_token)
+        assert "read" in resumed_org["agent_capabilities"]
+        # DELETE the member's agent → key revoked, resolve fails closed.
+        gone = api_tc.delete(f"/v1/me/agents/{member_agent['agent_id']}")
+        assert gone.status_code == 200, gone.text
+        assert _res(cp, member_token) is None
+        # Idempotent delete reports already.
+        again = api_tc.delete(f"/v1/me/agents/{member_agent['agent_id']}")
+        assert again.status_code == 200 and again.json()["already"] is True
+        # Unknown agent → 404.
+        assert api_tc.delete("/v1/me/agents/agt_nope").status_code == 404
+    finally:
+        ha.app.dependency_overrides[ha.get_current_user] = session
+        _ha.verify_session_jwt = old_verify
+
+    # DELETE the OAuth agent from the admin session → tokens revoked.
+    gone = api_tc.delete(f"/v1/me/agents/{oauth_agent_id}")
+    assert gone.status_code == 200, gone.text
+    assert oauth.resolve_oauth_access_token(cp, oauth_token) is None
+    assert all(r.get("revoked_at") for r in cp.tables["oauth_access_tokens"])
+    remaining = api_tc.get("/v1/me/agents").json()["agents"]
+    assert all(a["agent_id"] != oauth_agent_id for a in remaining)
+    # DELETE the personal key → revoked.
+    gone_key = api_tc.delete(f"/v1/me/agents/{key_agent_id}")
+    assert gone_key.status_code == 200, gone_key.text
+    from tortoise.supabase_control import resolve_api_key as _res2
+    assert _res2(cp, key_plain) is None
