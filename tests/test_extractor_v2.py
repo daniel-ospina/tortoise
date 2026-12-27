@@ -4598,6 +4598,45 @@ class TestClassifyStage:
         ], "events": [], "points": []}
         assert v2._minted_kind_report(clean) == []
 
+    def test_5202_entity_kind_normalizes_to_the_declared_spelling(self):
+        """#5202: a case-fold hit in the entity gate resolves to the DECLARED
+        spelling instead of storing the model's own text — `core:workItem` was
+        accepted un-repaired and written verbatim beside its canonical twin in
+        the production census — and a kind whose namespace does not declare it
+        (`dev:tool`, `acme:team`) falls back to the family fallback instead of
+        being re-namespaced (promoting a foreign kind into a core Subject kind
+        is the #1370 bypass)."""
+        embed = {"entities": [
+            {"name": "the retry fix", "kind": "core:workItem"},
+            {"name": "the tool", "kind": "dev:tool"},
+            {"name": "the foreign team", "kind": "acme:team"},
+        ], "events": [], "points": [], "operators": [],
+            "chain_notes": [], "link_before_create": []}
+        res = v2.execute_embed(embed, {}, session_id="s1")
+        kinds = {e["name"]: e["kind"] for e in res["payload"]["entities"]}
+        assert kinds["the retry fix"] == "core:WorkItem"
+        assert kinds["the tool"] == "core:other"
+        assert kinds["the foreign team"] == "core:other"
+        assert not any("core:workItem" in m for m in res["minted_kinds"])
+        # the slot lane agrees: a case variant in a slot resolves the same way
+        slots = v2._clean_slots(
+            {"subject": [{"name": "the retry fix", "kind": "core:workitem",
+                           "confidence": 0.9}]},
+            [], "ctx", master=v2.build_master_list())
+        assert slots["subject"][0]["kind"] == "core:WorkItem"
+
+    def test_5202_every_declared_entity_kind_is_admitted_by_the_door(self):
+        """#5202 alignment: the extractor's declared spellings and the
+        Layer-1 object-kind vocabulary are compiled from the same sources, so
+        the producer can never emit a kind the door refuses (a narrower door
+        would 422 our own captures)."""
+        from tortoise.commit_schema import compile_vocab
+        vocab = compile_vocab()
+        declared = set(
+            v2._object_kind_canonical(v2.build_master_list()).exact.values())
+        assert declared <= set(vocab.object_kinds), \
+            sorted(declared - set(vocab.object_kinds))[:10]
+
     def test_point_item_never_assigned_pack_point_kind(self, monkeypatch):
         """FIX A: a point item is never assigned a pack point kind — the
         index's "points" section contains ONLY "statement", so the point

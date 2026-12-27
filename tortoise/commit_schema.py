@@ -59,6 +59,8 @@ from .file_indexer import provenance_basename
 from .ids import content_hash, session_id_refusal
 from .pack_registry import (
     CANONICAL_POINT_KINDS,
+    CORE_KINDS,
+    CORE_SUBJECT_KINDS,
     DECISION_POINT_KINDS,
     PackRegistry,
     registered_source_types,
@@ -161,10 +163,15 @@ class Vocab:
     # HARDCODED set, so a mined pack event (e.g. agent-ops:ruleRevised →
     # bare ``ruleRevised`` after the extractor's FIX-A stripping) 422'd.
     event_kinds: frozenset[str] = frozenset(EVENT_KINDS)
+    # #5202: the FOURTH kind-bearing section — ``entities[].kind``, which the
+    # hosted door persists verbatim as the Object's ``objectKind``. Empty by
+    # default so a hand-built ``Vocab()`` stays permissive; a real compile
+    # always fills it (``_entity_kind_vocab``) and the gate then closes.
+    object_kinds: frozenset[str] = frozenset()
 
     def __contains__(self, kind: str) -> bool:  # pragmatic: Vocab ⊇ kind
         return (kind in self.point_kinds or kind in self.source_kinds
-                or kind in self.event_kinds)
+                or kind in self.event_kinds or kind in self.object_kinds)
 
 
 def compile_vocab(packs_dir: Path | str | None = None,
@@ -203,13 +210,15 @@ def compile_vocab(packs_dir: Path | str | None = None,
     per-graph approval on the live commit path. What remains is the
     per-graph pack SELECTION surface (#2728).
 
-    **Scope of that claim — verified by the #5339 security review, do NOT
-    read it as "object kinds are gated":** Layer-1 gates
-    ``points[].pointKind``, ``events[].eventKind`` and
-    ``sources[].sourceKind``. It does **not** gate ``entities[].kind``, which
-    the hosted door persists verbatim (``hosted_api``:
-    ``objectKind=er.entity.kind``) — an off-vocabulary object kind is still
-    written (#5202, still open).
+    **Scope of that claim — ** Layer-1 gates ``points[].pointKind``,
+    ``events[].eventKind``, ``sources[].sourceKind`` AND — since #5202 —
+    ``entities[].kind``, the field the hosted door persists verbatim
+    (``hosted_api``: ``objectKind=er.entity.kind``). The object kinds were the
+    one kind-bearing section with no membership test, so the production census
+    held ``core:workItem`` (a cased variant of canonical ``core:WorkItem``)
+    alongside it; the vocabulary is the declared entity-kind set (core kinds ∪
+    the gated packs' declared kinds, in bare and namespaced form — see
+    ``_entity_kind_vocab``).
 
     The approval set this gate is handed is no longer writable by the DOORS it
     gates: #8380 gated ``POST /v1/objects`` / ``POST /v1/subjects``; #5475
@@ -228,8 +237,7 @@ def compile_vocab(packs_dir: Path | str | None = None,
     ``sdk.link_source_to_entity``'s ``sourceKind`` leg) and the two #8968
     UPDATE doors (``update_point`` / ``_update_entity``).
     ⛔ That is NOT every write into a mined property — do not read it as one.
-    Still outside it (#9068 carries the measurements): ``entities[].kind`` has no
-    Layer-1 membership test (#5202, open); replay/``rebuild_all`` is
+    Still outside it (#9068 carries the measurements): replay/``rebuild_all`` is
     deliberately ungated (the journal is the RECONSTRUCTION SOURCE — never a
     durability authority, which lives only in ``docs/durability-posture.md`` —
     so a record already in it reproduces faithfully); and a set of writers
@@ -290,6 +298,7 @@ def _compile_vocab_uncached(packs_dir: Path | str | None,
     pack_point: set[str] = set()
     pack_sources: set[str] = set()
     pack_events: set[str] = set()
+    pack_objects: set[str] = set()
     for ns, pack in registry.packs.items():
         if _gate is not None and ns not in _gate:
             continue
@@ -298,10 +307,46 @@ def _compile_vocab_uncached(packs_dir: Path | str | None,
         pack_sources.update(pack.extraction.get("sourceTypes") or [])
         pack_events.update(pack.event_kinds)
         pack_events.update(f"{ns}:{k}" for k in pack.event_kinds)
+        # #5202: the entity (objectKind) leg — every kind a commit payload's
+        # ``entities[]`` may legitimately carry from this pack, in bare and
+        # ``ns:kind`` form. Mirrors the extractor's declared set (the master's
+        # kind sections + the installed packs' declared kinds): an entity gate
+        # narrower than the producer would 422 our own captures.
+        declared = set(pack.object_kinds or ()) | \
+            set(pack.subject_kinds or ()) | \
+            set(pack.document_kinds or ()) | \
+            set(pack.point_kinds or ()) | \
+            set(pack.event_kinds or ())
+        if isinstance(pack.kind_defs, dict):
+            declared |= set(pack.kind_defs)
+        for k in declared:
+            pack_objects.add(k)
+            pack_objects.add(f"{ns}:{k}")
+    # `dev:risk` is a RETIRED pack spelling kept as a read alias; admit it only
+    # where the dev pack is installed (mirrors extractor_v2._object_kind_forms).
+    if _gate is None or "dev:" in _gate:
+        pack_objects.add("dev:risk")
     return Vocab(
         point_kinds=frozenset(CORE_POINT_KINDS | pack_point),
         source_kinds=frozenset(registered_source_types() | pack_sources),
         event_kinds=frozenset(EVENT_KINDS | pack_events),
+        object_kinds=_entity_kind_vocab(pack_objects),
+    )
+
+
+def _entity_kind_vocab(pack_kinds: set[str]) -> frozenset[str]:
+    """The closed ``entities[].kind`` (objectKind) vocabulary (#5202).
+
+    The core kind universe (``CORE_KINDS`` ∪ the §5 Subject kinds) in bare and
+    ``core:``-namespaced form, plus the gated packs' declared kinds (already
+    paired bare/namespaced by the caller). Case is NOT folded: canonical
+    spelling is what the gate is for — ``core:workItem`` is the misspelling
+    #5202 exists to reject, and the extractor normalises a case variant to the
+    declared spelling before the payload is built.
+    """
+    core = CORE_KINDS | CORE_SUBJECT_KINDS
+    return frozenset(
+        set(core) | {f"core:{k}" for k in core} | set(pack_kinds)
     )
 
 
@@ -1720,6 +1765,20 @@ def validate_layer1(
             add(f"sources[{i}].sourceKind",
                 f"sourceKind {s.sourceKind!r} not in the ontology §5 "
                 "source-type vocabulary")
+    # ... and the FOURTH kind-bearing section (#5202). ``Entity.kind`` is only
+    # ``Field(min_length=1)``, and the hosted door persists it verbatim as the
+    # Object's ``objectKind`` — so before this check a mis-cased canonical
+    # spelling (``core:workItem``) or a kind no vocabulary declares reached the
+    # graph as if the gate had admitted it. Empty ``object_kinds`` means the
+    # caller built a ``Vocab`` by hand (a compile always fills it) — skip
+    # rather than reject everything.
+    if vocab.object_kinds:
+        for i, e in enumerate(payload.entities):
+            if e.kind not in vocab.object_kinds:
+                add(f"entities[{i}].kind",
+                    f"entity kind {e.kind!r} not in the compiled object-kind "
+                    "vocabulary (declared spelling + this graph's installed "
+                    "packs — refresh the value brief)")
 
     # Referential integrity.
     for i, pt in enumerate(payload.points):
@@ -1798,6 +1857,11 @@ def validate_layer1(
         code = "commit_id_mismatch"
     elif any(k.endswith(".pointKind") or k.endswith(".sourceKind")
              for k in errors):
+        code = "calibration_mismatch"
+    elif any(k.startswith("entities[") and k.endswith(".kind")
+             for k in errors):
+        # #5202: an entity kind outside the vocabulary is the same stale-brief
+        # signature as an unknown pointKind/sourceKind.
         code = "calibration_mismatch"
     return Layer1Result(ok=False, errors=errors, code=code)
 

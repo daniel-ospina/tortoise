@@ -4583,14 +4583,16 @@ def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
 
 # ── #5475 — the SDK kind gate on the hosted COMMIT path ────────────────────
 #
-# #5202 keeps `entities[].kind` OUT of Layer-1 (an off-vocabulary entity kind
-# passes validation), and this door persists it through `sdk.create_entity` —
-# which is now the gated funnel. So the refusal reaches the commit door, and it
-# is DETERMINISTIC (the same payload refuses identically on every retry): the
-# fail-closed 500's "retry with the same client_commit_id" advice is wrong for
-# it, and it would discard the Option-A message the writer acts on. Same
-# reasoning, and the same 422 mapping, as the #5363 inverted-window refusal
-# above.
+# This door persists `entities[].kind` through `sdk.create_entity` — the gated
+# funnel. So the refusal reaches the commit door, and it is DETERMINISTIC (the
+# same payload refuses identically on every retry): the fail-closed 500's
+# "retry with the same client_commit_id" advice is wrong for it, and it would
+# discard the Option-A message the writer acts on. Same reasoning, and the same
+# 422 mapping, as the #5363 inverted-window refusal above.
+#
+# The pre-write check runs AHEAD of Layer-1's `entities[].kind` gate (#5202,
+# which refuses an off-vocabulary spelling inside an APPROVED namespace), so
+# this unapproved-NAMESPACE refusal keeps its actionable message.
 
 class Test5475CommitDoorKindRefusal:
 
@@ -4603,9 +4605,8 @@ class Test5475CommitDoorKindRefusal:
         the sources and the Session have landed and leaves the :CommitRecord
         ``partial`` — which reds the ``nothing landed`` leg (and reads as a
         pre-write validation error, which it is not).
-        REACHABLE: ``entities[].kind`` is not Layer-1 gated (#5202), so the
-        payload really does reach the write phase; the graph really is
-        ``dev``-only (seeded, then read back before the commit), and the
+        REACHABLE: the payload really does reach the write phase — the graph is
+        really ``dev``-only (seeded, then read back before the commit), and the
         payload carries a Point too, so "nothing landed" is not vacuous.
         """
         from tortoise.pack_state import graph_installed_namespaces
@@ -4661,6 +4662,36 @@ class Test5475CommitDoorKindRefusal:
             entities=[{"name": "EpicAlpha", "kind": "dev:epic",
                        "passes_frequency_gate": True}]))
         assert r.status_code == 200, r.text
+
+    def test_off_vocabulary_spelling_in_an_approved_namespace_is_refused(self, client):
+        """#5202: an APPROVED namespace whose kind is off-vocabulary is refused
+        by Layer-1's ``entities[].kind`` gate, before the first write.
+
+        ``core:workItem`` (the production-census misspelling of ``core:WorkItem``)
+        names the always-installed core namespace, so the #5475 namespace refusal
+        does not fire; before the gate it was persisted verbatim.
+        """
+        from tortoise.pack_state import graph_installed_namespaces
+        sdk = _team_sdk()
+        sdk._get_proj().g.query(
+            "MERGE (p:PackInstall {namespace:'dev'}) SET p.version='0.0.0', "
+            "    p.status='active', p.source='starter'")
+        assert graph_installed_namespaces(sdk) == frozenset({"dev"})
+
+        r = _commit(client, _raw_payload(
+            n_points=1,
+            points=[_point(0, about_entities=[])],
+            entities=[{"name": "CampaignAlpha", "kind": "core:workItem",
+                       "passes_frequency_gate": True}]))
+
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert detail["code"] == "calibration_mismatch"
+        assert "entities[0].kind" in detail
+        g = sdk._get_proj().g
+        for label in ("Point", "Object", "Source", "Session", "CommitRecord"):
+            n = g.query(f"MATCH (n:{label}) RETURN count(n)").result_set[0][0]
+            assert n == 0, f"the refused commit left {n} :{label} node(s)"
 
 
 # ── #9876 — the create-side AMBIGUITY refusal on the hosted COMMIT path ──────
