@@ -21484,11 +21484,13 @@ class TortoiseSDK:
         # Consult Postgres whenever it is armed (authoritative) — even when the
         # derived graph already holds rows and no cache-skip is logged — so
         # stale FalkorDB rows never shadow authoritative Postgres state.
-        # Without Postgres, fall back to local JSONL only when unprojected
-        # writes / a pending CacheFoldDenial make the graph stale.
-        # (`graph_rows_empty` is retained for the caller contract; it no longer
-        # gates the Postgres arm.)
-        if self._pg_record_scope() is None and not has_unprojected:
+        # Without Postgres, consult the configured JSONL journal when the graph
+        # holds no row for the target (a cold/evicted node) or when unprojected
+        # writes / a pending CacheFoldDenial make the graph stale (#17511).
+        if (self._pg_record_scope() is None
+                and not has_unprojected
+                and not graph_rows_empty
+                and not bool(getattr(self, "_event_log_path", None))):
             return {}
         found_by_label = self._lookup_nodes_by_label_in_record(
             [nid], labels=labels)
@@ -78602,8 +78604,19 @@ class TortoiseSDK:
             _event_managed = sorted(
                 k for k in props
                 if k in _SERVER_MANAGED_PROPS_BY_LABEL["Event"])
-            if "Event" in _guard_labels and _event_managed and self._label_reachable_by(
-                    self._get_proj().g, "Event", id_val):
+            _event_reachable = (
+                "Event" in _guard_labels and _event_managed
+                and self._label_reachable_by(
+                    self._get_proj().g, "Event", id_val)
+            )
+            if (not _event_reachable and "Event" in _guard_labels
+                    and _event_managed
+                    and (self._pg_record_scope() is not None
+                         or self._has_unprojected_jsonl_writes()
+                         or bool(getattr(self, "_event_log_path", None)))):
+                _event_reachable = self._lookup_nodes_in_record(
+                    [id_val], labels=("Event",)).get(id_val) is not None
+            if _event_reachable:
                 raise ValueError(
                     f"{_event_managed!r} is not a caller-settable property on "
                     f"an :Event — the S1 narrative lives in "
@@ -78619,7 +78632,8 @@ class TortoiseSDK:
             _consult_source_truth = "Source" in _guard_labels and (
                 self._has_unprojected_jsonl_writes()
                 or _has_pending_cache_fold_denial()
-                or self._pg_record_scope() is not None)
+                or self._pg_record_scope() is not None
+                or bool(getattr(self, "_event_log_path", None)))
             if _consult_source_truth and (
                     not _is_source
                     or "documentKind" in props
@@ -78806,7 +78820,8 @@ class TortoiseSDK:
             if (not _is_source and (
                     self._has_unprojected_jsonl_writes()
                     or _has_pending_cache_fold_denial()
-                    or self._pg_record_scope() is not None)):
+                    or self._pg_record_scope() is not None
+                    or bool(getattr(self, "_event_log_path", None)))):
                 _truth_source_props = (
                     self._lookup_nodes_by_label_in_record(
                         [id_val], labels=("Source",)).get(("Source", id_val))

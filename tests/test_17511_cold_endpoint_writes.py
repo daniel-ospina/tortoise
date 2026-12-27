@@ -199,21 +199,56 @@ def test_cold_selected_in_writes_close_readings(journal_sdk):
 
 def test_cold_point_content_update_and_lifecycle_guard(journal_sdk):
     sdk = journal_sdk
-    point = sdk._create_point("statement", "cold point original")["id"]
+    point = sdk._create_point("statement", "Invoice INV-12345 is due")["id"]
     dead = sdk._create_point("statement", "cold point retracted")["id"]
     sdk._retract_point(dead)
     _evict_from_falkor(sdk, [point, dead])
 
-    res = sdk._update_entity(point, content="cold point revised")
-    assert res.get("content") == "cold point revised"
+    res = sdk._update_entity(point, content="Invoice INV-99999 is due")
+    assert res.get("content") == "Invoice INV-99999 is due"
     assert res.get("content_hash")
+    assert res.get("search_keys") == "inv99999"
     rec = sdk._lookup_nodes_in_record([point], labels=("Point",)).get(point)
-    assert rec is not None and rec[1].get("content") == "cold point revised"
+    assert rec is not None
+    assert rec[1].get("content") == "Invoice INV-99999 is due"
     assert rec[1].get("updatedAt")
     assert sdk._has_unprojected_jsonl_writes() is True
 
+    point_mutations = [
+        e for e in _journal_events(sdk)
+        if e.get("type") == "EntityMutated" and e.get("id") == point
+    ]
+    for ev in point_mutations:
+        state = ev.get("state") or {}
+        assert "embedding" not in state
+        assert "content_hash" not in state
+        assert "search_keys" not in state
+
     with pytest.raises(ValueError):
         sdk._update_entity(dead, status="live")
+
+
+def test_cold_update_point_tags_reconcile_on_jsonl(journal_sdk):
+    sdk = journal_sdk
+    point = sdk._create_point("statement", "cold tagged point")["id"]
+    _evict_from_falkor(sdk, [point])
+    sdk._update_point(point, tags=["Cold Topic"])
+    tagged = [
+        e for e in _journal_events(sdk)
+        if e.get("type") == "EntityTagged" and e.get("entity_id") == point
+    ]
+    assert tagged, "cold update_point(tags=...) must emit EntityTagged from JSONL"
+
+
+def test_cold_terminal_subject_cannot_be_resurrected(journal_sdk):
+    sdk = journal_sdk
+    subj = sdk.create_entity(
+        "subject", "Cold terminal subject", subjectKind="naturalPerson"
+    )["node"]["id"]
+    sdk._update_entity(subj, status="deprecated")
+    _evict_from_falkor(sdk, [subj])
+    with pytest.raises(ValueError):
+        sdk._update_entity(subj, status="live")
 
 
 def test_choice_set_resident_source_with_cold_members(journal_sdk):
@@ -316,6 +351,16 @@ def test_cold_event_references_carries_source_version_anchor(journal_sdk):
     ]
     assert record_events and record_events[-1].get("source_version") == "h-cold-anchor"
     assert sdk._has_edge_in_record(src_id, ev, "references") is True
+
+    import os
+    sdk._get_proj().rebuild_all(
+        os.path.dirname(sdk._event_log_path), confirm_destructive=True)
+    rows = sdk._get_proj().g.query(
+        "MATCH (s:Source {id:$sid})-[r:references]->(e:Event {id:$eid}) "
+        "RETURN r.sourceVersion",
+        params={"sid": src_id, "eid": ev},
+    ).result_set
+    assert rows and rows[0][0] == "h-cold-anchor", rows
 
 
 def test_postgres_record_cold_endpoint_parity(tmp_path, monkeypatch):

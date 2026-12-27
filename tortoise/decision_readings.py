@@ -791,10 +791,31 @@ def _write_pending(pending: list[dict], *, sdk, resolved: str,
             # without it the target resolves through a label-agnostic union and a
             # same-spelling node of another label could win the edge.
             if needs_mint:
-                from .sdk import _wire_about_value
+                from .projection.edges import STRUCTURAL_REL_LABELS
 
-                _about_wired = _wire_about_value(
-                    proj, reading_id, option_id, rel, sdk=sdk)
+                _target_label = STRUCTURAL_REL_LABELS[rel]
+                _about_wired = proj.create_about_edge(
+                    reading_id, option_id, rel,
+                    target_label=_target_label)
+                if not _about_wired and isinstance(option_id, str):
+                    _hit = sdk._lookup_nodes_in_record(
+                        [option_id], labels=(_target_label,)).get(option_id)
+                    if _hit is not None:
+                        _tprops = dict(_hit[1] or {})
+                        _tgt = (
+                            _tprops.get("id")
+                            or (_tprops.get("eventId")
+                                if _target_label == "Event" else None)
+                            or option_id)
+                        sdk._record_structural_edge({
+                            "edge_type": rel,
+                            "src": reading_id,
+                            "src_label": "Event",
+                            "tgt": str(_tgt),
+                            "tgt_label": _target_label,
+                        })
+                        sdk._mark_cache_skipped_write()
+                        _about_wired = True
                 if not _about_wired:
                     _logger.warning(
                         "close reading %s for decision %s has NO %s link to its "
