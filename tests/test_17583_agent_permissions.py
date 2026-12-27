@@ -219,6 +219,8 @@ def env(monkeypatch):
     monkeypatch.setenv("RATE_LIMIT_DISABLED", "1")
     monkeypatch.setenv("ABUSE_DISABLED", "1")
     monkeypatch.setenv("TORTOISE_TEST_CARVE_OUT", "1")
+    monkeypatch.setenv("CONSENT_TOKEN_SECRET",
+                       "oauth-mcp-test-secret-0123456789abcdef")
     monkeypatch.setattr(abuse_mod, "abuse_disabled", lambda: True)
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
 
@@ -662,6 +664,9 @@ def test_consent_preview_and_grant_validation(env):
 def test_end_to_end_consent_exchange_and_mcp_action_gates(env):
     api_tc, mcp_tc, cp, _ = env
     verifier, challenge = _pkce()
+    binding = oauth.mint_scope_binding(
+        scope="mcp:read mcp:write", client_id=CLIENT_ID,
+        redirect_uri=REDIRECT, code_challenge=challenge, state="st-e2e")
     res = api_tc.post("/oauth/consent", json={
         "client_id": CLIENT_ID,
         "redirect_uri": REDIRECT,
@@ -670,6 +675,8 @@ def test_end_to_end_consent_exchange_and_mcp_action_gates(env):
         "code_challenge_method": "S256",
         "state": "st-e2e",
         "scope": "mcp:read mcp:write",
+        "requested_scope": "mcp:read mcp:write",
+        "scope_binding": binding,
         "graph_scope": {"mode": "selected", "graphs": {
             GA_DEFAULT: ["read", "write"]}},
     }, headers={"Authorization": "Bearer fake-session"})
@@ -1046,4 +1053,157 @@ def test_mcp_delete_gate_checks_the_resolved_target_graph(env):
     })
     assert "required capability" not in allowed.text.lower()
     assert "targeted graph" not in allowed.text.lower()
+
+
+def test_asymmetric_read_limited_key_not_widened_by_ceiling(env):
+    _, _, cp, _ = env
+    from tortoise.supabase_control import resolve_api_key
+    key = "tt_16583asymKey" + "8" * 30
+    _seed_key(cp, key_id="key-asym", plaintext=key,
+              owner_user_id=ADMIN_A, scopes=["graphs:write"])
+    row = next(r for r in cp.tables["api_keys"] if r["id"] == "key-asym")
+    row["read_scope_mode"] = "selected"
+    row["read_graph_ids"] = [GA_DEFAULT]
+    org = resolve_api_key(cp, key)
+    assert org is not None
+    scope = org["agent_graph_scope"]
+    assert scope["mode"] == "selected"
+    assert "read" in scope["graphs"][GA_DEFAULT]
+    assert "read" not in scope["graphs"].get(GA_CUSTOM, [])
+    assert "write" in scope["graphs"].get(GA_CUSTOM, [])
+    from tortoise.key_permissions import (
+        can_read_graph,
+        can_write_graph,
+        normalize_credential_policy,
+    )
+    policy = normalize_credential_policy(org)
+    assert can_read_graph(policy, GA_DEFAULT)
+    assert not can_read_graph(policy, GA_CUSTOM)
+    assert can_write_graph(policy, GA_CUSTOM)
+    ha._require_action(org, "read", "t", graph_id=GA_DEFAULT)
+    with pytest.raises(HTTPException) as exc:
+        ha._require_action(org, "read", "t", graph_id=GA_CUSTOM)
+    assert exc.value.status_code == 403
+    ha._require_action(org, "write", "t", graph_id=GA_CUSTOM)
+
+
+def test_consent_scope_binding_required_and_verified(env):
+    api_tc, _, cp, _ = env
+    _, challenge = _pkce()
+    base = {
+        "client_id": CLIENT_ID, "redirect_uri": REDIRECT,
+        "response_type": "code", "code_challenge": challenge,
+        "code_challenge_method": "S256", "state": "st-bind",
+        "scope": "mcp:read",
+        "graph_scope": {"mode": "selected",
+                        "graphs": {GA_DEFAULT: ["read"]}},
+    }
+    # Granular/matrix consent without a signed binding is refused.
+    no_bind = api_tc.post("/oauth/consent", json=base,
+                          headers={"Authorization": "Bearer fake"})
+    assert no_bind.status_code == 400, no_bind.text
+    # A binding for a different flow/scope is refused.
+    wrong_bind = oauth.mint_scope_binding(
+        scope="mcp:read", client_id=CLIENT_ID, redirect_uri=REDIRECT,
+        code_challenge=challenge, state="other-state")
+    bad = api_tc.post("/oauth/consent",
+                      json={**base, "requested_scope": "mcp:read",
+                            "scope_binding": wrong_bind},
+                      headers={"Authorization": "Bearer fake"})
+    assert bad.status_code == 400, bad.text
+    # Valid binding but an elevated body scope is refused.
+    bind = oauth.mint_scope_binding(
+        scope="mcp:read", client_id=CLIENT_ID, redirect_uri=REDIRECT,
+        code_challenge=challenge, state="st-bind")
+    elevated = api_tc.post(
+        "/oauth/consent",
+        json={**base, "scope": "mcp:read mcp:write",
+              "graph_scope": {"mode": "selected", "graphs": {
+                  GA_DEFAULT: ["read", "write"]}},
+              "requested_scope": "mcp:read", "scope_binding": bind},
+        headers={"Authorization": "Bearer fake"})
+    assert elevated.status_code == 400, elevated.text
+    assert "invalid_scope" in elevated.text
+    # Valid binding + matching requested scope succeeds.
+    ok = api_tc.post(
+        "/oauth/consent",
+        json={**base, "requested_scope": "mcp:read",
+              "scope_binding": bind},
+        headers={"Authorization": "Bearer fake"})
+    assert ok.status_code == 200, ok.text
+    assert not any(r.get("revoked_at") for r in cp.tables["oauth_codes"])
+
+
+def test_patch_mode_all_snapshots_non_restricted_graphs(env):
+    api_tc, _, cp, _ = env
+    token = "oat_modeall_" + "9" * 36
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=token, scope="mcp")
+    aid = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A, client_id=CLIENT_ID,
+        capabilities=["read", "write"],
+        graph_scope={"mode": "selected",
+                     "graphs": {GA_DEFAULT: ["read", "write"]}})
+    for row in cp.tables["graphs"]:
+        if row["id"] == GA_CUSTOM:
+            row["restricted"] = True
+    res = api_tc.patch(f"/v1/me/agents/{aid}",
+                       json={"graph_scope": {"mode": "all"}})
+    assert res.status_code == 200, res.text
+    scope = res.json()["agent"]["graph_scope"]
+    assert scope["mode"] == "selected"
+    assert GA_DEFAULT in scope["graphs"]
+    assert GA_CUSTOM not in scope["graphs"]
+    assert "write" in scope["graphs"][GA_DEFAULT]
+    org = oauth.resolve_oauth_access_token(cp, token)
+    assert GA_CUSTOM not in org["agent_graph_scope"]["graphs"]
+    for row in cp.tables["graphs"]:
+        if row["id"] == GA_CUSTOM:
+            row["restricted"] = False
+
+
+def test_consent_mode_all_validates_user_actions(env):
+    _, _, cp, _ = env
+    _, challenge = _pkce()
+    with pytest.raises(oauth.OAuthError) as exc:
+        oauth.issue_auth_code(
+            cp, client_id=CLIENT_ID, user_id=MEMBER_A, base=TEST_BASE,
+            redirect_uri=REDIRECT, code_challenge=challenge, state="st",
+            scope="mcp:read mcp:share_external", resource=None,
+            graph_scope={"mode": "all"})
+    assert exc.value.status == 403
+    code, _ = oauth.issue_auth_code(
+        cp, client_id=CLIENT_ID, user_id=ADMIN_A, base=TEST_BASE,
+        redirect_uri=REDIRECT, code_challenge=challenge, state="st",
+        scope="mcp:read mcp:share_external", resource=None,
+        graph_scope={"mode": "all"})
+    grant = ap.get_agent_grant(
+        cp, org_id=ORG_A, user_id=ADMIN_A, credential_kind="oauth",
+        client_id=CLIENT_ID)
+    assert grant["graph_scope"]["mode"] == "selected"
+    assert "share_external" in grant["graph_scope"]["graphs"][GA_DEFAULT]
+    assert code
+
+
+def test_member_removal_revokes_personal_api_keys(env):
+    api_tc, _, cp, _ = env
+    key = "tt_16583removed" + "5" * 30
+    _seed_key(cp, key_id="key-removed", plaintext=key,
+              owner_user_id=MEMBER_A, scopes=["graphs:read"])
+    from tortoise.supabase_control import resolve_api_key
+    assert resolve_api_key(cp, key) is not None
+
+    async def _as_owner():
+        return {"user_id": OWNER_A, "email": "owner@example.com"}
+
+    import tortoise.hosted_api as _ha
+    old_override = _ha.app.dependency_overrides[_ha.get_current_user]
+    _ha.app.dependency_overrides[_ha.get_current_user] = _as_owner
+    try:
+        res = api_tc.delete(f"/v1/organizations/{ORG_A}/members/{MEMBER_A}")
+        assert res.status_code == 200, res.text
+    finally:
+        _ha.app.dependency_overrides[_ha.get_current_user] = old_override
+    row = next(r for r in cp.tables["api_keys"] if r["id"] == "key-removed")
+    assert row["revoked_at"] is not None
+    assert resolve_api_key(cp, key) is None
 

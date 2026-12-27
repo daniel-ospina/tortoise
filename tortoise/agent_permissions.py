@@ -93,7 +93,8 @@ def _utcnow() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def normalize_actions(values: Iterable[Any]) -> tuple[str, ...]:
+def normalize_actions(values: Iterable[Any], *,
+                      imply_read: bool = True) -> tuple[str, ...]:
     """Validate + canonicalize an action list (fail-closed on unknown names)."""
     if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
         raise ValueError("actions must be a list of action names")
@@ -102,8 +103,10 @@ def normalize_actions(values: Iterable[Any]) -> tuple[str, ...]:
         if not isinstance(value, str) or value not in ACTION_SET:
             raise ValueError(f"unknown action: {value!r}")
         out.add(value)
-    if "write" in out:
-        # Write implies read (the flat vocabulary's long-standing rule).
+    if imply_read and "write" in out:
+        # Write implies read at the CAPABILITY level (the flat vocabulary's
+        # long-standing rule). Per-graph matrices keep read explicit (an
+        # asymmetric key can write a graph it may not read).
         out.add("read")
     return tuple(a for a in ACTIONS if a in out)
 
@@ -225,7 +228,7 @@ def normalize_graph_scope(raw: Any) -> dict:
         if isinstance(actions, Mapping):
             actions = [a for a, on in actions.items() if on]
         try:
-            normalized = normalize_actions(actions)
+            normalized = normalize_actions(actions, imply_read=False)
         except ValueError as exc:
             raise ValueError(f"graph_scope[{gid}]: {exc}") from exc
         if normalized:
@@ -326,7 +329,7 @@ def graph_scope_policy_fields(graph_scope: Any) -> dict[str, Any]:
     write_ids: list[str] = []
     for gid in sorted(scope["graphs"]):
         acts = set(scope["graphs"][gid])
-        if "read" in acts or "write" in acts:
+        if "read" in acts:
             read_ids.append(gid)
         if "write" in acts:
             write_ids.append(gid)
@@ -524,15 +527,29 @@ def user_capabilities(cp, user_id: str, org_id: str) -> dict | None:
     actions = user_actions_for_role(role)
     graph_rows = list_org_graphs(cp, org_id)
     enforced = _enforced_user_graph_ids(cp, user_id, org_id, graph_rows)
-    graph_ids: frozenset[str] | None = (
-        None if enforced is None else frozenset(enforced)
-    )
+    restricted_ids = {g["graph_id"] for g in graph_rows
+                      if g.get("restricted")}
+    if enforced is not None:
+        graph_ids: frozenset[str] | None = frozenset(
+            enforced - restricted_ids)
+    elif restricted_ids:
+        # Restricted graphs are never implicitly granted to agents. Expose
+        # the explicit non-restricted set so an agent "all graphs" scope
+        # resolves to it instead of widening onto a restricted graph.
+        graph_ids = frozenset({g["graph_id"] for g in graph_rows}
+                              - restricted_ids)
+    else:
+        graph_ids = None
     return {
         "user_id": user_id,
         "org_id": org_id,
         "role": role,
         "actions": actions,
         "graph_ids": graph_ids,
+        # Full human access (including restricted graphs) for display-only
+        # consumers such as the consent preview; agent grants use graph_ids.
+        "accessible_graph_ids": (None if enforced is None
+                                 else frozenset(enforced)),
     }
 
 
@@ -658,20 +675,24 @@ def _derived_key_graph_scope(
         org_graphs = [g["graph_id"] for g in list_org_graphs(
             cp, org.get("org_id") or "")]
         if not org_graphs:
-            # No graph listing available: only the explicit read set is named.
-            per = {gid_: [a for a in ACTIONS if a in agent_actions]
-                   for gid_ in read_ids}
+            # No graph listing available: only the explicit read set is named
+            # (never widen reads to graphs we could not enumerate).
+            per = {gid_: ["read"] for gid_ in read_ids}
             return {"mode": "selected", "graphs": per}
         per: dict[str, list[str]] = {}
-        for gid_ in org_graphs:
-            acts = [a for a in ACTIONS
-                    if a in agent_actions and (a != "read" or gid_ in read_ids)]
+        for gid_ in sorted(set(org_graphs) | set(read_ids)):
+            acts: list[str] = []
+            if "read" in agent_actions and gid_ in read_ids:
+                acts.append("read")
+            for a in ("write", "delete", "share_internal",
+                      "share_external"):
+                if a in agent_actions:
+                    acts.append(a)
             if acts:
                 per[gid_] = acts
         return {"mode": "selected", "graphs": per}
-    per = {gid_: [a for a in ACTIONS
-                  if a in agent_actions and a in ("read",)]
-           for gid_ in read_ids}
+    per = {gid_: ["read"] for gid_ in read_ids
+           if "read" in agent_actions}
     return {"mode": "selected",
             "graphs": {k: v for k, v in per.items() if v}}
 
@@ -755,6 +776,17 @@ def revoke_user_agent_grants(cp, user_id: str, org_id: str,
                  ("status", "neq", "revoked")],
         values={"status": "revoked", "revoked_at": stamp,
                 "updated_at": stamp})
+
+
+def revoke_user_owned_api_keys(cp, user_id: str, org_id: str,
+                               now: str | None = None) -> None:
+    """Best-effort: revoke a removed member's personal (user-owned) API keys."""
+    stamp = now or _utcnow()
+    _safe_patch(
+        cp, "api_keys",
+        filters=[("org_id", "eq", org_id), ("owner_user_id", "eq", user_id),
+                 ("revoked_at", "is", None)],
+        values={"revoked_at": stamp})
 
 
 def _parse_ts(value: Any) -> datetime | None:

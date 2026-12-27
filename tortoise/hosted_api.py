@@ -48444,15 +48444,22 @@ async def remove_member(org_id: str, user_id: str, user: dict = Depends(get_curr
             # #17583: revoke this member's connected-agent grants so a
             # re-invite cannot silently revive them.
             try:
-                from tortoise.agent_permissions import revoke_user_agent_grants
+                from tortoise.agent_permissions import (
+                    revoke_user_agent_grants,
+                    revoke_user_owned_api_keys,
+                )
                 await _cp_offload(
                     lambda: revoke_user_agent_grants(
                         get_control_plane(), user_id, org_id),
                     op="agent_grants.revoke_user")
+                await _cp_offload(
+                    lambda: revoke_user_owned_api_keys(
+                        get_control_plane(), user_id, org_id),
+                    op="api_keys.revoke_user")
             except Exception:
                 _logger.exception(
-                    "#17583: failed to mark agent grants revoked for removed "
-                    "member %s in org %s", user_id, org_id)
+                    "#17583: failed to revoke agent grants/owned keys for "
+                    "removed member %s in org %s", user_id, org_id)
             # #16444: revoke outstanding org-scoped OAuth access & refresh
             # tokens for the removed member and evict warm MCP auth cache
             # entries immediately (best-effort on the OAuth table PATCH so an
@@ -70673,10 +70680,36 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             new_scope = ap.normalize_graph_scope(body["graph_scope"])
         except ValueError as exc:
             return "bad_request", str(exc)
-        if new_scope["mode"] == "selected":
-            org_graphs = {g["graph_id"]: g
-                          for g in ap.list_org_graphs(cp, org_id)}
-            allowed_ids = caps_info.get("graph_ids")
+        org_graphs = {g["graph_id"]: g
+                      for g in ap.list_org_graphs(cp, org_id)}
+        allowed_ids = caps_info.get("graph_ids")
+        bound_gid = None
+        if agent["kind"] == "api_key":
+            krows = cp.query(
+                "api_keys", select=["graph_id"],
+                filters=[("id", "eq", agent.get("key_id")),
+                         ("org_id", "eq", org_id)])
+            bound_gid = krows[0].get("graph_id") if krows else None
+            if not isinstance(bound_gid, str) or not bound_gid or bound_gid == "default":
+                bound_gid = None
+        if new_scope["mode"] == "all":
+            if bound_gid is not None:
+                return "bad_request", (
+                    "This API key is bound to a single graph; graph_scope "
+                    "must be selected within that graph.")
+            # Never implicitly grant restricted graphs: snapshot mode=all to
+            # the user's accessible non-restricted graphs.
+            new_scope = {
+                "mode": "selected",
+                "graphs": {
+                    gid: [a for a in ap.ACTIONS if a in new_caps]
+                    for gid, g in org_graphs.items()
+                    if not g.get("restricted")
+                    and (allowed_ids is None or gid in allowed_ids)
+                    and any(a in new_caps for a in ap.ACTIONS)
+                },
+            }
+        else:
             for gid, acts in new_scope["graphs"].items():
                 if gid not in org_graphs:
                     return "bad_request", "Unknown graph in graph_scope."
@@ -70689,22 +70722,12 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                 if set(acts) - new_caps:
                     return "bad_request", ("Graph actions exceed the agent "
                                             "capability ceiling.")
-        if agent["kind"] == "api_key":
-            krows = cp.query(
-                "api_keys", select=["graph_id"],
-                filters=[("id", "eq", agent.get("key_id")),
-                         ("org_id", "eq", org_id)])
-            bound_gid = krows[0].get("graph_id") if krows else None
-            if isinstance(bound_gid, str) and bound_gid and bound_gid != "default":
-                if new_scope["mode"] == "all":
-                    return "bad_request", (
-                        "This API key is bound to a single graph; graph_scope "
-                        "must be selected within that graph.")
-                for gid in new_scope["graphs"]:
-                    if gid != bound_gid:
-                        return "forbidden", (
-                            "Requested graph exceeds this API key's graph "
-                            "binding.")
+        if bound_gid is not None:
+            for gid in new_scope.get("graphs", {}):
+                if gid != bound_gid:
+                    return "forbidden", (
+                        "Requested graph exceeds this API key's graph "
+                        "binding.")
     else:
         new_scope = ap.normalize_graph_scope(agent.get("graph_scope"))
     if new_scope["mode"] == "selected":
@@ -70902,6 +70925,26 @@ async def delete_my_agent(agent_id: str, request: Request,
             "revoked_at": now if outcome != "already" else None}
 
 
+def _consent_page_params(client: dict, params: dict,
+                         redirect_target: str | None) -> dict:
+    """Params embedded in the consent page, incl. the signed scope binding."""
+    from tortoise.oauth import OAuthError, mint_scope_binding, resolve_authorize_scope
+    resolved_scope = resolve_authorize_scope(params["scope"], client)
+    try:
+        binding = mint_scope_binding(
+            scope=resolved_scope, client_id=client["id"],
+            redirect_uri=params["redirect_uri"],
+            code_challenge=params["code_challenge"],
+            state=params["state"])
+    except ValueError:
+        raise OAuthError(
+            503, "temporarily_unavailable",
+            "The consent bridge's signing key is unusable — retry shortly.") from None
+    return {**params, "redirect_target": redirect_target,
+            "resolved_scope": resolved_scope,
+            "scope_binding": binding}
+
+
 @app.get("/oauth/authorize")
 async def oauth_authorize(request: Request):
     """Authorization endpoint (P2) — validates the request, then either renders
@@ -70951,7 +70994,6 @@ async def oauth_authorize(request: Request):
         consent_bounce_url,
         consent_page_html,
         presented_consent_attempt_key,
-        resolve_authorize_scope,
         validate_authorize_params,
     )
     try:
@@ -71088,6 +71130,10 @@ async def oauth_authorize(request: Request):
             503, "temporarily_unavailable",
             f"The consent bridge's signing key is unusable ({secret_problem}) — "
             "retry shortly."))
+    try:
+        _page_params = _consent_page_params(client, params, redirect_target)
+    except OAuthError as exc:
+        return _oauth_error_response(exc)
     html, nonce = consent_page_html(
         # #8218: `client_name` is the REGISTRY's stored name, and the identity
         # decision is made inside `consent_page_html` (`client_identity`), so a
@@ -71103,8 +71149,9 @@ async def oauth_authorize(request: Request):
         # CLIENT's registered scope when the request omits one), so the page displays the
         # scope the visitor is granting rather than the one the URL named. The raw
         # `scope` param still rides along untouched — it is what the page POSTS back.
-        params={**params, "redirect_target": redirect_target,
-                "resolved_scope": resolve_authorize_scope(params["scope"], client)},
+        # #17583: sign the resolved scope + flow params so /oauth/consent can
+        # verify the requested scope was not forged or dropped.
+        params=_page_params,
         raw_query=request.url.query,
         app_origin=app_origin,
     )
@@ -71334,6 +71381,38 @@ async def oauth_consent(request: Request):
         return _oauth_error_response(exc)
     except Exception as exc:            # last-resort: never a bare 500 detail (#3026)
         return _oauth_unconverted_failure(exc, where="oauth/consent params")
+    # #17583: verify the signed scope binding (or, for the legacy bearer path
+    # with no binding, refuse granular/matrix scopes) BEFORE spending a
+    # consent token / minting a code.
+    from tortoise.agent_permissions import OAUTH_SCOPE_TO_ACTION
+    from tortoise.oauth import verify_scope_binding
+    requested_scope = body.get("requested_scope")
+    scope_binding = body.get("scope_binding")
+    resolved_requested_scope = None
+    if scope_binding:
+        if not isinstance(scope_binding, str) or not verify_scope_binding(
+                scope_binding, scope=str(requested_scope or ""),
+                client_id=client["id"],
+                redirect_uri=str(body.get("redirect_uri") or ""),
+                code_challenge=str(body.get("code_challenge") or ""),
+                state=str(body.get("state") or "")):
+            return _oauth_error_response(OAuthError(
+                400, "invalid_request",
+                "scope_binding does not match this authorization request."))
+        if not isinstance(requested_scope, str) or not requested_scope.strip():
+            return _oauth_error_response(OAuthError(
+                400, "invalid_request",
+                "requested_scope is required with a scope_binding."))
+        resolved_requested_scope = requested_scope
+    else:
+        _consent_scope = resolve_authorize_scope(body.get("scope"), client)
+        _tokens = _consent_scope.split()
+        if (any(t in OAUTH_SCOPE_TO_ACTION for t in _tokens)
+                or body.get("graph_scope") is not None):
+            return _oauth_error_response(OAuthError(
+                400, "invalid_request",
+                "scope_binding is required for granular or graph-scoped "
+                "consent."))
     # ── identity: the bearer (unchanged) or a consent token (§9 step 2) ──────
     # `mint` is the identity + the values the code is bound to. `bind`
     # (`client_id`, `redirect_uri`, `code_challenge`, `state`) is what a consent
@@ -71441,7 +71520,7 @@ async def oauth_consent(request: Request):
                 scope=resolve_authorize_scope(body.get("scope"), client),
                 resource=body.get("resource") or None,
                 graph_scope=body.get("graph_scope"),
-                requested_scope=body.get("requested_scope"))),
+                requested_scope=resolved_requested_scope)),
             op="oauth_issue_auth_code", no_wait_bound=True)
     except OAuthError as exc:
         return _oauth_error_response(exc)

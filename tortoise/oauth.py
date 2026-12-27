@@ -41,6 +41,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -1225,6 +1226,65 @@ def validate_authorize_params(cp, *, client_id: str, redirect_uri: str | None,
         raise
 
 
+def _scope_binding_input(scope: str, *, client_id: str, redirect_uri: str,
+                        code_challenge: str, state: str) -> bytes:
+    """Canonical length-prefixed bytes signed/verified for a consent scope binding."""
+    def _lp(value: str) -> bytes:
+        raw = value.encode("utf-8")
+        return str(len(raw)).encode("ascii") + b":" + raw
+    return (b"tortoise-scope-binding-v1"
+            + _lp(scope) + _lp(client_id) + _lp(redirect_uri)
+            + _lp(code_challenge) + _lp(state))
+
+
+def mint_scope_binding(*, scope: str, client_id: str, redirect_uri: str,
+                       code_challenge: str, state: str) -> str:
+    """Sign the requested scope + flow params for the consent page (#17583)."""
+    from tortoise.consent_token import (
+        _b64url_encode,
+        consent_token_current_kid,
+        consent_token_keys,
+    )
+    kid = consent_token_current_kid()
+    key = consent_token_keys().get(kid) if kid else None
+    if not key:
+        raise ValueError("no usable consent signing key")
+    mac = hmac.new(
+        key.encode("utf-8"),
+        _scope_binding_input(scope, client_id=client_id,
+                             redirect_uri=redirect_uri,
+                             code_challenge=code_challenge, state=state),
+        hashlib.sha256).digest()
+    return f"{kid}.{_b64url_encode(mac)}"
+
+
+def verify_scope_binding(value: str, *, scope: str, client_id: str,
+                         redirect_uri: str, code_challenge: str,
+                         state: str) -> bool:
+    """True iff *value* is a mac this deployment minted for these exact params."""
+    if not isinstance(value, str):
+        return False
+    parts = value.split(".")
+    if len(parts) != 2:
+        return False
+    kid, mac_b64 = parts
+    from tortoise.consent_token import _b64url_decode, consent_token_keys
+    key = consent_token_keys().get(kid)
+    if not key:
+        return False
+    try:
+        presented = _b64url_decode(mac_b64, "scope binding mac")
+    except OAuthError:
+        return False
+    expected = hmac.new(
+        key.encode("utf-8"),
+        _scope_binding_input(scope, client_id=client_id,
+                             redirect_uri=redirect_uri,
+                             code_challenge=code_challenge, state=state),
+        hashlib.sha256).digest()
+    return hmac.compare_digest(expected, presented)
+
+
 def consent_preview(cp, user_id: str, base: str, resource: str | None,
                     scope: str | None = None) -> dict:
     """Consent-page org preview (D4 + #1701 R1 account-chooser).
@@ -1302,7 +1362,7 @@ def _consent_graph_entries(
     caps = _agent_perm.user_capabilities(cp, user_id, org_id)
     if caps is None:
         return []
-    allowed_ids = caps.get("graph_ids")
+    allowed_ids = caps.get("accessible_graph_ids")
     allowed_actions = set(caps.get("actions") or frozenset())
     if requested_actions is not None:
         allowed_actions &= set(requested_actions)
@@ -1322,7 +1382,8 @@ def _consent_graph_entries(
             "kind": graph["kind"],
             "restricted": restricted,
             "default_actions": defaults,
-            "allowed_actions": sorted(allowed_actions),
+            "allowed_actions": ([] if restricted
+                                else sorted(allowed_actions)),
         })
     return out
 
@@ -1427,17 +1488,28 @@ def _validate_consent_graph_selection(
         raise OAuthError(400, "invalid_request",
                          f"Invalid graph selection: {exc}") from None
     if normalized["mode"] == "all":
-        # Restricted graphs are never granted to agents by a broad "all"
-        # selection: narrow to the non-restricted active graphs.
+        # Validate against the granting human's live rights and snapshot to
+        # their accessible non-restricted graphs (restricted graphs are never
+        # implicitly granted to agents).
+        user_caps = _agent_perm.user_capabilities(cp, user_id, org_id)
+        if user_caps is None:
+            raise OAuthError(403, "invalid_grant",
+                             "No active membership in team.")
+        if caps - set(user_caps.get("actions") or ()):
+            raise OAuthError(403, "invalid_grant",
+                             "The selected actions exceed your current access.")
         all_graphs = _agent_perm.list_org_graphs(cp, org_id)
-        if any(g.get("restricted") for g in all_graphs):
-            normalized = {
-                "mode": "selected",
-                "graphs": {g["graph_id"]: [
-                    a for a in _agent_perm.ACTIONS if a in caps]
-                    for g in all_graphs if not g.get("restricted")},
-            }
-        return frozenset(caps), normalized
+        allowed_ids = user_caps.get("graph_ids")
+        graphs = {}
+        for g in all_graphs:
+            if g.get("restricted"):
+                continue
+            if allowed_ids is not None and g["graph_id"] not in allowed_ids:
+                continue
+            acts = [a for a in _agent_perm.ACTIONS if a in caps]
+            if acts:
+                graphs[g["graph_id"]] = acts
+        return frozenset(caps), {"mode": "selected", "graphs": graphs}
     user_caps = _agent_perm.user_capabilities(cp, user_id, org_id)
     if user_caps is None:
         raise OAuthError(403, "invalid_grant", "No active membership in team.")
@@ -3095,6 +3167,7 @@ _CONSENT_HTML = r"""<!DOCTYPE html>
           // an untouched chooser cannot get here (Authorize is disabled)
           resource: orgResource || PARAMS.resource || null,
           requested_scope: PARAMS.resolved_scope || PARAMS.scope || "mcp",
+          scope_binding: PARAMS.scope_binding || null,
         }, graphMatrix ? {
           scope: selectedScopeTokens(),
           graph_scope: matrixPayload(),
