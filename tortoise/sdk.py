@@ -93946,11 +93946,15 @@ class TortoiseSDK:
             mime_type=fetched.content_type)
         text = require_ingestible_text(
             parsed, source=f"document from {scrubbed_url}")
+        from tortoise.doc_parser import FORMAT_SRT, FORMAT_VTT
+        is_transcript = parsed.format in (FORMAT_VTT, FORMAT_SRT)
         result = self._ingest_document_text(
             text,
             title=(title or hint_name or scrubbed_url),
             source_url=(source_url or scrubbed_url),
-            source_kind=(source_kind or "document"),
+            source_kind=(source_kind or ("meeting_transcript" if is_transcript
+                                        else "document")),
+            document_kind=("transcript" if is_transcript else None),
             date=date,
             domain=domain,
         )

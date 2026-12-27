@@ -8,6 +8,7 @@ import {
   sourcesEndpoint,
   summarizeUploadResult,
   uploadDocument,
+  uploadErrorMessage,
   uploadOutcome,
   validateUploadFile,
 } from './documentUpload.js'
@@ -36,6 +37,7 @@ export function DocumentUpload({
   const nextIdRef = useRef(1)
   const busyRef = useRef(false)
   const sourcesSeqRef = useRef(0)
+  const uploadTargetRef = useRef({ orgId, graphId: String(graphId || 'default') })
   const [items, setItems] = useState([])
   const [dragActive, setDragActive] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -50,8 +52,10 @@ export function DocumentUpload({
     : []
 
   useEffect(() => {
-    setTargetGraphId(String(graphId || 'default'))
-  }, [graphId])
+    const next = String(graphId || 'default')
+    uploadTargetRef.current = { orgId, graphId: next }
+    setTargetGraphId(next)
+  }, [graphId, orgId])
 
   async function refreshSources() {
     const doFetch = fetchImpl || (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null)
@@ -63,7 +67,7 @@ export function DocumentUpload({
       const res = await doFetch(sourcesEndpoint({ orgId, graphId: targetGraphId }), { credentials: 'same-origin' })
       const data = await res.json().catch(() => null)
       if (seq !== sourcesSeqRef.current) return
-      if (!res.ok) throw new Error(data?.detail?.message || data?.error || 'Could not load uploaded sources.')
+      if (!res.ok) throw new Error(uploadErrorMessage(data, res.status))
       setSources(Array.isArray(data?.documents) ? data.documents : [])
     } catch (err) {
       if (seq !== sourcesSeqRef.current) return
@@ -85,7 +89,7 @@ export function DocumentUpload({
     doFetch(sourcesEndpoint({ orgId, graphId: targetGraphId }), { credentials: 'same-origin' })
       .then(async (res) => {
         const data = await res.json().catch(() => null)
-        if (!res.ok) throw new Error(data?.detail?.message || data?.error || 'Could not load uploaded sources.')
+        if (!res.ok) throw new Error(uploadErrorMessage(data, res.status))
         if (!cancelled && seq === sourcesSeqRef.current) {
           setSources(Array.isArray(data?.documents) ? data.documents : [])
         }
@@ -134,6 +138,7 @@ export function DocumentUpload({
     if (!item || item.validationError) return
     updateItem(item.id, { status: 'uploading', progress: 0, error: '', result: null })
     const impl = uploadImpl || uploadDocument
+    const uploadTarget = { orgId, graphId: targetGraphId }
     try {
       const rawResult = await impl({
         file: item.file,
@@ -141,14 +146,13 @@ export function DocumentUpload({
         title: item.title,
         sourceKind: item.sourceKind,
         sourceDate: item.sourceDate,
-        orgId,
-        graphId: targetGraphId,
+        orgId: uploadTarget.orgId,
+        graphId: uploadTarget.graphId,
         fetchImpl,
         onProgress: (pct) => updateItem(item.id, { progress: Math.max(0, Math.min(100, Number(pct) || 0)) }),
       })
       const summary = summarizeUploadResult(rawResult)
       const outcome = uploadOutcome(summary)
-      const uploadTarget = { orgId, graphId: targetGraphId }
       const result = { ...summary, outcome, ...uploadTarget }
       if (outcome.kind === 'error') {
         updateItem(item.id, {
@@ -160,7 +164,13 @@ export function DocumentUpload({
       if (typeof onUploaded === 'function') {
         onUploaded(rawResult, { ...result, file: item.file, itemId: item.id })
       }
-      void refreshSources()
+      // Only refresh the list the upload actually targeted; a graph/org switch
+      // while a slow upload was in flight has its own effect-owned read.
+      const liveTarget = uploadTargetRef.current
+      if (liveTarget.orgId === uploadTarget.orgId
+          && liveTarget.graphId === uploadTarget.graphId) {
+        void refreshSources()
+      }
     } catch (err) {
       updateItem(item.id, {
         status: 'error',

@@ -44787,6 +44787,9 @@ async def _meter_document_upload(
     request: Request, org: dict, org_id: str, real_id: str,
     filename: str, result: dict,
 ) -> None:
+    from tortoise.security import redact_secrets
+
+    scrubbed_filename, _ = redact_secrets(str(filename or ""))
     created_points = int((result or {}).get("points") or 0)
     try:
         await _async_record_write_op(org, nodes_written=created_points)
@@ -44797,7 +44800,7 @@ async def _meter_document_upload(
         request, org_id, "document_ingest",
         resource_type="graph", resource_id=real_id,
         detail={"source_url": (result or {}).get("source_url"),
-                "filename": filename,
+                "filename": scrubbed_filename,
                 "status": (result or {}).get("status"),
                 "points": created_points},
     )
@@ -44828,9 +44831,15 @@ async def _run_document_upload_job(
                 finished_at=time.monotonic(),
             )
         return None
-    await _meter_document_upload(request, org, org_id, real_id, filename, result)
-    if job is not None:
-        job.update(status="completed", result=result, finished_at=time.monotonic())
+    try:
+        await _meter_document_upload(request, org, org_id, real_id, filename, result)
+    except Exception as exc:  # noqa: BLE001, RUF100 — telemetry never loses the write
+        _logger.warning("document upload metering/audit failed: %s", exc)
+        _alert_unmetered("document_ingest_metering", org_id, exc)
+    finally:
+        if job is not None:
+            job.update(status="completed", result=result,
+                       finished_at=time.monotonic())
     return result
 
 
@@ -44944,6 +44953,13 @@ async def ingest_document_upload(
         }
         _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
         raise HTTPException(status_code=status, detail=detail)
+    if job.get("status") != "completed":
+        _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
+        raise HTTPException(
+            status_code=500,
+            detail={"error_code": "DOCUMENT_INGEST_FAILED",
+                    "message": "document ingestion did not report a result"},
+        )
     result = job.get("result") or {}
     _DOCUMENT_UPLOAD_JOBS.pop(job_id, None)
     return {**result, "target_graph_id": real_id,
