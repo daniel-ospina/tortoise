@@ -10378,7 +10378,10 @@ class TestProvisioningService:
             r = tc.post(f"/v1/organizations/{tid}/graphs", json={"name": "x"},
                         headers={"Authorization": f"Bearer {key['api_key']}"})
             assert r.status_code == 402, r.text
-            assert "Upgrade" in r.json()["detail"]
+            detail = r.json()["detail"]
+            assert "Upgrade" in detail["message"]
+            assert detail["code"] == "tier_required"
+            assert detail["feature"] == "custom_graphs"
             assert r.headers.get("X-Upgrade-CTA") == "pro"
         finally:
             gen.close()

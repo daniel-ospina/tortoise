@@ -636,8 +636,9 @@ def tier_required_payload(message: str, *, feature: str,
     gated (a stable snake_case token — ``invites``, ``hourly_backups``, …), so
     a UI can render the right copy without parsing the sentence.
 
-    ``current_tier`` is the tier value THIS gate compared (the caller's plan at
-    the refusal) — omitted when the raise site did not know it, because a
+    ``current_tier`` is the tier value THIS gate compared (the caller's plan on
+    an invite gate, the target org's tier on a join-side gate) — omitted when
+    the raise site did not know it, because a
     fabricated tier is worse than an absent one. It is deliberately NOT named
     ``tier``: a field named ``tier`` beside a code named ``tier_required`` reads
     as the tier the caller must BUY, and the two are different facts.
