@@ -421,7 +421,7 @@ def test_rule1_keeps_separate_periods_neutral_but_dated_records_contradict():
         assert "period-scoped facts from separate time periods" in low
         assert "fy2024 vs fy2025 revenue" in low and "q1 vs q2 churn" in low
         assert "dated editions of the same standing record" in low
-        assert "contradiction" in low
+        assert "not separate" in low and "contradiction" in low
     for replacement in (llm_choice._SYSTEM_NLI_FAST.lower(),
                         s2_decision_seam._NLI_CRITERIA["replacement"].lower()):
         assert "dated editions" in replacement
