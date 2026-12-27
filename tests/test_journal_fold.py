@@ -648,3 +648,42 @@ def test_event_delete_by_event_id_alias_tombstones_canonical_id():
     assert all(e["rel"] != "ownedBy" for e in state.edges.values())
     assert all(not (op.kind == "create" and op.payload["rel"] == "ownedBy")
                for op in state.direct_edge_ops)
+
+
+def test_event_dead_window_survives_storage_key_change():
+    state = fold_events([
+        _pt("b"),
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "EntityMutated", "op": "delete", "label": "Event",
+         "id": "e1"},
+        {"type": "DirectEdgeCreated", "src": "e1", "tgt": "b",
+         "source_label": "Event", "target_label": "Point",
+         "edge_type": "ownedBy"},
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "newkey", "eventKind": "decision",
+            "summary": "B"}},
+    ])
+    assert all(e["rel"] != "ownedBy" for e in state.edges.values())
+    assert all(not (op.kind == "create" and op.payload["rel"] == "ownedBy")
+               for op in state.direct_edge_ops)
+
+
+def test_subject_state_op_by_url_alias_is_not_applied():
+    state = fold_events([
+        {"type": "SubjectAdded", "id": "s1", "url": "https://ex/u",
+         "name": "Old", "subjectKind": "naturalPerson"},
+        {"type": "EntityMutated", "op": "revise", "label": "Subject",
+         "id": "https://ex/u", "state": {"name": "New"}},
+    ])
+    assert state.typed_nodes[("Subject", "s1")]["name"] == "Old"
+    # Event/Source secondary identity still resolves for state ops.
+    ev = fold_events([
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "EntityMutated", "op": "revise", "label": "Event",
+         "id": "shared", "state": {"summary": "B"}},
+    ])
+    assert ev.typed_nodes[("Event", "shared")]["summary"] == "B"

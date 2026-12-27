@@ -589,7 +589,9 @@ class JournalFoldState:
             self.nodes[nkey] = updated
 
     def _update_typed_node(self, target_lbl: str, raw_id: str, updater) -> None:
-        hit, _st = self._resolve_typed_endpoint(raw_id, target_lbl)
+        hit, _st = self._resolve_typed_endpoint(
+            raw_id, target_lbl,
+            allow_alias=target_lbl in ("Event", "Source"))
         if hit is not None:
             nlbl, nkey = hit
             self._commit_node_update(
@@ -718,12 +720,15 @@ class JournalFoldState:
         """True when the record sits in a dead window: after a hard delete of
         this typed identity and BEFORE the current incarnation's birth."""
         birth = self.birth_seq.get(tkey)
-        del_seq = self.last_deleted_typed.get(tkey, -1)
-        return (
-            birth is not None
-            and del_seq >= 0
-            and del_seq < ev_seq < birth
+        if birth is None:
+            return False
+        id_val, _al = self.indexed_tokens.get(tkey, (None, None))
+        tok = id_val if isinstance(id_val, str) and id_val else tkey[1]
+        del_seq = max(
+            self.last_deleted_typed.get(tkey, -1),
+            self.last_deleted_label_ids.get((tkey[0], tok), -1),
         )
+        return del_seq >= 0 and del_seq < ev_seq < birth
 
     def _suppressed_at(
         self, ev_seq: int, tkey: tuple[str, str], raw_id: str,
@@ -867,12 +872,16 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
                 return
             st = ev["state"]
             if pinned is not None:
-                id_hits, al_hits = state._lookup_live(nid, (pinned,))
-                target = (
-                    next(iter(id_hits))
-                    if len(id_hits) == 1
-                    else (next(iter(al_hits)) if not id_hits and len(al_hits) == 1 else None)
-                )
+                if pinned in ("Event", "Source"):
+                    id_hits, al_hits = state._lookup_live(nid, (pinned,))
+                    target = (
+                        next(iter(id_hits))
+                        if len(id_hits) == 1
+                        else (next(iter(al_hits)) if not id_hits and len(al_hits) == 1 else None)
+                    )
+                else:
+                    id_hits = state.live_id.get((pinned, nid), set())
+                    target = next(iter(id_hits)) if len(id_hits) == 1 else None
             else:
                 id_hits, al_hits = state._lookup_live(nid, allowed)
                 if len(id_hits) == 1:
