@@ -4554,6 +4554,39 @@ async def post_clarify_batch_accept(
                                 gate_ids.append(val)
                 for eid in gate_ids:
                     _require_promote_capability(scoped_org, capabilities, eid)
+                if it.get("kind") == "merge_entities":
+                    from .entity_resolver import _never_merge_ids
+
+                    payload = it.get("payload") or {}
+                    cand_id = str(payload.get("candidate_id") or "")
+                    surv_id = str(payload.get("survivor_id") or "")
+                    g = sdk._get_proj().g
+
+                    def _guard_ids(node_id: str) -> list[str]:
+                        for label in ("Object", "Subject"):
+                            rows = g.ro_query(
+                                f"MATCH (n:{label} {{id:$id}}) "
+                                "RETURN n.never_merge_with",
+                                params={"id": node_id},
+                            ).result_set
+                            if rows:
+                                return _never_merge_ids(rows[0][0])
+                        return []
+
+                    for gid in _guard_ids(cand_id):
+                        if not _admit_node(visibility, gid):
+                            raise SenseMakingNotFoundError(
+                                "Entity not found")
+                        _require_promote_capability(
+                            scoped_org, capabilities, gid)
+                        for prev in _guard_ids(gid):
+                            if not _admit_node(visibility, prev):
+                                raise SenseMakingNotFoundError(
+                                    "Entity not found")
+                    for gid in _guard_ids(surv_id):
+                        if not _admit_node(visibility, gid):
+                            raise SenseMakingNotFoundError(
+                                "Entity not found")
 
         target_ids = [it["id"] for it in target_items]
         if target_ids:
@@ -5113,6 +5146,16 @@ async def post_unmerge_entity(
             reason="unmerge",
             actor_id=scoped_org.get("actor_user_id"),
         )
+        stored_guards = guard.get("never_merge_with")
+        if isinstance(stored_guards, Mapping):
+            guard = {
+                **guard,
+                "never_merge_with": {
+                    k: [x for x in (ids or [])
+                        if _admit_node(visibility, str(x))]
+                    for k, ids in stored_guards.items()
+                },
+            }
         receipt = get_merge_receipt(g, merge_id=rev.get("merge_id"))
         return (
             {
