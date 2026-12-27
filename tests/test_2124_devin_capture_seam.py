@@ -4,7 +4,8 @@ Grades the real shipped artifacts:
 1. `tortoise install devin` registers both `UserPromptSubmit` (`volunteer-turn.sh devin`)
    and `Stop` (`devin-hooks/capture-stop.sh`) in `.devin/hooks.v1.json` without a
    `"hooks"` wrapper, preserves foreign hooks, heals stale `capture-stop.sh` paths,
-   and keeps `--uninstall` scoped to removing the read hook.
+   and makes `--uninstall` remove BOTH halves it wrote (read hook + Stop capture)
+   while leaving foreign Stop hooks in place.
 2. Executing `volunteer-turn.sh devin` (`UserPromptSubmit`) + `capture-stop.sh` (`Stop`)
    writes both sides of a multi-turn session into one `0o600` per-session JSONL spool
    file, emits ZERO stdout from `Stop`, respects `TORTOISE_CAPTURE=0`, and preserves
@@ -52,14 +53,21 @@ def test_install_devin_registers_stop_capture_merges_heals_and_keeps_uninstall_d
     proj = tmp_path / "proj"
     proj.mkdir()
 
-    # Pre-existing foreign Stop hook must survive install & uninstall.
+    # Pre-existing foreign Stop hooks must survive install & uninstall —
+    # including a foreign LIVE hook whose path ends in `capture-stop.sh`
+    # (#2383: deletion needs positive ownership, not a name match).
+    foreign_live = tmp_path / "foreign" / "their-capture-stop.sh"
+    foreign_live.parent.mkdir(parents=True)
+    foreign_live.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     target = proj / ".devin" / "hooks.v1.json"
     target.parent.mkdir(parents=True)
     target.write_text(
         json.dumps(
             {
                 "Stop": [
-                    {"hooks": [{"type": "command", "command": "./custom-stop.sh"}]}
+                    {"hooks": [{"type": "command", "command": "./custom-stop.sh"}]},
+                    {"hooks": [{"type": "command",
+                                "command": str(foreign_live)}]},
                 ]
             }
         ),
@@ -74,38 +82,40 @@ def test_install_devin_registers_stop_capture_merges_heals_and_keeps_uninstall_d
     assert cfg["UserPromptSubmit"][0]["hooks"][0]["command"].endswith("volunteer-turn.sh devin")
     stop_cmds = [h["command"] for e in cfg["Stop"] for h in e["hooks"]]
     assert "./custom-stop.sh" in stop_cmds
-    assert any(c.endswith("capture-stop.sh") for c in stop_cmds)
+    assert str(foreign_live) in stop_cmds
+    assert any(c.endswith("capture-stop.sh") and c != str(foreign_live)
+               for c in stop_cmds)
 
     # Idempotent reinstall does not duplicate Stop or UserPromptSubmit.
     r2 = _run(["install", "devin", "--dir", str(proj)], env)
     assert r2.returncode == 0, r2.stderr
     cfg2 = json.loads(target.read_text(encoding="utf-8"))
-    assert len(cfg2["Stop"]) == 2
+    assert len(cfg2["Stop"]) == 3
     assert len(cfg2["UserPromptSubmit"]) == 1
 
     # Stale relocated capture-stop.sh path is repaired in place.
-    cfg2["Stop"][1]["hooks"][0]["command"] = "/vanished/old/capture-stop.sh"
+    cfg2["Stop"][2]["hooks"][0]["command"] = "/vanished/old/capture-stop.sh"
     target.write_text(json.dumps(cfg2), encoding="utf-8")
     r_heal = _run(["install", "devin", "--dir", str(proj)], env)
     assert r_heal.returncode == 0, r_heal.stderr
     healed = json.loads(target.read_text(encoding="utf-8"))
-    assert healed["Stop"][1]["hooks"][0]["command"].endswith("devin-hooks/capture-stop.sh")
-    assert Path(healed["Stop"][1]["hooks"][0]["command"]).exists()
+    assert healed["Stop"][2]["hooks"][0]["command"].endswith("devin-hooks/capture-stop.sh")
+    assert Path(healed["Stop"][2]["hooks"][0]["command"]).exists()
 
     # Uninstall removes BOTH halves this installer wrote (read hook + Stop
-    # capture) while leaving the foreign Stop hook in place.
+    # capture) while leaving the foreign Stop hooks in place.
     r_un = _run(["install", "devin", "--dir", str(proj), "--uninstall"], env)
     assert r_un.returncode == 0, r_un.stderr
     after = json.loads(target.read_text(encoding="utf-8"))
     assert "UserPromptSubmit" not in after
     stop_after = [h["command"] for e in after["Stop"] for h in e["hooks"]]
-    assert stop_after == ["./custom-stop.sh"], stop_after
+    assert stop_after == ["./custom-stop.sh", str(foreign_live)], stop_after
 
     # Uninstall is idempotent and never leaves our Stop hook behind alone.
     r_un2 = _run(["install", "devin", "--dir", str(proj), "--uninstall"], env)
     assert r_un2.returncode == 0, r_un2.stderr
     assert [h["command"] for e in json.loads(target.read_text())["Stop"]
-            for h in e["hooks"]] == ["./custom-stop.sh"]
+            for h in e["hooks"]] == ["./custom-stop.sh", str(foreign_live)]
 
 
 def test_devin_hooks_spool_both_turns_with_0600_and_bidirectional_decoupling(tmp_path):
@@ -220,30 +230,6 @@ def test_devin_hooks_spool_both_turns_with_0600_and_bidirectional_decoupling(tmp
         fh.write(json.dumps({"session_id": "devin-sess-42", "role": ["user"],
                              "text": "corrupt"}) + "\n")
     assert parse_devin(spool_file) == turns
-
-
-def test_uninstall_preserves_a_foreign_live_capture_stop_hook(tmp_path):
-    """Ownership is positive (#2383): another tool's live capture-stop.sh at a
-    different path must survive `install devin --uninstall`."""
-    env = {
-        **os.environ,
-        "HOME": str(tmp_path / "home"),
-        "TORTOISE_SECRET_PEPPER": "test-static-pepper",
-    }
-    proj = tmp_path / "proj"
-    target = proj / ".devin" / "hooks.v1.json"
-    target.parent.mkdir(parents=True)
-    foreign = tmp_path / "vendor" / "capture-stop.sh"
-    foreign.parent.mkdir()
-    foreign.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    doc = {"Stop": [{"hooks": [{"type": "command",
-                                "command": str(foreign)}]}]}
-    target.write_text(json.dumps(doc), encoding="utf-8")
-
-    r = _run(["install", "devin", "--dir", str(proj), "--uninstall"], env)
-    assert r.returncode == 0, r.stderr
-    after = json.loads(target.read_text(encoding="utf-8"))
-    assert after == doc, after
 
 
 def test_devin_is_in_the_session_harness_vocabulary():

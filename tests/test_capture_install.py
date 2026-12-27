@@ -7152,11 +7152,12 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # codex and cursor moved here (the `tortoise-interp-guard` block).  Taking
 # either side alone would pin `pi` to a generation main has already passed and
 # leave the shell seams accepting an interpreter they cannot run.
-# ⚠️ The three shell-seam numbers below were bumped on main by #15973
-# (`294aad4`) without updating this table, which is the pre-existing main red
-# tracked by #15876; they are corrected here because this PR touches the Pi seam
-# and this suite is selected for it.
-_EXPECTED_INSTALL_CONTRACT = {"claude": 15, "codex": 8, "cursor": 13,
+# The three shell-seam numbers below were bumped on main by #15973 (`294aad4`)
+# without updating this table (the pre-existing main red tracked by #15876);
+# claude was left at 15 while the shipped scripts carried 16.
+# #2124 then moved claude 16→17 (the Devin seam: `TORTOISE_INJECT=0` no longer
+# short-circuits the user-turn spool for devin), so claude is pinned to 17 here.
+_EXPECTED_INSTALL_CONTRACT = {"claude": 17, "codex": 8, "cursor": 13,
                              # #15607: the Antigravity seam's FIRST generation —
                              # both of its scripts carry the same number (the
                              # pair is graded as one contract, like Cursor's).

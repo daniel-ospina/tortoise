@@ -9573,6 +9573,10 @@ def _install_read_hook_impl(args) -> int:
     wrapped = harness in ("codex", "claude", "gemini")
     event_name = "BeforeAgent" if harness == "gemini" else "UserPromptSubmit"
     devin_stop_script = Path(__file__).resolve().parent / "devin-hooks" / "capture-stop.sh"
+    if harness == "devin" and not devin_stop_script.is_file() and not uninstall:
+        print(f"capture-stop.sh not found at {devin_stop_script} — cannot "
+              "install the Devin Stop capture hook", file=_sys.stderr)
+        return 1
     devin_stop_cmd = _shlex.quote(str(devin_stop_script)) if devin_stop_script.is_file() else ""
     devin_stop_reg = (
         [{"hooks": [{"type": "command", "command": devin_stop_cmd}]}]
@@ -10630,7 +10634,7 @@ def _install_read_hook_impl(args) -> int:
             # capture hook in one unit, so uninstall must remove both — leaving
             # Stop behind kept capturing assistant turns after the user was
             # told the seam was uninstalled.
-            stop_entries = hooks.get("Stop") if devin_stop_reg is not None else None
+            stop_entries = hooks.get("Stop") if harness == "devin" else None
             stop_deletable = (
                 [e for e in stop_entries if _is_our_devin_stop(e)]
                 if isinstance(stop_entries, list) else []
@@ -10677,7 +10681,8 @@ def _install_read_hook_impl(args) -> int:
             # emptied document is left as ``{}`` and the FILE is never
             # deleted — we did not necessarily create it.
             out = _json.dumps(existing_json, indent=2) + "\n"
-            # `deletable` is non-empty, so this run WILL rewrite the document —
+            # `deletable` or `stop_deletable` is non-empty, so this run WILL
+            # rewrite the document —
             # THAT is the operation the guard protects, so it lives here, after
             # the ownership read has established the write will happen
             # (#11588 review cycle 11). Pre-guarding `target` refused a run that
@@ -10769,7 +10774,7 @@ def _install_read_hook_impl(args) -> int:
                 return 1
             stop_entries = stop_entries or []
             our_stops = [e for e in stop_entries
-                         if "capture-stop.sh" in _entry_command(e)]
+                         if _is_our_devin_stop(e)]
             if not our_stops:
                 stop_entries.append(devin_stop_reg[0])
                 existing_json["Stop"] = stop_entries

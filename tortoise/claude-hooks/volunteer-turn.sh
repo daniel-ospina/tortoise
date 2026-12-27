@@ -42,7 +42,8 @@
 set -euo pipefail
 
 # 0ms kill-switch fast-path (#15816): TORTOISE_INJECT falsy or
-# TORTOISE_VOLUNTEER_DISABLE truthy skips per-turn injection with zero spawns.
+# TORTOISE_VOLUNTEER_DISABLE truthy skips per-turn injection with zero spawns
+# (non-Devin harnesses — Devin still spools its user turn, see below).
 # For `devin`, user-turn capture rides this same UserPromptSubmit hook (so
 # Devin keeps a single UserPromptSubmit entry), so Devin defers the inject
 # exit until after best-effort spooling — preserving bidirectional decoupling.
