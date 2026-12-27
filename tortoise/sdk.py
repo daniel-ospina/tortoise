@@ -23180,13 +23180,13 @@ class TortoiseSDK:
 
     def _owned_by_path_jsonl(
         self, starts: list[str], goals: set[str], *, max_hops: int,
+        force: bool = False,
     ) -> bool:
         """JSONL truth-store bounded ``ownedBy`` reachability check (#16385)."""
         if not getattr(self, "_event_log_path", None):
             return False
-        # The graph cache may have evicted an endpoint or an intermediate
-        # ``ownedBy`` node even when no write is pending, so the journal is
-        # authoritative here just like the Postgres arm (#17507).
+        if not force and not self._has_unprojected_jsonl_writes():
+            return False
         import json as _json
 
         adj: dict[str, set[str]] = {}
@@ -23256,6 +23256,7 @@ class TortoiseSDK:
         goal_ids: list[str],
         *,
         max_hops: int = 10,
+        force: bool = False,
     ) -> bool:
         """Return True if any path ``(s)-[:ownedBy*1..max_hops]->(g)`` exists in the truth store (#16385)."""
         starts = sorted({str(x) for x in start_ids if isinstance(x, str) and x})
@@ -23265,7 +23266,8 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             return self._owned_by_path_pg(pg_scope, starts, sorted(goals), max_hops=max_hops)
-        return self._owned_by_path_jsonl(starts, goals, max_hops=max_hops)
+        return self._owned_by_path_jsonl(
+            starts, goals, max_hops=max_hops, force=force)
 
     def _probe_operator_endpoints(self, proj, inputs: list[str], *,
                                   endpoint_kinds: dict[str, str | None] | None = None,
@@ -23423,7 +23425,9 @@ class TortoiseSDK:
                     return True
         tgt_vals = [t["value"] for t in targets if isinstance(t.get("value"), str)]
         src_vals = [s["value"] for s in sources if isinstance(s.get("value"), str)]
-        return self._has_owned_by_path_in_record(tgt_vals, src_vals)
+        # This runs in the record-first fallback (cold endpoints or CacheFoldDenial):
+        # the journal is authoritative even when no cache-skipped write is pending (#17507).
+        return self._has_owned_by_path_in_record(tgt_vals, src_vals, force=True)
 
     def _lookup_source_by_url_in_record(self, url: str) -> dict | None:
         """Look up a ``:Source`` by url/canonicalUrl/id in the truth store (#16385).
