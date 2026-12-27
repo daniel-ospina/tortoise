@@ -976,11 +976,23 @@ def test_halfvec_contract_drops_only_legacy_float32_hnsw_with_preflight_guard():
     raw = (Path(__file__).resolve().parents[1] / "supabase/migrations" / contract_name).read_text()
     sql = " ".join(" ".join(line.partition("--")[0] for line in raw.splitlines()).split())
     assert "CREATE EXTENSION IF NOT EXISTS vector;" in sql
-    assert "to_regprocedure('public.record_embedding_halfvec(public.vector)')" in sql
+    assert "pg_catalog.to_regprocedure('public.record_embedding_halfvec(public.vector)')" in sql
+    assert "PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);" in sql
+    assert "PERFORM pg_catalog.set_config('search_path', saved_search_path, true);" in sql
+    assert "WHERE n.nspname = 'public' AND t.relname = req.tbl_name AND i.relname = req.halfvec_idx" in sql
     assert "AND ix.indisvalid AND ix.indisready AND ix.indpred IS NULL" in sql
-    assert "record_embedding_halfvec(embedding_vec)" in sql
-    assert "halfvec(384)" in sql
-    assert "halfvec_cosine_ops" in sql
+    assert "AND am.amname = 'hnsw' AND opcn.nspname = 'public' AND opc.opcname = 'halfvec_cosine_ops'" in sql
+    assert (
+        "pg_catalog.pg_get_expr(ix.indexprs, ix.indrelid) = "
+        "'(public.record_embedding_halfvec(embedding_vec))::public.halfvec(384)'"
+    ) in sql
+    assert "INTO unexpected_targets" in sql
+    assert "AND am.amname = 'hnsw' AND opcn.nspname = 'public' AND opc.opcname = 'vector_cosine_ops'" in sql
+    assert "AND a.attname = 'embedding_vec'" in sql
+    assert sql.index("END $$;") < sql.index("DROP INDEX IF EXISTS")
+    assert "Before running any concurrent drop" in " ".join(
+        line.lstrip("- ").strip() for line in raw.splitlines()
+    )
 
     for forbidden in ("ALTER TABLE", "DROP COLUMN", "CONCURRENTLY", "idx_concept_embedding_vec_hnsw"):
         assert forbidden.lower() not in sql.lower()
