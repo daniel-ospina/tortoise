@@ -1083,6 +1083,7 @@ class ConnectorSyncWorker:
 
         results = report.get("results")
         created_by_ref: dict[str, str] = {}
+        deduped_coords: set[str] = set()
         if isinstance(results, list):
             for entry in results:
                 if not isinstance(entry, Mapping) or entry.get("section") != "points":
@@ -1094,6 +1095,7 @@ class ConnectorSyncWorker:
                 if not coord or not pid:
                     continue
                 if entry.get("deduped"):
+                    deduped_coords.add(coord)
                     # The pre-minted id was not created; drop its ledger row.
                     pre_pid = pre_ids.get(ref)
                     if pre_pid:
@@ -1148,12 +1150,22 @@ class ConnectorSyncWorker:
             withheld += len(tombstoned_after)
             created_count = max(0, created_count - created_tombstoned)
 
+        tombstoned_coords = [
+            (item.external_coordinate or "").strip()
+            for item in tombstoned_after
+        ]
+        deduped_tombstoned = sum(
+            1 for coord in tombstoned_coords if coord in deduped_coords
+        )
+        deduped_count = max(
+            0,
+            int(deduped.get("points") or 0) - deduped_tombstoned,
+        )
         submitted_count = max(0, len(bundle["points"]) - len(tombstoned_after))
         return AdmissionReport(
             submitted=submitted_count,
             created=created_count,
-            deduped=(int(deduped.get("points") or 0)
-                     if isinstance(deduped, Mapping) else 0),
+            deduped=deduped_count,
             withheld=withheld,
         )
 

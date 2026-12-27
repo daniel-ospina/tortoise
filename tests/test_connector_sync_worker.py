@@ -1279,6 +1279,71 @@ def test_tombstone_during_write_does_not_delete_deduped_existing_point() -> None
     assert outcome is not None and outcome.status == "done"
     assert sdk.deleted == []
     assert ("statement", "existing content") in sdk.points
+    assert outcome.items_admitted == 0
+    assert outcome.items_created == 0
+    assert outcome.items_deduped == 0
+    assert outcome.items_withheld == 1
+
+
+def test_partial_write_failure_keeps_ledger_for_erasure_cleanup() -> None:
+    cp = _cp()
+    canonical = f"synthetic_feed:{CONN_A}"
+
+    class _PartialFailSDK(_RecordingSDK):
+        def __init__(self):
+            super().__init__()
+            self.fail_first = True
+
+        def write_knowledge_batch(self, bundle, *, granularity="bulk",
+                                  promotion_policy="gated"):
+            if self.fail_first:
+                self.fail_first = False
+                pt = bundle["points"][0]
+                self.points[(pt.get("kind"), pt["content"])] = {
+                    "id": pt["id"], "kind": pt.get("kind"),
+                    "content": pt["content"], "status": "draft",
+                    "props": dict(pt.get("props") or {}),
+                    "source_url": None, "source_kind": None,
+                }
+                raise RuntimeError("simulated mid-write failure")
+            return super().write_knowledge_batch(
+                bundle, granularity=granularity,
+                promotion_policy=promotion_policy)
+
+    sdk = _PartialFailSDK()
+    adapter = _StaticAdapter(
+        items=[_item("coord-1"), _item("coord-2")],
+        cursor={"page": 1},
+    )
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        backoff_base_seconds=5.0, backoff_jitter=0.0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "queued"
+    created_key = ("statement", "statement for coord-1")
+    assert created_key in sdk.points
+    ledger = cp.tables["connector_sync_admitted_points"]
+    assert any(r["point_id"] == sdk.points[created_key]["id"]
+               for r in ledger), "ledger row for created point must survive failure"
+
+    # A tombstone lands on coord-1; retry must find the ledger row, delete the
+    # partially-created point, and admit only coord-2.
+    cp.tables.setdefault("connector_erasure_tombstones", []).append({
+        "id": "tomb-partial", "org_id": ORG_A, "connector_id": CONN_A,
+        "logical_source_key": canonical, "external_coordinate": "coord-1",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    })
+    second = worker.run_one(T0 + timedelta(seconds=6))
+    assert second is not None and second.status == "done"
+    assert second.items_withheld == 1
+    assert second.items_admitted == 1
+    assert second.items_created == 1
+    assert created_key not in sdk.points
+    assert ("statement", "statement for coord-2") in sdk.points
+    assert cp.tables["connector_sync_admitted_points"] == []
 
 
 def test_worker_rejects_invalid_configuration() -> None:
