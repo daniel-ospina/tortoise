@@ -4974,7 +4974,7 @@ async def post_unmerge_entity(
 
     def _do(sdk):
         from .entity_hold import write_never_merge_guard
-        from .entity_resolver import get_merge_receipt
+        from .entity_resolver import get_merge_receipt, merge_receipt_is_anchored
 
         g = sdk._get_proj().g
         canonical, _ = _resolve_admitted_entity(
@@ -4992,6 +4992,14 @@ async def post_unmerge_entity(
         )
         reverse_target = canonical
         if pre_receipt is not None:
+            if not merge_receipt_is_anchored(g, pre_receipt):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Merge receipt is not anchored on the merged entity "
+                        "or survivor merge history"
+                    ),
+                )
             survivor_pre = str(pre_receipt.get("survivor_id") or "")
             merged_pre = str(pre_receipt.get("merged_id") or "")
             if merged_pre:
