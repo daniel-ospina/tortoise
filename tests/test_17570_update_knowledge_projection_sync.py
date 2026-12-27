@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -473,7 +474,8 @@ class _FakePgCursor:
             else:
                 self._rows = rows
             return
-        if ("SELECT updated_at, props ->> 'updatedAt'" in sql
+        if ("SELECT updated_at" in sql
+                and "props ->> 'updatedAt'" in sql
                 and "FROM public.point " in sql):
             if len(params) >= 2 and self._allowed(params[0], params[1]):
                 for row in self.conn.store.points:
@@ -482,8 +484,11 @@ class _FakePgCursor:
                     props = row.get("props") or {}
                     self._rows.append((
                         row.get("updated_at"),
+                        row.get("created_at"),
                         props.get("updatedAt"),
                         props.get("updated_at"),
+                        props.get("createdAt"),
+                        props.get("created_at"),
                     ))
             return
         if "FROM public.point" in sql and "WHERE org_id = %s AND graph_id = %s" in sql:
@@ -954,3 +959,231 @@ def test_mint_monotonic_updated_at_same_second_fractional_against_whole_z():
         for stamp in prior:
             assert minted > stamp, (prior, now, minted)
             assert _parse(minted) > _parse(stamp), (prior, now, minted)
+
+
+# ── 5. Cycle 3 review regressions ───────────────────────────────────────────
+
+
+def test_overlapping_writes_hold_mutation_clock_lock_through_commit(
+    tmp_path, monkeypatch,
+):
+    """A paused mint must not let a peer publish a cursor past its later commit."""
+    import tortoise.sdk as sdk_mod
+
+    base = tmp_path / "overlapclock"
+    base.mkdir(parents=True, exist_ok=True)
+    db_path = str(base / "graph.db")
+    log_path = str(base / "events.jsonl")
+    sdk_a = TortoiseSDK(db_path, event_log_path=log_path)
+    sdk_b = TortoiseSDK(db_path, event_log_path=log_path)
+    try:
+        a = sdk_a.create_entity(
+            "point", "Point A", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-a",
+            updatedAt="2099-01-01T00:00:00Z",
+            updated_at="2099-01-01T00:00:00Z", tags=["a"],
+        )["node"]["id"]
+        b = sdk_a.create_entity(
+            "point", "Point B", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-b",
+            updatedAt="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z", tags=["b"],
+        )["node"]["id"]
+        monkeypatch.setattr(
+            sdk_mod, "_now_iso",
+            lambda: "2027-01-01T00:00:00.200000+00:00",
+        )
+        monkeypatch.setattr(sdk_mod, "_updated_at_watermarks", {})
+
+        b_minted = threading.Event()
+        resume_b = threading.Event()
+        b_mint: list[str] = []
+        orig_mint = sdk_mod.TortoiseSDK._mint_updated_at_for
+
+        def _pausing_mint(self, previous):
+            minted = orig_mint(self, previous)
+            if threading.current_thread().name == "writer-b":
+                b_mint.append(minted)
+                b_minted.set()
+                assert resume_b.wait(10), "writer B was never resumed"
+            return minted
+
+        monkeypatch.setattr(
+            sdk_mod.TortoiseSDK, "_mint_updated_at_for", _pausing_mint)
+
+        b_result: dict = {}
+
+        def _run_b():
+            try:
+                b_result["out"] = sdk_b.update_knowledge(
+                    b, talkingPointStatus="invalidated")
+            except BaseException as exc:  # pragma: no cover - asserted below
+                b_result["error"] = exc
+
+        a_result: dict = {}
+
+        def _run_a():
+            try:
+                a_result["out"] = sdk_a.update_knowledge(
+                    a, tags=["a", "thread-a"])
+            except BaseException as exc:  # pragma: no cover - asserted below
+                a_result["error"] = exc
+
+        t_b = threading.Thread(target=_run_b, name="writer-b")
+        t_b.start()
+        assert b_minted.wait(10), "writer B never minted"
+        assert b_mint == ["2099-01-01T00:00:01Z"]
+
+        t_a = threading.Thread(target=_run_a, name="writer-a")
+        t_a.start()
+        # With the scope lock  held through commit, A blocks behind B's paused
+        # mint; without it A commits and publishes a cursor above B's commit.
+        t_a.join(1.0)
+        pre_resume_cursor = poll_talking_points(sdk_a)["cursor"]
+
+        resume_b.set()
+        t_b.join(10)
+        t_a.join(10)
+        assert not t_b.is_alive() and not t_a.is_alive()
+        assert "error" not in b_result, b_result
+        assert "error" not in a_result, a_result
+        assert b_result["out"]["updatedAt"] == "2099-01-01T00:00:01Z"
+
+        delta = poll_talking_points(sdk_a, since=pre_resume_cursor)
+        by_tp = {item["talking_point_id"]: item for item in delta["items"]}
+        assert by_tp["tp-b"]["status"] == "invalidated"
+        assert by_tp["tp-b"]["updated_at"] == "2099-01-01T00:00:01Z"
+        assert by_tp["tp-a"]["tags"] == ["a", "thread-a"]
+        assert _parse(a_result["out"]["updatedAt"]) > _parse(
+            b_result["out"]["updatedAt"])
+    finally:
+        sdk_a.close()
+        sdk_b.close()
+
+
+def test_legacy_created_at_watermark_prevents_stale_invalidation(
+    tmp_path, monkeypatch,
+):
+    """A persisted legacy createdAt-only row floors the watermark after reopen."""
+    import tortoise.sdk as sdk_mod
+    from tortoise.projection import _graph_metadata_write_scope
+
+    base = tmp_path / "legacycreated"
+    base.mkdir(parents=True, exist_ok=True)
+    db_path = str(base / "graph.db")
+    log_path = str(base / "events.jsonl")
+    sdk = TortoiseSDK(db_path, event_log_path=log_path)
+    try:
+        legacy = sdk.create_entity(
+            "point", "Legacy point", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-legacy",
+            createdAt="2099-01-01T00:00:00Z", tags=["legacy"],
+        )["node"]["id"]
+        with _graph_metadata_write_scope("test-fixture: legacy createdAt row"):
+            sdk._get_proj().g.query(
+                "MATCH (n:Point {id:$id}) SET n.createdAt = $ts "
+                "REMOVE n.updatedAt, n.updated_at RETURN n.id",
+                params={"id": legacy, "ts": "2099-01-01T00:00:00Z"},
+            )
+        b = sdk.create_entity(
+            "point", "Point B", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-b", updatedAt="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z", tags=["b"],
+        )["node"]["id"]
+    finally:
+        sdk.close()
+
+    sdk = TortoiseSDK(db_path, event_log_path=log_path)
+    try:
+        monkeypatch.setattr(sdk_mod, "_updated_at_watermarks", {})
+        monkeypatch.setattr(
+            sdk_mod, "_now_iso",
+            lambda: "2027-01-01T00:00:00.200000+00:00",
+        )
+        cursor = poll_talking_points(sdk)["cursor"]
+        assert cursor == "2099-01-01T00:00:00Z"
+
+        out = sdk.update_knowledge(b, talkingPointStatus="invalidated")
+        assert out["updatedAt"] > cursor
+        assert _parse(out["updatedAt"]) > _parse(cursor)
+
+        delta = poll_talking_points(sdk, since=cursor)
+        by_tp = {item["talking_point_id"]: item for item in delta["items"]}
+        assert by_tp["tp-b"]["status"] == "invalidated"
+        assert by_tp["tp-b"]["updated_at"] == out["updatedAt"]
+    finally:
+        sdk.close()
+
+
+def test_graph_watermark_read_failure_fails_closed(tmp_path, monkeypatch):
+    """A failed watermark read must refuse the write, not mint behind the cursor."""
+    import tortoise.sdk as sdk_mod
+
+    sdk = _sdk(tmp_path, "watermarkfail")
+    try:
+        sdk.create_entity(
+            "point", "Point A", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-a",
+            updatedAt="2099-01-01T00:00:00Z",
+            updated_at="2099-01-01T00:00:00Z", tags=["a"],
+        )
+        b = sdk.create_entity(
+            "point", "Point B", pointKind="marketing:talkingPoint",
+            talkingPointId="tp-b",
+            updatedAt="2026-01-01T00:00:00Z",
+            updated_at="2026-01-01T00:00:00Z", tags=["b"],
+        )["node"]["id"]
+        cursor = poll_talking_points(sdk)["cursor"]
+        assert cursor == "2099-01-01T00:00:00Z"
+        monkeypatch.setattr(sdk_mod, "_updated_at_watermarks", {})
+        monkeypatch.setattr(
+            sdk_mod, "_now_iso",
+            lambda: "2027-01-01T00:00:00.200000+00:00",
+        )
+
+        proj = sdk._get_proj()
+        real_g = proj.g
+
+        class _TimeoutOnWatermarkGraph:
+            def __getattr__(self, name):
+                return getattr(real_g, name)
+
+            @staticmethod
+            def _check(cypher):
+                if ("MATCH (n:Point)" in cypher
+                        and "n.createdAt IS NOT NULL" in cypher
+                        and "RETURN n.updatedAt, n.updated_at, n.createdAt, "
+                             "n.created_at" in cypher):
+                    raise TimeoutError("injected watermark timeout")
+
+            def ro_query(self, cypher, params=None, timeout=None):
+                self._check(cypher)
+                kwargs = {}
+                if params is not None:
+                    kwargs["params"] = params
+                if timeout is not None:
+                    kwargs["timeout"] = timeout
+                return real_g.ro_query(cypher, **kwargs)
+
+            def query(self, cypher, params=None, timeout=None):
+                self._check(cypher)
+                kwargs = {}
+                if params is not None:
+                    kwargs["params"] = params
+                if timeout is not None:
+                    kwargs["timeout"] = timeout
+                return real_g.query(cypher, **kwargs)
+
+        monkeypatch.setattr(proj, "g", _TimeoutOnWatermarkGraph())
+        with pytest.raises(RuntimeError, match="watermark"):
+            sdk.update_knowledge(b, talkingPointStatus="invalidated")
+        monkeypatch.setattr(proj, "g", real_g)
+
+        entity = sdk.get_entity(b)
+        assert entity.get("talkingPointStatus") != "invalidated"
+        assert entity.get("updatedAt") == "2026-01-01T00:00:00Z"
+        delta = poll_talking_points(sdk, since=cursor)
+        by_tp = {item["talking_point_id"]: item for item in delta["items"]}
+        assert by_tp.get("tp-b", {}).get("status") != "invalidated"
+    finally:
+        sdk.close()

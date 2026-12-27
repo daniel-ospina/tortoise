@@ -17611,6 +17611,34 @@ def _serialized_reading_event_write(fn):
     return _locked
 
 
+_GRAPH_MUTATION_CLOCK_LOCKS_GUARD = threading.Lock()
+_GRAPH_MUTATION_CLOCK_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _graph_mutation_clock_lock(scope: str) -> threading.RLock:
+    """Process-global per-scope lock serializing mint through commit visibility."""
+    with _GRAPH_MUTATION_CLOCK_LOCKS_GUARD:
+        lock = _GRAPH_MUTATION_CLOCK_LOCKS.get(scope)
+        if lock is None:
+            lock = threading.RLock()
+            _GRAPH_MUTATION_CLOCK_LOCKS[scope] = lock
+        return lock
+
+
+def _graph_mutation_clock_serialized(fn):
+    """Hold the per-scope mutation clock lock across the decorated write door.
+
+    Acquired INSIDE any ``reading_event_lock_for`` decorator so the lock order is
+    always reading-lock -> scope-lock; no door takes a reading lock while
+    holding a scope lock.
+    """
+    @functools.wraps(fn)
+    def _locked(self, *args, **kwargs):
+        with _graph_mutation_clock_lock(self._mutation_clock_scope()):
+            return fn(self, *args, **kwargs)
+    return _locked
+
+
 _ENTITY_NAME_RPCS: dict[str, tuple[str, str, str]] = {
     "Object": (
         "record_object_ids_by_name",
@@ -21022,7 +21050,7 @@ class TortoiseSDK:
         for _p in seen:
             if "updated_at" in _p:
                 legacy = True
-            for _k in ("updatedAt", "updated_at"):
+            for _k in ("updatedAt", "updated_at", "createdAt", "created_at"):
                 _v = _p.get(_k)
                 if isinstance(_v, str) and _v.strip():
                     stamps.append(_v)
@@ -21039,13 +21067,17 @@ class TortoiseSDK:
         )
 
     def _persisted_graph_updated_at_stamps(self) -> list[str]:
-        """Persisted Point ``updatedAt``/``updated_at`` stamps from active stores.
+        """Persisted Point update/creation stamps from active stores.
 
         A fresh worker has no in-memory watermark; the published cursor comes
-        from persisted rows, so every mint must include the graph's and (when
-        armed) the durable record store's persisted stamps.
+        from persisted rows (``talking_points`` falls back to ``createdAt`` /
+        ``created_at`` when no update alias exists), so every mint must include
+        the graph's and (when armed) the durable record store's persisted
+        stamps. A graph read failure fails closed unless the Postgres record
+        store is armed, authoritative (``MODE_RECORD``), and read successfully.
         """
         stamps: list[str] = []
+        _graph_exc: Exception | None = None
         try:
             _proj = self._get_proj()
             _g = getattr(_proj, "g", _proj)
@@ -21054,22 +21086,27 @@ class TortoiseSDK:
                 _rows = _ro(
                     "MATCH (n:Point) "
                     "WHERE n.updatedAt IS NOT NULL OR n.updated_at IS NOT NULL "
-                    "RETURN n.updatedAt, n.updated_at"
+                    "OR n.createdAt IS NOT NULL OR n.created_at IS NOT NULL "
+                    "RETURN n.updatedAt, n.updated_at, n.createdAt, n.created_at"
                 ).result_set
                 for _row in _rows or ():
                     for _v in _row:
                         if isinstance(_v, str) and _v.strip():
                             stamps.append(_v.strip())
-        except Exception:  # noqa: BLE001, RUF100
-            pass
+        except Exception as exc:  # noqa: BLE001, RUF100
+            _graph_exc = exc
         _pg = self._pg_record_scope()
+        _pg_authoritative = False
         if _pg is not None:
             org_id, graph_id = _pg
+            from .record_serve import MODE_RECORD, RecordUnavailable, serve_mode
+            _record_mode = serve_mode() == MODE_RECORD
             try:
                 with self._scoped_pg_record(org_id) as (_conn, cur):
                     cur.execute(
-                        "SELECT updated_at, props ->> 'updatedAt', "
-                        "props ->> 'updated_at' FROM public.point "
+                        "SELECT updated_at, created_at, props ->> 'updatedAt', "
+                        "props ->> 'updated_at', props ->> 'createdAt', "
+                        "props ->> 'created_at' FROM public.point "
                         "WHERE org_id = %s AND graph_id = %s",
                         (org_id, graph_id),
                     )
@@ -21077,12 +21114,16 @@ class TortoiseSDK:
                         for _v in _row:
                             if isinstance(_v, str) and _v.strip():
                                 stamps.append(_v.strip())
+                _pg_authoritative = _record_mode
             except Exception as exc:  # noqa: BLE001, RUF100
-                from .record_serve import MODE_RECORD, RecordUnavailable, serve_mode
-                if serve_mode() == MODE_RECORD:
+                if _record_mode:
                     raise RecordUnavailable(
                         "graph updatedAt watermark: record max read failed"
                     ) from exc
+        if _graph_exc is not None and not _pg_authoritative:
+            raise RuntimeError(
+                "graph updatedAt watermark: persisted watermark read failed"
+            ) from _graph_exc
         return stamps
 
     def _mint_updated_at_for(self, previous) -> str:
@@ -36380,6 +36421,7 @@ class TortoiseSDK:
                 ) from None
 
     @_declares_live_write_lane("invalidate_point")
+    @_graph_mutation_clock_serialized
     @_cache_fold_disclosing
     def _invalidate_point(self, id: str, corrected_by_id: str,
                          *, valid_to_precision: str | None = None,
@@ -37199,6 +37241,7 @@ class TortoiseSDK:
         return out
 
     @_declares_live_write_lane("supersede_point")
+    @_graph_mutation_clock_serialized
     @_cache_fold_disclosing
     def _supersede_point(self, old_id: str, new_id: str,
                         *, valid_from: str | None = None,
@@ -39042,6 +39085,7 @@ class TortoiseSDK:
         return out
 
     @_declares_live_write_lane("retract_point")
+    @_graph_mutation_clock_serialized
     @_cache_fold_disclosing
     def _retract_point(self, id: str, *, valid_to: str | None = None) -> dict:
         """Tombstone-retract a Point: status='retracted' (point stays in graph).
@@ -79308,6 +79352,7 @@ class TortoiseSDK:
         )
 
     @_serialized_reading_event_write
+    @_graph_mutation_clock_serialized
     @_declares_apply_first_write_lane("_update_entity")
     @_cache_fold_denial_scoped
     @_cache_fold_disclosing
