@@ -657,6 +657,25 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
     expect(screen.queryByText('People → Goals Graph')).toBeNull()
   })
 
+  test('P1-4: deep-linked person survives async stable_id default-graph resolution', async () => {
+    const { fetchMock } = makeBaseFetch()
+    const base = {
+      orgId: 'org-17152-stable',
+      fetchImpl: fetchMock,
+      initialRoute: { kind: 'people', id: 'p-alice', graphId: 'g_live_v4' },
+    }
+    const { rerender } = render(<MapView {...base} graphs={[]} graphsStatus="loading" />)
+    rerender(
+      <MapView
+        {...base}
+        graphs={[{ graph_id: 'default', stable_id: 'g_live_v4', name: 'Default', is_default: true }]}
+        graphsStatus="ok"
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
+    expect(screen.queryByText('People → Goals Graph')).toBeNull()
+  })
+
   test('P2-8: retracting a goal closes the drill-down panel once the goal leaves the payload', async () => {
     const onRetractEntity = vi.fn(async () => ({ ok: true }))
     const onGetGoalWorkItems = vi.fn(async (gid) => ({
@@ -699,6 +718,9 @@ describe('People & Roles lens, Goal Mind Map org-chart, drill-down pagination & 
 
     const aliceCard = screen.getByRole('article', { name: 'Alice' })
     expect(aliceCard.tabIndex).toBe(0)
+    // Keys inside nested controls must not activate the card itself.
+    fireEvent.keyDown(within(aliceCard).getByRole('button', { name: /Edit title/ }), { key: 'Enter' })
+    expect(screen.getByText('People → Goals Graph')).toBeTruthy()
     fireEvent.keyDown(aliceCard, { key: 'Enter' })
     await waitFor(() => expect(screen.getByText('Person Focus Mind Map')).toBeTruthy())
 

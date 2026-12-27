@@ -1256,7 +1256,11 @@ export function MapView({
   // previous graph's goals/decisions so its options are not selectable while
   // the new graph is loading (picking one would request a foreign id under
   // the new graph and 404), and drop graph-scoped errors from the old one.
-  const prevPeopleScopeRef = useRef({ orgId: orgId || '', graphId: resolvedGraphId || '' })
+  const prevPeopleScopeRef = useRef({
+    orgId: orgId || '',
+    graphId: resolvedGraphId || '',
+    graphCount: orderedGraphs.length,
+  })
   useEffect(() => {
     setGoals([])
     setGoalsTruncated(false)
@@ -1267,13 +1271,18 @@ export function MapView({
     setWorkData(null)
     setPeopleData(null)
     const prevScope = prevPeopleScopeRef.current
-    const nextScope = { orgId: orgId || '', graphId: resolvedGraphId || '' }
-    // Registry mode resolves the default graph's `g_…` id after mount; that is
-    // the same scope, so a deep-linked person must survive the resolution.
-    const initialGraphResolution = prevScope.graphId === 'default' && nextScope.graphId !== 'default'
+    const nextScope = {
+      orgId: orgId || '',
+      graphId: resolvedGraphId || '',
+      graphCount: orderedGraphs.length,
+    }
+    // The graphs list resolves asynchronously after mount and can canonicalize
+    // the requested selector (`default` -> `g_…`, or a `stable_id` -> `default`);
+    // that is the same graph, so a deep-linked person must survive it.
+    const graphListResolved = prevScope.graphCount === 0 && nextScope.graphCount > 0
     if (
       prevScope.orgId !== nextScope.orgId
-      || (prevScope.graphId !== nextScope.graphId && !initialGraphResolution)
+      || (prevScope.graphId !== nextScope.graphId && !graphListResolved)
     ) {
       setSelectedPersonId(null)
     }
@@ -1313,7 +1322,7 @@ export function MapView({
     setUnavailableError('')
     setCreateGoalOpen(false)
     setFirstGoalTitle('')
-  }, [orgId, resolvedGraphId])
+  }, [orgId, resolvedGraphId, orderedGraphs.length])
 
   const syncRoute = useCallback((nextKind, nextId, nextGraph = resolvedGraphId, queryOverride = null, workOpts = null) => {
     if (typeof onNavigateHash !== 'function') return
