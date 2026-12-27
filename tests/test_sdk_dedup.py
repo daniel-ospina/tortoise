@@ -115,6 +115,16 @@ class TestDedupAlwaysPersistsHash:
         stored = sdk._get_point(p1["id"])
         assert stored["configGeneration"] == 2
         assert stored["admissionScope"] == "org:new"
+        # A same-connector logical source key rotation refreshes that scope.
+        sdk._create_point(
+            "statement", content, dedup=True,
+            externalCoordinate="coord-a", connectorId="conn-a",
+            logicalSourceKey="feed:conn-a-rotated", orgId="org-1",
+            admissionScope="org:new", configGeneration=3,
+        )
+        stored = sdk._get_point(p1["id"])
+        assert stored["logicalSourceKey"] == "feed:conn-a-rotated"
+        assert stored["configGeneration"] == 3
 
 
 class TestDedupHitAppliesAuthoredBaseline:

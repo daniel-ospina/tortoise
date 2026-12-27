@@ -865,7 +865,8 @@ class FakeControlPlane:
                 (j for j in jobs
                  if j.get("org_id") == org_id
                  and str(j.get("connector_id")) == str(connector_id)
-                 and j.get("status") == "queued"),
+                 and j.get("status") == "queued"
+                 and int(j.get("config_generation") or 0) == gen_of(conn)),
                 None,
             )
             if active is not None:

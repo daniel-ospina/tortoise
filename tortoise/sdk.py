@@ -26777,8 +26777,7 @@ class TortoiseSDK:
                     "configGeneration",
                 )
                 _identity_keys = (
-                    "externalCoordinate", "connectorId", "logicalSourceKey",
-                    "orgId", "graphId",
+                    "externalCoordinate", "connectorId", "orgId", "graphId",
                 )
                 if any(_pk in props for _pk in _prov_keys):
                     _existing_owner = self._get_point(pid)

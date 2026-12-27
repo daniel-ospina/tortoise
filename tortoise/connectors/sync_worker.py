@@ -780,10 +780,7 @@ class ConnectorSyncWorker:
                 items_created=report.created,
                 items_deduped=report.deduped,
                 items_withheld=report.withheld,
-                cursor_advanced=(
-                    bool(completed.get("cursor_advanced"))
-                    or bool(completed.get("already_completed") and next_cursor is not None)
-                ),
+                cursor_advanced=bool(completed.get("cursor_advanced")),
                 duration_seconds=elapsed(),
                 adapter_metrics=dict(batch.metrics or {}),
             )
@@ -875,7 +872,7 @@ class ConnectorSyncWorker:
                     items_created=report.created if report else 0,
                     items_deduped=report.deduped if report else 0,
                     items_withheld=report.withheld if report else 0,
-                    cursor_advanced=completion_cursor is not None,
+                    cursor_advanced=False,
                     duration_seconds=elapsed(),
                     adapter_metrics=dict(adapter_metrics or {}),
                 )

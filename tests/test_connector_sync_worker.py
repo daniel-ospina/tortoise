@@ -134,7 +134,7 @@ class _RecordingSDK:
                     )
                     identity_keys = (
                         "externalCoordinate", "connectorId",
-                        "logicalSourceKey", "orgId", "graphId",
+                        "orgId", "graphId",
                     )
                     if any(k in incoming_props for k in prov_keys):
                         same_owner = all(
@@ -931,7 +931,7 @@ def test_lost_complete_response_is_retried_as_success() -> None:
     assert outcome is not None
     assert outcome.status == "done"
     assert outcome.items_admitted == 2
-    assert outcome.cursor_advanced is True
+    assert outcome.cursor_advanced is False
     assert adapter.calls and len(adapter.calls) == 1
     assert len(sdk.points) == 2
     assert _connector(inner, CONN_A)["sync_cursor"] == {"page": 1, "last": "coord-2"}
@@ -957,7 +957,7 @@ def test_lost_complete_responses_reconcile_already_completed_as_done() -> None:
     assert outcome is not None
     assert outcome.status == "done"
     assert outcome.items_admitted == 2
-    assert outcome.cursor_advanced is True
+    assert outcome.cursor_advanced is False
     assert outcome.error is None
     assert _job_rows(inner)[0]["status"] == "done"
     assert inner.tables["connector_sync_admitted_points"] == []
@@ -1603,6 +1603,24 @@ def test_erasure_scrubs_queue_ledger_and_job_payloads() -> None:
     assert "coord-pii" not in json.dumps(ledger)
     assert "coord-pii" not in (job.get("last_error") or "")
     assert "coord-pii" not in json.dumps(job.get("result"))
+
+
+def test_enqueue_does_not_coalesce_onto_stale_generation_queued_job() -> None:
+    cp = _cp()
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=(), cursor={"page": 1})},
+        clock=lambda: T0,
+    )
+    stale = worker.enqueue(ORG_A, CONN_A, trigger="schedule", now=T0)
+    assert stale["enqueued"] is True
+    _connector(cp, CONN_A)["config_generation"] = 2
+    fresh = worker.enqueue(
+        ORG_A, CONN_A, trigger="schedule", now=T0 + timedelta(seconds=1))
+    assert fresh["enqueued"] is True
+    assert fresh["job_id"] != stale["job_id"]
+    assert fresh["config_generation"] == 2
 
 
 def test_coalesced_webhook_key_is_retained_after_active_job_completes() -> None:
