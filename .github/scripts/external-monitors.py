@@ -209,21 +209,25 @@ def probe_blog(base_url: str = DEFAULT_BLOG_BASE_URL, timeout: float = 20.0) -> 
         r.add("blog-index", ok,
               "SSR document markers present" if ok else "missing blog SSG markers (title/canonical)")
 
-    # 3. a published article from the index (skipped when nothing is published)
-    slugs = []
+    # 3. a published article from the index (skipped when the index fetch failed;
+    # a real empty index passes, any other no-link index is markup drift)
     if index_body is not None:
-        slugs = [s for s in _SLUG_RE.findall(index_body.decode("utf-8", "replace"))
+        index_text = index_body.decode("utf-8", "replace")
+        slugs = [s for s in _SLUG_RE.findall(index_text)
                  if s not in ("feed.xml", "sitemap.xml")]
-    if slugs:
-        slug = slugs[0]
-        got = _get("blog-article", f"{base}/blog/{slug}")
-        if got is not None:
-            _hdr, body = got
-            ok = "application/ld+json" in body.decode("utf-8", "replace")
-            r.add("blog-article", ok,
-                  f"/blog/{slug}: " + ("JSON-LD present" if ok else "missing application/ld+json"))
-    else:
-        r.add("blog-article", True, "no published post in the index (nothing to fetch)")
+        if slugs:
+            slug = slugs[0]
+            got = _get("blog-article", f"{base}/blog/{slug}")
+            if got is not None:
+                _hdr, body = got
+                ok = "application/ld+json" in body.decode("utf-8", "replace")
+                r.add("blog-article", ok,
+                      f"/blog/{slug}: " + ("JSON-LD present" if ok else "missing application/ld+json"))
+        elif "No posts yet" in index_text:
+            r.add("blog-article", True, "no published post in the index (nothing to fetch)")
+        else:
+            r.add("blog-article", False,
+                  "blog index lists no article link and is not the empty state")
 
     # 4. feed and sitemap parse as XML; the sitemap also stays on the canonical host
     got = _get("blog-feed", f"{base}/blog/feed.xml")

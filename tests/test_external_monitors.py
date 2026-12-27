@@ -183,6 +183,32 @@ def test_blog_probe_green_on_a_complete_site_and_red_naming_the_break() -> None:
         srv.routes.update(routes)
         result = probe(srv.base, timeout=5)
     assert any(f.startswith("blog-feed") for f in result.failures), result.failures
+    # the real empty-state index is a pass
+    with _StubServer({}) as srv:
+        routes = base_routes(srv.base)
+        routes["/blog"] = (200, "text/html",
+                           '<title>Blog</title><link rel="canonical" href="/blog">'
+                           '<div class="empty">No posts yet — the first one is being written.</div>')
+        srv.routes.update(routes)
+        result = probe(srv.base, timeout=5)
+    assert result.failures == [], result.failures
+    # red: the index markup drifts away from article links (not the empty state)
+    with _StubServer({}) as srv:
+        routes = base_routes(srv.base)
+        routes["/blog"] = (200, "text/html",
+                           '<title>Blog</title><link rel="canonical" href="/blog">'
+                           '<a href="/notes/hello">')
+        srv.routes.update(routes)
+        result = probe(srv.base, timeout=5)
+    assert any(f.startswith("blog-article") for f in result.failures), result.failures
+    # red: index fetch fails; blog-article must not be recorded as a pass
+    with _StubServer({}) as srv:
+        routes = base_routes(srv.base)
+        routes["/blog"] = (500, "text/plain", "boom")
+        srv.routes.update(routes)
+        result = probe(srv.base, timeout=5)
+    assert any(f.startswith("blog-index") for f in result.failures), result.failures
+    assert not any(c["check"] == "blog-article" for c in result.checks), result.checks
 
 
 def test_email_key_probe_sends_no_email_and_grades_refusal() -> None:
