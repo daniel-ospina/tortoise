@@ -25,7 +25,10 @@ concurrency:
 
 jobs:
   record-backup:
-    runs-on: ubuntu-latest
+    # Supabase direct host (db.<ref>.supabase.co:5432) is IPv6-only, and
+    # GitHub-hosted Azure ubuntu-latest lacks outbound IPv6 (#11193). This
+    # workflow is workflow_dispatch-only (no fork-PR surface).
+    runs-on: [self-hosted, self-hosted-x64]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
