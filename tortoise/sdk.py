@@ -25140,7 +25140,6 @@ class TortoiseSDK:
     # encode this row's text; the decorator binds one memo across the pair, so the
     # second encode is free (`derived_embedding.one_encode_scope`).
     @derived_embedding.one_encode_scope
-    @_cache_fold_disclosing
     def _apply_and_journal(self, proj, event: dict, *,
                            journal: bool = True) -> None:
         """THE live-write door for a pre-built Object/Subject/Event record.
@@ -53700,7 +53699,6 @@ class TortoiseSDK:
             params={"id": op_id, "now": _now_iso()},
         )
 
-    @_cache_fold_outer_write_scoped
     def write_question(self, options: list[str], evidence: list[str],
                        choice: int | None = None,
                        option_entities: list[str] | None = None,
@@ -54541,7 +54539,6 @@ class TortoiseSDK:
                 approver_id, artifact_id, point_ids, decision_content,
                 _cache_denial=_cache_denial)
 
-    @_cache_fold_outer_write_scoped
     def _file_human_approval_body(self, approver_id: str, artifact_id: str,
                                   point_ids: list[str],
                                   decision_content: str | None = None,
@@ -63181,6 +63178,7 @@ class TortoiseSDK:
             from .exceptions import BundleValidationError
             raise BundleValidationError(violations)
 
+    @_cache_fold_disclosing
     def _checkpoint(self, items: list[dict], agent_name: str = "checkpoint",
                    threshold: float = 0.95) -> dict:
         """Session batch save — two-tier dedup (content hash + embedding similarity).
@@ -63212,7 +63210,6 @@ class TortoiseSDK:
             return self._checkpoint_scoped(
                 items, agent_name=agent_name, threshold=threshold)
 
-    @_cache_fold_outer_write_scoped
     def _checkpoint_scoped(self, items: list[dict], agent_name: str = "checkpoint",
                            threshold: float = 0.95) -> dict:
         from datetime import datetime, timezone
@@ -83174,15 +83171,14 @@ class TortoiseSDK:
                     if _holder_id is not None:
                         from .entity_resolver import refuse_role_self_edge
                         refuse_role_self_edge(_holder_id, _subject_id)
-                    with _cache_fold_denial_scope(_scope_denial):
-                        node = self._create_entity(
-                            "Subject",
-                            _subject_id,
-                            _entity_door_props(
-                                "subjectKind", name, _with_folded_entity_name(name, props)),
-                            "SubjectAdded", is_episodic=is_episodic,
-                            _release_entity_lock=_subject_lock.release,
-                            _notify_ep_committed=_subject_created)
+                    node = self._create_entity(
+                        "Subject",
+                        _subject_id,
+                        _entity_door_props(
+                            "subjectKind", name, _with_folded_entity_name(name, props)),
+                        "SubjectAdded", is_episodic=is_episodic,
+                        _release_entity_lock=_subject_lock.release,
+                        _notify_ep_committed=_subject_created)
                 finally:
                     _subject_lock.release()
             if _role_holder is not None:
@@ -83337,15 +83333,14 @@ class TortoiseSDK:
                             lands=((lambda: _status_lands)
                                    if _status_lands is not None
                                    else _np_lands))
-                    with _cache_fold_denial_scope(_scope_denial):
-                        node = self._create_entity(
-                            "Object", _obj_target,
-                            _entity_door_props(
-                                "objectKind", name, _with_folded_entity_name(name, props)),
-                            "ObjectRegistered", is_episodic=is_episodic,
-                            _status_lands=_status_lands,
-                            _release_entity_lock=_obj_lock.release,
-                            _notify_ep_committed=_obj_created)
+                    node = self._create_entity(
+                        "Object", _obj_target,
+                        _entity_door_props(
+                            "objectKind", name, _with_folded_entity_name(name, props)),
+                        "ObjectRegistered", is_episodic=is_episodic,
+                        _status_lands=_status_lands,
+                        _release_entity_lock=_obj_lock.release,
+                        _notify_ep_committed=_obj_created)
                 finally:
                     _obj_lock.release()
         elif t == "event":
@@ -83649,19 +83644,18 @@ class TortoiseSDK:
             _defer_applies_ce = _deferred_graph_cache_applies.get()
             if _strict_durable_write_mode.get() and _scope_denial is None and (_about_writes or _defer_applies_ce is not None):
                 _ce_ev_rej = [False]
-                with _cache_fold_denial_scope(_scope_denial):
-                    node, _apply_event_cache = self._create_entity(
-                        "Event", eid, {
-                            "eventId": eid, "name": name, "eventKind": eventKind,
-                            "eventStatus": "pending", **props}, "EventRecorded",
-                        is_episodic=is_episodic,
-                        _journal_extra={"aboutLinks": about_links} if about_links else None,
-                        _defer_cache_apply=True,
-                        _provenance_source_url=_provenance_source_url,
-                        _provenance_source_kind=_provenance_source_kind,
-                        _notify_ep_committed=True,
-                        _event_rejected_out=_ce_ev_rej,
-                    )
+                node, _apply_event_cache = self._create_entity(
+                    "Event", eid, {
+                        "eventId": eid, "name": name, "eventKind": eventKind,
+                        "eventStatus": "pending", **props}, "EventRecorded",
+                    is_episodic=is_episodic,
+                    _journal_extra={"aboutLinks": about_links} if about_links else None,
+                    _defer_cache_apply=True,
+                    _provenance_source_url=_provenance_source_url,
+                    _provenance_source_kind=_provenance_source_kind,
+                    _notify_ep_committed=True,
+                    _event_rejected_out=_ce_ev_rej,
+                )
 
                 def _emit_about_direct_edges(_eid=eid, _aw=tuple(_about_writes)) -> None:
                     for _rel_or_link, _val in _aw:
@@ -83947,16 +83941,15 @@ class TortoiseSDK:
                     _event_create_rejected = bool(_ev_rejected_box[0])
             else:
                 _else_ev_rej = [False]
-                with _cache_fold_denial_scope(_scope_denial):
-                    node = self._create_entity("Event", eid, {
-                        "eventId": eid, "name": name, "eventKind": eventKind,
-                        "eventStatus": "pending", **props}, "EventRecorded",
-                        is_episodic=is_episodic,
-                        _journal_extra={"aboutLinks": about_links} if about_links else None,
-                        _provenance_source_url=_provenance_source_url,
-                        _provenance_source_kind=_provenance_source_kind,
-                        _notify_ep_committed=True,
-                        _event_rejected_out=_else_ev_rej)
+                node = self._create_entity("Event", eid, {
+                    "eventId": eid, "name": name, "eventKind": eventKind,
+                    "eventStatus": "pending", **props}, "EventRecorded",
+                    is_episodic=is_episodic,
+                    _journal_extra={"aboutLinks": about_links} if about_links else None,
+                    _provenance_source_url=_provenance_source_url,
+                    _provenance_source_kind=_provenance_source_kind,
+                    _notify_ep_committed=True,
+                    _event_rejected_out=_else_ev_rej)
                 _else_fence = _analytic_cache_apply_fence.get()
                 _else_repair_rejected = bool(
                     _else_ev_rej[0]
@@ -84010,11 +84003,10 @@ class TortoiseSDK:
                     f"{', '.join(_doc_kinds) or 'the installed packs\' document kinds'}>."
                 )
             did = self._ulid()
-            with _cache_fold_denial_scope(_scope_denial):
-                node = self._create_entity("Document", did, {
-                    "title": name, "documentKind": documentKind, **props},
-                    "DocumentCreated", is_episodic=is_episodic,
-                    _notify_ep_committed=True)
+            node = self._create_entity("Document", did, {
+                "title": name, "documentKind": documentKind, **props},
+                "DocumentCreated", is_episodic=is_episodic,
+                _notify_ep_committed=True)
         elif t == "point" or t == "diary":
             # ONE branch, not two: the arms differ in NOTHING here — the door's own
             # `dedup` semantics are replayed inside `_absorbed_point_write` from the
@@ -84022,15 +84014,10 @@ class TortoiseSDK:
             # ruff reds as SIM114 (agent-infra-ci / lint). `t` still rides through
             # unchanged, which is what lets the two arms disagree later without this
             # line deciding anything.
-            # #17485 — the denial was consumed at the top of this door into
-            # `_scope_denial`; re-bind it for the relay so `_create_point`'s own
-            # fold leg sees it. Without this the point arm folded into an
-            # over-cap cache while the entity arms skipped it.
-            with _cache_fold_denial_scope(_scope_denial):
-                return self._absorbed_point_write(
-                    t, name, props, is_episodic=is_episodic, guard=_guard,
-                    inline_source=_source_spec, source_gap=_source_gap,
-                    source_envelope_applied=_source_envelope_applied)
+            return self._absorbed_point_write(
+                t, name, props, is_episodic=is_episodic, guard=_guard,
+                inline_source=_source_spec, source_gap=_source_gap,
+                source_envelope_applied=_source_envelope_applied)
         else:
             raise ValueError(
                 f"create_entity: unknown type {type!r} — must be one of "

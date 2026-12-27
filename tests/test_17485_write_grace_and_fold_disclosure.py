@@ -841,7 +841,11 @@ def test_discarding_an_unconsumed_verdict_keeps_an_earlier_skip_marker():
 def test_the_mcp_write_gate_merges_the_fold_disclosure(monkeypatch):
     """The MCP write gate attaches the server verdict to every tool reply."""
     from tortoise import mcp_server
-    from tortoise.allowance_gate import cache_fold_denial, note_cache_fold_skipped
+    from tortoise.allowance_gate import (
+        cache_fold_denial,
+        clear_cache_fold_skipped,
+        note_cache_fold_skipped,
+    )
 
     monkeypatch.setattr(mcp_server, "_enforce_quota", lambda *a, **k: None)
     monkeypatch.setattr(mcp_server, "_prepare_gated_operator_kwargs",
@@ -860,6 +864,22 @@ def test_the_mcp_write_gate_merges_the_fold_disclosure(monkeypatch):
     clean = mcp_server._quota_gated(lambda: {"id": "mcp-clean"}, "points")()
     assert "cache_fold_denied" not in clean, clean
     assert "residency" not in clean, clean
+
+    # A tenant-controlled disclosure-named prop on a folded reply is stripped.
+    spoofed = mcp_server._quota_gated(
+        lambda: {"id": "mcp-spoof", "cache_fold_denied": True,
+                 "residency": "record-only"}, "points")()
+    assert "cache_fold_denied" not in spoofed, spoofed
+    assert "residency" not in spoofed, spoofed
+
+    # A stale skip marker from an earlier write must not leak onto this tool.
+    clear_cache_fold_skipped()
+    _publish_denial()
+    assert cache_fold_denial() is not None
+    note_cache_fold_skipped()
+    stale = mcp_server._quota_gated(lambda: {"id": "mcp-stale"}, "points")()
+    assert "cache_fold_denied" not in stale, stale
+    assert "residency" not in stale, stale
 
 
 def test_link_entities_discloses_a_denied_fold(embedded_sdk):
@@ -1213,3 +1233,245 @@ def test_the_grace_drain_cursor_advances_past_a_held_page(
             f"({graph.deleted})")
     finally:
         reset_production_state_for_tests()
+
+def test_capture_turns_and_raw_event_door_enter_the_admission_window(
+        embedded_sdk, monkeypatch):
+    """The capture turn lanes and the raw-Cypher Event door feed the window."""
+    import tortoise.sdk as sdk_mod
+    from tests.test_10000_turns_record_only import _RecordSeam
+
+    sdk = embedded_sdk
+    turns = [{"role": "user", "content": "hello 17485"},
+             {"role": "assistant", "content": "hi 17485"}]
+    pe.reset_write_admission_for_tests()
+    sdk_mod._write_session_and_turns(
+        sdk._get_proj(), sdk, "s-17485-graph-turns", turns,
+        now="2026-12-27T00:00:00+00:00")
+    keys = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    for i in range(2):
+        assert ("point", f"s-17485-graph-turns_t{i}") in keys, sorted(keys)
+
+    # Record-first refusal falls back to the graph lane; that write admits too.
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://unused/record")
+    monkeypatch.setattr("tortoise.record_writer.write_live_record",
+                        _RecordSeam(None))
+    sdk._bind_record_tenant(ORG, "g-17485")
+    pe.reset_write_admission_for_tests()
+    sdk_mod._write_session_and_turns(
+        sdk._get_proj(), sdk, "s-17485-fallback-turns", turns,
+        now="2026-12-27T00:00:00+00:00")
+    keys = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    for i in range(2):
+        assert ("point", f"s-17485-fallback-turns_t{i}") in keys, sorted(keys)
+
+    pe.reset_write_admission_for_tests()
+    ok = sdk._event_raw_write_door(
+        sdk._get_proj(),
+        "MERGE (e:Event {id:$eid}) SET e += $props",
+        event_id="evt-raw-17485",
+        props={"id": "evt-raw-17485", "name": "Raw event 17485"},
+        lane="test_17485")
+    assert ok is True
+    assert ("event", "evt-raw-17485") in pe.recent_write_keys(
+        DEFAULT_WRITE_GRACE_S)
+
+
+def test_the_promote_arm_does_not_disclose_a_denied_fold(embedded_sdk):
+    """The apply-first promote arm lets its cache write through — no verdict."""
+    sdk = embedded_sdk
+    pt = sdk._create_point("statement", "Promote me 17485", status="draft")["id"]
+    _publish_denial()
+    res = sdk._update(pt, status="live")
+    assert res.get("status") == "live", res
+    assert "cache_fold_denied" not in res, res
+    assert "residency" not in res, res
+    status = sdk._get_proj().g.query(
+        "MATCH (n:Point {id:$id}) RETURN n.status", {"id": pt}).result_set[0][0]
+    assert status == "live"
+
+
+def test_a_folded_rest_point_reply_omits_disclosure_keys(hosted_client):
+    """A folded REST point keeps its narrow four-field response shape."""
+    client, _db_path = hosted_client
+    r = client.post("/v1/points", json={"content": "REST folded point 17485",
+                                        "dedup": False})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == {"id", "content", "kind", "created_at"}, body
+
+
+def test_source_and_helpers_never_surface_tenant_disclosure_names(embedded_sdk):
+    """The source door (which bypasses _sanitize_props) and helpers strip it."""
+    from tortoise.sdk import _merge_cache_fold_disclosure
+
+    sdk = embedded_sdk
+    spoof = {"residency": "record-only", "cache_fold_denied": True,
+             "used_mb": 122, "limit_mb": 115.5,
+             "cache_fold": {"dimension": "graph_storage"}}
+    src = sdk.register_source(
+        "https://example.invalid/spoof-17485", "web", **spoof)
+    for key in spoof:
+        assert key not in src, (key, src)
+    row = sdk._get_proj().g.query(
+        "MATCH (n:Source {id:$id}) RETURN n.residency, n.cache_fold_denied, "
+        "n.used_mb, n.limit_mb, n.cache_fold",
+        {"id": src["id"]}).result_set
+    assert row and not any(row[0]), row
+
+    cleaned = _merge_cache_fold_disclosure({"id": "x", **spoof}, {})
+    assert cleaned == {"id": "x"}, cleaned
+    verdict = _merge_cache_fold_disclosure(
+        {"id": "x", **spoof},
+        {"cache_fold_denied": True, "residency": "record-only",
+         "cache_fold": {"dimension": "graph_storage"}})
+    assert verdict["cache_fold_denied"] is True
+    assert verdict["residency"] == "record-only"
+    flat = sdk._flat_entity_result({
+        "node": {"id": "x", **spoof}, "connections": {}, "nudges": []})
+    for key in spoof:
+        assert key not in flat, (key, flat)
+
+
+def test_a_stale_skip_marker_never_leaks_onto_other_write_doors(embedded_sdk):
+    """Every disclosing door clears a previous write's skip marker at entry."""
+    from tortoise.allowance_gate import (
+        cache_fold_denial,
+        clear_cache_fold_skipped,
+        note_cache_fold_skipped,
+    )
+
+    sdk = embedded_sdk
+    a = sdk._create_point("statement", "Stale Link A 17485")["id"]
+    b = sdk._create_point("statement", "Stale Link B 17485")["id"]
+    o1 = sdk.create_entity("object", "Stale Obj 1 17485")["node"]["id"]
+    o2 = sdk.create_entity("object", "Stale Obj 2 17485")["node"]["id"]
+    subj = sdk.create_entity("subject", "Stale Approver 17485")["node"]["id"]
+    art = sdk.create_entity("object", "Stale Artifact 17485")["node"]["id"]
+    pt = sdk._create_point("statement", "Stale Approved 17485")["id"]
+
+    def _seed():
+        clear_cache_fold_skipped()
+        _publish_denial()
+        assert cache_fold_denial() is not None
+        note_cache_fold_skipped()
+
+    def _assert_clean(res, label):
+        assert isinstance(res, dict), (label, res)
+        assert "cache_fold_denied" not in res, (label, res)
+        assert "residency" not in res, (label, res)
+
+    _seed()
+    _assert_clean(sdk.link_entities("wasDerivedFrom", a, b), "link_entities")
+    _seed()
+    _assert_clean(sdk._create_operator("NAND", a, [b], promote_source=False),
+                  "_create_operator")
+    _seed()
+    _assert_clean(sdk.register_source(
+        "https://example.invalid/stale-17485", "web"), "_create_source")
+    _seed()
+    _assert_clean(sdk._create_edge("related", o1, o2), "_create_edge")
+    _seed()
+    _assert_clean(sdk.write_question(options=["A", "B"], evidence=[],
+                                     choice=None), "write_question")
+    _seed()
+    _assert_clean(sdk._checkpoint([{"content": "Stale checkpoint 17485"}]),
+                  "_checkpoint")
+    _seed()
+    _assert_clean(sdk.record_decision(
+        approver_id=subj, artifact_id=art, point_ids=[pt]), "human_approval")
+
+
+def test_the_rest_point_route_threads_disclosure_through_both_replay_arms(
+        hosted_client, hosted_env, monkeypatch):
+    """The route's `resolved` and `acquired_pending` replay arms disclose."""
+    import tortoise.hosted_api as ha
+    import tortoise.write_idempotency as idem
+
+    client, _db_path = hosted_client
+    _ha, _db_path2, team = hosted_env
+    org_id = team["org_id"]
+
+    class _FakeStore:
+        def __init__(self, acquire_result):
+            self._acquire_result = acquire_result
+            self.confirmed = []
+
+        def lookup_resolved(self, _fp):
+            return (False, None)
+
+        def acquire(self, _fp, **_kwargs):
+            return self._acquire_result
+
+        def confirm(self, fp, result, *, owner=None):
+            self.confirmed.append((fp, result, owner))
+
+        def release(self, _fp, _owner):
+            pass
+
+        def mark_pending(self, *_args, **_kwargs):
+            pass
+
+    disclosure = {
+        "cache_fold_denied": True, "residency": "record-only",
+        "used_mb": 122, "limit_mb": 115.5,
+        "cache_fold": {"dimension": "graph_storage"},
+    }
+    stored = {
+        "id": "pt-resolved-17485", "content": "Resolved replay 17485",
+        "pointKind": "statement", "createdAt": "2026-12-27T00:00:00+00:00",
+        "cache_fold_disclosure": disclosure,
+    }
+
+    store = _FakeStore(("resolved", stored))
+    monkeypatch.setattr(idem, "open_store", lambda: store)
+    r = client.post("/v1/points", json={
+        "content": "Resolved replay 17485", "dedup": False,
+        "idempotency_key": "k1"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("id") == "pt-resolved-17485", body
+    assert body.get("cache_fold_denied") is True, body
+    assert body.get("residency") == "record-only", body
+
+    sdk = ha._make_sdk(namespace=org_id)
+    try:
+        target = sdk.create_entity(
+            "object", "Pending Target 17485")["node"]["id"]
+        point_id = sdk._create_point(
+            "statement", "Pending replay 17485")["id"]
+    finally:
+        sdk.close()
+    partial = {
+        "id": point_id, "content": "Pending replay 17485",
+        "pointKind": "statement", "createdAt": "2026-12-27T00:00:00+00:00",
+        "cache_fold_disclosure": disclosure,
+    }
+    pending_store = _FakeStore(
+        ("acquired_pending", ("owner-17485", partial,
+                              {"about_object": target})))
+    monkeypatch.setattr(idem, "open_store", lambda: pending_store)
+    r2 = client.post("/v1/points", json={
+        "content": "Pending replay 17485", "dedup": False,
+        "idempotency_key": "k2", "about_object": target})
+    assert r2.status_code == 200, r2.text
+    b2 = r2.json()
+    assert b2.get("id") == point_id, b2
+    assert b2.get("cache_fold_denied") is True, b2
+    assert b2.get("residency") == "record-only", b2
+    assert pending_store.confirmed, "the completing retry must confirm the key"
+
+
+
+def test_register_source_and_update_knowledge_disclose_a_denied_fold(embedded_sdk):
+    """The public source and revise doors disclose a skipped cache fold."""
+    sdk = embedded_sdk
+    pt = sdk._create_point("statement", "Update me 17485")["id"]
+    _publish_denial()
+    src = sdk.register_source("https://example.invalid/denied-17485", "web")
+    assert src.get("cache_fold_denied") is True, src
+    assert src.get("residency") == "record-only", src
+
+    _publish_denial()
+    updated = sdk.update_knowledge(pt, content="Updated under denial 17485")
+    assert updated.get("cache_fold_denied") is True, updated
+    assert updated.get("residency") == "record-only", updated
