@@ -26510,11 +26510,25 @@ class TortoiseSDK:
                     "externalCoordinate", "connectorId", "orgId", "graphId",
                 )
                 _provenance_conflict = False
-                if any(_pk in props for _pk in _prov_keys):
+
+                def _collect_incoming_prov(node: Mapping) -> dict:
+                    found: dict = {}
+                    # Deeper nested props first; explicit outer keys win
+                    # (same precedence as _coerce_props flattening).
+                    for _k, _v in node.items():
+                        if _k == "props" and isinstance(_v, Mapping):
+                            found.update(_collect_incoming_prov(_v))
+                    for _k, _v in node.items():
+                        if _k in _prov_keys:
+                            found[_k] = _v
+                    return found
+
+                _incoming_prov = _collect_incoming_prov(props)
+                if _incoming_prov:
                     _existing_owner = self._get_point(pid)
                     _same_owner = all(
                         str(_existing_owner.get(_pk) or "")
-                        == str(props.get(_pk) or "")
+                        == str(_incoming_prov.get(_pk) or "")
                         for _pk in _identity_keys
                     )
                     if not _same_owner:

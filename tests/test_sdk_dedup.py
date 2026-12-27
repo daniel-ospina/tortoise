@@ -149,6 +149,57 @@ class TestDedupAlwaysPersistsHash:
         assert stored_owned["credibility"] == owned["credibility"]
         assert stored_owned.get("batch_id") is None
 
+        # Depth-2 nested props spelling must hit the same provenance guard.
+        depth2 = sdk._create_point(
+            "statement", "Depth2 owned point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a4", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Depth2 owned point",
+                         "props": {"props": {
+                             "connectorId": "conn-b",
+                             "logicalSourceKey": "feed:b",
+                             "externalCoordinate": "coord-b4",
+                             "orgId": "org-1", "graphId": "g1",
+                             "admissionScope": "org:default",
+                             "configGeneration": 2,
+                         }}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_depth2 = sdk._get_point(depth2["id"])
+        assert stored_depth2["connectorId"] == "conn-a"
+        assert stored_depth2["externalCoordinate"] == "coord-a4"
+        assert stored_depth2["logicalSourceKey"] == "feed:a"
+        assert stored_depth2.get("configGeneration") is None
+        assert stored_depth2.get("batch_id") is None
+
+        # Explicit outer provenance wins over nested props for the guard too.
+        precedence = sdk._create_point(
+            "statement", "Precedence owned point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a5", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Precedence owned point",
+                         "connectorId": "conn-b",
+                         "logicalSourceKey": "feed:b",
+                         "externalCoordinate": "coord-b5",
+                         "props": {"props": {
+                             "connectorId": "conn-a",
+                             "logicalSourceKey": "feed:a",
+                             "externalCoordinate": "coord-a5",
+                             "orgId": "org-1",
+                         }}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_precedence = sdk._get_point(precedence["id"])
+        assert stored_precedence["connectorId"] == "conn-a"
+        assert stored_precedence["externalCoordinate"] == "coord-a5"
+        assert stored_precedence.get("batch_id") is None
+
     def test_dedup_hit_never_reassigns_connector_provenance(self, sdk):
         """A content collision must not transfer an owned point to another connector."""
         content = "Shared content owned by connector A"
