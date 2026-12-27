@@ -180,6 +180,25 @@ def test_cold_choice_set_name_resolution(journal_sdk):
     assert "2 members" in res.get("receipt", ""), res
 
 
+def test_cold_option_rank_and_close_reading_hydrates_from_record(journal_sdk):
+    sdk = journal_sdk
+    world = _cold_setup(sdk)
+    dec, opt_a, opt_b = world["ev"], world["opt_a"], world["opt_b"]
+    assert sdk.link_entities("consideredIn", opt_a, dec)["created"] is True
+    assert sdk.link_entities("consideredIn", opt_b, dec)["created"] is True
+    hot_rank = sdk._rank_options(dec)
+    assert {row["option_id"] for row in hot_rank["options"]} == {opt_a, opt_b}
+    _evict_from_falkor(sdk, [opt_b])
+    cold_rank = sdk._rank_options(dec)
+    by_id = {row["option_id"]: row for row in cold_rank["options"]}
+    assert set(by_id) == {opt_a, opt_b}, cold_rank
+    assert by_id[opt_b]["confidence"] is not None, by_id[opt_b]
+    assert by_id[opt_b]["basis"]["node"] == "scenario-committed", by_id[opt_b]
+    sel = sdk.link_entities("selectedIn", opt_a, dec)
+    assert sel["close_readings"]["written"] == 2, sel["close_readings"]
+    assert sel["close_readings"]["provenance_unlinked"] == [], sel["close_readings"]
+
+
 def test_cold_selected_in_writes_close_readings(journal_sdk):
     sdk = journal_sdk
     world = _cold_setup(sdk)

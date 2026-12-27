@@ -15438,6 +15438,10 @@ def _cache_fold_denial_scoped(fn):
 #: when entered via ``_write_outcome_scope(write_sink, record_sink,
 #: strict_durable=...)`` WITHOUT exposing splat-bindable kwargs on any write
 #: door and WITHOUT changing any public ``TortoiseSDK`` method signature.
+_FORCE_TRUTH_STORE_READ: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_FORCE_TRUTH_STORE_READ", default=False)
+
+
 _active_write_outcome_sinks: contextvars.ContextVar[
     tuple[list | None, list | None] | None
 ] = contextvars.ContextVar("_active_write_outcome_sinks", default=None)
@@ -21866,13 +21870,14 @@ class TortoiseSDK:
 
     # ── #16404: read-only truth-store decision / scenario hydration ──
 
-    def _truth_store_source(self):
+    def _truth_store_source(self, *, force: bool = False):
         """Return ``("pg", (org, graph))``, ``("jsonl", None)`` or ``None``."""
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             return ("pg", pg_scope)
         if (getattr(self, "_event_log_path", None)
-                and self._has_unprojected_jsonl_writes()):
+                and (force or _FORCE_TRUTH_STORE_READ.get()
+                     or self._has_unprojected_jsonl_writes())):
             return ("jsonl", None)
         return None
 
@@ -54806,7 +54811,7 @@ class TortoiseSDK:
         }
 
     def _rank_options(self, decision: str, *, visibility=None,
-                      _force_record: bool = False) -> dict:
+                      _force_record: bool = True) -> dict:
         """Rank ONE decision's options — a read-only what-if (#15147 S9).
 
         ⛔ PRIVATE ON PURPOSE: the owner's approval (#15147, 2026-12-04) covers the
@@ -54874,6 +54879,15 @@ class TortoiseSDK:
         # #16404 review F2: share one truth-store fold across the four record
         # readers this call makes (decision lookup, participation, one-hop,
         # interior overlay) instead of re-walking the journal per reader.
+        def _with_force_record(fn, *args):
+            if not _force_record:
+                return fn(*args)
+            _tok = _FORCE_TRUTH_STORE_READ.set(True)
+            try:
+                return fn(*args)
+            finally:
+                _FORCE_TRUTH_STORE_READ.reset(_tok)
+
         with self._truth_snapshot_scope():
             found = proj.g.ro_query(
                 "MATCH (e:Event) WHERE e.id = $d OR e.eventId = $d "
@@ -55128,13 +55142,13 @@ class TortoiseSDK:
                 # relation index to walk, so its 1-hop helper hydrates the
                 # menu overlay; reuse that overlay when the interior did not
                 # grow instead of shaping the same interior a second time.
-                _source = self._truth_store_source()
+                _source = _with_force_record(self._truth_store_source)
                 if _source is not None and _source[0] == "pg":
-                    _one_hop = self._record_rank_one_hop(menu)
+                    _one_hop = _with_force_record(
+                        self._record_rank_one_hop, menu)
                 else:
-                    _one_hop, _menu_overlay = (
-                        self._record_rank_one_hop_and_overlay(menu)
-                    )
+                    _one_hop, _menu_overlay = _with_force_record(
+                        self._record_rank_one_hop_and_overlay, menu)
                 for _cid in _one_hop:
                     if _cid and _admitted(_cid) and _cid not in interior:
                         interior.append(_cid)
@@ -55142,7 +55156,8 @@ class TortoiseSDK:
             if _menu_overlay is not None and interior == base_interior:
                 _scenario_overlay = _menu_overlay
             else:
-                _scenario_overlay = self._record_scenario_overlay(interior)
+                _scenario_overlay = _with_force_record(
+                    self._record_scenario_overlay, interior)
             # #16869 (Track C1): deterministic pre-ranking feasibility gate.
             # Evaluate against the real record overlay (before any virtual
             # draft choice-set projection creates a synthetic overlay dict) or
