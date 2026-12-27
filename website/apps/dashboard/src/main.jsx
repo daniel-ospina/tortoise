@@ -3442,8 +3442,9 @@ function claimIntentInFlight() {
     if (wizardAttributionCompleted || wizardAttributionOauthReturn) return
     if (wizardStep !== 0 && wizardStep !== 1) return
     const orgId = currentOrgId
-    if (wizardAttributionOrgId === orgId
-      && wizardAttributionStatus !== '' && wizardAttributionStatus !== 'loading') return
+    // 'loading' for this org is in-flight, not missing: without it the
+    // setState above re-runs this effect and fires a second identical GET.
+    if (wizardAttributionOrgId === orgId && wizardAttributionStatus !== '') return
     const seq = ++wizardAttributionSeqRef.current
     setWizardAttributionOrgId(orgId)
     setWizardAttributionStatus('loading')

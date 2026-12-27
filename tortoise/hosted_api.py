@@ -57157,17 +57157,13 @@ def _attribution_session_hash(user: dict) -> str:
     return hashlib.sha256(ident.encode("utf-8")).hexdigest()
 
 
-async def _dispatch_attribution_events(
-    posthog_call, *, org_id: str, event_name: str, mirror_props: dict,
-) -> None:
-    """Dispatch PostHog + analytics_events mirrors independently, off-loop.
+async def _dispatch_attribution_posthog(posthog_call) -> None:
+    """Dispatch one D8 PostHog event off-loop, swallowing failures.
 
-    Called only after a WINNING write. Each sink's failure is swallowed so a
-    telemetry outage can never roll back or fail an already-committed answer."""
+    Called only after a WINNING write; the analytics_events mirror is dispatched
+    independently beside this call so one sink's outage never blocks the other."""
     with contextlib.suppress(Exception):
         await asyncio.to_thread(posthog_call)
-    with contextlib.suppress(Exception):
-        await _emit_analytics_off_loop(org_id, event_name, mirror_props)
 
 
 @app.get("/v1/onboarding/attribution", response_model=dict)
@@ -57245,38 +57241,44 @@ async def post_onboarding_attribution(
             detail="Attribution storage unavailable — retry later") from None
     if created:
         distinct_id = str(user.get("user_id") or "")
-        base_mirror = {
-            "question_version": ATTRIBUTION_QUESTION_VERSION,
-            "step": "signup_attribution",
-            "surface": "dashboard_onboarding",
-        }
         if payload["skipped"]:
-            await _dispatch_attribution_events(
-                functools.partial(onboarding_attribution_skipped, distinct_id, org_id),
-                org_id=org_id,
-                event_name="onboarding_attribution_skipped",
-                mirror_props=base_mirror,
-            )
+            await _dispatch_attribution_posthog(
+                functools.partial(onboarding_attribution_skipped, distinct_id, org_id))
+            # Mirror props are a literal at this emit site so the telemetry
+            # registration gate resolves the exact allowlisted keys (#17566).
+            with contextlib.suppress(Exception):
+                await _emit_analytics_off_loop(
+                    org_id,
+                    "onboarding_attribution_skipped",
+                    {
+                        "question_version": ATTRIBUTION_QUESTION_VERSION,
+                        "step": "signup_attribution",
+                        "surface": "dashboard_onboarding",
+                    },
+                )
         else:
             free_text_supplied = bool(payload["attribution_free_text"])
             answer_method = "free_text" if free_text_supplied else "select"
-            await _dispatch_attribution_events(
-                functools.partial(
-                    onboarding_attribution_answered,
-                    distinct_id,
+            await _dispatch_attribution_posthog(functools.partial(
+                onboarding_attribution_answered,
+                distinct_id,
+                org_id,
+                attribution_source=payload["attribution_source"],
+                attribution_detail=payload["attribution_detail"],
+                answer_method=answer_method,
+            ))
+            with contextlib.suppress(Exception):
+                await _emit_analytics_off_loop(
                     org_id,
-                    attribution_source=payload["attribution_source"],
-                    attribution_detail=payload["attribution_detail"],
-                    answer_method=answer_method,
-                ),
-                org_id=org_id,
-                event_name="onboarding_attribution_answered",
-                mirror_props={
-                    **base_mirror,
-                    "attribution_source": payload["attribution_source"],
-                    "attribution_detail": payload["attribution_detail"],
-                },
-            )
+                    "onboarding_attribution_answered",
+                    {
+                        "question_version": ATTRIBUTION_QUESTION_VERSION,
+                        "step": "signup_attribution",
+                        "surface": "dashboard_onboarding",
+                        "attribution_source": payload["attribution_source"],
+                        "attribution_detail": payload["attribution_detail"],
+                    },
+                )
     return {"status": status, "created": created}
 
 
@@ -57310,16 +57312,18 @@ async def post_onboarding_attribution_shown(
             detail="Attribution storage unavailable — retry later") from None
     if created:
         distinct_id = str(user.get("user_id") or "")
-        await _dispatch_attribution_events(
-            functools.partial(onboarding_attribution_shown, distinct_id, org_id),
-            org_id=org_id,
-            event_name="onboarding_attribution_shown",
-            mirror_props={
-                "question_version": ATTRIBUTION_QUESTION_VERSION,
-                "step": "signup_attribution",
-                "surface": "dashboard_onboarding",
-            },
-        )
+        await _dispatch_attribution_posthog(
+            functools.partial(onboarding_attribution_shown, distinct_id, org_id))
+        with contextlib.suppress(Exception):
+            await _emit_analytics_off_loop(
+                org_id,
+                "onboarding_attribution_shown",
+                {
+                    "question_version": ATTRIBUTION_QUESTION_VERSION,
+                    "step": "signup_attribution",
+                    "surface": "dashboard_onboarding",
+                },
+            )
     return {"created": created}
 
 
