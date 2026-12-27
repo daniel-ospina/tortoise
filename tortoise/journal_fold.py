@@ -777,16 +777,14 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
         src_ev = ev.get("event") if isinstance(ev.get("event"), dict) else ev
         eid = src_ev.get("id")
         ev_id = src_ev.get("eventId")
-        if ev_id is None and isinstance(eid, str) and eid:
-            hits = state.live_id.get(("Event", eid))
-            if hits and len(hits) == 1:
-                prev_al = state.live_tokens.get(next(iter(hits)), (None, None))[1]
-                if isinstance(prev_al, str) and prev_al:
-                    ev_id = prev_al
         id_val = eid if isinstance(eid, str) and eid else (ev_id if isinstance(ev_id, str) and ev_id else None)
         al_val = ev_id if isinstance(ev_id, str) and ev_id else id_val
         if id_val is not None or al_val is not None:
             ckey = al_val or id_val
+            if id_val is not None:
+                hits = state.live_id.get(("Event", id_val))
+                if hits and len(hits) == 1:
+                    ckey = next(iter(hits))[1]
             state._set_live(("Event", ckey), id_val, al_val)
     elif etype in ("DocumentCreated", "SourceCreated"):
         raw_id = ev.get("id") if isinstance(ev.get("id"), str) and ev.get("id") else None
@@ -1055,6 +1053,12 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
         ev_id = src_ev.get("eventId") or eid
         if isinstance(eid, str) or isinstance(ev_id, str):
             canonical = ev_id if isinstance(ev_id, str) else eid
+            if isinstance(eid, str) and eid:
+                id_hits = state.by_label_id.get(("Event", eid))
+                if id_hits and len(id_hits) == 1:
+                    existing_key = next(iter(id_hits))[1]
+                    if canonical not in state.typed_nodes:
+                        canonical = existing_key
             props = {k: v for k, v in src_ev.items() if k not in envelope}
             props["id"] = eid or canonical
             props["eventId"] = ev_id or canonical

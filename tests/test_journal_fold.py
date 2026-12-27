@@ -470,3 +470,22 @@ def test_jsonl_owned_by_path_and_mechanism_resolve_event_id_tokens(tmp_path):
         assert sdk._owned_by_path_jsonl(["shared"], {"b"}, max_hops=2, force=True)
     finally:
         sdk.close()
+
+
+def test_event_reregistration_same_id_omitted_event_id_merges():
+    events = [
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "DirectEdgeCreated", "src": "e1", "tgt": "b",
+         "source_label": "Event", "target_label": "Point",
+         "edge_type": "ownedBy"},
+        _pt("b"),
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventKind": "decision", "summary": "B"}},
+    ]
+    state = fold_events(events)
+    event_keys = [k for k in state.typed_nodes if k[0] == "Event"]
+    assert len(event_keys) == 1
+    assert state.typed_nodes[event_keys[0]]["summary"] == "B"
+    assert any(e["rel"] == "ownedBy" for e in state.edges.values())
