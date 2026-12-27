@@ -1716,6 +1716,60 @@ def test_cursor_embedding_erased_coordinate_dead_letters_without_advance() -> No
     assert _connector(cp, CONN_A)["sync_cursor"] is None
 
 
+def test_cursor_embedding_erased_numeric_suffix_dead_letters() -> None:
+    cp = _cp()
+    canonical = f"synthetic_feed:{CONN_A}"
+    cp.tables.setdefault("connector_erasure_tombstones", []).append({
+        "id": "tomb-cursor-num", "org_id": ORG_A, "connector_id": CONN_A,
+        "logical_source_key": canonical, "external_coordinate": "acct:item:123456",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    })
+    adapter = _StaticAdapter(
+        items=[_item("coord-1")],
+        cursor={"page": 1, "since_id": 123456})
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "dead_letter"
+    assert "erased_cursor_tombstoned" in (outcome.error or "")
+    assert _connector(cp, CONN_A)["sync_cursor"] is None
+
+
+def test_complete_refusal_erased_cursor_dead_letters_job() -> None:
+    inner = _cp()
+
+    class _RefuseCompleteCP:
+        def rpc_value(self, fn, body=None):
+            if fn == "complete_connector_sync_job":
+                return {
+                    "completed": False,
+                    "cursor_advanced": False,
+                    "reason": "erased_cursor_tombstoned",
+                }
+            return inner.rpc_value(fn, body)
+
+        def query(self, *args, **kwargs):
+            return inner.query(*args, **kwargs)
+
+        def query_with_total(self, *args, **kwargs):
+            return inner.query_with_total(*args, **kwargs)
+
+    worker = ConnectorSyncWorker(
+        _RefuseCompleteCP(), sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter(
+            items=[_item("coord-1")], cursor={"page": 1})},
+        clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "dead_letter"
+    assert "erased_cursor_tombstoned" in (outcome.error or "")
+    assert _job_rows(inner)[0]["status"] == "dead_letter"
+
+
 def test_build_admission_bundle_hashes_coordinate_source_url() -> None:
     job = SyncJob(
         job_id="j1", org_id=ORG_A, connector_id=CONN_A, trigger="manual",

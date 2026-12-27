@@ -621,7 +621,14 @@ BEGIN
            )
            AND t.external_coordinate <> ''
            AND (
-               v_cursor_text LIKE '%' || t.external_coordinate || '%'
+               v_cursor_text ~ (
+                   '(^|[^A-Za-z0-9_])'
+                   || regexp_replace(
+                       t.external_coordinate,
+                       '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
+                   )
+                   || '($|[^A-Za-z0-9_])'
+               )
                OR (
                    position(':' in t.external_coordinate) > 0
                    AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) >= 4

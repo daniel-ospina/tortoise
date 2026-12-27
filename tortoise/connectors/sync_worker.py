@@ -52,6 +52,7 @@ BOUNDARIES, STATED SO THEY CANNOT DRIFT
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import random
@@ -811,23 +812,28 @@ class ConnectorSyncWorker:
                 )
             if not completed.get("completed") and not completed.get("already_completed"):
                 reason = str(completed.get("reason") or "complete_refused")
-                status = "cancelled" if reason == "stale_config_generation" else "error"
-                return SyncCycleOutcome(
-                    job_id=job.job_id,
-                    org_id=job.org_id,
-                    connector_id=job.connector_id,
-                    status=status,
-                    attempt=job.attempt,
-                    max_attempts=job.max_attempts,
-                    trigger=job.trigger,
-                    items_admitted=report.submitted,
-                    items_created=report.created,
-                    items_deduped=report.deduped,
-                    items_withheld=report.withheld,
-                    cursor_advanced=False,
-                    error=reason,
-                    duration_seconds=elapsed(),
-                    adapter_metrics=dict(batch.metrics or {}),
+                if reason == "stale_config_generation":
+                    return SyncCycleOutcome(
+                        job_id=job.job_id,
+                        org_id=job.org_id,
+                        connector_id=job.connector_id,
+                        status="cancelled",
+                        attempt=job.attempt,
+                        max_attempts=job.max_attempts,
+                        trigger=job.trigger,
+                        items_admitted=report.submitted,
+                        items_created=report.created,
+                        items_deduped=report.deduped,
+                        items_withheld=report.withheld,
+                        cursor_advanced=False,
+                        error=reason,
+                        duration_seconds=elapsed(),
+                        adapter_metrics=dict(batch.metrics or {}),
+                    )
+                return self._fail_job(
+                    job, now, SyncPermanentError(reason),
+                    retryable=False, elapsed=elapsed,
+                    report=report, adapter_metrics=batch.metrics,
                 )
             try:
                 sc.connector_sync_clear_job_admissions(
@@ -1041,7 +1047,11 @@ class ConnectorSyncWorker:
                 f"cursor_tombstone_check_failed: {type(exc).__name__}") from exc
         for row in rows:
             coord = str(row.get("external_coordinate") or "")
-            if coord and _contains_any(cursor, _erase_tokens(coord, ())):
+            if not coord:
+                continue
+            cursor_text = json.dumps(
+                cursor, sort_keys=True, default=str, separators=(",", ":"))
+            if _contains_any(cursor_text, _erase_tokens(coord, ())):
                 return True
         return False
 

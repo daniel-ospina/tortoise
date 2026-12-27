@@ -716,7 +716,11 @@ BEGIN
   INSERT INTO public.connector_erasure_tombstones
     (org_id, connector_id, logical_source_key, external_coordinate, erased_at)
   VALUES ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
-          'acct:item:2', '2026-01-06T00:00:00Z'::timestamptz)
+          'acct:item:2', '2026-01-06T00:00:00Z'::timestamptz),
+         ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
+          'doc:1234', '2026-01-06T00:00:00Z'::timestamptz),
+         ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
+          'acct:item:1234', '2026-01-06T00:00:00Z'::timestamptz)
   ON CONFLICT DO NOTHING;
   r := public.enqueue_connector_sync_job(
     'org-d-2639', v_conn, 'manual', NULL, 5, '2026-01-06T00:00:00Z'::timestamptz);
@@ -736,6 +740,18 @@ BEGIN
   PERFORM tests.assert(
     (SELECT sync_cursor FROM public.connectors WHERE id = v_conn) IS NULL,
     '2639: refused cursor did not advance connector');
+  r := public.complete_connector_sync_job(
+    'org-d-2639', v_conn, v_job, v_token,
+    '{"since_id":1234}'::jsonb, '{"ok":true}'::jsonb,
+    '2026-01-06T00:00:03Z'::timestamptz);
+  PERFORM tests.assert((r->>'reason') = 'erased_cursor_tombstoned',
+    '2639: cursor numeric suffix tombstone refused');
+  r := public.complete_connector_sync_job(
+    'org-d-2639', v_conn, v_job, v_token,
+    '{"last":"doc:12345"}'::jsonb, '{"ok":true}'::jsonb,
+    '2026-01-06T00:00:04Z'::timestamptz);
+  PERFORM tests.assert((r->>'completed')::boolean = true,
+    '2639: boundary-negative cursor doc:12345 not refused by doc:1234');
 END $$;
 
 -- ── Cleanup ─────────────────────────────────────────────────────────────────
