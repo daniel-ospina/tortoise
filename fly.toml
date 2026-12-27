@@ -689,6 +689,11 @@ kill_timeout = 30
   TORTOISE_USAGE_SIGNAL_PATH = "/data/usage/usage-signal.jsonl"
   TORTOISE_USAGE_SIGNAL_MAX_BYTES = "67108864"
   TORTOISE_PROJECTION_EVICTION_ARMED = "1"
+  # #17485 — the bounded write-admission window: a node created inside this many
+  # seconds is held out of the eviction candidate set (a probation, never a score
+  # input — `#13989`'s usage-recency order is unchanged). Code default is 1800 s;
+  # 0 disables it.
+  TORTOISE_PROJECTION_WRITE_GRACE_S = "1800"
   TORTOISE_RESIDENCY = "1"
   TORTOISE_RECORD_TEXT_LEG = "1"
   TORTOISE_GRAPH_FULLTEXT_INDEX = "1"

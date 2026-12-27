@@ -348,7 +348,7 @@ A document is a **`:Source`** (§4.6). Its bytes live **outside the graph**, rea
 
 **`content` is not a graph property.** A document's bytes live in raw storage (`docs/architecture/STORAGE-ARCHITECTURE.md` → *3. The architecture: the ontology's own split, made physical*); the graph holds the entity that references them, never the text.
 
-> **Meeting capture (target state):** a captured meeting lands as a Document (`documentKind: transcript` for a raw `meeting_transcript` capture; `documentKind: meetingNotes` for structured `meeting_minutes`) whose provenance Source carries the matching `sourceKind`. Both Source kinds register **NEUTRAL** (no credibility inheritance).
+> **Meeting capture (target state):** a captured meeting lands as a Document (`documentKind: transcript` for a raw `meeting_transcript` capture; `documentKind: meetingNotes` for structured `meeting_minutes`) whose provenance Source carries the matching `sourceKind`. Per owner-approved AD-4 (#17492, 2026-12-27), the operational meeting kinds carry differentiated baselines: `meeting_transcript` T2, `meeting_minutes` T3, `meeting_summary` T4 (raw first-hand capture outranks mediated minutes, which outranks a downstream classifier summary).
 
 ### §4.5 Event
 
@@ -384,7 +384,7 @@ A document is a **`:Source`** (§4.6). Its bytes live **outside the graph**, rea
 | Field | Type | Required | ISO/PROV/DC | Meaning |
 |-------|------|----------|-------------|---------|
 | `url` | string | ✅ | `dc:source` / `pav:retrievedFrom` | Permalink back to original — the Source's **identity**. |
-| `sourceKind` | string | ✅ | — | The extensible source TYPE vocabulary — core list and pack extension point in §5. Tier-form values (T0-T4) mirror to `credibilityTier` (dual-write). The meeting kinds register NEUTRAL. |
+| `sourceKind` | string | ✅ | — | The extensible source TYPE vocabulary — core list and pack extension point in §5. Tier-form values (T0-T4) mirror to `credibilityTier` (dual-write). Operational meeting kinds carry AD-4 baselines (`meeting_transcript` T2, `meeting_minutes` T3, `meeting_summary` T4); `agentSession` and legacy generic kinds stay neutral. |
 | `credibilityTier` | string | — | — | T0-T4 credibility tier — the property the inheritance adapter reads. |
 | `contentHash` | string | ✅ | `premis:messageDigest` | **Version anchor** — the digest of the content read. A differing hash on re-fetch is a **new version**, not an edit. |
 | `title` | string | — | `dc:title` | Human-readable label. Defaults to `url`. |
@@ -711,7 +711,7 @@ github_issue, github_pr, slack_message, linear_card, linear_cycle
 T0 (meta-analysis), T1 (peer-reviewed), T2 (expert), T3 (anecdotal), T4 (unverified)
 ```
 
-> `sourceKind` is the extensible source TYPE vocabulary — pack-declared kinds resolve to a tier ONLY via explicit registration or an explicit `credibilityTier` assignment; **unknown kinds stay neutral** (no inheritance). Connector kinds register explicitly neutral, so connector Source materialization never alters EP inheritance. The Beta-prior mapping (T0=(10,1), T1=(5,1), T2=(3,1), T3=(2,1), T4=(1.1,1)) is the validated model. **Expansion-pack kinds live in the packs, not here.** The meeting-capture kinds (`meeting_transcript` raw/first-hand, `meeting_minutes` structured/mediated) are registered source kinds, both **NEUTRAL** — operational captures sit outside the research-evidence ladder, so they inherit no tier; pack manifests may declare both in `extraction.sourceTypes` (the validator unions the registry). `sourceKind: agentSession` is a registered source-type VALUE (the four-node capture model's session Source carries it). Credibility-tier inheritance is keyed on **sourceKind**.
+> `sourceKind` is the extensible source TYPE vocabulary — pack-declared kinds resolve to a tier ONLY via explicit registration or an explicit `credibilityTier` assignment; **unknown kinds stay neutral** (no inheritance). Connector kinds register explicitly neutral, so connector Source materialization never alters EP inheritance. The Beta-prior mapping (T0=(10,1), T1=(5,1), T2=(3,1), T3=(2,1), T4=(1.1,1)) is the validated model. **Expansion-pack kinds live in the packs, not here.** The operational meeting-capture kinds carry owner-approved AD-4 differentiated baselines (#17492, 2026-12-27): `meeting_transcript` (raw/first-hand) T2, `meeting_minutes` (structured/mediated) T3, and `meeting_summary` (downstream classifier summary) T4; `agentSession` and legacy generic kinds such as `document` remain neutral. Pack manifests may declare these kinds in `extraction.sourceTypes` (the validator unions the registry). `sourceKind: agentSession` is a registered source-type VALUE (the four-node capture model's session Source carries it). Credibility-tier inheritance is keyed on **sourceKind**.
 >
 > **Universal unsourced default (`50%`):** Every claim, entity, decision option, or relevance modifier Point with no `:Source` and no arguments starts at exact `50%` (`Beta(1, 1)`), with no kind-specific baseline exceptions. The `T0`–`T4` source credibility ladder (`52%`–`91%`) applies strictly to claims backed by real `:Source` nodes, with diminishing returns across multiple sources so quality outweighs quantity.
 

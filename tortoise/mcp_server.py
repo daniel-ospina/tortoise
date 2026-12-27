@@ -4624,6 +4624,13 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
         return _gated_body(*args, **kwargs)
 
     def _gated_body(*args, **kwargs):
+        # #17485 — the fold-skip marker is per WRITE: clear any stale one at the
+        # tool boundary so a non-writing tool in the same context can never
+        # inherit a previous write's record-only verdict.
+        with contextlib.suppress(Exception):
+            from tortoise.allowance_gate import clear_cache_fold_skipped
+
+            clear_cache_fold_skipped()
         _op_name = _prepare_gated_operator_kwargs(fn, kwargs)
         try:
             from tortoise.supabase_control import org_row_read_memo
@@ -4786,6 +4793,25 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
                                 monitoring.record_write_stage(
                                     "abuse", _time.perf_counter() - _a0,
                                     op=_op_name)
+            # #17485 — EVERY MCP write door discloses a skipped cache fold here,
+            # once, instead of per tool: the reply says record-only with the
+            # figures the gate compared rather than looking like a folded write.
+            try:
+                from tortoise.sdk import _cache_fold_disclosure_payload
+            except Exception:  # noqa: BLE001, RUF100 — never fail a committed write
+                _disclosure = {}
+            else:
+                _disclosure = _cache_fold_disclosure_payload()
+                with contextlib.suppress(Exception):
+                    from tortoise.allowance_gate import clear_cache_fold_skipped
+
+                    clear_cache_fold_skipped()
+            if isinstance(result, dict) and not isinstance(result, _SafeError):
+                from tortoise.sdk import _merge_cache_fold_disclosure
+
+                # Merge even with no verdict: the helper also strips a tenant
+                # prop in the server-owned disclosure namespace from the reply.
+                return _merge_cache_fold_disclosure(result, _disclosure)
             return result
     return _gated
 

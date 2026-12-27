@@ -83,7 +83,7 @@ COPY pyproject.toml .
 # Reopen triggers: an OBSERVED build-time HF egress failure, or a model-revision
 # rotation (the pin then needs a new artefact regardless).
 # OVERRIDES: vendoring third-party build inputs / hermetic network-free image builds — the pinned third-party weights are fetched from their canonical upstream at bake time instead of being mirrored in-repo, because a mirror needs its own publish + integrity path and that path was ruled out for the sibling CI half (#2898, 2026-09-23).
-RUN pip install --no-cache-dir '.[embeddings]' '.[backups]' '.[postgres]' \
+RUN pip install --no-cache-dir '.[embeddings]' '.[backups]' '.[postgres]' '.[ocr]' \
     # Both HF_HOME and SENTENCE_TRANSFORMERS_HOME must point at /app/model so
     # the build-time download lands EXACTLY where runtime looks: ST uses
     # SENTENCE_TRANSFORMERS_HOME directly as its cache dir

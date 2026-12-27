@@ -486,13 +486,13 @@ def test_oversized_document_and_argument_conflicts_are_refused_with_the_numbers(
             assert isinstance(out, ms._SafeError), (extra, out)
             assert out["code"] == ms.ERR_INVALID
 
-        # A `filename=` naming a tabular variant this door cannot read is still
-        # refused by name on the bytes arm (the document route must not swallow
-        # the "save as .xlsx" sentence).
+        # A tabular filename whose bytes are not a real workbook is refused BY
+        # NAME on the bytes arm — the legacy formats are read now (#17486), so
+        # garbage bytes must not silently become a text document.
         out = ms.tortoise_ingest_knowledge(
             content_base64=_b64(b"a,b\n1,2\n"), filename="legacy.xls")
         assert isinstance(out, ms._SafeError), out
-        assert "save as .xlsx" in out["error"], out
+        assert "could not be opened as a .xls workbook" in out["error"], out
 
         # A malformed base64 payload is ERR_INVALID, never a silent empty text.
         out = ms.tortoise_ingest_knowledge(

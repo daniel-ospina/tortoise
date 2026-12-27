@@ -1134,7 +1134,7 @@ def test_halfvec_contract_drops_legacy_hnsw_and_fails_closed_without_valid_repla
 
     contract_sql = (
         Path(__file__).resolve().parents[1]
-        / "supabase/migrations/20261227010000_record_drop_legacy_float32_hnsw.sql"
+        / "supabase/migrations/20261227015000_record_drop_legacy_float32_hnsw.sql"
     ).read_text()
     tables = ("point", "event", "object", "source", "subject")
     legacy_names = {f"idx_{t}_embedding_vec_hnsw" for t in tables}

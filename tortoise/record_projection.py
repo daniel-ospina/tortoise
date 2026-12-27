@@ -583,7 +583,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     "20261226010000_record_embedding_halfvec_hnsw.sql",
     # #17475 contract — drop the five legacy float32 HNSW indexes once the
     # halfvec HNSW indexes are valid and serving.
-    "20261227010000_record_drop_legacy_float32_hnsw.sql",
+    "20261227015000_record_drop_legacy_float32_hnsw.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
