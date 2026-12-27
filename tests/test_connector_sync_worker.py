@@ -1446,10 +1446,14 @@ def test_worker_rejects_invalid_configuration() -> None:
         {"backoff_cap_seconds": -1},
         {"backoff_cap_seconds": 86401},
         {"backoff_jitter": 1.5},
+        {"lease_seconds": 1, "heartbeat_interval_seconds": 1},
     ]
     for kwargs in bad:
         with pytest.raises(ValueError):
             ConnectorSyncWorker(cp, sdk=_RecordingSDK(), **kwargs)
+    short_lease = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), lease_seconds=1)
+    assert short_lease.heartbeat_interval_seconds < short_lease.lease_seconds
 
 
 def test_sweep_only_enqueues_supported_source_types_and_missing_graph_dead_letters() -> None:

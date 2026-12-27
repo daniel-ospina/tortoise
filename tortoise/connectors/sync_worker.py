@@ -466,6 +466,10 @@ class ConnectorSyncWorker:
                 not isinstance(heartbeat_interval_seconds, (int, float))
                 or heartbeat_interval_seconds <= 0):
             raise ValueError("heartbeat_interval_seconds must be positive")
+        if (heartbeat_interval_seconds is not None
+                and heartbeat_interval_seconds >= lease_seconds):
+            raise ValueError(
+                "heartbeat_interval_seconds must be smaller than lease_seconds")
         self.worker_id = worker_id or (
             f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         )
@@ -483,7 +487,7 @@ class ConnectorSyncWorker:
         self.heartbeat_interval_seconds = (
             float(heartbeat_interval_seconds)
             if heartbeat_interval_seconds is not None
-            else max(1.0, self.lease_seconds / 3.0)
+            else max(0.05, min(self.lease_seconds / 3.0, 30.0))
         )
         self._recent_metrics: deque[dict[str, Any]] = deque(maxlen=100)
         self._stats: dict[str, Any] = {
