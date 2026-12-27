@@ -949,6 +949,31 @@ def _supersession_fold_order(proj, records):
     if len(order) < n:  # cycle block — append leftovers in payload order
         remaining = sorted(set(range(n)) - set(order))
         order.extend(remaining)
+    # #17493: order same-payload pt_ supersession records by evidence time
+    # (oldest evidence first, matching chronological ingestion) so an
+    # out-of-order payload converges with the sequential arrival. Records with
+    # no orderable evidence time keep their payload positions.
+    pt_positions = [
+        pos for pos in range(n)
+        if str(_sr_attr(records[order[pos]], "superseded") or "").strip()
+        .startswith("pt_")]
+    if len(pt_positions) >= 2:
+        from .temporal_reconciliation import evidence_instant
+
+        def _pt_key(rec_idx: int) -> tuple[int, float, int]:
+            sb = str(_sr_attr(records[rec_idx], "supersedes_by") or "").strip()
+            ev = evidence_instant(proj, sb) if sb else None
+            if ev is None:
+                return (1, 0.0, rec_idx)
+            return (0, float(ev["epoch"]), rec_idx)
+
+        pt_record_indices = [order[pos] for pos in pt_positions]
+        # Only reorder when at least one record carries an evidence instant;
+        # an all-undated wave keeps its payload order untouched.
+        if any(_pt_key(idx)[0] == 0 for idx in pt_record_indices):
+            pt_record_indices.sort(key=_pt_key)
+            for slot, rec_idx in zip(pt_positions, pt_record_indices, strict=True):
+                order[slot] = rec_idx
     return order
 
 
@@ -2175,6 +2200,26 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
                 warn(f"point supersession ref {ref!r} not found — "
                      f"skipped (fail-open)")
                 _skip(ref, supersedes_by, "ref not found")
+                continue
+            # #17493: evidence-time ordering. When the arriving claim is
+            # historically older than the claim it is paired against, insert it
+            # into its chronological interval instead of letting arrival order
+            # replace today's live winner (or refuse as an inverted window).
+            try:
+                from .temporal_reconciliation import (
+                    reconcile_point_supersession,
+                )
+                _temporal = reconcile_point_supersession(
+                    proj, sdk, ref, supersedes_by)
+            except Exception as _temporal_exc:
+                warn(f"point temporal reconciliation {ref!r} → "
+                     f"{supersedes_by!r} failed: {_temporal_exc}")
+                _skip(ref, supersedes_by,
+                      f"temporal reconciliation failed: {_temporal_exc}")
+                continue
+            if _temporal is not None:
+                if _temporal.get("applied"):
+                    applied += 1
                 continue
             # #2498: the SHARED terminal vocabulary (status set + the legacy
             # `outdated=true` flag) — the pre-#2498 3-status tuple let an

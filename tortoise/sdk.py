@@ -55342,6 +55342,17 @@ class TortoiseSDK:
                 or any(ref.startswith("session:") for ref, _ in versions or ())
                 or any(ref.startswith("session:") for ref in folded)
             )
+        if (not has_capture and (outdated is True or corrected)
+                and refs and versions):
+            # #17493: a superseded historical document claim keeps its own
+            # provenance pointer after the supersession transfers its edge to
+            # the successor. Recover the source only when the point's own
+            # recorded read-versions match the source's current content hash
+            # (never a changed version, never a mixup with the successor).
+            own_doc = self._verified_own_document(
+                self._get_proj(), refs, versions or ())
+            if own_doc is not None:
+                return raw_entry(own_doc)
         if not has_capture:
             if not links:
                 return None
@@ -55392,6 +55403,67 @@ class TortoiseSDK:
                 "message": "The conversation supporting this statement could not be verified.",
             }
         return raw_entry(source)
+
+    @staticmethod
+    def _verified_own_document(proj, refs, versions) -> dict | None:
+        """Resolve the point's OWN document source from its retained refs+versions.
+
+        Used only for a historical (outdated/corrected) point whose live
+        ``extractedFrom`` edge was transferred by a supersession: the point's
+        stored reference and recorded read-version are independent evidence
+        of which source it came from, and the Source's contentHash must still
+        match every recorded version for that reference (#16236's version
+        rule, applied to the document family).
+        """
+        from collections import defaultdict
+
+        from .cache_projection import is_episodic_source_node
+        from .source_identity import normalize_source_url
+
+        if not refs or not versions:
+            return None
+        if not all(isinstance(ref, str) and ref.strip() for ref in refs):
+            return None
+        declared = {normalize_source_url(ref) for ref in refs}
+        recorded: defaultdict[str, list[str]] = defaultdict(list)
+        for ref, digest in versions or ():
+            if isinstance(ref, str) and isinstance(digest, str):
+                recorded[normalize_source_url(ref)].append(digest)
+        keys = sorted({ref for ref in refs if isinstance(ref, str)})
+        rows = proj.g.ro_query(
+            "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
+            "RETURN DISTINCT labels(s), properties(s)",
+            params={"keys": keys},
+        ).result_set
+        for labels, raw_props in sorted(
+            rows or (),
+            key=lambda row: str((row[1] or {}).get("url") or ""),
+        ):
+            props = dict(raw_props or {})
+            url = props.get("url")
+            if (list(labels or ()) != ["Source"] or not isinstance(url, str)
+                    or not url.strip() or is_episodic_source_node(props)):
+                continue
+            names = {normalize_source_url(url)}
+            key = props.get("id")
+            if isinstance(key, str) and key:
+                names.add(key)
+            if not names & declared:
+                continue
+            digest = props.get("contentHash")
+            if not isinstance(digest, str) or not digest.strip():
+                continue
+            hashes = [h for name in names for h in recorded.get(name, ())]
+            if not hashes or any(h != digest for h in hashes):
+                continue
+            return {
+                "labels": list(labels or ()), "url": url,
+                "sourceKind": props.get("sourceKind"),
+                "contentHash": digest, "rawState": props.get("rawState"),
+                "rawStateAt": props.get("rawStateAt"), "id": key,
+                "capture": False,
+            }
+        return None
 
     @staticmethod
     def _supporting_document(refs, folded, versions, links, *, require_version: bool) -> dict | None:

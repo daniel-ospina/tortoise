@@ -1543,6 +1543,18 @@ def _signal_observed_at(sig_props: Mapping[str, Any]) -> str | None:
     return _first_valid_ts(sig_props, _SIGNAL_EVIDENCE_AT_KEYS)
 
 
+def _signal_is_terminal(sig_props: Mapping[str, Any]) -> bool:
+    """True for a superseded/ended signal that no longer speaks for now."""
+    from .live import is_terminal_status
+
+    return is_terminal_status(
+        sig_props.get("status"),
+        bool(sig_props.get("outdated")),
+        is_closed=sig_props.get("isClosed"),
+        stage_slot=sig_props.get("pipelineSlot"),
+    )
+
+
 def _signal_text(sig_props: Mapping[str, Any], sid: str) -> str:
     for key in ("name", "content", "title", "statement", "description", "url"):
         val = sig_props.get(key)
@@ -1667,6 +1679,11 @@ def fetch_entity_signals(
             continue
         seen.add(sid_str)
         props = dict(raw_props or {})
+        # #17493: a superseded/terminal historical claim is lineage, not a
+        # current contradiction — a late backfill must not raise drift on the
+        # live winner it is bounded by.
+        if _signal_is_terminal(props):
+            continue
         tier = _signal_declared_tier(props)
         observed_at = _signal_observed_at(props)
         provenance_clock: str | None = None
@@ -1801,6 +1818,8 @@ def evaluate_entity_drift(
         if not _is_visible_to_caller(sig_id, visibility=visibility, vis_set=vis_set):
             continue
         props = sig.get("props") if isinstance(sig.get("props"), Mapping) else {}
+        if _signal_is_terminal(props):
+            continue
         sig_ts = _parse_ts(sig.get("observed_at"))
         # Fresher-than-sync gate runs BEFORE classification so a stale signal
         # never spends the bounded semantic-triage budget.
