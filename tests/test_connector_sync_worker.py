@@ -1766,6 +1766,8 @@ def test_cursor_tombstone_precheck_handles_scientific_and_decimal_numbers() -> N
     cases = [
         (1e20, "acct:item:100000000000000000000"),
         (1e20, "acct:item:1e+20"),
+        (10**20, "acct:item:1e+20"),
+        (1e15, "acct:item:1e+15"),
         (5e-7, "acct:item:0.0000005"),
     ]
     for number, coord in cases:
@@ -1788,6 +1790,26 @@ def test_cursor_tombstone_precheck_handles_scientific_and_decimal_numbers() -> N
         assert outcome is not None and outcome.status == "dead_letter"
         assert "erased_cursor_tombstoned" in (outcome.error or "")
         assert sdk.points == {}
+
+    # Adjacent large integer ID is numerically distinct from 1e20 and allowed.
+    cp = _cp()
+    cp.tables.setdefault("connector_erasure_tombstones", []).append({
+        "id": "tomb-cursor-num-boundary", "org_id": ORG_A,
+        "connector_id": CONN_A, "logical_source_key": canonical,
+        "external_coordinate": "acct:item:1e+20",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    })
+    adapter = _StaticAdapter(
+        items=[], cursor={"since_id": 100000000000000000001})
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert _connector(cp, CONN_A)["sync_cursor"] == {
+        "since_id": 100000000000000000001}
 
 
 def test_complete_refusal_erased_cursor_dead_letters_job() -> None:

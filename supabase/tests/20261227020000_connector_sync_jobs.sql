@@ -784,6 +784,24 @@ BEGIN
     '2026-01-06T00:00:08Z'::timestamptz);
   PERFORM tests.assert((r->>'completed')::boolean = true,
     '2639: boundary-negative cursor doc:12345 not refused by doc:1234');
+  -- Adjacent large integer ID must not match 1e+20 numerically.
+  r := public.enqueue_connector_sync_job(
+    'org-d-2639', v_conn, 'manual', NULL, 5, '2026-01-06T00:00:09Z'::timestamptz);
+  v_job := (r->>'job_id')::uuid;
+  r := public.claim_connector_sync_job(
+    'worker-d2', 60, '2026-01-06T00:00:10Z'::timestamptz, 1,
+    ARRAY['cursor_fence_test']);
+  v_token := ((r->'job')->>'lock_token')::uuid;
+  r := public.complete_connector_sync_job(
+    'org-d-2639', v_conn, v_job, v_token,
+    '{"since_id":100000000000000000001}'::jsonb, '{"ok":true}'::jsonb,
+    '2026-01-06T00:00:11Z'::timestamptz);
+  PERFORM tests.assert((r->>'completed')::boolean = true,
+    '2639: adjacent large integer cursor not refused by 1e+20 tombstone');
+  PERFORM tests.assert(
+    (SELECT sync_cursor FROM public.connectors WHERE id = v_conn)
+      = '{"since_id":100000000000000000001}'::jsonb,
+    '2639: boundary-negative numeric cursor advanced');
 END $$;
 
 -- ── Cleanup ─────────────────────────────────────────────────────────────────

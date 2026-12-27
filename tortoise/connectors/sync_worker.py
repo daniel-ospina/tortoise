@@ -56,6 +56,7 @@ import hashlib
 import logging
 import os
 import random
+import re
 import socket
 import threading
 import time
@@ -1041,12 +1042,6 @@ class ConnectorSyncWorker:
                 yield node
             elif isinstance(node, bool):
                 yield "true" if node else "false"
-            elif isinstance(node, int):
-                yield str(node)
-            elif isinstance(node, float):
-                yield str(node)
-                with contextlib.suppress(InvalidOperation, ValueError):
-                    yield format(Decimal(str(node)), "f")
             elif isinstance(node, Mapping):
                 for key, value in node.items():
                     yield from _scalar_texts(key)
@@ -1054,6 +1049,25 @@ class ConnectorSyncWorker:
             elif isinstance(node, (list, tuple)):
                 for value in node:
                     yield from _scalar_texts(value)
+
+        def _numeric_values(node: Any):
+            if isinstance(node, bool):
+                return
+            if isinstance(node, (int, float)):
+                with contextlib.suppress(
+                        InvalidOperation, ValueError, OverflowError):
+                    value = Decimal(str(node))
+                    if value.is_finite():
+                        yield value
+            elif isinstance(node, Mapping):
+                for value in node.values():
+                    yield from _numeric_values(value)
+            elif isinstance(node, (list, tuple)):
+                for value in node:
+                    yield from _numeric_values(value)
+
+        numeric_re = re.compile(
+            r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
 
         try:
             rows = sc.erasure_tombstones_for_connector(
@@ -1066,6 +1080,7 @@ class ConnectorSyncWorker:
             raise SyncRetryableError(
                 f"cursor_tombstone_check_failed: {type(exc).__name__}") from exc
         texts = list(_scalar_texts(cursor))
+        numbers = list(_numeric_values(cursor))
         for row in rows:
             coord = str(row.get("external_coordinate") or "")
             if not coord:
@@ -1073,6 +1088,15 @@ class ConnectorSyncWorker:
             tokens = _erase_tokens(coord, ())
             if any(_contains_any(text, tokens) for text in texts):
                 return True
+            for token in tokens:
+                if not numeric_re.fullmatch(token):
+                    continue
+                try:
+                    token_number = Decimal(token)
+                except (InvalidOperation, ValueError):
+                    continue
+                if any(value == token_number for value in numbers):
+                    return True
         return False
 
     def _coordinate_admitted(
