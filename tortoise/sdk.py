@@ -12949,11 +12949,26 @@ def _wire_about_value(proj, source_id: str, value, rel: str) -> bool:
     return True
 
 
+def _points_merged_ids(ev: dict) -> list[str]:
+    """The merge targets of a PointsMerged record (flat/nested, list/string)."""
+    raw = None
+    if isinstance(ev.get("point"), dict):
+        raw = ev["point"].get("merge_ids")
+    if raw is None:
+        raw = ev.get("merge_ids")
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, (list, tuple, set)):
+        return [mid for mid in raw if isinstance(mid, str)]
+    return []
+
+
 def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _point_content_revision(proj, point_id: str, props: dict
+def _point_content_revision(proj, point_id: str, props: dict, *,
+                            stored_props: dict | None = None
                             ) -> tuple[dict, dict, bool]:
     """Apply a `:Point` content revision's derived fields to `props`.
 
@@ -12993,12 +13008,16 @@ def _point_content_revision(proj, point_id: str, props: dict
     out["content_hash"] = _content_hash(content)
     if (_identifier_tokens_enabled()
             and not ("search_keys" in out and out["search_keys"] is None)):
-        from .concept_cache import _ro_query
-        prev = _ro_query(proj.g)(
-            "MATCH (n:Point {id:$id}) RETURN n.content, n.search_keys",
-            params={"id": point_id},
-        ).result_set
-        old_content, old_keys = prev[0] if prev else (None, None)
+        if stored_props is not None:
+            old_content = stored_props.get("content")
+            old_keys = stored_props.get("search_keys")
+        else:
+            from .concept_cache import _ro_query
+            prev = _ro_query(proj.g)(
+                "MATCH (n:Point {id:$id}) RETURN n.content, n.search_keys",
+                params={"id": point_id},
+            ).result_set
+            old_content, old_keys = prev[0] if prev else (None, None)
         out["search_keys"] = _revise_identifier_aliases(
             new_content=content,
             old_content=old_content,
@@ -19224,6 +19243,8 @@ class TortoiseSDK:
         # #16404: expose the read-only truth-store overlay provider to an EP
         # constructed directly on this projection as well as via `_get_ep`.
         self._proj._record_overlay_provider = self._record_scenario_overlay
+        self._proj._choice_set_truth_snapshot = self._choice_set_truth_snapshot
+        self._proj._choice_set_record_name_hits = self._choice_set_record_name_hits
         return self._proj
 
     def _resolve_sdk_kind_concept_id(
@@ -21348,8 +21369,16 @@ class TortoiseSDK:
                     cur["outdated"] = True
                     replayed[_key] = cur
             elif etype == "PointsMerged":
-                for mid in ev.get("merge_ids") or ():
-                    replayed.pop(("Point", mid), None)
+                raw_merge_ids = None
+                if isinstance(ev.get("point"), dict):
+                    raw_merge_ids = ev["point"].get("merge_ids")
+                if raw_merge_ids is None:
+                    raw_merge_ids = ev.get("merge_ids")
+                if isinstance(raw_merge_ids, str):
+                    raw_merge_ids = [raw_merge_ids]
+                if isinstance(raw_merge_ids, (list, tuple, set)):
+                    for mid in raw_merge_ids:
+                        replayed.pop(("Point", mid), None)
             elif etype == "ObjectRegistered":
                 oid = ev.get("id")
                 if "Object" in label_set and isinstance(oid, str) and (want is None or oid in want):
@@ -21727,6 +21756,83 @@ class TortoiseSDK:
                 return True
         return False
 
+    def _selected_count_in_record(self, decision_id: str) -> int:
+        """Count distinct ``selectedIn`` sources in the truth store (#17511)."""
+        if not isinstance(decision_id, str) or not decision_id:
+            return 0
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT count(DISTINCT src_key) FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type = 'selectedIn' AND tgt_key = %s",
+                    (org_id, graph_id, decision_id),
+                )
+                row = cur.fetchone()
+                return int(row[0] or 0) if row else 0
+        if (not getattr(self, "_event_log_path", None)
+                or not self._has_unprojected_jsonl_writes()):
+            return 0
+        import json as _json
+
+        sources: set[str] = set()
+        for raw_bytes in self._iter_journal_lines():
+            raw_b = raw_bytes.strip()
+            if not raw_b:
+                continue
+            try:
+                ev = _json.loads(raw_b)
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            if not isinstance(ev, dict):
+                continue
+            etype = ev.get("type")
+            if etype == "EntityMutated":
+                if (ev.get("op") == "delete"
+                        and ev.get("cache_tier") != "record_only"
+                        and ev.get("id") in sources):
+                    sources.discard(ev["id"])
+                continue
+            if etype == "PointsMerged":
+                raw_merge_ids = None
+                if isinstance(ev.get("point"), dict):
+                    raw_merge_ids = ev["point"].get("merge_ids")
+                if raw_merge_ids is None:
+                    raw_merge_ids = ev.get("merge_ids")
+                if isinstance(raw_merge_ids, str):
+                    raw_merge_ids = [raw_merge_ids]
+                if isinstance(raw_merge_ids, (list, tuple, set)):
+                    for merged_id in raw_merge_ids:
+                        if isinstance(merged_id, str):
+                            sources.discard(merged_id)
+                continue
+            if ev.get("edge_type") != "selectedIn":
+                continue
+            if etype == "DirectEdgeCreated":
+                if ev.get("tgt") == decision_id and isinstance(ev.get("src"), str):
+                    sources.add(ev["src"])
+            elif etype == "DirectEdgeDeleted":
+                if ev.get("tgt") == decision_id and isinstance(ev.get("src"), str):
+                    sources.discard(ev["src"])
+            elif etype == "DirectEdgeRepoint":
+                if ev.get("delete_only"):
+                    if (ev.get("tgt") == decision_id
+                            and isinstance(ev.get("src"), str)):
+                        sources.discard(ev["src"])
+                    if (ev.get("old_tgt") == decision_id
+                            and isinstance(ev.get("old_src"), str)):
+                        sources.discard(ev["old_src"])
+                else:
+                    if (ev.get("old_tgt") == decision_id
+                            and isinstance(ev.get("old_src"), str)):
+                        sources.discard(ev["old_src"])
+                    if (ev.get("tgt") == decision_id
+                            and isinstance(ev.get("src"), str)):
+                        sources.add(ev["src"])
+        return len(sources)
+
     # ── #16404: read-only truth-store decision / scenario hydration ──
 
     def _truth_store_source(self):
@@ -21738,6 +21844,32 @@ class TortoiseSDK:
                 and self._has_unprojected_jsonl_writes()):
             return ("jsonl", None)
         return None
+
+    def _choice_set_truth_snapshot(self) -> dict | None:
+        """JSONL truth snapshot for choice-set cold fallback (#17511)."""
+        if self._pg_record_scope() is not None:
+            return None
+        if not (getattr(self, "_event_log_path", None)
+                and self._has_unprojected_jsonl_writes()):
+            return None
+        return self._journal_truth_snapshot()
+
+    def _choice_set_record_name_hits(self, value: str) -> dict[str, dict]:
+        """Indexed record name hits for Object/Subject cold name resolution."""
+        if self._pg_record_scope() is None:
+            return {}
+        if not isinstance(value, str) or not value.strip():
+            return {}
+        out: dict[str, dict] = {}
+        for label in ("Object", "Subject"):
+            ids = self._lookup_entity_ids_by_name_in_record(label, value)
+            if not ids:
+                continue
+            hits = self._lookup_nodes_by_label_in_record(ids, labels=(label,))
+            for (_lbl, nid), props in hits.items():
+                if isinstance(props, dict):
+                    out[str(nid)] = {"label": label, "props": dict(props)}
+        return out
 
     @contextlib.contextmanager
     def _truth_snapshot_scope(self):
@@ -23006,10 +23138,9 @@ class TortoiseSDK:
                 if isinstance(pid, str) and pid in op_nodes:
                     op_nodes[pid]["outdated"] = True
             elif etype == "PointsMerged":
-                for mid in ev.get("merge_ids") or ():
-                    if isinstance(mid, str):
-                        deleted_nodes.add(mid)
-                        op_nodes.pop(mid, None)
+                for mid in _points_merged_ids(ev):
+                    deleted_nodes.add(mid)
+                    op_nodes.pop(mid, None)
             elif etype == "EntityMutated":
                 nid = ev.get("id")
                 if isinstance(nid, str):
@@ -78765,6 +78896,8 @@ class TortoiseSDK:
                 "RETURN count(e)",
                 params={"id": id_val},
             ).result_set[0][0]
+            if not ev_hits and _ue_record_rows(True).get(":Event") is not None:
+                ev_hits = 1
             if ev_hits:
                 raise ValueError(
                     "'eventId' is server-managed (Event identity) and cannot "
@@ -78815,7 +78948,8 @@ class TortoiseSDK:
                     "MATCH (n:Point) WHERE n.id = $id OR n.eventId = $id "
                     "OR n.url = $id RETURN count(n)",
                     params={"id": id_val}).result_set
-                if _pt_hits and _pt_hits[0][0]:
+                if ((_pt_hits and _pt_hits[0][0])
+                        or _ue_record_rows(True).get(":Point") is not None):
                     self._refuse_invisible_point_kinds(
                         props, door="update_entity")
         # #2350 / #17153: refuse inconsistent validity precision or inverted
@@ -79208,10 +79342,26 @@ class TortoiseSDK:
                 stored_event_lifecycle,
             )
             _stored = stored_event_lifecycle(proj.g, id_val)
+            if _stored is None:
+                _ev_rec = _ue_record_rows(True).get(":Event")
+                if _ev_rec is not None:
+                    _stored = {
+                        "endedAt": _ev_rec.get("endedAt"),
+                        "eventKind": _ev_rec.get("eventKind"),
+                        "status": _ev_rec.get("status"),
+                    }
             if _stored is not None:
+                _sel_count = _selected_count(proj.g, id_val)
+                if _sel_count == 0:
+                    from .lifecycle_vocabulary import names_a_decision
+                    _ev_kind = _stored.get("eventKind")
+                    if _ev_kind is None and isinstance(props, dict):
+                        _ev_kind = props.get("eventKind")
+                    if names_a_decision(_ev_kind):
+                        _sel_count = self._selected_count_in_record(id_val)
                 refuse_event_lifecycle_state(
                     props, door="update_entity", stored=_stored,
-                    selected_count=_selected_count(proj.g, id_val))
+                    selected_count=_sel_count)
             # (`stored` carries the WORD too: a delta declaring only
             # `endedAt` is judged against the node's real status.)
         # ⛔ No `props` surgery here on purpose. The word arm accepts the four
@@ -79292,6 +79442,7 @@ class TortoiseSDK:
             props, _GUARDED_LIFECYCLE_PROPS)
         _lifecycle_fields = sorted(_lifecycle_rendered)
         _lifecycle_ids: list = []
+        _rec_pt_for_lifecycle = None
         if _lifecycle_fields and "Point" in _guard_labels:
             # ── #9649 review F1: resolve the ADDRESS before the verdict ─────────
             # This door binds a Point by `id`, by `eventId` AND by `url` — the
@@ -79389,7 +79540,6 @@ class TortoiseSDK:
             # names that class: a second destruction record for one intent).
             _lifecycle_ids = list(dict.fromkeys(
                 i for i in (_addressed_ids or ()) if i is not None))
-            _rec_pt_for_lifecycle = None
             if (not _lifecycle_ids and isinstance(id_val, str) and id_val
                     and (_ue_cache_denial is not None
                          or self._pg_record_scope() is not None
@@ -79915,6 +80065,26 @@ class TortoiseSDK:
                             self._journal_entity_mutation(
                                 "Point", _lifecycle_id, "restatus",
                                 state={"status": _status})
+                    elif _rec_pt_for_lifecycle is not None:
+                        # #17511: the Point is bound in the truth store but absent
+                        # from the derived FalkorDB cache (evicted/record-only), so
+                        # the graph SET matched nothing — commit `restatus` to the
+                        # record instead of silently dropping the write.
+                        for _lifecycle_id in _lifecycle_ids:
+                            _restatus_committed = self._journal_entity_mutation(
+                                "Point", _lifecycle_id, "restatus",
+                                state={"status": _status})
+                            if _restatus_committed is False:
+                                from .live_write import raise_write_not_landed
+                                raise_write_not_landed(
+                                    _lifecycle_id, getattr(proj, "graph_name", None),
+                                    [], operation="update_entity_restatus")
+                            if _restatus_committed is not True:
+                                from .live_write import raise_write_not_landed
+                                raise_write_not_landed(
+                                    _lifecycle_id, getattr(proj, "graph_name", None),
+                                    [], operation="update_entity_restatus")
+                        _ue_point_status_updated = _status
                 # ⛔ #9649 review 13: drop EVERY key that renders as `status`,
                 # not the literal name. `k != "status"` hashes the name, so a
                 # `str` SUBCLASS key survived the drop and the generic label-loop
@@ -81822,20 +81992,23 @@ class TortoiseSDK:
                         )
             _evicted_updated = False
             _evicted_result: dict | None = None
+            _evited_landed: list[tuple[str, str, str]] = []
             if (not _matched_labels
-                    and _has_tags_prop
+                    and (bool(_props_base) or _has_tags_prop
+                         or _ue_point_status_updated is not None)
                     and (self._pg_record_scope() is not None
                          or self._has_unprojected_jsonl_writes())):
-                # #16498: an entity evicted from FalkorDB can still exist in the
-                # truth store (Postgres / unprojected journal). Resolve & commit
-                # SKOS Concepts + EntityTagged/EntityUntagged (and the entity's
-                # property revision using full kind/belief parity) against the
-                # truth store without stranding FalkorDB nodes, refusing loudly
+                # #16498 / #17511: an entity evicted from FalkorDB can still exist
+                # in the truth store (Postgres / unprojected journal). Resolve &
+                # commit SKOS Concepts + EntityTagged/EntityUntagged and the
+                # entity's property revision (status, endedAt, content, …) against
+                # the truth store without stranding FalkorDB nodes, refusing loudly
                 # if the record write does not land, while keeping genuinely
                 # non-existent IDs clean.
                 for _tlbl, _tjid, _tbase in self._lookup_entity_for_update_in_record(id_val):
                     if _tlbl not in _allowed_labels:
                         continue
+                    _ev_applied_props: dict = {}
                     _ev_tags = _raw_tags_prop or []
                     _ev_cmap: dict | None = None
                     # Read prior TAGGED rows BEFORE committing entity mutations
@@ -81856,7 +82029,11 @@ class TortoiseSDK:
                                 _ev_tags, _ev_cmap, _ev_failed,
                             )
                     if _tlbl == "Point":
-                        _ev_pt_props = dict(_props_base)
+                        (_ev_pt_props, _ev_content_journal,
+                         _ev_derived_embedding) = _point_content_revision(
+                            proj, _tjid, dict(_props_base),
+                            stored_props=_tbase,
+                        )
                         _ev_belief_r = lifecycle_props_by_rendering(
                             _ev_pt_props, _BELIEF_PROPS,
                         )
@@ -81907,8 +82084,26 @@ class TortoiseSDK:
                                 _ev_pr_updates["kindConceptId"] = _ev_pr_updates.pop(
                                     "kind_concept_id",
                                 )
+                            _ev_content_payload: dict = {}
+                            _ev_derived_content_keys: tuple[str, ...] = ()
+                            if _ev_has_content:
+                                _ev_content_payload = dict(_ev_content_journal)
+                                if "search_keys" in _ev_pt_props:
+                                    _ev_content_payload["search_keys"] = (
+                                        _ev_pt_props["search_keys"]
+                                    )
+                                _ev_derived_content_keys = (
+                                    "content_hash", "search_keys", "updatedAt",
+                                )
+                                if _ev_derived_embedding:
+                                    _ev_derived_content_keys += (
+                                        "embedding", "embedding_verbatim",
+                                        "embeddingText",
+                                    )
                             _ev_other_keys = keys_rendering_as(
-                                _ev_pt_props, (*_PR_POINT_FIELDS, "content"),
+                                _ev_pt_props,
+                                (*_PR_POINT_FIELDS, "content",
+                                 *_ev_derived_content_keys),
                             )
                             _ev_pr_updates.pop("point_kind", None)
                             _ev_pr_updates.pop("kind_concept_id", None)
@@ -81916,16 +82111,13 @@ class TortoiseSDK:
                                 k: v for k, v in _ev_pt_props.items()
                                 if k not in _ev_other_keys
                             })
-                            if _ev_pr_updates or _ev_has_content:
+                            if _ev_pr_updates or _ev_content_payload:
                                 _ev_pr_ok = self._emit_event(
                                     "PointRevised",
                                     id=_tjid,
                                     write_sink=(_ev_pr_ws := []),
                                     _skos_inferred=["kind"] if _ev_pt_kcid else None,
-                                    **(
-                                        {"new_content": _ev_content_r["content"]}
-                                        if _ev_has_content else {}
-                                    ),
+                                    **_ev_content_payload,
                                     **_ev_pr_updates,
                                 )
                                 if _ev_pr_ok is not True:
@@ -82015,9 +82207,15 @@ class TortoiseSDK:
                         self._emit_entity_tag_edge_events(_tlbl, _tjid, _ev_sync)
                     tag_target_found = True
                     _evicted_updated = True
+                    if (_ev_applied_props or _has_tags_prop
+                            or (_tlbl == "Point"
+                                and _ue_point_status_updated is not None)):
+                        _evited_landed.append((_tlbl, "id", _tjid))
                     if _evicted_result is None:
                         _ev_out = dict(_tbase)
                         _ev_out.setdefault("id", _tjid)
+                        if _ue_point_status_updated is not None:
+                            _ev_out["status"] = _ue_point_status_updated
                         for _ek, _ev_val in _ev_applied_props.items():
                             _norm_ek = str.__str__(_ek) if isinstance(_ek, str) else _ek
                             if _ev_val is None:
@@ -82054,6 +82252,14 @@ class TortoiseSDK:
                     _preview_merged[_pk] = _pv
             return _preview_merged
         elif _evicted_updated:
+            if (_evited_landed
+                    and _deferred_graph_cache_applies.get() is None):
+                _ev_dirty_ids = self._belief_point_ids(_evited_landed)
+                self._mark_dirty(_ev_dirty_ids)
+                if not _ev_dirty_ids:
+                    # Cold Point records have no hot :Point node to persist
+                    # ep_dirty on; advance the epoch without a dirty-root zombie.
+                    self._advance_ep_version()
             from .ep_visibility import strip_internal_ep_props
             return self._get_entity(post_write_id) or (
                 strip_internal_ep_props(_evicted_result) if _evicted_result else {}
@@ -92988,7 +93194,93 @@ class TortoiseSDK:
         # read-then-write decision here would be a race, and the value is only
         # honoured ON CREATE, so existence is not ours to predict.
         self._refuse_unapproved_kind("sourceKind", source_kind)
-        proj.link_source_to_entity(source_url, entity_id, entity_label, source_kind)
+        proj = self._get_proj()
+        if proj.link_source_to_entity(
+                source_url, entity_id, entity_label, source_kind):
+            return
+        # #17511: the target was absent from the derived FalkorDB cache (evicted
+        # or record-only). When a truth store is configured and the target
+        # resolves there, commit the provenance edge as a DirectEdgeCreated
+        # record instead of a silent no-op.
+        if (self._pg_record_scope() is None
+                and not getattr(self, "_event_log_path", None)):
+            return
+        from .projection.edges import (
+            _DERIVATION_REFERENCES_LABELS,
+            _resolve_source_stub,
+        )
+        _is_derivation = entity_label in _DERIVATION_REFERENCES_LABELS
+        _label = "Source" if entity_label == "Document" else entity_label
+        if not isinstance(_label, str):
+            return
+        _tprops = self._lookup_nodes_by_label_in_record(
+            [entity_id], labels=(_label,),
+        ).get((_label, entity_id))
+        if _tprops is None and _label == "Source":
+            _tprops = self._lookup_source_by_url_in_record(entity_id)
+        if _tprops is None:
+            return
+        _src, _canonical, _pinned_kind, _pinned_genre = _resolve_source_stub(
+            proj.g, source_url)
+        _sid = _src.id
+        _src_props = self._lookup_source_by_url_in_record(source_url)
+        if _src_props is None and isinstance(_sid, str) and _sid:
+            _src_props = self._lookup_nodes_by_label_in_record(
+                [_sid], labels=("Source",),
+            ).get(("Source", _sid))
+        if _src_props is not None:
+            _sid = _src_props.get("id") or _sid
+        _tgt_id = _tprops.get("id") or entity_id
+        if not isinstance(_sid, str) or not _sid:
+            return
+        if not isinstance(_tgt_id, str) or not _tgt_id:
+            return
+        if _label == "Source" and _tgt_id == _sid:
+            return
+        if _src_props is None:
+            _logger.warning(
+                "link_source_to_entity: source %r is not record-resolvable, so "
+                "no DirectEdgeCreated carrier can land for %s (#17511).",
+                source_url, _tgt_id)
+            return
+        _extra = {}
+        if _is_derivation:
+            _hash_rows = proj.g.query(
+                "MATCH (s:Source {id:$sid}) RETURN s.contentHash LIMIT 1",
+                params={"sid": _sid},
+            ).result_set
+            _hash = _hash_rows[0][0] if _hash_rows and _hash_rows[0] else None
+            if not (isinstance(_hash, str) and _hash):
+                _hash = (
+                    _src_props.get("contentHash")
+                    or _src_props.get("content_hash")
+                )
+            if isinstance(_hash, str) and _hash:
+                _extra["source_version"] = _hash
+        _rc = self._emit_event(
+            "DirectEdgeCreated",
+            id=f"{_sid}->{_tgt_id}:references",
+            src=_sid,
+            tgt=_tgt_id,
+            edge_type="references",
+            source_label="Source",
+            target_label=_label,
+            write_sink=(_ws := []),
+            **_extra,
+        )
+        if _rc is False:
+            from .live_write import raise_write_not_landed
+            raise_write_not_landed(
+                f"{_sid}->{_tgt_id}:references",
+                getattr(proj, "graph_name", None), _ws,
+                operation="link_source_to_entity")
+        if _rc is not True:
+            return
+        self._mark_cache_skipped_write()
+        _logger.warning(
+            "link_source_to_entity: endpoint absent from derived cache for "
+            "%s->%s:references (#17511). The record holds DirectEdgeCreated; "
+            "FalkorDB MERGE skipped.", _sid, _tgt_id)
     def _ulid(self) -> str:
         from .ids import ulid as _ulid
         return _ulid()

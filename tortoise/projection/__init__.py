@@ -22431,10 +22431,21 @@ class FalkorProjection(
                                 "rebuild: malformed tests edge omitted (record=%s)",
                                 ev.get("event_id") or ev.get("id") or op.seq)
                             continue
+                    # #17511: a cold provenance carrier's `source_version` rides
+                    # the ON CREATE clause so replay matches the live/record rule
+                    # (an existing unanchored edge is never retroactively
+                    # anchored).
+                    _sv = ev.get("source_version")
+                    _sv_clause = ""
+                    _merge_params: dict[str, Any] = {
+                        "aid": gids["src"], "bid": gids["tgt"]}
+                    if isinstance(_sv, str) and _sv.strip():
+                        _sv_clause = " ON CREATE SET r.sourceVersion = $sv"
+                        _merge_params["sv"] = _sv
                     self.g.query(
                         f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
-                        f"MERGE (a)-[:{etype}]->(b)",
-                        params={"aid": gids["src"], "bid": gids["tgt"]},
+                        f"MERGE (a)-[r:{etype}]->(b)" + _sv_clause,
+                        params=_merge_params,
                     )
                     if pl.get("record_at_terminal"):
                         replayed_at_terminal.add(

@@ -80,6 +80,20 @@ def _norm_rel(rel: str) -> str:
     return "access" if rel == "uses" else rel
 
 
+def _merged_point_ids(ev: dict) -> list[str]:
+    """The merge targets of a PointsMerged record (flat/nested, list/string)."""
+    raw = None
+    if isinstance(ev.get("point"), dict):
+        raw = ev["point"].get("merge_ids")
+    if raw is None:
+        raw = ev.get("merge_ids")
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, (list, tuple, set)):
+        return [mid for mid in raw if isinstance(mid, str)]
+    return []
+
+
 def _writable_id_value(val: Any) -> bool:
     """Mirror of ``projection._writable_id`` without importing projection.
 
@@ -844,8 +858,8 @@ def _update_live_for_event(state: JournalFoldState, raw_ev: dict, ev: dict,
                     state._rem_live(("Source", raw_url))
             state._set_live(("Source", ckey), raw_id, raw_url)
     elif etype == "PointsMerged":
-        for mid in ev.get("merge_ids") or ():
-            if isinstance(mid, str) and mid:
+        for mid in _merged_point_ids(ev):
+            if mid:
                 state._rem_live(("Point", mid))
     elif etype == "EntityMutated":
         nid = ev.get("id")
@@ -1076,9 +1090,8 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
                 lambda cur: {**cur, "outdated": True},
             )
     elif etype == "PointsMerged":
-        for mid in ev.get("merge_ids") or ():
-            if isinstance(mid, str):
-                state._drop_node(mid, pinned_label="Point", cur_seq=seq)
+        for mid in _merged_point_ids(ev):
+            state._drop_node(mid, pinned_label="Point", cur_seq=seq)
     elif etype == "ObjectRegistered":
         oid = ev.get("id")
         if isinstance(oid, str) and oid:

@@ -4504,6 +4504,9 @@ surfaces:
   - test_8692_permission_vocabulary.py
   - test_longmem_decision_judge.py
   - test_memory_injection_feedback_17224.py
+  - test_17507_cold_structural_edges.py
+  - test_17511_cold_endpoint_doors.py
+  - test_17486_messy_files_and_transcripts.py
   - test_memory_injection_v2.py
   - test_org_display_name_16812.py
   - test_pack_cross_pack_hygiene.py
@@ -18490,6 +18493,10 @@ durations:
   test_external_monitors.py: 2.0  # new in #4377, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_reap_local_test_graphs.py: 2.0  # new in #17469, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_memory_injection_feedback_17224.py: 2.0  # new in #17266, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17507_cold_structural_edges.py: 2.0  # new in #17507, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_11656_endpoint_kind_binding_gate.py: 2.0  # new in #11656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge
