@@ -8337,7 +8337,12 @@ _DREAM_RECORD_TENANTS: dict[str, tuple[str, str]] = {}
 # fail-soft read stays), and popped WITH the queue.
 _DREAM_DRAIN_GRAPHS: dict[str, str | None] = {}
 # #329: per-org hourly budget for /v1/dream?full=true (CPU DoS bound)
-_DREAM_FULL_BUCKETS: dict[str, list[float]] = {}
+# #5492: bounded, self-reclaiming store — last-charge ordering (``_bucket_touch``)
+# so ``_bucket_reclaim`` can drop INACTIVE orgs head-first in O(1), and a new
+# org is refused (429) while the store is full of ACTIVE ones. Same #3124/#5518
+# policy shape as the other in-process limiter stores.
+_DREAM_FULL_BUCKETS: OrderedDict[str, list[float]] = OrderedDict()
+_DREAM_FULL_STORE_CAP = 10_000
 _DREAM_TASKS: dict[str, asyncio.Task] = {}
 _DREAM_DEBOUNCE_S = 0.1
 _DREAM_BATCH_MAX = 200
@@ -24172,8 +24177,30 @@ async def dream(
     if effective_full:
         tid = org["org_id"]
         now_ts = _t.time()
-        bucket = _DREAM_FULL_BUCKETS.setdefault(tid, [])
-        bucket[:] = [ts for ts in bucket if now_ts - ts < 3600]
+        bucket = _DREAM_FULL_BUCKETS.get(tid)
+        if bucket is not None:
+            bucket[:] = [ts for ts in bucket if now_ts - ts < 3600]
+            if not bucket:
+                # every charge aged out — drop the stale entry instead of
+                # holding a per-org slot in the store forever
+                _DREAM_FULL_BUCKETS.pop(tid, None)
+                bucket = None
+        if bucket is None:
+            _bucket_reclaim(_DREAM_FULL_BUCKETS, now_ts, 3600,
+                            _DREAM_FULL_STORE_CAP)
+            if len(_DREAM_FULL_BUCKETS) >= _DREAM_FULL_STORE_CAP:
+                head = next(iter(_DREAM_FULL_BUCKETS), None)
+                oldest = (_DREAM_FULL_BUCKETS[head][-1]
+                          if head is not None and _DREAM_FULL_BUCKETS[head]
+                          else now_ts)
+                raise HTTPException(
+                    status_code=429,
+                    detail="Full-graph dream capacity exhausted "
+                           f"({_DREAM_FULL_STORE_CAP} active orgs). "
+                           "Try incremental dreaming or wait.",
+                    headers={"Retry-After": str(max(1, int(3600 - (now_ts - oldest))))},
+                )
+            bucket = _DREAM_FULL_BUCKETS[tid] = []
         # prune -> check -> append (never pop between check and append — that
         # orphans the appended timestamp and silently disables the budget)
         if len(bucket) >= MAX_DREAM_FULL_PER_HOUR:
@@ -24189,6 +24216,7 @@ async def dream(
                 headers={"Retry-After": str(retry_after)},
             )
         bucket.append(now_ts)
+        _bucket_touch(_DREAM_FULL_BUCKETS, tid)
 
     sdk = await _data_sdk_offloaded(org)
 
