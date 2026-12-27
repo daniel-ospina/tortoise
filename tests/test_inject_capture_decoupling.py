@@ -46,7 +46,7 @@ class TestClaudeAndCodexDefaultOnAndDecoupling:
         monkeypatch.setattr(Path, "home", lambda: home)
 
         # Single generation across all 4 Claude hooks
-        assert hook_install.contract_version(hook_install.get_layout("claude")) == 16
+        assert hook_install.contract_version(hook_install.get_layout("claude")) == 17
 
         res = capture_install.install_capture("claude", root=proj, home=home)
         assert res.ok and res.changed
@@ -117,7 +117,7 @@ class TestClaudeAndCodexDefaultOnAndDecoupling:
         home.mkdir()
         monkeypatch.setattr(Path, "home", lambda: home)
 
-        assert hook_install.contract_version(hook_install.get_layout("cursor")) == 13
+        assert hook_install.contract_version(hook_install.get_layout("cursor")) == 14
         assert capture_install.install_capture("cursor", home=home).ok
         assert capture_install.remove_capture("cursor", home=home).ok
         assert not (home / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()

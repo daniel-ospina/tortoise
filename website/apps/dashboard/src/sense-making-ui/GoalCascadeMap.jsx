@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { SpatialCanvas } from './SpatialCanvas.jsx'
 import { isMitigableEdge } from './SpatialEdges.jsx'
 import {
+  GoalWorkBranchPanel,
+  InlineOwnerEditor,
+  InlineTitleEditor,
+} from './GraphInlineEditors.jsx'
+import {
   computeLineage,
   layoutGoalCascade,
-  layoutGoalsOverview,
+  layoutGoalMindMapOrg,
 } from './layoutEngine.js'
 import {
   confidenceBadgeForNode,
@@ -90,6 +95,14 @@ export function GoalCascadeMap({
   onBulkPlaceGoals = null,
   onMarkTopLevelGoals = null,
   onOpenDataSources = null,
+  onGetGoalWorkItems = null,
+  onOpenPerson = null,
+  onLinkRelation = null,
+  onUnlinkRelation = null,
+  onSearch = null,
+  availablePeople = [],
+  mutationRev = 0,
+  includeDrafts = false,
 }) {
   const [zoomMode, setZoomMode] = useState('Balanced')
   const [showDrafts, setShowDrafts] = useState(true)
@@ -120,7 +133,12 @@ export function GoalCascadeMap({
   const isOverview = Boolean(overview && (!cascade || !root))
   const overviewKey = isOverview ? 'overview' : rootId
 
+  const prevOverviewKeyRef = useRef(overviewKey)
   useEffect(() => {
+    // Skip the initial run: state already starts at these values, and a late-flushed
+    // mount effect would otherwise reset an inspector opened by an early click.
+    if (prevOverviewKeyRef.current === overviewKey) return
+    prevOverviewKeyRef.current = overviewKey
     setInspectorTarget(null)
     setEditingId(null)
     setTargetFormOpen(false)
@@ -221,7 +239,7 @@ export function GoalCascadeMap({
   const layout = useMemo(
     () => (
       isOverview
-        ? layoutGoalsOverview({
+        ? layoutGoalMindMapOrg({
             goals: connectedOverviewGoals,
             edges: overviewEdges,
             zoomMode,
@@ -519,7 +537,35 @@ export function GoalCascadeMap({
           </div>
         </div>
 
-        <HeadingTag className="sm-node-title">{node.title}</HeadingTag>
+        {isOverview && canWrite && typeof onPatchEntity === 'function' ? (
+          <InlineTitleEditor
+            entityId={node.id}
+            title={node.title}
+            canWrite={canWrite}
+            onPatchEntity={onPatchEntity}
+            headingTag={HeadingTag}
+            className="sm-node-title"
+          />
+        ) : (
+          <HeadingTag className="sm-node-title">{node.title}</HeadingTag>
+        )}
+
+        {isOverview && (
+          (Array.isArray(node.owners) && node.owners.length > 0)
+          || (canWrite && (typeof onLinkRelation === 'function' || typeof onUnlinkRelation === 'function'))
+        ) && (
+          <InlineOwnerEditor
+            entityId={node.id}
+            owners={node.owners || []}
+            canWrite={canWrite}
+            availablePeople={availablePeople}
+            onOpenPerson={onOpenPerson}
+            onSearch={onSearch}
+            onLinkRelation={onLinkRelation}
+            onUnlinkRelation={onUnlinkRelation}
+            compact
+          />
+        )}
 
         {decisionsForNode(node).length > 0 && (
           <div className="sm-pill-group" aria-label="Linked decisions" style={{ marginTop: 4 }}>
@@ -607,6 +653,11 @@ export function GoalCascadeMap({
               </span>
             ) : (
               <span className="sm-pill dim">Related</span>
+            )}
+            {isOverview && (node.open_work_count != null || node.closed_work_count != null) && (
+              <span className="sm-pill sm-work-count-pill">
+                {Number(node.open_work_count || 0)} open · {Number(node.closed_work_count || 0)} done
+              </span>
             )}
             {!isRoot && node.has_more_children && (
               <span className="sm-pill accent">+{node.child_count || ''} nested</span>
@@ -1087,8 +1138,8 @@ export function GoalCascadeMap({
         <div className="sm-breadcrumbs">
           {isOverview ? (
             <>
-              <span className="sm-kicker">All Goals ({visibleOverviewGoals.length})</span>
-              <span className="sm-dim">Click a card to inspect or Zoom ↗ into its cascade</span>
+              <span className="sm-kicker">Goal Mind Map ({visibleOverviewGoals.length})</span>
+              <span className="sm-dim">Click a goal for work items or Zoom ↗ into its cascade</span>
             </>
           ) : (
             <>
@@ -1175,7 +1226,7 @@ export function GoalCascadeMap({
             onBackgroundClick={() => {
               if (!pickMode?.active && !externalInspector) setInspectorTarget(null)
             }}
-            ariaLabel={isOverview ? 'All goals overview map' : 'Goal cascade spatial map'}
+            ariaLabel={isOverview ? 'Goal Mind Map' : 'Goal cascade spatial map'}
           >
             {layout.nodes.map((node) => renderSpatialNode(node))}
 
@@ -1214,7 +1265,34 @@ export function GoalCascadeMap({
 
         {inspectorOpen && (
           <aside className="sm-inspector" aria-label="Inspector panel">
-            {externalInspector || (inspectedNode ? renderNodeInspector(inspectedNode) : inspectedEdge ? renderEdgeInspector(inspectedEdge) : null)}
+            {externalInspector || (
+              isOverview && inspectedNode && typeof onGetGoalWorkItems === 'function' ? (
+                <GoalWorkBranchPanel
+                  key={inspectedNode.id}
+                  goal={inspectedNode}
+                  canWrite={canWrite}
+                  availablePeople={availablePeople}
+                  mutationRev={mutationRev}
+                  includeDrafts={includeDrafts}
+                  onGetGoalWorkItems={onGetGoalWorkItems}
+                  onOpenPerson={onOpenPerson}
+                  onZoomGoal={onZoom}
+                  onOpenHistory={onOpenHistory}
+                  onOpenConnect={onOpenConnect}
+                  onPatchEntity={onPatchEntity}
+                  onLinkRelation={onLinkRelation}
+                  onUnlinkRelation={onUnlinkRelation}
+                  onSearch={onSearch}
+                  onPromoteEntity={onPromoteEntity}
+                  onRetractEntity={onRetractEntity}
+                  onClose={() => setInspectorTarget(null)}
+                />
+              ) : inspectedNode ? (
+                renderNodeInspector(inspectedNode)
+              ) : inspectedEdge ? (
+                renderEdgeInspector(inspectedEdge)
+              ) : null
+            )}
           </aside>
         )}
       </div>
@@ -1356,12 +1434,45 @@ export function GoalCascadeMap({
                         )}
                       </div>
 
-                      <h3 className="sm-node-title">{goal.title}</h3>
+                      {isOverview && canWrite && typeof onPatchEntity === 'function' ? (
+                        <InlineTitleEditor
+                          entityId={goal.id}
+                          title={goal.title}
+                          canWrite={canWrite}
+                          onPatchEntity={onPatchEntity}
+                          headingTag="h3"
+                          className="sm-node-title"
+                        />
+                      ) : (
+                        <h3 className="sm-node-title">{goal.title}</h3>
+                      )}
+
+                      {isOverview && (
+                        (Array.isArray(goal.owners) && goal.owners.length > 0)
+                        || (canWrite && (typeof onLinkRelation === 'function' || typeof onUnlinkRelation === 'function'))
+                      ) && (
+                        <InlineOwnerEditor
+                          entityId={goal.id}
+                          owners={goal.owners || []}
+                          canWrite={canWrite}
+                          availablePeople={availablePeople}
+                          onOpenPerson={onOpenPerson}
+                          onSearch={onSearch}
+                          onLinkRelation={onLinkRelation}
+                          onUnlinkRelation={onUnlinkRelation}
+                          compact
+                        />
+                      )}
 
                       <div className="sm-node-foot">
                         <div className="sm-pill-group">
                           <span className={`sm-pill ${st.tone}`}>{st.label}</span>
                           <span className={`sm-pill ${cf.tone}`}>{cf.label}</span>
+                          {isOverview && (goal.open_work_count != null || goal.closed_work_count != null) && (
+                            <span className="sm-pill sm-work-count-pill">
+                              {Number(goal.open_work_count || 0)} open · {Number(goal.closed_work_count || 0)} done
+                            </span>
+                          )}
                         </div>
                         {canWrite && goal.is_draft && typeof onPromoteEntity === 'function' && (
                           <button

@@ -331,6 +331,13 @@ CORE_SUBCLASSES: dict[str, tuple[str, ...]] = {
     "Event": tuple(sorted(CANONICAL_EVENT_KINDS)),
 }
 
+#: The core Subject kinds (`§6`'s Subject row, the same tuple the subclass model
+#: above carries). An entity written through a commit payload may be one of
+#: these — a session about "the team" writes an Object whose ``objectKind`` is
+#: ``core:team`` and the #5202 entity-kind gate must admit it — so the
+#: vocabulary in `commit_schema` reads this row rather than restating it.
+CORE_SUBJECT_KINDS: frozenset[str] = frozenset(CORE_SUBCLASSES["Subject"])
+
 #: Every core kind (plus the §5 Subject kinds ``CORE_KINDS`` omits), so the bare
 #: and `core:`-prefixed spellings of a kind form ONE kind and a read in either
 #: reaches rows stored under the other (#11000).

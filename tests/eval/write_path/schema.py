@@ -78,7 +78,7 @@ DISTRACTOR_LEAKAGE_TOLERANCE = 1
 # gap is not mistaken for coverage.
 HARNESS_VALUES = frozenset({
     "claude", "claude-desktop", "claude-web", "codex", "cursor", "pi",
-    "openclaw", "hermes", "antigravity",
+    "openclaw", "hermes", "antigravity", "devin",
 })
 ROLE_VALUES = frozenset({"user", "assistant"})
 KIND_VALUES = frozenset({"fact", "idea", "decision", "vibe", "entity"})

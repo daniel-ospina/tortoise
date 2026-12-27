@@ -648,6 +648,35 @@ def test_write_preamble_graph_helpers_run_off_the_loop(
             f"concurrent request (#3773)")
 
 
+def test_key_mint_and_rotate_org_limit_runs_off_the_loop(client, monkeypatch):
+    """#4451: the api_keys quota gate at the mint and rotate doors leaves the
+    loop.
+
+    Both handlers called ``_check_org_limit`` inline — a blocking per-org count
+    plus the allowance carry. ``_record_site`` observes the call's own view of
+    the loop, so reverting either door to the inline helper flips it to True.
+    """
+    records: list = []
+    _record_site(monkeypatch, "_check_org_limit", records)
+
+    r = _run_request({"method": "POST", "url": "/v1/team/keys",
+                      "json": {"name": "4451-loop"}})
+    assert r.status_code == 200, r.text[:300]
+    kid = r.json()["id"]
+
+    r2 = _run_request({"method": "POST",
+                       "url": f"/v1/team/keys/{kid}/rotate"})
+    assert r2.status_code == 200, r2.text[:300]
+
+    assert len(records) >= 2, (
+        "_check_org_limit was never reached by the mint/rotate requests — "
+        "the run proves nothing")
+    assert not any(on_loop for on_loop, _t in records), (
+        f"_check_org_limit ran ON the event loop at the key doors ({records}) "
+        "— the quota count and allowance carry freeze concurrent requests "
+        "(#4451)")
+
+
 def test_enqueued_dream_worker_does_not_freeze_the_event_loop(
         client, monkeypatch):
     """#3718: the write-enqueued dream drain must not run inline either.

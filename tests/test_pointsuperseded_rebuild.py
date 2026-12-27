@@ -777,6 +777,49 @@ def test_about_document_title_keyed_resolution(sup):
     assert n == 1, f"aboutDocument should terminate on the document Source: {n}"
 
 
+def test_pre_d10_title_keyed_aboutdocument_descriptor_leaves_no_stale_residue(sup):
+    """#5228: a pre-D10 journal carries `tgt=<document title>` on the
+    aboutDocument DirectEdgeRepoint. D10 refuses that key at resolve (a title
+    must never resolve/mint a Source), and the refusal must be COMPLETE:
+    pass-2's snapshot resurrection re-attaches the edge at the old node by
+    TITLE (`_resolve_about_edge_target`), so skipping the delete-leg on the
+    miss left the stale edge on the dead point while the successor got
+    nothing — the edge on neither node."""
+    _, events, sdk = sup
+    sdk._create_document("DocTitleOnly", "report")
+    x = sdk._create_point("statement", "X", status="live",
+                         aboutEntities=["DocTitleOnly"])["id"]
+    succ = sdk._create_point("statement", "X'", status="live")["id"]
+    proj = sdk._get_proj()
+    sdk._supersede_point(x, succ)
+    descs = [d for d in _descriptors(events)
+             if d.get("edge_type") == "aboutDocument"]
+    assert len(descs) == 1, descs
+    # rewind the descriptor's key to the pre-D10 document TITLE + retired label
+    log = events / "events.jsonl"
+    lines = []
+    for line in log.read_text().splitlines():
+        ev = json.loads(line)
+        if (ev.get("type") == "DirectEdgeRepoint"
+                and ev.get("edge_type") == "aboutDocument"):
+            ev["tgt"] = "DocTitleOnly"
+            ev["target_label"] = "Document"
+        lines.append(json.dumps(ev))
+    log.write_text("\n".join(lines) + "\n")
+
+    _rebuild(sdk, events)
+    assert not _struct_edges(proj, x), (
+        "a refused pre-D10 descriptor left stale residue on the old node")
+    assert not _struct_edges(proj, succ)
+    # the document Source itself replays; only the refused edge is dropped
+    assert proj.g.query(
+        "MATCH (s:Source) WHERE s.title = 'DocTitleOnly' "
+        "AND s.documentKind IS NOT NULL RETURN count(*)").result_set[0][0] == 1
+    # cleanup is idempotent: a second replay converges on the same state
+    _rebuild(sdk, events)
+    assert not _struct_edges(proj, x)
+
+
 # ── Unresolvable-key skips at emission (zero regression) ──
 
 def test_name_less_about_point_target_is_addressed_by_id(sup):

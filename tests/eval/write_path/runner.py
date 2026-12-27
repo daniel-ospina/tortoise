@@ -26,13 +26,17 @@ Blindness / grading discipline:
   the wired one; the older FULL/PARTIAL/ABSENT ``SalienceJudge`` remains the
   unit-tested protocol from #2098 and is not what the runner invokes.)
   ADDITIVE (issue #5106): an OPTIONAL deterministic first-stage pre-screen
-  (``--prescreen lexical|nli``, OFF by default) may short-circuit only the
+  (``--prescreen lexical|nli|jev``, OFF by default) may short-circuit only the
   confident ends (``same_fact`` / ``likely_not``) before the LLM judge sees
   them.  It fails OPEN (an abstain/error/unavailable result goes to the LLM
   judge; no unit is ever dropped), it is not an exemption from the §J4
   blindness guard, and with it off the receipt block is byte-identical to
   the #5085 shape.  It reuses the already-declared ``embeddings`` extra —
   no dependency is added (see ``prescreen.py`` for the recorded decision).
+  ``jev`` (the owner's 2026-09-27 answer on #5106) asks the closed-schema
+  decision seam (``tortoise/s2_decision_seam.py``, the ``nli-v3`` rung) instead
+  of a generation LLM or a downloaded checkpoint; it fails OPEN when no
+  credential resolves.
   ``runner prescreen-audit`` measures it offline over any judged receipt
   produced WITHOUT the pre-screen — a receipt that already ran the screen
   carries the screen's own verdict on those units, so they are excluded from
@@ -3083,10 +3087,13 @@ def _main(argv: list[str] | None = None) -> int:
                        help="deterministic first stage for the banded judge "
                             "(#5106): off (default) | lexical (zero "
                             "dependencies) | nli (reuses the already-declared "
-                            "embeddings extra; fails OPEN when absent)")
+                            "embeddings extra; fails OPEN when absent) | jev "
+                            "(closed-schema decision seam, nli-v3 rung; fails "
+                            "OPEN when no credential resolves)")
     p_run.add_argument("--prescreen-model", default=None,
                        help="NLI checkpoint for --prescreen nli (default "
-                            f"{prescreen_mod.DEFAULT_NLI_MODEL})")
+                            f"{prescreen_mod.DEFAULT_NLI_MODEL}) or the "
+                            "decision-model id for --prescreen jev")
 
     p_bless = sub.add_parser("bless", help="bless a baseline from a run receipt")
     p_bless.add_argument("--receipt", type=Path, required=True)
@@ -3137,7 +3144,8 @@ def _main(argv: list[str] | None = None) -> int:
                          help="a run receipt carrying a semantic_judge block")
     p_audit.add_argument("--prescreen",
                          choices=(prescreen_mod.PRESCREEN_LEXICAL,
-                                  prescreen_mod.PRESCREEN_NLI),
+                                  prescreen_mod.PRESCREEN_NLI,
+                                  prescreen_mod.PRESCREEN_JEV),
                          default=prescreen_mod.PRESCREEN_LEXICAL)
     p_audit.add_argument("--prescreen-model", default=None)
     p_audit.add_argument("--json", action="store_true")

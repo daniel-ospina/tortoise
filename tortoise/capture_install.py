@@ -58,12 +58,13 @@ What it installs, per harness
     editor-lifetime session boundary.
 
     #2122 adds a SECOND Cursor script: ``session-start.sh`` into the same
-    ``~/.cursor/hooks/``, merged as the ``sessionStart`` registration.  That is
-    Cursor's ONE documented push seam (output contract
-    ``{"additional_context": …}`` — snake_case), and it carries the
-    cold-context digest the Claude seam injects at ``SessionStart``.  Cursor's
-    per-turn event (``beforeSubmitPrompt``) can observe/block a prompt but has
-    no injection field, so the shared per-turn reflex is NOT registered for
+    ``~/.cursor/hooks/``, merged as the ``sessionStart`` registration, carrying
+    the cold-context digest the Claude seam injects at ``SessionStart``.
+    #8109 adds a THIRD: ``post-tool-use.sh``, merged as ``postToolUse`` for
+    throttled mid-turn injection.  Both injection seams use Cursor's output
+    contract ``{"additional_context": …}`` (snake_case).  Cursor's per-turn
+    event (``beforeSubmitPrompt``) can observe/block a prompt but has no
+    injection field, so the shared per-turn reflex is NOT registered for
     Cursor — the seam claims only what the harness documents.
 
 Idempotent by construction — this is also the upgrade path
@@ -299,11 +300,11 @@ CURSOR_SCRIPT_NAME = "tortoise-session-end.sh"
 CURSOR_EVENT = "sessionEnd"
 
 #: #2122: Cursor's shipped sessionStart INJECTION hook and the event it
-#: registers.  `sessionStart` is Cursor's ONE push seam — the per-turn
-#: `beforeSubmitPrompt` event has no injection field — and its output contract
-#: is `{"additional_context": <digest>}` (snake_case).  Declared beside the
-#: capture half so the two script/event pairs a Cursor install writes cannot
-#: drift apart (#3971).
+#: registers.  `sessionStart` (cold-context digest) and `postToolUse`
+#: (throttled mid-turn context, #8109) are the two Cursor events whose output
+#: contract carries `additional_context` (snake_case); `beforeSubmitPrompt`
+#: has no injection field.  Declared beside the capture half so the script/
+#: event pairs a Cursor install writes cannot drift apart (#3971).
 CURSOR_SESSION_START_SCRIPT_NAME = "tortoise-session-start.sh"
 CURSOR_SESSION_START_EVENT = "sessionStart"
 
@@ -5122,6 +5123,11 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     f"Refusing: {comp_path} {grok_refusal} — refusing to touch it, "
                     "so no registration is left pointing at a deleted script. "
                     "Fix it manually."))
+            overflow_refusal = hook_install._companion_env_overflow_refusal(
+                layout, comp_data, root, comp_path,
+            )
+            if overflow_refusal is not None:
+                return InstallResult(harness, error=f"Refusing: {overflow_refusal[1]}")
             comp_hooks = comp_data.get("hooks") or {}
             spec_commands: list[tuple[hook_install.HookScriptSpec, str, frozenset[str]]] = []
             for spec in capture_specs:
@@ -5562,6 +5568,11 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
         if harness in ("codexDesktop", "codex-desktop"):
             hint = ("Codex Desktop records through the `codex` seam — run "
                     "`tortoise record off --harness codex`.")
+        elif harness == "devin":
+            hint = ("Devin CLI capture is installed by `tortoise install devin` — "
+                    "run `tortoise install devin --uninstall` to remove the "
+                    "Stop capture hook, or set capture.harnesses.devin=false "
+                    "in ~/.tortoise/settings.json to stop capturing.")
         else:
             hint = ("Tortoise files no sessions from this harness, so there "
                     "is nothing to stop.")

@@ -231,6 +231,8 @@ from tortoise.projection import (
 )
 from tortoise.quota import (  # #5425 refusal seam; #4051 count-scope split
     TENANT_GRAPH_RESOURCES,
+    member_limit_payload,  # #5208 member-cap 402 detail
+    tier_required_payload,  # #5208 tier-entitlement 402 detail
     with_limit_contact,
 )
 
@@ -321,6 +323,14 @@ from tortoise.session_schema import (  # #3554 / #8290: ONE demo-session derivat
     is_demo_session_id,
 )
 from tortoise.supabase_control import _service_key  # #3677
+from tortoise.team_permissions import (  # #8692: flat permission vocabulary + role bundles
+    Permission,
+    Principal,
+    Role,
+    authorize,
+    is_owner_only_permission,
+    key_holder_user_id,
+)
 
 # #1677: the multi-worker admission gate. Imported at module scope (not inside
 # ``_lifespan``) so the refusal cannot be shadowed by a function-local import,
@@ -478,8 +488,8 @@ _WEBSITE_SEED_EXECUTOR = ThreadPoolExecutor(
 
 # #16804: dedicated audit-event writer pool. Keeps sync audit appends off both
 # the loop's shared default `asyncio.to_thread` executor and the unrecoverable
-# `billing_notify` "telemetry" daemon pool, without dropping audit records on
-# saturation.
+# `billing_notify` daemon pool (its own `billing` lane since #5324), without
+# dropping audit records on saturation.
 _AUDIT_EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="tortoise-audit")
 
@@ -8335,7 +8345,12 @@ _DREAM_RECORD_TENANTS: dict[str, tuple[str, str]] = {}
 # fail-soft read stays), and popped WITH the queue.
 _DREAM_DRAIN_GRAPHS: dict[str, str | None] = {}
 # #329: per-org hourly budget for /v1/dream?full=true (CPU DoS bound)
-_DREAM_FULL_BUCKETS: dict[str, list[float]] = {}
+# #5492: bounded, self-reclaiming store — last-charge ordering (``_bucket_touch``)
+# so ``_bucket_reclaim`` can drop INACTIVE orgs head-first in O(1), and a new
+# org is refused (429) while the store is full of ACTIVE ones. Same #3124/#5518
+# policy shape as the other in-process limiter stores.
+_DREAM_FULL_BUCKETS: OrderedDict[str, list[float]] = OrderedDict()
+_DREAM_FULL_STORE_CAP = 10_000
 _DREAM_TASKS: dict[str, asyncio.Task] = {}
 _DREAM_DEBOUNCE_S = 0.1
 _DREAM_BATCH_MAX = 200
@@ -12107,9 +12122,7 @@ async def _async_audit(
     if _rec_ctx is not None:
         detail = dict(detail or {})
         detail["recorded_by"] = _rec_ctx.to_dict()
-    await _run_off_loop(
-        _AUDIT_EXECUTOR,
-        _audit_logger.append,
+    fields = dict(
         org_id=org_id,
         actor_user_id=actor_user_id,
         operation=operation,
@@ -12119,6 +12132,12 @@ async def _async_audit(
         user_agent=ua,
         detail=detail,
     )
+    if operation == "team_export" and _bounded_rest_read.get():
+        await _read_offload(
+            functools.partial(_audit_logger.append, **fields),
+            op="export_org.audit", pool="export-read")
+    else:
+        await _run_off_loop(_AUDIT_EXECUTOR, _audit_logger.append, **fields)
 
 
 # ── Per-org Event Log (tenant replay surface, #692) ────────────
@@ -15779,21 +15798,26 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     return org
 
 
-def _require_keys_manage(org: dict, surface: str) -> None:
-    """C3 (#2112) code-review P1: a deleg-NULL SCOPED key (deleg NULL but
-    scopes non-empty → NOT legacy_full_access) is a least-privilege
-    credential — the mint gate (D13 row 4) requires keys:manage, and so
-    must the other key-management surfaces (revoke, list). Legacy
-    full-access keys (deleg NULL, scopes=[]) are the owner class and pass;
-    deleg=0 keys never reach here (the DI dormancy gate 403s them first);
-    session faces pass (no key_id)."""
-    if org.get("key_id") is not None \
-            and not org.get("legacy_full_access") \
-            and "keys:manage" not in (org.get("scopes") or []):
-        raise HTTPException(
-            status_code=403,
-            detail=f"Missing keys:manage scope to {surface}",
+def _require_keys_manage(
+    org: dict,
+    surface: str,
+    *,
+    permission: Permission = Permission.KEYS_MINT_TEAM,
+) -> None:
+    """C3 (#2112) / #8692: require ``keys:manage`` (or legacy full access) on
+    scoped API keys for key-management surfaces; session faces pass (no key_id).
+    Delegates capability resolution to :func:`tortoise.team_permissions.authorize`."""
+    if org.get("key_id") is not None:
+        principal = Principal(
+            key_id=str(org.get("key_id")),
+            scopes=frozenset(org.get("scopes") or ()),
+            legacy_full_access=bool(org.get("legacy_full_access")),
         )
+        if not authorize(principal, permission):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Missing keys:manage scope to {surface}",
+            )
 
 
 #: #2446: the session-credential class a member may self-manage. A
@@ -15808,42 +15832,14 @@ _BOOTSTRAP_KEY_CAP = 3
 
 
 def _session_key_holder(row: dict) -> str | None:
-    """#2446: the HOLDER of a credential row — the user who may self-manage it.
+    """#2446 / #8692: return the holder ``user_id`` of an ``api_keys`` row, or
+    ``None`` when the key is org-owned / shared (admin-managed only).
 
-    This is the `#2427` brief §4.2 backfill rule expressed as a READ-TIME
-    predicate, deliberately, because the holder COLUMN (`api_keys.
-    owner_user_id`) is delivered by phase 3 (#8692) — not by this issue:
-
-        holder(row) = row.created_by   iff created_via == 'bootstrap'
-                                       (the SELF-SERVICE session mint)
-        holder(row) = None             otherwise (ORG-OWNED / shared)
-
-    Why the class gate and not `created_by` alone. `created_by` is the MINTER,
-    not the holder (brief §2.3 item 4): a pre-POLICY-A member-minted DURABLE
-    row also carries the member's id, yet §4.2's backfill makes every
-    non-self-service row ORG-OWNED (`owner_user_id IS NULL` — admin-managed).
-    The bootstrap class IS the self-service mint, so the two agree on today's
-    rows, and the predicate cannot be talked into widening to durable rows a
-    member merely once minted.
-
-    `None` therefore means "not self-manageable by anyone but an owner/admin":
-    an org-owned key stays admin-managed, and a member who holds a COPY of a
-    shared key must never be able to replace or retire it (#2427 §4.2).
-
-    `created_by` is a user UUID, or the literal ``"api"`` for key-driven
-    mints (never a key id — see `_mint_key`); a non-user attribution is not a
-    holder. When #8692 adds the column this function becomes a one-line read
-    of it (NULL = org-owned), which is why callers must go through it rather
-    than touching `created_by` directly.
+    Delegates to :func:`tortoise.team_permissions.key_holder_user_id`, which
+    reads ``api_keys.owner_user_id`` first and falls back to ``created_by``
+    only for ephemeral ``created_via == 'bootstrap'`` rows.
     """
-    if not row:
-        return None
-    if row.get("created_via") != _SESSION_KEY_CREATED_VIA:
-        return None
-    holder = row.get("created_by")
-    if not holder or holder == "api":
-        return None
-    return holder
+    return key_holder_user_id(row)
 
 
 def _key_row_is_expired(row: dict, now: str) -> bool:
@@ -16765,9 +16761,9 @@ async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
     rows = None
     if _mcp_auth.project_narrowing_needs_graph_rows(request.headers):
         try:
-            rows = await _graph_offload(
-                lambda: _registry_graph_list(org_id),
-                op="project_narrowing.graphs")
+            rows = await _offload_graph_metadata(org_id, op="project_narrowing.graphs")
+        except HTTPException:
+            raise
         except Exception:
             rows = None
     try:
@@ -17657,17 +17653,12 @@ def _check_org_limit(org: dict, resource: str, *,
       ``tortoise/allowance_gate.py``) — so its fill rides the loop's default
       executor rather than a substrate pool. Naming it here is deliberate: the
       exception is real, and a reader who assumes "every door" must not;
-    * TWO async doors run this function INLINE, with no offload at all, and they
-      are the worst cases rather than exceptions: ``create_api_key``
-      (``_check_org_limit(org, "api_keys")``) and ``rotate_api_key``
-      (``_check_org_limit(org, "api_keys", slot_credit=1)``). ``api_keys`` is
-      NOT in ``ALLOWANCE_GATED_RESOURCES``, so no CARRY runs — but on capped
-      tiers (where ``max_api_keys`` is an int rather than ``None``/unlimited)
-      the COUNT runs inline, which
-      is a PostgREST ``active_api_keys`` read or a registry
-      ``MATCH (k:APIKey …)`` on the single uvicorn worker. PRE-EXISTING, one
-      root, filed once with both sites as **#10954** — not absorbed into a
-      capture-door repair.
+    * the KEY doors ``create_api_key`` and ``rotate_api_key`` also ride
+      ``_check_org_limit_off_loop`` (``api_keys``, with ``slot_credit=1`` on
+      rotate — #4451, closing #10954's inline pair). ``api_keys`` is NOT in
+      ``ALLOWANCE_GATED_RESOURCES``, so no CARRY read runs, and the count is
+      submitted to its substrate's lane (the control-plane pool in Supabase
+      mode, the graph pool in registry/self-host mode);
 
     Both of the fill's fail-closed faults (a resolver fault, and the gate's
     loud import-time drift) are mapped to this function's documented
@@ -17834,7 +17825,20 @@ async def _carry_allowances_off_loop(org: dict, resource: str, *,
     from tortoise.supabase_control import is_supabase_enabled
 
     try:
-        if is_supabase_enabled():
+        from tortoise.allowance_gate import ALLOWANCE_GATED_RESOURCES
+        gated = resource in ALLOWANCE_GATED_RESOURCES
+    except Exception:
+        # `_carry_allowances` owns the loud import-drift refusal; fall through
+        # so the fault maps at its one construction site.
+        gated = True
+
+    try:
+        if not gated:
+            # Nothing to resolve: only `_carry_allowances`'s import-drift check
+            # applies (a module import, no I/O), so no pool submission — and no
+            # new fail-closed 503 path on a gate that reads nothing.
+            org = _carry_allowances(org, resource)
+        elif is_supabase_enabled():
             # Supabase mode → the PostgREST lane (_orgs_row_fail_soft's httpx
             # ladder is a control-plane read, not a graph one).
             org = await _cp_offload(
@@ -17864,17 +17868,17 @@ async def _carry_allowances_off_loop(org: dict, resource: str, *,
 
 async def _check_org_limit_off_loop(org: dict, resource: str, *,
                                     op: str = "check_org_limit.points",
-                                    sdk=None, unavailable=None,
+                                    slot_credit: int = 0, sdk=None,
+                                    unavailable=None,
                                     truth_carried: bool = False):
     """``_check_org_limit`` for an ``async def`` door — each read on ITS lane.
 
-    ``unavailable`` (#10967) reaches the CARRY only (``_carry_allowances_off_loop``,
-    and through it ``_cp_offload``): the count half rides ``_graph_offload``,
-    which passes its own ``_graph_unavailable`` unconditionally because a graph
-    bound miss is a graph-capacity fact, not a control-plane one. Of the two
-    reads this seam submits, only the CARRY's own submission is a control-plane
-    read whose copy could name the wrong dependency — which is why only the
-    carry takes a factory.
+    ``unavailable`` (#10967) reaches every CONTROL-PLANE submission this seam
+    makes: the CARRY (``_carry_allowances_off_loop``) and, in Supabase mode for
+    a registry-scoped resource, the count too (a PostgREST read there). A count
+    on ``_graph_offload`` keeps that wrapper's own ``_graph_unavailable``
+    unconditionally, because a graph bound miss is a graph-capacity fact, not a
+    control-plane one.
 
     ⚠️ ⛔ That is a property of those two reads, NOT of the pools they run on.
     For ``resource="sessions"`` a THIRD, CONTROL-PLANE read — the
@@ -17893,7 +17897,10 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     * the allowance CARRY is a CONTROL-PLANE read (``quota.resolve_org_limits``
       → ``_orgs_row_fail_soft``'s PostgREST ladder in Supabase mode; the
       registry ``Team`` query in self-host mode);
-    * the count itself is a GRAPH read (a per-org ``MATCH … count``).
+    * the count itself is a GRAPH read (a per-org ``MATCH … count``) — except
+      for a REGISTRY-SCOPED resource (``api_keys``/``users``/``graphs``) in
+      Supabase mode, whose count is a PostgREST control-plane read
+      (`quota._count_resource`).
 
     ⛔ Before #9567 review round 12 the points doors submitted
     ``_check_org_limit`` — carry and all — through ``_graph_offload``. A
@@ -17914,9 +17921,18 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
       graph connection (#3718) — routing it to the auth pool would be the same
       inversion in the other direction.
 
-    The count then rides ``_graph_offload`` alone, and it is told the fill is
-    DONE (``CARRIED_MARKER_KEY``) so a resolver LOOKUP MISS — the one carried
-    state that adds no key — is not resolved a second time on the graph lane.
+    The count then rides the pool ITS OWN substrate names — ``_graph_offload``
+    for tenant-graph resources (and for any resource in registry/self-host mode,
+    where the registry IS the graph connection), ``_cp_offload`` for a
+    registry-scoped resource (``api_keys``/``users``/``graphs``) in Supabase
+    mode, whose count is a PostgREST read (`quota._count_resource`) and must not
+    run on the graph pool (#4451). It is told the fill is DONE
+    (``CARRIED_MARKER_KEY``) so a resolver LOOKUP MISS — the one carried state
+    that adds no key — is not resolved a second time on the count lane.
+
+    A resource outside ``ALLOWANCE_GATED_RESOURCES`` has no carry to read, so
+    the carry is not submitted to any pool (only `_carry_allowances`'s
+    import-drift check runs, inline and I/O-free).
 
     Both of the fill's fail-closed faults keep the SAME public body as the sync
     sibling (``_raise_quota_check_failed``), so a PostgREST fault on a points
@@ -17941,15 +17957,26 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     """
     carried = await _carry_allowances_off_loop(org, resource, op=op,
                                               unavailable=unavailable)
-    # #13134: the gate runs inside `_graph_offload`, i.e. under a COPY of this
-    # context — a `CacheFoldDenial` it sets there cannot reach this caller, and a
-    # verdict left inside the copy cannot leak out either. So the value is
+    # #13134: the gate runs inside the offload submission, i.e. under a COPY of
+    # this context — a `CacheFoldDenial` it sets there cannot reach this caller,
+    # and a verdict left inside the copy cannot leak out either. So the value is
     # RETURNED and handed on as DATA; the fold that must honour it (the capture
     # write lane) runs in yet another submission, and `_capture_session_impl`
     # re-publishes it into the request context for the folds that ride there.
+    from tortoise.quota import REGISTRY_SCOPED_RESOURCES
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if resource in REGISTRY_SCOPED_RESOURCES and is_supabase_enabled():
+        # A registry-scoped count is a PostgREST control-plane read in Supabase
+        # mode (`quota._count_resource`) — not a graph-pool read (#4451).
+        return await _cp_offload(
+            lambda: _check_org_limit(carried, resource, slot_credit=slot_credit,
+                                     sdk=sdk, truth_carried=truth_carried),
+            op=op, unavailable=unavailable)
     return await _graph_offload(
-        lambda: _check_org_limit(carried, resource, sdk=sdk,
-                                 truth_carried=truth_carried), op=op)
+        lambda: _check_org_limit(carried, resource, slot_credit=slot_credit,
+                                 sdk=sdk, truth_carried=truth_carried),
+        op=op)
 
 
 def _check_capture_limits(carried: dict, *, sdk=None,
@@ -18271,11 +18298,12 @@ def _suspended_detail() -> dict:
 # the request path", so they move to a bounded control-plane pool — the #3060
 # pattern applied to the last two per-request tenants of the shared pool. They
 # get their OWN pool (``monitoring.CONTROL_PLANE_ABUSE_*``, ``pool="abuse"``)
-# rather than riding ``telemetry``: that pool also carries the UNRECOVERABLE
-# ``billing_notify`` (its ``WebhookEvent`` marker is already committed, so a
-# refused submission is a notification lost for good), and ``check_new_country``
+# rather than riding ``telemetry``: that pool carries best-effort request
+# telemetry and the UNRECOVERABLE ``billing_notify`` (its ``WebhookEvent``
+# marker is already committed, so a refused submission is a notification lost
+# for good — its own ``billing`` pool since #5324), and ``check_new_country``
 # does a PostgREST round trip on a cold geo cache (its lookup USED to span a
-# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall could have offered
+# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall must never offer
 # that round trip the capacity a billing notify needs. On their own pool the
 # hooks can only ever starve themselves.
 #
@@ -18886,6 +18914,7 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
     "session_capture_receipt_antigravity": None,
+    "session_capture_receipt_devin": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -18895,6 +18924,7 @@ DEFAULT_ONBOARDING_STATE = {
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
     "session_capture_last_error_antigravity": None,
+    "session_capture_last_error_devin": None,
     "install_probe_claude": None,
     "install_probe_codex": None,
     "install_probe_cursor": None,
@@ -18902,6 +18932,7 @@ DEFAULT_ONBOARDING_STATE = {
     "install_probe_openclaw": None,
     "install_probe_hermes": None,
     "install_probe_antigravity": None,
+    "install_probe_devin": None,
     # #14958 / #15764: server-visible timestamp written when `tortoise record off`
     # removes a local recorder so Settings → Memory sources stops offering STOP
     # permanently while preserving historical session_capture_receipt_<h>.
@@ -18912,6 +18943,7 @@ DEFAULT_ONBOARDING_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    "record_off_devin": None,
     # #16076 (Slice 2a): scope-aware install probe. Server-owned map of
     # {harness: {"global": ts | None, "workspaces": {wid: ts}}} — the
     # scope-aware complement to the install_probe_<h> / record_off_<h> pair.
@@ -19313,7 +19345,7 @@ async def _check_register_rate_limit(request: Request) -> None:
         retry_after_s=3600)
 
 
-def _control_plane_unavailable() -> HTTPException:
+def _control_plane_unavailable(*, retry_after: bool = False) -> HTTPException:
     """#1719: honest 503 for a mint/claim-path control-plane failure.
 
     The mint-path and claim-funnel ``org_memberships`` reads were unwrapped
@@ -19326,6 +19358,8 @@ def _control_plane_unavailable() -> HTTPException:
     """
     return HTTPException(
         status_code=503,
+        headers=({"Retry-After": str(_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)}
+                 if retry_after else None),
         detail={
             "error_code": "control_plane_unavailable",
             "message": "Sign-in is temporarily unavailable — try again in a moment.",
@@ -19358,11 +19392,21 @@ class _OffloadRefused:
 OFFLOAD_REFUSED = _OffloadRefused()
 
 #: Rate limit for the ``BILLING_NOTIFY_REFUSED`` ERROR floor (#4456 plan §4).
-#: The shared telemetry pool is reachable by any tenant, so ONE saturation
-#: refuses a notify per billing webhook for EVERY tenant — the repo already
-#: ruled against per-drop alert amplification (``operator_alert._log_shed``),
-#: so the ERROR line is shed-logged too. One line per window is enough to see
-#: the outage; the suppressed count is deliberately not carried.
+#: ONE saturation refuses a notify per billing webhook — and a refusal is a
+#: PERMANENT loss (the marker is already committed, so Stripe's retry sees
+#: ``is_first=False``), so this ERROR floor is the only record when the alert
+#: channel is absent. The repo ruled against per-drop alert amplification
+#: (``operator_alert._log_shed``), so it is shed-logged too: one line per
+#: window is enough to see the outage; the suppressed count is deliberately
+#: not carried.
+#:
+#: #5324 kept this floor even after the notify got its OWN pool: the pool
+#: removes the GENERIC-TELEMETRY driver (a PostgREST stall can no longer refuse
+#: a notify), but it is not a proof that refusal is unreachable — the lane can
+#: still refuse ITSELF (both notify workers wedged on a 15 s Resend/Telegram
+#: timeout, 64 queued). The refusal is narrower and now self-inflicted, which is
+#: exactly when an ERROR line is cheap; removing the detection would trade a
+#: one-line log for an invisible loss.
 _BILLING_REFUSED_LOG_INTERVAL_S = 60.0
 #: ``None`` = never logged (NOT ``0.0`` — ``time.monotonic()``'s reference
 #: point is undefined, so a fresh-boot clock would suppress every line).
@@ -19399,7 +19443,8 @@ def _log_billing_notify_refused(org_id: str | None,
 
 async def _cp_offload(fn, *, op: str, best_effort: bool = False,
                       pool: str = "auth", timeout: float | None = None,
-                      unavailable=None, cancel_on_timeout: bool = True):
+                      unavailable=None, cancel_on_timeout: bool = True,
+                      queue_timeout: float | None = None):
     """#3498: run ONE blocking control-plane helper off the event loop.
 
     Thin hosted-side wrapper over ``monitoring.run_control_plane_call``. For
@@ -19431,7 +19476,10 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
     ``unavailable`` factory and is the only sanctioned way onto that pool.
     Routing a registry read to ``"auth"`` here hands it the sign-in 503 copy
     (#3718). Or ``"org"`` (#7678) for the org-create lane's sequential gate
-    reads and provision write.
+    reads and provision write. Or ``"billing"`` (#5324) for the Stripe billing
+    notify — the one UNRECOVERABLE payload (its ``WebhookEvent`` marker is
+    committed before the notify runs), which must never share capacity with
+    generic best-effort telemetry.
 
     ``unavailable`` (#3669) overrides the fail-closed error FACTORY. The
     auth/REST lane keeps the repo-standard 503 ``control_plane_unavailable``;
@@ -19463,10 +19511,14 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
     # Best-effort work routes to the telemetry pool unless the caller named a
     # pool explicitly (#3498 review P1, preserved by #3669's ``pool`` param).
     effective_pool = "telemetry" if (best_effort and pool == "auth") else pool
+    prompt_admission = cancel_on_timeout and _bounded_rest_read.get()
+    if queue_timeout is None and prompt_admission:
+        queue_timeout = _REST_READ_QUEUE_TIMEOUT_S
+    admission = {} if queue_timeout is None else {"queue_timeout": queue_timeout}
     try:
         return await run_control_plane_call(
             fn, op=op, pool=effective_pool, timeout=timeout,
-            cancel_on_timeout=cancel_on_timeout)
+            cancel_on_timeout=cancel_on_timeout, **admission)
     except ControlPlaneOffloadError as exc:
         if best_effort:
             logging.getLogger("tortoise.api").warning(
@@ -19477,7 +19529,7 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
         _note_stage_exception(exc)
         if unavailable is not None:
             raise unavailable() from None
-        raise _control_plane_unavailable() from None
+        raise _control_plane_unavailable(retry_after=prompt_admission) from None
     except _ContextNotReproduced as exc:
         # ⚠️ Ownership, not type: map it only when the wrapper that raised it IS
         # the one this call submitted. A NESTED confine_context that fails while
@@ -19510,7 +19562,7 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
             return OFFLOAD_REFUSED
         if unavailable is not None:
             raise unavailable() from None
-        raise _control_plane_unavailable() from None
+        raise _control_plane_unavailable(retry_after=prompt_admission) from None
 
 
 #: #10893: strong references to the telemetry tasks this process has scheduled
@@ -19896,7 +19948,23 @@ def _capture_control_plane_unavailable() -> HTTPException:
     )
 
 
-async def _graph_offload(fn, *, op: str, timeout: float | None = None):
+# Leave room for the REST transport to return a typed refusal when a cold
+# read has not yet started.
+_REST_READ_QUEUE_TIMEOUT_S = 1.0
+_bounded_rest_read = contextvars.ContextVar("bounded_rest_read", default=False)
+
+
+async def _bounded_read_admission():
+    """Limit queue waits for the whole read, including its auth and SDK setup."""
+    token = _bounded_rest_read.set(True)
+    try:
+        yield
+    finally:
+        _bounded_rest_read.reset(token)
+
+
+async def _graph_offload(fn, *, op: str, timeout: float | None = None,
+                         queue_timeout: float | None = None):
     """#3773: run ONE synchronous graph helper (data-plane OR registry) off loop.
 
     REGISTRY reads belong here too (#3718): ``_get_registry()`` uses the
@@ -19974,13 +20042,14 @@ async def _graph_offload(fn, *, op: str, timeout: float | None = None):
     graph worker for the lane's full cold-start allowance. Callers that write
     leave it unset.
     """
+    admission = {} if queue_timeout is None else {"queue_timeout": queue_timeout}
     return await _cp_offload(
         confine_context(fn), op=op, pool="graph",
         timeout=graph_offload_timeout_s() if timeout is None else timeout,
-        unavailable=_graph_unavailable)
+        unavailable=_graph_unavailable, **admission)
 
 
-def _record_read_unavailable() -> HTTPException:
+def _record_read_unavailable(*, retry_after: bool = False) -> HTTPException:
     """#10602 review P2: the fail-closed 503 for an armed read's RECORD phase.
 
     ⛔ NAMED ``_record_read`` DELIBERATELY. A module-level ``_record_unavailable``
@@ -20010,6 +20079,8 @@ def _record_read_unavailable() -> HTTPException:
     """
     return HTTPException(
         status_code=503,
+        headers=({"Retry-After": str(_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)}
+                 if retry_after else None),
         detail={
             "error_code": "record_unavailable",
             "message": ("The record service is temporarily unavailable — try "
@@ -20018,7 +20089,7 @@ def _record_read_unavailable() -> HTTPException:
     )
 
 
-async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
+async def _read_offload(fn, *, op: str, unavailable=None, timeout=None, pool="read"):
     """#10602: run ONE read-path graph ROUND TRIP on the dedicated read lane.
 
     The read handlers used to submit their blocking query with the house
@@ -20087,6 +20158,9 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
     declares a 15 s ceiling — a bound that does not cover its callee refuses
     work that was inside its own budget. Same override argument the graph lane's
     ``_graph_offload`` makes for the cold projection open.
+
+    Bulk exports and artifact reads supply their own bounded worker pools so
+    they cannot consume the slots used by interactive queries.
 
     ⛔ #4055 (review P1) — A REQUEST-OWNED ONE-TIME EMBEDDER LOAD IS SETUP, NOT
     THE WORK THIS BOUND MEASURES, and ``/v1/search``'s callable contains one:
@@ -20171,6 +20245,10 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
         owner = current_load_owner()
     reference = time.monotonic()
     exempted = False
+    # Longer execution budgets still need prompt refusal when all workers
+    # are occupied, before the REST transport's 10 s deadline.
+    admission = ({"queue_timeout": _REST_READ_QUEUE_TIMEOUT_S}
+                 if _bounded_rest_read.get() or bound >= _mcp_auth._TRANSPORT_WAIT_BOUND_S else {})
     while True:
         # A FRESH copy per ATTEMPT (see the docstring's #10602 review P1 note).
         # The copy is taken by the SHARED seam, `monitoring.confine_context`
@@ -20185,7 +20263,7 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
         submitted = _monitoring.confine_context(fn)
         try:
             return await run_control_plane_call(
-                submitted, op=op, pool="read", timeout=bound)
+                submitted, op=op, pool=pool, timeout=bound, **admission)
         except ControlPlaneOffloadError as exc:
             from tortoise.read_stages import (
                 note_exception as _note_stage_exception,
@@ -20210,7 +20288,7 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
             # RE-AWAIT the submission already in flight — never a second copy.
             try:
                 return await reawait_control_plane_call(
-                    exc.in_flight, op=op, pool="read", timeout=bound)
+                    exc.in_flight, op=op, pool=pool, timeout=bound)
             except ControlPlaneOffloadError as again:
                 raise refuse(again) from None
 
@@ -21881,7 +21959,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     return _point_response_payload(result)
 
 
-@app.get("/v1/events")
+@app.get("/v1/events", dependencies=[Depends(_bounded_read_admission)])
 async def events_poll(
     after: str | None = None,
     types: str | None = None,
@@ -21911,8 +21989,11 @@ async def events_poll(
         # would strip the graph name, the refusal and the remedy out of a state
         # that exists to be readable. 503 says "the feed's store is broken,
         # not your request", and the detail relays the named diagnosis verbatim.
-        result = await asyncio.to_thread(
-            sdk.poll_events, after=after, types=type_list or None, limit=limit)
+        # poll_events validates cursor and types before attaching the projection.
+        # Retain that order and allow cold attachment in the execution budget.
+        result = await _read_offload(
+            functools.partial(sdk.poll_events, after=after, types=type_list or None, limit=limit),
+            op="events_poll.page", timeout=graph_offload_timeout_s())
     except ChangeFeedDegraded as e:
         raise HTTPException(status_code=503, detail=str(e))  # noqa: B904
     except ValueError as e:
@@ -24145,8 +24226,30 @@ async def dream(
     if effective_full:
         tid = org["org_id"]
         now_ts = _t.time()
-        bucket = _DREAM_FULL_BUCKETS.setdefault(tid, [])
-        bucket[:] = [ts for ts in bucket if now_ts - ts < 3600]
+        bucket = _DREAM_FULL_BUCKETS.get(tid)
+        if bucket is not None:
+            bucket[:] = [ts for ts in bucket if now_ts - ts < 3600]
+            if not bucket:
+                # every charge aged out — drop the stale entry instead of
+                # holding a per-org slot in the store forever
+                _DREAM_FULL_BUCKETS.pop(tid, None)
+                bucket = None
+        if bucket is None:
+            _bucket_reclaim(_DREAM_FULL_BUCKETS, now_ts, 3600,
+                            _DREAM_FULL_STORE_CAP)
+            if len(_DREAM_FULL_BUCKETS) >= _DREAM_FULL_STORE_CAP:
+                head = next(iter(_DREAM_FULL_BUCKETS), None)
+                oldest = (_DREAM_FULL_BUCKETS[head][-1]
+                          if head is not None and _DREAM_FULL_BUCKETS[head]
+                          else now_ts)
+                raise HTTPException(
+                    status_code=429,
+                    detail="Full-graph dream capacity exhausted "
+                           f"({_DREAM_FULL_STORE_CAP} active orgs). "
+                           "Try incremental dreaming or wait.",
+                    headers={"Retry-After": str(max(1, int(3600 - (now_ts - oldest))))},
+                )
+            bucket = _DREAM_FULL_BUCKETS[tid] = []
         # prune -> check -> append (never pop between check and append — that
         # orphans the appended timestamp and silently disables the budget)
         if len(bucket) >= MAX_DREAM_FULL_PER_HOUR:
@@ -24162,6 +24265,7 @@ async def dream(
                 headers={"Retry-After": str(retry_after)},
             )
         bucket.append(now_ts)
+        _bucket_touch(_DREAM_FULL_BUCKETS, tid)
 
     sdk = await _data_sdk_offloaded(org)
 
@@ -24564,7 +24668,8 @@ def _billing_usage_allowances(tier: str) -> dict:
     }
 
 
-@app.get("/v1/team", response_model=OrgInfoResponse)
+@app.get("/v1/team", response_model=OrgInfoResponse,
+         dependencies=[Depends(_bounded_read_admission)])
 async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Get current org info: tier, usage, limits.
 
@@ -24618,11 +24723,14 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
     graph_ready = True
     try:
         # #3718 residual 2: sync FalkorDB read off the loop (see list_points).
-        point_count = await asyncio.to_thread(
+        point_count = await _read_offload(
             lambda: sdk._get_proj().g.query(
                 "MATCH (n:Point) WHERE NOT n.id IN $demo_ids RETURN count(n)",
                 params={"demo_ids": list(_DEMO_POINT_IDS)},
-            ).result_set[0][0])
+            ).result_set[0][0],
+            op="org_info.point_count", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         # module-level `logging` (do NOT re-import locally — a local import
         # makes `logging` function-local and unbound on the paths that never
@@ -24640,15 +24748,18 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
     # genuine zero, and the client must render no figure rather than a
     # falsely reassuring "0 / N (0%)".
     # #3718 residual (`org_info`): `count_org_usage` runs a SYNC FalkorDB
-    # full-graph count — it MUST go through `asyncio.to_thread`, exactly like
+    # full-graph count — it rides the read lane, exactly like
     # the `point_count` read above. Calling it inline would stall the event
     # loop on every dashboard load (the same #2988/#3718 class this file
     # already off-loads).
     nodes_used: int | None = None
     try:
         from tortoise.quota import count_org_usage
-        nodes_used = await asyncio.to_thread(
-            lambda: count_org_usage(org["org_id"], "points", sdk=sdk))
+        nodes_used = await _read_offload(
+            lambda: count_org_usage(org["org_id"], "points", sdk=sdk),
+            op="org_info.node_usage", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         logging.getLogger("tortoise.api").warning(
             "org_info node usage unavailable (fail-soft): %s", org["org_id"],
@@ -24679,8 +24790,9 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
     # four — the figures then come from the same moment, and the route does
     # strictly less blocking work than before this PR rather than more.
     #
-    # All four degrade internally to a zero view (never raising), so the
-    # best-effort contract is unchanged by where they run.
+    # The ledger readers degrade internally to a zero view. The batch gets
+    # the registry setup allowance because it resolves billing windows and
+    # reads several ledgers in sequence.
     from tortoise.metering import (
         get_ask_usage,
         get_capture_usage,
@@ -24711,7 +24823,8 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
                 get_capture_usage(oid), graph_storage_mb)
 
     (usage, ask_usage, embed_usage, retrieval_usage, capture_usage,
-     graph_storage_mb_used) = await asyncio.to_thread(_read_usage)
+     graph_storage_mb_used) = await _read_offload(
+        _read_usage, op="org_info.metering", timeout=graph_offload_timeout_s())
 
     # #17106: ingest-token usage — unreadable is None; an absent cumulative
     # ledger row is a real zero (allowance_gate.absent_is_zero).
@@ -26731,7 +26844,7 @@ async def ack_org_alert(request: Request, user: dict = Depends(get_current_user)
         raise HTTPException(status_code=422,
                             detail="org_id and episode are required")
     role = await _membership_role(user["user_id"], org_id)
-    if role not in ("owner", "admin"):
+    if not authorize(Principal(user_id=user["user_id"], role=role), Permission.TEAM_SETTINGS):
         raise HTTPException(status_code=403,
                             detail="Requires owner or admin role in team")
     from tortoise.supabase_control import get_abuse_store
@@ -28814,12 +28927,12 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
         "MATCH (k:APIKey {id: $id}) RETURN k.org_id, k.name, k.graph_id, "
         "k.scopes, k.delegation_depth, k.created_by_key_id, k.created_via, "
         "k.expires_at, k.revoked_at, k.created_by, k.read_scope_mode, "
-        "k.read_graph_ids",
+        "k.read_graph_ids, k.owner_user_id",
         params={"id": key_id},
     ).result_set
     if not rows:
         return None
-    return {
+    result = {
         "org_id": rows[0][0], "name": rows[0][1], "graph_id": rows[0][2],
         "scopes": rows[0][3], "delegation_depth": rows[0][4],
         "created_by_key_id": rows[0][5], "created_via": rows[0][6],
@@ -28828,6 +28941,9 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
         "read_scope_mode": rows[0][10] or "legacy",
         "read_graph_ids": rows[0][11] or [],
     }
+    if rows[0][12] is not None:
+        result["owner_user_id"] = rows[0][12]
+    return result
 
 
 def _invalidate_mcp_auth_cache(**kwargs) -> None:
@@ -29046,7 +29162,7 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
     # #2380 (Task 4): consolidated into the shared
     # _require_owner_admin_if_session helper (fires only when the org dict
     # carries session_user_id).
-    await _require_owner_admin_if_session(org)
+    await _require_owner_admin_if_session(org, permission=Permission.KEYS_MINT_TEAM)
     # Key label + C3 (#2112) scoped-mint body: {name?, graph_id?, scopes?}
     # + #2426 expiry: {expires_in? (days 1-366) XOR expires_at? (ISO)}.
     # Read the body defensively — mint bodies are usually `{}` (dashboard/
@@ -29173,7 +29289,12 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
             # it has keys:manage — never an escalation to the owner class.
             # deleg=0 callers never reach here (central gate).
             if is_key_caller and not caller_legacy_full:
-                if "keys:manage" not in caller_scopes:
+                _caller_key_principal = Principal(
+                    key_id=str(org.get("key_id")),
+                    scopes=frozenset(caller_scopes),
+                    legacy_full_access=False,
+                )
+                if not authorize(_caller_key_principal, Permission.KEYS_MANAGE):
                     raise HTTPException(
                         status_code=403,
                         detail="Missing keys:manage scope to mint keys",
@@ -29195,7 +29316,8 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
                     read_scope_mode=_c_mode, read_graph_ids=_c_ids,
                 )
             else:
-                _check_org_limit(org, "api_keys")
+                await _check_org_limit_off_loop(
+                    org, "api_keys", op="check_org_limit.api_keys")
                 _assert_child_within_issuer(
                     issuer_policy, graph_id=None, scopes=[],
                     read_scope_mode="legacy", read_graph_ids=[],
@@ -29220,8 +29342,14 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
             # Key caller WITHOUT the mint capability (D13): a scoped deleg-NULL
             # key that lacks keys:manage may not mint. Legacy full-access keys
             # (scopes=[]) are the owner class and pass (C1 legacy_full_access).
-            if is_key_caller and not caller_legacy_full \
-                    and "keys:manage" not in caller_scopes:
+            if is_key_caller and not caller_legacy_full and not authorize(
+                Principal(
+                    key_id=str(org.get("key_id")),
+                    scopes=frozenset(caller_scopes),
+                    legacy_full_access=False,
+                ),
+                Permission.KEYS_MANAGE,
+            ):
                 raise HTTPException(status_code=403,
                                     detail="Missing keys:manage scope to mint keys")
             # Key caller WITH mint capability → deleg=0 child (one-level-deep):
@@ -29501,7 +29629,7 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
 
     # ── Caller gates (identical order to the siblings; before ANY lookup) ──
     _reject_minted_delegated_key(org, "rotate API keys")
-    _require_keys_manage(org, "rotate API keys")
+    _require_keys_manage(org, "rotate API keys", permission=Permission.KEYS_ROTATE_ANY)
     if org.get("_project_narrowed"):
         raise HTTPException(
             status_code=403,
@@ -29509,7 +29637,7 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
                     "message": ("API key rotation is not permitted while "
                                 "this request is project-narrowed.")},
         )
-    await _require_owner_admin_if_session(org)
+    await _require_owner_admin_if_session(org, permission=Permission.KEYS_ROTATE_ANY)
 
     # ── Body: label + expiry ONLY (the replacement's class is inherited) ──
     payload: dict = {}
@@ -29667,7 +29795,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     # Both gates are credited, so at N/N `N-1 >= N` is false and the 1-for-1
     # rotation mints. The credit is sound only because `occupies` above proved
     # the displaced row is counted exactly once.
-    _check_org_limit(org, "api_keys", slot_credit=1)
+    await _check_org_limit_off_loop(
+        org, "api_keys", op="check_org_limit.api_keys", slot_credit=1)
     try:
         minted = _mint_key(
             org["org_id"], graph_id=target_graph, scopes=final_scopes,
@@ -29834,7 +29963,7 @@ async def list_api_keys(graph_id: str | None = None,
     ?graph_id= filter (per-graph key panel — surface 12) + the C1 tenancy
     columns ride the rows (scopes/delegation_depth/graph_id/created_by_key_id).
     """
-    _require_keys_manage(org, "list API keys")
+    _require_keys_manage(org, "list API keys", permission=Permission.KEYS_READ_ALL)
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -29880,6 +30009,7 @@ async def list_api_keys(graph_id: str | None = None,
                     # user_id that minted. Legacy rows (created_by NULL →
                     # absent key on the row) degrade to None, no error.
                     "created_by": row.get("created_by"),
+                    "owner_user_id": key_holder_user_id(row),
                 }
                 for row in keys
             ]
@@ -29896,7 +30026,8 @@ async def list_api_keys(graph_id: str | None = None,
                     "RETURN k.id, k.key_prefix, k.created_at, k.last_used_at, "
                     "k.revoked_at, k.name, k.created_via, k.expires_at, "
                     "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
-                    "k.created_by, k.read_scope_mode, k.read_graph_ids "
+                    "k.created_by, k.read_scope_mode, k.read_graph_ids, "
+                    "k.owner_user_id "
                     "ORDER BY k.created_at DESC",
                     params={"tid": org["org_id"], "gid": graph_id},
                 ))
@@ -29907,7 +30038,8 @@ async def list_api_keys(graph_id: str | None = None,
                     "RETURN k.id, k.key_prefix, k.created_at, k.last_used_at, k.revoked_at, "
                     "k.name, k.created_via, k.expires_at, "
                     "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
-                    "k.created_by, k.read_scope_mode, k.read_graph_ids "
+                    "k.created_by, k.read_scope_mode, k.read_graph_ids, "
+                    "k.owner_user_id "
                     "ORDER BY k.created_at DESC",
                     params={"tid": org["org_id"]},
                 ))
@@ -29945,6 +30077,10 @@ async def list_api_keys(graph_id: str | None = None,
                 "created_by": row[12],
                 "read_scope_mode": row[13] or "legacy",
                 "read_graph_ids": row[14] or [],
+                "owner_user_id": key_holder_user_id(
+                    {"created_via": row[6], "created_by": row[12],
+                     **({"owner_user_id": row[15]} if row[15] is not None else {})}
+                ),
             }
             for row in keys.result_set
         ]
@@ -29994,7 +30130,7 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
     # same caller-class rule as the mint gate (D13 row 4). deleg=0 keys
     # 403 at the DI gate before this; legacy full-access keys and session
     # faces pass.
-    _require_keys_manage(org, "revoke API keys")
+    _require_keys_manage(org, "revoke API keys", permission=Permission.KEYS_REVOKE_ANY)
     # #2297 POLICY A (owner decision 2026-09-05): owner/admin-gate the
     # SESSION lane of the revoke. A member previously revoked ANY org key
     # (incl. the owner's) — the most destructive key verb carried the least
@@ -30013,7 +30149,7 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
     # carries session_user_id; predicate unchanged — override seam keeps
     # gating). #2299 (landed): the sibling inline pin checks consolidated
     # into the shared helpers; this #2297 owner/admin gate stays here.
-    await _require_owner_admin_if_session(org)
+    await _require_owner_admin_if_session(org, permission=Permission.KEYS_REVOKE_ANY)
     if is_supabase_enabled():
         try:
             row = await _cp_offload(
@@ -30221,7 +30357,8 @@ async def toggle_dashboard_login(
         # below (the role gate is the pin's second enforcement layer).
         _session_pinned_org(org_id, memberships=memberships)
         # verify this user is owner/admin of that org
-        await _require_owner_admin(user["user_id"], org_id)
+        await _require_owner_admin(
+            user["user_id"], org_id, permission=Permission.TEAM_SETTINGS)
         from tortoise.supabase_control import set_dashboard_key_login as _set_flag
         await _cp_offload(
             lambda: _set_flag(cp, org_id, body.enabled),
@@ -30343,7 +30480,10 @@ async def toggle_api_key_enabled(
         # member case raises the byte-identical POLICY A 403. See
         # `_require_owner_admin_or_own_key` — the pins in
         # tests/test_own_key_selfservice_2446.py hold the non-own 403 verbatim.
-        gate = await _require_owner_admin_or_own_key(user["user_id"], org_id, row)
+        gate = await _require_owner_admin_or_own_key(
+            user["user_id"], org_id, row,
+            any_permission=Permission.KEYS_TOGGLE_ANY,
+            own_permission=Permission.KEYS_TOGGLE_OWN)
         if row.get("revoked_at") is not None:
             raise HTTPException(status_code=409, detail="Cannot modify a revoked key")
         if gate == "own":
@@ -30427,18 +30567,23 @@ async def toggle_api_key_enabled(
     rows = sdk._get_registry().query(
         "MATCH (k:APIKey {id: $id}) "
         "RETURN k.org_id, k.revoked_at, k.created_via, k.scopes, "
-        "k.delegation_depth, k.created_by",
+        "k.delegation_depth, k.created_by, k.owner_user_id",
         params={"id": key_id},
     ).result_set
     if not rows:
         raise HTTPException(status_code=404, detail="API key not found")
-    org_id, revoked_at, created_via, current_scopes, deleg, created_by = rows[0]
-    # #2446 phase 2 (registry parity with the Supabase lane above): the same
+    org_id, revoked_at, created_via, current_scopes, deleg, created_by, owner_user_id = rows[0]
+    # #2446 / #8692 (registry parity with the Supabase lane above): the same
     # gate, the same policy-A 403 for a non-held row, the same enable/disable-
-    # only own slice. `created_by` joins the RETURN for the holder predicate.
+    # only own slice. `owner_user_id` + `created_by` join the RETURN for the
+    # holder predicate.
+    reg_key_row = {"created_via": created_via, "created_by": created_by}
+    if owner_user_id is not None:
+        reg_key_row["owner_user_id"] = owner_user_id
     gate = await _require_owner_admin_or_own_key(
-        user["user_id"], org_id,
-        {"created_via": created_via, "created_by": created_by})
+        user["user_id"], org_id, reg_key_row,
+        any_permission=Permission.KEYS_TOGGLE_ANY,
+        own_permission=Permission.KEYS_TOGGLE_OWN)
     if revoked_at is not None:
         raise HTTPException(status_code=409, detail="Cannot modify a revoked key")
     if gate == "own":
@@ -30536,6 +30681,12 @@ _SESSION_HARNESS_VALUES = frozenset({
     # derived receipt/last-error keys are registered in both onboarding-state
     # dicts and the PATCH model below.
     "antigravity",
+    # #2124: the Devin CLI seam — `tortoise install devin` tells users to import
+    # the hook spool with `tortoise sessions import --harness devin`, which POSTs
+    # this value verbatim. Without the member the request 422s at the model
+    # boundary (permanent, so the capture is lost rather than deferred), and the
+    # import half of the two-way seam is unreachable however correctly it parsed.
+    "devin",
 })
 
 # #3516 §B / #3515 piece 8: which producer captured a session — 'hook' (the
@@ -37087,11 +37238,11 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # the gate removal; the off-switch lives in _capture_session_impl only).
     from tortoise.commit_idempotency import CommitRecordStore
     from tortoise.commit_schema import (
+        MAX_ENTITIES,
         compile_vocab,
         plan_commit,
         validate_payload_dict,
     )
-    from tortoise.pack_state import graph_installed_namespaces
 
     # [1] Layer-1 (400 class = missing required fields; 422 class = shape +
     # semantic violations with field reasons). The derived payload has NO
@@ -37136,8 +37287,11 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         with the SAME set Layer-1 used — a second ``graph_installed_namespaces``
         call would be a second whole-graph scan AND a second answer.
         """
-        installed = graph_installed_namespaces(sdk)
-        return installed, compile_vocab(installed_namespaces=installed)
+        from tortoise.pack_manifest_store import tenant_view
+        view = tenant_view(sdk)
+        installed = view["installed_namespaces"]
+        return installed, compile_vocab(
+            installed_namespaces=installed, tenant_manifests=view["yaml"])
 
     _gate_ns, _gate_vocab = await _graph_offload(
         _resolve_gate, op="commit_gate_vocab")
@@ -37146,27 +37300,34 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         raise HTTPException(
             status_code=400,
             detail="; ".join(reasons for reasons in result.errors.get("required", [])))
-    if not result.ok or payload is None:
-        detail: dict = {k: list(v) for k, v in result.errors.items()}
-        if result.code:
-            detail["code"] = result.code
-        raise HTTPException(status_code=422, detail=detail)
 
     # ── #5475: the entity-kind refusal, decided BEFORE the write phase ────
-    # Layer-1 does not gate ``entities[].kind`` (#5202), and this door persists
-    # it through the now-gated ``sdk.create_entity``. Refusing there — step 6 of
-    # ``_execute_commit_writes`` — would land the 422 ON TOP OF a half-written
-    # commit (session, sources, points and earlier entities already stored, the
-    # :CommitRecord left `partial`), which is a different promise from every
-    # other 422 on this route (a pre-write Layer-1 rejection). So the same
-    # decision is taken here, on the same approval set, before the first write;
-    # the boundary clause below stays as the last resort for any kind leg this
+    # A kind naming a pack this graph has NOT approved is refused here, on the
+    # same approval set Layer-1 used and BEFORE the Layer-1 vocab 422 — so the
+    # client keeps the actionable Option-A message (which pack, how to install
+    # it) rather than the generic vocab-mismatch one. An APPROVED namespace
+    # whose spelling is off-vocabulary (``core:workItem``, #5202) falls through
+    # to Layer-1's ``entities[].kind`` gate instead. Refusing at the write phase
+    # — step 6 of ``_execute_commit_writes`` — would land the 422 ON TOP OF a
+    # half-written commit (session, sources, points and earlier entities
+    # already stored, the :CommitRecord left `partial`), which is a different
+    # promise from every other 422 on this route (a pre-write rejection). The
+    # boundary clause below stays as the last resort for any kind leg this
     # pre-check does not enumerate.
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
-    for _entity in payload.entities:
-        _prop = ("subjectKind" if _is_subject_kind(_entity.kind)
-                 else "objectKind")
-        _refusal = sdk._unapproved_kind_refusal(_prop, _entity.kind, _gate_ns)
+    _raw_entities = raw.get("entities") if isinstance(raw, dict) else None
+    # Bounded by MAX_ENTITIES: this scan runs BEFORE Layer-1's rejection, so an
+    # over-cap list — already invalid, and refused by Layer-1's own cap 422 —
+    # must not be walked, and each distinct kind is tested once.
+    _bounded = (isinstance(_raw_entities, list)
+                and len(_raw_entities) <= MAX_ENTITIES)
+    _unique_kinds = dict.fromkeys(
+        _kind for _e in (_raw_entities if _bounded else [])
+        if isinstance(_e, dict)
+        and isinstance((_kind := _e.get("kind")), str) and _kind)
+    for _kind in _unique_kinds:
+        _prop = "subjectKind" if _is_subject_kind(_kind) else "objectKind"
+        _refusal = sdk._unapproved_kind_refusal(_prop, _kind, _gate_ns)
         if _refusal is not None:
             raise HTTPException(
                 status_code=422,
@@ -37179,6 +37340,12 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
                     "installed_namespaces": sorted(_refusal.installed or ()),
                 },
             )
+
+    if not result.ok or payload is None:
+        detail: dict = {k: list(v) for k, v in result.errors.items()}
+        if result.code:
+            detail["code"] = result.code
+        raise HTTPException(status_code=422, detail=detail)
 
     # #405 Phase A/B: additive warnings[] ride the 200 (warn-first — the
     # write proceeds). Phase B (wired-but-inactive in prod — no production
@@ -37674,7 +37841,7 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
 # are imported above; this note is the pointer to the single source.
 
 
-@app.get("/v1/sessions")
+@app.get("/v1/sessions", dependencies=[Depends(_bounded_read_admission)])
 async def list_sessions(request: Request, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """List captured sessions with turn and extracted point counts (#714).
 
@@ -37823,10 +37990,13 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
             "ORDER BY s.created_at DESC LIMIT 50"
         )
         # #3718 residual 2: sync FalkorDB read off the loop (see list_points).
-        rows = await asyncio.to_thread(
+        rows = await _read_offload(
             lambda: sdk._get_proj().g.query(
                 query, params=_query_params,
-            ).result_set)
+            ).result_set,
+            op="list_sessions.rows", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         import logging
         logging.getLogger("tortoise.api").warning(
@@ -37844,8 +38014,9 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
     # callers fall back to raw actor_user_id (fail-soft to id).
     if not org.get("graph_id"):
         actor_ids = [r[4] for r in rows if r[4]]
-        members_by_id = await asyncio.to_thread(
-            _actor_display_map, actor_ids, org["org_id"]) if actor_ids else {}
+        members_by_id = await _read_offload(
+            functools.partial(_actor_display_map, actor_ids, org["org_id"]),
+            op="list_sessions.actors") if actor_ids else {}
     else:
         # graph-bound key (tk_) — least-privilege: no member-email read
         members_by_id = {}
@@ -38107,6 +38278,14 @@ def _open_record():
     return open_record()
 
 
+def _session_record_read_timeout() -> float:
+    from tortoise.record_serve import RECORD_STATEMENT_TIMEOUT_MS
+    from tortoise.record_writer import CONNECT_TIMEOUT_SECONDS
+
+    # Connection setup, two scope statements and two reads of the transcript.
+    return CONNECT_TIMEOUT_SECONDS + 5 * RECORD_STATEMENT_TIMEOUT_MS / 1000 + 1
+
+
 def _record_session_turn_ids(session_id: str,
                              tenant: tuple[str, str]) -> list[str] | None:
     """EVERY turn id the RECORD holds for this session — the delete path's set.
@@ -38165,7 +38344,7 @@ def _record_session_turn_ids(session_id: str,
                 conn.close()
 
 
-@app.get("/v1/sessions/{session_id}")
+@app.get("/v1/sessions/{session_id}", dependencies=[Depends(_bounded_read_admission)])
 async def get_session_detail(session_id: str, org: dict = Depends(get_current_org_session_ungated), request: Request = None):  # type: ignore[assignment]  # noqa: B008
     """Get a single session with its conversation turns and extracted points (#714).
 
@@ -38224,7 +38403,11 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
         # #3718 residual 2: `_get_proj()` opens/attaches the SYNC FalkorDB
         # client — off-load the attach as well as the reads below, so the
         # first (connect) request is not the one that blocks the loop.
-        proj = await asyncio.to_thread(sdk._get_proj)
+        proj = await _read_offload(
+            sdk._get_proj,
+            op="get_session_detail.attach", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         import logging
         logging.getLogger("tortoise.api").warning(
@@ -38235,7 +38418,7 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # Session node — #2600: actor_user_id/harness APPENDED at the END so
     # the existing sess[0..2] (id/created_at/turns) mapping is unchanged.
     # #2599: machine_id and model appended after harness — sess[4]/sess[5].
-    sess_rows = await asyncio.to_thread(
+    sess_rows = await _read_offload(
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid}) RETURN s.id, s.created_at, "
             "s.turn_count, s.actor_user_id, s.harness, "
@@ -38263,7 +38446,8 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
             # #15541's "same shape on both surfaces" explicitly forbids.
             "s.capture_diagnostics",
             params={"sid": session_id},
-        ).result_set)
+        ).result_set,
+        op="get_session_detail.session")
     if not sess_rows:
         # ⛔ #14707 review P2: the 202 advertises `status_url: /v1/sessions/{id}`
         # (plan D2/§6: "`GET /v1/sessions/{id}` returns phase `queued` while the
@@ -38320,8 +38504,9 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # passes an empty list → no CP fetch → actor_display: null. Fail-soft
     # → raw id.
     actor_ids = [sess[3]] if sess[3] else []
-    members_by_id = await asyncio.to_thread(
-        _actor_display_map, actor_ids, org["org_id"]) if actor_ids else {}
+    members_by_id = await _read_offload(
+        functools.partial(_actor_display_map, actor_ids, org["org_id"]),
+        op="get_session_detail.actors") if actor_ids else {}
     actor_user_id = sess[3]
     actor_display = None if not actor_user_id else \
         (members_by_id.get(actor_user_id) or actor_user_id)
@@ -38334,14 +38519,15 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     _ext_vis_params = {"sid": session_id}
     if _vis is not None:
         _ext_vis_params["_ep_vis_ids"] = sorted(_vis)
-    ext_rows = await asyncio.to_thread(
+    ext_rows = await _read_offload(
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
             + _ext_vis_clause +
             "RETURN count(p)",
             params=_ext_vis_params,
-        ).result_set)
+        ).result_set,
+        op="get_session_detail.extraction_count")
     extracted_count = ext_rows[0][0] if ext_rows else 0
 
     # #10000: WHICH STORE holds the turns is the same CAPABILITY question the
@@ -38386,7 +38572,13 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
                 finally:
                     conn.close()
 
-            _record_answer = await asyncio.to_thread(_read_record_turns)
+            _record_answer = await _read_offload(
+                _read_record_turns,
+                op="get_session_detail.record_turns",
+                unavailable=lambda _exc: _record_read_unavailable(retry_after=True),
+                timeout=_session_record_read_timeout())
+        except HTTPException:
+            raise
         except Exception:
             # Fail SOFT to the graph: a record that cannot answer must not blank a
             # transcript the cache still holds. This fallback is the transitional
@@ -38432,12 +38624,13 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
                     "does not hold",
                     session_id, _record_answer.reason)
         # Turn points (events) — ordered by turn index embedded in the id
-        turn_rows = await asyncio.to_thread(
+        turn_rows = await _read_offload(
             lambda: proj.g.query(
                 "MATCH (s:Session {id:$sid})-[:CONTAINS]->(t:Point {pointKind:'event'}) "
                 "RETURN t.id, t.content, t.createdAt ORDER BY t.id",
                 params={"sid": session_id},
-            ).result_set)
+            ).result_set,
+            op="get_session_detail.graph_turns")
         graph_turns: list[dict] = []
         for tr in turn_rows:
             tid = tr[0]
@@ -38551,7 +38744,7 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
 
     # Extracted points (#822: same non-turn filter as the count — M2 LLM
     # Points are untyped, reported as "statement" like the capture response).
-    ext_points_rows = await asyncio.to_thread(
+    ext_points_rows = await _read_offload(
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
@@ -38559,7 +38752,8 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
             "RETURN p.id, p.content, p.pointKind, p.createdAt "
             "ORDER BY p.createdAt",
             params=_ext_vis_params,
-        ).result_set)
+        ).result_set,
+        op="get_session_detail.extracted_points")
     extracted = []
     for er in ext_points_rows:
         if _vis is not None and not is_id_visible(er[0], _vis):
@@ -38580,12 +38774,13 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # capture that never materialized the Source reports `source: null`,
     # never a fabricated stub.
     source = None
-    source_rows = await asyncio.to_thread(
+    source_rows = await _read_offload(
         lambda: proj.g.query(
             "MATCH (src:Source {url:$url}) "
             "RETURN src.url, src.sourceKind, src.eventId",
             params={"url": f"session:{session_id}"},
-        ).result_set)
+        ).result_set,
+        op="get_session_detail.source")
     if source_rows:
         source = {
             "url": source_rows[0][0],
@@ -40157,6 +40352,20 @@ def _graph_list_for(org_id: str) -> list[dict]:
     return _registry_anchor().list_memory_graphs(org_id)
 
 
+async def _offload_graph_metadata(org_id: str, *, op: str) -> list[dict]:
+    """Resolve graph references on the metadata store's bounded worker pool."""
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        return await _cp_offload(
+            confine_context(functools.partial(_graph_list_for, org_id)), op=op,
+            queue_timeout=_REST_READ_QUEUE_TIMEOUT_S,
+            unavailable=lambda: _control_plane_unavailable(retry_after=True))
+    return await _graph_offload(
+        functools.partial(_registry_graph_list, org_id), op=op,
+        queue_timeout=_REST_READ_QUEUE_TIMEOUT_S)
+
+
 #: Orgs per off-loop submission when the switcher lists graphs, PER LANE
 #: (#3718). Each submission gets ONE wait bound and the two lanes do not do
 #: equal work per org: the registry read is one query under the graph lane's
@@ -41405,10 +41614,13 @@ async def _provision_preflight(org: dict) -> None:
     dashboard) cannot re-copy the ordering wrong."""
     _ensure_not_suspended(org)
     from tortoise.billing import effective_tier
-    if effective_tier(org) in _GRAPH_TIER_BLOCKED:
+    _tier = effective_tier(org)
+    if _tier in _GRAPH_TIER_BLOCKED:
         raise HTTPException(
             status_code=402,
-            detail=with_limit_contact("Custom graphs require the Builder plan. Upgrade to create " "multiple graphs."),
+            detail=tier_required_payload(
+                with_limit_contact("Custom graphs require the Builder plan. Upgrade to create multiple graphs."),
+                feature="custom_graphs", current_tier=_tier),
             headers={"X-Upgrade-CTA": "pro"},
         )
 
@@ -42112,7 +42324,10 @@ async def create_graph(body: dict, request: Request,
     membership = await _membership_org(user["user_id"], org_id)
     if membership is None:
         raise HTTPException(status_code=403, detail="No membership in team")
-    if packs is not None and membership.get("role") not in ("owner", "admin"):
+    if packs is not None and not authorize(
+        Principal(user_id=user["user_id"], role=membership.get("role")),
+        Permission.TEAM_SETTINGS,
+    ):
         # Pack selection is the MANAGEMENT plane (#2728): the per-graph PUT
         # requires owner/admin, so the create-time form must not become the
         # back door that lets a ``member`` narrow a graph's ontology under
@@ -42374,17 +42589,12 @@ async def _apply_graph_recording_override(
     # the org (incl. graph 0); graph-bound keys never carry it (child
     # policy ∩ _MINTABLE_SCOPES) and deleg=0 keys are rejected at the
     # dependency.
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     # Resolve the graph (mode-branch kind read like delete_graph; the
     # 'default' literal + real gids both resolve). The default graph is NOT
@@ -42454,17 +42664,12 @@ async def _apply_graph_auto_inject_override(
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     from tortoise.supabase_control import (
         get_control_plane,
@@ -42649,16 +42854,20 @@ def _pack_entries_from_body(raw: object) -> list[dict] | None:
 
 
 def _registry_graph_list(org_id: str) -> list[dict]:
-    """Registry-lane ``list_memory_graphs`` in ONE worker hop — SDK construction
-    included (#8648 review P1).
+    """Graph metadata for callers that read and resolve rows in one worker hop.
 
-    ``_make_sdk`` is NOT free: in embedded mode it runs the keepalive anchor's
+    Supabase reads metadata directly. Registry mode includes SDK construction
+    in the submitted callable (#8648 review P1). ``_make_sdk`` is NOT free: in embedded mode it runs the keepalive anchor's
     probe query and, on a miss, an eager connect that holds the socket
     (#4660). Building the SDK on the loop and off-loading only the callee
     (``to_thread(sdk.list_memory_graphs, …)``) left that blocking I/O on the event
     loop — the exact defect ``tests/test_read_routes_loop_responsiveness.py``
     pins.
     """
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        return _graph_list_for(org_id)
     return _make_sdk(namespace="registry").list_memory_graphs(org_id)
 
 
@@ -43023,18 +43232,12 @@ async def _apply_graph_packs_put(graph_id: str, body: GraphPacksPut,
             detail={"error_code": "GRAPH_SCOPED_TEAM_SURFACE",
                     "message": "Graph-scoped keys cannot manage pack "
                                "selection."})
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(
-                status_code=403,
-                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
 
     namespace = await _resolve_graph_data_namespace(org_id, graph_id)
@@ -43182,17 +43385,12 @@ async def _apply_graph_rename(
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
@@ -43679,17 +43877,12 @@ async def promote_graph(graph_id: str, request: Request, org_id: str,
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
     # Auth: same class as rename/recording/delete (the management plane).
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "team:manage" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing team:manage scope")
-    else:
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.TEAM_MANAGE,
+        missing_scope_detail="Missing team:manage scope",
+    )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     from tortoise.supabase_control import (
         PromoteDefaultGraphError,
@@ -43830,19 +44023,13 @@ async def delete_graph(graph_id: str, org_id: str,
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
     # Auth: key with graphs:delete (or legacy full access) — else the
-    # caller is a session user whose membership role must be owner/admin.
-    if key_ctx.get("key_id"):
-        scopes = key_ctx.get("scopes") or []
-        if "graphs:delete" not in scopes and not key_ctx.get("legacy_full_access"):
-            raise HTTPException(status_code=403,
-                                detail="Missing graphs:delete scope")
-    else:
-        # Session-authed: the caller's membership role must be owner/admin.
-        membership = await _membership_org(
-            key_ctx.get("session_user_id") or "", org_id)
-        if membership is None or membership.get("role") not in ("owner", "admin"):
-            raise HTTPException(status_code=403,
-                                detail="Requires owner or admin role in team")
+    # caller is a session user whose membership role must hold team.settings.
+    await _require_key_scope_or_session_permission(
+        key_ctx, org_id,
+        permission=Permission.TEAM_SETTINGS,
+        key_scope=Permission.GRAPHS_DELETE,
+        missing_scope_detail="Missing graphs:delete scope",
+    )
     await _enforce_graph_admin_target_policy(
         key_ctx, org_id, graph_id, required_scope="graphs:delete")
     sdk = _make_sdk(namespace="registry")
@@ -44121,7 +44308,9 @@ async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
     if not wanted:
         return None
     try:
-        rows = await asyncio.to_thread(_registry_graph_list, org_id)
+        rows = await _read_offload(
+            functools.partial(_registry_graph_list, org_id),
+            op="ingest_target.graphs", timeout=graph_offload_timeout_s())
     except Exception as _exc:
         _raise_503_if_cp_outage(_exc)
         raise
@@ -44571,19 +44760,62 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
 # stay dead across the whole lifecycle — restore never resurrects them; the
 # owner mints fresh keys after restore.
 
-async def _require_owner_admin_session(user: dict, org_id: str) -> None:
-    """#2304: owner/admin membership gate for the trash surfaces (403
+async def _require_key_scope_or_session_permission(
+    ctx: dict,
+    org_id: str,
+    *,
+    permission: Permission,
+    key_scope: Permission,
+    missing_scope_detail: str,
+) -> None:
+    """#8692: dual-auth control-plane gate (key scope OR session permission).
+
+    Routes both API-key callers (``key_scope`` / ``legacy_full_access``) and
+    session callers (``permission`` via active membership role) through
+    :func:`tortoise.team_permissions.authorize`.
+    """
+    if ctx.get("key_id"):
+        principal = Principal(
+            key_id=str(ctx.get("key_id")),
+            scopes=frozenset(ctx.get("scopes") or ()),
+            legacy_full_access=bool(ctx.get("legacy_full_access")),
+        )
+        if not authorize(principal, key_scope):
+            raise HTTPException(status_code=403, detail=missing_scope_detail)
+        return
+    user_id = ctx.get("session_user_id") or ""
+    membership = await _membership_org(user_id, org_id)
+    principal = Principal(
+        user_id=user_id,
+        role=membership.get("role") if membership else None,
+    )
+    if not authorize(principal, permission):
+        raise HTTPException(
+            status_code=403, detail="Requires owner or admin role in team")
+
+
+async def _require_owner_admin_session(
+    user: dict,
+    org_id: str,
+    *,
+    permission: Permission = Permission.TEAM_SETTINGS,
+) -> None:
+    """#2304 / #8692: session-only permission gate for the trash surfaces (403
     otherwise). Session-only by construction — trash endpoints never accept
     a key context. #2564 (re-audit P3): a control-plane transport outage
     during the membership read surfaces as 503 control_plane_unavailable
     (#2380), not a raw 500 with the internal seam message."""
+    user_id = user.get("user_id") or ""
     try:
-        membership = await _membership_org(
-            user.get("user_id") or "", org_id)
+        membership = await _membership_org(user_id, org_id)
     except Exception as _exc:
         _raise_503_if_cp_outage(_exc)
         raise
-    if membership is None or membership.get("role") not in ("owner", "admin"):
+    principal = Principal(
+        user_id=user_id,
+        role=membership.get("role") if membership else None,
+    )
+    if not authorize(principal, permission):
         raise HTTPException(
             status_code=403, detail="Requires owner or admin role in team")
 
@@ -44622,7 +44854,6 @@ async def _graph_row_probe(org_id: str, graph_id: str) -> dict | None:
     """Fetch ONE graph row (any status) across the mode branch — the
     trash-restore decision probe. Returns {kind, status, name, namespace,
     deleted_at, purged_at} or None (unknown graph)."""
-    sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -44647,6 +44878,7 @@ async def _graph_row_probe(org_id: str, graph_id: str) -> dict | None:
                     "namespace": r.get("namespace"),
                     "deleted_at": r.get("deleted_at"),
                     "purged_at": r.get("purged_at")}
+        sdk = _make_sdk(namespace="registry")
         rows = sdk._get_registry().query(
             "MATCH (g:Graph {id:$gid, org_id:$tid}) "
             "RETURN g.kind, coalesce(g.status, 'active'), g.name, g.namespace, "
@@ -44736,7 +44968,7 @@ async def _trash_name_conflict(org_id: str, name: str,
         raise
 
 
-@app.get("/v1/graphs/trash")
+@app.get("/v1/graphs/trash", dependencies=[Depends(_bounded_read_admission)])
 async def list_trash(org_id: str, request: Request,
                      user: dict = Depends(get_current_user)):  # noqa: B008
     """#2304 — org trash (tombstoned custom graphs not yet purged).
@@ -44747,12 +44979,12 @@ async def list_trash(org_id: str, request: Request,
     legacy rows remain LISTED (pending the purge) but are NOT restorable:
     restore 410s them (#2465 — the _TRASH_GRACE_DAYS window is a hard server-side
     bound); the purge erases them on its cadence."""
-    await _require_owner_admin_session(user, org_id)
+    await _require_owner_admin_session(
+        user, org_id, permission=Permission.TEAM_SETTINGS)
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
-    sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -44760,9 +44992,16 @@ async def list_trash(org_id: str, request: Request,
     if is_supabase_enabled():
         cp = get_control_plane()
         from tortoise.supabase_control import trash_graphs as sb_trash
-        trash = await asyncio.to_thread(sb_trash, cp, org_id)
+        trash = await _read_offload(
+            functools.partial(sb_trash, cp, org_id),
+            op="list_trash.registry", timeout=graph_offload_timeout_s())
     else:
-        trash = await asyncio.to_thread(sdk._trash_graphs, org_id)
+        sdk = await _graph_offload(
+            lambda: _make_sdk(namespace="registry"), op="list_trash.registry_sdk",
+            queue_timeout=_REST_READ_QUEUE_TIMEOUT_S)
+        trash = await _read_offload(
+            functools.partial(sdk._trash_graphs, org_id),
+            op="list_trash.registry", timeout=graph_offload_timeout_s())
     _narrowed = await _session_project_narrowing_org(
         org_id, user.get("user_id"), request)
     if _narrowed.get("_project_narrowed"):
@@ -44792,7 +45031,8 @@ async def restore_trash_graph(request: Request, graph_id: str, org_id: str,
     restore. Refusals: 404 unknown, 403 non-owner/admin, 410 purged (data
     physically erased — nothing to restore), 409 the name is held by a live
     graph (rename or delete it first — no silent duplicates)."""
-    await _require_owner_admin_session(user, org_id)
+    await _require_owner_admin_session(
+        user, org_id, permission=Permission.TEAM_SETTINGS)
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
@@ -44951,7 +45191,23 @@ async def _async_audit_trash_restore(request: Request, user: dict,
                       exc_info=True)
 
 
-@app.get("/v1/graphs/trash/{graph_id}/points")
+# R2 uses botocore's 60 s connect and read defaults. Allow both plus scheduling
+# headroom. Retries and multi-page listings share this per-call deadline.
+_TRASH_ARTIFACT_READ_S = 130.0
+
+
+def _trash_artifact_unavailable(_exc: object) -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={
+            "error_code": "backup_storage_unavailable",
+            "message": "Backup storage is temporarily unavailable. Try again in a moment.",
+        },
+        headers={"Retry-After": str(_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)},
+    )
+
+
+@app.get("/v1/graphs/trash/{graph_id}/points", dependencies=[Depends(_bounded_read_admission)])
 async def trash_graph_points(graph_id: str, org_id: str, request: Request,
                              user: dict = Depends(get_current_user)):  # noqa: B008
     """#2304 — READ-ONLY rescue surface for a tombstoned graph (owner/admin
@@ -44960,7 +45216,8 @@ async def trash_graph_points(graph_id: str, org_id: str, request: Request,
     — the live namespace is NEVER touched (quarantine preserves it
     untouched; reads here are artifact-side). Full content access happens
     via restore. 410 when purged (artifacts erased)."""
-    await _require_owner_admin_session(user, org_id)
+    await _require_owner_admin_session(
+        user, org_id, permission=Permission.TEAM_SETTINGS)
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
@@ -45003,7 +45260,13 @@ async def trash_graph_points(graph_id: str, org_id: str, request: Request,
     nested_runs: set[str] = set()
     manifests: list[str] = []
     try:
-        keys = await asyncio.to_thread(storage.list, prefix)
+        keys = await _read_offload(
+            functools.partial(storage.list, prefix),
+            op="trash_graph_points.list",
+            unavailable=_trash_artifact_unavailable,
+            timeout=_TRASH_ARTIFACT_READ_S, pool="artifact-read")
+    except HTTPException:
+        raise
     except Exception:
         keys = []
     for k in keys:
@@ -45019,8 +45282,11 @@ async def trash_graph_points(graph_id: str, org_id: str, request: Request,
             read_legacy_flat_index,
             read_purge_flat_ghosts,
         )
-        index = await asyncio.to_thread(read_legacy_flat_index, storage,
-                                        org_id)
+        index = await _read_offload(
+            functools.partial(read_legacy_flat_index, storage, org_id),
+            op="trash_graph_points.legacy_index",
+            unavailable=_trash_artifact_unavailable,
+            timeout=_TRASH_ARTIFACT_READ_S, pool="artifact-read")
         ns = str(row.get("namespace") or "")
         for bid, ent in (index or {}).items():
             if isinstance(ent, dict) and (
@@ -45031,21 +45297,32 @@ async def trash_graph_points(graph_id: str, org_id: str, request: Request,
         # records them as ghosts (#2466) even when its index rewrite was
         # skipped (partial delete failure) — Inspect must not count bids
         # whose objects the purge already erased.
-        ghosts = await asyncio.to_thread(read_purge_flat_ghosts, storage,
-                                         org_id)
+        ghosts = await _read_offload(
+            functools.partial(read_purge_flat_ghosts, storage, org_id),
+            op="trash_graph_points.purge_ghosts",
+            unavailable=_trash_artifact_unavailable,
+            timeout=_TRASH_ARTIFACT_READ_S, pool="artifact-read")
         flat_bids -= {str(b) for b in (ghosts or {})}
+    except HTTPException:
+        raise
     except Exception:
         flat_bids = set()  # unreadable index → nested pool only
     latest: dict | None = None
     for mk in sorted(manifests, reverse=True):
         try:
-            blob = await asyncio.to_thread(storage.download, mk)
+            blob = await _read_offload(
+                functools.partial(storage.download, mk),
+                op="trash_graph_points.manifest",
+                unavailable=_trash_artifact_unavailable,
+                timeout=_TRASH_ARTIFACT_READ_S, pool="artifact-read")
             m = _json.loads(blob.decode("utf-8"))
             latest = {"backup_id": m.get("backup_id"),
                       "created_at": m.get("created_at"),
                       "node_count": m.get("node_count"),
                       "edge_count": m.get("edge_count")}
             break
+        except HTTPException:
+            raise
         except Exception:
             continue  # unreadable manifest — try the next newest
     return {
@@ -45223,24 +45500,20 @@ async def _membership_role(user_id: str, org_id: str) -> str | None:
     return rows[0][0] if rows else None
 
 
-async def _require_owner_admin(user_id: str, org_id: str) -> dict:
-    """Return the membership if the user is owner/admin in the org, else 403.
+async def _require_owner_admin(
+    user_id: str,
+    org_id: str,
+    *,
+    permission: Permission = Permission.TEAM_SETTINGS,
+) -> dict:
+    """Return the membership if the user holds *permission* in the org, else 403.
 
-    #1853: a SUSPENDED org 403s here too (checked AFTER role authz — no
-    existence-oracle change) — this is the enforcement seam for every
-    owner/admin management endpoint (invites, members, key toggle,
-    dashboard-login), so they all inherit suspension parity. The appeal
-    flow (/v1/team/alerts) uses _membership_org directly and is
-    unaffected.
-
-    #2446: the membership read is the shared `_membership_role` helper (no
-    behaviour change — same 403 detail, same ordering, same outage wrap).
-    The member OWN-KEY slice of the key surfaces goes through
-    `_require_owner_admin_or_own_key`, which calls that same helper, so the
-    two gates cannot drift.
+    #8692: delegates role evaluation to :func:`tortoise.team_permissions.authorize`
+    while preserving byte-identical 403 details, #1853 suspension ordering, and
+    the 2-positional-arg signature used by existing callers and overlays.
     """
     role = await _membership_role(user_id, org_id)
-    if role not in ("owner", "admin"):
+    if not authorize(Principal(user_id=user_id, role=role), permission):
         raise HTTPException(status_code=403, detail="Requires owner or admin role in team")
     try:
         # The suspension-stamp read (orgs row, _org_node) is a SECOND
@@ -45253,52 +45526,26 @@ async def _require_owner_admin(user_id: str, org_id: str) -> dict:
     return {"org_id": org_id, "role": role}
 
 
-async def _require_owner_admin_or_own_key(user_id: str, org_id: str,
-                                          row: dict) -> str:
-    """#2446 phase 2 — the key-management gate with the member OWN-KEY slice.
+async def _require_owner_admin_or_own_key(
+    user_id: str,
+    org_id: str,
+    row: dict,
+    *,
+    any_permission: Permission = Permission.KEYS_TOGGLE_ANY,
+    own_permission: Permission = Permission.KEYS_TOGGLE_OWN,
+) -> str:
+    """#2446 / #8692 — the key-management gate with the member OWN-KEY slice.
 
-    Returns the caller's authority over the TARGET ROW:
-
-      * ``"owner"`` / ``"admin"`` — POLICY A, unchanged: every key verb on
-        every row in the org.
-      * ``"own"`` — a MEMBER holding this credential
-        (``_session_key_holder(row) == user_id``): the #2446 self-service
-        slice. It is strictly narrower than the role it sits beside — the
-        class is the self-service session credential (the only class a member
-        can mint: ``POST /v1/session/key`` purpose=bootstrap is member-open,
-        ``recovery`` is POLICY A-gated by #2380), so a holder can only ever
-        retire or replace the credential the server itself handed them —
-        and only WHILE they remain an active member (a REMOVED holder, or one
-        whose membership row is gone, gets POLICY A via the `role is not None`
-        clause in the body).
-      * 403 ``"Requires owner or admin role in team"`` — BYTE-IDENTICAL to
-        POLICY A for every other case, so a member acting on anyone else's key
-        (the owner's, another member's, or an ORG-OWNED/shared key they merely
-        hold a COPY of) reads exactly as it did before this issue existed.
-        That detail is deliberately NOT specialised per case: a distinct
-        message would turn the gate into an ownership oracle for rows a member
-        cannot manage.
-
-    #1853 ordering parity: the role 403 precedes any SUSPENDED read, so a
-    non-holder member on a suspended org gets the same role detail POLICY A
-    gives; BOTH admitted lanes then check suspension, so this slice widens no
-    org-state access either.
+    Delegates both the team-wide branch (``any_permission``) and the
+    holder-scoped branch (``own_permission`` against ``row`` via
+    ``api_keys.owner_user_id``) to :func:`tortoise.team_permissions.authorize`.
     """
     role = await _membership_role(user_id, org_id)
-    if role in ("owner", "admin"):
+    principal = Principal(user_id=user_id, role=role)
+    if authorize(principal, any_permission):
         admitted = role
-    elif role is not None and _session_key_holder(row) == user_id:
-        # #2446 review P2-1: `role is not None` is load-bearing, not a
-        # tautology. `_membership_role` returns a role ONLY for an ACTIVE
-        # membership (registry `status:'active'`; supabase `status eq
-        # 'active'`), so a REMOVED member — or a row whose membership is gone
-        # entirely — yields None here. Holding the row is NOT enough on its
-        # own: `remove_member` does not revoke the member's api_keys and key
-        # auth performs no membership check, so without this clause a removed
-        # member could still re-enable (or replace) the session credential
-        # they were left with, and authenticate with it. Admission therefore
-        # requires an active membership AND the holder predicate; every other
-        # case falls to the byte-identical POLICY A 403 below.
+    elif authorize(principal, own_permission, target=row):
+        # Active membership + holder check both live inside authorize().
         admitted = "own"
     else:
         raise HTTPException(status_code=403,
@@ -45341,56 +45588,39 @@ def _raise_503_if_cp_outage(exc: BaseException) -> None:
         raise _control_plane_unavailable() from None
 
 
-async def _require_owner_admin_if_session(org: dict) -> None:
-    """#2297/#2380 POLICY A gate helper: owner/admin role gate that fires
+async def _require_owner_admin_if_session(
+    org: dict,
+    *,
+    permission: Permission = Permission.TEAM_SETTINGS,
+) -> None:
+    """#2297/#2380/#8692 POLICY A gate helper: permission gate that fires
     ONLY when the org dict was resolved from a SESSION JWT (it carries
     session_user_id — attached solely on the JWT branch of
-    get_current_org_session). Key-auth org dicts (and dependency-override
-    dicts that emulate key-auth) carry no session_user_id → pass-through
-    UNCHANGED (their class gates govern: C2 deleg + D13 caller-class for
-    mint, keys:manage for revoke). An override dict that DOES carry
-    session_user_id (the test seam's emulated session — ~15+ suites inject
-    dict(TEST_ORG, session_user_id=...)) is role-gated exactly like a real
-    session face.
-
-    Predicate is the EXISTING invariant (session_user_id presence — read
-    through the named _SESSION_USER_ID_KEY constant), deliberately NOT a new
-    marker: the override seam returns override dicts unchanged, so a marker-
-    required predicate would silently stop gating the seam and the whole
-    member matrix would go ungated while tests stayed green.
-
-    Role checked on the RESOLVED org (org["org_id"] — the ?org_id= pin's
-    membership-checked org for multi-membership callers, #2230/#2248).
+    get_current_org_session). Key-auth org dicts carry no session_user_id and
+    pass through unchanged to their key-scope gates.
     """
     session_user_id = org.get(_SESSION_USER_ID_KEY)
     if session_user_id is not None:
-        await _require_owner_admin(session_user_id, org["org_id"])
+        await _require_owner_admin(
+            session_user_id, org["org_id"], permission=permission)
 
 
-async def _require_owner(user_id: str, org_id: str, *,
-                         allow_removed: str | None = None) -> dict:
+async def _require_owner(
+    user_id: str,
+    org_id: str,
+    *,
+    allow_removed: str | None = None,
+    permission: Permission = Permission.ORG_DELETE,
+) -> dict:
     """Return the membership if the user is the OWNER in the org, else 403.
 
-    Strict-owner RBAC for export/deletion (#302) — mirrors
-    _require_owner_admin but requires role == 'owner' exactly: admins can
-    manage members, but only the owner can export the graph or schedule
-    org deletion (issue spec: "Org deletion: Owner-only").
-
-    allow_removed: when set (the org's deleted_at), a REMOVED owner
-    membership also passes — the delete cascade removes the owner's own
-    membership, so the idempotent replay must still authenticate them.
-    Owners can never be removed/demoted by any other path (remove_member /
-    change_member_role block owner), so removed+owner uniquely identifies
-    the cascade. AuthZ-first callers pass this only after reading
-    deleted_at, and non-owners get 403 regardless of org state (no
-    existence oracle).
-
-    #1853: a SUSPENDED org 403s here too (checked AFTER the owner authz —
-    no existence-oracle change), covering export / import / delete. The one
-    exception is the delete-cascade replay (allow_removed set): the org is
-    already access-killed, so the idempotent 200-already / 410 answer is
-    returned instead of a SUSPENDED 403 (no write or export occurs).
+    #8692: enforces strict owner-only permissions (``org.export``, ``org.import``,
+    ``org.delete``) through :func:`tortoise.team_permissions.authorize` and fails
+    closed if called with any non-owner-only permission. Preserves #302
+    ``allow_removed`` cascade replay and #1853 suspension ordering verbatim.
     """
+    if not is_owner_only_permission(permission):
+        raise HTTPException(status_code=403, detail="Requires owner role in team")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -45403,35 +45633,26 @@ async def _require_owner(user_id: str, org_id: str, *,
                 filters=[("user_id", "eq", user_id), ("org_id", "eq", org_id)],
             ),
             op="query")
-        if not rows or rows[0].get("role") != "owner":
+        role = rows[0].get("role") if rows else None
+        if not authorize(Principal(user_id=user_id, role=role), permission):
             raise HTTPException(status_code=403, detail="Requires owner role in team")
         status = rows[0].get("status")
         if status == "active" or (allow_removed and status == "removed"):
-            # #1853: suspension blocks NEW destructive writes, but the
-            # delete-cascade replay (allow_removed set) is the platform's
-            # own access-kill completing — keys already revoked, memberships
-            # removed, deleted_at stamped; no write/export occurs on the
-            # replay path (it returns the 200 already-scheduled / 410
-            # answer). Skipping the check there keeps the idempotent-delete
-            # contract intact for a suspended org that is delete-pending.
             if allow_removed is None:
                 _ensure_not_suspended(await _org_node(org_id))
             return {"org_id": org_id, "role": "owner"}
         raise HTTPException(status_code=403, detail="Requires owner role in team")
-    # #1853: anchor-backed registry read (see _require_owner_admin — a
-    # fresh SDK's GC can SHUTDOWN NOSAVE the shared embedded server and
-    # lose un-saved cascade writes, breaking the idempotent replay).
     sdk = _registry_anchor()
     rows = sdk._get_registry().query(
         "MATCH (m:Membership {user_id:$uid, org_id:$tid}) "
         "RETURN m.role, m.status",
         params={"uid": user_id, "tid": org_id},
     ).result_set
-    if not rows or rows[0][0] != "owner":
+    role = rows[0][0] if rows else None
+    if not authorize(Principal(user_id=user_id, role=role), permission):
         raise HTTPException(status_code=403, detail="Requires owner role in team")
     status = rows[0][1]
     if status == "active" or (allow_removed and status == "removed"):
-        # #1853: same gate as the Supabase branch — see above.
         if allow_removed is None:
             _ensure_not_suspended(await _org_node(org_id))
         return {"org_id": org_id, "role": "owner"}
@@ -45509,7 +45730,8 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
     )
     if is_supabase_enabled():
         try:
-            await _require_owner_admin(user["user_id"], org_id)
+            await _require_owner_admin(
+                user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
             org = await _cp_offload(
                 lambda: org_by_id(get_control_plane(), org_id), op="org_by_id")
             if org is None:
@@ -45522,8 +45744,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
             from tortoise.billing import effective_tier
             tier = effective_tier(org)
             if tier in ("free", "solo"):
-                raise HTTPException(status_code=402,
-                                    detail=with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"))
+                raise HTTPException(status_code=402, detail=tier_required_payload(
+                    with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"),
+                    feature="invites", current_tier=tier))
             # #1965: per-org lock around the capacity check + mint — two
             # concurrent invites must not both read active+pending < 2 and
             # both mint past max_users. Serialized per org_id; the count
@@ -45545,8 +45768,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                     pending = [i for i in _pending_rows
                                if not i.get("expires_at") or i["expires_at"] > now]
                     if len(active) + len(pending) >= 2:  # Builder max_users=2
-                        raise HTTPException(status_code=402,
-                                            detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                        raise HTTPException(status_code=402, detail=member_limit_payload(
+                            with_limit_contact("Member limit reached — upgrade to invite more"),
+                            used=len(active) + len(pending), limit=2))
                 inv = await _cp_offload(
                     lambda: invitation_mint(
                         get_control_plane(), org_id, email, role,
@@ -45568,7 +45792,7 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                     "token": inv["token"], "expires_at": inv["expires_at"],
                     "role": role}
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
             raise
         except Exception:
@@ -45578,7 +45802,8 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                                 detail="Invites unavailable (control plane error)")
 
     # ── selfhost / registry path (unchanged) ──
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     sdk = _make_sdk(namespace="registry")
     reg = sdk._get_registry()
     # #1965: per-org lock around the tier gate + capacity check + dup check
@@ -45605,8 +45830,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
         # active-only `_check_org_limit(limits, "users")` for Builder (cycle-2 P2:
         # active-only under-counted pending seats).
         if tier in ("free", "solo"):
-            raise HTTPException(status_code=402,
-                                detail=with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"))
+            raise HTTPException(status_code=402, detail=tier_required_payload(
+                with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"),
+                feature="invites", current_tier=tier))
         if tier == "pro":
             from datetime import datetime as _pdt
             active = reg.query(
@@ -45621,8 +45847,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                 params={"tid": org_id, "now": now},
             ).result_set[0][0]
             if active + pending >= 2:  # Builder max_users=2
-                raise HTTPException(status_code=402,
-                                    detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                raise HTTPException(status_code=402, detail=member_limit_payload(
+                    with_limit_contact("Member limit reached — upgrade to invite more"),
+                    used=active + pending, limit=2))
 
         # Invitation node via SDK (token returned once); roles admin/member allowed here
         import uuid as _uuid
@@ -45933,7 +46160,7 @@ async def accept_invite(body: dict, request: Request,
             _forget_invite_accept(request, token)
             return res
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
             raise
         except Exception:
@@ -46001,7 +46228,9 @@ async def accept_invite(body: dict, request: Request,
         if _org_tier == "free" and await _count_active_free_memberships(user["user_id"]) >= 1:
             raise HTTPException(
                 status_code=402,
-                detail=with_limit_contact("You already have a free team — this team requires a paid plan" " to join"))
+                detail=tier_required_payload(
+                    with_limit_contact("You already have a free team — this team requires a paid plan to join"),
+                    feature="team_join", current_tier=_org_tier))
 
     # #1965: per-org lock around the capacity pre-check + consume. The
     # capacity pre-check runs INSIDE the lock BEFORE the accepted_at write
@@ -46027,7 +46256,9 @@ async def accept_invite(body: dict, request: Request,
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
-                    detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                    detail=member_limit_payload(
+                        with_limit_contact("Member limit reached — upgrade to invite more"),
+                        used=_cap_active, limit=_cap_max))
 
         # Token single-use: CONDITIONAL claim — the SET's own matched-row
         # count is authoritative (P2-1 concurrency review, cross-lane half):
@@ -46500,7 +46731,9 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
         if _org_tier == "free" and await _count_active_free_memberships(user["user_id"]) >= 1:
             raise HTTPException(
                 status_code=402,
-                detail=with_limit_contact("You already have a free team — this team requires a paid plan" " to join"))
+                detail=tier_required_payload(
+                    with_limit_contact("You already have a free team — this team requires a paid plan to join"),
+                    feature="team_join", current_tier=_org_tier))
     async with _invite_org_lock(org_id):
         _cap_row = reg.query(
             "MATCH (t:Team {id:$id}) RETURN properties(t)",
@@ -46515,7 +46748,9 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
-                    detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                    detail=member_limit_payload(
+                        with_limit_contact("Member limit reached — upgrade to invite more"),
+                        used=_cap_active, limit=_cap_max))
         # Token single-use + OTP single-use: CONDITIONAL write (still-pending
         # guard) + the write's OWN matched-row count IS the authoritative
         # single-use claim — a concurrent accept (email-match invitee racing
@@ -46654,7 +46889,7 @@ async def _accept_mismatch_v2(body: dict, request: Request, user: dict,
                 raise HTTPException(status_code=403, detail={
                     "error_code": "invite_otp_invalid",
                     "message": msg}) from None
-            raise HTTPException(status_code=e.status, detail=msg)  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         await _arm_invitee_member_progress_off_loop(
             res["org_id"], user["user_id"])
         _forget_invite_accept(request, token)
@@ -46784,7 +47019,8 @@ async def resend_invite(invitation_id: str, org_id: str, request: Request,
     from tortoise.supabase_control import (
         invitation_resend as _sb_resend,
     )
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     await _check_invite_resend_rate_limit(request, invitation_id)
 
     if is_supabase_enabled():
@@ -46795,7 +47031,7 @@ async def resend_invite(invitation_id: str, org_id: str, request: Request,
                     actor_user_id=user["user_id"]),
                 op="invitation_resend")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         try:
             from tortoise.email_notify import send_invite_email
             send_invite_email(org_id, res["email"], res["role"],
@@ -46880,7 +47116,8 @@ async def expire_invite(invitation_id: str, org_id: str,
     from tortoise.supabase_control import (
         invitation_expire as _sb_expire,
     )
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     if is_supabase_enabled():
         try:
             return await _cp_offload(
@@ -46889,7 +47126,7 @@ async def expire_invite(invitation_id: str, org_id: str,
                     actor_user_id=user["user_id"]),
                 op="invitation_expire")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
     sdk = _make_sdk(namespace="registry")
     reg = sdk._get_registry()
     rows = reg.query(
@@ -46932,7 +47169,8 @@ async def list_invites(org_id: str, user: dict = Depends(get_current_user)):  # 
     )
     if is_supabase_enabled():
         try:
-            await _require_owner_admin(user["user_id"], org_id)
+            await _require_owner_admin(
+                user["user_id"], org_id, permission=Permission.MEMBERS_READ)
             return await _cp_offload(
                 lambda: pending_invitations(get_control_plane(), org_id),
                 op="pending_invitations")
@@ -46943,7 +47181,8 @@ async def list_invites(org_id: str, user: dict = Depends(get_current_user)):  # 
             # fallback to the registry.
             raise HTTPException(status_code=500,  # noqa: B904
                                 detail="Invites unavailable (control plane error)")
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_READ)
     sdk = _make_sdk(namespace="registry")
     # Registry accept sets accepted_at but LEAVES status='pending' — a
     # consumed invite must not appear as actionable (code-review P2,
@@ -47053,7 +47292,9 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
         if org_tier == "free" and await _count_active_free_memberships(user["user_id"]) >= 1:
             raise HTTPException(
                 status_code=402,
-                detail=with_limit_contact("You already have a free team — this team requires a paid plan" " to join"))
+                detail=tier_required_payload(
+                    with_limit_contact("You already have a free team — this team requires a paid plan to join"),
+                    feature="team_join", current_tier=org_tier))
 
     # #1965: same per-org lock + capacity pre-check as the TOKEN accept
     # branch — the max_users pre-check runs INSIDE the lock BEFORE the
@@ -47074,7 +47315,9 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
-                    detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                    detail=member_limit_payload(
+                        with_limit_contact("Member limit reached — upgrade to invite more"),
+                        used=_cap_active, limit=_cap_max))
         # Single-use: CONDITIONAL claim — the SET's own matched-row count is
         # authoritative (P2-1 cross-lane half, by-id twin): a concurrent v2
         # OTP-mismatch winner on the SAME invitation row (or a same-user
@@ -47143,7 +47386,7 @@ async def accept_invite_by_id(invitation_id: str,
                         user.get("email")),
                     op="invitation_accept_by_id")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         # #2003 (W7): arm the invitee's member slot (fail-soft).
         await _arm_invitee_member_progress_off_loop(
             res.get("org_id") or "", user["user_id"])
@@ -47176,7 +47419,7 @@ async def decline_invite(invitation_id: str,
                     get_control_plane(), invitation_id, email),
                 op="decline_invitation_by_email")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
     sdk = _make_sdk(namespace="registry")
     reg = sdk._get_registry()
     rows = reg.query(
@@ -47234,13 +47477,14 @@ async def rescind_invite(invitation_id: str, org_id: str,
             # 403, not the SUSPENDED detail — no state oracle, matching the
             # registry branch below). invitation_rescind re-checks RBAC
             # internally (harmless duplicate).
-            await _require_owner_admin(user["user_id"], org_id)
+            await _require_owner_admin(
+                user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
             return await _cp_offload(
                 lambda: invitation_rescind(
                     get_control_plane(), invitation_id, org_id, user["user_id"]),
                 op="invitation_rescind")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
             raise
         except Exception:
@@ -47248,7 +47492,8 @@ async def rescind_invite(invitation_id: str, org_id: str,
             # fallback to the registry.
             raise HTTPException(status_code=500,  # noqa: B904
                                 detail="Invites unavailable (control plane error)")
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     sdk = _make_sdk(namespace="registry")
     inv = sdk._invitation_get_by_id(invitation_id)
     if inv is None or inv.get("org_id") != org_id:
@@ -47272,7 +47517,8 @@ async def list_members(org_id: str, user: dict = Depends(get_current_user)):  # 
     via the seam (active + invited; identity rows surface their anon anchor
     as user_id so the members API can round-trip against agents). The
     registry path stays for selfhost."""
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_READ)
     from tortoise.supabase_control import (
         _same_uuid,
         get_control_plane,
@@ -47312,7 +47558,8 @@ async def remove_member(org_id: str, user_id: str, user: dict = Depends(get_curr
     org_memberships status='removed' via the seam (matched by user_id OR
     identity so anon-agent members are removable like registry-mode rows).
     The registry path stays for selfhost."""
-    membership = await _require_owner_admin(user["user_id"], org_id)  # noqa: F841
+    membership = await _require_owner_admin(  # noqa: F841
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -47379,7 +47626,8 @@ async def change_member_role(org_id: str, user_id: str, body: dict, user: dict =
     #765 (plan Task 8 writer inventory): Supabase mode PATCHes
     org_memberships role via the seam (user_id OR identity match). The
     registry path stays for selfhost."""
-    await _require_owner_admin(user["user_id"], org_id)
+    await _require_owner_admin(
+        user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
     new_role = (body or {}).get("role")
     if new_role not in ("admin", "member"):
         raise HTTPException(status_code=422, detail="role must be 'admin' or 'member'")
@@ -48234,7 +48482,17 @@ def _export_failure(exc: BaseException, *, what: str) -> HTTPException:
     return HTTPException(status_code=500, detail="Export failed")
 
 
-@app.get("/v1/organizations/{org_id}/export")
+def _export_snapshot_read_timeout() -> float:
+    """Cold attach plus full scans and serialization on the bulk export lane."""
+    from tortoise.projection import _server_query_timeout_ms
+
+    # The snapshot can scan nodes and edges separately. Cover both configured
+    # FalkorDB deadlines, with a separate allowance for record export and encoding.
+    query_seconds = (_server_query_timeout_ms() or 0) / 1000
+    return graph_offload_timeout_s() + 2 * query_seconds + 120.0
+
+
+@app.get("/v1/organizations/{org_id}/export", dependencies=[Depends(_bounded_read_admission)])
 @_deferred_sensitive_op("export")
 async def export_org(
     org_id: str,
@@ -48257,7 +48515,9 @@ async def export_org(
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    await _require_owner(
+        user["user_id"], org_id, allow_removed=deleted_at,
+        permission=Permission.ORG_EXPORT)
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -48280,18 +48540,19 @@ async def export_org(
         # `HTTPException` (409 locator refusal, 404/410 above) still wins, and a
         # genuine control-plane/read fault becomes the classified 500 below.
         try:
-            record_graph_id = await asyncio.to_thread(
-                _resolve_default_record_graph_id_sync, org_id
-            )
-            payload_bytes, stats = await asyncio.to_thread(
-                _export_portable_payload_sync,
-                live,
-                org_id=org_id,
-                record_graph_id=record_graph_id,
-                fmt=format,
-                live_only=live_only,
-                exclude_episodic=exclude_episodic,
-            )
+            record_graph_id = await _read_offload(
+                functools.partial(_resolve_default_record_graph_id_sync, org_id),
+                op="export_org.record_graph")
+            payload_bytes, stats = await _read_offload(
+                functools.partial(
+                    _export_portable_payload_sync, live,
+                    org_id=org_id,
+                    record_graph_id=record_graph_id,
+                    fmt=format,
+                    live_only=live_only,
+                    exclude_episodic=exclude_episodic),
+                op="export_org.portable", timeout=_export_snapshot_read_timeout(),
+                pool="export-read")
         except HTTPException:
             raise
         except Exception as exc:
@@ -48333,15 +48594,16 @@ async def export_org(
 
         record_graph_id: str | None = None
         if _event_record.reads_from_record():
-            record_graph_id = await asyncio.to_thread(
-                _resolve_default_record_graph_id_sync, org_id
-            )
+            record_graph_id = await _read_offload(
+                functools.partial(_resolve_default_record_graph_id_sync, org_id),
+                op="export_org.record_graph")
         snapshot_kwargs = (
             {"record_graph_id": record_graph_id} if record_graph_id else {}
         )
-        summary, points, entities, events, edges = await asyncio.to_thread(
-            _export_graph_snapshot, live, org_id, **snapshot_kwargs
-        )
+        summary, points, entities, events, edges = await _read_offload(
+            functools.partial(_export_graph_snapshot, live, org_id, **snapshot_kwargs),
+            op="export_org.snapshot", timeout=_export_snapshot_read_timeout(),
+            pool="export-read")
     except HTTPException:
         raise
     except Exception as exc:
@@ -48384,7 +48646,9 @@ async def export_org(
     from tortoise.pricing import tier_limits
     tier = effective_tier(org_node)
     plan = {"tier": tier, "limits": tier_limits(tier)}
-    members = await asyncio.to_thread(_org_members_sync, org_id)
+    members = await _read_offload(
+        functools.partial(_org_members_sync, org_id),
+        op="export_org.members", timeout=graph_offload_timeout_s())
     await _async_audit(
         request, org_id, "team_export",
         resource_type="team", resource_id=org_id,
@@ -48446,7 +48710,9 @@ async def export_graph(
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    await _require_owner(
+        user["user_id"], org_id, allow_removed=deleted_at,
+        permission=Permission.ORG_EXPORT)
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -49563,7 +49829,9 @@ async def import_org(org_id: str, request: Request,
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    await _require_owner(
+        user["user_id"], org_id, allow_removed=deleted_at,
+        permission=Permission.ORG_IMPORT)
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -50058,7 +50326,9 @@ async def delete_org(org_id: str, request: Request,
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(user["user_id"], org_id, allow_removed=deleted_at)
+    await _require_owner(
+        user["user_id"], org_id, allow_removed=deleted_at,
+        permission=Permission.ORG_DELETE)
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
 
@@ -53123,7 +53393,13 @@ async def _resolve_replace_target(org_id: str, key_id: str,
         raise
     if row is None:
         raise HTTPException(status_code=404, detail="API key not found")
-    if row.get("org_id") != org_id or _session_key_holder(row) != user_id:
+    if (row.get("org_id") != org_id
+            or row.get("created_via") != _SESSION_KEY_CREATED_VIA
+            or not authorize(
+                Principal(user_id=user_id, role=Role.MEMBER.value),
+                Permission.KEYS_ROTATE_OWN,
+                target=row,
+            )):
         raise HTTPException(status_code=403, detail="Not your API key")
     if row.get("revoked_at") is not None \
             or _key_row_is_expired(row, datetime.now(UTC).isoformat()):
@@ -53327,7 +53603,13 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
     # awaits). Role is checked on the RESOLVED tid (body org_id when
     # multi-membership, else memberships[0]) — never memberships[0] blindly.
     if purpose == "recovery":
-        await _require_owner_admin(user_id, tid)
+        await _require_owner_admin(
+            user_id, tid, permission=Permission.KEYS_RECOVER_ANY)
+    elif not authorize(
+        Principal(user_id=user_id, role=membership[0][0]),
+        Permission.KEYS_MINT_OWN,
+    ):
+        raise HTTPException(status_code=403, detail="No membership in team")
 
     api_key = f"tt_{_uuid.uuid4().hex}"
     key_hash = _hash(api_key)
@@ -53571,9 +53853,12 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
 
         reg.query(
             "CREATE (k:APIKey {id:$id, org_id:$tid, key_hash:$kh, key_prefix:$kp, "
-            "created_by:$cb, created_at:$now, revoked_at:null, expires_at:$exp, created_via:$cv})",
+            "created_by:$cb, owner_user_id:$ouid, created_at:$now, revoked_at:null, "
+            "expires_at:$exp, created_via:$cv})",
             params={"id": kid, "tid": tid, "kh": key_hash, "kp": api_key[:10],
-                    "cb": user_id, "now": now, "exp": expires_at, "cv": created_via},
+                    "cb": user_id,
+                    "ouid": user_id if created_via == _SESSION_KEY_CREATED_VIA else None,
+                    "now": now, "exp": expires_at, "cv": created_via},
         )
     await _async_audit(request, tid, "api_key_mint", resource_type="api_key", resource_id=kid)
     # #2446: the destructive leg runs AFTER the mint lock — its claim is a
@@ -53699,7 +53984,13 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
     # member-open. Role checked on the RESOLVED tid (body org_id when
     # multi-membership, else memberships[0]).
     if purpose == "recovery":
-        await _require_owner_admin(user_id, tid)
+        await _require_owner_admin(
+            user_id, tid, permission=Permission.KEYS_RECOVER_ANY)
+    elif not authorize(
+        Principal(user_id=user_id, role=_is_member.get("role")),
+        Permission.KEYS_MINT_OWN,
+    ):
+        raise HTTPException(status_code=403, detail="No membership in team")
 
     api_key = f"tt_{_uuid.uuid4().hex}"
     kid = _short_id()
@@ -53885,7 +54176,7 @@ def _emit_context_injection_telemetry(
             "injection telemetry emit failed", exc_info=True)
 
 
-@app.get("/v1/context")
+@app.get("/v1/context", dependencies=[Depends(_bounded_read_admission)])
 async def session_context(
     intent: Literal["auto", "manual"] = Query("auto"),
     session_id: str | None = Query(None, max_length=256),
@@ -53919,11 +54210,14 @@ async def session_context(
     # session-start hook reads (a local/embedded hook calls
     # `TortoiseSDK.session_context()` directly — `tortoise/__main__.py:3013`), so
     # that stall was on the hot path. Construction rides
-    # `_data_sdk_offloaded` (the #3773 twin); the read rides the house
-    # `asyncio.to_thread` pattern, so the error mapping below is unchanged.
+    # `_data_sdk_offloaded` (the #3773 twin); the digest runs on the bounded read lane.
     sdk = await _data_sdk_offloaded(org)
     try:
-        result = await asyncio.to_thread(sdk._session_context)
+        result = await _read_offload(
+            sdk._session_context,
+            op="session_context.digest", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         _emit_context_injection_telemetry(
             org, surface="session_digest",
@@ -54024,7 +54318,7 @@ async def create_context_subscription(
         ) from e
 
 
-@app.get("/v1/context/subscriptions")
+@app.get("/v1/context/subscriptions", dependencies=[Depends(_bounded_read_admission)])
 async def list_context_subscriptions(
     org: dict = Depends(get_current_org_gated),  # noqa: B008
 ):
@@ -54033,8 +54327,9 @@ async def list_context_subscriptions(
     from tortoise import webhook_delivery as _webhook_delivery
 
     sdk = await _data_sdk_offloaded(org)
-    subs = await asyncio.to_thread(
-        lambda: _webhook_delivery.list_subscriptions(sdk._get_proj()))
+    subs = await _read_offload(
+        lambda: _webhook_delivery.list_subscriptions(sdk._get_proj()),
+        op="list_context_subscriptions.list", timeout=graph_offload_timeout_s())
     return {"subscriptions": subs}
 
 
@@ -54060,7 +54355,7 @@ async def delete_context_subscription(
     return {"deleted": True, "sub_id": sub_id}
 
 
-@app.get("/v1/context/subscriptions/{sub_id}/deliveries")
+@app.get("/v1/context/subscriptions/{sub_id}/deliveries", dependencies=[Depends(_bounded_read_admission)])
 async def list_context_deliveries(
     sub_id: str,
     limit: int = Query(50, ge=1, le=200),
@@ -54085,7 +54380,9 @@ async def list_context_deliveries(
         return {"missing": False,
                 "deliveries": _webhook_delivery.read_receipts(proj, sub_id, limit)}
 
-    result = await asyncio.to_thread(_read)
+    result = await _read_offload(
+        _read,
+        op="list_context_deliveries.receipts", timeout=graph_offload_timeout_s())
     if result["missing"]:
         raise HTTPException(status_code=404, detail="unknown subscription")
     return {"deliveries": result["deliveries"]}
@@ -54272,7 +54569,7 @@ async def volunteer_context(
     return _finish_context(result)
 
 
-@app.get("/v1/issue-insight")
+@app.get("/v1/issue-insight", dependencies=[Depends(_bounded_read_admission)])
 async def issue_insight(title: str, body: str | None = None,
                         repo: str | None = None, limit: int = Query(2, ge=1, le=20),
                         org: dict = Depends(get_current_org_gated)):  # noqa: B008
@@ -54288,13 +54585,16 @@ async def issue_insight(title: str, body: str | None = None,
     # `issue_insight()` read (a semantic + graph pass) were both on the loop.
     sdk = await _data_sdk_offloaded(org)
     try:
-        return await asyncio.to_thread(
-            sdk._issue_insight, title=title, body=body, repo=repo, limit=limit)
+        return await _read_offload(
+            functools.partial(sdk._issue_insight, title=title, body=body, repo=repo, limit=limit),
+            op="issue_insight.insight", timeout=graph_offload_timeout_s())
     except _QueryOmitted:
         # #16154: consume the private omission only inside the already
         # finally-refused REST exchange; end this abandoned branch normally
         # before the broad error arm could log a false failure.
         return None
+    except HTTPException:
+        raise
     except Exception:
         logging.getLogger("tortoise.api").exception("issue_insight failed")
         raise HTTPException(status_code=500, detail="Insight unavailable")  # noqa: B904
@@ -54349,6 +54649,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_receipt_openclaw": None,
     "session_capture_receipt_hermes": None,
     "session_capture_receipt_antigravity": None,
+    "session_capture_receipt_devin": None,
     "session_capture_last_error_claude": None,
     "session_capture_last_error_claude-desktop": None,
     "session_capture_last_error_claude-web": None,
@@ -54358,6 +54659,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "session_capture_last_error_openclaw": None,
     "session_capture_last_error_hermes": None,
     "session_capture_last_error_antigravity": None,
+    "session_capture_last_error_devin": None,
     "install_probe_claude": None,          # Task 14: harness + timestamp, no content
     "install_probe_codex": None,
     "install_probe_cursor": None,
@@ -54365,6 +54667,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "install_probe_openclaw": None,
     "install_probe_hermes": None,
     "install_probe_antigravity": None,
+    "install_probe_devin": None,
     "record_off_claude": None,             # #14958 / #15764: local record-off timestamp
     "record_off_codex": None,
     "record_off_cursor": None,
@@ -54372,6 +54675,7 @@ _ONBOARDING_DEFAULT_STATE = {
     "record_off_openclaw": None,
     "record_off_hermes": None,
     "record_off_antigravity": None,
+    "record_off_devin": None,
     # #16076 (Slice 2a): server-owned scope-aware probe map. NOT prefixed
     # install_probe_ (see DEFAULT_ONBOARDING_STATE) so the install_probe_<h>
     # harness derivation stays intact.
@@ -56469,6 +56773,11 @@ class OnboardingStatePatchRequest(BaseModel):
     session_capture_receipt_antigravity: str | None = None
     session_capture_last_error_antigravity: str | None = None
     install_probe_antigravity: str | None = None
+    # #2124: the Devin CLI seam — the same four fields the other vocabulary
+    # members carry, so the derived server-owned keys have PATCH fields.
+    session_capture_receipt_devin: str | None = None
+    session_capture_last_error_devin: str | None = None
+    install_probe_devin: str | None = None
     record_off_claude: str | None = None
     record_off_codex: str | None = None
     record_off_cursor: str | None = None
@@ -56476,6 +56785,7 @@ class OnboardingStatePatchRequest(BaseModel):
     record_off_openclaw: str | None = None
     record_off_hermes: str | None = None
     record_off_antigravity: str | None = None
+    record_off_devin: str | None = None
     # #16076 (Slice 2a): server-owned scope-aware probe map — registered so
     # the key round-trips through the PATCH surface (its 403 refusal is
     # exercised by test_capture_verification_keys_not_client_writable).
@@ -56737,18 +57047,12 @@ async def patch_onboarding_state(body: OnboardingStatePatchRequest,
         _reject_minted_delegated_key(org, "auto_inject")
         _check_dashboard_key_login(org, request)
         _ensure_not_suspended(org)
-        if org.get("key_id"):
-            scopes = org.get("scopes") or []
-            if "team:manage" not in scopes and not org.get("legacy_full_access"):
-                raise HTTPException(
-                    status_code=403, detail="Missing team:manage scope")
-        else:
-            membership = await _membership_org(
-                org.get("session_user_id") or "", org["org_id"])
-            if membership is None or membership.get("role") not in ("owner", "admin"):
-                raise HTTPException(
-                    status_code=403,
-                    detail="Requires owner or admin role in team")
+        await _require_key_scope_or_session_permission(
+            org, org["org_id"],
+            permission=Permission.TEAM_SETTINGS,
+            key_scope=Permission.TEAM_MANAGE,
+            missing_scope_detail="Missing team:manage scope",
+        )
         auto_inject_val = bool(body.auto_inject)
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
     # Never write auto_inject into onboarding_state JSONB — it lives solely on
@@ -60189,8 +60493,10 @@ async def _renew_oauth_org_and_connector(
         oauth_org_and_connector_renew as _sb_oauth_renew,
     )
 
-    credential_enc = encrypt_token(_json.dumps(
-        {"access_token": access_token, "token_type": "bearer"}))
+    credential_enc = encrypt_token(
+        _json.dumps({"access_token": access_token, "token_type": "bearer"}),
+        org_id=org_id, table="connectors", column="credential_enc",
+    )
     cp = get_control_plane()
 
     def _run() -> dict:
@@ -60302,8 +60608,11 @@ async def github_callback(code: str | None = None, state: str | None = None,
     # overwrites the previous encrypted token in place (see
     # store_github_credentials docstring).
     from tortoise.crypto import encrypt_token
-    encrypted = encrypt_token(access_token)
     org_id = st["org_id"]
+    encrypted = encrypt_token(
+        access_token, org_id=org_id, table="organizations",
+        column="github_token_enc",
+    )
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -60430,9 +60739,12 @@ async def github_disconnect(org: dict = Depends(get_current_org_session_ungated)
     revoked = False
     revoke_reason = "not_connected"
     if encrypted:
-        from tortoise.crypto import decrypt_token
+        from tortoise.crypto import decrypt_token_for
         try:
-            token = decrypt_token(encrypted)
+            token = decrypt_token_for(
+                encrypted, org_id=org_id, table="organizations",
+                column="github_token_enc",
+            )
         except ValueError:
             # A stored-but-undecryptable ciphertext gives us nothing to send
             # GitHub — the plaintext token may still be live there, so this
@@ -60469,9 +60781,12 @@ async def _heal_github_org(org_id: str, encrypted: str,
     """
     if org and org != org_id:
         return org
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         return org
     from tortoise.indexer.github_indexer import GitHubIndexer
@@ -60759,13 +61074,15 @@ def _connector_visible_to_caller(org: dict, row: dict) -> bool:
     elif row_scope != "org:default":
         caller_scope = org.get("admission_scope")
         caller_role = org.get("membership_role") or org.get("role")
+        _can_manage_team = authorize(
+            Principal(role=caller_role), Permission.TEAM_SETTINGS)
         if isinstance(caller_scope, str) and caller_scope:
-            if caller_scope != row_scope and caller_role not in ("owner", "admin"):
+            if caller_scope != row_scope and not _can_manage_team:
                 return False
         elif org.get(_SESSION_USER_ID_KEY) is not None or org.get("auth_lane") == "session":
-            if caller_role not in ("owner", "admin"):
+            if not _can_manage_team:
                 return False
-        elif caller_role not in (None, "owner", "admin"):
+        elif caller_role is not None and not _can_manage_team:
             return False
     return True
 
@@ -61331,7 +61648,8 @@ async def put_github_repo_routing(
     _reject_graph_bound_org_surface(org, surface)
     org_id = org["org_id"]
     if org.get("session_user_id"):
-        await _require_owner_admin_if_session(org)
+        await _require_owner_admin_if_session(
+            org, permission=Permission.TEAM_SETTINGS)
     else:
         scopes = org.get("scopes") or []
         _legacy_full = (
@@ -61340,7 +61658,12 @@ async def put_github_repo_routing(
                 and org.get("graph_id") is None
                 and org.get("read_scope_mode", "legacy") == "legacy"
                 and not (org.get("read_graph_ids") or [])))
-        if not _legacy_full and "team:manage" not in scopes:
+        principal = Principal(
+            key_id=str(org.get("key_id") or "key"),
+            scopes=frozenset(scopes),
+            legacy_full_access=_legacy_full,
+        )
+        if not authorize(principal, Permission.TEAM_MANAGE):
             raise HTTPException(status_code=403,
                                 detail="Missing team:manage scope")
         _ensure_not_suspended(await _org_node(org_id))
@@ -61417,9 +61740,12 @@ async def github_status(org: dict = Depends(get_current_org_session_ungated)):  
     if not encrypted:
         return {"connected": False, "org": None, "repos_count": None,
                 "github_repo_graph_map": _repo_graph_map}
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=_org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         return {"connected": False, "org": None, "repos_count": None,
                 "github_repo_graph_map": _repo_graph_map}
@@ -61468,9 +61794,12 @@ async def github_repos(org: dict = Depends(get_current_org_session_ungated)):  #
     encrypted, gh_org = await _github_credentials_off_loop(_org_id)
     if not encrypted:
         return {"connected": False, "org": None, "repos": []}
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=_org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         # decrypt failure = the stored token is unusable — a resolve-class
         # failure, not evidence of an empty org (the dashboard gates
@@ -61527,9 +61856,12 @@ async def github_branches(repo: str,
     if not encrypted:
         return {"connected": False, "org": None, "repo": repo,
                 "branches": [], "default_branch": None}
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=_org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         return {"connected": False, "org": None, "repo": repo,
                 "branches": [], "default_branch": None}
@@ -62375,9 +62707,12 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     if not encrypted:
         _job(status="failed", error="GitHub not connected")
         return
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         _job(status="failed", error="Token undecryptable")
         return
@@ -63762,9 +64097,12 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
     if not encrypted:
         _job(status="failed", error="GitHub not connected")
         return
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         _job(status="failed", error="Token undecryptable")
         return
@@ -64897,7 +65235,9 @@ def _require_backup_tier(org: dict) -> None:
     if not hourly_backups_enabled(tier):
         raise HTTPException(
             status_code=402,
-            detail=with_limit_contact("Backups are a Builder feature — upgrade to enable hourly backups"),
+            detail=tier_required_payload(
+                with_limit_contact("Backups are a Builder feature — upgrade to enable hourly backups"),
+                feature="hourly_backups", current_tier=tier),
         )
 
 
@@ -68371,10 +68711,19 @@ async def webhooks_stripe(request: Request):
             # so a black-holed socket would delay uvicorn's shutdown — and a
             # notify would park one of the six workers the /health probe uses
             # (#3060; #4468 tracks the same residual
-            # on the capture-cost lane). The telemetry pool is a
+            # on the capture-cost lane). The #3498 named pool this rides is a
             # process-lifetime DAEMON pool with a bounded backlog, so a wedged
             # notify is abandoned at the seam's wait bound instead of
             # delaying shutdown, and it can never occupy an auth slot.
+            #
+            # #3498/#4456/#5324: the pool is the notify's OWN. #4456 put it on
+            # the shared telemetry pool for the #2850/#3060 reasons above; #5324
+            # split it out because that pool also carries ``update_last_used``,
+            # ``analytics_event``, ``github_repos_count`` and
+            # ``data_source_demand_read`` — a generic telemetry stall could
+            # therefore REFUSE this one UNRECOVERABLE payload (see
+            # ``CONTROL_PLANE_BILLING_WORKER_NAME``). The dedicated pool means
+            # only the billing-notify lane can refuse a billing notify.
             #
             # #4456 P1: the wait bound must NOT cancel a QUEUED submission.
             # ``wait_for`` cancels the awaitable, ``asyncio.wrap_future``
@@ -68402,7 +68751,7 @@ async def webhooks_stripe(request: Request):
                     lambda: notify_billing_event(
                         notify_kind, {"org_id": org_id, "tier": tier},
                         {"subscription_status": etype}),
-                    op="billing_notify", best_effort=True,
+                    op="billing_notify", best_effort=True, pool="billing",
                     cancel_on_timeout=False)
                 if result is OFFLOAD_REFUSED:
                     with suppress(Exception):
@@ -70842,3 +71191,53 @@ app.include_router(_sense_making_router)
 from tortoise.website_seed_routes import router as _website_seed_router  # noqa: E402
 
 app.include_router(_website_seed_router)
+
+
+# ── #17449: uncertainty-aware marketing:talkingPoint portfolio read ───────────
+# End-of-module route so the module's existing line-number census above this
+# point is unchanged (see the end-of-module note in this file).
+@app.get("/v1/talking-points")
+async def list_talking_points(
+    since: str | None = None,
+    status: str | None = None,
+    tag: str | None = None,
+    graph_id: str | None = None,
+    org: dict = Depends(get_current_org_gated),  # noqa: B008
+):
+    """Read the marketing:talkingPoint strategy portfolio (`tortoise.talking_points.v1`).
+
+    Optional ``since`` is a strict ISO-8601 invalidation cursor; ``status`` and
+    ``tag`` filter the portfolio. ``graph_id`` (when supplied) must match the
+    graph the SDK actually opened. Invalid cursors/filters return 400 and a
+    mismatched ``graph_id`` returns 403.
+    """
+    from tortoise.talking_points import (
+        InvalidISO8601Error,
+        TalkingPointContractError,
+        TalkingPointScopeError,
+        poll_talking_points,
+    )
+
+    _require_scope(org, "graphs:read", "list_talking_points")
+    if graph_id is not None and not graph_id.strip():
+        raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
+    try:
+        sdk = await _data_sdk_offloaded(org, attach_projection=True)
+    except HTTPException:
+        raise
+    except _ProjectionOpenError as exc:
+        raise _graph_unavailable(exc) from exc
+    try:
+        return await _read_offload(
+            lambda: poll_talking_points(
+                sdk, since=since, status=status, tags=[tag] if tag else None,
+                graph_id=graph_id,
+            ),
+            op="list_talking_points",
+        )
+    except TalkingPointScopeError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (InvalidISO8601Error, TalkingPointContractError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        sdk.close()

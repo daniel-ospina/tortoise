@@ -2115,6 +2115,10 @@ surfaces:
   # when nothing else matched — so a PR that reintroduced the bug in that file
   # alone would otherwise never run the guard.
   - test_boot_regressions.py
+  # #17514: transport-TLS fail-closed gate pins `_connect_record` /
+  # `hosted_api` audit-adjacent record seams; dual-registered with `core` so a
+  # `__main__.py`-only diff also runs it.
+  - test_transport_tls_fail_closed.py
   # #13674: the `api` arm of the quad registration (its `core` row states the
   # whole reason). The subject this row is load-bearing for is
   # `tortoise/hosted_api.py` — an EXACT `api` SOURCE_PATTERN, and a named-surface
@@ -2385,6 +2389,12 @@ surfaces:
   # monkeypatches — tortoise/monitoring.py (the offload pool) and the
   # tortoise/notify.py notifier — which fall through to `core`.
   - test_notify_offloop_4456.py
+  # #5324: the billing notify's OWN control-plane pool (the one UNRECOVERABLE
+  # payload must not share capacity with generic best-effort telemetry). Same
+  # dual registration as the guard above and for the same reason: the files it
+  # guards are tortoise/hosted_api.py (which selects `api`) and
+  # tortoise/monitoring.py (the pool registry), which falls through to `core`.
+  - test_billing_notify_pool_5324.py
   - test_delivery_tenancy.py  # C6 #2115: delivery-shape tenancy + session_recording per-graph override
   - test_metering_period_window.py
   - test_metering_window_admission.py  # #3981: the seven swallow sites report the dropped increment (caller-level; the coverage is the proof)
@@ -3317,6 +3327,10 @@ surfaces:
   # fallback in select(), so without this arm the whole authorization contract
   # would run on no change that can break it.
   - test_own_key_selfservice_2446.py
+  # #8692 (phase 3 of #2427): flat permission vocabulary, role bundles,
+  # authorize() seam, api_keys.owner_user_id holder column, and AST
+  # surface-permission enforcement across hosted_api.py.
+  - test_8692_permission_vocabulary.py
   - test_mcp_client.py
   # #10605: the stdio↔HTTP bridge's guards (per-request credential resolution,
   # the named MCP-KEY-EMPTY refusal, session propagation). Registered here
@@ -4485,6 +4499,9 @@ surfaces:
   - test_fix_python_runpath.py
   - test_grok_plugin_bundle.py
   - test_key_permissions.py
+  # #8692: dual-registered with `api` so changes in `tortoise/team_permissions.py`
+  # (which selects `core`) also run the permission vocabulary & AST contract.
+  - test_8692_permission_vocabulary.py
   - test_longmem_decision_judge.py
   - test_memory_injection_feedback_17224.py
   - test_memory_injection_v2.py
@@ -6534,6 +6551,12 @@ surfaces:
   # (the #1349/#2938 silent-drop class). Registered in `core` rather than a
   # narrower surface on purpose: there is no source path for "the schedule".
   - test_prod_csp_monitor.py
+  # #4377: the external integration monitors (`.github/workflows/external-monitors.yml`
+  # + `.github/scripts/external-monitors.py`) are only observable on a schedule, so
+  # the subject under test is the WORKFLOW wiring plus the stdlib probe script.
+  # Both select `core`: a `.github`-only diff falls through to the full matrix, and
+  # a `tests/`-only diff to this file needs this row (the #4762 registration shape).
+  - test_external_monitors.py
   # #7856: half this file's subject is the `goalState` declaration in
   # `tortoise/projection/entities.py` (`_POINT_DECLARED_PROPS` — it suppresses
   # the replay passthrough's false drift warning). An `entities.py`-only change
@@ -7498,6 +7521,15 @@ surfaces:
   - test_5361_inverted_window_read_path.py
   - test_ask_eval_only.py
   - test_backfill_ghost_members_guard.py
+  # #5233: DUAL-REGISTERED with `api`. The `api` entry alone left this guard
+  # asleep exactly when the file it guards moved: `graph-scripts/` is a fallback
+  # tree, so a `graph-scripts/clear_max_sessions_4010.py`-only diff selects
+  # `core` and NOT `api` — verified with
+  # `tools/ci_selection.py --changed-files graph-scripts/clear_max_sessions_4010.py`
+  # (surfaces ['core'], file ABSENT from the run set). The #5233 guard ORDERING
+  # pin lives in this file, so without the `core` arm the fix would ship with
+  # its own regression guard unselected (#1349/#2938/#3154 class).
+  - test_issue_4010_sessions_unlimited.py
   - test_backup_ledger_5062.py
   # #4282: dual-registered with `api` because `api` is keyed on SOURCE PATTERNS, and
   # the files this guard protects are not api-owned: `tools/bridge_table.py`, the
@@ -10135,6 +10167,7 @@ surfaces:
   # file from here.
   - test_14407_alert_delivery.py
   - test_notify_offloop_4456.py  # #4456: billing notify off-loop + never-raise in webhooks_stripe (dual: api)
+  - test_billing_notify_pool_5324.py  # #5324: billing notify's own control-plane pool (dual: api)
   - test_object_registered_journal.py   # #2194 ObjectRegistered journaling (docker lane)
   # #3301: the four search legs must apply the canonical OBJECT vocabulary —
   # per-leg returned-set tests (docker lane).
@@ -12397,6 +12430,9 @@ surfaces:
   # the armed leg is `test-record-postgres` in python-ci.yml, which owns the
   # DSN and psycopg2 this test skips without.
   - test_17218_record_document_version_22p02.py
+  # #17514: hermetic record/backup/entrypoint transport-TLS gate matrix
+  # (core fallback; dual-registered with `api` for the `__main__.py` seam).
+  - test_transport_tls_fail_closed.py
   ep:
   # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
   # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
@@ -15608,6 +15644,7 @@ durations:
   test_15138_filing_quality.py: 2.0  # new in #15138 (the filing-quality measurement), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_15138_retirement_gates.py: 2.0  # new in #15138 (the retirement gates), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14342_capture_intake_door.py: 2.0  # new in #14342 (the intake door), flat DEFAULT_FAST_WEIGHT until a sweep measures it
+  test_transport_tls_fail_closed.py: 2.0  # new in #17514, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_record_restore_production_guard.py: 2.0  # new in #16802, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it. Dual-registered `api` + `core`, so the row must EXIST ("a default is not a reading").
   test_capture_intake.py: 2.0  # new in #14342 (the queue), flat DEFAULT_FAST_WEIGHT until a sweep measures it
   test_14718_doc_parser_and_bulk_ingest.py: 3.1  # new in #14718. Hermetic: the documents are assembled in memory by `tools/measure_doc_corpus.py` (no fixture blobs, no network), and the graph is a per-test embedded FalkorDBLite. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
@@ -16680,6 +16717,7 @@ durations:
   test_ingest_event_endpoint.py: 23.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 19.2
   test_session_key_recovery_gate.py: 1.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.4
   test_own_key_selfservice_2446.py: 1.8  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.3
+  test_8692_permission_vocabulary.py: 1.5  # #8692 permission vocabulary + AST surface contract
   test_topic_summarization.py: 3.5  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.0
   test_aggregative_facet_coverage.py: 7.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 3.2
   test_de2e5_instantiates_ranking.py: 3.3  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.6
@@ -16816,7 +16854,7 @@ durations:
   test_s2_decision_record_5087.py: 0.2  # Shape: file reads of `docs/architecture/S2-DECISION-SEAM.md` splitlines + regex, plus payload-building cases that measure the §7 construction through a stub transport (#10117) — `test_the_pre_framing_baseline_is_a_measurement_and_a_superseded_row_is_marked` pins the clause-REMOVED baseline the framing's cost percentage is derived from (PR #10302 review round 5 P2: two different figures were both published as "the pre-framing request"), and `test_section_7_s_reproduction_figures_re_derive_from_the_measured_pair` re-derives the §7 reproduction percentages and the per-call dollar delta from the measured pair (round 8 P2+P3: a single `0.15%` was false for the classify cell and `~$0.00008` came from the superseded `$0.00039` row). ⛔ This row cites cases by NAME — never by row ordinal, and never with a case count: an earlier revision of it said "the ninth"/"the tenth" and "10 cases at this head", and both went one case stale inside PR #10302 itself (`S2-DECISION-SEAM.md` §8 states the rule this note follows). It builds the two requests twice more (framed and clause-removed) and compares them by serialized BYTES, which is why it stays at the same weight — 2.0 covers a DB-free, graph-free, NETWORK-FREE file (stub transports; no model, no graph); ⚠️ the §7 `tok` cells are a RECORDED `cl100k_base` proxy (`_S7_TOKEN_CELLS`), NOT re-derived here (PR #10302 review round 6, P1 + P2): `tiktoken` is declared in the `dev` group AND, since #14277, in the `test` extra those CI legs install — availability is NOT what protects the cells — and `get_encoding` fetches ~1.6 MB (1,681,126 B, measured 2026-11-22) of BPE ranks from `openaipublic.blob.core.windows.net` at construction on a cold cache, over `requests` rather than `httpx`, so the hermetic guard could not even see the egress — an earlier revision of this row disclosed that fetch and chose "red rather than skip", which was the wrong trade for a deterministic leg: the bytes are exact and hermetic and they are the tripwire a payload change hits first, while the §7 table's `tok` cell is asserted EQUAL to the recorded cell and its `$` cell is re-derived from it at `4.2e-8 $/token` over the row's own item count (PR #10302 review round 7, P2: before that equality the table's token column was pinned by nothing — a token-only edit to `| 50,004 B | 11,223 |` shipped green, because the pair matcher requires the `B ≈ tok` form a table row does not have); no DB/graph/model and no network; local `--durations=0` on this host is ~0.05 s of test body, and the 12.5 s wall reading is the once-per-leg conftest/DB setup the #3400 method attributes to no file — so the local number is deliberately NOT substituted. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_extractor_v4_doc_citations.py: 0.1  # #8498 review P2: one row + two module assertions; same no-DB shape as the step-list guard
   test_extractor_v4_s4_stage_claims.py: 7.2  # #8500: `ast` walks over two source files + doc-text scans, plus THREE in-process behavioural tests (`vet_gate.check_batch`/`apply_vet`, `kind_classifier`/`_apply_classify_kinds`) and a row-scoped read of §4.0; no DB. Measured 2026-10-18 with `--durations=0`: 3.96–6.97 s of call time over three runs (one `ast.parse` of the 9.5k-line `extractor_v2.py` is 0.44 s and the mutation fixtures reparse it), so the previous `0.1` under-declared ~50x (#8955 review, UNVERIFIED item) — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 5.0
-  test_selection_step.py: 4.7  # #11002: 37 cases (`grep -c '^def test_'` -> 37; pytest collects 42 — one case is `parametrize`d over 6, so the def-count and the collected count differ by design; 27 -> 30 when the #11517 rebase review added the three record-accuracy cases, and -> 31 when the fresh review's `coverage_suspect is None` case landed — `_arm_metrics`' population and applied-removal legs, and the phantom-discard arm, and -> 33 when the retry-audit review's two first-arm cases landed: arm A's discard line survives the retry EXACTLY ONCE, and its per-item verdicts ride `stats["renarrate"]["decisions"]`, and -> 34 when the narrative/union-binding case landed — `_renarrate_pick` unions the ITEMS but takes ONE arm's NARRATIVE, asserted in both directions, and -> 37 when #11569's three fail-open retry cases landed (the retry's tail raises after the re-bind; arm B's vet warnings do not survive a failed retry; a raise in the emphasis lookup still fails open) (#11517 review; the count is a `grep` of the file, so it moves with every case added)) over a scripted model — `extract_session_v2` with `sdk=None` runs S1/S2/S2.2/S3/S4/S5 in-process against fixed JSON, so NO network, NO DB and NO graph; whole-file wall time measured locally at ~3.6 s (conftest/session setup included) on the box that authored it; The row must EXIST because the `core` registration puts one more file in `fast_pool()` and `--integrity`'s duration-coverage floor is measured against that pool. `tools/ci_timing.py --refresh-durations` replaces it from junit once a sweep includes it — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 6.3
+  test_selection_step.py: 4.7  # #11002: 39 cases (`grep -c '^def test_'` -> 39; pytest collects 42 — one case is `parametrize`d over 6, so the def-count and the collected count differ by design; 27 -> 30 when the #11517 rebase review added the three record-accuracy cases, and -> 31 when the fresh review's `coverage_suspect is None` case landed — `_arm_metrics`' population and applied-removal legs, and the phantom-discard arm, and -> 33 when the retry-audit review's two first-arm cases landed: arm A's discard line survives the retry EXACTLY ONCE, and its per-item verdicts ride `stats["renarrate"]["decisions"]`, and -> 34 when the narrative/union-binding case landed — `_renarrate_pick` unions the ITEMS but takes ONE arm's NARRATIVE, asserted in both directions, and -> 37 when #11569's three fail-open retry cases landed (the retry's tail raises after the re-bind; arm B's vet warnings do not survive a failed retry; a raise in the emphasis lookup still fails open) (#11517 review; the count is a `grep` of the file, so it moves with every case added; re-derived 37 -> 39 at #4451 2026-12-27)) over a scripted model — `extract_session_v2` with `sdk=None` runs S1/S2/S2.2/S3/S4/S5 in-process against fixed JSON, so NO network, NO DB and NO graph; whole-file wall time measured locally at ~3.6 s (conftest/session setup included) on the box that authored it; The row must EXIST because the `core` registration puts one more file in `fast_pool()` and `--integrity`'s duration-coverage floor is measured against that pool. `tools/ci_timing.py --refresh-durations` replaces it from junit once a sweep includes it — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 6.3
   test_5095_s3_identity_policy.py: 1.3  # #5095: The row must EXIST: the `core` registration puts one more file in `fast_pool()` and `--integrity`'s duration-coverage floor is measured against that pool. What the weight covers: hermetic — a fake model, a stub `_fts_rows` and `sdk=None`, 58 cases (#5095: re-derived at PR #10633's head — the row said 53, the PR carried the file from 53 to 55 and its residual-1 split to 56, round 7b's arm-3 shape pin to 57, and review round 8's arm-3 guard pin to 58; a collected-count claim of this spelling is not read by `tests/test_ci_selection.py::test_no_durations_row_states_a_stale_case_count`, which requires the `grep -c '^def test_'` instrument this class-based file cannot use); no DB, no network, no real model. THAT SWEEP HAS NOW LANDED and read this file, so the flat default is what it REPLACED rather than what it needs: the 2026-11-02 sweep measured 0.4 on the 53-case revision this row then carried, which is kept here as a LOWER bound against the 58 cases (#10633 carried five more tests — inside one sweep's noise), and the forward merge that duplicated this row resolved it to ONE row per key, so the last-row-wins YAML hazard this note records does not apply. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.4
   test_14691_s3_budget_and_repeat_dedup.py: 2.0  # unmeasured — new in #14691 (this PR); flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it. Hermetic: monkeypatched `_fts_rows` + in-process `extractor_v2` calls (no DB, no network, no model).
   test_extractor_v4_failure_policy.py: 0.2  # #8495: §4.4 doc-text scan + two module reads; same no-DB shape as the three guards above — ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 0.1 — ci-timing junit-census+top-15 2026-12-14 (run 49196071237): the reading saw 14 of 15 testcases = 0.1s in the largest single job (not summed across legs), a LOWER bound; kept 0.2
@@ -17232,7 +17270,7 @@ durations:
   test_projection_maxmemory_message.py: 0.3  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_provenance_extractedfrom_3263.py: 23.7  # ci-timing junit-census+top-15 2026-11-02 (run 41375596528); was 4.2; The prohibition applies here too, not only one row up: this row is the one most likely to tempt a re-write with a measured number, and the RULE outranks the number. The local whole-file reading is stated precisely because it must NOT be substituted, which is the `test_9836_id_addressed_repoint.py` pattern: 54 top-level `def test_` (`grep -c '^def test_'` -> 54; 25 at the 2026-11-02 sample, 48 until #11038's #10063 read-side pins landed — `test_query_answers_for_a_folded_ref_from_another_source`, `test_query_answers_for_every_ref_of_a_sequence_born_point`, `test_a_prop_only_ref_still_answers_by_equality`, `test_scalar_property_filters_keep_EXACT_equality` — and 53 once the `extractedFromAll` ref-family pin did, `test_the_accumulated_refs_filter_answers_for_every_carried_ref`, which the review recorded as the family's one UNPINNED key) and 54 once the 11038 review's UNVERIFIED probe landed as `test_a_LIST_filter_value_answers_or_is_empty_but_never_raises` (a LIST ref filter must answer or return `[]`, never raise — measured: the edge arm degrades to false); several of them driving `rebuild_all(..., confirm_destructive=True)` + `check_consistency`, measured at the #10010 head on an isolated docker lane (`tools/test_lane.py uri`, falkordb-server v4.20.6, private container) -> **48 passed in 138.44s**, on a box under fleet load, so it is an UPPER bound and 138.4 is the direction that OVER-packs. Consequence, stated rather than hidden: 2.4 was measured against the 25-case file and under-declared this file ~22.7x (138.4 / 6.1) until the 2026-11-16 sweep re-based the row — the sweep was the fix, a hand edit is not. The count stays cited in the instrument's own spelling on purpose: `tests/test_ci_selection.py::test_no_durations_row_states_a_stale_case_count` reads exactly that spelling, so this row's one re-derivable claim reds instead of drifting — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 14.9
   test_rebuild_turn_points_3947.py: 12.0  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 11.9
-  test_source_version_extractedfrom_5038.py: 39.0  # #5256: 35 tests; docker lane (#1647 default) — not carve_out-registered. The count is re-derived from the file (`grep -c '^def test_'` -> 34; it read 33 until #10010's `test_consistency_gate_compares_the_folded_set` landed, then 34 until the review-P2 `test_a_capture_style_re_emit_keeps_the_folded_set_green` did, then 35 — and it is 34 again because #4282 deleted `test_dedup_recommit_does_not_raise_or_diverge`, whose subject was the deleted `commit_session`). Cited in the instrument's own spelling so `tests/test_ci_selection.py::test_no_durations_row_states_a_stale_case_count` guards it: the row stated a bare count, which that pin cannot read, so nothing redded while it was a head behind — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 8.3
+  test_source_version_extractedfrom_5038.py: 39.0  # #5256: 40 tests; docker lane (#1647 default) — not carve_out-registered. The count is re-derived from the file (`grep -c '^def test_'` -> 40; it read 33 until #10010's `test_consistency_gate_compares_the_folded_set` landed, then 34 until the review-P2 `test_a_capture_style_re_emit_keeps_the_folded_set_green` did, then 35 — and it was 34 again because #4282 deleted `test_dedup_recommit_does_not_raise_or_diverge`, whose subject was the deleted `commit_session`; 40 after later merged test additions, re-derived 2026-12-27 at #4451). Cited in the instrument's own spelling so `tests/test_ci_selection.py::test_no_durations_row_states_a_stale_case_count` guards it: the row stated a bare count, which that pin cannot read, so nothing redded while it was a head behind; re-derived 34 -> 40 at #4451 2026-12-27 — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 8.3
   test_source_change_notice_5516.py: 11.7  # #5516: 12 tests; docker lane (#1647 default) — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 3.3
   test_source_currency_5581.py: 7.0  # #5581: 12 tests; the project-search case dominates (embedder/engine warmup + a full scan per assertion) — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.8
   test_source_rematerialisation_5024.py: 43.5  # #5024: 30 tests (21 + 9 review-round-6 pins), docker FalkorDB — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.5
@@ -17578,6 +17616,7 @@ durations:
   test_merge_throughput.py: 8.8  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 7.4
   test_mergify_config_guard.py: 18.5  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 17.4
   test_notify_offloop_4456.py: 1.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.9
+  test_billing_notify_pool_5324.py: 3.1
   test_pack_extraction_slots_v31.py: 0.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.5
   test_pr_lead_time.py: 0.5  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_pytest_attribution.py: 4.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 4.3 — ci-timing junit-census+top-15 2026-12-14 (run 49196071237): the reading saw 100 of 103 testcases pytest collects = 3.6s in the largest single job (not summed across legs), a LOWER bound; kept 4.9
@@ -18441,6 +18480,9 @@ durations:
   # no model call). `tools/ci_timing.py --refresh-durations` replaces it from
   # the first push-to-main junit sweep. No local seconds or case count quoted.
   test_17072_sense_making_decisions_timeout.py: 2.0
+  test_external_monitors.py: 2.0  # new in #4377, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_reap_local_test_graphs.py: 2.0  # new in #17469, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_memory_injection_feedback_17224.py: 2.0  # new in #17266, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge

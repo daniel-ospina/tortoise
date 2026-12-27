@@ -2844,6 +2844,11 @@ def _capture_gate_window(windowed: list[dict]) -> list[dict]:
     text is unaffected because the module writes its marker with nothing after
     it, and dropping trailing whitespace from a blankness signal cannot turn a
     non-blank conversation blank.
+
+    ⛔ AND THE TOLERATED SET IS ``_CAPTURE_BLANK_CHARS``, NOT ``str.rstrip()``'s
+    builtin set (#7229). The builtin and the clipper's blank contract differ on
+    U+FEFF (JS ``trim()`` strips it, Python's doesn't), so ``marker + "\ufeff"``
+    escaped the strip and the gate admitted a marker-only turn.
     """
     out: list[dict] = []
     for turn in windowed:
@@ -2851,7 +2856,8 @@ def _capture_gate_window(windowed: list[dict]) -> list[dict]:
         if not isinstance(content, str):
             out.append(turn)
             continue
-        body, _marker = _split_truncation_marker(content.rstrip())
+        body, _marker = _split_truncation_marker(
+            content.rstrip(_CAPTURE_BLANK_CHARS))
         out.append({**turn, "content": body} if body != content else turn)
     return out
 
@@ -3343,7 +3349,6 @@ def _redact_turn_contents(
                 out.append({**turn, "role": scrubbed_role})
             else:
                 out.append(turn)
-            continue
             continue
         scrubbed, counts = redact_secrets(body)
         if role_counts:
@@ -14449,7 +14454,8 @@ def _mark_embedded_opened(db_path: str) -> None:
         _embedded_busy_known.add(str(db_path))
 
 
-def _stream_to_payload(summary: dict, session_id: str, stream: dict) -> dict:
+def _stream_to_payload(summary: dict, session_id: str, stream: dict,
+                       *, object_kind_canon=None) -> dict:
     """Payload from the constructed graph stream (the wired structure).
 
     T4 (#1272): stream ids from the LLM are NOT trustworthy (the prompt says
@@ -14518,7 +14524,18 @@ def _stream_to_payload(summary: dict, session_id: str, stream: dict) -> dict:
             o["target"] = t
         operators.append(o)
 
-    entities = [e for e in stream.get("entities", []) if e.get("name")]
+    if object_kind_canon is None:
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        object_kind_canon = _object_kind_canonical(build_master_list())
+    entities = []
+    for e in stream.get("entities", []):
+        if not e.get("name"):
+            continue
+        ent = dict(e)
+        kind = ent.get("kind")
+        if isinstance(kind, str) and kind:
+            ent["kind"] = object_kind_canon.resolve(kind) or "core:other"
+        entities.append(ent)
     return {
         "schema_version": "1", "session_id": session_id,
         "client_commit_id": "", "captured_at": _now_iso(),
@@ -15020,6 +15037,60 @@ def _derive_graph_name(*, namespace: str | None,
 
     return refuse_id_shaped_graph_name(
         uri_graph or "tortoise", where="sdk._derive_graph_name")
+
+
+def _derive_registry_graph_name(*, namespace: str | None,
+                                graph_name: str | None) -> str:
+    """The ONE ``(namespace, main-graph-name)`` → registry-graph-name derivation.
+
+    Extracted from ``TortoiseSDK._get_registry`` (#5233) so a caller that must
+    know the registry graph's NAME *without opening it* derives it identically
+    instead of re-implementing the branches — the same single-source argument
+    ``_derive_graph_name`` carries for the main graph, and the reason #3634
+    forbids a second copy at the call sites.
+
+    A name-only path must exist because ``_get_registry()`` materializes the
+    graph it names: in FalkorDB the first DDL on an absent graph brings it into
+    existence, and ``_get_registry()`` issues a ``CREATE INDEX`` per label via
+    ``_ensure_registry_indexes``. A destructive-op CLI gating on
+    ``_get_registry().name`` had therefore already created the graph before its
+    guard could refuse.
+
+    * a TEST-DERIVED main graph (``tortoise_test_*``/``test_*``) emits
+      ``{ns}_{graph_name}_control_plane`` — prefixed with ``test_`` only when
+      it does not already comply, so a derived name ALWAYS matches an
+      ownership set instead of leaking one server graph per mint (#3634).
+      ``test-hosted`` ⇒ ``test_hosted_test_hosted_tortoise_control_plane``,
+      never ``test_test_hosted_...``.
+    * a namespaced non-test graph emits ``{ns}_control_plane`` (shared — never
+      prefixed; for a ``team_``/``org_`` namespace it matches
+      ``_SWEEP_OWNED_PREFIXES``).
+    * no namespace emits ``control_plane``.
+
+    The hyphenated ``test-*`` namespace family is normalized here (not by the
+    caller) so every caller gets the SAME ``ns`` — the normalization
+    ``_get_proj`` applies for the main graph.
+    """
+    ns = namespace or ""
+    # Epic #1647 (T7): the hyphenated test-* namespace family is normalized
+    # identically so the control-plane path derives its name from the SAME `ns`
+    # string as `_get_proj` (test-tiers → test_tiers_tortoise).
+    if ns.startswith("test-"):
+        ns = ns.replace("-", "_")
+    if graph_name and graph_name.startswith(("tortoise_test_", "test_")):
+        registry_name = (f"{ns}_{graph_name}_control_plane" if ns
+                         else f"{graph_name}_control_plane")
+        # #3634 / epic CI-3 half 2: WITHOUT this the derived name matches
+        # NEITHER ownership set, so every mint leaks one server graph
+        # (E2E-7). Prepend only when absent — `test-hosted` derivatives
+        # already comply, and double-prefixing breaks
+        # tests/test_derived_names.py.
+        if not registry_name.startswith(("test_", "tortoise_test_")):
+            registry_name = f"test_{registry_name}"
+        return registry_name
+    if ns:
+        return f"{ns}_control_plane"        # shared — NEVER prefixed
+    return "control_plane"                  # shared — NEVER prefixed
 
 
 class InvertedSupersedeWindow(ValueError):
@@ -19029,17 +19100,27 @@ class TortoiseSDK:
                 inner.args = (legible,)
             raise inner from None
 
+    def _resolved_graph_name(self) -> str:
+        """The MAIN graph name this SDK resolves to — purely, no connection.
+
+        Extracted from ``_get_proj`` (#5233) so the projection and the
+        name-only registry derivation read ONE resolution. ``_get_proj``
+        materializes the graph (``FalkorProjection.__init__`` runs
+        ``_ensure_indexes``, whose DDL auto-creates a missing graph), so a
+        caller that needs the name BEFORE committing to an open cannot ask the
+        projection for it.
+        """
+        # Resolve the URI's own graph name first (used as the fallback
+        # when no namespace is set — preserves the conftest per-session
+        # test graph, #221).
+        return _derive_graph_name(
+            namespace=self._namespace, graph_name=self._graph_name,
+            uri_graph=_uri_graph_name(self._db_uri))
+
     def _get_proj(self) -> FalkorProjection:
         newly_created = self._proj is None
         if newly_created:
-            # Resolve the URI's own graph name first (used as the fallback
-            # when no namespace is set — preserves the conftest per-session
-            # test graph, #221).
-            uri_graph = _uri_graph_name(self._db_uri)
-
-            graph_name = _derive_graph_name(
-                namespace=self._namespace, graph_name=self._graph_name,
-                uri_graph=uri_graph)
+            graph_name = self._resolved_graph_name()
             if self._db_uri is not None:
                 # Multi-tenant isolation (#7886): pass the namespaced graph
                 # name so tenants never share the URI's default graph.
@@ -19242,6 +19323,28 @@ class TortoiseSDK:
                 f"Override with TORTOISE_ALLOW_PRODUCTION=1."
             )
 
+    def _registry_graph_name(self) -> str:
+        """The registry control-plane graph NAME, without opening anything.
+
+        #5233: the destructive-op graph-scripts must run their consent guard
+        BEFORE they touch the registry namespace. ``_get_registry()`` cannot
+        serve that ordering — it materializes ``registry_tortoise`` (via
+        ``_get_proj``) AND ``registry_control_plane`` (via
+        ``_ensure_registry_indexes``) — so a refused run would still have
+        created both graphs. This derives the SAME name through the SAME
+        single-source functions (``_derive_graph_name`` +
+        ``_derive_registry_graph_name``) with no connection, no index DDL and
+        no journal append, so the guard can refuse before any side effect.
+
+        Equality with ``_get_registry()._name`` holds on the CLI path by
+        construction (``TortoiseSDK(namespace="registry")`` passes no explicit
+        ``path=``, so the TEST redirect cannot intervene).
+        ``tests/test_derived_names.py`` pins the equality.
+        """
+        return _derive_registry_graph_name(
+            namespace=self._namespace,
+            graph_name=self._resolved_graph_name())
+
     def _get_registry(self, *, create: bool = True):
         """Return the control_plane registry graph handle (cached).
 
@@ -19268,45 +19371,20 @@ class TortoiseSDK:
         Registry graph name is namespace-scoped (``{ns}_control_plane``) so
         different namespaces never share registry state, and test graphs get
         an isolated name derived from ``{ns}_{test_graph}_control_plane`` that
-        carries an approved ``test_``/``tortoise_test_`` prefix (#3634) so
-        parallel test runs stay independent (#135, #139) and the reaper owns
-        the graph.
+        carries an approved ``test_``/``tortoise_test_`` prefix (#3634) — see
+        :meth:`_registry_graph_name`, the one derivation.
         """
         if self._registry_g is None:
             proj = self._get_proj()
-            graph_name = getattr(proj, "graph_name", None)
-            ns = self._namespace or ""
-            # Epic #1647 (T7): the hyphenated test-* namespace family is
-            # normalized in _get_proj (test-tiers → test_tiers_tortoise); the
-            # control-plane path normalizes identically so it derives its name
-            # from the SAME `ns` string. For a test graph the emitted name is
-            # `{ns}_{test_graph}_control_plane`, prefixed with `test_` only when
-            # it does not already start with `test_`/`tortoise_test_` (below).
-            # So `test-hosted` emits
-            # `test_hosted_test_hosted_tortoise_control_plane`, never
-            # `test_test_hosted_...` — and that name therefore ALWAYS matches
-            # `_SERVER_WIPE_PREFIXES`: `wipe_server` owns it by prefix. The
-            # journal append below is the ADDITIONAL ownership record, read by
-            # the journal sweep (`_SWEEP_OWNED_PREFIXES`). The shared-name
-            # branch emits `{ns}_control_plane` / `control_plane`, never
-            # prefixed — for `registry` and the no-namespace path those match
-            # NEITHER set, but a `team_`/`org_` namespace DOES match
-            # `_SWEEP_OWNED_PREFIXES` (never `_SERVER_WIPE_PREFIXES`).
-            if ns.startswith("test-"):
-                ns = ns.replace("-", "_")
-            if graph_name and graph_name.startswith(("tortoise_test_", "test_")):
-                registry_name = f"{ns}_{graph_name}_control_plane" if ns else f"{graph_name}_control_plane"
-                # #3634 / epic CI-3 half 2: WITHOUT this the derived name matches
-                # NEITHER ownership set, so every mint leaks one server graph
-                # (E2E-7). Prepend only when absent — `test-hosted` derivatives
-                # already comply, and double-prefixing breaks
-                # tests/test_derived_names.py.
-                if not registry_name.startswith(("test_", "tortoise_test_")):
-                    registry_name = f"test_{registry_name}"
-            elif ns:
-                registry_name = f"{ns}_control_plane"      # shared — NEVER prefixed
-            else:
-                registry_name = "control_plane"            # shared — NEVER prefixed
+            # #5233: the branch logic is the single-source
+            # `_derive_registry_graph_name` (shared with the name-only
+            # `_registry_graph_name`), so the guard's name and the opened name
+            # cannot drift. Reads `proj.graph_name` (NOT `_resolved_graph_name`)
+            # deliberately: the TEST redirect can rewrite the projection's
+            # name, and tests/test_derived_names.py pins that honour.
+            registry_name = _derive_registry_graph_name(
+                namespace=self._namespace,
+                graph_name=getattr(proj, "graph_name", None))
             if not create:
                 # `create=False` is the probe contract: a graph this store does
                 # not already hold is reported ABSENT, never brought into being.
@@ -23359,10 +23437,12 @@ class TortoiseSDK:
 
     def _owned_by_path_jsonl(
         self, starts: list[str], goals: set[str], *, max_hops: int,
+        force: bool = False,
     ) -> bool:
         """JSONL truth-store bounded ``ownedBy`` reachability check (#16385)."""
-        if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+        if not getattr(self, "_event_log_path", None):
+            return False
+        if not force and not self._has_unprojected_jsonl_writes():
             return False
         import json as _json
 
@@ -23433,6 +23513,7 @@ class TortoiseSDK:
         goal_ids: list[str],
         *,
         max_hops: int = 10,
+        force: bool = False,
     ) -> bool:
         """Return True if any path ``(s)-[:ownedBy*1..max_hops]->(g)`` exists in the truth store (#16385)."""
         starts = sorted({str(x) for x in start_ids if isinstance(x, str) and x})
@@ -23442,7 +23523,8 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             return self._owned_by_path_pg(pg_scope, starts, sorted(goals), max_hops=max_hops)
-        return self._owned_by_path_jsonl(starts, goals, max_hops=max_hops)
+        return self._owned_by_path_jsonl(
+            starts, goals, max_hops=max_hops, force=force)
 
     def _probe_operator_endpoints(self, proj, inputs: list[str], *,
                                   endpoint_kinds: dict[str, str | None] | None = None,
@@ -23600,7 +23682,9 @@ class TortoiseSDK:
                     return True
         tgt_vals = [t["value"] for t in targets if isinstance(t.get("value"), str)]
         src_vals = [s["value"] for s in sources if isinstance(s.get("value"), str)]
-        return self._has_owned_by_path_in_record(tgt_vals, src_vals)
+        # This runs in the record-first fallback (cold endpoints or CacheFoldDenial):
+        # the journal is authoritative even when no cache-skipped write is pending (#17507).
+        return self._has_owned_by_path_in_record(tgt_vals, src_vals, force=True)
 
     def _lookup_source_by_url_in_record(self, url: str) -> dict | None:
         """Look up a ``:Source`` by url/canonicalUrl/id in the truth store (#16385).
@@ -23956,6 +24040,158 @@ class TortoiseSDK:
             source_label=descriptor.get("src_label"),
             target_label=descriptor.get("tgt_label"),
         )
+
+    def _delete_structural_edge(
+        self,
+        src_id: str,
+        tgt_id: str,
+        rel_type: str,
+        *,
+        src_label: str | None = None,
+        tgt_label: str | None = None,
+        src_gid: int | None = None,
+        tgt_gid: int | None = None,
+    ) -> int:
+        """Durably remove a plain structural edge (record-first, #17152).
+
+        Emits ``DirectEdgeDeleted`` before deleting the FalkorDB relationship so
+        both journal ``rebuild_all`` and Postgres ``record_projection`` remove
+        the same concrete edge. Resolves canonical ``id`` before any alias
+        (refusing ambiguous matches), anchors checks and deletes on scalar
+        ``ID(a) = $aid AND ID(b) = $bid`` (``NodeByIdSeek``, zero scans),
+        and fails closed when a durable store is configured without affirmative
+        emission. Private (``_``-prefixed) so the public SDK surface manifest
+        stays unchanged.
+        """
+        from .projection import _cache_write_authorized, _writable_id
+        from .projection.edges import STRUCTURAL_WRITE_PREDICATES
+        from .security import validate_rel_type
+
+        allowed_labels = ("Object", "Point", "Subject", "Event", "Source")
+        alias_props = (
+            ("Event", "eventId"),
+            ("Subject", "url"),
+            ("Source", "url"),
+        )
+        if not isinstance(rel_type, str):
+            raise ValueError(f"Unsupported structural edge type: {rel_type!r}")
+        rel = str.__str__(rel_type).strip()
+        if rel == "uses":
+            rel = "access"
+        if rel not in STRUCTURAL_WRITE_PREDICATES:
+            raise ValueError(f"Unsupported structural edge type: {rel!r}")
+        validate_rel_type(rel)
+        if not _writable_id(src_id) or not _writable_id(tgt_id):
+            raise ValueError(f"Invalid endpoint ids for unlink: {src_id!r}, {tgt_id!r}")
+        if src_label is not None and src_label not in allowed_labels:
+            raise ValueError(f"Invalid source label: {src_label!r}")
+        if tgt_label is not None and tgt_label not in allowed_labels:
+            raise ValueError(f"Invalid target label: {tgt_label!r}")
+
+        g = self._get_proj().g
+
+        def _resolve_single_pin(
+            val: str,
+            pinned_lbl: str | None,
+            explicit_gid: int | None,
+        ) -> tuple[int, str, str] | None:
+            lbls = (pinned_lbl,) if pinned_lbl else allowed_labels
+
+            def _canon_of(n_id: Any, n_ev: Any, n_url: Any) -> str:
+                for cand in (n_id, n_ev, n_url):
+                    if isinstance(cand, str) and cand.strip():
+                        return cand.strip()
+                return val
+
+            # Tier 1: canonical `id` across candidate labels BEFORE any alias.
+            id_hits: dict[int, tuple[str, str]] = {}
+            for lbl in lbls:
+                rows = g.ro_query(
+                    f"MATCH (n:{lbl} {{id:$val}}) RETURN ID(n), n.id, n.eventId, n.url LIMIT 2",
+                    params={"val": val},
+                ).result_set
+                for row in rows or ():
+                    if row and row[0] is not None:
+                        id_hits.setdefault(int(row[0]), (lbl, _canon_of(row[1], row[2], row[3])))
+            if len(id_hits) > 1:
+                raise ValueError(f"Ambiguous endpoint {val!r} for structural unlink")
+            if len(id_hits) == 1:
+                resolved_gid, (resolved_lbl, canon_id) = next(iter(id_hits.items()))
+                if explicit_gid is not None and int(explicit_gid) != resolved_gid:
+                    return None
+                return resolved_gid, resolved_lbl, canon_id
+
+            # Tier 2: aliases ONLY when no canonical `id` matches.
+            alias_hits: dict[int, tuple[str, str]] = {}
+            for lbl, prop in alias_props:
+                if lbl not in lbls:
+                    continue
+                rows = g.ro_query(
+                    f"MATCH (n:{lbl} {{{prop}:$val}}) RETURN ID(n), n.id, n.eventId, n.url LIMIT 2",
+                    params={"val": val},
+                ).result_set
+                for row in rows or ():
+                    if row and row[0] is not None:
+                        alias_hits.setdefault(int(row[0]), (lbl, _canon_of(row[1], row[2], row[3])))
+            if len(alias_hits) > 1:
+                raise ValueError(f"Ambiguous alias endpoint {val!r} for structural unlink")
+            if len(alias_hits) == 1:
+                resolved_gid, (resolved_lbl, canon_id) = next(iter(alias_hits.items()))
+                if explicit_gid is not None and int(explicit_gid) != resolved_gid:
+                    return None
+                return resolved_gid, resolved_lbl, canon_id
+            return None
+
+        src_pin = _resolve_single_pin(src_id, src_label, src_gid)
+        tgt_pin = _resolve_single_pin(tgt_id, tgt_label, tgt_gid)
+        if src_pin is None or tgt_pin is None:
+            return 0
+        aid, a_canon, src_canon_id = src_pin
+        bid, b_canon, tgt_canon_id = tgt_pin
+
+        exists_rows = g.ro_query(
+            f"MATCH (a)-[r:{rel}]->(b) "
+            "WHERE ID(a) = $aid AND ID(b) = $bid "
+            "RETURN count(r)",
+            params={"aid": aid, "bid": bid},
+        ).result_set
+        if not exists_rows or int(exists_rows[0][0] or 0) == 0:
+            return 0
+
+        durable_configured = bool(
+            getattr(self, "_event_log_path", None)
+            or getattr(self, "_event_log", None) is not None
+            or self._pg_record_scope() is not None
+        )
+
+        # #16385 record-first: journal DirectEdgeDeleted BEFORE live DELETE so
+        # a crash between the two cannot silently resurrect a removed edge.
+        emitted = self._emit_event(
+            "DirectEdgeDeleted",
+            id=f"{src_canon_id}->{tgt_canon_id}:{rel}",
+            src=src_canon_id,
+            tgt=tgt_canon_id,
+            edge_type=rel,
+            source_label=a_canon,
+            target_label=b_canon,
+            write_sink=[],
+        )
+        if emitted is False or (durable_configured and emitted is not True):
+            raise RuntimeError(
+                f"Failed to record DirectEdgeDeleted for {src_canon_id!r} -[:{rel}]-> {tgt_canon_id!r}"
+            )
+
+        removed = 0
+        with _cache_write_authorized("sense-making.unlink"):
+            res = g.query(
+                f"MATCH (a)-[e:{rel}]->(b) "
+                "WHERE ID(a) = $aid AND ID(b) = $bid "
+                "DELETE e RETURN count(e)",
+                params={"aid": aid, "bid": bid},
+            )
+            if res.result_set and res.result_set[0]:
+                removed += int(res.result_set[0][0] or 0)
+        return removed
 
     def _emit_event(self, type_: str, payload: dict | None = None, *,
                     point: dict | None = None,
@@ -27810,7 +28046,14 @@ class TortoiseSDK:
             # FAIL-OPEN onto the wider vocabulary — not the fail-closed
             # direction taken here.)
             try:
-                gate = _installed_namespaces_for_gate(self)
+                if hasattr(self, "_proj"):
+                    from tortoise.pack_manifest_store import tenant_view
+                    _view = tenant_view(self)
+                    gate = _view["installed_namespaces"]
+                    _tenant_manifests = _view["yaml"]
+                else:
+                    gate = None
+                    _tenant_manifests = None
             except Exception as e:  # noqa: BLE001, RUF100 — an outage must
                 # never raise out of a public method, and must never widen
                 # the gate to the catalog union (see above).
@@ -27818,7 +28061,9 @@ class TortoiseSDK:
                     f"Layer-1 gate resolution failed: {type(e).__name__}: {e}")
             else:
                 l1, _model = validate_payload_dict(
-                    payload, vocab=compile_vocab(installed_namespaces=gate))
+                    payload, vocab=compile_vocab(
+                        installed_namespaces=gate,
+                        tenant_manifests=_tenant_manifests))
                 if not l1.ok:
                     for field, reasons in l1.errors.items():
                         for r in reasons:
@@ -27924,7 +28169,13 @@ class TortoiseSDK:
             stream = construct_graph(summary, extractor_model or _default_byok_model())
         except Exception:
             stream = None
-        payload = _summary_to_payload(summary, session_id, stream=stream)
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        _v1_master = build_master_list(self) if hasattr(self, "_proj") \
+            else build_master_list()
+        _kind_canon = _object_kind_canonical(_v1_master)
+        payload = _summary_to_payload(
+            summary, session_id, stream=stream,
+            object_kind_canon=_kind_canon)
         # T5 (#1272): compute the replay-safe client_commit_id in the mapper
         # so the payload is complete on BOTH the POST and the error path
         # (canonical excludes confidence/c_cal/status — enrichment is
@@ -32955,6 +33206,7 @@ class TortoiseSDK:
         # derivation these three facts feed.
         _selection_echo: dict = {}
         _sel_ended = None
+        _ev_resident = True
         if rel == "selectedIn":
             # Read-only target validation runs BEFORE the write. The secondary
             # writes (`endedAt` conclusion, menu self-heal, close readings) run
@@ -32965,6 +33217,7 @@ class TortoiseSDK:
                 "RETURN d.eventKind, d.status, d.endedAt LIMIT 1",
                 params={"did": to_id},
             ).result_set
+            _ev_resident = bool(_found)
             if not _found:
                 _rec_ev = self._lookup_nodes_in_record(
                     [to_id], labels=("Event",)).get(to_id)
@@ -33067,7 +33320,7 @@ class TortoiseSDK:
                 # was truncated to match, would have collapsed two same-second
                 # decisions onto one ordering key (`decision_lifecycle`).
                 _stamp = _now_iso()
-                if _cache_denial is not None:
+                if _cache_denial is not None or not _ev_resident:
                     _sel_committed = self._journal_entity_mutation(
                         "Event", to_id, "revise",
                         state={"endedAt": _stamp, "status": "live"})
@@ -33077,7 +33330,13 @@ class TortoiseSDK:
                             to_id, getattr(_proj_sel, "graph_name", None), [],
                             operation="link_entities(selectedIn)")
                     if _sel_committed is not True:
-                        _raise_cache_fold_quota_exceeded(_cache_denial)
+                        if _cache_denial is not None:
+                            _raise_cache_fold_quota_exceeded(_cache_denial)
+                        from .live_write import raise_write_not_landed
+                        raise_write_not_landed(
+                            to_id, getattr(_proj_sel, "graph_name", None), [],
+                            operation="link_entities(selectedIn)")
+                    self._mark_cache_skipped_write()
                 else:
                     self.update_knowledge(to_id, endedAt=_stamp, status="live")
                 _selection_echo["concluded"] = {
@@ -33093,7 +33352,7 @@ class TortoiseSDK:
                 "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
                 params={"sid": from_id, "did": to_id},
             ).result_set
-            if not _in_menu and _cache_denial is not None:
+            if not _in_menu:
                 _in_menu = self._has_edge_in_record(from_id, to_id, "consideredIn")
             if not _in_menu:
                 # ⛔ ECHO ONLY WHAT WAS WRITTEN. `create_edge` returns
@@ -33115,6 +33374,15 @@ class TortoiseSDK:
                     "skipped": [],
                     "as_of": None,
                     "reason": "cache_fold_declined",
+                    "unlinked": [],
+                    "provenance_unlinked": [],
+                }
+            elif not _ev_resident:
+                _selection_echo["close_readings"] = {
+                    "written": 0,
+                    "skipped": [],
+                    "as_of": None,
+                    "reason": "decision_not_resident",
                     "unlinked": [],
                     "provenance_unlinked": [],
                 }
@@ -86096,7 +86364,9 @@ class TortoiseSDK:
                         continue
                     int_entries = True
                     ev_type = str(ev_dict.get("type") or "")
-                    ev_payload = record_projection.journal_payload(ev_dict)
+                    ev_payload = record_projection.journal_payload(
+                        ev_dict, org_id=pg_org_id, graph_id=pg_graph_id
+                    )
                     rcur.execute(
                         "SELECT 1 FROM public.journal_event "
                         "WHERE org_id = %s AND graph_id = %s AND seq = %s "
@@ -92454,6 +92724,9 @@ class TortoiseSDK:
         _cache_denial = _published_cache_fold_denial()
         verify_record = relation == "tests" and (
             self._has_unprojected_jsonl_writes() or self._pg_record_scope() is not None)
+        _has_truth_store = (
+            self._pg_record_scope() is not None or bool(self._event_log_path)
+        )
         if _cache_denial is None and not verify_record:
             if (relation == "ownedBy"
                     and from_id != to_id
@@ -92461,7 +92734,7 @@ class TortoiseSDK:
                 raise ValueError(
                     f"Circular ownership: {to_id} already owned by {from_id}")
             try:
-                return proj.create_edge(from_id, to_id, relation)
+                _created = proj.create_edge(from_id, to_id, relation)
             except ValueError as _exc:
                 if asked_relation and asked_relation != relation:
                     _prefix = f"Unknown predicate: {relation}"
@@ -92471,6 +92744,13 @@ class TortoiseSDK:
                             f"Unknown predicate: {asked_relation}"
                             + _text[len(_prefix):]) from None
                 raise
+            # #17480: if either endpoint was evicted from the derived cache or
+            # written under an earlier CacheFoldDenial, proj.create_edge misses
+            # in FalkorDB even when _cache_denial is None on this call. Fall
+            # through to the record-first validation + DirectEdgeCreated commit
+            # path whenever a truth store is configured.
+            if _created or not _has_truth_store:
+                return _created
         from .projection.edges import (
             _VALID_EDGE_PREDICATES,
             _record_addressable,
@@ -92563,7 +92843,10 @@ class TortoiseSDK:
                 surface="create_edge",
             )
         if _cache_denial is None:
-            return proj.create_edge(from_id, to_id, relation)
+            if verify_record and proj.create_edge(from_id, to_id, relation):
+                return True
+            if not _has_truth_store:
+                return False
         for s, t in pairs:
             _rc = self._emit_event(
                 "DirectEdgeCreated",
@@ -92582,13 +92865,21 @@ class TortoiseSDK:
                     getattr(proj, "graph_name", None), _ws,
                     operation="create_edge")
             if _rc is not True:
-                _raise_cache_fold_quota_exceeded(_cache_denial)
+                if _cache_denial is not None:
+                    _raise_cache_fold_quota_exceeded(_cache_denial)
+                return False
         self._mark_cache_skipped_write()
-        _logger.warning(
-            "create_edge: the DERIVED cache DECLINED %s->%s:%s (#16385) — %s. "
-            "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
-            from_id, to_id, relation,
-            getattr(_cache_denial, "detail", _cache_denial))
+        if _cache_denial is not None:
+            _logger.warning(
+                "create_edge: the DERIVED cache DECLINED %s->%s:%s (#16385) — %s. "
+                "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
+                from_id, to_id, relation,
+                getattr(_cache_denial, "detail", _cache_denial))
+        else:
+            _logger.warning(
+                "create_edge: endpoint absent from derived cache for %s->%s:%s (#17480). "
+                "The record holds DirectEdgeCreated; FalkorDB MERGE skipped.",
+                from_id, to_id, relation)
         return True
 
     def _create_edge(self, relation: str, from_id: str, to_id: str) -> dict:
@@ -94385,17 +94676,22 @@ def _model_adapter(model_id: str, max_tokens: int | None = 4000, temperature: fl
 
 
 def _summary_to_payload(summary: dict, session_id: str,
-                       stream: dict | None = None) -> dict:
+                       stream: dict | None = None, *,
+                       object_kind_canon=None) -> dict:
     """Map the summary to the derived-commit payload. When a constructed
     stream (Step 2 output) is provided, its wired structure (argument points
     with about_entities + IMPL/NAND operators, a MITIGATES payload entry
     routed to mitigate_operator (#4937) + decision events) is used directly; otherwise the loose mapping is applied."""
     if stream and (stream.get("points") or stream.get("events")):
-        return _stream_to_payload(summary, session_id, stream)
+        return _stream_to_payload(summary, session_id, stream,
+                                  object_kind_canon=object_kind_canon)
     """Map the summary stream to the derived-commit payload (#1013 shape):
     decisions -> events[] (eventKind decision, about_entities = options);
     logic -> points[] (pointKind statement) + IMPL/NAND between logic points;
     state -> entities[]; issues -> events[] (occurrence)."""
+    if object_kind_canon is None:
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        object_kind_canon = _object_kind_canonical(build_master_list())
     from tortoise.ids import content_hash
 
     events = []
@@ -94459,7 +94755,9 @@ def _summary_to_payload(summary: dict, session_id: str,
         # DECLARED family fallback (`core:other`), which
         # `kind_fallbacks.writable_kind` drops at the door — the fold then
         # supplies `other` ON CREATE and touches nothing ON MATCH.
-        _ekind = st.get("objectKind") or "core:other"
+        _raw_kind = st.get("objectKind")
+        _ekind = _raw_kind if isinstance(_raw_kind, str) and _raw_kind else "core:other"
+        _ekind = object_kind_canon.resolve(_ekind) or "core:other"
         key = (name, _ekind)
         if not name or key in seen:
             continue

@@ -304,7 +304,8 @@ def _submit_telemetry(fn: Callable[[], Any]):
         from tortoise.monitoring import control_plane_worker
 
         # Own lane: per-request feedback writes must never consume the
-        # telemetry lane that carries unrecoverable billing_notify work.
+        # telemetry lane carrying billing-notify-adjacent writes (#5324 gave
+        # the unrecoverable billing_notify its own pool).
         fut = control_plane_worker("feedback").submit(fn)
     except Exception:
         _logger.debug("memory feedback telemetry schedule failed", exc_info=True)

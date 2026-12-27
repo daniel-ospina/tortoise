@@ -13,7 +13,7 @@
  *     runConsentFlow();
  *
  * so the user never has to reload the page or press a button after signing in.
- * Under the HttpOnly session the browser holds no session for `onAuthStateChange`
+ * For the BFF session the browser holds no client session for `onAuthStateChange`
  * to observe, so the event cannot fire and the guarantee has to be rebuilt as a
  * deterministic SERVER decision: one credentialed request answers "continue" vs
  * "go and sign in", and the RETURN to the consent URL *is* the advance. That is

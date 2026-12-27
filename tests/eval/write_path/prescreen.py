@@ -124,8 +124,71 @@ which never happened on this corpus.  Recommended posture: **keep the stage OFF,
 reuse it only as an instrument**, and re-measure with ``prescreen-audit`` before
 believing any number about it.
 
-Hermetic by construction: importing this module costs no DB/network/LLM; both
-model paths are lazy.
+## The ``jev`` stage — the owner's answer (#5106, recorded 2026-09-27)
+
+The owner's reply on the issue supersedes the NLI sketch:
+
+> *"This sounds like a textbook usecase for Jev as that would make this step
+> fast and very cheap compared with regular LLMs. We should not use regular
+> generation LLMs as that's too expensive compared with Jev's architecture."*
+
+So the pre-screen's confident question is asked of the repo's closed-schema
+**decision model** (``tortoise/s2_decision_seam.py``, the ``nli-v3`` NLI rung —
+``nli_scores``), not of a generation LLM and not of a downloaded cross-encoder.
+The seam already carries the provider adapter, the closed label set, the
+schema validation and the fail-closed contract; this stage adds only the
+mechanics the seam leaves to its caller:
+
+* **Per-shot pairing.**  For one unit, every memory note is one element of ONE
+  ``nli-v3`` request (statement A = the probe, statement B = the note),
+  offered the three NLI relations ``entailment`` / ``contradiction`` /
+  ``neutral``.  ``replacement`` is deliberately NOT offered: it is a
+  graph-supersession relation between two sources, not a preservation verdict.
+* **The same confident ends, from the model's probabilities.**  Jev answers the
+  ``nli-v3`` choice with a calibrated distribution over the three offered
+  relations (``seam.nli_scores`` keeps it; ``nli_choose`` would discard it for
+  the argmax).  The thresholds are the CALLER's — the same 0.95 / 0.05 ends the
+  NLI stage uses — pooled over the unit's notes: ``same_fact`` needs
+  ``P(entailment) >= 0.95`` AND ``P(contradiction) <= 0.05`` on every note AND
+  the deterministic claim-critical guard on an entailing note; ``likely_not``
+  needs ``P(contradiction) >= 0.95`` AND ``P(entailment) <= 0.05``.  Everything
+  else — NEUTRAL, a middle probability, both ends present, a missing
+  distribution — is ``ABSTAIN`` (the NEUTRAL rule the NLI sketch got wrong is
+  enforced here too).
+* **Attribution guard.**  Three or more notes answered with the SAME argmax
+  label is the signature of a model that ignored the element ids (the seam's
+  own ``_answers_are_identical_across_chunk`` rule); such a unit ABSTAINS
+  rather than short-circuiting on an attribution failure.
+* **Fail OPEN.**  No credential, an unavailable endpoint, a schema reject, or
+  any exception → ``ABSTAIN`` for that unit → the LLM judge decides, as today.
+* **Blindness is not exempted.**  The §J4 guard runs over the full probe dict
+  before this stage is consulted, exactly as for ``lexical`` / ``nli``.
+
+No dependency is added: the seam is stdlib HTTP already in the package.
+
+## MEASURED — and the measurement says DO NOT ENABLE the ``jev`` stage either
+
+Live on the three judged #5085 receipts (270 units, ``jev-latest`` →
+``jev-1.14.0``, 2026-12-27), with the caller-owned 0.95 / 0.05 probability
+ends over ``seam.nli_scores``:
+
+| units screened | of which ``same_fact`` | judge calls saved | agreement with the judge's earned band |
+|---|---|---|---|
+| **4 / 270** | 4 | **0** | **4 / 4 = 1.000** |
+
+So the confidence ends are SAFE (no preserved fact recorded as lost) and
+nearly inert: ``likely_not`` never fired (no note reached P(contradiction)
+≥ 0.95; corpus maximum 0.92), and the judge's per-session batching means a
+1.5%-coverage screen saves 0 calls. It also costs ~2.9M input tokens (≈$0.12
+at the documented $0.042/Mtok) — about 2.8× the judged arm's own $0.045 —
+because the ``nli-v3`` legend rides with every one of the 10–27 notes per
+unit. The alternative (argmax labels, no probability ends) screens 49–52/270
+at ~83% agreement and records 6–7 preserved facts as lost — which is why the
+probability ends are load-bearing. Keep the stage OFF; it exists as an
+instrument to re-measure after a top-k note shortlist or a compact prompt.
+
+Hermetic by construction: importing this module costs no DB/network/LLM; every
+model path (``sentence-transformers``, the decision seam) is lazy.
 """
 from __future__ import annotations
 
@@ -141,7 +204,8 @@ from tests.eval.write_path import judge
 PRESCREEN_OFF = "off"
 PRESCREEN_LEXICAL = "lexical"
 PRESCREEN_NLI = "nli"
-PRESCREEN_NAMES = (PRESCREEN_OFF, PRESCREEN_LEXICAL, PRESCREEN_NLI)
+PRESCREEN_JEV = "jev"
+PRESCREEN_NAMES = (PRESCREEN_OFF, PRESCREEN_LEXICAL, PRESCREEN_NLI, PRESCREEN_JEV)
 
 # ── Verdicts ────────────────────────────────────────────────────────────────
 # The confident ends reuse the JUDGE's band vocabulary (owner bands, #5085
@@ -184,6 +248,16 @@ DEFAULT_NLI_MODEL = "cross-encoder/nli-deberta-v3-small"
 DEFAULT_NLI_LABELS = ("contradiction", "entailment", "neutral")
 NLI_MAX_LENGTH = 512
 
+# The ``jev`` stage offers the three NLI relations the seam's ``nli-v3`` rung
+# already defines criteria for.  ``replacement`` is deliberately NOT offered:
+# it is a supersession relation between two sources on the graph write path,
+# not a statement about whether a memory note preserves a probe's claim.
+JEV_NLI_OFFERED = ("entailment", "contradiction", "neutral")
+#: The seam's own model alias (owner ruling 2026-10-27, ``agent-infra#2915``).
+JEV_DEFAULT_MODEL = "jev-latest"
+#: Threshold below which notes are not worth asking about?  None today: every
+#: note is an element of the one request per unit (bounded by BATCH_MAX).
+
 #: #5106 measurement, 2026-09-26 — recomputed OFFLINE with no LLM calls via
 #: ``runner prescreen-audit --prescreen nli`` over the three judged #5085
 #: receipts (runs c/d/f, 270 units).  It rides in ``audit()`` so it is visible
@@ -206,6 +280,30 @@ NLI_MEASURED_NOTE = (
     "~0.999. ENABLING THIS STAGE IS NOT RECOMMENDED — it is retained as an "
     "instrument, off by default, to be re-measured (with --prescreen-model) "
     "before any use."
+)
+
+#: #5106 measurement of the ``jev`` stage — recomputed OFFLINE over the three
+#: judged #5085 receipts with ``runner prescreen-audit --prescreen jev``.
+#: Numbers are point-in-time and model-version specific (``jev-latest`` resolved
+#: to ``jev-1.14.0``); re-measure before relying on them for a decision.
+JEV_MEASURED_NOTE = (
+    "#5106, 2026-12-27, corpus = the 7-session / 90-unit frozen write-path "
+    "corpus (#5085 runs c/d/f, 270 units; live jev-latest, model_served "
+    "jev-1.14.0, nli-v3): with the caller-owned 0.95 / 0.05 probability ends "
+    "the stage short-circuited 4/270 units (c=1, d=2, f=1; all same_fact, 0 "
+    "likely_not — no note reached P(contradiction) >= 0.95, corpus max 0.92) "
+    "and agreed with the judge's earned band on 4/4 = 1.000 (zero "
+    "preserved-fact-as-lost). It saved 0 LLM judge calls: the judge batches "
+    "one call per (session, order, sample) and no session was fully screened. "
+    "Cost: 2,915,859 input tokens over the three runs (about $0.12 at the "
+    "vendor's documented $0.042/Mtok) — roughly 2.8x the judged arm's own "
+    "$0.045 for the same 270 units, because the nli-v3 legend is sent with "
+    "every one of the 10-27 notes per session. A label-argmax variant (no "
+    "probability ends) screened 49-52/270 at ~83% agreement and recorded "
+    "6-7 preserved facts as lost, which is why the probability ends are "
+    "load-bearing. NOT RECOMMENDED for enabling as-is — retained as an "
+    "instrument; re-measure with `prescreen-audit --prescreen jev` (a top-k "
+    "note shortlist or a compact prompt is the untried lever)."
 )
 
 # ``'`` is IN the token class on purpose: a contraction must stay ONE token or
@@ -372,6 +470,14 @@ def claim_critical_tokens(text: str) -> set[str]:
     the deterministic consent the docstring promises actually work.
     """
     return numeric_tokens(text) | entity_tokens(text)
+
+
+def _claim_critical_present(probe: str, notes: Sequence[str]) -> bool:
+    """The deterministic consent: a note carries every critical probe span."""
+    critical = claim_critical_tokens(probe)
+    if not critical:
+        return True
+    return any(critical <= set(tokens(note)) for note in notes)
 
 
 def negation_parity(text: str) -> int:
@@ -756,10 +862,219 @@ class NliPreScreen:
     @staticmethod
     def _claim_critical_present(probe: str, notes: Sequence[str]) -> bool:
         """The deterministic consent: numbers/entities must survive verbatim."""
-        critical = claim_critical_tokens(probe)
-        if not critical:
+        return _claim_critical_present(probe, notes)
+
+
+class JevPreScreen:
+    """Confident-end pre-screen served by the closed-schema decision model.
+
+    Consumes the owner's recorded answer on #5106: the preservation question is
+    a closed-schema decision, so it goes to the repo's decision seam
+    (``tortoise/s2_decision_seam.py::nli_scores``, the ``nli-v3`` rung) rather
+    than to a generation LLM or a downloaded cross-encoder.
+
+    One request per unit: every memory note is an element (statement A = the
+    probe, statement B = the note) over the offered relations
+    ``entailment`` / ``contradiction`` / ``neutral``.  Jev answers with a
+    calibrated distribution per note (``seam.nli_scores``); the caller-owned
+    thresholds are the same 0.95 / 0.05 confident ends the NLI stage uses:
+
+    * ``same_fact`` — some note has ``P(entailment) >= high``, EVERY note has
+      ``P(contradiction) <= low``, and an entailing note carries every
+      claim-critical probe span (numbers / dates / named entities).
+    * ``likely_not`` — some note has ``P(contradiction) >= high`` and every
+      note has ``P(entailment) <= low``.
+    * everything else → ``ABSTAIN`` (the LLM judge decides).
+
+    Fail OPEN for every failure path: no credential, endpoint unavailable,
+    schema reject, an attribution failure (3+ notes with the same argmax), or
+    any exception leaves the unit to the LLM judge.  No unit is ever dropped.
+    """
+
+    name = PRESCREEN_JEV
+
+    def __init__(
+        self,
+        *,
+        model: str | None = None,
+        provider: str | None = None,
+        transport=None,
+        decide=None,
+        timeout: float | None = None,
+        high_threshold: float = DEFAULT_HIGH_THRESHOLD,
+        low_threshold: float = DEFAULT_LOW_THRESHOLD,
+    ) -> None:
+        self.model = model
+        self.provider = provider
+        self._transport = transport
+        self._decide = decide
+        self._timeout = timeout
+        self.high_threshold = float(high_threshold)
+        self.low_threshold = float(low_threshold)
+        self._c = _Counters()
+        self._calls = 0
+        self._input_tokens = 0.0
+        self._cost_usd = 0.0
+        self._seam_unavailable = 0
+        self._schema_rejects = 0
+        self._attribution_drops = 0
+        self._last_stats: dict = {}
+
+    # -- seam mechanics ------------------------------------------------------
+    @staticmethod
+    def _seam():
+        from tortoise import s2_decision_seam
+
+        return s2_decision_seam
+
+    def _provider_spec(self):
+        """The provider spec to send to the seam, or ``None`` for its default."""
+        if self.model is None and self.provider is None:
+            return None
+        seam = self._seam()
+        return seam.resolve_provider(self.provider, model=self.model)
+
+    def available(self) -> bool:
+        if self._decide is not None:
             return True
-        return any(critical <= set(tokens(note)) for note in notes)
+        try:
+            return bool(self._seam().is_available(self.provider))
+        except Exception:
+            return False
+
+    def audit(self) -> dict:
+        try:
+            seam = self._seam()
+            default_model = seam.resolve_provider(None).model
+            provider_name = seam.resolve_provider(self.provider).name
+            prompt = seam.NLI_PROMPT
+        except Exception:  # pragma: no cover — seam import failure only
+            default_model = JEV_DEFAULT_MODEL
+            provider_name = self.provider or "decision-seam-default"
+            prompt = "nli"
+        snapshot = {
+            "name": self.name,
+            "available": self.available(),
+            "model": self.model or default_model,
+            "provider": provider_name,
+            "prompt": prompt,
+            "offered": list(JEV_NLI_OFFERED),
+            "high_threshold": self.high_threshold,
+            "low_threshold": self.low_threshold,
+            "recommended": False,
+            "measured": JEV_MEASURED_NOTE,
+            "calls": self._calls,
+            "input_tokens": self._input_tokens,
+            "cost_usd": round(self._cost_usd, 9),
+            "seam_unavailable": self._seam_unavailable,
+            "schema_rejects": self._schema_rejects,
+            "attribution_drops": self._attribution_drops,
+            **self._c.snapshot(),
+        }
+        if not snapshot["available"]:
+            snapshot["note"] = (
+                "no decision-model credential resolved (the seam reads "
+                "$TYPESAFE_API_KEY / $JEV_API_KEY, the 0600 key store or the "
+                "repo .env) — every unit ABSTAINED to the LLM judge (fail "
+                "open, no dependency was added)"
+            )
+        return snapshot
+
+    # -- screening ----------------------------------------------------------
+    def screen(self, probe: str, notes: Sequence[str]) -> str:
+        if not self.available():
+            self._c.unavailable += 1
+            return ABSTAIN
+        try:
+            verdict = self._screen(probe, notes)
+        except Exception:  # fail OPEN — never a confident band on an error
+            self._c.errors += 1
+            verdict = ABSTAIN
+        if verdict == ABSTAIN:
+            self._c.abstained += 1
+        else:
+            self._c.screened += 1
+            if verdict == SAME_FACT:
+                self._c.same_fact += 1
+            else:
+                self._c.likely_not += 1
+        return verdict
+
+    def _decide_items(self, items):
+        """The full offered-label distribution per note (``seam.nli_scores``)."""
+        if self._decide is not None:
+            return self._decide(items)
+        seam = self._seam()
+        kwargs = {}
+        if self._transport is not None:
+            kwargs["transport"] = self._transport
+        if self._timeout is not None:
+            kwargs["timeout"] = self._timeout
+        spec = self._provider_spec()
+        if spec is not None:
+            kwargs["provider"] = spec
+        return seam.nli_scores(items, **kwargs)
+
+    def _screen(self, probe: str, notes: Sequence[str]) -> str:
+        clean_notes = [n for n in notes if isinstance(n, str) and n.strip()]
+        if not isinstance(probe, str) or not probe.strip() or not clean_notes:
+            return ABSTAIN
+        items = [
+            (
+                f"n{pos}",
+                f"A: {probe}\nB: {note}",
+                JEV_NLI_OFFERED,
+            )
+            for pos, note in enumerate(clean_notes)
+        ]
+        assignments, stats = self._decide_items(items)
+        self._last_stats = dict(stats or {})
+        self._calls += 1
+        self._seam_unavailable += int((stats or {}).get("unavailable") or 0)
+        rejects = (stats or {}).get("schema_rejects") or []
+        self._schema_rejects += len(rejects)
+        self._input_tokens += float((stats or {}).get("input_tokens") or 0.0)
+        self._cost_usd += float((stats or {}).get("cost_usd") or 0.0)
+        if not assignments:
+            return ABSTAIN
+        distributions: list[dict] = []
+        for pos in range(len(clean_notes)):
+            dist = assignments.get(f"n{pos}")
+            if not isinstance(dist, dict):
+                return ABSTAIN  # a missing distribution is not a verdict
+            distributions.append(dist)
+        argmaxes = [
+            max(dist.items(), key=lambda kv: kv[1])[0] if dist else None
+            for dist in distributions
+        ]
+        # Attribution failure signature: >=3 elements answered identically.
+        if len(argmaxes) >= 3 and len(set(argmaxes)) == 1:
+            self._attribution_drops += 1
+            return ABSTAIN
+        entails = [
+            i for i, dist in enumerate(distributions)
+            if dist.get("entailment", 0.0) >= self.high_threshold
+        ]
+        entail_max = max(
+            (dist.get("entailment", 0.0) for dist in distributions), default=0.0
+        )
+        contradict_max = max(
+            (dist.get("contradiction", 0.0) for dist in distributions), default=0.0
+        )
+        if (
+            entails
+            and contradict_max <= self.low_threshold
+            and _claim_critical_present(
+                probe, [clean_notes[i] for i in entails]
+            )
+        ):
+            return SAME_FACT
+        if (
+            contradict_max >= self.high_threshold
+            and entail_max <= self.low_threshold
+        ):
+            return LIKELY_NOT
+        return ABSTAIN
 
 
 def build_prescreen(name: str, **kwargs) -> PreScreen | None:
@@ -770,6 +1085,8 @@ def build_prescreen(name: str, **kwargs) -> PreScreen | None:
         return LexicalPreScreen()
     if name == PRESCREEN_NLI:
         return NliPreScreen(**kwargs)
+    if name == PRESCREEN_JEV:
+        return JevPreScreen(**kwargs)
     raise ValueError(
         f"unknown prescreen {name!r} — one of {PRESCREEN_NAMES}"
     )

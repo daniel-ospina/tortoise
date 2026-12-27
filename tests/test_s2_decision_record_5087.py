@@ -562,9 +562,10 @@ def _s7_cost_cells(text: str) -> dict[str, dict[str, int | float]]:
 #: `tiktoken.get_encoding("cl100k_base")` DOWNLOADS its ~1.6 MB BPE ranks from
 #: `https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken` at construction
 #: whenever `$TMPDIR/data-gym-cache` is cold — and every ephemeral runner's cache is cold. That
-#: fetch goes over `requests`/`urllib`, not `httpx`, so the hermetic egress guard in
-#: `tests/conftest.py` cannot see it: the call would be real egress from a file that declares
-#: itself deterministic, with no opt-in recording it. A deterministic test may do neither.
+#: fetch goes over `requests`/`urllib`, so the hermetic egress guard in `tests/conftest.py`
+#: blocks it (it raises instead of leaving silently) — either way it is real network egress from
+#: a file that declares itself deterministic, with no opt-in recording it. A deterministic test
+#: may do neither.
 #:
 #: The **`B` cells are still measured exactly** and are the tripwire: any payload change that
 #: moves these token counts moves those bytes first, and `test_section_7_cost_rows_…` reds on

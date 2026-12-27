@@ -123,7 +123,7 @@ def _drive_cli(monkeypatch, projection, *, extra_args=()):
             opened.append(graph_name), projection)[1]))
     rc = cli.main([
         "record-restore", "--db", "docker://:x@localhost:6379/g",
-        "--record-dsn", "postgresql://fake/record",
+        "--record-dsn", "postgresql://fake/record?sslmode=require",
         "--org", "org", "--graph", "g",
         "--cache-graph", PRODUCTION_GRAPH,
         *extra_args,

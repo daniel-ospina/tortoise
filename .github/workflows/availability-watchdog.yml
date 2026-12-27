@@ -42,11 +42,12 @@
 # `Availability watchdog state machine (#2850)` of the `ops-harnesses` CI job;
 # stubs curl/gh/flyctl, no network).
 #
-# THREE PRODUCTION TARGETS (#3628, #10892): the Fly API probe above, plus a
-# SECOND, DEDICATED step for the Cloudflare Pages auth surface (`GET
+# FOUR PRODUCTION TARGETS (#3628, #10892, #4377): the Fly API probe above,
+# plus a SECOND, DEDICATED step for the Cloudflare Pages auth surface (`GET
 # /auth/start`), plus a THIRD for the served-request liveness surface
-# (`GET /liveness`) further down — that one is machine-backed but
-# hard-disarmed from the restart leg too.
+# (`GET /liveness`) further down, plus a FOURTH for the readiness surface
+# (`GET /health/ready`) — the last two are machine-backed but hard-disarmed
+# from the restart leg too.
 # During the #3616 sign-in outage only /auth/start revealed it — /welcome
 # answered 302 and /api/session answered 401 the whole time, so a bare liveness
 # probe of either was GREEN while nobody could sign in for ~35 minutes. The
@@ -408,6 +409,50 @@ jobs:
           # hours — a page during a known rollout is the cheap side of that trade.
           # If it becomes noisy the fix is to teach this step the rollout window,
           # NEVER to widen the bound.
+          PROBE_ATTEMPTS: '3'
+          PROBE_RETRY_SLEEP_S: '10'
+        run: bash .github/scripts/availability-watchdog.sh
+      # FOURTH TARGET (#4377): the READINESS surface. Gap 1 of the #4377 audit:
+      # the primary API probe's 401 is emitted before any I/O, and /liveness
+      # does no I/O of its own, so a dead FalkorDB data plane or Supabase
+      # control plane between deploys stayed GREEN. /health/ready ANDs both
+      # planes and was polled ONLY by the deploy gate (deploy-health-gate.sh).
+      #
+      # `if: !cancelled()` like the others: the surfaces fail INDEPENDENTLY, so
+      # an API outage must not suppress the readiness alert and vice versa.
+      # There is NO FLY_API_TOKEN here: the readiness target is the same Fly
+      # machine as the primary API probe, which owns the restart arm — a second
+      # restart arm would spend MAX_RESTARTS_PER_HOUR twice on one wedged
+      # machine (same reasoning as the liveness step above).
+      - name: Probe the readiness endpoint (data + control plane; never restartable)
+        if: ${{ !cancelled() }}
+        env:
+          # Same step-level credential containment as the three steps above.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ESCALATION_CHAT_ID: ${{ secrets.ESCALATION_CHAT_ID }}
+          ESCALATE_ENABLED: ${{ vars.ESCALATE_ENABLED }}
+          # FOURTH probe step of the same job — it must NOT write the rolling
+          # heartbeat either. Exactly one step per job emits (the primary API
+          # step), so this one opts out for the same reason the other two do:
+          # two writes seconds apart could race GitHub's search index into a
+          # duplicate rolling issue.
+          HEARTBEAT_EMIT: '0'
+          PROBE_URL: https://api.premiselabs.co/health/ready
+          # Its OWN label: the incident TITLE is the dedupe key, so sharing a
+          # label would make two surfaces fight over one issue.
+          PROBE_HOST_LABEL: api.premiselabs.co (readiness)
+          # Healthy = 200 and nothing else. 000/5xx are checked first and stay
+          # DOWN (a 503 is the not-ready answer, i.e. a plane is down); any other
+          # answered status is UNEXPECTED (the route moved or a proxy answered).
+          PROBE_EXPECT_STATUS: '200'
+          # The server's declared worst case is 11.6 s: DB_PROBE_HARD_TIMEOUT
+          # (5.6 s) + CONTROL_PLANE_HARD_TIMEOUT (6.0 s), run SEQUENTIALLY by
+          # hosted_api.health_ready. 15 s binds the whole two-plane call above
+          # it (the deploy gate derives 13 s from the same constants).
+          PROBE_TIMEOUT_S: '15'
+          PROBE_CONNECT_TIMEOUT_S: '5'
           PROBE_ATTEMPTS: '3'
           PROBE_RETRY_SLEEP_S: '10'
         run: bash .github/scripts/availability-watchdog.sh

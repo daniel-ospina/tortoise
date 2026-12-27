@@ -612,6 +612,9 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `REVOKE`/`GRANT`), re-apply safe, creates no table (`creates=None`).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261225090000_record_lexical_bounded_all.sql", None),
+    # #17475 — additive halfvec HNSW indexes alongside the float32 indexes.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261226010000_record_embedding_halfvec_hnsw.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

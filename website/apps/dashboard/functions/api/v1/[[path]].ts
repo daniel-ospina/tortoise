@@ -3,9 +3,9 @@
  *
  * The dashboard calls this on its OWN origin; we resolve the session cookie,
  * mint/refresh the credential server-side, forward to `api.premiselabs.co`, and
- * stream the response back. The access token never reaches the browser — which
- * is the whole reason this route exists (a `__Host-` cookie is host-only and is
- * never sent to a sibling origin).
+ * stream the response back. For the BFF session the access token never reaches
+ * the browser — which is the whole reason this route exists (a `__Host-` cookie
+ * is host-only and is never sent to a sibling origin).
  *
  * Deliberately NOT a general-purpose proxy (see §4 W6):
  *   - WebSocket upgrades are REJECTED explicitly, not half-forwarded. Workers

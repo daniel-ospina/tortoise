@@ -4,10 +4,11 @@
  * WHY THIS EXISTS
  * ---------------
  * `welcome.html` used to call `supabaseClient.auth.updateUser({ password })`
- * from the browser. Under the BFF the browser holds NO session — the cookie is
- * HttpOnly and there is no JS-readable token — so that call can never work
- * again. The reset form is the one interactive thing left on /welcome, so it
- * needs a server endpoint: the BFF holds the access token and makes the call.
+ * from the browser. For the BFF session the browser holds NO session — the
+ * cookie is HttpOnly and no JS-readable token is issued — so that call can
+ * never work again. The reset form is the one interactive thing left on
+ * /welcome, so it needs a server endpoint: the BFF holds the access token and
+ * makes the call.
  *
  * The recovery flow reaches here as: email link -> /auth/confirm?type=recovery
  * -> `verifyOtp` establishes a session -> redirect to /welcome?reset=1 -> form

@@ -1214,13 +1214,15 @@ class TestCalibration:
         for name in ("_window_started", "_window_count", "_baseline"):
             size = len(getattr(tracker, name))
             assert size >= 10_000, (name, size)
-        # A later window, long after every earlier scope went quiet, must prune
-        # ALL THREE: keeping a baseline while discarding the counts would judge a
-        # silent scope against a rate it no longer has.
+        # A later window, long after every earlier scope went quiet, must
+        # reclaim the inactive head for the new scope — the maps stay BOUNDED
+        # at the cap (#5492: the old wholesale rebuild dropped every stale entry
+        # at once, which was O(n) on the hot path).
         late = start + 10 * WINDOW
         tracker.record_read("k-late", None, now=late)
         for name in ("_window_started", "_window_count", "_baseline"):
             size = len(getattr(tracker, name))
-            assert size < 100, (name, size)
+            assert size <= 10_000, (name, size)
+        assert ("key", "k0") not in tracker._window_started
         assert ("key", "k-late") in tracker._window_started
 

@@ -88,6 +88,10 @@ GH_JOBS = {
     "tenant-provision-monitor.yml": ["monitor"],
     "e2e-live-reconcile.yml": ["reconcile"],
     "prod-csp-monitor.yml": ["audit"],
+    # #4377: the external integration monitors file/resolve their dedupe ledger
+    # through `auto-file-issue.sh`, and both jobs carry the `ensure gh` contract
+    # step — coverage, not a declared gap.
+    "external-monitors.yml": ["email-key", "blog"],
     "supabase-deploy.yml": ["deploy"],
     # `tools/inbound_relay_sweep.py` reaches `gh` for EVERY read and EVERY
     # mutation (label, comment, close, relay) — the job has no other channel to

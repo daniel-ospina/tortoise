@@ -9190,6 +9190,9 @@ _APPLY_WARN_ONLY_TYPES: frozenset[str] = frozenset({
     # `recover_from_log` refuse any journal holding a direct-edge descriptor,
     # i.e. a lost DB could no longer be recovered.
     "DirectEdgeCreated",
+    # #17152: durable structural edge deletion; folded in `rebuild_all`'s
+    # seq-ordered `direct_edge_replay` stream alongside create/repoint.
+    "DirectEdgeDeleted",
 })
 
 #: #15195 — the CHOICE-SET journal records
@@ -9258,6 +9261,7 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
     # descriptor, not a Point) — so it must be listed explicitly now that it
     # is no longer covered by `_NO_PROJECTION_FOLD` above.
     "DirectEdgeCreated",
+    "DirectEdgeDeleted",
     "EntityLinked",
     "SessionRecorded",
     # #7951: the :Session hard-delete carrier. A real fold in
@@ -18702,6 +18706,10 @@ class FalkorProjection(
         # its journal-seq ORDER arm for the transferred structural rels — not leg
         # order. Restoring a block order here would silently reintroduce #8722.
         direct_edge_created_events: list = []
+        # #17152: durable structural edge deletions — replayed in seq order
+        # inside `direct_edge_replay` (`_kind == 2`) so create -> delete ->
+        # re-create reproduces the live graph state identically.
+        direct_edge_deleted_events: list = []
         # #16644: reversible entity merge & unmerge edge-repoint records —
         # replayed in journal seq order AFTER pass-2/2b & about-link sweeps so
         # every incident edge exists before merge/reversal moves or restores it.
@@ -19703,6 +19711,8 @@ class FalkorProjection(
                 # the seq is READ by `_supersede_took_this_edge`, not carried for
                 # shape. #8722 also ORDERS the two direct-edge legs by it.
                 direct_edge_created_events.append((seq, ev))
+            elif t == "DirectEdgeDeleted":
+                direct_edge_deleted_events.append((seq, ev))
             elif t == "DirectEdgeRepoint":
                 # #2423: supersede's 2a-DIRECT transfer emits a flat
                 # DirectEdgeRepoint descriptor {src, tgt, edge_type, attrs}
@@ -22020,7 +22030,7 @@ class FalkorProjection(
         # descriptor replay; that holds by pass structure (pass-2 resurrection
         # precedes the pass-2b sweep). If a future phase reorder moves snapshot
         # resurrection later, the delete-leg must tolerate late resurrection.
-        if supersede_last or direct_repoint_events or direct_edge_created_events:
+        if supersede_last or direct_repoint_events or direct_edge_created_events or direct_edge_deleted_events:
             from tortoise.security import validate_rel_type
 
             from .edges import (
@@ -22029,6 +22039,7 @@ class FalkorProjection(
                 ID_ADDRESSED_TARGET_ADDRESSING,
                 STRUCTURAL_REL_LABELS,
                 STRUCTURAL_REPOINT_RELS,
+                delete_refused_structural_target,
                 resolve_structural_target,
             )
 
@@ -22072,7 +22083,8 @@ class FalkorProjection(
             # are order-independent of this stream).
             direct_edge_replay: list[tuple[int, int, dict]] = sorted(
                 [(seq, 0, _ev) for seq, _ev in direct_edge_created_events]
-                + [(seq, 1, _ev) for seq, _ev in direct_repoint_events],
+                + [(seq, 1, _ev) for seq, _ev in direct_repoint_events]
+                + [(seq, 2, _ev) for seq, _ev in direct_edge_deleted_events],
                 key=lambda _item: (_item[0], _item[1]),
             )
 
@@ -22226,37 +22238,107 @@ class FalkorProjection(
                     kind_coalesce_cypher,
                 )
 
-                labels: dict[str, str] = {}
-                kinds: dict[str, str | None] = {}
-                operators: dict[str, bool] = {}
-                _kind_expr = kind_coalesce_cypher("p")
-                for _label in (*EPISTEMIC_LABELS, "Source"):
-                    if etype == "tests":
-                        field = TEST_ENDPOINT_FIELDS.get(_label)
-                        _kind_expr = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
-                    rows = self.g.query(
-                        f"MATCH (p:{_label}) WHERE p.id IN $ids "
-                        f"RETURN p.id, {_kind_expr}",
-                        params={"ids": [src, tgt]},
-                    ).result_set
-                    for r in rows:
-                        if r[0] not in labels:
-                            labels[r[0]] = _label
-                            if etype == "tests":
-                                operators[r[0]] = bool(r[2]) or r[3] is not None
-                            raw_k = r[1] if len(r) > 1 else None
-                            kinds[r[0]] = (
+                allowed_replay_lbls = (*EPISTEMIC_LABELS, "Source")
+                replay_alias_props = (
+                    ("Event", "eventId"),
+                    ("Subject", "url"),
+                    ("Source", "url"),
+                )
+
+                def _resolve_typed_endpoint(
+                    eid: str,
+                    pinned_lbl: str | None,
+                    *,
+                    kind_expr: str | None = None,
+                    for_tests: bool = False,
+                ) -> tuple[str, int, str | None, bool] | None:
+                    lbl_candidates = (
+                        (pinned_lbl,)
+                        if pinned_lbl and pinned_lbl in allowed_replay_lbls
+                        else allowed_replay_lbls
+                    )
+
+                    def _ret_for(_lbl: str) -> str:
+                        if for_tests:
+                            field = TEST_ENDPOINT_FIELDS.get(_lbl)
+                            _k = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
+                            return f"ID(p), {_k}"
+                        return f"ID(p), {kind_expr}" if kind_expr else "ID(p)"
+
+                    def _unpack(_lbl: str, row: Any) -> tuple[str, int, str | None, bool]:
+                        gid_val = int(row[0])
+                        if for_tests or kind_expr:
+                            is_op = (bool(row[2]) or row[3] is not None) if for_tests else False
+                            raw_k = row[1] if len(row) > 1 else None
+                            kind_val = (
                                 raw_k.strip()
                                 if isinstance(raw_k, str) and raw_k.strip()
                                 else None
                             )
-                if src not in labels or tgt not in labels:
-                    # Endpoint absent at replay (hard-deleted live, or an
-                    # unjournaled producer). SKIP — this fold mirrors a live
-                    # write and never mints an endpoint node (unlike the
-                    # structural stub path): inventing one would fabricate a
-                    # node the live graph does not have.
-                    return
+                            return _lbl, gid_val, kind_val, is_op
+                        return _lbl, gid_val, None, False
+
+                    # Tier 1: canonical `id` across ALL candidate labels BEFORE any alias.
+                    id_hits: list[tuple[str, int, str | None, bool]] = []
+                    seen_id_gids: set[int] = set()
+                    for _label in lbl_candidates:
+                        rows = self.g.query(
+                            f"MATCH (p:{_label} {{id:$v}}) RETURN {_ret_for(_label)} LIMIT 2",
+                            params={"v": eid},
+                        ).result_set
+                        for row in rows or ():
+                            if not row or row[0] is None:
+                                continue
+                            gid_val = int(row[0])
+                            if gid_val not in seen_id_gids:
+                                seen_id_gids.add(gid_val)
+                                id_hits.append(_unpack(_label, row))
+                    if len(id_hits) > 1:
+                        logger.warning("rebuild: ambiguous DirectEdgeCreated id %r skipped", eid)
+                        return None
+                    if len(id_hits) == 1:
+                        return id_hits[0]
+
+                    # Tier 2: aliases ONLY when no canonical `id` matches.
+                    alias_hits: list[tuple[str, int, str | None, bool]] = []
+                    seen_alias_gids: set[int] = set()
+                    for _label, _prop in replay_alias_props:
+                        if _label not in lbl_candidates:
+                            continue
+                        rows = self.g.query(
+                            f"MATCH (p:{_label} {{{_prop}:$v}}) RETURN {_ret_for(_label)} LIMIT 2",
+                            params={"v": eid},
+                        ).result_set
+                        for row in rows or ():
+                            if not row or row[0] is None:
+                                continue
+                            gid_val = int(row[0])
+                            if gid_val not in seen_alias_gids:
+                                seen_alias_gids.add(gid_val)
+                                alias_hits.append(_unpack(_label, row))
+                    if len(alias_hits) > 1:
+                        logger.warning("rebuild: ambiguous DirectEdgeCreated alias %r skipped", eid)
+                        return None
+                    return alias_hits[0] if len(alias_hits) == 1 else None
+
+                raw_src_lbl = ev.get("source_label") or ev.get("src_label")
+                raw_tgt_lbl = ev.get("target_label") or ev.get("tgt_label")
+                ev_src_lbl = str.__str__(raw_src_lbl) if isinstance(raw_src_lbl, str) and raw_src_lbl in allowed_replay_lbls else None
+                ev_tgt_lbl = str.__str__(raw_tgt_lbl) if isinstance(raw_tgt_lbl, str) and raw_tgt_lbl in allowed_replay_lbls else None
+
+                labels: dict[str, str] = {}
+                kinds: dict[str, str | None] = {}
+                operators: dict[str, bool] = {}
+                gids: dict[str, int] = {}
+
+                for _ep_key, _ep_id, _ep_lbl in (("src", src, ev_src_lbl), ("tgt", tgt, ev_tgt_lbl)):
+                    if etype == "tests":
+                        _hit = _resolve_typed_endpoint(_ep_id, _ep_lbl, for_tests=True)
+                    else:
+                        _hit = _resolve_typed_endpoint(_ep_id, _ep_lbl, kind_expr=kind_coalesce_cypher("p"))
+                    if _hit is None:
+                        return
+                    labels[_ep_key], gids[_ep_key], kinds[_ep_key], operators[_ep_key] = _hit
                 # #11656 Pin 15b: classify & count on DirectEdgeCreated replay.
                 # Predicate lives in ev["label"] for create_direct_edge records
                 # and in edge_type for structural-edge lane records.
@@ -22267,12 +22349,12 @@ class FalkorProjection(
                 legacy_test_label = etype != "tests" and fold_predicate(_kp_pred) == "tests"
                 enforce_kind_pair(
                     predicate=_kp_pred,
-                    from_kind=kinds.get(src),
-                    to_kind=kinds.get(tgt),
-                    from_label=labels.get(src),
-                    to_label=labels.get(tgt),
-                    from_is_operator=operators.get(src),
-                    to_is_operator=operators.get(tgt),
+                    from_kind=kinds.get("src"),
+                    to_kind=kinds.get("tgt"),
+                    from_label=labels.get("src"),
+                    to_label=labels.get("tgt"),
+                    from_is_operator=operators.get("src"),
+                    to_is_operator=operators.get("tgt"),
                     bound_ns=self.get_installed_pack_namespaces(),
                     direction=ev.get("direction"),
                     replay=True,
@@ -22284,40 +22366,26 @@ class FalkorProjection(
                 if etype == "tests":
                     from tortoise.kind_pair_binding import valid_test_target_shape
 
-                    if not valid_test_target_shape(labels[src], labels[tgt], operators.get(tgt)):
+                    if not valid_test_target_shape(labels["src"], labels["tgt"], operators.get("tgt")):
                         logger.warning("rebuild: malformed tests edge omitted (record=%s)",
                                        ev.get("event_id") or ev.get("id") or ev_seq)
                         return
-                # Two-step MERGE (never duplicate nodes), mirroring
-                # create_direct_edge byte-for-byte on the edge shape.
+                # Two-step MERGE anchored on resolved internal IDs so cross-label
+                # ID collisions can never attach a typed edge to the wrong node.
                 self.g.query(
-                    f"MATCH (a:{labels[src]} {{id:$a}}), "
-                    f"(b:{labels[tgt]} {{id:$b}}) "
+                    f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
                     f"MERGE (a)-[:{etype}]->(b)",
-                    params={"a": src, "b": tgt},
+                    params={"aid": gids["src"], "bid": gids["tgt"]},
                 )
                 if src in succ:
-                    # A creation REPLAYED at a superseded source (the ORDERING arm
-                    # above) — exempt the edge from any repoint delete-leg with a
-                    # LATER seq (see `replayed_at_terminal`).
-                    # The key is the RESOLVED NODE, not the logical endpoint: this
-                    # descriptor carries the journal id (`tgt`), while a 2b repoint
-                    # descriptor carries the replay key (a Subject's NAME) — same
-                    # node, two spellings, so only the node identity can match them.
-                    tid_rows = self.g.query(
-                        f"MATCH (t:{labels[tgt]}) WHERE t.id = $v "
-                        f"RETURN ID(t) LIMIT 1", params={"v": tgt}).result_set
-                    if tid_rows:
-                        replayed_at_terminal.add((src, etype, tid_rows[0][0]))
-                # Last-writer-wins attr SET — the final attrs post-rebuild
-                # (REVIEW-FIX P1 cycle-26 on the emission site).
+                    replayed_at_terminal.add((src, etype, gids["tgt"]))
                 attrs = {k: ev[k] for k in DIRECT_EDGE_ATTR_KEYS
                          if k in ev}
                 if attrs:
                     self.g.query(
-                        f"MATCH (a:{labels[src]} {{id:$a}})-[r:{etype}]->"
-                        f"(b:{labels[tgt]} {{id:$b}}) SET r += $attrs",
-                        params={"a": src, "b": tgt, "attrs": attrs},
+                        f"MATCH (a)-[r:{etype}]->(b) "
+                        f"WHERE ID(a) = $aid AND ID(b) = $bid SET r += $attrs",
+                        params={"aid": gids["src"], "bid": gids["tgt"], "attrs": attrs},
                     )
             if supersede_last:
                 def _op_would_collapse(
@@ -22711,7 +22779,18 @@ class FalkorProjection(
                             # an unjournaled producer): pass-2's resurrection
                             # could not have attached a same-rel edge either
                             # (name/url-based match), so nothing to clean or
-                            # re-create.
+                            # re-create — EXCEPT #5228: `aboutDocument`'s
+                            # resurrection also matches by TITLE while the
+                            # resolver (D10) refuses a title key, so the refusal
+                            # must be completed by dropping that stale
+                            # incidence on the dead old node.
+                            if _src_is_terminal(src):
+                                delete_refused_structural_target(
+                                    self.g, src, etype, tgt,
+                                    exempt_internals={
+                                        tid for s_, e_, tid
+                                        in replayed_at_terminal
+                                        if s_ == src and e_ == etype})
                             continue
                         # Delete-leg (old-side resurrection cleanup) runs BEFORE
                         # the dedupe skip — a dropped duplicate still cleans its
@@ -22888,6 +22967,96 @@ class FalkorProjection(
                             f"MATCH (a:{epi_labels[src_f]} {{id:$a}})-[r:{etype}]->"
                             f"(b:{epi_labels[tgt_f]} {{id:$b}}) SET r += $attrs",
                             params={"a": src_f, "b": tgt_f, "attrs": attrs},
+                        )
+                elif _kind == 2:
+                    from .edges import STRUCTURAL_WRITE_PREDICATES
+
+                    ev = _ev
+                    etype = ev.get("edge_type")
+                    src, tgt = ev.get("src"), ev.get("tgt")
+                    if (
+                        not isinstance(src, str)
+                        or not isinstance(tgt, str)
+                        or not isinstance(etype, str)
+                        or not _writable_id(src)
+                        or not _writable_id(tgt)
+                    ):
+                        logger.warning(
+                            "rebuild: malformed DirectEdgeDeleted event skipped "
+                            "(event_id=%s)", ev.get("event_id"))
+                        continue
+                    etype_str = str.__str__(etype).strip()
+                    if etype_str == "uses":
+                        etype_str = "access"
+                    if etype_str not in STRUCTURAL_WRITE_PREDICATES:
+                        logger.warning(
+                            "rebuild: unsupported DirectEdgeDeleted predicate %r skipped "
+                            "(event_id=%s)", etype_str, ev.get("event_id"))
+                        continue
+                    validate_rel_type(etype_str)
+                    allowed_lbls = (*EPISTEMIC_LABELS, "Source")
+                    del_alias_props = (
+                        ("Event", "eventId"),
+                        ("Subject", "url"),
+                        ("Source", "url"),
+                    )
+                    raw_src_lbl = ev.get("source_label") or ev.get("src_label")
+                    raw_tgt_lbl = ev.get("target_label") or ev.get("tgt_label")
+                    src_lbl = str.__str__(raw_src_lbl) if isinstance(raw_src_lbl, str) and raw_src_lbl in allowed_lbls else None
+                    tgt_lbl = str.__str__(raw_tgt_lbl) if isinstance(raw_tgt_lbl, str) and raw_tgt_lbl in allowed_lbls else None
+
+                    def _del_resolve_gid(
+                        eid: str,
+                        pinned: str | None,
+                        _lbls=allowed_lbls,
+                        _aliases=del_alias_props,
+                    ) -> int | None:
+                        cand_lbls = (pinned,) if pinned else _lbls
+                        # Tier 1: canonical `id` across candidate labels BEFORE any alias.
+                        id_gids: set[int] = set()
+                        for _lbl in cand_lbls:
+                            rows = self.g.query(
+                                f"MATCH (p:{_lbl} {{id:$v}}) RETURN ID(p) LIMIT 2",
+                                params={"v": eid},
+                            ).result_set
+                            for r in rows or ():
+                                if r and r[0] is not None:
+                                    id_gids.add(int(r[0]))
+                        if len(id_gids) > 1:
+                            logger.warning(
+                                "rebuild: ambiguous DirectEdgeDeleted id %r skipped", eid
+                            )
+                            return None
+                        if len(id_gids) == 1:
+                            return next(iter(id_gids))
+
+                        # Tier 2: aliases only when no canonical `id` matches.
+                        alias_gids: set[int] = set()
+                        for _lbl, _prop in _aliases:
+                            if _lbl not in cand_lbls:
+                                continue
+                            rows = self.g.query(
+                                f"MATCH (p:{_lbl} {{{_prop}:$v}}) RETURN ID(p) LIMIT 2",
+                                params={"v": eid},
+                            ).result_set
+                            for r in rows or ():
+                                if r and r[0] is not None:
+                                    alias_gids.add(int(r[0]))
+                        if len(alias_gids) > 1:
+                            logger.warning(
+                                "rebuild: ambiguous DirectEdgeDeleted alias %r skipped", eid
+                            )
+                            return None
+                        return next(iter(alias_gids)) if len(alias_gids) == 1 else None
+
+                    aid = _del_resolve_gid(src, src_lbl)
+                    bid = _del_resolve_gid(tgt, tgt_lbl)
+                    if aid is not None and bid is not None:
+                        self.g.query(
+                            f"MATCH (a)-[r:{etype_str}]->(b) "
+                            "WHERE ID(a) = $aid AND ID(b) = $bid "
+                            "DELETE r",
+                            params={"aid": aid, "bid": bid},
                         )
                 else:
                     _replay_created_edge(_seq, _ev)

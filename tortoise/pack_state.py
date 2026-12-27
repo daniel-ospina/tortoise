@@ -593,18 +593,16 @@ _KIND_PROP_KEYS: tuple[str, ...] = (
 #:   "points" section is core-only — ``_minted_kind_report``: "pack point
 #:   kinds are never writable"), and the pack ``sourceTypes`` in the catalog
 #:   are core spellings the core leg already admits;
-#: * ``objectKind``/``subjectKind`` are DELIBERATELY absent, and the reason is
-#:   NOT "those doors are ungated" any more: #8380 gated ``POST /v1/objects`` /
-#:   ``POST /v1/subjects`` and #5475 gated the SDK/entity + point write funnels
-#:   (``sdk._create_entity``, ``sdk.create_point``). The surviving reason is
-#:   that the gates constrain a NAMESPACED spelling, while this leg would
-#:   attribute a BARE one — a shape nothing validates against the vocabulary
-#:   (Layer-1 does not check ``entities[].kind``, #5202; ``_validate_kind``
-#:   warns only). Adding them here would turn any bare
+#: * ``objectKind``/``subjectKind`` are DELIBERATELY absent: #8380 gated
+#:   ``POST /v1/objects`` / ``POST /v1/subjects``, #5475 gated the SDK/entity +
+#:   point write funnels (``sdk._create_entity``, ``sdk.create_point``) and #5202
+#:   added the Layer-1 ``entities[].kind`` membership test. The surviving reason
+#:   is that those gates constrain a NAMESPACED spelling while this leg would
+#:   attribute a BARE one — and a membership test does not say WHICH pack owns
+#:   a bare spelling. Adding them here would turn any bare
 #:   ``objectKind='campaign'`` into an approval-set write for whichever pack
 #:   declares ``campaign`` — the self-widening #5475 closes, reached without
-#:   naming a namespace at all. Re-open this only with a Layer-1 membership
-#:   test on those keys (#5202) in place first.
+#:   naming a namespace at all.
 _ATTRIBUTABLE_BARE_KIND_KEYS: tuple[str, ...] = ("eventKind",)
 
 #: The labels that may carry an ONTOLOGY kind (#9068).

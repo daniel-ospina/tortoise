@@ -441,7 +441,7 @@ class _FakeRegistry:
         if "RETURN m.role" in sql:
             return _FakeResult([["owner"]])
         if "RETURN t.tier, t.suspended_at" in sql:
-            return _FakeResult([["free", None]])
+            return _FakeResult([["free", None, None, None]])
         if "RETURN t.suspended_at" in sql:
             return _FakeResult([[None]])
         if "RETURN count(k)" in sql:
@@ -544,7 +544,12 @@ def test_registry_revocation_writers_evict_warm_mcp_cache(env, monkeypatch):
     async def _noop_async(*args, **kwargs):
         return None
 
-    async def _owner_admin(user_id, org_id):
+    from tortoise.team_permissions import Permission
+
+    seen_permissions: list[Permission | None] = []
+
+    async def _owner_admin(user_id, org_id, *, permission=None):
+        seen_permissions.append(permission)
         return {"org_id": org_id, "role": "owner"}
 
     monkeypatch.setattr(ha, "_async_audit", _noop_async)
@@ -577,6 +582,7 @@ def test_registry_revocation_writers_evict_warm_mcp_cache(env, monkeypatch):
         res = api_tc.post("/v1/session/key",
                           json={"purpose": "recovery", "org_id": ORG_ID})
         assert res.status_code == 200, res.text
+        assert seen_permissions == [Permission.KEYS_RECOVER_ANY]
         assert next(k for k in reg.keys if k["id"] == "key-reg-victim")[
             "revoked_at"] is not None
         assert mcp_tc.post("/mcp", headers=victim_hdr).status_code == 401

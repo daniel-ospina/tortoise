@@ -36,11 +36,15 @@
 #              raises 401 "Missing session token" with zero network I/O when
 #              the Authorization header is absent). 2xx and 401 both mean "the
 #              app answered"; only 000/5xx mean it did not.
-#              THREE PRODUCTION TARGETS (#3628, #10892). The Fly API probe is
-#              the default; the workflow adds a SECOND step for the Cloudflare
-#              Pages auth surface (`GET /auth/start`) and a THIRD for the
-#              served-request liveness surface (`GET /liveness` — see
-#              LIVENESS_PROBE_URL below, whose bound is the instrument). During
+#              FOUR PRODUCTION TARGETS (#3628, #10892, #4377). The Fly API
+#              probe is the default; the workflow adds a SECOND step for the
+#              Cloudflare Pages auth surface (`GET /auth/start`), a THIRD for
+#              the served-request liveness surface (`GET /liveness` — see
+#              LIVENESS_PROBE_URL below, whose bound is the instrument), and a
+#              FOURTH for the readiness surface (`GET /health/ready` — see
+#              READINESS_PROBE_URL; it ANDs the FalkorDB data plane and the
+#              Supabase control plane, so a dead plane between deploys is not
+#              hidden behind the zero-I/O 401 on the API probe). During
 #              the #3616 sign-in outage only
 #              /auth/start revealed it: /welcome answered 302 and /api/session
 #              answered 401 the whole time, so a bare liveness probe of either
@@ -332,6 +336,18 @@ AUTH_PROBE_URL="https://app.premiselabs.co/auth/start"
 # reading it), not a measured latency: no artifact pins "~50 ms", and
 # `PROBE_TIMEOUT_S=5` is a DESIGN bound, so do not restate it as a measurement.
 LIVENESS_PROBE_URL="https://api.premiselabs.co/liveness"
+# The READINESS surface (#4377): `GET /health/ready` ANDs the FalkorDB data
+# plane and the Supabase control plane (deploy-health-gate.sh phase 3 asserts
+# it at deploy time only). The primary API probe's 401 is emitted before any
+# I/O and `/liveness` does no I/O of its own, so a dead data/control plane
+# between deploys stayed GREEN — this is the fourth target that observes it.
+# Server worst case is 11.6 s (both plane coordinators run SEQUENTIALLY:
+# DB_PROBE_HARD_TIMEOUT 5.6 s + CONTROL_PLANE_HARD_TIMEOUT 6.0 s — see
+# deploy-health-gate.sh, which derives its own 13 s client bound from that), so
+# the workflow's PROBE_TIMEOUT_S=15 binds the whole two-plane call above it.
+# Machine-backed but NOT restartable (see RESTARTABLE_PROBE_URLS): the primary
+# API probe owns the restart arm for this machine.
+READINESS_PROBE_URL="https://api.premiselabs.co/health/ready"
 # The SET of production probe URLs. `is_prod` is decided by SET MEMBERSHIP, not
 # by a boolean flag: an unrecognised URL is ALWAYS a drill, so a typo'd or
 # forgotten flag can never arm self-heal against an unexpected host (fail
@@ -340,7 +356,7 @@ LIVENESS_PROBE_URL="https://api.premiselabs.co/liveness"
 # operator who neutralises the set by setting it to "" gets the FAIL-CLOSED
 # direction (everything is a drill) rather than `:-`'s opposite — the default
 # set with self-heal ARMED. The default applies only when the variable is UNSET.
-PROD_PROBE_URLS="${PROD_PROBE_URLS-$DEFAULT_PROBE_URL $AUTH_PROBE_URL $LIVENESS_PROBE_URL}"
+PROD_PROBE_URLS="${PROD_PROBE_URLS-$DEFAULT_PROBE_URL $AUTH_PROBE_URL $LIVENESS_PROBE_URL $READINESS_PROBE_URL}"
 # Which production URLs have a Fly machine behind them at all. This is a
 # DIFFERENT question from `RESTARTABLE_PROBE_URLS` (#10892 review round 3): a
 # surface can be backed by the machine and still be forbidden to restart it.
@@ -353,7 +369,7 @@ PROD_PROBE_URLS="${PROD_PROBE_URLS-$DEFAULT_PROBE_URL $AUTH_PROBE_URL $LIVENESS_
 # exactly one surface — the Pages-served auth probe — and nothing else. A
 # machine-backed target left out regresses to the Pages prose (see
 # `is_machine_backed_url`).
-FLY_MACHINE_PROBE_URLS="${FLY_MACHINE_PROBE_URLS-$DEFAULT_PROBE_URL $LIVENESS_PROBE_URL}"
+FLY_MACHINE_PROBE_URLS="${FLY_MACHINE_PROBE_URLS-$DEFAULT_PROBE_URL $LIVENESS_PROBE_URL $READINESS_PROBE_URL}"
 # Which production URLs may arm the restart leg. The auth surface is PRODUCTION
 # for alerting and incident identity, but it is served by Cloudflare Pages: a 503
 # there means a missing binding, and `flyctl machine restart` on the API app
@@ -881,8 +897,8 @@ header_satisfied() { # <file> <needle>
 
 # ── production-target classification ────────────────────────────────────────
 # SET MEMBERSHIP, deliberately not a boolean flag (#3628). The workflow drives
-# THREE production targets (the Fly API, the Pages auth surface and the
-# served-request liveness surface); a
+# FOUR production targets (the Fly API, the Pages auth surface, the
+# served-request liveness surface and the readiness surface); a
 # forgotten/typo'd `IS_PROD=1` on a new target would arm self-heal against an
 # unexpected host. With membership an unrecognised URL is ALWAYS a drill — the
 # failure direction is "no restart, [DRILL]-titled incident", never "restart an
@@ -898,9 +914,9 @@ is_production_url() { # <url>
 
 # Which production targets may arm the restart leg. MEMBERSHIP IS THE ONLY
 # CRITERION, and it cuts both ways: the Pages auth surface (no Fly machine) is
-# absent, and so is the liveness target — which IS the machine, held
-# non-restartable so one wedged machine cannot spend MAX_RESTARTS_PER_HOUR
-# twice (#10892). ⛔ Absence here is NOT "has no Fly machine": that premise is
+# absent, and so are the liveness and readiness targets — both ARE the machine,
+# held non-restartable so one wedged machine cannot spend MAX_RESTARTS_PER_HOUR
+# twice (#10892, #4377). ⛔ Absence here is NOT "has no Fly machine": that premise is
 # refuted by this file's own sets (`FLY_MACHINE_PROBE_URLS` holds the liveness
 # URL, `RESTARTABLE_PROBE_URLS` does not), and the header forbids describing the
 # disarm without asking `is_machine_backed_url`. Membership also keeps a new
@@ -1765,7 +1781,11 @@ probe_up_contract() {
 }
 
 render_body() { # <kind> <kindlabel> <selfheal-note>
-  local kind="$1" kindlabel="$2" heal="$3" summary what assertion
+  local kind="$1" kindlabel="$2" heal="$3" summary what assertion arm_tolerance_s
+  # Worst-case wall time for THIS step's configured knobs; the machine-backed
+  # non-restartable arm has two members (liveness 35 s, readiness 65 s), so the
+  # incident body must derive it rather than name one target's number.
+  arm_tolerance_s=$(( PROBE_ATTEMPTS * PROBE_TIMEOUT_S + (PROBE_ATTEMPTS - 1) * PROBE_RETRY_SLEEP_S ))
   if [ "$kind" = "DOWN" ]; then
     summary="🔴 **${PROBE_HOST_LABEL} is DOWN** — the probe got no answer from the app."
     what="no answer (timeout / connection error / 5xx) after ${PROBE_ATTEMPTS} attempts"
@@ -1815,8 +1835,8 @@ that machine, and a second arm would spend \`MAX_RESTARTS_PER_HOUR\` twice on on
 wedged machine. So do not go looking for a CDN or a Pages deploy — check the
 machine (\`flyctl logs\`/\`flyctl checks list\`). If the primary API probe is
 ALSO red, its automated restart owns the remediation — but do not wait for that
-page before acting: this arm's tolerance is 35 s while the primary probe's
-budget is 95 s, so at page time the primary may not have paged (a deploy window
+page before acting: this arm's tolerance is ${arm_tolerance_s} s while the primary
+probe's budget is 95 s, so at page time the primary may not have paged (a deploy window
 is exactly that case)."
     else
       assertion="${assertion} This surface has **no Fly machine** behind it (it is served by

@@ -1366,5 +1366,56 @@ def test_every_question_frames_state_as_untrusted_data(monkeypatch):
         f"untrusted block cannot certify itself; got {_position_gaps(moved)}")
 
 
+# ── the NLI distribution arm (nli_scores, #5106) ─────────────────────────────
+
+def test_nli_scores_keeps_the_full_distribution_and_fails_closed_incomplete():
+    """``nli_scores`` keeps the offered-label distribution ``nli_choose`` drops.
+
+    A caller-owned confidence end (#5106's 0.95 / 0.05) needs the numbers, not
+    the argmax.  Mutant: parse with ``_choice`` instead of ``_probabilities`` →
+    the returned value is a bare label and the distribution assertions red; a
+    missing offered option would be read as 0.0 instead of a schema reject.
+    """
+    seen: list[dict] = []
+    good = {"type": "choice", "choice": "entailment",
+            "probabilities": {"entailment": 0.90, "contradiction": 0.05,
+                              "neutral": 0.05}}
+
+    def transport(payload: dict) -> dict:
+        seen.append(payload)
+        return _envelope({"rel_c0": good})
+
+    offered = ["entailment", "contradiction", "neutral"]
+    scores, stats = seam.nli_scores(
+        [("n0", "A: the lease says 1000.\nB: the lease says 1000.", offered)],
+        transport=transport)
+    assert scores["n0"] == {"entailment": 0.90, "contradiction": 0.05,
+                            "neutral": 0.05}
+    assert stats["prompt"] == seam.NLI_PROMPT and stats["calls"] == 1
+
+    # Same request shape as nli_choose (only the parser differs).
+    chosen, _ = seam.nli_choose(
+        [("n0", "A: the lease says 1000.\nB: the lease says 1000.", offered)],
+        transport=transport)
+    assert chosen == {"n0": "entailment"}
+    assert seen[0] == seen[1]
+
+    # An incomplete distribution is a schema reject, never a silent 0.0.
+    partial = {"type": "choice", "choice": "entailment",
+               "probabilities": {"entailment": 0.90, "contradiction": 0.10}}
+    scores2, stats2 = seam.nli_scores(
+        [("n0", "A: x\nB: y", offered)],
+        transport=_transport({"rel_c0": partial}))
+    assert scores2 == {} and stats2["schema_rejects"] == ["rel_c0"]
+
+    # Fail closed on an unavailable endpoint, like every other seam arm.
+    def down(_payload: dict) -> dict:
+        raise seam.Unavailable("http 503")
+
+    scores3, stats3 = seam.nli_scores([("n0", "A: x\nB: y", offered)],
+                                      transport=down)
+    assert scores3 == {} and stats3["unavailable"] == 1
+
+
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(pytest.main([__file__, "-q"]))

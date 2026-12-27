@@ -133,6 +133,7 @@ from tortoise.incident_kinds import (
     KIND_ABUSE_ENFORCEMENT_FAULT,
     KIND_ABUSE_REVIEW_NEEDED,
 )
+from tortoise.rate_buckets import _bucket_reclaim, _bucket_touch
 
 logger = logging.getLogger(__name__)
 
@@ -2941,6 +2942,58 @@ class AbuseEngine:
 
 # ── R3: read-velocity tracker (in-memory, notify-only) ─────────────────────
 
+# Bounded in-process velocity stores (#5492). The trackers kept the #3124
+# defect class: a stale-only prune that drops nothing while every id is
+# ACTIVE (so a flood above 10 000 concurrently-active ids grew the store
+# without bound) and an O(n) rebuild on the hot path. Adopt the #3124/#5518
+# capacity policy from ``tortoise.rate_buckets``: 10 000 owned entries,
+# reclaim INACTIVE heads first (O(1)), and refuse to track a NEW id while the
+# store is full of active ones. These stores hold OBSERVATIONS (counts and
+# alert dedup), not budgets, so refusing a new id grants no bypass — it only
+# skips an alert for the coldest id under extreme cardinality.
+_VELOCITY_MAX_ENTRIES = 10_000
+
+
+def _velocity_charge(store: dict[str, list[float]], ident: str,
+                     now: float, cutoff: float,
+                     window_s: int) -> list[float] | None:
+    """Append `now` to `ident`'s window in `store` under the shared policy.
+
+    Returns the tracked bucket, or None when `ident` is NEW and the store is
+    full of ACTIVE buckets (refuse-new: the stored window never exceeds
+    ``_VELOCITY_MAX_ENTRIES``). Last-charge ordering (``_bucket_touch``) keeps
+    the head least-recently-used, so reclaim stops at the first active head in
+    O(1)."""
+    bucket = store.get(ident)
+    if bucket is None:
+        _bucket_reclaim(store, now, window_s, _VELOCITY_MAX_ENTRIES)
+        if len(store) >= _VELOCITY_MAX_ENTRIES:
+            return None
+        bucket = store[ident] = []
+    bucket[:] = [t for t in bucket if t > cutoff]
+    bucket.append(now)
+    _bucket_touch(store, ident)
+    return bucket
+
+
+def _velocity_claim_notify(store: dict, key, now: float,
+                           window_s: int) -> bool:
+    """True if a notification for `key` may fire now (dedup once per window).
+
+    Bounded like the buckets, with O(1) pruning instead of the old per-call
+    dict rebuild. At the cap the oldest claim is dropped: a dedup cache's
+    worst case is one repeat notification, never an unbounded store or a
+    suppressed alert for current traffic."""
+    last = store.get(key)
+    if last is not None and now - last < window_s:
+        return False
+    while len(store) >= _VELOCITY_MAX_ENTRIES and key not in store:
+        del store[next(iter(store))]
+    store[key] = now
+    _bucket_touch(store, key)
+    return True
+
+
 class ReadVelocityTracker:
     """>100 reads / 5min per-key OR per-org, AND above that key's OWN baseline.
 
@@ -3055,8 +3108,8 @@ class ReadVelocityTracker:
                             else _id_set_env("TORTOISE_ABUSE_EXEMPT_KEY_IDS"))
         self.exempt_orgs = (exempt_orgs if exempt_orgs is not None
                             else _id_set_env("TORTOISE_ABUSE_EXEMPT_ORG_IDS"))
-        self._by_key: dict[str, list[float]] = defaultdict(list)
-        self._by_org: dict[str, list[float]] = defaultdict(list)
+        self._by_key: dict[str, list[float]] = {}
+        self._by_org: dict[str, list[float]] = {}
         self._notified: dict[tuple[str, str], float] = {}
         # #10156 baseline state: per (scope, id) the start of the sampling
         # window, the reads counted inside it, and the EWMA of COMPLETED
@@ -3079,66 +3132,24 @@ class ReadVelocityTracker:
             if org_id and org_id in self.exempt_orgs:
                 return None
             if key_id:
-                kb = self._by_key[key_id]
-                kb[:] = [t for t in kb if t > cutoff]
-                kb.append(now)
-                count = len(kb)
-                if key_id not in self.exempt_keys and self._over(count, "key", key_id):
-                    breach = ("key", key_id)
-                self._sample_baseline("key", key_id, now)
+                kb = _velocity_charge(
+                    self._by_key, key_id, now, cutoff, self.window_s)
+                if kb is not None:
+                    count = len(kb)
+                    if key_id not in self.exempt_keys and self._over(count, "key", key_id):
+                        breach = ("key", key_id)
+                    self._sample_baseline("key", key_id, now)
             if org_id:
-                tb = self._by_org[org_id]
-                tb[:] = [t for t in tb if t > cutoff]
-                tb.append(now)
-                count = len(tb)
-                if breach is None and self._over(count, "team", org_id):
-                    breach = ("team", org_id)
-                self._sample_baseline("team", org_id, now)
-            # bound memory growth (mirrors _register_buckets hygiene).
-            # #10156: the re-wrap in ``defaultdict`` is NOT cosmetic. A plain
-            # dict comprehension left these as ORDINARY dicts, so the NEXT
-            # unseen key raised KeyError at `self._by_key[key_id]` — swallowed by
-            # the best-effort caller (`maybe_record_mcp_read`), which silently
-            # stopped counting reads for every new key after the first prune.
-            # Found by the calibration test that fills 10k keys.
-            if len(self._by_key) > 10_000:
-                self._by_key = defaultdict(list, {
-                    k: v for k, v in self._by_key.items()
-                    if any(t > cutoff for t in v)})
-            if len(self._by_org) > 10_000:
-                self._by_org = defaultdict(list, {
-                    k: v for k, v in self._by_org.items()
-                    if any(t > cutoff for t in v)})
-            # #10156: the calibration maps grow one entry per (scope, id) EVER
-            # seen, so they need the same bound. The gate is on
-            # ``_window_started`` as well as ``_baseline`` — review finding: a
-            # scope read ONCE never completes a window, so it never enters
-            # ``_baseline``, and a baseline-only gate left ``_window_started``
-            # growing with every key id ever seen while the map it tested stayed
-            # empty (green test, unbounded process). A scope whose observation
-            # window has expired is dropped with its baseline: keeping the
-            # baseline while discarding the counts would judge a scope that went
-            # quiet against a rate it no longer has, and a dropped entry is the
-            # safe direction — it falls back to the absolute floor, which never
-            # suppresses an alert.
-            if len(self._window_started) > 10_000 or len(self._baseline) > 10_000:
-                live = {k for k, ts in self._window_started.items()
-                        if now - ts < self.window_s}
-                self._baseline = {k: v for k, v in self._baseline.items()
-                                  if k in live}
-                self._window_started = {k: v for k, v in
-                                        self._window_started.items()
-                                        if k in live}
-                self._window_count = {k: v for k, v in self._window_count.items()
-                                      if k in live}
-            # prune the notify-dedup map too (code-review P3)
-            self._notified = {k: t for k, t in self._notified.items()
-                              if now - t < self.window_s}
-            if breach is not None:
-                last = self._notified.get(breach)
-                if last is not None and now - last < self.window_s:
-                    return None  # already notified this window
-                self._notified[breach] = now
+                tb = _velocity_charge(
+                    self._by_org, org_id, now, cutoff, self.window_s)
+                if tb is not None:
+                    count = len(tb)
+                    if breach is None and self._over(count, "team", org_id):
+                        breach = ("team", org_id)
+                    self._sample_baseline("team", org_id, now)
+            if breach is not None and not _velocity_claim_notify(
+                    self._notified, breach, now, self.window_s):
+                return None  # already notified this window
         if breach is not None:
             self._notify(breach, org_id)
         return breach
@@ -3164,6 +3175,22 @@ class ReadVelocityTracker:
             return True
         return count > self.baseline_factor * baseline
 
+    def _admit_calibration(self, now: float) -> bool:
+        """Make room for a NEW (scope, id) calibration entry under the shared
+        capacity policy: drop entries whose observation window expired,
+        head-first (``_window_started`` is kept in window-start order), and
+        refuse a new scope while the map is full of live ones."""
+        while len(self._window_started) >= _VELOCITY_MAX_ENTRIES:
+            head = next(iter(self._window_started), None)
+            if head is None:
+                return True
+            if now - self._window_started[head] < self.window_s:
+                return False  # full of live scopes
+            del self._window_started[head]
+            self._window_count.pop(head, None)
+            self._baseline.pop(head, None)
+        return True
+
     def _sample_baseline(self, scope: str, ident: str, now: float) -> None:
         """Feed the per-scope baseline ONE sample per completed window.
 
@@ -3178,7 +3205,12 @@ class ReadVelocityTracker:
         """
         key = (scope, ident)
         started = self._window_started.get(key)
-        if started is None or now - started >= self.window_s:
+        if started is None:
+            if not self._admit_calibration(now):
+                return
+            self._window_started[key] = now
+            self._window_count[key] = 0
+        elif now - started >= self.window_s:
             completed = self._window_count.get(key)
             if completed is not None:
                 prev = self._baseline.get(key)
@@ -3188,6 +3220,7 @@ class ReadVelocityTracker:
                     else prev + (float(completed) - prev) * alpha)
             self._window_started[key] = now
             self._window_count[key] = 0
+            _bucket_touch(self._window_started, key)
         self._window_count[key] = self._window_count.get(key, 0) + 1
 
     def _notify(self, breach: tuple[str, str], org_id: str | None) -> None:
@@ -3254,7 +3287,7 @@ class SignupVelocityTracker:
             _int_env("TORTOISE_SIGNUP_IP_LIMIT", 2))  # P3-5: defaults follow allowance
         self.window_s = window_s if window_s is not None else _window_env(
             "TORTOISE_ABUSE_SIGNUP_WINDOW_S", 86400)
-        self._by_ip: dict[str, list[float]] = defaultdict(list)
+        self._by_ip: dict[str, list[float]] = {}
         self._notified: dict[str, float] = {}  # bare ip -> last notify ts
         self._lock = threading.Lock()
 
@@ -3276,25 +3309,13 @@ class SignupVelocityTracker:
         cutoff = now - self.window_s
         breach: tuple[str, str] | None = None
         with self._lock:
-            bucket = self._by_ip[ip]
-            bucket[:] = [t for t in bucket if t > cutoff]
-            bucket.append(now)
-            if len(bucket) >= self.threshold:
+            bucket = _velocity_charge(
+                self._by_ip, ip, now, cutoff, self.window_s)
+            if bucket is not None and len(bucket) >= self.threshold:
                 breach = ("ip", ip)
-            if len(self._by_ip) > 10_000:
-                # re-wrap: a dict-comprehension replace would lose defaultdict
-                # semantics and KeyError on NEW ips after the prune (caught by
-                # test_memory_bound — 10,100 distinct IPs)
-                self._by_ip = defaultdict(
-                    list, {k: v for k, v in self._by_ip.items()
-                           if any(t > cutoff for t in v)})
-            self._notified = {k: t for k, t in self._notified.items()
-                              if now - t < self.window_s}
-            if breach is not None:
-                last = self._notified.get(ip)
-                if last is not None and now - last < self.window_s:
-                    return None  # already notified this window
-                self._notified[ip] = now
+            if breach is not None and not _velocity_claim_notify(
+                    self._notified, ip, now, self.window_s):
+                return None  # already notified this window
         if breach is not None:
             self._notify("velocity", ip, org_id, {"count": len(bucket)})
         return breach
@@ -3308,12 +3329,9 @@ class SignupVelocityTracker:
             return
         now = now if now is not None else time.time()
         with self._lock:
-            self._notified = {k: t for k, t in self._notified.items()
-                              if now - t < self.window_s}
-            last = self._notified.get(ip)
-            if last is not None and now - last < self.window_s:
+            if not _velocity_claim_notify(
+                    self._notified, ip, now, self.window_s):
                 return
-            self._notified[ip] = now
         self._notify("blocked", ip, org_id, {})
 
     def _notify(self, reason: str, ip: str, org_id: str | None,
@@ -3383,7 +3401,7 @@ class RecoveryVelocityTracker:
             _int_env("TORTOISE_RECOVER_IP_LIMIT", 5))
         self.window_s = window_s if window_s is not None else _window_env(
             "TORTOISE_ABUSE_RECOVER_WINDOW_S", 86400)
-        self._by_ip: dict[str, list[float]] = defaultdict(list)
+        self._by_ip: dict[str, list[float]] = {}
         self._notified: dict[str, float] = {}  # bare ip -> last notify ts
         self._lock = threading.Lock()
 
@@ -3403,22 +3421,13 @@ class RecoveryVelocityTracker:
         cutoff = now - self.window_s
         breach: tuple[str, str] | None = None
         with self._lock:
-            bucket = self._by_ip[ip]
-            bucket[:] = [t for t in bucket if t > cutoff]
-            bucket.append(now)
-            if len(bucket) >= self.threshold:
+            bucket = _velocity_charge(
+                self._by_ip, ip, now, cutoff, self.window_s)
+            if bucket is not None and len(bucket) >= self.threshold:
                 breach = ("ip", ip)
-            if len(self._by_ip) > 10_000:
-                self._by_ip = defaultdict(
-                    list, {k: v for k, v in self._by_ip.items()
-                           if any(t > cutoff for t in v)})
-            self._notified = {k: t for k, t in self._notified.items()
-                              if now - t < self.window_s}
-            if breach is not None:
-                last = self._notified.get(ip)
-                if last is not None and now - last < self.window_s:
-                    return None  # already notified this window
-                self._notified[ip] = now
+            if breach is not None and not _velocity_claim_notify(
+                    self._notified, ip, now, self.window_s):
+                return None  # already notified this window
         if breach is not None:
             self._notify("velocity", ip, org_id, {"count": len(bucket)})
         return breach

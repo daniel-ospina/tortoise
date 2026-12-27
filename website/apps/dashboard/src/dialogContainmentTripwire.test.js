@@ -151,7 +151,7 @@ test('#2577: all four dialogs make the background inert while open, cleanup-guar
     'create-team: inert released before focus restore')
   assert.match(mainJsx, /function closeRevealKey\(\) \{[^}]*revealKeyInertRef\.current\(\)[^}]*restoreFocus\(revealRestoreRef\)/,
     'reveal-key: inert released before focus restore')
-  assert.match(mainJsx, /function closePacksModal\(\) \{[^}]*packsInertRef\.current\(\)[^}]*requestAnimationFrame\(\(\) => restoreFocus\(packsTriggerRef\)\)/,
+  assert.match(mainJsx, /function closePacksModal\(\) \{[^}]*packsInertRef\.current\(\)[^}]*deferRestoreFocus\(packsTriggerRef\)/,
     'configured-packs: inert released before focus restore')
   const reauth = windowFrom(profileJsx, 'applyBackgroundInert(el, document)', 200)
   assert.match(reauth, /\}, \[open\]\)/, 'ReauthDialog: effect keyed on open')
@@ -159,9 +159,10 @@ test('#2577: all four dialogs make the background inert while open, cleanup-guar
     windowFrom(profileJsx, 'if (!open || typeof document === \'undefined\')', 400),
     /return applyBackgroundInert\(el, document\)/,
     'ReauthDialog: cleanup returned')
-  // ReauthDialog's onClose already defers restore with rAF (closeReauth), so
-  // its focus restore lands after this cleanup — pinned where it is defined.
-  assert.match(mainJsx, /requestAnimationFrame\(\(\) => restoreFocus\(reauthRestoreRef\)\)/,
+  // ReauthDialog's onClose already defers restore via deferRestoreFocus
+  // (closeReauth), so its focus restore lands after this cleanup — pinned
+  // where it is defined.
+  assert.match(mainJsx, /deferRestoreFocus\(reauthRestoreRef\)/,
     'ReauthDialog: restore stays deferred past the inert cleanup')
 })
 

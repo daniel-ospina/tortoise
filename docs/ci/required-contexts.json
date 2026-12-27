@@ -28,6 +28,12 @@
         "audit"
       ]
     ],
+    "blog": [
+      [
+        "external-monitors.yml",
+        "blog"
+      ]
+    ],
     "build": [
       [
         "publish-pypi.yml",
@@ -216,6 +222,12 @@
       [
         "registry-backup-cron.yml",
         "drive"
+      ]
+    ],
+    "email-key": [
+      [
+        "external-monitors.yml",
+        "email-key"
       ]
     ],
     "eval-suite": [
@@ -647,7 +659,7 @@
       ]
     ]
   },
-  "gate_digest": "44baa483a5f36688aa6359d1e1fbf8021930de6e54e740a6869d104c790f92f4",
+  "gate_digest": "0a8e62c744dc71b9019386c6dfa8745d9cb2028524616f59f404cbb595a5cfe4",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -675,5 +687,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-26T08:41:47Z"
+  "verified_at": "2026-12-26T22:31:21Z"
 }

@@ -709,9 +709,10 @@
   </div>
 
   <!-- #3501: NO supabase-js, NO cross-subdomain bridge. The BFF holds the
-       session server-side; the browser holds only the HttpOnly `__Host-session`
-       cookie it cannot read. Every auth call below is a same-origin request to
-       /auth/* or /api/*, and no raw token ever reaches this page. -->
+       session server-side; for the BFF session the browser receives only the
+       HttpOnly `__Host-session` cookie it cannot read, and no raw token ever
+       reaches this page. Every auth call below is a same-origin request to
+       /auth/* or /api/*. -->
   <script>
     // ── Configuration ──────────────────────────────────────────────────────
     // #1566: post-login target — first-timers get provisioned (welcome mode), returning users get the dashboard home.
@@ -1923,7 +1924,8 @@
 
     // #1287/#3501: email+password LOGIN (combined-card login mode) — POST
     // /auth/password. The BFF verifies the credential server-side and sets the
-    // HttpOnly `__Host-session` cookie; the browser never receives a token.
+    // HttpOnly `__Host-session` cookie; for the BFF session the browser
+    // receives no token.
     async function signInWithEmailPassword() {
       if (signupInFlight) return;
       signupInFlight = true;

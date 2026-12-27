@@ -451,6 +451,7 @@ REPORTING_PER_EVENT = {
     "ci-timing.yml": "cron CI-timing ledger",
     "ci-check-repair.yml": "cron CI repair sweep",
     "e2e-live-reconcile.yml": "cron live-e2e ledger",
+    "external-monitors.yml": "cron external integration monitors (Resend key + public blog)",
     "main-health-nightly.yml": "nightly report",
     "mergify-guard-recut.yml": "cron guard re-cut",
     "prod-csp-monitor.yml": "deployed-surface report",

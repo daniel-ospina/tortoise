@@ -88,6 +88,23 @@ ROLES: dict[str, KeyRole] = {
 PROVIDER_ENV = "BACKUP_KEY_STORE"
 PROVIDER_PATH_ENV = "BACKUP_KEY_STORE_PATH"
 
+# ── per-org DEK wrapping (Enc-M1, #17515) ───────────────────────────────────
+# The backup-key store above resolves *backup* keys. Per-org envelope
+# encryption (#17515) needs a different seam: a KEK that wraps/unwraps each
+# org's DEK without ever handing the DEK to the app in the clear outside the
+# bounded cache. Selection is one env var so the initial `env` deploy can flip
+# to Cloud KMS without a code change.
+ORG_KEY_PROVIDER_ENV = "TORTOISE_ORG_KEY_PROVIDER"
+ORG_MASTER_KEY_ENV = "TORTOISE_ORG_MASTER_KEY"
+ORG_MASTER_KEY_PREVIOUS_ENV = "TORTOISE_ORG_MASTER_KEY_PREVIOUS"
+ORG_GCP_KMS_KEY_NAME_ENV = "TORTOISE_ORG_GCP_KMS_KEY_NAME"
+ORG_AWS_KMS_KEY_ID_ENV = "TORTOISE_ORG_AWS_KMS_KEY_ID"
+ORG_AWS_KMS_REGION_ENV = "TORTOISE_ORG_AWS_KMS_REGION"
+ORG_DEK_SIZE = 32
+_WRAP_VERSION = 1
+_WRAP_AAD = b"tortoise-org-dek-wrap-v1"
+_AWS_KMS_CONTEXT = {"application": "tortoise", "purpose": "org-dek"}
+
 
 def role(name: str) -> KeyRole:
     """Resolve a role name, raising KeyStoreError for unknown roles."""
@@ -449,4 +466,227 @@ def open_key_store(
         "credentials are configured here. Implement the KeyStore adapter "
         "against the cloud SDK and select it by name — until then the store "
         "fails closed rather than degrading to an unmanaged key."
+    )
+
+
+# ── KeyWrappingProvider seam for per-org DEKs (#17515) ─────────────────────
+
+
+class KeyWrappingProvider(Protocol):
+    """Wraps/unwraps a per-org DEK under a pooled KEK.
+
+    `name` is the persisted `org_encryption_keys.kms_provider` value;
+    `kms_key_uri` identifies the KEK the wrapped bytes belong to.
+    """
+
+    name: str
+    kms_key_uri: str
+
+    def wrap(self, dek: bytes) -> bytes: ...
+    def unwrap(self, wrapped: bytes) -> bytes: ...
+
+
+def _decode_master_key(raw: str, *, env_name: str) -> bytes:
+    return decode_key(raw, env_name=env_name)
+
+
+class EnvKeyWrappingProvider:
+    """Local pooled-KEK provider (self-host / dev / initial deploy).
+
+    Reads `TORTOISE_ORG_MASTER_KEY` (+ optional `..._PREVIOUS` for rotation).
+    The wrapped form is `0x01 || nonce(12) || AES-256-GCM(DEK)` with a fixed
+    wrap AAD; no plaintext key material is ever logged.
+    """
+
+    name = "env"
+
+    def __init__(self, env: Mapping[str, str] | None = None):
+        self._env = os.environ if env is None else env
+        active = str(self._env.get(ORG_MASTER_KEY_ENV, "")).strip()
+        if not active:
+            raise KeyStoreError(
+                f"{ORG_MASTER_KEY_ENV} is not set — the env org-key provider "
+                "cannot wrap per-org DEKs. Set a base64 32-byte master key "
+                "(python -c \"import os,base64;print(base64.b64encode(os.urandom(32)).decode())\")."
+            )
+        self._keys: list[bytes] = [_decode_master_key(active, env_name=ORG_MASTER_KEY_ENV)]
+        prev = str(self._env.get(ORG_MASTER_KEY_PREVIOUS_ENV, "")).strip()
+        if prev:
+            self._keys.append(
+                _decode_master_key(prev, env_name=ORG_MASTER_KEY_PREVIOUS_ENV)
+            )
+        self.kms_key_uri = f"env:{key_fingerprint(self._keys[0])}"
+
+    def _aesgcm(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        return AESGCM
+
+    def wrap(self, dek: bytes) -> bytes:
+        if len(dek) != ORG_DEK_SIZE:
+            raise KeyStoreError(f"DEK must be {ORG_DEK_SIZE} bytes (got {len(dek)})")
+        aesgcm = self._aesgcm()(self._keys[0])
+        nonce = os.urandom(12)
+        ct = aesgcm.encrypt(nonce, bytes(dek), _WRAP_AAD)
+        return bytes([_WRAP_VERSION]) + nonce + ct
+
+    def unwrap(self, wrapped: bytes) -> bytes:
+        from cryptography.exceptions import InvalidTag
+
+        if not isinstance(wrapped, (bytes, bytearray)) or len(wrapped) < 1 + 12 + 16:
+            raise KeyStoreError("wrapped DEK is malformed (too short)")
+        data = bytes(wrapped)
+        if data[0] != _WRAP_VERSION:
+            raise KeyStoreError(f"unsupported wrapped-DEK version {data[0]}")
+        nonce, ct = data[1:13], data[13:]
+        last: Exception | None = None
+        for key in self._keys:
+            try:
+                return self._aesgcm()(key).decrypt(nonce, ct, _WRAP_AAD)
+            except InvalidTag as e:
+                last = e
+        raise KeyStoreError("wrapped DEK did not authenticate under any configured master key") from last
+
+
+class GcpKmsKeyWrappingProvider:
+    """Google Cloud KMS wrap/unwrap provider (`encrypt`/`decrypt`).
+
+    The SDK is an optional dependency, lazily imported; a missing SDK or key
+    name fails closed with instructions instead of falling back to a local key.
+    """
+
+    name = "gcp_kms"
+
+    def __init__(self, key_name: str, *, client=None):
+        key_name = (key_name or "").strip()
+        if not key_name:
+            raise KeyStoreError(
+                f"{ORG_GCP_KMS_KEY_NAME_ENV} is required for the gcp_kms org-key provider"
+            )
+        self.kms_key_uri = key_name
+        self._client = client
+
+    def _kms(self):
+        if self._client is not None:
+            return self._client
+        try:
+            from google.cloud import kms_v1  # type: ignore[import-not-found]
+        except ImportError as e:
+            raise KeyStoreError(
+                "google-cloud-kms is not installed — install it to use "
+                "TORTOISE_ORG_KEY_PROVIDER=gcp_kms"
+            ) from e
+        self._client = kms_v1.KeyManagementServiceClient()
+        return self._client
+
+    def wrap(self, dek: bytes) -> bytes:
+        if len(dek) != ORG_DEK_SIZE:
+            raise KeyStoreError(f"DEK must be {ORG_DEK_SIZE} bytes (got {len(dek)})")
+        try:
+            resp = self._kms().encrypt(
+                request={
+                    "name": self.kms_key_uri,
+                    "plaintext": bytes(dek),
+                    "additional_authenticated_data": _WRAP_AAD,
+                }
+            )
+            return bytes(resp.ciphertext)
+        except Exception as e:  # normalize SDK errors to fail-closed KeyStoreError
+            raise KeyStoreError(f"gcp_kms wrap failed: {e}") from e
+
+    def unwrap(self, wrapped: bytes) -> bytes:
+        try:
+            resp = self._kms().decrypt(
+                request={
+                    "name": self.kms_key_uri,
+                    "ciphertext": bytes(wrapped),
+                    "additional_authenticated_data": _WRAP_AAD,
+                }
+            )
+            return bytes(resp.plaintext)
+        except Exception as e:
+            raise KeyStoreError(f"gcp_kms unwrap failed: {e}") from e
+
+
+class AwsKmsKeyWrappingProvider:
+    """AWS KMS wrap/unwrap provider (`Encrypt`/`Decrypt`, shared context)."""
+
+    name = "aws_kms"
+
+    def __init__(self, key_id: str, *, region_name: str | None = None, client=None):
+        key_id = (key_id or "").strip()
+        if not key_id:
+            raise KeyStoreError(
+                f"{ORG_AWS_KMS_KEY_ID_ENV} is required for the aws_kms org-key provider"
+            )
+        self.kms_key_uri = key_id
+        self._region = (region_name or "").strip() or None
+        self._client = client
+
+    def _kms(self):
+        if self._client is not None:
+            return self._client
+        try:
+            import boto3  # type: ignore[import-not-found]
+        except ImportError as e:
+            raise KeyStoreError(
+                "boto3 is not installed — install with 'tortoise[backups]' to use "
+                "TORTOISE_ORG_KEY_PROVIDER=aws_kms"
+            ) from e
+        kwargs = {"region_name": self._region} if self._region else {}
+        self._client = boto3.client("kms", **kwargs)
+        return self._client
+
+    def wrap(self, dek: bytes) -> bytes:
+        if len(dek) != ORG_DEK_SIZE:
+            raise KeyStoreError(f"DEK must be {ORG_DEK_SIZE} bytes (got {len(dek)})")
+        try:
+            resp = self._kms().encrypt(
+                KeyId=self.kms_key_uri,
+                Plaintext=bytes(dek),
+                EncryptionContext=dict(_AWS_KMS_CONTEXT),
+            )
+            return bytes(resp["CiphertextBlob"])
+        except Exception as e:
+            raise KeyStoreError(f"aws_kms wrap failed: {e}") from e
+
+    def unwrap(self, wrapped: bytes) -> bytes:
+        try:
+            resp = self._kms().decrypt(
+                CiphertextBlob=bytes(wrapped),
+                EncryptionContext=dict(_AWS_KMS_CONTEXT),
+            )
+            return bytes(resp["Plaintext"])
+        except Exception as e:
+            raise KeyStoreError(f"aws_kms unwrap failed: {e}") from e
+
+
+def open_key_wrapping_provider(
+    provider: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    client=None,
+) -> KeyWrappingProvider:
+    """Build the configured per-org DEK wrapping provider.
+
+    `env` (default) uses the pooled local master key; `gcp_kms` and `aws_kms`
+    select the respective Cloud KMS provider. Any misconfiguration fails closed
+    with a `KeyStoreError` — a provider that cannot wrap must never degrade to
+    plaintext or an unmanaged key.
+    """
+    src = env if env is not None else os.environ
+    selected = (provider or "").strip() or str(src.get(ORG_KEY_PROVIDER_ENV, "")).strip() or "env"
+    selected = selected.lower()
+    if selected == "env":
+        return EnvKeyWrappingProvider(src)
+    if selected == "gcp_kms":
+        key_name = str(src.get(ORG_GCP_KMS_KEY_NAME_ENV, "")).strip()
+        return GcpKmsKeyWrappingProvider(key_name, client=client)
+    if selected == "aws_kms":
+        key_id = str(src.get(ORG_AWS_KMS_KEY_ID_ENV, "")).strip()
+        region = str(src.get(ORG_AWS_KMS_REGION_ENV, "")).strip() or None
+        return AwsKmsKeyWrappingProvider(key_id, region_name=region, client=client)
+    raise KeyStoreError(
+        f"{ORG_KEY_PROVIDER_ENV}={selected!r} is not a supported key-wrapping "
+        "provider — expected 'env', 'gcp_kms', or 'aws_kms'"
     )
