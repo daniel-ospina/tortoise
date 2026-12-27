@@ -216,6 +216,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import derived_embedding as _derived_embedding
 from . import postgres_bytes, record_projection, status_vocabulary
+from .config import LOOPBACK_HOSTS
 from .env_truthy import env_flag
 
 _logger = logging.getLogger(__name__)
@@ -294,6 +295,7 @@ __all__ = [
     "is_usable_tenant",
     "live_write_refusal",
     "note_uncut_graph",
+    "postgres_tls_refusal",
     "provision_graph_record",
     "record_dsn",
     "record_holds_turns",
@@ -860,7 +862,9 @@ def record_dsn(
         try:
             host = urlsplit(dsn).hostname
         except ValueError as exc:
-            problem = f"is not a readable URI ({exc})"
+            # Never interpolate the exception text: urlsplit's netloc error
+            # quotes the raw authority (including the password).
+            problem = f"is not a readable URI ({_urlsplit_error_detail(exc)})"
         else:
             if not host:
                 problem = "names no host"
@@ -1219,6 +1223,273 @@ def _parse_libpq_uri_query(dsn: str) -> dict[str, str]:
     return params
 
 
+#: libpq `sslmode` values that refuse a plaintext connection. Anything else
+#: (`disable`, `allow`, `prefer`, or an unknown spelling) permits a downgrade.
+_TLS_REQUIRED_SSL_MODES = frozenset({"require", "verify-ca", "verify-full"})
+
+
+def _pq_host_is_local(host: str | None) -> bool:
+    """Whether a libpq host target is local (loopback or Unix socket)."""
+    h = (host or "").strip().lower()
+    if not h:
+        return True  # libpq falls back to a Unix-domain socket
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if h.startswith(("/", "@")):
+        return True  # explicit Unix-domain socket path
+    return h in LOOPBACK_HOSTS
+
+
+def _urlsplit_error_detail(exc: ValueError) -> str:
+    """A safe, constant reason for a urlsplit ValueError (never the netloc)."""
+    msg = str(exc)
+    if "IPv6" in msg:
+        return "invalid IPv6"
+    if "Port could not be cast" in msg:
+        return "invalid port"
+    return "malformed URI"
+
+
+def _pq_strip_port(entry: str) -> str:
+    """Strip `[IPv6]` brackets and a numeric port from one authority entry."""
+    h = entry.strip()
+    if h.startswith("["):
+        close = h.find("]")
+        if close != -1:
+            h = h[1:close]
+    elif h.count(":") == 1:
+        head, _, tail = h.partition(":")
+        if tail.isdigit():
+            h = head
+    return h
+
+
+def _pq_query_host(value: str) -> str:
+    """A libpq query/env host value (no port syntax; brackets only for IPv6)."""
+    h = value.strip()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    return h
+
+
+def _pq_hostlist_parts(value: str) -> list[str]:
+    """Split a host/hostaddr value into host entries (commas are separators)."""
+    parts: list[str] = []
+    for raw in value.split(","):
+        host = _pq_query_host(raw)
+        parts.extend(sub.strip() for sub in host.split(",") if sub.strip())
+    return parts
+
+
+def _pq_is_uri(dsn: str) -> bool:
+    """libpq URI forms, tolerating a mixed-case scheme (urlsplit normalizes it)."""
+    return dsn.lstrip().lower().startswith(_DSN_SCHEMES)
+
+
+def _pq_split_uri(dsn: str) -> tuple[str, str]:
+    """Split `dsn` into (base, query) by libpq's boundary order.
+
+    Userinfo ends at the FIRST `@` before the first `/`; the query begins at
+    the first `?` after userinfo. `#` is ordinary data to libpq, not a
+    fragment delimiter.
+    """
+    scheme_end = dsn.find("://")
+    rest = dsn[scheme_end + 3:] if scheme_end != -1 else dsn
+    offset = scheme_end + 3 if scheme_end != -1 else 0
+    slash = rest.find("/")
+    pre_slash = rest if slash == -1 else rest[:slash]
+    at = pre_slash.find("@")
+    after_userinfo = 0 if at == -1 else at + 1
+    query_at = rest.find("?", after_userinfo)
+    if query_at == -1:
+        return dsn, ""
+    return dsn[: offset + query_at], rest[query_at + 1:]
+
+
+def _pq_authority_hosts(dsn: str) -> list[str]:
+    """Every host in a libpq URI authority hostlist (comma-separated).
+
+    `urlsplit().hostname` truncates at the first `:`/comma of a multi-host
+    authority, so it would exempt `localhost:5432,remote:5432`. Userinfo is
+    stripped at libpq's FIRST `@` before the hostlist is split on commas.
+    """
+    base, _ = _pq_split_uri(dsn)
+    if "://" not in base:
+        return []
+    authority = base.split("://", 1)[1].split("/", 1)[0]
+    if "@" in authority:
+        authority = authority.split("@", 1)[1]
+    hosts: list[str] = []
+    for raw in authority.split(","):
+        decoded = unquote(_pq_strip_port(raw))
+        hosts.extend(sub.strip() for sub in decoded.split(",") if sub.strip())
+    return hosts
+
+
+def _pq_conninfo_pairs(dsn: str) -> list[tuple[str, str]]:
+    """Parse libpq's keyword/value conninfo grammar, preserving pair order."""
+    params: list[tuple[str, str]] = []
+    i, n = 0, len(dsn)
+    while i < n:
+        while i < n and dsn[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        word_start = i
+        while i < n and not dsn[i].isspace() and dsn[i] != "=":
+            i += 1
+        word = dsn[word_start:i]
+        j = i
+        while j < n and dsn[j].isspace():
+            j += 1
+        if not word:
+            i += 1
+            while i < n and (dsn[i] == "\\" or not dsn[i].isspace()):
+                i += 2 if dsn[i] == "\\" else 1
+            continue
+        if j >= n or dsn[j] != "=":
+            i = j
+            continue
+        j += 1
+        while j < n and dsn[j].isspace():
+            j += 1
+        chars: list[str] = []
+        if j < n and dsn[j] == "'":
+            j += 1
+            while j < n:
+                if dsn[j] == "\\":
+                    if j + 1 < n:
+                        chars.append(dsn[j + 1])
+                    j += 2
+                    continue
+                if dsn[j] == "'":
+                    j += 1
+                    break
+                chars.append(dsn[j])
+                j += 1
+        else:
+            while j < n and (dsn[j] == "\\" or not dsn[j].isspace()):
+                if dsn[j] == "\\":
+                    if j + 1 < n:
+                        chars.append(dsn[j + 1])
+                        j += 2
+                        continue
+                    j += 1
+                    continue
+                chars.append(dsn[j])
+                j += 1
+        params.append((word.lower(), "".join(chars)))
+        i = j
+    return params
+
+
+def _pq_effective_hosts(
+    dsn: str, *, ambient: bool = False
+) -> tuple[list[str], dict[str, str], str | None]:
+    """Resolve the hosts libpq will dial and the DSN query parameters."""
+    query_host: str | None = None
+    if _pq_is_uri(dsn):
+        params = _parse_libpq_uri_query(dsn)
+        query_host = params.get("host")
+        hosts = (
+            _pq_hostlist_parts(query_host)
+            if query_host
+            else _pq_authority_hosts(dsn)
+        )
+    else:
+        params = dict(_pq_conninfo_pairs(dsn))
+        hosts = []
+    for key in ("host", "hostaddr"):
+        if key == "host" and query_host:
+            continue
+        value = params.get(key)
+        if value:
+            hosts.extend(_pq_hostlist_parts(value))
+    if ambient:
+        if (not params.get("host") and (not hosts or "host" in params)
+                and os.environ.get("PGHOST")):
+            hosts.extend(_pq_hostlist_parts(os.environ["PGHOST"]))
+        if not params.get("hostaddr") and os.environ.get("PGHOSTADDR"):
+            hosts.extend(_pq_hostlist_parts(os.environ["PGHOSTADDR"]))
+    return hosts, params, None
+
+
+def _pq_effective_sslmode(dsn: str) -> str | None:
+    """libpq's effective sslmode, folding `requiressl`/`ssl` aliases last-wins."""
+    mode: str | None = None
+    if _pq_is_uri(dsn):
+        query = _libpq_uri_query(dsn)
+        for part in query.split("&"):
+            if not part:
+                continue
+            raw_key, sep, raw_val = part.partition("=")
+            if not sep:
+                continue
+            key = unquote(raw_key)
+            val = unquote(raw_val)
+            if key == "sslmode":
+                mode = val
+            elif key == "requiressl":
+                mode = "require" if val == "1" else "prefer"
+            elif key == "ssl":
+                mode = "require" if val == "true" else "disable"
+    else:
+        for key, val in _pq_conninfo_pairs(dsn):
+            if key == "sslmode":
+                mode = val
+            elif key == "requiressl":
+                mode = "require" if val == "1" else "prefer"
+            elif key == "ssl":
+                mode = "disable"
+    return mode
+
+
+def postgres_tls_refusal(dsn: str, *, ambient: bool = False) -> str | None:
+    """Why ``dsn`` would allow a plaintext Postgres connection, or ``None``.
+
+    Fail-closed transport policy: a non-local host must name an ``sslmode`` at
+    least ``require``; libpq's default ``prefer`` (and ``allow``/``disable``)
+    permits a silent downgrade. Loopback hosts and Unix sockets stay exempt so
+    local dev and CI keep working, except when a libpq service or ambient
+    redirect could move the dial to an unverified host. The message never
+    quotes the DSN — only its fingerprint — because a DSN carries the role's
+    password.
+    """
+    if "\x00" in dsn:
+        return (
+            "the record DSN contains a NUL byte, which libpq truncates at — "
+            f"refused DSN <{dsn_fingerprint(dsn)}>"
+        )
+    hosts, params, parse_error = _pq_effective_hosts(dsn, ambient=ambient)
+    if parse_error is not None:
+        return f"{parse_error} — refused DSN <{dsn_fingerprint(dsn)}>"
+    if "service" in params or "servicefile" in params:
+        return (
+            "the record DSN names a libpq service, so its host and sslmode are "
+            f"not verifiable from the URI — refused DSN <{dsn_fingerprint(dsn)}>"
+        )
+    if ambient and (os.environ.get("PGSERVICE") or os.environ.get("PGSERVICEFILE")):
+        return (
+            "ambient libpq service configuration (PGSERVICE/PGSERVICEFILE) can "
+            "redirect a loopback DSN to a remote host — refused DSN "
+            f"<{dsn_fingerprint(dsn)}>"
+        )
+    if not hosts or all(_pq_host_is_local(h) for h in hosts):
+        return None
+    mode = _pq_effective_sslmode(dsn)
+    if mode is None:
+        reason = "sets no sslmode (libpq defaults to `prefer`, allowing plaintext)"
+    elif mode.strip().lower() not in _TLS_REQUIRED_SSL_MODES:
+        reason = "sets an sslmode weaker than `require` (plaintext is permitted)"
+    else:
+        return None
+    return (
+        f"the record DSN targets a non-loopback Postgres host and {reason}; "
+        f"set sslmode=require (or verify-ca/verify-full) — refused DSN "
+        f"<{dsn_fingerprint(dsn)}>"
+    )
+
+
 def _split_pg_options(options_text: str) -> list[str]:
     """Tokenise a libpq/PostgreSQL `options` string per `pg_split_opts`.
 
@@ -1369,6 +1640,9 @@ def _default_connect(dsn: str, *,
     (:data:`RECORD_CONNECTION_WAIT_SECONDS`), so a burst queues with
     backpressure instead of over-subscribing the database's connection ceiling.
     """
+    refusal = postgres_tls_refusal(dsn, ambient=True)
+    if refusal is not None:
+        raise RecordWriteError(refusal)
     _acquire_record_connection_slot()
     try:
         reused = _take_idle_connection(dsn)

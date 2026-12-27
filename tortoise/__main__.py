@@ -863,6 +863,11 @@ def _connect_record(dsn: str):
         RECORD_CONNECT_TIMEOUT_S,
         RECORD_STATEMENT_TIMEOUT_MS,
     )
+    from tortoise.record_writer import RecordWriteError, postgres_tls_refusal
+
+    refusal = postgres_tls_refusal(dsn, ambient=True)
+    if refusal is not None:
+        raise RecordWriteError(refusal)
 
     return psycopg2.connect(
         dsn,
