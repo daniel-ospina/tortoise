@@ -3005,17 +3005,18 @@ def _occupy_workers(pool):
 
 @pytest.mark.parametrize(("url", "op"), [
     ("/v1/events", "events_poll.page"),
-    ("/v1/context/subscriptions", "list_context_subscriptions.list"),
+    (f"/v1/sessions/{_SEEDED_SESSION}", "get_session_detail.session"),
 ])
 def test_read_refuses_a_queued_call_before_the_transport_deadline(
     client, monkeypatch, url, op,
 ):
     import tortoise.hosted_api as ha
-    from tortoise import monitoring, webhook_delivery
+    from tortoise import monitoring
 
     read = threading.Event()
     queue_timeouts = []
     run_control_plane_call = ha.run_control_plane_call
+    read_offload = ha._read_offload
 
     async def record_admission(fn, *, op: str, **kwargs):
         queue_timeouts.append((op, kwargs.get("queue_timeout")))
@@ -3027,9 +3028,14 @@ def test_read_refuses_a_queued_call_before_the_transport_deadline(
     async def sdk(org):
         return SimpleNamespace(poll_events=unexpected_read, _get_proj=object)
 
+    async def finish_session_attach(fn, *, op, **kwargs):
+        if op == "get_session_detail.attach":
+            return SimpleNamespace(g=SimpleNamespace(query=unexpected_read))
+        return await read_offload(fn, op=op, **kwargs)
+
     monkeypatch.setattr(ha, "run_control_plane_call", record_admission)
     monkeypatch.setattr(ha, "_data_sdk_offloaded", sdk)
-    monkeypatch.setattr(webhook_delivery, "list_subscriptions", unexpected_read)
+    monkeypatch.setattr(ha, "_read_offload", finish_session_attach)
 
     async def request():
         transport = httpx.ASGITransport(app=ha.app)
