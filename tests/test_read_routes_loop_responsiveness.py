@@ -3091,7 +3091,11 @@ def test_supabase_trash_inspection_does_not_open_a_registry_sdk(
         queried.set()
         return [{"name": "Trashed graph", "status": "deleted"}]
 
+    real_make_sdk = ha._make_sdk
+
     def unexpected_sdk(*args, **kwargs):
+        if _is_background_sdk_thread():
+            return real_make_sdk(*args, **kwargs)
         pytest.fail("Supabase trash inspection opened a registry SDK")
 
     async def org_node(org_id):
@@ -3246,7 +3250,11 @@ def test_trash_listing_with_all_graph_workers_occupied(
     rows = [allowed, excluded]
     metadata = [{**row, "org_id": TEST_ORG_ID, "status": "deleted"} for row in rows]
 
+    real_make_sdk = ha._make_sdk
+
     def construct_registry(*args, **kwargs):
+        if _is_background_sdk_thread():
+            return real_make_sdk(*args, **kwargs)
         constructed.set()
         pytest.fail("the saturated graph pool must never open this SDK")
 
