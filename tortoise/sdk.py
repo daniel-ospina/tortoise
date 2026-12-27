@@ -24840,6 +24840,7 @@ class TortoiseSDK:
     # encode this row's text; the decorator binds one memo across the pair, so the
     # second encode is free (`derived_embedding.one_encode_scope`).
     @derived_embedding.one_encode_scope
+    @_cache_fold_disclosing
     def _apply_and_journal(self, proj, event: dict, *,
                            journal: bool = True) -> None:
         """THE live-write door for a pre-built Object/Subject/Event record.
@@ -33420,6 +33421,7 @@ class TortoiseSDK:
     @_declares_apply_first_write_lane("update_point")
     @derived_embedding.one_encode_scope
     @_cache_fold_denial_scoped
+    @_cache_fold_disclosing
     def _update_point(self, id: str, *, is_episodic: bool | None = None, **props) -> dict:
         """Update properties on an existing Point. Returns updated point dict.
 
@@ -36508,6 +36510,7 @@ class TortoiseSDK:
         return out
 
     @_declares_live_write_lane("supersede_point")
+    @_cache_fold_disclosing
     def _supersede_point(self, old_id: str, new_id: str,
                         *, valid_from: str | None = None,
                         valid_to_precision: str | None = None,
@@ -51856,6 +51859,7 @@ class TortoiseSDK:
         return items[:limit]
 
     @_declares_live_write_lane("create_direct_edge")
+    @_cache_fold_disclosing
     def _create_direct_edge(self, op_type: str, source_id: str, target_id: str, *,
                            direction: str | None = None,
                            confidence: float | None = None,
@@ -53446,6 +53450,7 @@ class TortoiseSDK:
                                    option_entities=option_entities,
                                    criteria_entities=criteria_entities)
 
+    @_cache_fold_disclosing
     def _file_decision(self, options: list[str], evidence: list[str],
                        choice: int | None = None,
                        option_entities: list[str] | None = None,
@@ -54121,6 +54126,7 @@ class TortoiseSDK:
         # #17485 — disclose a nested record-only write.
         return {**out, **_cache_fold_disclosure_payload()}
 
+    @_cache_fold_disclosing
     def _file_human_approval(self, approver_id: str, artifact_id: str,
                              point_ids: list[str],
                              decision_content: str | None = None) -> dict:
@@ -78193,6 +78199,7 @@ class TortoiseSDK:
     @_serialized_reading_event_write
     @_declares_apply_first_write_lane("_update_entity")
     @_cache_fold_denial_scoped
+    @_cache_fold_disclosing
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
                        _target_label: str | None = None,
                        **props) -> dict:
@@ -92363,6 +92370,7 @@ class TortoiseSDK:
         except Exception:  # noqa: BLE001, RUF100 — never raise into a write
             return []
 
+    @_cache_fold_disclosing
     def _create_structural_edge_with_denial(
         self,
         from_id: str,
@@ -93083,6 +93091,7 @@ class TortoiseSDK:
             embedding_repair_backoff=embedding_repair_backoff,
             progress_file=progress_file)
 
+    @_cache_fold_disclosing
     def _ingest_document_text(
         self,
         text: str,
