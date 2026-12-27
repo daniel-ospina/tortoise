@@ -1257,6 +1257,9 @@ def test_stale_resolving_claim_is_reclaimed(rest_env, monkeypatch):
     )
     sdk.close()
 
+    # An expired claim is still LISTED in the human queue without re-ingest.
+    assert [it["id"] for it in _open_hold_items(client)] == [item_id]
+
     # Re-ingesting the same mention re-opens the stale claim in the queue.
     sdk2 = seed_sdk()
     try:
