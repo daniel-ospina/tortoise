@@ -729,12 +729,12 @@ jobs:
     strategy:
       fail-fast: false
       # #6744: BOUND THE FAN-OUT. Unset, a matrix ADMITS its whole shard set at
-      # once — a PR that selects all three lanes requests 25 matrix jobs at the
-      # same instant (16 fast + 6 slow + 3 carve-out). The `test-slow` and
+      # once — a PR that selects all three lanes requests 28 matrix jobs at the
+      # same instant (19 fast + 6 slow + 3 carve-out). The `test-slow` and
       # `test-carve-out` matrices are `if:`-guarded on the diff, but `test` is
       # NOT conditionally skippable: `changes` writes `python=true` on every
       # pull request (`# tier-1 smoke runs on every PR`), so every PR hands the
-      # pool all 16 fast legs at once — which is the fan-out this bounds.
+      # pool all 19 fast legs at once — which is the fan-out this bounds.
       # Measured over 9 `python-ci` runs (2026-10-30T21:48Z ..
       # 2026-10-31T02:54Z, jobs API `filter=all`, completed jobs only): ONE PR's
       # peak simultaneous jobs was p50 11 / **max 18** against a 12-runner pool
@@ -745,17 +745,17 @@ jobs:
       # `in_progress=3` at the read) serve one PR at a time.
       #
       # THE CAPS ARE DERIVED, NOT CHOSEN. At this head the three matrices carry
-      # `fast_shards: 16`, `slow_shards: 6`, `carve_shards: 3`. Selection rule: the
+      # `fast_shards: 19`, `slow_shards: 6`, `carve_shards: 3`. Selection rule: the
       # minimum cap per lane clearing its own bound (the invariants do not pin a
-      # unique split), remainder to carve-out. Fast needs `C >= 4` at 16 shards;
+      # unique split), remainder to carve-out. Fast needs `C >= 5` at 19 shards;
       # slow needs `C >= 3` for its two-wave capped wall (SLOW_LEG_CAPPED_WALL_TARGET_MIN);
-      # carve-out takes the remaining 2 so the sum stays at `pool - 3 = 9`.
+      # carve-out takes the remaining 1 so the sum stays at `pool - 3 = 9`.
       #   (a) DO NOT INVENT WAVES THE POOL ALREADY CREATES. Measured per-shard
       #       wall p50 10.5m (range 5.8–15.7m) against a measured start stagger
       #       across the 10 shards of 4.0–23.9m (p50 ~10m): under the present
       #       queue the pool already delivers these shards in 2–4 waves. A cap
       #       that needs MORE than 4 waves is strictly new wall —
-      #       `ceil(16/C) <= 4  =>  C >= 4`.
+      #       `ceil(19/C) <= 4  =>  C >= 5`.
       #   (b) NO SINGLE PR MAY HOLD THE POOL. The three matrices all start after
       #       `changes` and overlap, so a PR's maximum MATRIX hold is
       #       `C_fast + C_slow + C_carve`. Keeping 3 of the 12 measured
@@ -778,7 +778,7 @@ jobs:
       # 8 of this workflow's 12 non-matrix jobs are eligible concurrently with
       # the matrices (3 carry no `needs:`; the fourth `needs:`-less job is
       # `changes`, which the matrices wait on and so cannot overlap them; 5 need
-      # only `changes`). On a full selection a PR REQUESTS 36 jobs (25 matrix
+      # only `changes`). On a full selection a PR REQUESTS 39 jobs (28 matrix
       # legs + 11 non-matrix; `canary-streak` is push-gated), at most 17 of them
       # in flight at once (9 capped matrix slots + the 8 eligible non-matrix).
       # The POOL does not bound that -- it bounds only the subset that lands on
@@ -797,7 +797,7 @@ jobs:
       # It does not touch the matrix itself: the shard set is still exactly the
       # selector's `fast_matrix`, so no shard can be skipped, and `needs:` on a
       # matrix job waits for EVERY leg regardless of ordering (#5219).
-      max-parallel: 4
+      max-parallel: 5
       # #6135: the WHOLE matrix is the selector's output — the shard count
       # (`config/ci-surfaces.yml::fast_shards`) and the leg names are derived,
       # and neither is written here. `include` rows carry `half` (the positional
@@ -2244,12 +2244,12 @@ jobs:
       # inequalities. At #16443's 6 legs, `3` here costs ONE extra wave (ceil(6/3)
       # = 2 instead of 1): measured leg wall p50 8.9m, projected 7.2367m + 2.0m setup
       # = 9.2367m/leg → the 2-wave band is 18.47m, still narrower than the fast band
-      # at 16 shards / cap 4 (4 waves × (15.4583m + 2.0m setup) ≈ 69.83m), so it does not become
+      # at 19 shards / cap 5 (4 waves × (16.2083m + 2.0m setup) ≈ 72.83m), so it does not become
       # the run's widest matrix. It is NOT the whole regression — the fast matrix
       # is pinned at its 4-wave ceiling too, and the run-level cost is the
       # simulation's matrix-band end delta (+17.9m p50 / +23.2m max), which is the
       # figure a rollback decision must use. Capping at 6 instead (keeping its
-      # single wave) would put a PR's maximum MATRIX hold at 4 + 6 + 2 = 12 of
+      # single wave) would put a PR's maximum MATRIX hold at 5 + 6 + 1 = 12 of
       # the 12 measured runners — failing inequality (b) and reinstating exactly
       # the monopolisation this exists to remove.
       max-parallel: 3
@@ -3427,8 +3427,8 @@ jobs:
       fail-fast: false
       # #6744: bounded, same derivation as the `test` job's `max-parallel`
       # (read it there — the measurement and both inequalities live in one
-      # place on purpose). At `carve_shards: 3` this cap of 2 adds one wave
-      # (ceil(3/2) = 2); it is declared rather than omitted so the per-PR hold
+      # place on purpose). At `carve_shards: 3` this cap of 1 adds two waves
+      # (ceil(3/1) = 3); it is declared rather than omitted so the per-PR hold
       # bound (`C_fast + C_slow + C_carve <= pool - 3`) holds here by
       # construction instead of by accident, and so a future rise in
       # `carve_shards` cannot silently reinstate unbounded fan-out on this band.
@@ -3436,7 +3436,7 @@ jobs:
       # `tests/test_ci_selection.py` derives every matrix-bearing job id and
       # requires each to declare an integer `max-parallel`, so deleting this
       # line reds that test. The rollback is this line AND the pin, in one change.
-      max-parallel: 2
+      max-parallel: 1
       matrix: ${{ fromJSON(needs.changes.outputs.carve_matrix) }}
     # ⛔ The BARE `test-carve-out` is shard 0's name (`suffix == ''`), NOT
     # `test-carve-out (a)`. The merge rail's lane-parity subtracts main's job
