@@ -449,6 +449,10 @@ kill_timeout = 30
   # workspaces (`tier != 'free' AND backup_enabled = true`). Non-secret config,
   # versioned here and declared `fly-toml-env` in .github/scripts/fly-managed-secrets.txt.
   BACKUP_TEAM_SWEEP_ENABLED = "true"
+  # Owner decision (2026-12-27, #2319 / #9746): $0-extra R2 bucket-lock rules
+  # provisioned on `backups/` (1d) and `record-backups/` (3d). Non-secret config.
+  BACKUP_LOCK_ENABLED = "true"
+  BACKUP_LOCK_DAYS = "1"
   R2_ACCOUNT_ID = ""
   R2_ACCESS_KEY_ID = ""
   R2_SECRET_ACCESS_KEY = ""
