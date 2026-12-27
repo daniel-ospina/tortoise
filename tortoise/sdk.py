@@ -69950,9 +69950,14 @@ class TortoiseSDK:
             and not ended_scope
             and not is_full_scan
             and order_by == "relevance"
+            and not _recency_applied
             and bool(query and isinstance(query, str) and query.strip())
             and result_ids
         ):
+            from .monitoring import (
+                CONTROL_PLANE_READ_TIMEOUT_S as _READ_OFFLOAD_TIMEOUT_S,
+            )
+            from .read_stages import current_stages as _current_read_stages
             from .s2_decision_seam import (
                 SEARCH_RELEVANCE_TIMEOUT as _REL_TIMEOUT,
             )
@@ -69968,22 +69973,47 @@ class TortoiseSDK:
             from .s2_decision_seam import (
                 search_relevance_pool_width as _rel_pool_width,
             )
+
+            def _cold_hit_text(props: dict | None) -> str:
+                if not props:
+                    return ""
+                if entity_type == "point":
+                    return str(props.get("content") or "")
+                if entity_type == "event":
+                    return str(props.get("name") or props.get("subject") or "")
+                if entity_type in ("source", "document"):
+                    return str(props.get("title") or "")
+                if entity_type in ("object", "subject"):
+                    return str(props.get("name") or "")
+                return str(props.get("content") or "")
+
             if _rel_filter_enabled():
-                _rel_pool_n = _rel_pool_width(limit)
-                _rel_ids = result_ids[:_rel_pool_n]
-                if named_entity:
-                    _rel_texts = {
-                        pid: entity_data[pid]["content"]
-                        for pid in _rel_ids
-                        if pid in entity_data and entity_data[pid].get("content")
-                    }
-                else:
-                    _rel_texts = _fetch_rerank_pool_texts(
-                        graph, entity_type, graph_label, id_field, _rel_ids,
-                        **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
-                        **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}),
+                _rel_timeout = _REL_TIMEOUT
+                _stages = _current_read_stages()
+                if _stages is not None:
+                    _remaining = (_READ_OFFLOAD_TIMEOUT_S - 0.75) - (
+                        _monotonic() - _stages._started_at
                     )
-                    if _record_points:
+                    _rel_timeout = 0.0 if _remaining < 0.25 else min(_REL_TIMEOUT, _remaining)
+                if _rel_timeout <= 0.0:
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "relevance_filter", ran=False, degraded=False,
+                            reason="budget_exhausted", count=0,
+                        ))
+                else:
+                    _pre_rel_len = len(result_ids)
+                    _rel_pool_n = _rel_pool_width(limit)
+                    _rel_ids = result_ids[:_rel_pool_n]
+                    if named_entity:
+                        _rel_texts: dict[str, str] = {}
+                        for pid in _rel_ids:
+                            _etext = (
+                                (entity_data.get(pid) or {}).get("content")
+                                or _cold_hit_text(_hit_props.get(pid))
+                            )
+                            if _etext and str(_etext).strip():
+                                _rel_texts[pid] = str(_etext)
                         _rel_cold = [
                             pid for pid in _rel_ids
                             if not (_rel_texts.get(pid) or "").strip()
@@ -69991,44 +70021,75 @@ class TortoiseSDK:
                         if _rel_cold:
                             load_cold_props(_rel_cold)
                             for _cpid in _rel_cold:
-                                _ctext = (_hit_props.get(_cpid) or {}).get("content")
-                                if _ctext and str(_ctext).strip():
-                                    _rel_texts[_cpid] = str(_ctext)
-                _scorable_ids = [
-                    pid for pid in _rel_ids
-                    if (_rel_texts.get(pid) or "").strip()
-                ]
-                _scorable_docs = [_rel_texts[pid] for pid in _scorable_ids]
-                if _scorable_docs:
-                    _kept_idx, _rel_scores, _rel_stats = _filter_off_topic_docs(
-                        query,
-                        _scorable_docs,
-                        threshold=_rel_cutoff(),
-                        timeout=_REL_TIMEOUT,
-                    )
-                    if _rel_scores is not None:
-                        _kept_sorted = sorted(
-                            _kept_idx,
-                            key=lambda i: (-_rel_scores[i], i),
+                                _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                if _ctext and _ctext.strip():
+                                    _rel_texts[_cpid] = _ctext
+                    else:
+                        _rel_texts = _fetch_rerank_pool_texts(
+                            graph, entity_type, graph_label, id_field, _rel_ids,
+                            **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
+                            **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}),
                         )
-                        result_ids = [_scorable_ids[i] for i in _kept_sorted]
-                        _rel_filter_ran = True
-                        if status_trace is not None:
+                        _rel_cold = [
+                            pid for pid in _rel_ids
+                            if not (_rel_texts.get(pid) or "").strip()
+                        ]
+                        if _rel_cold:
+                            for _cpid in _rel_cold:
+                                _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                if _ctext and _ctext.strip():
+                                    _rel_texts[_cpid] = _ctext
+                            _still_cold = [
+                                pid for pid in _rel_cold
+                                if not (_rel_texts.get(pid) or "").strip()
+                            ]
+                            if _still_cold and (
+                                _record_points
+                                or _record_entities
+                                or (entity_type == "point" and _pg_vector is not None)
+                            ):
+                                load_cold_props(_still_cold)
+                                for _cpid in _still_cold:
+                                    _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                    if _ctext and _ctext.strip():
+                                        _rel_texts[_cpid] = _ctext
+                    _scorable_ids = [
+                        pid for pid in _rel_ids
+                        if (_rel_texts.get(pid) or "").strip()
+                    ]
+                    _scorable_docs = [_rel_texts[pid] for pid in _scorable_ids]
+                    if _scorable_docs:
+                        _kept_idx, _rel_scores, _rel_stats = _filter_off_topic_docs(
+                            query,
+                            _scorable_docs,
+                            threshold=_rel_cutoff(),
+                            timeout=_rel_timeout,
+                        )
+                        if _rel_scores is not None:
+                            if len(_scorable_ids) < _pre_rel_len:
+                                _trunc["incomplete"] = True
+                            _kept_sorted = sorted(
+                                _kept_idx,
+                                key=lambda i: (-_rel_scores[i], i),
+                            )
+                            result_ids = [_scorable_ids[i] for i in _kept_sorted]
+                            _rel_filter_ran = True
+                            if status_trace is not None:
+                                status_trace.append(_trace_entry(
+                                    "relevance_filter", ran=True, degraded=False,
+                                    reason="ok", count=len(result_ids),
+                                ))
+                        elif status_trace is not None:
                             status_trace.append(_trace_entry(
-                                "relevance_filter", ran=True, degraded=False,
-                                reason="ok", count=len(result_ids),
+                                "relevance_filter", ran=False, degraded=False,
+                                reason=str(_rel_stats.get("degraded_reason") or "unavailable"),
+                                count=0,
                             ))
                     elif status_trace is not None:
                         status_trace.append(_trace_entry(
                             "relevance_filter", ran=False, degraded=False,
-                            reason=str(_rel_stats.get("degraded_reason") or "unavailable"),
-                            count=0,
+                            reason="pool_text_empty", count=0,
                         ))
-                elif status_trace is not None:
-                    status_trace.append(_trace_entry(
-                        "relevance_filter", ran=False, degraded=False,
-                        reason="pool_text_empty", count=0,
-                    ))
 
         # 5e. (#8487) VALID-TIME SELECTION — prefer the CURRENTLY-VALID version.
         #     Runs at the SAME pre-truncation seam as ``exclude_status`` (#898)

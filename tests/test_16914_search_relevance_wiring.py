@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import os
+import time
 
 from fastapi.testclient import TestClient
 
+from tortoise import read_stages
 from tortoise import s2_decision_seam as seam
 from tortoise.embeddings import EmbeddingModel
 from tortoise.hosted_api import app, get_current_org_gated
@@ -15,6 +17,7 @@ from tortoise.truncation import mark_truncation
 def test_relevance_defaults_and_env_helpers(monkeypatch):
     assert seam.DEFAULT_RELEVANCE_CUTOFF == 2.0
     assert seam.DEFAULT_SEARCH_RELEVANCE_POOL == 25
+    assert seam.SEARCH_RELEVANCE_TIMEOUT == 2.5
 
     monkeypatch.delenv(seam.SEARCH_RELEVANCE_FILTER_ENV, raising=False)
     assert seam.search_relevance_filter_enabled() is False
@@ -30,6 +33,9 @@ def test_relevance_defaults_and_env_helpers(monkeypatch):
     monkeypatch.delenv(seam.SEARCH_RELEVANCE_POOL_ENV, raising=False)
     assert seam.search_relevance_pool_width(10) == 25
     assert seam.search_relevance_pool_width(40) == 40
+    assert seam.search_relevance_pool_width(10, pool=True) == 25
+    assert seam.search_relevance_pool_width(10, pool=False) == 25
+    assert seam.search_relevance_pool_width(True) == 25
     monkeypatch.setenv(seam.SEARCH_RELEVANCE_POOL_ENV, "15")
     assert seam.search_relevance_pool_width(10) == 15
     assert seam.search_relevance_pool_width(20) == 20
@@ -42,6 +48,8 @@ def test_relevance_defaults_and_env_helpers(monkeypatch):
 
     monkeypatch.delenv(seam.SEARCH_RELEVANCE_CUTOFF_ENV, raising=False)
     assert seam.search_relevance_cutoff() == 2.0
+    assert seam.search_relevance_cutoff(True) == 2.0
+    assert seam.search_relevance_cutoff(False) == 2.0
     monkeypatch.setenv(seam.SEARCH_RELEVANCE_CUTOFF_ENV, "2.25")
     assert seam.search_relevance_cutoff() == 2.25
     for bad in ("nan", "inf", "-1", "4.5", "not-a-float"):
@@ -223,3 +231,196 @@ def test_rest_v1_search_passes_relevance_filter(monkeypatch):
         assert captured[0]["_relevance_filter"] is True
     finally:
         app.dependency_overrides.pop(get_current_org_gated, None)
+
+
+def test_score_relevance_enforces_chunk_deadline(monkeypatch):
+    monkeypatch.setenv("CLOUDFLARE_API_KEY", "cf-key")
+    monkeypatch.setenv("CLOUDFLARE_AI_BASE_URL", "https://cf.example/ai/run")
+    docs = [f"note {i}" for i in range(70)]  # 2 batches on cloudflare (cap=64)
+
+    # Zero remaining budget -> fails open immediately with 0 calls.
+    calls = 0
+
+    def cf_transport(payload):
+        nonlocal calls
+        calls += 1
+        qs = payload.get("questions") or {}
+        return {
+            "result": {
+                "model": "clef-flash",
+                "answers": {k: {"type": "score", "score": 2.5} for k in qs},
+                "usage": {"input_tokens": 10},
+            },
+        }
+
+    scores, stats = seam.score_relevance(
+        "q", docs, transport=cf_transport, timeout=0.0, provider="cloudflare",
+    )
+    assert scores is None
+    assert stats["degraded_reason"] == seam.RULE_UNAVAILABLE
+    assert calls == 0
+
+    # Advancing past deadline during chunk 1 aborts before sending chunk 2.
+    fake_now = [100.0]
+    monkeypatch.setattr(seam.time, "monotonic", lambda: fake_now[0])
+    seen_timeouts: list[float] = []
+
+    def slow_transport(payload):
+        nonlocal calls
+        calls += 1
+        fake_now[0] += 1.5  # exceeds timeout=1.0 before chunk 2
+        qs = payload.get("questions") or {}
+        return {
+            "result": {
+                "model": "clef-flash",
+                "answers": {k: {"type": "score", "score": 2.5} for k in qs},
+                "usage": {"input_tokens": 10},
+            },
+        }
+
+    orig_within = seam._within_window
+
+    def spy_within(*args, timeout=None, **kwargs):
+        seen_timeouts.append(timeout)
+        return orig_within(*args, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(seam, "_within_window", spy_within)
+    scores2, stats2 = seam.score_relevance(
+        "q", docs, transport=slow_transport, timeout=1.0, provider="cloudflare",
+    )
+    assert scores2 is None
+    assert stats2["degraded_reason"] == seam.RULE_UNAVAILABLE
+    assert calls == 1
+    assert seen_timeouts == [1.0]
+
+
+def test_relevance_filter_tail_truncation_order_by_and_budget_exhausted(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        EmbeddingModel, "get", classmethod(lambda cls, *a, **k: None)
+    )
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setenv(seam.SEARCH_RELEVANCE_FILTER_ENV, "1")
+    monkeypatch.delenv(seam.SEARCH_RELEVANCE_POOL_ENV, raising=False)
+    monkeypatch.delenv(seam.SEARCH_RELEVANCE_CUTOFF_ENV, raising=False)
+
+    sdk = TortoiseSDK(
+        str(tmp_path / "rel_edge.db"),
+        namespace=f"reledge_{os.urandom(6).hex()}",
+        _skip_embed_warmup=True,
+    )
+    try:
+        for i in range(28):
+            sdk._create_point("statement", f"storage tail note {i:02d}")
+
+        # 1. len(result_ids) == 28 > pool (25): dropping tail must mark truncated=True.
+        def keep_two(_q, docs, *, threshold=2.0, **_kw):
+            scores = [2.8 if idx < 2 else 0.3 for idx in range(len(docs))]
+            return [0, 1], scores, {"degraded_reason": None, "calls": 1}
+
+        monkeypatch.setattr(seam, "filter_off_topic_docs", keep_two)
+        trunc_out: dict = {}
+        hits = sdk._tortoise_fts_query(
+            "storage", limit=5, _truncation_out=trunc_out, _relevance_filter=True,
+        )
+        assert len(hits) == 2
+        assert trunc_out.get("truncated") is True
+
+        # 2. order_by != "relevance" skips step 5d2 completely.
+        called = False
+
+        def fail_if_called(*_a, **_kw):
+            nonlocal called
+            called = True
+            return [], [], {}
+
+        monkeypatch.setattr(seam, "filter_off_topic_docs", fail_if_called)
+        sdk._tortoise_fts_query(
+            "storage", limit=5, order_by="confidence", _relevance_filter=True,
+        )
+        assert called is False
+
+        # 3. Exhausted read_stages budget skips filtering (fail-open, 0 calls).
+        trace_budget: list[dict] = []
+        expired = read_stages.ReadStages(started_at=time.monotonic() - 7.6)
+        with read_stages.request_stages(expired):
+            budget_hits = sdk._tortoise_fts_query(
+                "storage", limit=5, leg_trace=trace_budget, _relevance_filter=True,
+            )
+        assert len(budget_hits) == 5
+        assert called is False
+        rel_budget = [e for e in trace_budget if e.get("leg") == "relevance_filter"]
+        assert rel_budget and rel_budget[0]["reason"] == "budget_exhausted"
+    finally:
+        sdk.close()
+
+
+def test_relevance_filter_loads_cold_non_point_entity_texts(tmp_path, monkeypatch):
+    """P1 regression: cold event, source, document, and object rows are scored, not dropped."""
+    import tortoise.record_lexical as rec_lex
+    import tortoise.sdk as sdk_mod
+    import tortoise.search_engine as se
+
+    monkeypatch.setattr(
+        EmbeddingModel, "get", classmethod(lambda cls, *a, **k: None)
+    )
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setenv(seam.SEARCH_RELEVANCE_FILTER_ENV, "1")
+    monkeypatch.delenv(seam.SEARCH_RELEVANCE_POOL_ENV, raising=False)
+    monkeypatch.delenv(seam.SEARCH_RELEVANCE_CUTOFF_ENV, raising=False)
+
+    sdk = TortoiseSDK(
+        str(tmp_path / "rel_cold.db"),
+        namespace=f"relcold_{os.urandom(6).hex()}",
+        _skip_embed_warmup=True,
+    )
+    try:
+        cases = [
+            ("event", "cold-evt-1", {"name": "EU residency decision", "eventKind": "decision"}, "EU residency decision"),
+            ("event", "cold-evt-2", {"name": "", "subject": "Fallback event subject", "eventKind": "decision"}, "Fallback event subject"),
+            ("source", "cold-src-1", {"title": "Compliance source doc", "sourceKind": "spec"}, "Compliance source doc"),
+            ("document", "cold-doc-1", {"title": "Architecture doc title", "documentKind": "memo"}, "Architecture doc title"),
+            ("object", "cold-obj-1", {"name": "Cold Object Name", "objectKind": "component", "status": "live"}, "Cold Object Name"),
+        ]
+        for entity_type, cid, props, expected_text in cases:
+            seen_docs: list[str] = []
+
+            def fake_pg_text(_q, **_kw):
+                return None
+
+            monkeypatch.setattr(sdk_mod, "_record_lexical_searcher", lambda *_a, **_kw: fake_pg_text)
+            monkeypatch.setattr(se, "degradation_chain", lambda *_a, _cid=cid, **_kw: {"fts": [(_cid, 1.0)]})
+            monkeypatch.setattr(sdk_mod, "_fetch_rerank_pool_texts", lambda *_a, **_kw: {})
+            monkeypatch.setattr(
+                rec_lex, "_read_hit_props",
+                lambda _et, ids, _cid=cid, _props=props, **_kw: {_cid: _props} if _cid in ids else {},
+            )
+            monkeypatch.setattr(
+                sdk_mod, "_fault_in_missing",
+                lambda _sdk, _et, missing, hit_props=None, _cid=cid, _txt=expected_text: {
+                    pid: {"id": pid, "content": _txt, "kind": ""}
+                    for pid in missing
+                    if pid == _cid
+                },
+            )
+
+            def fake_filter(_q, docs, *, threshold=2.0, _seen=seen_docs, **_kw):
+                _seen.extend(docs)
+                return list(range(len(docs))), [2.8] * len(docs), {"degraded_reason": None, "calls": 1}
+
+            monkeypatch.setattr(seam, "filter_off_topic_docs", fake_filter)
+            trace: list[dict] = []
+            hits = sdk._tortoise_fts_query(
+                "query",
+                entity_type=entity_type,
+                limit=5,
+                leg_trace=trace,
+                _relevance_filter=True,
+            )
+            assert seen_docs == [expected_text], f"{entity_type}/{cid} got {seen_docs!r}"
+            rel_entries = [e for e in trace if e.get("leg") == "relevance_filter"]
+            assert rel_entries and rel_entries[0]["ran"] is True and rel_entries[0]["count"] == 1
+            assert any((h.get("id") if isinstance(h, dict) else h.id) == cid for h in hits)
+    finally:
+        sdk.close()

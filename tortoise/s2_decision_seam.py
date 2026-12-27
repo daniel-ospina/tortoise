@@ -134,6 +134,7 @@ import http.client
 import json
 import math
 import os
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -2623,7 +2624,7 @@ SEARCH_RELEVANCE_FILTER_ENV = "TORTOISE_SEARCH_RELEVANCE_FILTER"
 SEARCH_RELEVANCE_POOL_ENV = "TORTOISE_SEARCH_RELEVANCE_POOL"
 SEARCH_RELEVANCE_CUTOFF_ENV = "TORTOISE_SEARCH_RELEVANCE_CUTOFF"
 DEFAULT_SEARCH_RELEVANCE_POOL = 25
-SEARCH_RELEVANCE_TIMEOUT = 5.0
+SEARCH_RELEVANCE_TIMEOUT = 2.5
 SEARCH_RELEVANCE_MAX_POOL = 100
 RELEVANCE_SCORE_LEVELS: tuple[str, ...] = (
     "Unrelated / off-topic — does not help answer the question",
@@ -2659,14 +2660,14 @@ def search_relevance_pool_width(limit: int, pool: int | None = None) -> int:
     """
     raw = pool if pool is not None else os.environ.get(SEARCH_RELEVANCE_POOL_ENV)
     width = DEFAULT_SEARCH_RELEVANCE_POOL
-    if raw is not None and str(raw).strip():
+    if raw is not None and not isinstance(raw, bool) and str(raw).strip():
         try:
             parsed = int(str(raw).strip())
             if parsed >= 1:
                 width = min(parsed, SEARCH_RELEVANCE_MAX_POOL)
         except (TypeError, ValueError):
             width = DEFAULT_SEARCH_RELEVANCE_POOL
-    lim = max(1, int(limit))
+    lim = 1 if isinstance(limit, bool) else max(1, int(limit))
     return max(lim, width)
 
 
@@ -2678,7 +2679,11 @@ def search_relevance_cutoff(threshold: float | None = None) -> float:
         if threshold is not None
         else os.environ.get(SEARCH_RELEVANCE_CUTOFF_ENV)
     )
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
+    if (
+        raw is None
+        or isinstance(raw, bool)
+        or (isinstance(raw, str) and not raw.strip())
+    ):
         return DEFAULT_RELEVANCE_CUTOFF
     try:
         val = float(raw)
@@ -2748,12 +2753,16 @@ def score_relevance(
     groups = list(_iter_chunks(
         list(range(len(docs))), limit=max(1, spec.max_questions),
         build_payload=build, budget=spec.max_request_tokens))
+    deadline = time.monotonic() + float(timeout)
     try:
         for grp in groups:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                raise TimeoutError("relevance scoring deadline exceeded")
             state, questions = _state_questions(grp)
             answers, usage, served = _within_window(
                 state, questions, spec=spec, transport=transport,
-                timeout=timeout, stats=stats)
+                timeout=rem, stats=stats)
             stats["calls"] += 1
             _add_cost(stats, usage)
             _record_served(stats, served)
