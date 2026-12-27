@@ -21288,7 +21288,10 @@ def _capture_cache_fold_disclosure(denial: Any) -> dict:
         return {}
     return {
         "cache_fold_denied": True,
-        "residency": "record-only",
+        # NOT "record-only": the capture's `:Session` node is MERGEd into the
+        # graph unconditionally (`_write_session_and_turns`); the denial skips
+        # the turn Points (when record-first holds) and the redaction counter.
+        "residency": "partial",
         "used_mb": (int(denial.used) if float(denial.used).is_integer()
                     else denial.used),
         "limit_mb": (int(denial.limit) if float(denial.limit).is_integer()

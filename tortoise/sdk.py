@@ -15354,21 +15354,18 @@ _CACHE_FOLD_DISCLOSURE_KEYS = ("residency", "cache_fold_denied", "used_mb",
 
 
 def _merge_cache_fold_disclosure(out: dict, disclosure: dict) -> dict:
-    """Merge *disclosure* into *out* without dropping a differing tenant value.
+    """Merge the fold-skip *disclosure* into *out* — the VERDICT always wins.
 
-    The disclosure keys (`residency`, `cache_fold_denied`, …) share the reply
-    namespace with tenant properties on flat point/alias replies (#17485). A key
-    that already carries a DIFFERENT value is a tenant property: it is left as it
-    is, never overwritten and never stripped.
+    The disclosure keys share the reply namespace with tenant properties on flat
+    point/alias replies (#17485). The disclosure is a statement about system
+    state, so it is never suppressed by a node property of the same name (a
+    tenant prop `cache_fold_denied=False` must not turn a denied write into a
+    `false` verdict). Container replies keep the tenant property on its nested
+    `node`, where the disclosure keys never land.
     """
     if not disclosure:
         return out
-    merged = dict(out)
-    for key, value in disclosure.items():
-        if key in merged and merged[key] != value:
-            continue
-        merged[key] = value
-    return merged
+    return {**out, **disclosure}
 
 
 def _cache_fold_disclosure_payload() -> dict:
@@ -84945,8 +84942,7 @@ class TortoiseSDK:
         # doors behind them) must disclose a record-only write too — the alias
         # unwraps `result["node"]` and would otherwise drop it.
         for _key in _CACHE_FOLD_DISCLOSURE_KEYS:
-            if _key in result and (_key not in node
-                                   or node[_key] == result[_key]):
+            if _key in result:
                 node[_key] = result[_key]
         return node
 

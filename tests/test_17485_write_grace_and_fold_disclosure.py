@@ -432,6 +432,12 @@ def test_the_alias_and_operator_doors_disclose_a_denied_fold(embedded_sdk):
     assert op.get("cache_fold_denied") is True, op
     assert op.get("residency") == "record-only"
 
+    _publish_denial()
+    spoof = sdk._create_object(
+        "Spoof Object 17485", cache_fold_denied=False, residency="tenant-value")
+    assert spoof.get("cache_fold_denied") is True, spoof
+    assert spoof.get("residency") == "record-only", spoof
+
     normal = sdk._create_object("Folded Alias Object 17485")
     assert "cache_fold_denied" not in normal
     assert "residency" not in normal
@@ -669,7 +675,7 @@ def test_the_capture_receipts_disclose_a_denied_fold():
         estimated=True, detail="Team graph_storage working-set window exceeded")
     out = _capture_cache_fold_disclosure(denial)
     assert out["cache_fold_denied"] is True
-    assert out["residency"] == "record-only"
+    assert out["residency"] == "partial"
     assert out["used_mb"] == 122
     assert out["limit_mb"] == pytest.approx(115.5)
     assert out["cache_fold"]["dimension"] == "graph_storage"
