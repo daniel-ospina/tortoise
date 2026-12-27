@@ -4588,6 +4588,34 @@ async def post_clarify_batch_accept(
                             raise SenseMakingNotFoundError(
                                 "Entity not found")
 
+                    def _resolved_from(node_id: str) -> str:
+                        for label in ("Object", "Subject"):
+                            rows = g.ro_query(
+                                f"MATCH (n:{label} {{id:$id}}) "
+                                "RETURN n.resolved_from",
+                                params={"id": node_id},
+                            ).result_set
+                            if rows:
+                                return str(rows[0][0] or "")
+                        return ""
+
+                    for start_id in (cand_id, surv_id):
+                        if not start_id:
+                            continue
+                        cur = start_id
+                        seen: set[str] = set()
+                        while cur and cur not in seen:
+                            seen.add(cur)
+                            if not _admit_node(visibility, cur):
+                                raise SenseMakingNotFoundError(
+                                    "Entity not found")
+                            nxt = _resolved_from(cur)
+                            if not nxt:
+                                _require_promote_capability(
+                                    scoped_org, capabilities, cur)
+                                break
+                            cur = nxt
+
         target_ids = [it["id"] for it in target_items]
         if target_ids:
             res = batch_accept_clarify_items(

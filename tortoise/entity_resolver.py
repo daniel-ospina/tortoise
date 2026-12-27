@@ -2165,10 +2165,9 @@ def reverse_entity_merge(
     if actual_survivor:
         if actual_survivor != rec_survivor_id:
             raise ValueError(
-                f"Entity {rec_merged_id!r} is merged into "
-                f"{actual_survivor!r}, not receipt survivor "
-                f"{rec_survivor_id!r} — refusing to reverse merge "
-                f"{rec_merge_id!r}")
+                f"Entity {rec_merged_id!r} is merged into a different "
+                f"survivor than receipt {rec_survivor_id!r} — refusing to "
+                f"reverse merge {rec_merge_id!r}")
         has_merge_link = True
     else:
         # Legacy merges without a resolved_from/mergedInto pointer must have a
