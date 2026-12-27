@@ -52,7 +52,6 @@ BOUNDARIES, STATED SO THEY CANNOT DRIFT
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import os
 import random
@@ -1035,6 +1034,21 @@ class ConnectorSyncWorker:
             _erase_tokens,
         )
 
+        def _scalar_texts(node: Any):
+            if isinstance(node, str):
+                yield node
+            elif isinstance(node, bool):
+                yield "true" if node else "false"
+            elif isinstance(node, (int, float)):
+                yield str(node)
+            elif isinstance(node, Mapping):
+                for key, value in node.items():
+                    yield from _scalar_texts(key)
+                    yield from _scalar_texts(value)
+            elif isinstance(node, (list, tuple)):
+                for value in node:
+                    yield from _scalar_texts(value)
+
         try:
             rows = sc.erasure_tombstones_for_connector(
                 self.cp,
@@ -1045,13 +1059,13 @@ class ConnectorSyncWorker:
         except Exception as exc:
             raise SyncRetryableError(
                 f"cursor_tombstone_check_failed: {type(exc).__name__}") from exc
+        texts = list(_scalar_texts(cursor))
         for row in rows:
             coord = str(row.get("external_coordinate") or "")
             if not coord:
                 continue
-            cursor_text = json.dumps(
-                cursor, sort_keys=True, default=str, separators=(",", ":"))
-            if _contains_any(cursor_text, _erase_tokens(coord, ())):
+            tokens = _erase_tokens(coord, ())
+            if any(_contains_any(text, tokens) for text in texts):
                 return True
         return False
 

@@ -590,7 +590,7 @@ DECLARE
     v_conn public.connectors%ROWTYPE;
     v_cursor_advanced BOOLEAN := false;
     v_logical_key TEXT;
-    v_cursor_text TEXT;
+    v_cursor_tombstoned BOOLEAN := false;
 BEGIN
     IF p_new_cursor IS NOT NULL AND jsonb_typeof(p_new_cursor) <> 'object' THEN
         RETURN jsonb_build_object(
@@ -608,46 +608,79 @@ BEGIN
             NULLIF(btrim(v_conn.logical_source_key), ''),
             v_conn.source_type || ':' || v_conn.id::text);
     END IF;
-    v_cursor_text := p_new_cursor::text;
-    IF p_new_cursor IS NOT NULL AND v_cursor_text IS NOT NULL
-       AND v_cursor_text <> '' AND EXISTS (
-        SELECT 1
-          FROM public.connector_erasure_tombstones t
-         WHERE t.org_id = p_org_id
-           AND (
-               t.connector_id = p_connector_id
-               OR (v_logical_key IS NOT NULL
-                   AND t.logical_source_key = v_logical_key)
-           )
-           AND t.external_coordinate <> ''
-           AND (
-               v_cursor_text ~ (
-                   '(^|[^A-Za-z0-9_])'
-                   || regexp_replace(
-                       t.external_coordinate,
-                       '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
-                   )
-                   || '($|[^A-Za-z0-9_])'
+    IF p_new_cursor IS NOT NULL THEN
+        WITH RECURSIVE nodes(val) AS (
+            SELECT p_new_cursor
+            UNION ALL
+            SELECT c.child
+              FROM nodes n
+              CROSS JOIN LATERAL (
+                  SELECT value AS child
+                    FROM jsonb_each(
+                        CASE WHEN jsonb_typeof(n.val) = 'object'
+                             THEN n.val ELSE '{}'::jsonb END)
+                  UNION ALL
+                  SELECT elem
+                    FROM jsonb_array_elements(
+                        CASE WHEN jsonb_typeof(n.val) = 'array'
+                             THEN n.val ELSE '[]'::jsonb END) AS e(elem)
+              ) c
+        ), texts(txt) AS (
+            SELECT CASE jsonb_typeof(val)
+                     WHEN 'string' THEN val #>> '{}'
+                     WHEN 'number' THEN val #>> '{}'
+                     WHEN 'boolean' THEN val #>> '{}'
+                     ELSE '' END
+              FROM nodes
+            UNION ALL
+            SELECT k
+              FROM nodes n,
+                   LATERAL jsonb_object_keys(
+                       CASE WHEN jsonb_typeof(n.val) = 'object'
+                            THEN n.val ELSE '{}'::jsonb END) k
+        )
+        SELECT EXISTS (
+            SELECT 1
+              FROM public.connector_erasure_tombstones t,
+                   texts x
+             WHERE t.org_id = p_org_id
+               AND (
+                   t.connector_id = p_connector_id
+                   OR (v_logical_key IS NOT NULL
+                       AND t.logical_source_key = v_logical_key)
                )
-               OR (
-                   position(':' in t.external_coordinate) > 0
-                   AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) >= 4
-                   AND v_cursor_text ~ (
+               AND t.external_coordinate <> ''
+               AND x.txt <> ''
+               AND (
+                   x.txt ~ (
                        '(^|[^A-Za-z0-9_])'
                        || regexp_replace(
-                           reverse(split_part(reverse(t.external_coordinate), ':', 1)),
+                           t.external_coordinate,
                            '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
                        )
                        || '($|[^A-Za-z0-9_])'
                    )
+                   OR (
+                       position(':' in t.external_coordinate) > 0
+                       AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) >= 4
+                       AND x.txt ~ (
+                           '(^|[^A-Za-z0-9_])'
+                           || regexp_replace(
+                               reverse(split_part(reverse(t.external_coordinate), ':', 1)),
+                               '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
+                           )
+                           || '($|[^A-Za-z0-9_])'
+                       )
+                   )
                )
-           )
-    ) THEN
-        RETURN jsonb_build_object(
-            'completed', false,
-            'cursor_advanced', false,
-            'reason', 'erased_cursor_tombstoned'
-        );
+        ) INTO v_cursor_tombstoned;
+        IF v_cursor_tombstoned THEN
+            RETURN jsonb_build_object(
+                'completed', false,
+                'cursor_advanced', false,
+                'reason', 'erased_cursor_tombstoned'
+            );
+        END IF;
     END IF;
 
     SELECT * INTO v_job

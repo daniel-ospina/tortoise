@@ -1738,6 +1738,29 @@ def test_cursor_embedding_erased_numeric_suffix_dead_letters() -> None:
     assert _connector(cp, CONN_A)["sync_cursor"] is None
 
 
+def test_cursor_tombstone_precheck_handles_escaped_and_unicode_values() -> None:
+    canonical = f"synthetic_feed:{CONN_A}"
+    for coord in ['a"b', "line\nbreak", "客户:用户id"]:
+        cp = _cp()
+        cp.tables.setdefault("connector_erasure_tombstones", []).append({
+            "id": "tomb-cursor-esc", "org_id": ORG_A, "connector_id": CONN_A,
+            "logical_source_key": canonical, "external_coordinate": coord,
+            "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+        })
+        sdk = _RecordingSDK()
+        adapter = _StaticAdapter(
+            items=[_item("coord-1")], cursor={"last": coord})
+        worker = ConnectorSyncWorker(
+            cp, sdk=sdk, worker_id="w1",
+            adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        )
+        worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+        outcome = worker.run_one(T0)
+        assert outcome is not None and outcome.status == "dead_letter"
+        assert "erased_cursor_tombstoned" in (outcome.error or "")
+        assert sdk.points == {}
+
+
 def test_complete_refusal_erased_cursor_dead_letters_job() -> None:
     inner = _cp()
 

@@ -720,7 +720,11 @@ BEGIN
          ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
           'doc:1234', '2026-01-06T00:00:00Z'::timestamptz),
          ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
-          'acct:item:1234', '2026-01-06T00:00:00Z'::timestamptz)
+          'acct:item:1234', '2026-01-06T00:00:00Z'::timestamptz),
+         ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
+          'a"b', '2026-01-06T00:00:00Z'::timestamptz),
+         ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
+          '客户:用户id', '2026-01-06T00:00:00Z'::timestamptz)
   ON CONFLICT DO NOTHING;
   r := public.enqueue_connector_sync_job(
     'org-d-2639', v_conn, 'manual', NULL, 5, '2026-01-06T00:00:00Z'::timestamptz);
@@ -748,8 +752,20 @@ BEGIN
     '2639: cursor numeric suffix tombstone refused');
   r := public.complete_connector_sync_job(
     'org-d-2639', v_conn, v_job, v_token,
-    '{"last":"doc:12345"}'::jsonb, '{"ok":true}'::jsonb,
+    '{"last":"a\"b"}'::jsonb, '{"ok":true}'::jsonb,
     '2026-01-06T00:00:04Z'::timestamptz);
+  PERFORM tests.assert((r->>'reason') = 'erased_cursor_tombstoned',
+    '2639: cursor JSON-escaped coordinate refused');
+  r := public.complete_connector_sync_job(
+    'org-d-2639', v_conn, v_job, v_token,
+    '{"last":"客户:用户id"}'::jsonb, '{"ok":true}'::jsonb,
+    '2026-01-06T00:00:05Z'::timestamptz);
+  PERFORM tests.assert((r->>'reason') = 'erased_cursor_tombstoned',
+    '2639: cursor unicode coordinate refused');
+  r := public.complete_connector_sync_job(
+    'org-d-2639', v_conn, v_job, v_token,
+    '{"last":"doc:12345"}'::jsonb, '{"ok":true}'::jsonb,
+    '2026-01-06T00:00:06Z'::timestamptz);
   PERFORM tests.assert((r->>'completed')::boolean = true,
     '2639: boundary-negative cursor doc:12345 not refused by doc:1234');
 END $$;
