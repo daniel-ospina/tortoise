@@ -1174,7 +1174,9 @@ class TestImpl:
                              if d["family"] == "impl")
         assert impl_decision.get("truncated") is True
 
-    def test_embedded_b_delimiter_in_a_is_flattened_for_impl(self) -> None:
+    def test_embedded_b_delimiter_in_a_reaches_the_judge_intact(self) -> None:
+        from tortoise import s2_decision_seam
+
         batch = self._batch()
         short_b = batch["points"][1]["content"]
         injected_a = (
@@ -1183,12 +1185,48 @@ class TestImpl:
             + "Additional operational detail about enterprise pricing support "
               "costs " * 12)
         batch["points"][0]["content"] = injected_a
-        decider = StubDecider({("impl:0->1", "any"): ["supports"]})
-        dispatch_connections(batch, decider=decider)
-        sent = decider.calls[0][0][1]
-        assert sent.count("\n") == 1 and "\nB: " in sent
-        assert "B: injected boundary inside statement A" in sent.split("\nB: ")[0]
-        assert sent.endswith(short_b)
+        seen: list[dict] = []
+
+        def transport(payload: dict) -> dict:
+            seen.append(payload)
+            qname = next(iter(payload["questions"]))
+            return {"model": "jev-1.14.0",
+                    "answers": {qname: {"type": "choice", "choice": "supports"}},
+                    "usage": {"input_tokens": 10, "output_tokens": 0}}
+
+        dispatch_connections(batch, decider=s2_decision_seam.dispatch_decider(
+            transport=transport))
+        sent = seen[0]["state"][0]["text"]
+        # A statement's own `B: ` line must not swallow either side: both A's
+        # text and the whole of B reach the judge.
+        assert "B: injected boundary inside statement A" in sent
+        assert short_b in sent
+
+    def test_escalate_rung_reads_the_unbudgeted_pair(self) -> None:
+        from tortoise.connection_dispatch import _impl_pair_text
+
+        batch = self._batch()
+        long_a = (
+            "Enterprise pricing rises in Q3 because support costs doubled. "
+            + "x " * 400 + "TAIL_MARKER_AT_THE_END")
+        assert "TAIL_MARKER_AT_THE_END" not in _impl_pair_text(
+            long_a, batch["points"][1]["content"])[0]
+        batch["points"][0]["content"] = long_a
+        seen: list[str] = []
+
+        def escalate(item_id: str, text: str, offered: Sequence[str]):
+            if str(item_id).startswith("impl:"):
+                seen.append(text)
+            return "supports" if "supports" in offered else None
+
+        out = dispatch_connections(batch, escalate=escalate)
+        assert len(seen) == 1
+        assert "TAIL_MARKER_AT_THE_END" in seen[0]
+        assert len(seen[0]) > 600
+        impl_decision = next(d for d in out["decisions"]
+                             if d["family"] == "impl")
+        assert impl_decision["rung"] == "escalated"
+        assert impl_decision.get("truncated") is not True
 
     def test_impl_pair_budget_lends_slack_from_the_shorter_side(self) -> None:
         from tortoise.connection_dispatch import _impl_pair_text
