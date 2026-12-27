@@ -54,6 +54,17 @@ from typing import Any
 #: app's Resend sender uses (``tortoise/telegram_push.py::USER_AGENT``).
 USER_AGENT = "tortoise-api/0.1"
 
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Return 3xx as HTTPError instead of following it: a redirect on a canonical
+    URL is drift, not a pass (mirrors tests/e2e/test_blog.py)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
 DEFAULT_RESEND_URL = "https://api.resend.com/domains?limit=1"
 DEFAULT_BLOG_BASE_URL = "https://premiselabs.co"
 
@@ -79,7 +90,7 @@ def _fetch(
     """GET ``url`` -> (status, lower-cased headers, body). Raises on transport error."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _OPENER.open(req, timeout=timeout) as resp:
             return (
                 int(getattr(resp, "status", 200)),
                 {k.lower(): v for k, v in resp.headers.items()},
@@ -128,7 +139,10 @@ def probe_email_key(
     try:
         status, _hdr, body = _fetch(url, timeout, headers)
     except Exception as exc:
-        r.add("resend-key-valid", False, f"transport error: {type(exc).__name__}: {exc}")
+        # Only the exception CLASS, never its text: http.client echoes the header
+        # value (the key) for a malformed secret, and the workflow posts this
+        # detail in a PUBLIC issue.
+        r.add("resend-key-valid", False, f"transport error: {type(exc).__name__}")
         return r
     if 200 <= status < 300:
         count = None

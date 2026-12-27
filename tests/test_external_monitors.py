@@ -69,7 +69,7 @@ def _module():
 class _StubServer:
     """Tiny local HTTP server returning canned responses and recording requests."""
 
-    def __init__(self, routes: dict[str, tuple[int, str, str]]):
+    def __init__(self, routes: dict[str, tuple]):
         self.routes = routes
         self.requests: list[tuple[str, str]] = []
         outer = self
@@ -80,9 +80,13 @@ class _StubServer:
 
             def do_GET(self):
                 outer.requests.append(("GET", self.path))
-                status, ctype, body = outer.routes.get(self.path, (404, "text/plain", "nope"))
+                route = outer.routes.get(self.path, (404, "text/plain", "nope"))
+                status, ctype, body = route[0], route[1], route[2]
+                headers = route[3] if len(route) > 3 else {}
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
+                for key, value in headers.items():
+                    self.send_header(key, value)
                 self.end_headers()
                 self.wfile.write(body.encode())
 
@@ -209,6 +213,14 @@ def test_blog_probe_green_on_a_complete_site_and_red_naming_the_break() -> None:
         result = probe(srv.base, timeout=5)
     assert any(f.startswith("blog-index") for f in result.failures), result.failures
     assert not any(c["check"] == "blog-article" for c in result.checks), result.checks
+    # red: a 301 on the canonical blog index is drift, not a pass
+    with _StubServer({}) as srv:
+        routes = base_routes(srv.base)
+        routes["/blog-moved"] = routes["/blog"]
+        routes["/blog"] = (301, "text/html", "", {"Location": "/blog-moved"})
+        srv.routes.update(routes)
+        result = probe(srv.base, timeout=5)
+    assert any(f.startswith("blog-index") and "301" in f for f in result.failures), result.failures
 
 
 def test_email_key_probe_sends_no_email_and_grades_refusal() -> None:
@@ -243,6 +255,12 @@ def test_email_key_probe_sends_no_email_and_grades_refusal() -> None:
     # a missing secret fails before any request is attempted
     result = module.probe_email_key("", "http://127.0.0.1:1/domains", timeout=1)
     assert any("RESEND_API_KEY is not set" in f for f in result.failures), result.failures
+    # a malformed secret must not echo the key into the failure detail (the
+    # workflow posts it in a public issue)
+    bad_key = "re_secret_key\nINJECTED"
+    result = module.probe_email_key(bad_key, "http://127.0.0.1:1/domains", timeout=1)
+    detail = " ".join(result.failures)
+    assert result.failures and "re_secret_key" not in detail and "INJECTED" not in detail, detail
 
 
 def test_cli_exit_code_and_metadata_only_output() -> None:
