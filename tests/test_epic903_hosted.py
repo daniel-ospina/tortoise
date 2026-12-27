@@ -71,6 +71,53 @@ class TestBudgetAccounting:
             ha._DREAM_FULL_BUCKETS.pop(tid, None)
 
 
+class TestFullDreamStoreBounded:
+    """#5492: `_DREAM_FULL_BUCKETS` is a bounded, self-reclaiming store — a new
+    org reclaims an inactive head instead of leaking a slot, and is refused
+    (429) while 10 000 others are inside the hourly window."""
+
+    def test_inactive_head_is_reclaimed_for_a_new_org(self):
+        import tortoise.hosted_api as ha
+        cap = ha._DREAM_FULL_STORE_CAP
+        now = _t.time()
+
+        async def _stop(_org):
+            raise RuntimeError("admitted")
+
+        orig = ha._data_sdk_offloaded
+        try:
+            ha._DREAM_FULL_BUCKETS.clear()
+            ha._DREAM_FULL_BUCKETS["stale-org"] = [now - 7200.0]
+            for i in range(cap - 1):
+                ha._DREAM_FULL_BUCKETS[f"active-{i}"] = [now - 1.0]
+            ha._data_sdk_offloaded = _stop
+            with pytest.raises(RuntimeError):
+                asyncio.run(ha.dream(full=True, org={"org_id": "new-org"}))
+            assert "stale-org" not in ha._DREAM_FULL_BUCKETS
+            assert "new-org" in ha._DREAM_FULL_BUCKETS
+        finally:
+            ha._data_sdk_offloaded = orig
+            ha._DREAM_FULL_BUCKETS.clear()
+
+    def test_new_org_refused_when_store_is_full_of_active_orgs(self):
+        from fastapi import HTTPException
+
+        import tortoise.hosted_api as ha
+        cap = ha._DREAM_FULL_STORE_CAP
+        now = _t.time()
+        try:
+            ha._DREAM_FULL_BUCKETS.clear()
+            for i in range(cap):
+                ha._DREAM_FULL_BUCKETS[f"active-{i}"] = [now - 1.0]
+            with pytest.raises(HTTPException) as he:
+                asyncio.run(ha.dream(full=True, org={"org_id": "new-org"}))
+            assert he.value.status_code == 429
+            assert "Retry-After" in (he.value.headers or {})
+            assert "new-org" not in ha._DREAM_FULL_BUCKETS
+        finally:
+            ha._DREAM_FULL_BUCKETS.clear()
+
+
 class TestModeWiring:
     def test_worker_routes_write_burst_to_local(self):
         """The _dream_worker drains write bursts in LOCAL mode (W1) — never

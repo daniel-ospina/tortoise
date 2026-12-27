@@ -35,9 +35,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tortoise import abuse  # noqa: I001
 from tortoise.abuse import (AbuseEngine, MemoryAbuseStore, ReadVelocityTracker,
-                            SignupVelocityTracker, check_new_country,
-                            clear_suspended, is_suspended_signal,
-                            mark_suspended, resolve_country, reset_geo_cache)
+                            RecoveryVelocityTracker, SignupVelocityTracker,
+                            check_new_country, clear_suspended,
+                            is_suspended_signal, mark_suspended,
+                            resolve_country, reset_geo_cache)
 from tortoise.alert_store import OpenOutcome
 from tests.fake_control_plane import FakeControlPlane
 import tortoise.operator_alert as oa
@@ -1345,16 +1346,66 @@ class TestSignupVelocity:
         assert tr.record_signup("1.2.3.4", org_id="t1") is None
 
     def test_memory_bound(self, monkeypatch, notified):
-        # P1-B: the prune drops STALE entries (R3 precedent) — feed 10,100
-        # distinct IPs where the first 200 have old `now` timestamps outside
-        # the window; assert they are pruned and live entries survive.
+        # #5492: the store is bounded at 10,000 entries; a flood past the cap
+        # reclaims stale heads (O(1)) and refuses a new id while the store is
+        # full of ACTIVE ones — 10,100 feeds never exceed the cap.
         tr = SignupVelocityTracker(threshold=1000, window_s=3600)
         base = 1_000_000.0
         for i in range(10_100):
             now = base - 7200 if i < 200 else base  # first 200 stale (>window)
             tr.record_signup(f"10.{(i // 250) % 250}.{i % 250}", org_id=f"t{i}", now=now)
-        # 10,100 > 10,000 → prune ran; 200 stale dropped, 9,900 live remain
-        assert len(tr._by_ip) == 9_900
+        assert len(tr._by_ip) == 10_000
+        # the stale head entries were reclaimed to admit the newest ids …
+        assert "10.0.0" not in tr._by_ip
+        # … while live entries survive, and a post-window feed still lands.
+        assert "10.40.99" in tr._by_ip
+        tr.record_signup("10.99.99.99", org_id="t-late", now=base + 3600)
+        assert "10.99.99.99" in tr._by_ip
+        assert len(tr._by_ip) <= 10_000
+
+
+# ── #5492: bounded velocity stores (shared #3124/#5518 capacity policy) ─────
+
+class TestVelocityStoresBounded:
+    """The velocity tracker stores hold at most 10 000 entries and reclaim
+    INACTIVE ids head-first in O(1); without this a fresh-id flood grew the
+    store without bound and rebuilt it on every request."""
+
+    def test_read_tracker_bounds_an_active_flood_and_reclaims_inactive(self):
+        tr = ReadVelocityTracker(threshold=1_000_000, window_s=300)
+        now = 1_000_000.0
+        for i in range(10_200):
+            tr.record_read(f"k{i}", f"o{i}", now=now)
+        assert len(tr._by_key) == 10_000
+        assert len(tr._by_org) == 10_000
+        # A new id at a store full of ACTIVE ids is refused (no growth) …
+        tr.record_read("k-late", "o-late", now=now)
+        assert "k-late" not in tr._by_key
+        assert len(tr._by_key) == 10_000
+        # … and one window later the inactive head is reclaimed for the new
+        # id while the store stays bounded at the cap.
+        tr.record_read("k-late", "o-late", now=now + 300)
+        assert "k-late" in tr._by_key
+        assert "k0" not in tr._by_key
+        assert "o-late" in tr._by_org
+        assert "o0" not in tr._by_org
+        assert len(tr._by_key) <= 10_000
+        assert len(tr._by_org) <= 10_000
+
+    def test_ip_trackers_bound_an_active_flood_and_reclaim_inactive(self):
+        for cls, feed in (
+            (SignupVelocityTracker, "record_signup"),
+            (RecoveryVelocityTracker, "record"),
+        ):
+            tr = cls(threshold=10**9, window_s=3600)
+            base = 1_000_000.0
+            for i in range(10_100):
+                ip = f"10.0.{i // 250}.{i % 250}"
+                getattr(tr, feed)(ip, org_id=f"t{i}", now=base)
+            assert len(tr._by_ip) == 10_000, cls.__name__
+            getattr(tr, feed)("10.9.9.9", org_id="t-late", now=base + 3600)
+            assert "10.9.9.9" in tr._by_ip, cls.__name__
+            assert len(tr._by_ip) == 10_000, cls.__name__
 
 
 # ── R4: geo ─────────────────────────────────────────────────────────────────
