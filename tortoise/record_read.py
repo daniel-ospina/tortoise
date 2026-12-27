@@ -1150,6 +1150,17 @@ def session_text(conn: Any, *, org_id: str, graph_id: str,
     narrative, summary, redactions, turn_count = (
         row if row is not None else (None, None, None, None)
     )
+    if isinstance(narrative, str):
+        from tortoise.column_crypto import decrypt_column_text
+
+        narrative = decrypt_column_text(
+            narrative,
+            org_id=org_id,
+            graph_id=graph_id,
+            table=NARRATIVE_TABLE,
+            row_key=session_id,
+            column="narrative",
+        )
     return SessionText(
         session_id=session_id,
         narrative=narrative if isinstance(narrative, str) else None,

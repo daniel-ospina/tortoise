@@ -429,6 +429,22 @@ def stage_body(root: str, *, item_id: str, org_id: str, graph: str | None,
     # a newline cannot break the split), which is what lets a recovery pass read
     # the header without reading the body.
     body = json.dumps(dict(payload), separators=(",", ":"), default=str)
+    # #17515: the raw turn payload is the staged body on disk; encrypt it with
+    # the org's DEK when enabled, leaving the first-line header readable to the
+    # enrolment/recovery pass. content_sha256 covers the stored (encrypted) blob.
+    try:
+        from tortoise.column_crypto import encrypt_column_text
+    except ImportError:  # pragma: no cover — path-loaded harness without package
+        pass
+    else:
+        body = encrypt_column_text(
+            body,
+            org_id=org_id,
+            graph_id=str(graph_id or ""),
+            table="capture_intake",
+            row_key=item_id,
+            column="staged_body",
+        )
     blob = f"{header}\n{body}"
     os.makedirs(directory, mode=0o700, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".stage-")
@@ -501,7 +517,6 @@ def read_staged_body(path: str, expected_sha256: str) -> dict:
     header, _, body = blob.partition("\n")
     try:
         meta = json.loads(header)
-        payload = json.loads(body)
     except ValueError as exc:
         raise StagedBodyUnavailable(
             f"staged capture body {path!r} is not a readable envelope: {exc}"
@@ -510,6 +525,26 @@ def read_staged_body(path: str, expected_sha256: str) -> dict:
         raise StagedBodyUnavailable(
             f"staged capture body {path!r} carries an unsupported envelope "
             f"version; this build reads {_ENVELOPE_VERSION}")
+    if isinstance(meta.get("org_id"), str) and isinstance(meta.get("item_id"), str):
+        try:
+            from tortoise.column_crypto import decrypt_column_text
+        except ImportError:  # pragma: no cover
+            pass
+        else:
+            body = decrypt_column_text(
+                body,
+                org_id=meta["org_id"],
+                graph_id=str(meta.get("graph_id") or ""),
+                table="capture_intake",
+                row_key=meta["item_id"],
+                column="staged_body",
+            )
+    try:
+        payload = json.loads(body)
+    except ValueError as exc:
+        raise StagedBodyUnavailable(
+            f"staged capture body {path!r} is not a readable envelope: {exc}"
+        ) from exc
     if not isinstance(payload, dict):
         raise StagedBodyUnavailable(
             f"staged capture body {path!r} carries no payload object")

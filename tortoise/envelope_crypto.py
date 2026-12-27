@@ -38,12 +38,14 @@ apply the transport encoding.
 from __future__ import annotations
 
 import base64
+import hmac
 import os
 import struct
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Protocol, runtime_checkable
@@ -73,8 +75,11 @@ __all__ = [
     "open_text",
     "parse_header",
     "seal",
+    "seal_deterministic",
     "seal_text",
+    "seal_text_deterministic",
     "text_to_envelope",
+    "use_org_cipher",
 ]
 
 ENVELOPE_VERSION = 1
@@ -228,6 +233,75 @@ def open_envelope(
     ct = data[HEADER_LEN + NONCE_LEN:]
     aad = envelope_aad(org_id, graph_id, table, row_key, column)
     return AESGCM(key).decrypt(nonce, ct, aad)
+
+
+def _deterministic_nonce(dek: bytes, aad: bytes, plaintext: bytes) -> bytes:
+    """SIV-style nonce for the journal payload (deterministic by design).
+
+    `journal_event.payload` is compared for equality by SQL predicates, the
+    SDK's commit check and the replay collision guard; a random nonce would make
+    the same record re-encrypt to different bytes and read as a different
+    record. Deriving the nonce from the key + AAD + plaintext keeps the
+    identity comparison byte-stable while binding it to the same key and
+    location.
+    """
+    mac = hmac.new(
+        bytes(dek),
+        b"tortoise-envelope-det-nonce-v1|" + aad + b"|" + bytes(plaintext),
+        "sha256",
+    ).digest()
+    return mac[:NONCE_LEN]
+
+
+def seal_deterministic(
+    plaintext: bytes,
+    *,
+    dek: bytes,
+    key_version: int,
+    org_id: str,
+    graph_id: str,
+    table: str,
+    row_key: str,
+    column: str,
+) -> bytes:
+    """Deterministic-seal variant (journal payload only — see `_deterministic_nonce`)."""
+    if not isinstance(plaintext, (bytes, bytearray)):
+        raise TypeError("plaintext must be bytes")
+    if not isinstance(key_version, int) or not 1 <= key_version <= MAX_KEY_VERSION:
+        raise EnvelopeError(f"key_version must be in 1..{MAX_KEY_VERSION}, got {key_version!r}")
+    key = bytes(dek)
+    if len(key) != DEK_SIZE:
+        raise EnvelopeError(f"DEK must be {DEK_SIZE} bytes, got {len(key)}")
+    aad = envelope_aad(org_id, graph_id, table, row_key, column)
+    nonce = _deterministic_nonce(key, aad, bytes(plaintext))
+    ct = AESGCM(key).encrypt(nonce, bytes(plaintext), aad)
+    return _HEADER.pack(ENVELOPE_VERSION, key_version) + nonce + ct
+
+
+def seal_text_deterministic(
+    plaintext: str,
+    *,
+    dek: bytes,
+    key_version: int,
+    org_id: str,
+    graph_id: str,
+    table: str,
+    row_key: str,
+    column: str,
+) -> str:
+    if not isinstance(plaintext, str):
+        raise TypeError("plaintext must be str")
+    blob = seal_deterministic(
+        plaintext.encode("utf-8"),
+        dek=dek,
+        key_version=key_version,
+        org_id=org_id,
+        graph_id=graph_id,
+        table=table,
+        row_key=row_key,
+        column=column,
+    )
+    return envelope_to_text(blob)
 
 
 def envelope_to_text(blob: bytes) -> str:
@@ -675,6 +749,49 @@ class OrgEnvelopeCipher:
             column=column,
         )
 
+    def encrypt_deterministic(
+        self,
+        plaintext: bytes,
+        *,
+        org_id: str,
+        graph_id: str,
+        table: str,
+        row_key: str,
+        column: str,
+    ) -> bytes:
+        record = self._active_record(org_id)
+        dek = self._dek_for(record)
+        return seal_deterministic(
+            plaintext,
+            dek=dek,
+            key_version=record.key_version,
+            org_id=org_id,
+            graph_id=graph_id,
+            table=table,
+            row_key=row_key,
+            column=column,
+        )
+
+    def encrypt_text_deterministic(
+        self,
+        plaintext: str,
+        *,
+        org_id: str,
+        graph_id: str,
+        table: str,
+        row_key: str,
+        column: str,
+    ) -> str:
+        blob = self.encrypt_deterministic(
+            plaintext.encode("utf-8"),
+            org_id=org_id,
+            graph_id=graph_id,
+            table=table,
+            row_key=row_key,
+            column=column,
+        )
+        return envelope_to_text(blob)
+
     def decrypt(
         self,
         blob: bytes,
@@ -751,3 +868,205 @@ class OrgEnvelopeCipher:
         destroyed = self._repo.destroy_org(org_id)
         return destroyed if destroyed else evicted
 
+
+
+
+# ── control-plane-backed key repository + default runtime ───────────────────
+
+
+def _decode_bytea(value: Any) -> bytes:
+    """Decode PostgREST's bytea (`\\x...` hex) or a hex/base64 string."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    if isinstance(value, str):
+        raw = value.strip()
+        if raw.startswith("\\x"):
+            return bytes.fromhex(raw[2:])
+        if raw.startswith("0x"):
+            return bytes.fromhex(raw[2:])
+        try:
+            return bytes.fromhex(raw)
+        except ValueError:
+            return base64.b64decode(raw)
+    raise EnvelopeError(f"cannot decode wrapped_dek of type {type(value).__name__}")
+
+
+def _record_from_row(row: Any) -> OrgKeyRecord:
+    if not isinstance(row, dict):
+        raise EnvelopeError(f"org_encryption_keys row is not an object: {row!r}")
+    return OrgKeyRecord(
+        org_id=str(row["org_id"]),
+        key_version=int(row["key_version"]),
+        status=str(row.get("status") or "active"),
+        kms_provider=str(row.get("kms_provider") or ""),
+        kms_key_uri=str(row.get("kms_key_uri") or ""),
+        wrapped_dek=_decode_bytea(row.get("wrapped_dek") or b""),
+        dek_fingerprint=str(row.get("dek_fingerprint") or ""),
+    )
+
+
+_KEY_SELECT = [
+    "org_id", "key_version", "status", "kms_provider", "kms_key_uri",
+    "wrapped_dek", "dek_fingerprint",
+]
+
+
+class ControlPlaneOrgKeyRepository:
+    """`OrgKeyRepository` over the service-role Supabase control plane.
+
+    The record's application role (`tortoise_record_app`, NOBYPASSRLS) has no
+    grant on `org_encryption_keys`; the key table is service_role-only, so the
+    app reads/writes DEK rows through the same PostgREST seam the rest of the
+    control plane uses. Fail-closed: any control-plane error raises.
+    """
+
+    def __init__(self, cp: Any):
+        self._cp = cp
+
+    def load_active(self, org_id: str) -> OrgKeyRecord | None:
+        rows = self._cp.query(
+            "org_encryption_keys",
+            select=_KEY_SELECT,
+            filters=[("org_id", "eq", org_id), ("status", "eq", KEY_STATUS_ACTIVE)],
+            limit=1,
+        )
+        return _record_from_row(rows[0]) if rows else None
+
+    def load_key(self, org_id: str, key_version: int) -> OrgKeyRecord | None:
+        rows = self._cp.query(
+            "org_encryption_keys",
+            select=_KEY_SELECT,
+            filters=[("org_id", "eq", org_id), ("key_version", "eq", int(key_version))],
+            limit=1,
+        )
+        return _record_from_row(rows[0]) if rows else None
+
+    def create_active(
+        self,
+        org_id: str,
+        *,
+        wrapped_dek: bytes,
+        kms_provider: str,
+        kms_key_uri: str,
+        dek_fingerprint: str,
+    ) -> OrgKeyRecord:
+        res = self._cp.rpc_value(
+            "create_org_encryption_key",
+            {
+                "p_org_id": org_id,
+                "p_wrapped_dek": bytes(wrapped_dek).hex(),
+                "p_kms_provider": kms_provider,
+                "p_kms_key_uri": kms_key_uri,
+                "p_dek_fingerprint": dek_fingerprint,
+            },
+        )
+        if isinstance(res, list) and res:
+            res = res[0]
+        return _record_from_row(res)
+
+    def destroy_org(self, org_id: str) -> int:
+        res = self._cp.rpc_value(
+            "destroy_org_encryption_keys", {"p_org_id": org_id}
+        )
+        try:
+            return int(res or 0)
+        except (TypeError, ValueError):
+            return 0
+
+
+_DEFAULT_CIPHER_LOCK = threading.Lock()
+_DEFAULT_CIPHER: OrgEnvelopeCipher | None = None
+_DEFAULT_CIPHER_BUILT = False
+
+
+def org_encryption_enabled(env: dict[str, str] | None = None) -> bool:
+    import os as _os
+
+    src = env if env is not None else _os.environ
+    return str(src.get("TORTOISE_ORG_ENCRYPTION", "")).strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def _provider_resolver(name: str, uri: str) -> Any:
+    from tortoise import secret_store as _ss
+
+    if name == "gcp_kms":
+        return _ss.GcpKmsKeyWrappingProvider(uri)
+    if name == "aws_kms":
+        return _ss.AwsKmsKeyWrappingProvider(uri)
+    if name == "env":
+        return _ss.EnvKeyWrappingProvider()
+    return None
+
+
+def _build_default_cipher() -> OrgEnvelopeCipher:
+    from tortoise import secret_store as _ss
+    from tortoise.supabase_control import get_control_plane
+
+    provider = _ss.open_key_wrapping_provider()
+    try:
+        cp = get_control_plane()
+    except Exception as exc:
+        raise EnvelopeError(
+            "per-org encryption is enabled but the control plane is unavailable "
+            f"({exc}) — refusing to fall back to plaintext or the legacy key"
+        ) from exc
+    return OrgEnvelopeCipher(
+        repository=ControlPlaneOrgKeyRepository(cp),
+        provider=provider,
+        provider_resolver=_provider_resolver,
+    )
+
+
+def get_default_org_cipher() -> OrgEnvelopeCipher | None:
+    """The process cipher when `TORTOISE_ORG_ENCRYPTION` is on, else None.
+
+    Disabled (the default) returns None so every caller keeps writing plaintext /
+    legacy Fernet. Enabled but misconfigured fails closed with `EnvelopeError`.
+    """
+    global _DEFAULT_CIPHER, _DEFAULT_CIPHER_BUILT
+    with _DEFAULT_CIPHER_LOCK:
+        if _DEFAULT_CIPHER_BUILT:
+            return _DEFAULT_CIPHER
+        if not org_encryption_enabled():
+            return None
+        _DEFAULT_CIPHER = _build_default_cipher()
+        _DEFAULT_CIPHER_BUILT = True
+        return _DEFAULT_CIPHER
+
+
+def set_default_org_cipher(cipher: OrgEnvelopeCipher | None) -> None:
+    """Inject/reset the process cipher (tests and embedded runtimes)."""
+    global _DEFAULT_CIPHER, _DEFAULT_CIPHER_BUILT
+    with _DEFAULT_CIPHER_LOCK:
+        _DEFAULT_CIPHER = cipher
+        _DEFAULT_CIPHER_BUILT = cipher is not None
+
+
+def reset_default_org_cipher() -> None:
+    set_default_org_cipher(None)
+
+
+def evict_org_deks(org_id: str) -> int:
+    """Evict any cached DEKs for `org_id` from the process cipher."""
+    with _DEFAULT_CIPHER_LOCK:
+        cipher = _DEFAULT_CIPHER
+    if cipher is None:
+        return 0
+    return cipher.cache.evict_org(org_id)
+
+
+@contextmanager
+def use_org_cipher(cipher: OrgEnvelopeCipher | None):
+    """Temporarily install `cipher` as the process cipher (tests / scoped run)."""
+    global _DEFAULT_CIPHER, _DEFAULT_CIPHER_BUILT
+    with _DEFAULT_CIPHER_LOCK:
+        prev_cipher, prev_built = _DEFAULT_CIPHER, _DEFAULT_CIPHER_BUILT
+    set_default_org_cipher(cipher)
+    try:
+        yield cipher
+    finally:
+        with _DEFAULT_CIPHER_LOCK:
+            _DEFAULT_CIPHER = prev_cipher
+            _DEFAULT_CIPHER_BUILT = prev_built
