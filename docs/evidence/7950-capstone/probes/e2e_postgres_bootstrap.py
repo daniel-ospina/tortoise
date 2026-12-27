@@ -251,7 +251,7 @@ MIGRATIONS = [
     # #17475 — additive halfvec HNSW indexes alongside the float32 indexes.
     "20261226010000_record_embedding_halfvec_hnsw.sql",
     # #17475 contract — drop the five legacy float32 HNSW indexes.
-    "20261227010000_record_drop_legacy_float32_hnsw.sql",
+    "20261227015000_record_drop_legacy_float32_hnsw.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 
