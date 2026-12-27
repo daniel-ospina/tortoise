@@ -1764,8 +1764,9 @@ def test_a_partial_close_is_not_resolvable_and_the_next_add_mints(lane):
     rival = lane.point("Primitive")
     created = lane.write(operation="add", word="mutuallyExclusive", source=me,
                          members=[rival])
-    # The partial close: the fold rows survive, the identity arm's edges are gone.
-    lane.cypher("MATCH (s)-[r:hasMember]->() WHERE s.id = $id DELETE r", id=me)
+    # The partial close: the fold rows survive, the identity arm's edges are gone
+    # in BOTH stores (durably deleted, not a raw unjournaled cache-only delete).
+    assert lane.sdk._delete_structural_edge(me, rival, "hasMember") >= 1
     assert lane.read(read="browse")["receipt"].startswith("no sets recorded")
 
     result = lane.write(operation="add", word="mutuallyExclusive", source=me,

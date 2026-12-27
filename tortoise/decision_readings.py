@@ -581,6 +581,9 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
                     _props.get("eventKind"),
                     _props.get("endedAt"),
                 ]]
+                mark_skipped = getattr(sdk, "_mark_cache_skipped_write", None)
+                if callable(mark_skipped):
+                    mark_skipped()
     if not found:
         raise ValueError(
             f"close_readings: {decision_id!r} names no Event. A close reading "

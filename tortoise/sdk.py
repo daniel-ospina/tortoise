@@ -21914,9 +21914,16 @@ class TortoiseSDK:
             holder["snapshot"] = snapshot
         return snapshot
 
-    def _record_decision_lookup(self, decision: str) -> dict | None:
-        """Look up a decision Event (or retired decision Point) in the truth store."""
+    def _record_decision_lookup(self, decision: str, *,
+                                force: bool = False) -> dict | None:
+        """Look up a decision Event (or retired decision Point) in the truth store.
+
+        ``force`` lets a cold-decision caller consult the configured journal even
+        when no cache-skipped write was recorded (#17511).
+        """
         source = self._truth_store_source()
+        if source is None and force and getattr(self, "_event_log_path", None):
+            source = ("jsonl", None)
         if source is None:
             return None
         kind, scope = source
@@ -35612,7 +35619,9 @@ class TortoiseSDK:
             LIFECYCLE_FANOUT_QUERY, params={"id": point_id},
         ).result_set
         if not rows and isinstance(point_id, str) and point_id and (
-            self._pg_record_scope() is not None or self._has_unprojected_jsonl_writes()
+            self._pg_record_scope() is not None
+            or self._has_unprojected_jsonl_writes()
+            or bool(getattr(self, "_event_log_path", None))
         ):
             _rec_hit = self._lookup_nodes_in_record(
                 [point_id], labels=("Point",),
@@ -54562,7 +54571,8 @@ class TortoiseSDK:
                 # #16404: record-first (CacheFoldDenial) / evicted decision Events live
                 # only in the truth store. Consult it before refusing, and keep the
                 # retired-shape vs missing distinction intact.
-                _record_decision = self._record_decision_lookup(decision)
+                _record_decision = self._record_decision_lookup(
+                    decision, force=True)
                 if _record_decision is not None:
                     if _record_decision.get("retired"):
                         found = None
@@ -79448,7 +79458,8 @@ class TortoiseSDK:
             if (not _lifecycle_ids and isinstance(id_val, str) and id_val
                     and (_ue_cache_denial is not None
                          or self._pg_record_scope() is not None
-                         or self._has_unprojected_jsonl_writes())):
+                         or self._has_unprojected_jsonl_writes()
+                         or bool(getattr(self, "_event_log_path", None)))):
                 _rec_hit_lc = self._lookup_nodes_in_record(
                     [id_val], labels=("Point",),
                 ).get(id_val)
@@ -81913,6 +81924,9 @@ class TortoiseSDK:
                             )
                     if _tlbl == "Point":
                         _ev_pt_props = dict(_props_base)
+                        _ev_pt_props, _ev_content_journal, _ev_derived_emb = (
+                            _point_content_revision(proj, _tjid, _ev_pt_props)
+                        )
                         _ev_belief_r = lifecycle_props_by_rendering(
                             _ev_pt_props, _BELIEF_PROPS,
                         )
@@ -81973,16 +81987,18 @@ class TortoiseSDK:
                                 if k not in _ev_other_keys
                             })
                             if _ev_pr_updates or _ev_has_content:
+                                _ev_pr_payload = dict(_ev_pr_updates)
+                                if _ev_has_content:
+                                    _ev_pr_payload["new_content"] = (
+                                        _ev_content_r["content"])
+                                for _ek, _ev_val in _ev_content_journal.items():
+                                    _ev_pr_payload.setdefault(_ek, _ev_val)
                                 _ev_pr_ok = self._emit_event(
                                     "PointRevised",
                                     id=_tjid,
                                     write_sink=(_ev_pr_ws := []),
                                     _skos_inferred=["kind"] if _ev_pt_kcid else None,
-                                    **(
-                                        {"new_content": _ev_content_r["content"]}
-                                        if _ev_has_content else {}
-                                    ),
-                                    **_ev_pr_updates,
+                                    **_ev_pr_payload,
                                 )
                                 if _ev_pr_ok is not True:
                                     from .live_write import raise_write_not_landed
@@ -82071,6 +82087,7 @@ class TortoiseSDK:
                         self._emit_entity_tag_edge_events(_tlbl, _tjid, _ev_sync)
                         tag_target_found = True
                     _evicted_updated = True
+                    self._mark_cache_skipped_write()
                     if _evicted_result is None:
                         _ev_out = dict(_tbase)
                         _ev_out.setdefault("id", _tjid)

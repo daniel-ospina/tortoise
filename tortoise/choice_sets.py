@@ -1346,10 +1346,7 @@ def _resolvable(sdk, proj, states: Iterable[SetState]) -> list[SetState]:
     has_edge = getattr(sdk, "_has_edge_in_record", None)
     lookup = getattr(sdk, "_lookup_nodes_in_record", None)
     if cold and callable(has_edge) and callable(lookup):
-        resident = read_nodes(proj, [s.source for s in cold])
         for state in cold:
-            if state.source in resident:
-                continue
             hit = lookup(
                 [state.source],
                 labels=("Point", "Subject", "Object", "Event", "Source"),

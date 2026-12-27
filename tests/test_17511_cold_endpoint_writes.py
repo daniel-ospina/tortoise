@@ -181,6 +181,7 @@ def test_cold_selected_in_writes_close_readings(journal_sdk):
     assert sel["close_readings"]["written"] == 2, sel["close_readings"]
     assert "error" not in sel["close_readings"], sel["close_readings"]
     assert sel["close_readings"]["unlinked"] == [], sel["close_readings"]
+    assert sel["close_readings"]["provenance_unlinked"] == [], sel["close_readings"]
 
     readings = [
         e for e in _journal_events(sdk)
@@ -194,6 +195,74 @@ def test_cold_selected_in_writes_close_readings(journal_sdk):
         option = inner.get("optionId")
         assert option in (opt_a, opt_b)
         assert sdk._has_edge_in_record(rid, option, "aboutObject", force=True)
+
+
+def test_cold_point_content_update_and_lifecycle_guard(journal_sdk):
+    sdk = journal_sdk
+    point = sdk._create_point("statement", "cold point original")["id"]
+    dead = sdk._create_point("statement", "cold point retracted")["id"]
+    sdk._retract_point(dead)
+    _evict_from_falkor(sdk, [point, dead])
+
+    assert sdk._update_entity(point, content="cold point revised").get(
+        "content") == "cold point revised"
+    rec = sdk._lookup_nodes_in_record([point], labels=("Point",)).get(point)
+    assert rec is not None and rec[1].get("content") == "cold point revised"
+    assert rec[1].get("content_hash")
+    assert rec[1].get("updatedAt")
+    assert sdk._has_unprojected_jsonl_writes() is True
+
+    with pytest.raises(ValueError):
+        sdk._update_entity(dead, status="live")
+
+
+def test_choice_set_resident_source_with_cold_members(journal_sdk):
+    sdk = journal_sdk
+    dec = sdk._create_event("Resident choice decision", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "Cold member A", objectKind="core:concept", status="live"
+    )["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "Cold member B", objectKind="core:concept", status="live"
+    )["node"]["id"]
+    _evict_from_falkor(sdk, [opt_a, opt_b])
+
+    res = sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive", source=dec,
+        members=[opt_a, opt_b],
+    )
+    assert res.get("ok") is True, res
+    browse = sdk.graph_overview(section="choices", read="browse")
+    assert any(
+        "Resident choice decision" in line and "2 members" in line
+        for line in browse.get("lines") or []
+    ), browse
+
+
+def test_direct_close_readings_repairs_cold_decision(journal_sdk):
+    from tortoise import decision_readings
+
+    sdk = journal_sdk
+    dec = sdk._create_event("Cold repair decision", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "Repair option A", objectKind="core:concept", status="live"
+    )["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "Repair option B", objectKind="core:concept", status="live"
+    )["node"]["id"]
+    assert sdk.link_entities("consideredIn", opt_a, dec)["created"] is True
+    assert sdk.link_entities("consideredIn", opt_b, dec)["created"] is True
+    assert sdk._create_edge("selectedIn", opt_a, dec)["created"] is True
+    sdk._journal_entity_mutation(
+        "Event", dec, "revise",
+        state={"endedAt": "2026-12-27T12:00:00+00:00", "status": "live"},
+    )
+    _evict_from_falkor(sdk, [dec, opt_a, opt_b])
+
+    close = decision_readings.close_readings(sdk, dec, if_absent=True)
+    assert close["reason"] is None, close
+    assert len(close["written"]) == 2, close
+    assert close["unlinked"] == [], close
 
 
 def test_postgres_record_cold_endpoint_parity(tmp_path, monkeypatch):
