@@ -971,6 +971,12 @@ def _apply_clarify_action(
         _cite_agent_source(sdk, claim_id, agent_source_id, edge_type="references", node_label="Point")
         return {"action": "link_claim", "claim_id": claim_id, "target_id": target_id, "relation": relation}
 
+    if kind == "entity_hold":
+        # #17488: held entity disambiguation needs an explicit human choice
+        # (Merge vs Keep Separate); batch-accept must never guess an identity.
+        raise ValueError(
+            "entity_hold items require explicit resolution: merge or keep_separate")
+
     raise ValueError(f"Unsupported Clarify item kind: {kind!r}")
 
 

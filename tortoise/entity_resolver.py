@@ -444,7 +444,7 @@ _ENTITY_READ = (
     "AND {terminal} "
     "RETURN n.id, n.name, n.canonical_name, n.{kind}, n.createdAt, "
     "       coalesce(n.dedup_reviewed, ''), n.dedup_target_id, "
-    "       n.dedup_rejected_targets, n.externalIds"
+    "       n.dedup_rejected_targets, n.externalIds, n.never_merge_with"
 )
 
 
@@ -458,6 +458,19 @@ def _pair_reviewed(survivor: dict, candidate: dict) -> bool:
       which is why the rejected verdict names the survivor it was decided against
       (``dedup_target_id``).
     """
+    # #17488: the explicit symmetric never-merge guard (Keep Separate / Unmerge)
+    # suppresses the pair in BOTH directions, regardless of which side carries
+    # the rejection verdict.
+    cand_id = str(candidate.get("id"))
+    surv_id = str(survivor.get("id"))
+    for side, other in ((candidate, surv_id), (survivor, cand_id)):
+        guarded = side.get("never_merge_with")
+        if isinstance(guarded, str):
+            guarded = [guarded]
+        if isinstance(guarded, (list, tuple, set)) and any(
+            str(t) == other for t in guarded if t is not None
+        ):
+            return True
     verdict = candidate.get("dedup_reviewed") or ""
     if verdict == "merge":
         return True
@@ -513,10 +526,18 @@ def _read_entities(graph, label: str) -> list[dict]:
         (node_id, name, canonical, kind, created_at, reviewed, reviewed_target,
          rejected_targets) = row[:8]
         raw_external_ids = row[8] if len(row) > 8 else None
+        raw_never_merge = row[9] if len(row) > 9 else None
         if not name:
             continue
         folded = normalize_entity_name(canonical or name)
         decoded_ext = _decode_external_ids(raw_external_ids)
+        never_merge = raw_never_merge
+        if isinstance(never_merge, str):
+            try:
+                parsed_nm = json.loads(never_merge)
+                never_merge = parsed_nm if isinstance(parsed_nm, list) else [never_merge]
+            except Exception:
+                never_merge = [never_merge]
         out.append({
             "id": str(node_id),
             "label": label,
@@ -528,6 +549,7 @@ def _read_entities(graph, label: str) -> list[dict]:
             "dedup_reviewed": reviewed or "",
             "dedup_target_id": reviewed_target,
             "dedup_rejected_targets": rejected_targets,
+            "never_merge_with": list(never_merge or []) if isinstance(never_merge, (list, tuple, set)) else [],
             "externalIds": decoded_ext or None,
         })
     return out
@@ -807,6 +829,9 @@ def entity_candidates(graph, *, limit: int | None = 50,
                     if _pair_key in emitted:
                         continue
                     emitted.add(_pair_key)
+                    # #17488: the blocker itself refuses a never-merge pair.
+                    if index.pair_excluded(left["id"], right["id"]):
+                        continue
                     # ⛔ TWO rungs, TWO candidate pools (#12047 round-3 P2). The
                     # length bound below is a LEXICAL one: difflib's ratio is
                     # <= 2*min/(sum), so a pair that cannot reach the review

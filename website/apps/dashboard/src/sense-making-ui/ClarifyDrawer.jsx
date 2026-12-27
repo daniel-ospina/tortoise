@@ -19,6 +19,7 @@ function resolveItemCanWrite(item, fallbackCanWrite) {
 
 function resolveItemCanAccept(item, fallbackCanWrite) {
   if (!resolveItemCanWrite(item, fallbackCanWrite)) return false
+  if (item?.kind === 'entity_hold') return false
   if (item?.kind === 'merge_entities' && item?.capabilities?.can_promote === false) {
     return false
   }
@@ -35,6 +36,8 @@ export function ClarifyDrawer({
   error = '',
   onAcceptItem = null,
   onBatchAccept = null,
+  onResolveHoldMerge = null,
+  onResolveHoldKeepSeparate = null,
   onSnoozeItem = null,
   onMuteItem = null,
   onDismissItem = null,
@@ -134,6 +137,26 @@ export function ClarifyDrawer({
                 <p className="sm-clarify-summary">{summaryText}</p>
 
                 <div className="sm-pill-group sm-clarify-actions">
+                  {item.kind === 'entity_hold' && itemCanWrite && typeof onResolveHoldMerge === 'function' && (
+                    <button
+                      type="button"
+                      className="sm-btn primary sm-btn-xs"
+                      disabled={actionBusy}
+                      onClick={() => onResolveHoldMerge(item)}
+                    >
+                      Merge
+                    </button>
+                  )}
+                  {item.kind === 'entity_hold' && itemCanWrite && typeof onResolveHoldKeepSeparate === 'function' && (
+                    <button
+                      type="button"
+                      className="sm-btn sm-btn-xs"
+                      disabled={actionBusy}
+                      onClick={() => onResolveHoldKeepSeparate(item)}
+                    >
+                      Keep Separate
+                    </button>
+                  )}
                   {itemCanAccept && typeof onAcceptItem === 'function' && (
                     <button
                       type="button"

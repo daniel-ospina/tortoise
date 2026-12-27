@@ -10041,11 +10041,13 @@ def resolve_entities(entity_refs: list[dict], search: dict,
     _homonym_norms: set[str] = {
         _n for _n, _ks in _ref_kinds_per_norm.items() if len(_ks) > 1
     }
-    #: Names the VERDICT refused (#12296): ``{name: (kind, [veto codes])}``. They
-    #: are HELD (``HOLD_VETOED``) — never resolved, and never `new`, because a
+    #: Names the VERDICT refused (#12296): ``{name: (kind, [veto codes], candidate)}``.
+    #: They are HELD (``HOLD_VETOED``) — never resolved, and never `new`, because a
     #: contradiction between two spellings says nothing about absence (§4.4 I1).
-    vetoed: dict[str, tuple[str, list[str]]] = {}
-    vetoed_by_kind: dict[tuple[str, str], tuple[str, list[str]]] = {}
+    #: The candidate descriptor (#17488) is the pair the human disambiguation
+    #: queue shows and resolves.
+    vetoed: dict[str, tuple[str, list[str], dict]] = {}
+    vetoed_by_kind: dict[tuple[str, str], tuple[str, list[str], dict]] = {}
     for ref in entity_refs:
         name = str(ref.get("name") or "").strip()
         kind = str(ref.get("kind") or "").strip()
@@ -10106,10 +10108,15 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                      normalize_entity_name(name)
                      == normalize_entity_name(str(ex.get("name") or "")))})
             if refusal:
+                _cand_desc = {
+                    "id": str(ex.get("id") or ""),
+                    "name": str(ex.get("name") or name),
+                    "kind": str(ex.get("kind") or ""),
+                }
                 if _name_norm in _homonym_norms:
-                    vetoed_by_kind[(name, _kind_key)] = (kind, refusal)
+                    vetoed_by_kind[(name, _kind_key)] = (kind, refusal, _cand_desc)
                 else:
-                    vetoed[name] = (kind, refusal)
+                    vetoed[name] = (kind, refusal, _cand_desc)
                 # The sentence names what actually fired: the veto codes carry the
                 # rule, and a message that hard-codes "RETIRED carrier" asserts a
                 # retirement on a row that is not retired (measured: an
@@ -10194,6 +10201,11 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     warnings.append(f"resolution {cand!r} → {target!r} does "
                                     "not match an existing entity — dropped")
                     continue
+                _hit_cand = {
+                    "id": str(hit.get("id") or ""),
+                    "name": str(hit.get("name") or ""),
+                    "kind": str(hit.get("kind") or ""),
+                }
                 # ⛔ #12296: the model PROPOSES; the band decides. Every proposal
                 # passes the hard vetoes and the closure re-verification, and a
                 # refusal is a HOLD — the one disposition that neither merges nor
@@ -10239,7 +10251,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     else:
                         for _u, _v in _verdicts:
                             _uk = _full_kind(_u["kind"])
-                            vetoed_by_kind[(_u["name"], _uk)] = (_u["kind"], _v["vetoes"])
+                            vetoed_by_kind[(_u["name"], _uk)] = (
+                                _u["kind"], _v["vetoes"], _hit_cand)
                         _v_codes = _verdicts[0][1]["vetoes"] if _verdicts else []
                         warnings.append(
                             f"resolution {cand!r} → {target!r} VETOED "
@@ -10252,7 +10265,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                      "kind": hit.get("kind") or ""},
                     _verdict_facts(facts, hit.get("id"), cand))
                 if verdict["band"] != _entity_verdict.BAND_MERGE:
-                    vetoed[cand] = (_kinds.get(cand, ""), verdict["vetoes"])
+                    vetoed[cand] = (
+                        _kinds.get(cand, ""), verdict["vetoes"], _hit_cand)
                     warnings.append(
                         f"resolution {cand!r} → {target!r} VETOED "
                         f"({', '.join(verdict['vetoes'])}): HELD for review, "
@@ -10300,6 +10314,7 @@ def resolve_entities(entity_refs: list[dict], search: dict,
         _uv = _vetoed_kind_norms.get((_nn, _uk)) or (
             vetoed.get(name) if _nn not in _homonym_norms else None
         )
+        _held_candidates: list[dict] = []
         if _uv is not None:
             # ⛔ #12296: a VETO is a refusal to merge, so the candidate belongs to
             # neither `resolved` nor `new` — it is HELD. Checked BEFORE the
@@ -10307,7 +10322,19 @@ def resolve_entities(entity_refs: list[dict], search: dict,
             # different facts, and reporting the refusal as "undecided" would make
             # the band invisible in exactly the runs it exists for.
             reason = HOLD_VETOED
+            if len(_uv) > 2 and isinstance(_uv[2], dict) and _uv[2].get("id"):
+                _held_candidates = [dict(_uv[2])]
         elif u["mode"] == "ambiguous":
+            _held_candidates = [
+                {"id": str(e.get("id") or ""),
+                 "name": str(e.get("name") or ""),
+                 "kind": str(e.get("kind") or "")}
+                for e in existing
+                if e.get("id") and (
+                    _norm(e.get("name", "")) == _nn
+                    or normalize_entity_name(e.get("name", ""))
+                    == normalize_entity_name(name))
+            ]
             # A mechanical collision the resolver did not pick between: §4.4's S3
             # row is FAIL-CLOSED on `new`, so nothing but a positive choice
             # attaches a name matching SEVERAL existing entities.
@@ -10326,33 +10353,40 @@ def resolve_entities(entity_refs: list[dict], search: dict,
             _new_kinds.setdefault(name, []).append(u["kind"])
             continue
         held.append({"name": name, "kind": u["kind"], "reason": reason,
-                     "vetoes": _uv[1] if _uv is not None else []})
+                     "vetoes": _uv[1] if _uv is not None else [],
+                     "candidates": _held_candidates})
         warnings.append(
             f"entity '{name[:60]}' — identity UNRESOLVED ({reason}): HELD, not "
             "created (§4.4 I1, #11653)")
     # A phase-1 refusal never enters `unmatched` (the model must not be asked to
     # re-decide a target the verdict already refused), so it is appended here.
-    for name, (kind, codes) in vetoed.items():
+    for name, (kind, codes, _cand) in vetoed.items():
         if name in resolved or any(h["name"] == name for h in held):
             continue
         held.append({"name": name, "kind": kind, "reason": HOLD_VETOED,
-                     "vetoes": codes})
-    for (name, _uk), (kind, codes) in vetoed_by_kind.items():
+                     "vetoes": codes,
+                     "candidates": [_cand] if isinstance(_cand, dict) else []})
+    for (name, _uk), (kind, codes, _cand) in vetoed_by_kind.items():
         if (_norm(name), _uk) in _resolved_kind_norms or any(
             _norm(h["name"]) == _norm(name) and _full_kind(h["kind"]) == _uk
             for h in held
         ):
             continue
         held.append({"name": name, "kind": kind, "reason": HOLD_VETOED,
-                     "vetoes": codes})
+                     "vetoes": codes,
+                     "candidates": [_cand] if isinstance(_cand, dict) else []})
     # F4/F2: identity is `_norm` (F3). A raw-name subtraction licensed an alias of a
     # held identity; dropped from `new` alone it is in neither population → HOLD.
     _alias = {_norm(h["name"]): h["reason"] for h in held}
     for n in new:
         if _norm(n) in _alias:
             _n_kind = (_new_kinds.get(n) or [""]).pop(0) if _new_kinds.get(n) else _kinds.get(n, "")
+            _veto_entry = vetoed.get(n)
             held.append({"name": n, "kind": _n_kind, "reason": _alias[_norm(n)],
-                         "vetoes": vetoed.get(n, (None, []))[1]})
+                         "vetoes": _veto_entry[1] if _veto_entry else [],
+                         "candidates": ([_veto_entry[2]]
+                                        if _veto_entry and len(_veto_entry) > 2
+                                        and isinstance(_veto_entry[2], dict) else [])})
     return {"map": resolved, "kind_map": resolved_by_kind, "records": records,
             "held": held, "new": [n for n in new if _norm(n) not in _alias],
             "warnings": warnings}
@@ -17768,9 +17802,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     and only its `new` list reaches the payload. An entity held here is NOT
     persisted in the ``hold_store`` — that store's drain mints POINTS, so
     persisting an entity into it would re-mint a claim instead of carrying a
-    node; the entity half's drainable home belongs with #10998's create gate.
-    The run reports the hold, its reason and the census class, which is I2's
-    *"records the loss"* arm.
+    node. `#17488` gives the entity hold its own durable home: the orchestrator
+    (``extract_session_v2``) persists every held entity as a Clarify
+    ``entity_hold`` item with its candidate pair, veto reason and source
+    quote/span, resolved from the Dashboard/REST as Merge, Keep Separate or
+    Snooze. The run reports the hold, its reason and the census class, which
+    is I2's *"records the loss"* arm.
 
     Returns {"payload", "chain_notes", "link_before_create", "warnings",
              "minted_kinds", "stats", "held", "held_drained", "hold"}.
@@ -20328,8 +20365,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if _entity_held:
             _carried += (
                 f"; {len(_entity_held)} ENTITY hold(s) are NOT carried forward "
-                "— an entity's drainable home belongs with #10998's create gate "
-                "(this store's drain mints points)")
+                "by this store — an entity's durable home is the Clarify "
+                "entity_hold queue (#17488; this store's drain mints points)")
         warnings.append(
             f"S3 HOLD (#10997): {len(_held_ids)} candidate(s) held — identity "
             f"UNRESOLVED ({_why_text}); run lookup was {_lookup} — not minted "
@@ -25407,6 +25444,47 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     result["stats"]["recovery"] = recovery_stats  # #1746 (D7): ladder events
     if result.get("payload"):
         result["payload"]["telemetry"]["retry_count"] = llm_stats["retries"]
+    # #17488: persist every held entity mention durably (0% silent drops). The
+    # durable home is the human Clarify queue (``:ConsolidationClarify``), where
+    # the reviewer resolves Merge / Keep Separate / Snooze.
+    if resolution_held and sdk is not None:
+        try:
+            from .entity_hold import locate_mention, persist_entity_holds
+
+            _src_turns = (
+                [str(t.get("content") or "")
+                 for t in (conversation or ()) if isinstance(t, dict)]
+                if isinstance(conversation, (list, tuple)) else None
+            )
+            for _h in resolution_held:
+                if isinstance(_h, dict) and _h.get("quote") is None:
+                    _q, _sp = locate_mention(
+                        str(_h.get("name") or ""), _src_turns, story_arc)
+                    if _q is not None:
+                        _h["quote"] = _q
+                        _h["span"] = _sp
+            _hp = persist_entity_holds(
+                sdk, resolution_held, session_id=session_id,
+                story_arc=story_arc, source_turns=_src_turns)
+            result["held_persistence"] = _hp
+            result.setdefault("stats", {})["held_persisted"] = int(
+                _hp.get("count") or 0)
+            _by_mention = {
+                _norm(str(it.get("mention") or "")): it
+                for it in (_hp.get("items") or [])
+                if isinstance(it, dict) and "error" not in it
+            }
+            for _rec in result.get("held") or []:
+                if not isinstance(_rec, dict) or _rec.get("kind") != _HELD_ENTITY_KIND:
+                    continue
+                _hit = _by_mention.get(_norm(str(_rec.get("content") or "")))
+                if _hit is not None:
+                    _rec["persisted"] = True
+                    _rec["hold_item_id"] = _hit.get("id")
+        except Exception as _hpe:  # noqa: BLE001 — never break extraction
+            result.setdefault("warnings", []).append(
+                f"entity hold persistence failed: {type(_hpe).__name__}: {_hpe}")
+            result.setdefault("stats", {})["held_persisted"] = 0
     return result
 
 

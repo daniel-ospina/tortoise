@@ -3073,3 +3073,98 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
     expect(screen.getByText('Connected Business Map items (1)')).toBeTruthy()
   })
 })
+
+describe('#17488 Entity hold resolution & reversible unmerge UI', () => {
+  test('ClarifyDrawer renders Merge / Keep Separate / Snooze for held entity match and invokes callbacks', () => {
+    const onResolveHoldMerge = vi.fn()
+    const onResolveHoldKeepSeparate = vi.fn()
+    const onSnoozeItem = vi.fn()
+    const onAcceptItem = vi.fn()
+    const hold = {
+      id: 'clarify__entity_hold__abc',
+      kind: 'entity_hold',
+      summary: 'Is "billing v2 ledger" the same entity as "billing v3 ledger"?',
+      confidence: 0.5,
+      impact: 0.8,
+      voi_score: 0.4,
+      entity_ids: ['ent-cand'],
+      source_ids: [],
+      payload: {
+        mention: 'billing v2 ledger',
+        candidates: [{ id: 'ent-cand', name: 'billing v3 ledger' }],
+        hold_reason: 'vetoed',
+        source_quote: 'We reviewed billing v2 ledger today.',
+      },
+      status: 'open',
+      capabilities: { can_write: true, can_promote: true, can_writeback: false },
+    }
+    const { container } = render(
+      <ClarifyDrawer
+        items={[hold]}
+        totalOpen={1}
+        canWrite
+        onAcceptItem={onAcceptItem}
+        onResolveHoldMerge={onResolveHoldMerge}
+        onResolveHoldKeepSeparate={onResolveHoldKeepSeparate}
+        onSnoozeItem={onSnoozeItem}
+      />,
+    )
+    expect(screen.getByText('Possible entity match')).toBeTruthy()
+    const row = container.querySelector('[data-clarify-id="clarify__entity_hold__abc"]')
+    expect(row.textContent).not.toContain('Accept')
+    fireEvent.click(within(row).getByRole('button', { name: 'Merge' }))
+    expect(onResolveHoldMerge).toHaveBeenCalledWith(hold)
+    fireEvent.click(within(row).getByRole('button', { name: 'Keep Separate' }))
+    expect(onResolveHoldKeepSeparate).toHaveBeenCalledWith(hold)
+    fireEvent.click(within(row).getByRole('button', { name: 'Snooze 14d' }))
+    expect(onSnoozeItem).toHaveBeenCalledWith(hold)
+    expect(onAcceptItem).not.toHaveBeenCalled()
+  })
+
+  test('HistoryDrawer shows merge provenance receipt and requires confirmation before Unmerge', () => {
+    const onUnmerge = vi.fn()
+    const receipt = {
+      merge_id: 'em_123',
+      survivor_id: 'ent-a',
+      merged_id: 'ent-b',
+      merged_at: '2026-12-27T16:00:00Z',
+      method: 'user_forced',
+      added_aliases: ['beta variant'],
+      repointed_edges: [{}, {}],
+      reversed: false,
+    }
+    const history = {
+      entity: { id: 'ent-a', title: 'Acme Platform Core' },
+      capabilities: { can_promote: true },
+      merge: { receipts: [receipt], current_receipt: null, can_unmerge: true },
+      sources: [],
+      revisions: [],
+      readings: [],
+      confidence_history: [],
+    }
+    const { container } = render(
+      <HistoryDrawer history={history} onUnmerge={onUnmerge} />,
+    )
+    expect(screen.getByLabelText('Merge history')).toBeTruthy()
+    expect(container.textContent).toContain('Merged "ent-b" into "ent-a"')
+    expect(container.textContent).toContain('Aliases added 1')
+    const unmergeButton = screen.getByRole('button', { name: 'Unmerge' })
+    fireEvent.click(unmergeButton)
+    expect(onUnmerge).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm unmerge' }))
+    expect(onUnmerge).toHaveBeenCalledWith(receipt)
+
+    // Reversed receipts render as history and offer no Unmerge control.
+    const reversedHistory = {
+      ...history,
+      merge: {
+        receipts: [{ ...receipt, reversed: true, reversed_at: '2026-12-27T16:05:00Z' }],
+        current_receipt: null,
+        can_unmerge: false,
+      },
+    }
+    const r2 = render(<HistoryDrawer history={reversedHistory} onUnmerge={onUnmerge} />)
+    expect(r2.container.textContent).toContain('Unmerged "ent-b" from "ent-a"')
+    expect(within(r2.container).queryByRole('button', { name: 'Unmerge' })).toBeNull()
+  })
+})

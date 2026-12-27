@@ -4441,17 +4441,22 @@ async def get_clarify_queue(
         write_policy = _resolve_write_authority(scoped_org)
         for item in res["items"]:
             eids = item.get("entity_ids") or ()
-            if item.get("kind") == "merge_entities":
+            if item.get("kind") in ("merge_entities", "entity_hold"):
                 gate_ids: list[str] = []
                 for eid in eids:
                     if isinstance(eid, str) and eid and eid not in gate_ids:
                         gate_ids.append(eid)
                 payload = item.get("payload")
                 if isinstance(payload, dict):
-                    for key in ("survivor_id", "candidate_id"):
+                    for key in ("survivor_id", "candidate_id", "target_id"):
                         val = payload.get(key)
                         if isinstance(val, str) and val and val not in gate_ids:
                             gate_ids.append(val)
+                    for cand in payload.get("candidates") or ():
+                        if isinstance(cand, dict):
+                            val = cand.get("id")
+                            if isinstance(val, str) and val and val not in gate_ids:
+                                gate_ids.append(val)
             else:
                 gate_ids = [eids[0]] if eids else [item["id"]]
             per_id_caps = [
@@ -4531,17 +4536,22 @@ async def post_clarify_batch_accept(
         ]
 
         def _authorize_candidate(it: Mapping[str, Any]) -> None:
-            if it.get("kind") == "merge_entities":
+            if it.get("kind") in ("merge_entities", "entity_hold"):
                 gate_ids: list[str] = []
                 for eid in it.get("entity_ids") or ():
                     if isinstance(eid, str) and eid and eid not in gate_ids:
                         gate_ids.append(eid)
                 payload = it.get("payload")
                 if isinstance(payload, dict):
-                    for key in ("survivor_id", "candidate_id"):
+                    for key in ("survivor_id", "candidate_id", "target_id"):
                         val = payload.get(key)
                         if isinstance(val, str) and val and val not in gate_ids:
                             gate_ids.append(val)
+                    for cand in payload.get("candidates") or ():
+                        if isinstance(cand, dict):
+                            val = cand.get("id")
+                            if isinstance(val, str) and val and val not in gate_ids:
+                                gate_ids.append(val)
                 for eid in gate_ids:
                     _require_promote_capability(scoped_org, capabilities, eid)
 
@@ -4662,6 +4672,274 @@ async def post_clarify_dismiss(
 
     return await _run_write(
         request, scoped_org, _do, op="sense_making.clarify_dismiss", check_limit=True
+    )
+
+
+# ── #17488: Durable entity-hold resolution + reversible unmerge ─────────────
+
+
+class EntityUnmergeRequest(BaseModel):
+    merge_id: str | None = None
+    graph_id: str | None = None
+
+
+class EntityHoldMergeRequest(BaseModel):
+    target_id: str | None = None
+    graph_id: str | None = None
+
+
+class EntityHoldActionRequest(BaseModel):
+    graph_id: str | None = None
+
+
+@router.get("/sense-making/entity-holds")
+async def get_entity_holds(
+    limit: int = Query(default=50, ge=0, le=100),
+    include_snoozed: bool = Query(default=False),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """List caller-visible durable held-entity disambiguations (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.entity_holds_list", graph_id=graph_id
+    )
+
+    def _do(sdk):
+        from .memory_consolidation import list_clarify_queue
+
+        res = list_clarify_queue(
+            sdk,
+            visibility=visibility,
+            limit=None,
+            include_snoozed=include_snoozed,
+            graph_id=scoped_org.get("graph_id"),
+            hosted=True,
+        )
+        holds = [it for it in res["items"] if it.get("kind") == "entity_hold"]
+        surface = holds[:limit] if limit else []
+        promo_policy = _resolve_promotion_authority(scoped_org)
+        write_policy = _resolve_write_authority(scoped_org)
+        for item in surface:
+            gate_ids = [
+                eid for eid in (item.get("entity_ids") or ())
+                if isinstance(eid, str) and eid
+            ]
+            per_id_caps = [
+                resolve_item_capabilities(
+                    gid,
+                    can_write=bool(capabilities.get("can_write")),
+                    promotion_policy=promo_policy,
+                    write_authority_policy=write_policy,
+                )
+                for gid in gate_ids
+            ]
+            keys = set().union(*(c.keys() for c in per_id_caps)) if per_id_caps else set()
+            item["capabilities"] = {
+                k: all(bool(c.get(k)) for c in per_id_caps) for k in keys
+            } if per_id_caps else {
+                "can_write": bool(capabilities.get("can_write")),
+                "can_promote": bool(capabilities.get("can_write")),
+                "can_writeback": False,
+            }
+        return {
+            "items": surface,
+            "count": len(surface),
+            "total_open": len(holds),
+        }
+
+    res = await _run_read(scoped_org, _do, op="sense_making.entity_holds_list")
+    res["capabilities"] = capabilities
+    return res
+
+
+@router.post("/sense-making/entity-holds/{item_id}/merge")
+async def post_entity_hold_merge(
+    item_id: str,
+    request: Request,
+    req: EntityHoldMergeRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Resolve a held entity mention as the SAME entity as its candidate (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.entity_hold_merge",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .entity_hold import resolve_entity_hold_merge
+
+        target_id = req.target_id if req is not None else None
+        res = resolve_entity_hold_merge(
+            sdk,
+            item_id,
+            target_id=target_id,
+            visibility=visibility,
+            actor_id=scoped_org.get("actor_user_id"),
+        )
+        chosen = res.get("target_id")
+        if chosen:
+            _require_promote_capability(scoped_org, capabilities, str(chosen))
+        return (
+            {**res, "capabilities": capabilities},
+            1,
+            "entity_hold",
+            item_id,
+            {"action": "merge", "target_id": chosen},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.entity_hold_merge", check_limit=True
+    )
+
+
+@router.post("/sense-making/entity-holds/{item_id}/keep-separate")
+async def post_entity_hold_keep_separate(
+    item_id: str,
+    request: Request,
+    req: EntityHoldActionRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Resolve a held mention as a DISTINCT entity + never-merge guard (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.entity_hold_keep_separate",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .entity_hold import resolve_entity_hold_keep_separate
+
+        res = resolve_entity_hold_keep_separate(
+            sdk,
+            item_id,
+            visibility=visibility,
+            actor_id=scoped_org.get("actor_user_id"),
+        )
+        return (
+            {**res, "capabilities": capabilities},
+            2 + len(res.get("guarded_pairs") or []),
+            "entity",
+            str(res.get("entity_id") or item_id),
+            {"action": "keep_separate", "guarded_pairs": res.get("guarded_pairs")},
+        )
+
+    return await _run_write(
+        request,
+        scoped_org,
+        _do,
+        op="sense_making.entity_hold_keep_separate",
+        check_limit=True,
+    )
+
+
+@router.post("/sense-making/entity-holds/{item_id}/snooze")
+async def post_entity_hold_snooze(
+    item_id: str,
+    request: Request,
+    req: ClarifySnoozeRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Snooze or mute a held entity disambiguation item (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.entity_hold_snooze",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .memory_consolidation import DEFAULT_SNOOZE_DAYS, snooze_clarify_item
+
+        days = int(req.days) if req is not None else DEFAULT_SNOOZE_DAYS
+        mute = bool(req.mute) if req is not None else False
+        res = snooze_clarify_item(
+            sdk, item_id, days=days, mute=mute, visibility=visibility
+        )
+        return (
+            {**res, "capabilities": capabilities},
+            1,
+            "entity_hold",
+            item_id,
+            {"days": days, "mute": mute},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.entity_hold_snooze", check_limit=True
+    )
+
+
+@router.post("/sense-making/entities/{entity_id:path}/unmerge")
+async def post_unmerge_entity(
+    entity_id: str,
+    request: Request,
+    req: EntityUnmergeRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Reverse a provenance-tagged entity merge + write never-merge guard (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.entity_unmerge",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .entity_hold import write_never_merge_guard
+        from .entity_resolver import get_merge_receipt
+
+        g = sdk._get_proj().g
+        canonical, _ = _resolve_admitted_entity(
+            g, visibility, entity_id, label="Entity"
+        )
+        _require_promote_capability(scoped_org, capabilities, canonical)
+        merge_id = req.merge_id if req is not None else None
+        try:
+            rev = sdk._reverse_entity_merge(
+                merged_id=canonical, merge_id=merge_id
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            if "already reversed" in msg or "no longer merged" in msg:
+                raise HTTPException(status_code=409, detail=msg) from exc
+            if "No recorded merge provenance" in msg or "no longer exists" in msg:
+                raise HTTPException(status_code=404, detail=msg) from exc
+            raise HTTPException(status_code=422, detail=msg) from exc
+        guard = write_never_merge_guard(
+            sdk,
+            str(rev.get("survivor_id") or ""),
+            str(rev.get("merged_id") or ""),
+            reason="unmerge",
+            actor_id=scoped_org.get("actor_user_id"),
+        )
+        receipt = get_merge_receipt(g, merge_id=rev.get("merge_id"))
+        return (
+            {
+                **rev,
+                "merge_receipt": receipt,
+                "never_merge_guard": guard,
+                "capabilities": capabilities,
+                "workspace_url": build_workspace_url(
+                    "entity",
+                    str(rev.get("merged_id") or canonical),
+                    graph_id=scoped_org.get("graph_id"),
+                    hosted=True,
+                ),
+            },
+            2,
+            "entity",
+            canonical,
+            {"merge_id": rev.get("merge_id"), "action": "unmerge"},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.entity_unmerge", check_limit=True
     )
 
 
