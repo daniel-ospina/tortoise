@@ -302,6 +302,18 @@ _STORES: dict[str, HoldStore] = {}
 _STORES_LOCK = RLock()
 
 
+def _effective_hold_visibility(
+    visible_ids: Collection[str] | None,
+) -> Collection[str] | None:
+    if visible_ids is not None:
+        return visible_ids
+    try:
+        from .ep_visibility import resolve_visible_ids
+        return resolve_visible_ids()
+    except Exception:
+        return frozenset()
+
+
 class HoldStore:
     """An append-only, per-graph log of held candidates and their outcomes.
 
@@ -393,9 +405,10 @@ class HoldStore:
         with self._lock:
             existing = self._records.get(key)
             if existing is not None:
-                if visible_ids is not None:
+                _eff_vis = _effective_hold_visibility(visible_ids)
+                if _eff_vis is not None:
                     from .entity_visibility import filter_hold_record
-                    if not filter_hold_record(existing, visible_ids=visible_ids):
+                    if not filter_hold_record(existing, visible_ids=_eff_vis):
                         # A hidden existing record must not leak its state,
                         # minted_id or previous scope to this caller, nor be
                         # mutated by it (#17495). Return a fresh-looking local
@@ -534,13 +547,14 @@ class HoldStore:
         idle = HOLD_CLAIM_IDLE_SECONDS if min_idle is None else float(min_idle)
         now = time.time()
         out: list[dict[str, Any]] = []
+        _eff_vis = _effective_hold_visibility(visible_ids)
         with self._lock:
             for rec in self._records.values():
                 if rec.get("state") != HOLD_CLAIMED:
                     continue
-                if visible_ids is not None:
+                if _eff_vis is not None:
                     from .entity_visibility import filter_hold_record
-                    if not filter_hold_record(rec, visible_ids=visible_ids):
+                    if not filter_hold_record(rec, visible_ids=_eff_vis):
                         continue
                 try:
                     age = now - float(rec.get("claimed_at"))

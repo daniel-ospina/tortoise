@@ -2241,14 +2241,21 @@ def _is_visible_to_caller(
 ) -> bool:
     if not node_id:
         return False
-    if visibility is not None:
-        allowed_ids = getattr(visibility, "allowed_ids", None)
-        if allowed_ids is not None and node_id not in allowed_ids:
-            return False
-        allows = getattr(visibility, "allows_node", None)
-        if callable(allows) and not bool(allows(node_id)):
-            return False
-    return not (vis_set is not None and not is_id_visible(node_id, vis_set))
+    try:
+        if visibility is not None:
+            allowed_ids = getattr(visibility, "allowed_ids", None)
+            if allowed_ids is not None and node_id not in allowed_ids:
+                return False
+            allows = getattr(visibility, "allows_node", None)
+            if callable(allows):
+                if not bool(allows(node_id)):
+                    return False
+            elif allowed_ids is None:
+                # A policy carrying no usable metadata fails closed.
+                return False
+        return not (vis_set is not None and not is_id_visible(node_id, vis_set))
+    except Exception:
+        return False
 
 
 def read_visible_supersession_state(

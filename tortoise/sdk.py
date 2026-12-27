@@ -84279,6 +84279,14 @@ class TortoiseSDK:
             # replay fold all carry the same spelling.
             _validate_external_ids(props.get("externalIds"), door="create_entity")
             _encode_entity_json_record_props(props)
+        if _provenance_source_url is not None and not isinstance(_provenance_source_url, str):
+            raise ValueError(
+                "create_entity: _provenance_source_url must be a str, got "
+                f"{_provenance_source_url.__class__.__name__}")
+        if _provenance_source_kind is not None and not isinstance(_provenance_source_kind, str):
+            raise ValueError(
+                "create_entity: _provenance_source_kind must be a str, got "
+                f"{_provenance_source_kind.__class__.__name__}")
         _event_create_rejected = False
         if t == "subject":
             # #12047: a role Subject may DECLARE who holds it. The prop is a write
@@ -84413,7 +84421,9 @@ class TortoiseSDK:
                             "subjectKind", name, _with_folded_entity_name(name, props)),
                         "SubjectAdded", is_episodic=is_episodic,
                         _release_entity_lock=_subject_lock.release,
-                        _notify_ep_committed=_subject_created)
+                        _notify_ep_committed=_subject_created,
+                        _provenance_source_url=_provenance_source_url,
+                        _provenance_source_kind=_provenance_source_kind)
                 finally:
                     _subject_lock.release()
             if _role_holder is not None:
@@ -84575,7 +84585,9 @@ class TortoiseSDK:
                         "ObjectRegistered", is_episodic=is_episodic,
                         _status_lands=_status_lands,
                         _release_entity_lock=_obj_lock.release,
-                        _notify_ep_committed=_obj_created)
+                        _notify_ep_committed=_obj_created,
+                        _provenance_source_url=_provenance_source_url,
+                        _provenance_source_kind=_provenance_source_kind)
                 finally:
                     _obj_lock.release()
         elif t == "event":

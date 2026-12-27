@@ -2655,3 +2655,123 @@ def test_17495_round17_candidate_metadata_and_underscore_provenance_guard(mixed_
         "_merge_receipt", "_merge_history",
     } <= set(mcp_server._SERVER_MANAGED_PROPS)
 
+
+def test_17495_round18_create_source_url_supersession_and_hold_ambient(
+    mixed_env, tmp_path,
+):
+    """Round-18: create_entity forwards source scope; helper fail-closed; ambient holds."""
+    import time
+
+    from tortoise.identity_hold import HoldStore, hold_key
+    from tortoise.probabilistic_supersession import _is_visible_to_caller
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── create_entity forwards _provenance_source_url for Object/Subject ──
+    pub_url = "https://public.example.test/r18-17495"
+    priv_url = "https://private.example.test/r18-17495"
+    sdk.register_source(
+        pub_url, "document", title="R18 public source",
+        tier="T2", sourceDate=_days_ago(2),
+    )
+    sdk.register_source(
+        priv_url, "meeting_transcript", title="R18 private source",
+        tier="T1", sourceDate=_days_ago(1),
+    )
+    pub_ids = _source_identities(sdk, pub_url)
+    priv_ids = _source_identities(sdk, priv_url)
+
+    shared_obj = sdk.create_entity(
+        "object", "R18 Forward Shared", objectKind="core:company",
+        aliases=["r18 public alias"],
+    )["node"]
+    shared_obj_id = str(shared_obj["id"])
+    _link_source_to_entity(sdk, pub_url, shared_obj_id)
+    sdk.create_entity(
+        "object", "R18 Forward Shared",
+        aliases=["r18 public alias", "r18 private alias"],
+        _provenance_source_url=priv_url,
+        is_episodic=False,
+    )
+    raw_obj = _raw_props(sdk, "Object", shared_obj_id)
+    _alias_src = {
+        rec["alias"]: set(rec.get("sources") or [])
+        for rec in json.loads(raw_obj.get("aliasSources", "[]") or "[]")
+    }
+    assert (priv_ids - {priv_url}) <= _alias_src.get("r18 private alias", set())
+    with ep_visibility_scope(frozenset({shared_obj_id} | pub_ids)):
+        read_obj = sdk.get_entity(shared_obj_id)
+        assert "r18 public alias" in read_obj.get("aliases", [])
+        assert "r18 private alias" not in read_obj.get("aliases", [])
+
+    shared_subj = sdk.create_entity(
+        "subject", "R18 Forward Subject", subjectKind="person",
+        aliases=["r18 subject public"],
+    )["node"]
+    shared_subj_id = str(shared_subj["id"])
+    _graph_query(
+        g,
+        "MATCH (s:Source) WHERE s.url=$u OR s.id=$u "
+        "MATCH (n:Subject {id:$id}) MERGE (s)-[:references]->(n)",
+        {"u": pub_url, "id": shared_subj_id},
+    )
+    sdk.create_entity(
+        "subject", "R18 Forward Subject", subjectKind="person",
+        aliases=["r18 subject public", "r18 subject private"],
+        _provenance_source_url=priv_url,
+        is_episodic=False,
+    )
+    raw_subj = _raw_props(sdk, "Subject", shared_subj_id)
+    _subj_src = {
+        rec["alias"]: set(rec.get("sources") or [])
+        for rec in json.loads(raw_subj.get("aliasSources", "[]") or "[]")
+    }
+    assert (priv_ids - {priv_url}) <= _subj_src.get(
+        "r18 subject private", set())
+    with ep_visibility_scope(frozenset({shared_subj_id} | pub_ids)):
+        read_subj = sdk.get_entity(shared_subj_id)
+        assert "r18 subject private" not in read_subj.get("aliases", [])
+
+    # ── Supersession visibility helper fails closed on policy errors/metadata ──
+    class _NoMetaVisibility:
+        pass
+
+    assert _is_visible_to_caller(
+        "node-1", visibility=_RaisingVisibility(),
+    ) is False
+    assert _is_visible_to_caller(
+        "node-1", visibility=_NoMetaVisibility(),
+    ) is False
+
+    # ── HoldStore honors ambient visibility in hold/reclaim_stale ──
+    store = HoldStore(tmp_path / "r18-holds.jsonl")
+    hold_content = "R18 ambient held endpoint"
+    hkey = hold_key("operator_endpoint", hold_content)
+    store.hold(
+        "operator_endpoint", hold_content, scope_ids=["r18-private-src"],
+    )
+    assert store.claim(hkey)
+    store.confirm(hkey, "pt-hidden-r18")
+    with ep_visibility_scope(frozenset({"r18-public-src"})):
+        ambient_hold = store.hold(
+            "operator_endpoint", hold_content, scope_ids=["r18-public-src"],
+        )
+        assert "pt-hidden-r18" not in json.dumps(ambient_hold, default=str)
+        assert not ambient_hold.get("already_resolved")
+        assert ambient_hold.get("state") != "resolved"
+
+    store2 = HoldStore(tmp_path / "r18-stale.jsonl")
+    stale_content = "R18 ambient stale content"
+    skey = hold_key("operator_endpoint", stale_content)
+    store2.hold(
+        "operator_endpoint", stale_content, scope_ids=["r18-private-src"],
+    )
+    assert store2.claim(skey)
+    store2._records[skey]["claimed_at"] = time.time() - 100000
+    with ep_visibility_scope(frozenset({"r18-public-src"})):
+        assert store2.reclaim_stale() == []
+        assert store2.get(skey)["state"] == "claimed"
+    assert store2.reclaim_stale() == [skey]
+
