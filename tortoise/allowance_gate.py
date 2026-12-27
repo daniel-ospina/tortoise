@@ -2086,9 +2086,13 @@ def cache_fold_denial() -> CacheFoldDenial | None:
     """
     scoped = _ACTIVE_DENIAL_SCOPE.get()
     if scoped is not None:
+        _LAST_DENIAL_CONSUMED.set(scoped)
         return scoped
     denial = _CACHE_FOLD_DENIED.get()
     _CACHE_FOLD_DENIED.set(None)
+    # Always written — a `None` consume must clear any earlier marker, or a
+    # later non-denial skip would be attributed to a stale verdict.
+    _LAST_DENIAL_CONSUMED.set(denial)
     return denial
 
 
@@ -2131,6 +2135,42 @@ def cache_fold_denial_scope(denial=_SCOPE_UNSET):
     finally:
         _ACTIVE_DENIAL_SCOPE.reset(token)
         _CACHE_FOLD_DENIED.set(None)
+        _LAST_DENIAL_CONSUMED.set(None)
+
+
+#: #17485 — the denial the FOLD just consumed in this context. `note_cache_fold_skipped`
+#: reads it so a skip is attributed to the verdict that actually caused it (and
+#: consumes it there), instead of reading a longer-lived published copy that could
+#: attach a PREVIOUS write's verdict to a fold that skipped for another reason.
+_LAST_DENIAL_CONSUMED: ContextVar[CacheFoldDenial | None] = ContextVar(
+    "tortoise_cache_fold_last_consumed", default=None)
+
+#: #17485 — the denial that made THIS write's cache fold SKIP. Read by the
+#: write doors to disclose `residency: record-only` + `cache_fold_denied: true`
+#: and the figures the gate compared, instead of returning a plain success.
+#: The doors that read it CLEAR it at entry (`_clear_cache_fold_skipped`), so a
+#: write whose door never discloses cannot leak its verdict onto the next one.
+_FOLD_SKIPPED_FOR_WRITE: ContextVar[CacheFoldDenial | None] = ContextVar(
+    "tortoise_cache_fold_skipped_for_write", default=None)
+
+
+def note_cache_fold_skipped() -> None:
+    """Record that the fold for THIS write was skipped by a CacheFoldDenial."""
+    denial = _ACTIVE_DENIAL_SCOPE.get() or _LAST_DENIAL_CONSUMED.get()
+    _LAST_DENIAL_CONSUMED.set(None)
+    if denial is not None:
+        _FOLD_SKIPPED_FOR_WRITE.set(denial)
+
+
+def cache_fold_skipped_denial() -> CacheFoldDenial | None:
+    """The denial that skipped THIS write's cache fold, or ``None`` (#17485)."""
+    return _FOLD_SKIPPED_FOR_WRITE.get()
+
+
+def clear_cache_fold_skipped() -> None:
+    """Forget the fold-skip disclosure (door entry / after the reply is built)."""
+    _FOLD_SKIPPED_FOR_WRITE.set(None)
+    _LAST_DENIAL_CONSUMED.set(None)
 
 
 def discard_published_cache_fold_denial() -> None:
@@ -2142,6 +2182,7 @@ def discard_published_cache_fold_denial() -> None:
     intact (its own ``finally`` handles cleanup when the outer door exits).
     """
     _CACHE_FOLD_DENIED.set(None)
+    _LAST_DENIAL_CONSUMED.set(None)
 
 
 def clear_cache_fold_denial() -> None:
@@ -2170,6 +2211,8 @@ def clear_cache_fold_denial() -> None:
     """
     _CACHE_FOLD_DENIED.set(None)
     _ACTIVE_DENIAL_SCOPE.set(None)
+    _LAST_DENIAL_CONSUMED.set(None)
+    _FOLD_SKIPPED_FOR_WRITE.set(None)
 
 
 def _finite_used(reading: MeterReading, dim: AllowanceDimension,
@@ -2956,6 +2999,8 @@ def _enforce_each_dimension(
                     detail=head + note,
                 )
                 _CACHE_FOLD_DENIED.set(denial)
+                _LAST_DENIAL_CONSUMED.set(None)
+                _FOLD_SKIPPED_FOR_WRITE.set(None)
                 published.append(True)
                 _logger.warning(
                     "allowance deferred to the cache fold (#13829): team=%s "

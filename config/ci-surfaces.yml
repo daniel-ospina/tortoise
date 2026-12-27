@@ -4381,6 +4381,7 @@ surfaces:
   - test_15148_abandoned_leg_breaker.py
   - test_15903_memory_consolidation.py
   - test_16006_producer_source_identity.py
+  - test_16069_batched_multipair_verification.py
   - test_16154_sentry_off_loop.py
   - test_16222_session_membership.py
   - test_16228_direct_edge_endpoint_types.py
@@ -4499,8 +4500,11 @@ surfaces:
   - test_17439_workitem_dependson_pair.py
   - test_17449_marketing_talking_point.py
   - test_17480_partial_resident_overlay_and_edges.py
+  - test_17485_write_grace_and_fold_disclosure.py
   - test_17486_messy_files_and_transcripts.py
+  - test_17492_copy_aware_dependence.py
   - test_17507_cold_structural_edges.py
+  - test_17511_cold_endpoint_doors.py
   - test_1843_github_issue_extraction.py
   - test_2124_devin_capture_seam.py
   - test_2124_gemini_opencode_cline_seams.py
@@ -18676,6 +18680,7 @@ durations:
   test_w3b3_decision_verbs_and_work_promotion.py: 5.5
   test_w3d_spine_focus_and_auto_judgement.py: 3.9
   test_website_seed.py: 74.0
+  test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge

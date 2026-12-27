@@ -1122,6 +1122,13 @@ def write(event: Mapping[str, Any], *,
                 "its cap, so it lags until a replay folds this record. Reads "
                 "are served from the record.",
                 getattr(denial, "detail", denial), holder)
+            # #17485 — remember the skip so the write door can disclose it.
+            try:
+                from .allowance_gate import note_cache_fold_skipped
+            except Exception:  # noqa: BLE001, RUF100 — a gate import must never fail the write
+                pass
+            else:
+                note_cache_fold_skipped()
         else:
             from .projection import FalkorProjection, _live_write_scope
 

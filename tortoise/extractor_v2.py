@@ -22710,23 +22710,57 @@ def _assessed_nli_pair_key(text: object) -> frozenset[str] | None:
 def _record_escalate_assessed(slot, assessed: set[frozenset[str]]):
     """Record the NLI pairs the escalate rung is ACTUALLY asked about.
 
-    A pair the per-capture call ceiling stopped before reaching the model is not
-    an abstention on that pair — the triage never saw it — so `_veto_declared_nand_rows`
-    must not treat it as held (measured: a 24-pair capture with cap 16 produced 8
-    `held` rows the triage never asked, and the veto refused declared NANDs on
-    them). The wrapper keeps the slot's own contract attributes intact.
+    A pair a budget stop / timeout held before reaching the model is not an
+    abstention on that pair — the triage never saw it — so `_veto_declared_nand_rows`
+    must not treat it as held. The wrapper keeps the slot's own contract attributes
+    AND its batched/`meta` methods intact (#16069), recording every batched item
+    into ``assessed`` so batching never empties the assessed set.
     """
 
-    def _wrapped(item_id, text, offered):
+    def _note(item_id, text):
         if str(item_id or "").startswith("nli:"):
             key = _assessed_nli_pair_key(text)
             if key:
                 assessed.add(key)
-        return slot(item_id, text, offered)
 
-    for attr in ("confirm_write", "confirms_on_write"):
+    def _wrapped(item_id, text, offered):
+        result = slot(item_id, text, offered)
+        _note(item_id, text)
+        return result
+
+    def _note_if_seen(item_id, text, meta) -> None:
+        # A budget/timeout stop never reached a model answer — it is NOT an
+        # abstention on the pair, so it must not enter the cross-arm veto set.
+        if isinstance(meta, Mapping) and meta.get("budget_exhausted"):
+            return
+        _note(item_id, text)
+
+    for attr in ("confirm_write", "confirms_on_write", "nli_single_round"):
         if hasattr(slot, attr):
             setattr(_wrapped, attr, getattr(slot, attr))
+    ask_one = getattr(slot, "ask_one", None)
+    if callable(ask_one):
+        def _ask_one(item_id, text, offered, _one=ask_one):
+            result = _one(item_id, text, offered)
+            meta = result[1] if (isinstance(result, tuple)
+                                 and len(result) == 2) else None
+            _note_if_seen(item_id, text, meta)
+            return result
+
+        _wrapped.ask_one = _ask_one  # type: ignore[attr-defined]
+    ask_batch = getattr(slot, "ask_batch", None)
+    if callable(ask_batch):
+        def _ask_batch(items, _batch=ask_batch):
+            results = _batch(items)
+            if isinstance(results, Mapping):
+                for item_id, text, _offered in items:
+                    got = results.get(str(item_id))
+                    meta = (got[1] if isinstance(got, (tuple, list))
+                            and len(got) == 2 else None)
+                    _note_if_seen(item_id, text, meta)
+            return results
+
+        _wrapped.ask_batch = _ask_batch  # type: ignore[attr-defined]
     return _wrapped
 
 
