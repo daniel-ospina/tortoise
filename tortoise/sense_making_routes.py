@@ -4587,6 +4587,21 @@ async def post_clarify_batch_accept(
                         if not _admit_node(visibility, gid):
                             raise SenseMakingNotFoundError(
                                 "Entity not found")
+                    for label in ("Object", "Subject"):
+                        dep_rows = g.ro_query(
+                            f"MATCH (d:{label}) "
+                            "WHERE d.resolved_from = $cand RETURN d.id",
+                            params={"cand": cand_id},
+                        ).result_set
+                        for row in dep_rows:
+                            dep_id = str(row[0] or "") if row else ""
+                            if not dep_id:
+                                continue
+                            if not _admit_node(visibility, dep_id):
+                                raise SenseMakingNotFoundError(
+                                    "Entity not found")
+                            _require_promote_capability(
+                                scoped_org, capabilities, dep_id)
 
                     def _resolved_from(node_id: str) -> str:
                         for label in ("Object", "Subject"):
