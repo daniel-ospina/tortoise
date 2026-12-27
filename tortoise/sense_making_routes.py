@@ -5042,6 +5042,16 @@ async def post_unmerge_entity(
                 _require_promote_capability(
                     scoped_org, capabilities, dep_s
                 )
+            for gid in pre_receipt.get("prior_survivor_never_merge") or ():
+                gid_s = str(gid or "")
+                if gid_s and not _admit_node(visibility, gid_s):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+            for gid in pre_receipt.get("propagated_guard_ids") or ():
+                gid_s = str(gid or "")
+                if gid_s and not _admit_node(visibility, gid_s):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
             for entry in pre_receipt.get("guard_partner_prior") or ():
                 if not isinstance(entry, Mapping):
                     continue
@@ -5054,6 +5064,11 @@ async def post_unmerge_entity(
                 _require_promote_capability(
                     scoped_org, capabilities, gid
                 )
+                for prev in entry.get("prior_never_merge_with") or ():
+                    prev_s = str(prev or "")
+                    if prev_s and not _admit_node(visibility, prev_s):
+                        raise SenseMakingNotFoundError(
+                            f"Entity not found: {entity_id!r}")
             for edge in pre_receipt.get("repointed_edges") or ():
                 if not isinstance(edge, Mapping):
                     continue

@@ -1944,7 +1944,11 @@ def test_merge_history_and_unmerge_hide_guard_partner(rest_env):
     c_id = sdk.create_entity(
         "object", "Vis Guard C", objectKind="core:plan"
     )["node"]["id"]
+    h_id = sdk.create_entity(
+        "object", "Vis Guard Hidden", objectKind="core:plan"
+    )["node"]["id"]
     write_never_merge_guard(sdk, a_id, b_id, reason="keep-separate")
+    write_never_merge_guard(sdk, c_id, h_id, reason="keep-separate")
     merged = sdk.approve_merge(a_id, action="merge", target_id=c_id)
     sdk.close()
 
@@ -1958,12 +1962,14 @@ def test_merge_history_and_unmerge_hide_guard_partner(rest_env):
         rh = client.get(f"/v1/sense-making/entities/{c_id}/history")
         assert rh.status_code == 200, rh.text
         assert b_id not in rh.text
+        assert h_id not in rh.text
         ru = client.post(
             f"/v1/sense-making/entities/{a_id}/unmerge",
             json={"merge_id": merged["merge_id"]},
         )
         assert ru.status_code == 404, ru.text
         assert b_id not in ru.text
+        assert h_id not in ru.text
     finally:
         smr._resolve_read_visibility = orig_vis
     sdk2 = seed_sdk()

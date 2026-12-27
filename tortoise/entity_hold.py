@@ -294,9 +294,7 @@ def _live_entity_target(
         row = _entity_row(sdk, current)
         if row is None:
             raise ValueError(f"No entity {current!r}")
-        if visibility is not None and not _is_id_admitted(
-            current, visibility=visibility
-        ):
+        if not _is_id_admitted(current, visibility=visibility):
             from .sense_making import SenseMakingNotFoundError
 
             raise SenseMakingNotFoundError(
@@ -473,14 +471,13 @@ def _load_hold_item(sdk: Any, item_id: str, *, visibility: Any = None) -> dict[s
             and not _is_stale_resolving(item)):
         raise ValueError(
             f"Entity hold {item_id!r} is already {item.get('status')!r}")
-    if visibility is not None:
-        from .memory_consolidation import _is_id_admitted
-        from .sense_making import SenseMakingNotFoundError
+    from .memory_consolidation import _is_id_admitted
+    from .sense_making import SenseMakingNotFoundError
 
-        for cand in _candidates_of(item.get("payload") or {}):
-            if not _is_id_admitted(cand["id"], visibility=visibility):
-                raise SenseMakingNotFoundError(
-                    f"Clarify item not found: {item_id!r}")
+    for cand in _candidates_of(item.get("payload") or {}):
+        if not _is_id_admitted(cand["id"], visibility=visibility):
+            raise SenseMakingNotFoundError(
+                f"Clarify item not found: {item_id!r}")
     return item
 
 
@@ -579,8 +576,7 @@ def resolve_entity_hold_merge(
                 if other_resolved:
                     continue
                 other_s = str(other_id or "")
-                if (visibility is not None
-                        and not _is_id_admitted(other_s, visibility=visibility)):
+                if not _is_id_admitted(other_s, visibility=visibility):
                     continue
                 if accepted_kind in _as_id_list(raw_acc):
                     raise ValueError(
