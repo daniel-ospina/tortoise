@@ -326,12 +326,24 @@ class TestStage1CalibratedRouting:
         assert dec.route == "escalate"
 
     def test_narrow_margin_escalates_even_above_threshold(self):
-        gate = self._probs_gate({"p1": {
-            "neutral": 0.88, "entailment": 0.80, "contradiction": 0.01,
-            "replacement": 0.01}})
-        # renormalised: 0.88 vs 0.80 -> margin below the 0.15 band
+        # Use caller-owned bands where the threshold alone WOULD pass (0.55 >
+        # 0.50) but the margin (0.10 < 0.20) forces escalation. On the default
+        # bands, top_p >= 0.86 implies margin >= 0.72, so this guard is only
+        # observable with custom bands.
+        def scorer(inputs):
+            return ({i.item_id: {"neutral": 0.55, "entailment": 0.45,
+                                 "contradiction": 0.0, "replacement": 0.0}
+                     for i in inputs},
+                    {"calls": 0, "cost_usd": 0.0, "local": True,
+                     "backend": "onnx", "model": "fake-nli"})
+
+        gate = Stage1NliGate(
+            scorer=scorer, backend="onnx",
+            bands=Stage1Bands(auto_pass_min=0.50, propose_min=0.50,
+                              min_margin=0.20))
         dec = gate.decide(Stage1Input(item_id="p1", text="", offered=LABELS))
         assert dec.route == "escalate"
+        assert dec.label is None
 
     def test_deterministic_fallback_never_proposes_and_escalates_conflicts(self):
         gate = build_stage1_gate(backend="deterministic")
