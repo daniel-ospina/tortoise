@@ -507,7 +507,9 @@ class TestOperationalSourceReliability:
         assert lose["resolved_count"] == 1
         assert lose["dissent_rate"] == 1.0
         assert lose["calibration"]["sample_count"] == 1
-        assert lose["calibration"]["brier_score"] is not None
+        expected_conf = TIER_PRIORS["T3"][0] / sum(TIER_PRIORS["T3"])
+        assert lose["events"][0]["confidence"] == pytest.approx(expected_conf)
+        assert lose["calibration"]["brier_score"] == pytest.approx(expected_conf ** 2)
         assert lose["calibration_ready"] is False
         assert win["support_count"] == 1
         assert win["dissent_count"] == 0
@@ -515,6 +517,25 @@ class TestOperationalSourceReliability:
 
         # The prior still never folds the dissent in.
         assert _alpha(sdk, a) == pytest.approx(TIER_PRIORS["T3"][0])
+
+    def test_source_dissent_counts_direct_nand_and_position_axis_terminal(self, sdk):
+        _source(sdk, "https://direct-win.example", tier="T3")
+        _source(sdk, "https://direct-lose.example", tier="T3")
+        a = sdk._create_point("statement", "direct claim wins", status="live",
+                              extractedFrom="https://direct-win.example")["id"]
+        b = sdk._create_point("statement", "direct claim loses", status="live",
+                              extractedFrom="https://direct-lose.example")["id"]
+        # Operator-less direct NAND edge, resolved only by the position axis
+        # (isClosed=true), not the lifecycle word or the legacy outdated flag.
+        sdk.link_entities("NAND", b, a)
+        _inherit(sdk)
+        sdk.update_knowledge(b, isClosed=True)
+
+        lose = sdk._get_source_reliability("https://direct-lose.example")["source_dissent"]
+        assert lose["dissent_count"] == 1
+        assert lose["resolved_count"] == 1
+        assert lose["events"][0]["confidence"] == pytest.approx(
+            TIER_PRIORS["T3"][0] / sum(TIER_PRIORS["T3"]))
 
 
 

@@ -91408,38 +91408,69 @@ class TortoiseSDK:
 
         A NAND pair involving one of this Source's claims is RESOLVED when
         exactly one side is terminal (superseded/deprecated/retracted/outdated
-        via ``is_terminal_status``). The Source whose claim lost accrues a
-        dissent event; the winner accrues support. Unresolved pairs (both live
-        or both terminal) are skipped. The pure aggregation lives in
-        ``source_credibility.source_dissent`` and is INSPECTION data only — it
-        never enters ``aggregate_prior`` (contradiction stays EP's domain).
+        via ``is_terminal_status``, including the position axis ``isClosed`` /
+        terminal ``pipelineSlot``). Both operator-mediated and operator-less
+        direct NAND pairs count. The Source whose claim lost accrues a dissent
+        event; the winner accrues support. Unresolved pairs (both live or both
+        terminal) are skipped. The predicted confidence is the claim's surviving
+        belief: terminalization decays ``posterior_alpha``/``posterior_beta``
+        to the vacuous ``Beta(1, 1)``, so a terminal claim reads the surviving
+        ``ep_alpha``/``ep_beta`` instead of reporting a fabricated 0.5. The pure
+        aggregation lives in ``source_credibility.source_dissent`` and is
+        INSPECTION data only — it never enters ``aggregate_prior`` (contradiction
+        stays EP's domain).
         """
         from tortoise.source_credibility import source_dissent
         g = self._get_proj().g
-        rows = g.ro_query(
+        _pair_return = (
+            "RETURN DISTINCT p.id, p.status, coalesce(p.outdated, false), "
+            "p.isClosed, p.pipelineSlot, p.ep_alpha, p.ep_beta, "
+            "p.posterior_alpha, p.posterior_beta, "
+            "q.id, q.status, coalesce(q.outdated, false), "
+            "q.isClosed, q.pipelineSlot"
+        )
+        operator_pairs = g.ro_query(
             "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
             "MATCH (op:Point {is_operator: true, op_type: 'NAND'})-[:NAND]->(p) "
-            "MATCH (op)-[:NAND]->(q:Point) "
-            "WHERE q.id <> p.id "
-            "RETURN DISTINCT p.id, p.status, coalesce(p.outdated, false), "
-            "coalesce(p.posterior_alpha, p.ep_alpha, 1.0), "
-            "coalesce(p.posterior_beta, p.ep_beta, 1.0), "
-            "q.id, q.status, coalesce(q.outdated, false)",
+            "MATCH (op)-[:NAND]->(q) "
+            "WHERE q.id <> p.id AND NOT coalesce(q.is_operator, false) "
+            + _pair_return,
+            params={"url": url},
+        ).result_set
+        direct_pairs = g.ro_query(
+            "MATCH (s:Source {url:$url})<-[:extractedFrom]-(p:Point) "
+            "MATCH (p)-[:NAND]-(q) "
+            "WHERE q.id IS NOT NULL AND q.id <> p.id "
+            "  AND NOT coalesce(q.is_operator, false) "
+            + _pair_return,
             params={"url": url},
         ).result_set
         events: list[dict] = []
         seen_pairs: set[tuple[str, str]] = set()
-        for (pid, pstatus, p_outdated, pa, pb, qid, qstatus, q_outdated) in rows:
+        for (pid, pstatus, p_outdated, p_closed, p_slot, p_ep_a, p_ep_b,
+             p_post_a, p_post_b, qid, qstatus, q_outdated, q_closed,
+             q_slot) in list(operator_pairs) + list(direct_pairs):
             pair = (str(pid), str(qid))
             if pair in seen_pairs:
                 continue
             seen_pairs.add(pair)
-            p_term = is_terminal_status(pstatus, bool(p_outdated))
-            q_term = is_terminal_status(qstatus, bool(q_outdated))
+            p_term = is_terminal_status(
+                pstatus, bool(p_outdated), is_closed=p_closed,
+                stage_slot=p_slot)
+            q_term = is_terminal_status(
+                qstatus, bool(q_outdated), is_closed=q_closed,
+                stage_slot=q_slot)
             if p_term == q_term:
                 continue  # unresolved (or both dead) — not a track-record outcome
+            if p_term:
+                pa, pb = p_ep_a, p_ep_b
+            else:
+                pa = p_post_a if p_post_a is not None else p_ep_a
+                pb = p_post_b if p_post_b is not None else p_ep_b
             try:
-                conf = float(pa) / (float(pa) + float(pb)) if (float(pa) + float(pb)) > 0 else None
+                conf = (float(pa) / (float(pa) + float(pb))
+                        if pa is not None and pb is not None
+                        and (float(pa) + float(pb)) > 0 else None)
             except (TypeError, ValueError):
                 conf = None
             events.append({
