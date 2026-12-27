@@ -538,7 +538,7 @@ _MONTHS = {
 
 _Q_RE_YEAR_FIRST = re.compile(r"\b(20\d{2})\s*[-/ ]?\s*[Qq]([1-4])\b")
 _Q_RE_Q_FIRST = re.compile(r"\b[Qq]([1-4])\s*(?:of\s+)?(?:FY\s*)?(20\d{2})\b")
-_ISO_DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
+_ISO_DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})(?!\d)")
 _ISO_MONTH_RE = re.compile(r"\b(20\d{2})-(\d{2})\b")
 _MONTH_YEAR_RE = re.compile(
     r"\b(" + "|".join(_MONTHS) + r")\.?\s+(20\d{2})\b", re.IGNORECASE

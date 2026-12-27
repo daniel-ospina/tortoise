@@ -958,7 +958,25 @@ def classify_signal_against_official(
         if lost_match or won_match:
             target = "lost" if lost_match else "won"
             matched = (lost_match or won_match).group(0)
-            if any(_stage_equivalent(target, official) for official in stage_values):
+            explicit_stages = _official_stage_values_for_cue(official_state)
+            if any(
+                _stage_equivalent(target, official)
+                for official in explicit_stages
+            ):
+                _record(
+                    "confirms",
+                    "prose_stage_match",
+                    {"matched": matched, "official_stages": stage_values},
+                )
+            elif explicit_stages:
+                _record(
+                    "contradicts",
+                    "prose_stage_contradiction",
+                    {"matched": matched, "expected": target,
+                     "official_stages": stage_values},
+                )
+            elif official_status == "closed":
+                # Generic closed status is consistent with closed-won/lost.
                 _record(
                     "confirms",
                     "prose_stage_match",
@@ -968,7 +986,8 @@ def classify_signal_against_official(
                 _record(
                     "contradicts",
                     "prose_stage_contradiction",
-                    {"matched": matched, "expected": target, "official_stages": stage_values},
+                    {"matched": matched, "expected": target,
+                     "official_stages": stage_values},
                 )
 
         stage_cue = _STAGE_CUE_RE.search(text)
@@ -1064,10 +1083,19 @@ def classify_signal_against_official(
         date_cues = list(_RENEWAL_CUE_RE.finditer(text))
         if date_cues:
             cue_hints: list[tuple[str, str]] = []
-            for match in date_cues:
+            for idx, match in enumerate(date_cues):
                 cue_text = match.group(0).lower()
                 cue_kind = "close" if "close" in cue_text else "renewal"
-                window = text[match.end(): match.end() + 70]
+                next_start = (
+                    date_cues[idx + 1].start()
+                    if idx + 1 < len(date_cues) else len(text)
+                )
+                window = text[match.end(): min(match.end() + 70, next_start)]
+                # Stop at a clause boundary so a later clause's date is not
+                # attributed to this cue.
+                window = re.split(
+                    r"(?:[;\n]|\.\s)", window, maxsplit=1
+                )[0]
                 hint = normalize_period_hint(window)
                 if hint:
                     cue_hints.append((cue_kind, hint))

@@ -230,6 +230,7 @@ def test_normalization_contracts_money_period_fx_and_timezone():
     assert normalize_period_hint("renewal Q4 2026") == "2026-Q4"
     assert normalize_period_hint("2026-09-30") == "2026-09-30"
     assert normalize_period_hint("2027-01") == "2027-01"
+    assert normalize_period_hint("2027-01-15T00:00:00Z") == "2027-01-15"
     assert period_hints_compatible("2026-Q3", "2026-08") is True
     assert period_hints_compatible("2026-Q3", "2026-Q4") is False
     # Partial granularity overlaps: Q3 covers 2026-09-30; month covers day.
@@ -647,6 +648,30 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             binding, deal_id,
         )
         assert close_only["verdict"] == "neutral"
+
+        # A date in a later clause is not attributed to an earlier cue.
+        clause = classify_signal_against_official(
+            {"content": "Renewal date is unchanged; close date is 2027-01-15."},
+            {"status": "Negotiation", "renewalDate": "2026-09-30",
+             "closeDate": "2027-01-15"},
+            binding, deal_id,
+        )
+        assert clause["verdict"] != "contradicts"
+
+        # ISO timestamps keep day granularity (not truncated to YYYY-MM).
+        ts_wrong = classify_signal_against_official(
+            {"content": "Renewal moved to 2027-01-20"},
+            {"status": "Negotiation", "renewalDate": "2027-01-15T00:00:00Z"},
+            binding, deal_id,
+        )
+        assert ts_wrong["verdict"] == "contradicts"
+
+        # Generic closed status agrees with closed won/lost prose.
+        for phrase in ("Deal closed lost", "Deal closed won"):
+            closed_verdict = classify_signal_against_official(
+                {"content": phrase}, {"status": "closed"}, binding, deal_id
+            )
+            assert closed_verdict["verdict"] == "confirms", (phrase, closed_verdict)
 
         # A contradicting mention in the same prose is not masked by a matching one.
         downgrade = classify_signal_against_official(
