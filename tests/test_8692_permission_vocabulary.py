@@ -457,13 +457,11 @@ def _parse_hosted_api_gates() -> tuple[
     return tree, routes, func_gate_calls
 
 
-def _assert_surface_table_matches_hosted_api(
-    surfaces: tuple[SurfacePermission, ...],
-) -> None:
-    tree, routes, func_gate_calls = _parse_hosted_api_gates()
-
-    # 1. No raw role comparison anywhere in hosted_api.py outside the explicit
-    #    non-gate allowlist (input validation / owner protection / classification).
+def _assert_no_raw_role_comparisons(
+    tree: ast.Module,
+) -> set[tuple[str | None, tuple[str, ...]]]:
+    """Assert no raw role comparison outside _NON_GATE_ROLE_COMPARISONS; return
+    the allowlist entries actually observed."""
     parent_map: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
@@ -484,12 +482,13 @@ def _assert_surface_table_matches_hosted_api(
         elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
             for elt in node.elts:
                 found |= _role_literals(elt)
-        elif (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "Role"
-        ):
-            found.add(node.attr.lower())
+        elif isinstance(node, ast.Attribute):
+            if node.attr == "value":
+                found |= _role_literals(node.value)
+            elif isinstance(node.value, ast.Name) and node.value.id == "Role":
+                found.add(node.attr.lower())
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            found |= _role_literals(node.func.value)
         return found
 
     role_literals = {"owner", "admin", "member"}
@@ -510,6 +509,28 @@ def _assert_surface_table_matches_hosted_api(
             "tortoise.team_permissions.authorize instead."
         )
         used_allowed.add(key)
+    return used_allowed
+
+
+def test_ast_validator_rejects_raw_role_comparisons():
+    for source in (
+        "def f(role):\n    return role == Role.OWNER.value\n",
+        "def f(role):\n    return Role.ADMIN.value in (role,)\n",
+        "def f(role):\n    return role not in ('owner', 'admin')\n",
+        "def f(role):\n    return role == 'member'\n",
+    ):
+        with pytest.raises(AssertionError, match="Raw role comparison"):
+            _assert_no_raw_role_comparisons(ast.parse(source))
+
+
+def _assert_surface_table_matches_hosted_api(
+    surfaces: tuple[SurfacePermission, ...],
+) -> None:
+    tree, routes, func_gate_calls = _parse_hosted_api_gates()
+
+    # 1. No raw role comparison anywhere in hosted_api.py outside the explicit
+    #    non-gate allowlist (input validation / owner protection / classification).
+    used_allowed = _assert_no_raw_role_comparisons(tree)
     assert used_allowed == _NON_GATE_ROLE_COMPARISONS, (
         "stale _NON_GATE_ROLE_COMPARISONS entry: one of the allowlisted raw "
         "role comparisons no longer exists — remove it from the allowlist"
