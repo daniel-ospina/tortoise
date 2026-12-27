@@ -1102,14 +1102,14 @@ def classify_signal_against_official(
         ref_clean = ref.strip()
         # A bare system name is deliberately NOT a target: naming only the
         # system would contradict every entity bound to it.
-        targets = {
+        binding_targets = {
             str(binding.get("external_id") or ""),
             str(entity_id or ""),
             f"{binding.get('system_name')}:{binding.get('external_id')}",
             f"{binding.get('system_key')}:{binding.get('external_id')}",
         }
-        targets.discard("")
-        if ref_clean in targets:
+        binding_targets.discard("")
+        if ref_clean in binding_targets:
             _record("contradicts", "binding_reference", {"contradicts": ref_clean})
 
     official_status = _official_primary_status(official_state)
