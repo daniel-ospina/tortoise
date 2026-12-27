@@ -196,12 +196,54 @@ def test_devin_hooks_spool_both_turns_with_0600_and_bidirectional_decoupling(tmp
         text=True,
         timeout=30,
     )
+    # ~/.tortoise/settings.json capture.harnesses.devin=false suppresses both
+    # hooks' spooling (the per-harness off switch).
+    settings_path = home / ".tortoise" / "settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(
+        {"capture": {"harnesses": {"devin": False}}}), encoding="utf-8")
+    for argv, payload in (
+        (["bash", str(_STOP_HOOK)], {
+            "hook_event_name": "Stop", "session_id": "devin-sess-42",
+            "prompt_id": "p-3", "last_assistant_message": "Nope."}),
+        ([ "bash", str(_VOL_HOOK), "devin" ], {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "devin-sess-42", "prompt_id": "p-3",
+            "prompt": "Nope."}),
+    ):
+        subprocess.run(argv, input=json.dumps(payload), env=env,
+                       check=True, capture_output=True, text=True, timeout=30)
+
     # Malformed lines are tolerated, including a non-string role (would raise
     # TypeError if compared unhashable against the role allow-list).
     with spool_file.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"session_id": "devin-sess-42", "role": ["user"],
                              "text": "corrupt"}) + "\n")
     assert parse_devin(spool_file) == turns
+
+
+def test_uninstall_preserves_a_foreign_live_capture_stop_hook(tmp_path):
+    """Ownership is positive (#2383): another tool's live capture-stop.sh at a
+    different path must survive `install devin --uninstall`."""
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "TORTOISE_SECRET_PEPPER": "test-static-pepper",
+    }
+    proj = tmp_path / "proj"
+    target = proj / ".devin" / "hooks.v1.json"
+    target.parent.mkdir(parents=True)
+    foreign = tmp_path / "vendor" / "capture-stop.sh"
+    foreign.parent.mkdir()
+    foreign.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    doc = {"Stop": [{"hooks": [{"type": "command",
+                                "command": str(foreign)}]}]}
+    target.write_text(json.dumps(doc), encoding="utf-8")
+
+    r = _run(["install", "devin", "--dir", str(proj), "--uninstall"], env)
+    assert r.returncode == 0, r.stderr
+    after = json.loads(target.read_text(encoding="utf-8"))
+    assert after == doc, after
 
 
 def test_devin_is_in_the_session_harness_vocabulary():

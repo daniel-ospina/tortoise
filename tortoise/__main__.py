@@ -9581,7 +9581,9 @@ def _install_read_hook_impl(args) -> int:
     )
 
     def _is_our_devin_stop(entry) -> bool:
-        """Structurally ours: a single-token command ending capture-stop.sh."""
+        """Positively ours: the exact shipped command, or a structurally matching
+        entry whose embedded path is verifiably dead — the same ownership rule
+        `_entry_is_ours` applies to volunteer-turn.sh (#2383)."""
         cmd_d = _cmd_dict(entry)
         if cmd_d is None:
             return False
@@ -9589,7 +9591,10 @@ def _install_read_hook_impl(args) -> int:
             toks = _shlex.split(cmd_d["command"])
         except (KeyError, TypeError, ValueError):
             return False
-        return len(toks) == 1 and toks[0].endswith("capture-stop.sh")
+        if devin_stop_cmd and toks == _shlex.split(devin_stop_cmd):
+            return True
+        return (len(toks) == 1 and toks[0].endswith("capture-stop.sh")
+                and not Path(toks[0]).exists())
 
     def _document(entries) -> dict:
         """The on-disk document carrying ``entries`` for this harness."""
@@ -10637,6 +10642,10 @@ def _install_read_hook_impl(args) -> int:
                           "remove them (a wrapper, a foreign hook, or a "
                           "malformed entry). Remove the entry manually if "
                           "you want it gone.", file=_sys.stderr)
+                    if stop_deletable:
+                        print(f"The Devin Stop capture registration in "
+                              f"{target} was also left in place — remove it "
+                              "manually if you want it gone.", file=_sys.stderr)
                     return 1
                 if not stop_deletable:
                     # #2383: nothing of ours present — never rewrite the file
