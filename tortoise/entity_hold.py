@@ -341,6 +341,19 @@ def write_never_merge_guard(
     }
 
 
+def _claim_hold(proj: Any, item_id: str) -> None:
+    """Atomically claim an open hold so concurrent resolutions cannot both apply."""
+    rows = proj.g.query(
+        "MATCH (c:ConsolidationClarify {id: $cid}) "
+        "WHERE coalesce(c.status, 'open') = 'open' "
+        "SET c.status = 'resolving', c.updatedAt = $now_iso "
+        "RETURN count(c)",
+        params={"cid": item_id, "now_iso": _now_iso()},
+    ).result_set
+    if not rows or int(rows[0][0] or 0) == 0:
+        raise ValueError(f"Entity hold {item_id!r} is already being resolved")
+
+
 def _mark_hold_resolved(
     proj: Any,
     item_id: str,
@@ -351,15 +364,17 @@ def _mark_hold_resolved(
     now_iso: str,
     guard: dict[str, Any] | None = None,
 ) -> None:
-    proj.g.query(
+    rows = proj.g.query(
         "MATCH (c:ConsolidationClarify {id: $cid}) "
+        "WHERE coalesce(c.status, 'open') IN ['open', 'resolving'] "
         "SET c.status = 'accepted', "
         "    c.resolvedAction = $action, "
         "    c.resolvedAt = $now_iso, "
         "    c.resolvedEntityId = $resolved_entity_id, "
         "    c.acceptedBy = $actor_id, "
         "    c.updatedAt = $now_iso, "
-        "    c.resolutionGuardJson = $guard_json",
+        "    c.resolutionGuardJson = $guard_json "
+        "RETURN count(c)",
         params={
             "cid": item_id,
             "action": action,
@@ -368,7 +383,9 @@ def _mark_hold_resolved(
             "actor_id": actor_id or "",
             "guard_json": json.dumps(guard or {}),
         },
-    )
+    ).result_set
+    if not rows or int(rows[0][0] or 0) == 0:
+        raise ValueError(f"Entity hold {item_id!r} is no longer resolvable")
 
 
 def _load_hold_item(sdk: Any, item_id: str, *, visibility: Any = None) -> dict[str, Any]:
@@ -442,12 +459,11 @@ def resolve_entity_hold_merge(
         filter_generic=False,
     )
     added = [a for a in alias_list if entity_alias_key(a) not in pre_keys]
-    if added:
-        sdk.update_knowledge(chosen, aliases=alias_list)
     # A same-spelling mention can never be recorded as an alias (the canonical
     # spelling is not an alias of itself), so a kind conflict would re-hold on
     # every later ingest. Record the reviewer's kind acceptance explicitly.
     accepted_kind = None
+    accepted_to_write: list[str] | None = None
     if mention_kind and _norm_mention(mention) == _norm_mention(row.get("name")):
         from .entity_verdict import accepted_kind_key
 
@@ -455,7 +471,7 @@ def resolve_entity_hold_merge(
         key = accepted_kind_key(mention, mention_kind)
         if key not in accepted_keys:
             accepted_keys.append(key)
-            sdk.update_knowledge(chosen, acceptedMentionKinds=accepted_keys)
+            accepted_to_write = accepted_keys
         accepted_kind = key
     # Never resolve a hold the resolver cannot see: if the mention is not an
     # alias (new or existing) and no kind acceptance was recorded (the alias was
@@ -466,15 +482,31 @@ def resolve_entity_hold_merge(
             "cannot record this mention on the candidate entity — it is not a "
             "storable alias (alias cap or length bounds) and no kind acceptance "
             "applies; the hold stays open")
-    now_iso = _now_iso()
-    _mark_hold_resolved(
-        proj,
-        item_id,
-        action="merge",
-        resolved_entity_id=chosen,
-        actor_id=actor_id,
-        now_iso=now_iso,
-    )
+    # Claim the hold atomically BEFORE any mutation so two concurrent merges (or
+    # a merge racing a Keep Separate) cannot both apply.
+    _claim_hold(proj, item_id)
+    try:
+        if added:
+            sdk.update_knowledge(chosen, aliases=alias_list)
+        if accepted_to_write is not None:
+            sdk.update_knowledge(chosen, acceptedMentionKinds=accepted_to_write)
+        now_iso = _now_iso()
+        _mark_hold_resolved(
+            proj,
+            item_id,
+            action="merge",
+            resolved_entity_id=chosen,
+            actor_id=actor_id,
+            now_iso=now_iso,
+        )
+    except Exception:
+        with contextlib.suppress(Exception):
+            proj.g.query(
+                "MATCH (c:ConsolidationClarify {id: $cid}) "
+                "WHERE c.status = 'resolving' SET c.status = 'open'",
+                params={"cid": item_id},
+            )
+        raise
     return {
         "item_id": item_id,
         "action": "merge",
@@ -531,15 +563,7 @@ def resolve_entity_hold_keep_separate(
         props["subjectKind" if is_subject else "objectKind"] = mention_kind
     # Claim the hold atomically so two concurrent resolutions cannot both
     # mint a distinct entity for the same mention.
-    claim_rows = proj.g.query(
-        "MATCH (c:ConsolidationClarify {id: $cid}) "
-        "WHERE coalesce(c.status, 'open') = 'open' "
-        "SET c.status = 'resolving', c.updatedAt = $now_iso "
-        "RETURN count(c)",
-        params={"cid": item_id, "now_iso": _now_iso()},
-    ).result_set
-    if not claim_rows or int(claim_rows[0][0] or 0) == 0:
-        raise ValueError(f"Entity hold {item_id!r} is already being resolved")
+    _claim_hold(proj, item_id)
     # Keep Separate must create a genuinely DISTINCT node. A name-resolved
     # create_entity would fold onto an existing live holder (possibly one of
     # the hold's own candidates) and overwrite its kind before anything is

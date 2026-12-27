@@ -1207,3 +1207,24 @@ def test_unmerge_and_history_admit_eventid_keyed_peer(rest_env):
         assert edges and int(edges[0][0] or 0) == 1
     finally:
         sdk2.close()
+
+
+def test_ambiguous_alias_collision_hold_carries_colliding_candidates():
+    """An alias tie collides entities with different names — both are candidates."""
+    from tortoise import extractor_v2 as v2
+
+    ents = [
+        {"id": "a1", "name": "Ledger Alpha", "kind": "core:plan",
+         "aliases": ["ledger"]},
+        {"id": "b1", "name": "Ledger Beta", "kind": "core:plan",
+         "aliases": ["ledger"]},
+    ]
+    res = v2.resolve_entities(
+        [{"name": "Ledger", "kind": "core:plan"}],
+        {"entities": ents},
+        model=None,
+    )
+    held = res["held"]
+    assert [h["name"] for h in held] == ["Ledger"]
+    assert held[0]["reason"] == v2.HOLD_AMBIGUOUS
+    assert {c["id"] for c in held[0]["candidates"]} == {"a1", "b1"}
