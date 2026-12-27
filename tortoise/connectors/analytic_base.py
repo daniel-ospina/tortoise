@@ -3663,9 +3663,11 @@ def erase_customer_pii(
                 f"failed to scrub connector {connector_id!r} buffers after CAS retries")
         sc.connector_sync_jobs_scrub(
             cp, org_id=org_id, scrub=lambda value: _scrub(value, tokens),
-            key_scrub=lambda value: _scrub(value, tokens))
+            key_scrub=lambda value: _scrub(value, tokens),
+            connector_id=connector_id)
         sc.connector_sync_idempotency_keys_scrub(
-            cp, org_id=org_id, scrub=lambda value: _scrub(value, tokens))
+            cp, org_id=org_id, scrub=lambda value: _scrub(value, tokens),
+            connector_id=connector_id)
 
     # ── surface 5: dead-letter buffer + vector index ──────────────────────
     if dead_letter_buffer is not None:

@@ -1601,18 +1601,39 @@ def test_erasure_scrubs_queue_ledger_and_job_payloads() -> None:
         "id": "idem-1", "org_id": ORG_A, "connector_id": CONN_A,
         "idempotency_key": "delivery-coord-pii", "job_id": enq["job_id"],
         "created_at": T0.isoformat(),
+    }, {
+        "id": "idem-b", "org_id": ORG_A, "connector_id": CONN_A2,
+        "idempotency_key": "delivery-coord-pii", "job_id": "job-b",
+        "created_at": T0.isoformat(),
     }]
+    cp.tables["connector_sync_jobs"].append({
+        "job_id": "job-b", "org_id": ORG_A, "connector_id": CONN_A2,
+        "trigger": "webhook", "idempotency_key": "delivery-coord-pii",
+        "config_generation": 1, "status": "done", "attempt": 1,
+        "max_attempts": 5, "available_at": T0.isoformat(),
+        "locked_by": None, "lock_token": None, "locked_until": None,
+        "started_at": None, "finished_at": T0.isoformat(),
+        "last_error": "other-coord-pii", "result": {"note": "coord-pii"},
+        "created_at": T0.isoformat(), "updated_at": T0.isoformat(),
+    })
     erase_customer_pii(
         cp, org_id=ORG_A, connector_id=CONN_A,
         external_coordinate="coord-pii")
     ledger = cp.tables["connector_sync_admitted_points"]
     assert len(ledger) == 1
     assert "coord-pii" not in json.dumps(ledger)
+    assert job.get("idempotency_key") is None
     assert "coord-pii" not in (job.get("last_error") or "")
     assert "coord-pii" not in json.dumps(job.get("result"))
-    assert job.get("idempotency_key") is None
+    other_job = next(
+        j for j in cp.tables["connector_sync_jobs"] if j["job_id"] == "job-b")
+    assert other_job["idempotency_key"] == "delivery-coord-pii"
+    assert other_job["last_error"] == "other-coord-pii"
     keys = cp.tables["connector_sync_idempotency_keys"]
-    assert all("coord-pii" not in str(k.get("idempotency_key")) for k in keys)
+    assert any(k["id"] == "idem-b" for k in keys)
+    assert all(k.get("id") != "idem-1" for k in keys)
+    other_key = next(k for k in keys if k["id"] == "idem-b")
+    assert other_key["idempotency_key"] == "delivery-coord-pii"
 
 
 def test_long_poll_heartbeat_renews_lease() -> None:

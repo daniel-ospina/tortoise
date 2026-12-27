@@ -4025,14 +4025,18 @@ def connector_sync_clear_job_admissions(cp, *, job_id: str) -> dict:
         cp, "clear_connector_sync_job_admissions", {"p_job_id": job_id})
 
 
-def connector_sync_jobs_scrub(cp, *, org_id: str, scrub, key_scrub=None) -> int:
+def connector_sync_jobs_scrub(cp, *, org_id: str, scrub, key_scrub=None,
+                              connector_id: str | None = None) -> int:
     """Scrub erased tokens from queue-job error/result/key payloads for an org."""
     key_scrub = key_scrub or scrub
+    base_filters: list[tuple[str, str, object]] = [("org_id", "eq", org_id)]
+    if connector_id is not None:
+        base_filters.append(("connector_id", "eq", connector_id))
     rows = _keyset_iter_all(
         cp, "connector_sync_jobs",
         id_col="job_id",
         select=["job_id", "last_error", "result", "idempotency_key"],
-        base_filters=[("org_id", "eq", org_id)],
+        base_filters=base_filters,
     )
     changed = 0
     for row in rows:
@@ -4066,13 +4070,17 @@ def connector_sync_jobs_scrub(cp, *, org_id: str, scrub, key_scrub=None) -> int:
     return changed
 
 
-def connector_sync_idempotency_keys_scrub(cp, *, org_id: str, scrub) -> int:
+def connector_sync_idempotency_keys_scrub(cp, *, org_id: str, scrub,
+                                          connector_id: str | None = None) -> int:
     """Scrub erased tokens from retained webhook delivery keys for an org."""
+    base_filters: list[tuple[str, str, object]] = [("org_id", "eq", org_id)]
+    if connector_id is not None:
+        base_filters.append(("connector_id", "eq", connector_id))
     rows = _keyset_iter_all(
         cp, "connector_sync_idempotency_keys",
         id_col="id",
         select=["id", "idempotency_key"],
-        base_filters=[("org_id", "eq", org_id)],
+        base_filters=base_filters,
     )
     changed = 0
     for row in rows:
