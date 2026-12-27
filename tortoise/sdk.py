@@ -21583,9 +21583,17 @@ class TortoiseSDK:
                 ev = _json.loads(raw_b)
             except Exception:  # noqa: BLE001, RUF100
                 continue
-            if not isinstance(ev, dict) or ev.get("edge_type") != "selectedIn":
+            if not isinstance(ev, dict):
                 continue
             etype = ev.get("type")
+            if etype == "EntityMutated":
+                if (ev.get("op") == "delete"
+                        and ev.get("cache_tier") != "record_only"
+                        and ev.get("id") in sources):
+                    sources.discard(ev["id"])
+                continue
+            if ev.get("edge_type") != "selectedIn":
+                continue
             if etype == "DirectEdgeCreated":
                 if ev.get("tgt") == decision_id and isinstance(ev.get("src"), str):
                     sources.add(ev["src"])
@@ -21607,9 +21615,6 @@ class TortoiseSDK:
                     if (ev.get("tgt") == decision_id
                             and isinstance(ev.get("src"), str)):
                         sources.add(ev["src"])
-            elif (etype == "EntityMutated" and ev.get("op") == "delete"
-                    and ev.get("id") in sources):
-                sources.discard(ev["id"])
         return len(sources)
 
     # ── #16404: read-only truth-store decision / scenario hydration ──

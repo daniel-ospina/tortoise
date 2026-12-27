@@ -471,6 +471,59 @@ def test_cold_choice_set_add_and_browse_use_record_fallback(
     assert set_id in overview["receipt"], overview["receipt"]
 
 
+def test_cold_membership_edge_failure_emits_no_journal(
+    journal_sdk, monkeypatch,
+):
+    """A failed cold hasMember carrier raises before SetCreated/MemberAdded."""
+    sdk = journal_sdk
+    decision = sdk._create_event("cold failure decision", "decision")["id"]
+    opt = sdk.create_entity(
+        "object", "Cold failure option", objectKind="core:concept",
+        status="draft",
+    )["node"]["id"]
+    pg_nodes = {
+        ("Event", decision): {
+            "id": decision, "eventId": decision, "eventKind": "decision",
+            "name": "cold failure decision",
+        },
+        ("Object", opt): {
+            "id": opt, "name": "Cold failure option",
+            "objectKind": "core:concept", "status": "draft",
+        },
+    }
+
+    @contextlib.contextmanager
+    def _fake_choice_scope(_proj):
+        yield (_FakeConn(pg_nodes), "org-1", "graph-1")
+
+    monkeypatch.setattr(
+        choice_sets, "_pg_record_scope_for_proj", _fake_choice_scope)
+
+    def _fake_read_nodes_batch(conn, *, org_id, graph_id, label, keys, **kw):
+        return {
+            key: dict(props)
+            for (lbl, key), props in pg_nodes.items()
+            if lbl == label and key in set(keys)
+        }
+
+    monkeypatch.setattr(
+        record_serve, "read_nodes_batch", _fake_read_nodes_batch)
+    _evict_from_falkor(sdk, [decision])
+    monkeypatch.setattr(
+        sdk, "_create_structural_edge_with_denial",
+        lambda *args, **kwargs: False,
+    )
+    before = len(_journal_events(sdk))
+    with pytest.raises(RuntimeError, match="did not land"):
+        sdk._choice_set_write(
+            operation="add", word="mutuallyExclusive",
+            source=decision, members=[opt],
+        )
+    new_types = [e.get("type") for e in _journal_events(sdk)[before:]]
+    assert "SetCreated" not in new_types, new_types
+    assert "MemberAdded" not in new_types, new_types
+
+
 # ── Real Postgres record integration leg ───────────────────────────────────
 
 
@@ -517,6 +570,9 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             )["node"]["id"]
             evt = sdk._create_event("cold pg decision", "decision")["id"]
             meeting = sdk._create_event("cold pg meeting", "meeting")["id"]
+            anchor = sdk.create_entity(
+                "subject", "PG Anchor", subjectKind="organization",
+            )["node"]["id"]
             source = sdk.register_source(
                 "https://17511.test/pg", sourceKind="document")
             src_url = source["url"]
@@ -544,7 +600,9 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             set_id = created["set_id"]
 
             # Evict every cold endpoint from FalkorDB; record still holds them.
-            _evict_from_falkor(sdk, [point, obj, evt, meeting, opt_a, opt_b])
+            _evict_from_falkor(sdk, [
+                point, obj, evt, meeting, anchor, opt_a, opt_b,
+            ])
             sdk._mark_cache_skipped_write()
 
             # Door 1: update_knowledge on cold Point / Object / Event.
@@ -567,12 +625,17 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             assert browsed["ok"] and set_id in browsed["receipt"], browsed
             added = sdk._choice_set_write(
                 operation="add", word="mutuallyExclusive",
-                source=evt, members=[opt_c],
+                source="cold pg decision", members=[opt_c],
             )
             assert added["ok"], added
             assert "source unresolved" not in added.get("receipt", "")
             overview = sdk.graph_overview(section="choices")
             assert overview["ok"] and set_id in overview["receipt"], overview
+            anchor_set = sdk._choice_set_write(
+                operation="add", word="hasMember",
+                members=["PG Option A"],
+            )
+            assert anchor_set["ok"], anchor_set
 
         with closing(psycopg2.connect(dsn)) as check, check.cursor() as cur:
             cur.execute(
@@ -629,6 +692,7 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             assert ("hasMember", evt, opt_a) in rels, rels
             assert ("hasMember", evt, opt_b) in rels, rels
             assert ("hasMember", evt, opt_c) in rels, rels
+            assert ("hasMember", anchor, opt_a) in rels, rels
     finally:
         sdk.close()
         clear_cache_fold_denial()

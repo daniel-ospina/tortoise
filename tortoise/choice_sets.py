@@ -543,6 +543,107 @@ def _record_source_edge_ids(proj, ids: Iterable[str]) -> set[str]:
     return out
 
 
+_RECORD_TABLE_BY_LABEL = {
+    "Point": "point",
+    "Subject": "subject",
+    "Object": "object",
+    "Event": "event",
+}
+_RECORD_NAME_FIELDS = {
+    "Point": ("content", "(props->>'name')", "(props->>'content')",
+              "(props->>'subject')"),
+    "Subject": ("name", "(props->>'name')", "(props->>'content')",
+                "(props->>'subject')"),
+    "Object": ("name", "(props->>'name')", "(props->>'content')",
+               "(props->>'subject')"),
+    "Event": ("subject", "name", "content", "(props->>'subject')",
+              "(props->>'name')", "(props->>'content')"),
+}
+
+
+def _record_name_holders(proj, value: str) -> dict[str, NodeInfo]:
+    """Record-resident nodes matching *value* by name/content/subject (#17511)."""
+    from . import record_serve
+    from .live import EPISTEMIC_LABELS
+
+    needle = value.lower()
+    out: dict[str, NodeInfo] = {}
+    with _pg_record_scope_for_proj(proj) as scope:
+        if scope is None:
+            return {}
+        conn, org_id, graph_id = scope
+        from .record_projection import scope_connection
+
+        cur = scope_connection(conn, org_id)
+        try:
+            for label in EPISTEMIC_LABELS:
+                table = _RECORD_TABLE_BY_LABEL[label]
+                fields = _RECORD_NAME_FIELDS[label]
+                where = " OR ".join(
+                    f"lower(coalesce({field}, '')) = %s" for field in fields)
+                cur.execute(
+                    f"SELECT node_key FROM public.{table} "
+                    f"WHERE org_id = %s AND graph_id = %s AND ({where})",
+                    (org_id, graph_id, *([needle] * len(fields))),
+                )
+                keys = [str(row[0]) for row in (cur.fetchall() or ())
+                        if row and row[0]]
+                if not keys:
+                    continue
+                batch = record_serve.read_nodes_batch(
+                    conn, org_id=org_id, graph_id=graph_id,
+                    label=label, keys=keys, cur=cur,
+                )
+                for node_id, props in (batch or {}).items():
+                    if not node_id or not isinstance(props, dict):
+                        continue
+                    canonical = str(
+                        props.get("id") or props.get("eventId") or node_id)
+                    out.setdefault(canonical, NodeInfo(
+                        id=canonical, labels=(label,), props=dict(props)))
+        finally:
+            with contextlib.suppress(Exception):
+                cur.close()
+    return out
+
+
+def _record_anchors(proj, kind: str) -> list[tuple[str, dict]]:
+    """Record-resident Subject anchors whose subjectKind contains *kind* (#17511)."""
+    from . import record_serve
+
+    out: list[tuple[str, dict]] = []
+    with _pg_record_scope_for_proj(proj) as scope:
+        if scope is None:
+            return []
+        conn, org_id, graph_id = scope
+        from .record_projection import scope_connection
+
+        cur = scope_connection(conn, org_id)
+        try:
+            cur.execute(
+                "SELECT node_key FROM public.subject "
+                "WHERE org_id = %s AND graph_id = %s AND "
+                "lower(coalesce(subject_kind, props->>'subjectKind', '')) "
+                "LIKE %s",
+                (org_id, graph_id, f"%{kind.lower()}%"),
+            )
+            keys = [str(row[0]) for row in (cur.fetchall() or ())
+                    if row and row[0]]
+            if keys:
+                batch = record_serve.read_nodes_batch(
+                    conn, org_id=org_id, graph_id=graph_id,
+                    label="Subject", keys=keys, cur=cur,
+                )
+                for node_id, props in (batch or {}).items():
+                    if node_id and isinstance(props, dict):
+                        canonical = str(props.get("id") or node_id)
+                        out.append((canonical, dict(props)))
+        finally:
+            with contextlib.suppress(Exception):
+                cur.close()
+    return out
+
+
 def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
     """``{id: NodeInfo}`` for every id that resolves to an epistemic node.
 
@@ -921,6 +1022,9 @@ def _resolve_reference(proj, token: str) -> tuple[str | None, bool]:
                             props=dict(props or {}))
             if _currency(node)[0]:
                 holders.setdefault(node.id, node)
+    for node_id, node in _record_name_holders(proj, value).items():
+        if _currency(node)[0]:
+            holders.setdefault(node_id, node)
     if len(holders) > 1:
         return None, True
     if holders:
@@ -948,6 +1052,11 @@ def _resolve_anchor(proj) -> tuple[str | None, str | None]:
         params={"kind": _seed.ORG_ANCHOR_KIND},
     ).result_set
     anchors = [(str(r[0]), dict(r[1] or {})) for r in rows or [] if r and r[0]]
+    _seen_anchor_ids = {anchor_id for anchor_id, _props in anchors}
+    for anchor_id, props in _record_anchors(proj, _seed.ORG_ANCHOR_KIND):
+        if anchor_id not in _seen_anchor_ids:
+            _seen_anchor_ids.add(anchor_id)
+            anchors.append((anchor_id, props))
     if not anchors:
         return None, _refusal(
             REFUSAL_ANCHOR_ABSENT,
@@ -1414,22 +1523,12 @@ def _resolvable(proj, states: Iterable[SetState]) -> list[SetState]:
     return [s for s in candidates if s.source in edges]
 
 
-def _write_membership(sdk, proj, state: SetState, members: list[str], *,
-                      initial_snapshots: Mapping[str, list[str]] | None = None,
-                      readd: set[str] | frozenset[str] = frozenset(),
-                      ) -> tuple[int, int, list[str]]:
-    """Write the edges + journal rows for these members.
-
-    Returns ``(added, already_present, newly_added_member_ids)``. The bare
-    ``hasMember`` edge is the CARRIER: one per member, no properties, appending is
-    adding one edge and there is no arity to widen (§6).
-    """
-    added: list[str] = []
-    already = 0
+def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
+                        readd: set[str] | frozenset[str] = frozenset()) -> None:
+    """Write the bare ``hasMember`` carrier edges before any journal records."""
     for member in members:
         was_live = member in state.live
         if was_live and member not in readd:
-            already += 1
             continue
         if not was_live:
             _created = proj.create_edge(state.source, member, "hasMember")
@@ -1445,6 +1544,28 @@ def _write_membership(sdk, proj, state: SetState, members: list[str], *,
                 raise RuntimeError(
                     f"hasMember edge {state.source}->{member} did not land "
                     "in the cache or the truth store")
+
+
+def _write_membership(sdk, proj, state: SetState, members: list[str], *,
+                      initial_snapshots: Mapping[str, list[str]] | None = None,
+                      readd: set[str] | frozenset[str] = frozenset(),
+                      edges_written: bool = False,
+                      ) -> tuple[int, int, list[str]]:
+    """Write the edges + journal rows for these members.
+
+    Returns ``(added, already_present, newly_added_member_ids)``. The bare
+    ``hasMember`` edge is the CARRIER: one per member, no properties, appending is
+    adding one edge and there is no arity to widen (§6).
+    """
+    if not edges_written:
+        _write_member_edges(sdk, proj, state, members, readd=readd)
+    added: list[str] = []
+    already = 0
+    for member in members:
+        was_live = member in state.live
+        if was_live and member not in readd:
+            already += 1
+            continue
         if initial_snapshots is not None:
             ids = list(initial_snapshots.get(member, ()))
         else:
@@ -1883,12 +2004,14 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             owned = list(dict.fromkeys(list(state.inventory) + list(created_ops)))
             snapshots = _snapshot_members(
                 proj, state.source, post_live, state.charge, owned)
+            _write_member_edges(sdk, proj, state, resolved)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
                               word=word, charge=charge)
                 sets[state.set_id] = state
             added, already, _new = _write_membership(
-                sdk, proj, state, resolved, initial_snapshots=snapshots)
+                sdk, proj, state, resolved, initial_snapshots=snapshots,
+                edges_written=True)
             # ⛔ EVERY live member re-records, not only the ones this call named: a
             # newly added member's `member↔member` pairs are incident to members that
             # are not in `resolved`, and their snapshots must name them or a later
@@ -2047,6 +2170,7 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
             ]
             snapshots = _snapshot_members(
                 proj, state.source, post_live, state.charge, owned)
+            _write_member_edges(sdk, proj, state, resolved, readd=readded)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id,
                               source=source_id, word=word, charge=charge)
@@ -2056,7 +2180,8 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
             # `_write_membership` emits no premature `MemberRetired` row.
             added, already, _new = _write_membership(
                 sdk, proj, state, resolved,
-                initial_snapshots=snapshots, readd=readded)
+                initial_snapshots=snapshots, readd=readded,
+                edges_written=True)
             for member in retire_targets:
                 if member in readded:
                     continue
