@@ -10328,14 +10328,13 @@ def _forbidden_merge_provenance_keys(props: object) -> list[str]:
             return
         seen.add(id(mapping))
         for key, value in _raw_items(mapping):
+            rendered = set(_key_rendering_names(key))
             for managed in _MERGE_PROVENANCE_PROP_NAMES:
-                if isinstance(key, str) and str.__str__(key) == managed:
-                    bad.add(managed)
-                elif type(key) is not str and _key_matches(key, managed):
+                if managed in rendered or _key_matches(key, managed):
                     bad.add(managed)
             is_nested_props = (
-                isinstance(key, str) and str.__str__(key) == "props"
-            ) or _key_matches(key, "props")
+                "props" in rendered or _key_matches(key, "props")
+            )
             if is_nested_props and isinstance(value, Mapping):
                 _walk(value, depth + 1)
 
