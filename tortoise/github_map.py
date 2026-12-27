@@ -337,14 +337,28 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
         "complexity": complexity,
         "ux_rating": ux_rating,
     }
-    out.update(build_canonical_props(
+    canonical = build_canonical_props(
         previous_props,
         fields,
         system="github",
         external_id=ext_id,
         synced_at=sync_ts,
         official_state=official,
-    ))
+    )
+    # An unchanged re-poll keeps the prior sync instant: a no-op re-read is not
+    # a state change, so live graph and journal stay identical and the poll
+    # does not grow the journal. A real state change carries the new instant.
+    if previous_props:
+        semantic_keys = (
+            "canonicalSystem", "externalId", "officialState",
+            "propertyAuthority", "canonicalFieldSchema", "driftHealthCards",
+        )
+        if all(
+            str(previous_props.get(k)) == str(canonical.get(k))
+            for k in semantic_keys
+        ) and previous_props.get("lastSyncedAt"):
+            canonical["lastSyncedAt"] = previous_props.get("lastSyncedAt")
+    out.update(canonical)
     return out
 
 

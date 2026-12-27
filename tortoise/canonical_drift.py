@@ -422,6 +422,9 @@ _STAGE_ALIASES: dict[str, str] = {
     "churned": "churned",
     "paused": "paused",
     "on hold": "paused",
+    "signed": "won",
+    "contract signed": "won",
+    "signed contract": "won",
 }
 
 _NEGATIVE_OFFICIAL_STAGES = {
@@ -550,6 +553,43 @@ def _norm_stage(value: Any) -> str:
     raw = value.strip().lower().replace("-", " ").replace("_", " ")
     raw = " ".join(raw.split())
     return _STAGE_ALIASES.get(raw, raw)
+
+
+_STAGE_QUALIFIER_PREFIXES = (
+    "in ", "under ", "at ", "on ", "pending ", "awaiting ",
+    "waiting on ", "waiting for ", "for ",
+)
+
+
+def _stage_equivalent(mentioned: str, official: str) -> bool:
+    """Whether two normalized stage phrases denote the same stage.
+
+    Handles leading qualifiers ("In Negotiation" vs "Negotiation", "Under
+    Review" vs "Review") and signed-as-won synonyms without false alerts.
+    """
+    if not mentioned or not official:
+        return False
+
+    def _strip_qualifiers(value: str) -> str:
+        out = value.strip()
+        changed = True
+        while changed:
+            changed = False
+            for prefix in _STAGE_QUALIFIER_PREFIXES:
+                if out.startswith(prefix):
+                    out = out[len(prefix):].strip()
+                    changed = True
+        return out
+
+    m, o = _strip_qualifiers(mentioned), _strip_qualifiers(official)
+    if m == o or m.startswith(o) or o.startswith(m):
+        return True
+    if re.search(rf"\b{re.escape(m)}\b", o) or re.search(rf"\b{re.escape(o)}\b", m):
+        return True
+    return (
+        (m == "won" and ("signed" in o.split() or o.startswith("signed")))
+        or (o == "won" and ("signed" in m.split() or m.startswith("signed")))
+    )
 
 
 def _official_stage_values(official_state: Any) -> list[str]:
@@ -845,7 +885,7 @@ def classify_signal_against_official(
         if lost_match or won_match:
             target = "lost" if lost_match else "won"
             matched = (lost_match or won_match).group(0)
-            if target in stage_values:
+            if any(_stage_equivalent(target, official) for official in stage_values):
                 _record(
                     "confirms",
                     "prose_stage_match",
@@ -878,8 +918,7 @@ def classify_signal_against_official(
             )
             if mentioned and stage_values:
                 if any(
-                    mentioned == official or mentioned.startswith(official)
-                    or official.startswith(mentioned)
+                    _stage_equivalent(mentioned, official)
                     for official in stage_values
                 ):
                     _record(

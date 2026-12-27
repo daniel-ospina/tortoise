@@ -308,6 +308,7 @@ def reconcile_canonical_sync(
                 "detail": "New upstream field bound by immutable field ID.",
             })
         else:
+            meta_changed = False
             prior_label = prior_meta.get("label")
             if prior_label and prior_label != fld.label:
                 events.append({
@@ -322,6 +323,7 @@ def reconcile_canonical_sync(
                     ),
                 })
                 prior_meta["label"] = fld.label
+                meta_changed = True
             prior_type = prior_meta.get("type")
             if (
                 fld.value_type
@@ -341,9 +343,15 @@ def reconcile_canonical_sync(
                     ),
                 })
                 prior_meta["type"] = fld.value_type
+                meta_changed = True
+            if prior_meta.get("status") != "active" or prior_meta.get("canonicalProperty") != prop:
+                meta_changed = True
             prior_meta["canonicalProperty"] = prop
             prior_meta["status"] = "active"
-            prior_meta["lastSeen"] = detected_at
+            # Keep the schema byte-identical on an unchanged re-sync so a
+            # no-op poll does not present as a schema change or grow the journal.
+            if meta_changed:
+                prior_meta["lastSeen"] = detected_at
 
         # A type change discards only this value; everything else syncs.
         if any(
@@ -463,14 +471,42 @@ def build_canonical_props(
     }
 
 
-def read_entity_props(proj: Any, entity_id: str) -> dict[str, Any]:
-    """Read an entity's stored properties (fail-empty on absence) for sync reconciliation."""
-    rows = proj.g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $eid "
-        "RETURN properties(n) LIMIT 1",
-        params={"eid": entity_id},
-    ).result_set
-    return dict(rows[0][0] or {}) if rows else {}
+_CANONICAL_ENTITY_LABELS = ("Object", "Subject", "Event", "Point", "Source")
+
+
+def read_entity_props(
+    proj: Any,
+    entity_id: str,
+    *,
+    label: str | None = None,
+) -> dict[str, Any]:
+    """Read an entity's stored properties via label-anchored indexed lookups.
+
+    Never runs an unlabelled full-graph scan: each probe is ``MATCH
+    (n:<Label> {key:$eid})`` against the canonical entity labels (and their
+    secondary identity keys ``eventId`` / ``url``), so live sync stays O(1)
+    per issue. Pass ``label`` when the caller knows the node label.
+    """
+    labels = (label,) if label is not None else _CANONICAL_ENTITY_LABELS
+    for lbl in labels:
+        if lbl not in _CANONICAL_ENTITY_LABELS:
+            raise ValueError(f"unsupported canonical entity label: {lbl!r}")
+        rows = proj.g.ro_query(
+            f"MATCH (n:{lbl} {{id:$eid}}) RETURN properties(n) LIMIT 1",
+            params={"eid": entity_id},
+        ).result_set
+        if rows:
+            return dict(rows[0][0] or {})
+        secondary_key = {"Event": "eventId", "Source": "url"}.get(lbl)
+        if secondary_key:
+            rows = proj.g.ro_query(
+                f"MATCH (n:{lbl} {{{secondary_key}:$eid}}) "
+                "RETURN properties(n) LIMIT 1",
+                params={"eid": entity_id},
+            ).result_set
+            if rows:
+                return dict(rows[0][0] or {})
+    return {}
 
 
 def apply_canonical_sync(
@@ -485,10 +521,12 @@ def apply_canonical_sync(
 ) -> dict[str, Any]:
     """Persist one canonical sync's binding props onto an existing entity.
 
-    Provider-agnostic write helper for the analytic/CRM connector base. Reads
-    the current entity props first so schema reconciliation and health-card
-    accumulation are relative to stored state, then writes through the
-    journaled entity-update door so a rebuild (``derived = replay(journal)``)
+    Provider-agnostic write helper for the analytic/CRM connector base (the
+    GitHub indexer reconciles the same way via ``build_canonical_props`` with
+    stored props read through :func:`read_entity_props`). Reads the current
+    entity props first so schema reconciliation and health-card accumulation
+    are relative to stored state, then writes through the journaled
+    entity-update door so a rebuild (``derived = replay(journal)``)
     reproduces the canonical binding. Refuses a missing entity rather than
     reporting a sync that wrote nothing.
     """

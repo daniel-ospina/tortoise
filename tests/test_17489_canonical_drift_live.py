@@ -529,19 +529,25 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
         assert "currency_not_comparable" in incomparable["reasons"]
 
         # Stage phrasing with trailing time words stays a confirming match,
-        # and a reopened note agrees with an official open status.
+        # qualified official stages and signed-as-won also confirm, and a
+        # reopened note agrees with an official open status.
         won_official = {"status": "open", "stage": "Closed Won"}
-        for phrase in (
-            "Deal stage is now Closed Won",
-            "Stage is now Negotiation for Acme",
-            "Deal moved to Closed Won last week",
-            "Stage is now Negotiation",
-            "The deal moved to the Negotiation stage",
+        for phrase, target_official in (
+            ("Deal stage is now Closed Won", won_official),
+            ("Stage is now Negotiation for Acme",
+             {"status": "open", "stage": "Negotiation"}),
+            ("Deal moved to Closed Won last week", won_official),
+            ("Stage is now Negotiation",
+             {"status": "open", "stage": "Negotiation"}),
+            ("The deal moved to the Negotiation stage",
+             {"status": "open", "stage": "Negotiation"}),
+            ("Deal stage is now Negotiation",
+             {"status": "open", "stage": "In Negotiation"}),
+            ("Stage is now Review",
+             {"status": "open", "stage": "Under Review"}),
+            ("Contract signed today",
+             {"status": "open", "stage": "Signed"}),
         ):
-            target_official = (
-                {"status": "open", "stage": "Negotiation"}
-                if "Negotiation" in phrase else won_official
-            )
             verdict = classify_signal_against_official(
                 {"content": phrase}, target_official, binding, deal_id
             )
@@ -840,6 +846,11 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
         # The merged map is JSON-encodable (no self-referential candidates).
         assert len(json.loads(json.dumps(merged))["stage"]["candidates"]) == 2
 
+        # Repeated re-syncs do not duplicate the same candidate unboundedly.
+        for _ in range(5):
+            merged = merge_property_authority(merged, incoming)
+        assert len(merged["stage"]["candidates"]) == 2
+
         same_owner = merge_property_authority(
             {"stage": {"authority": "CRM", "fieldId": "fld_a"}},
             {"stage": {"authority": "CRM", "fieldId": "fld_b"}},
@@ -863,6 +874,65 @@ def test_schema_health_cards_partial_sync_and_per_property_authority(live_env):
 
 
 # ── 5. Provider-agnostic analytic/CRM connector contract ─────────────────────
+def test_canonical_binding_writes_survive_journal_replay(tmp_path, monkeypatch):
+    from tortoise.log import EventLog
+
+    monkeypatch.setattr(
+        "tortoise.embeddings.compute_embedding", lambda *a, **k: None
+    )
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    journal_path = str(events_dir / "events.jsonl")
+    sdk = TortoiseSDK(
+        str(tmp_path / "journal.db"), event_log_path=journal_path
+    )
+    try:
+        entity_id = sdk.create_entity(
+            "object", "Journal Entity", objectKind="core:Project", status="live"
+        )["node"]["id"]
+        stamp_canonical_record(
+            sdk,
+            entity_id,
+            canonical_system="CRM",
+            external_id="J-1",
+            official_state={"status": "open"},
+            synced_at=_days_ago(1),
+        )
+        records = EventLog(journal_path).read_all()
+        assert any(
+            r.get("type") == "EntityMutated" and r.get("id") == entity_id
+            for r in records
+        )
+        sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object {id:$id}) RETURN properties(o)",
+            params={"id": entity_id},
+        ).result_set
+        props = dict(rows[0][0] or {})
+        assert props["canonicalSystem"] == "CRM"
+        assert props["externalId"] == "J-1"
+        assert json.loads(props["officialState"])["status"] == "open"
+    finally:
+        sdk.close()
+
+
+def test_canonical_sync_fields_preserves_camelcase_field_ids():
+    fields = canonical_sync_fields(
+        "CRM",
+        None,
+        [{"fieldId": "acct_status", "label": "Status", "value": "active"}],
+    )
+    assert fields[0]["field_id"] == "acct_status"
+    fields_id = canonical_sync_fields(
+        "CRM", None, [{"id": "fld_1", "label": "Stage", "value": "open"}]
+    )
+    assert fields_id[0]["field_id"] == "fld_1"
+    fields_key = canonical_sync_fields(
+        "CRM", None, [{"key": "k_1", "label": "Owner", "value": "alice"}]
+    )
+    assert fields_key[0]["field_id"] == "k_1"
+
+
 def test_analytic_connector_base_stamps_canonical_state(live_env, tmp_path):
     _client, seed_sdk = live_env
     register_canonical_system("BillingSystem")

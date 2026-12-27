@@ -2201,7 +2201,15 @@ def canonical_sync_fields(
                     "value_type": getattr(raw, "value_type", None),
                     "canonical_property": getattr(raw, "canonical_property", None),
                 }
-            if not entry.get("field_id"):
+            raw_field_id = (
+                entry.get("field_id")
+                or entry.get("fieldId")
+                or entry.get("id")
+                or entry.get("key")
+            )
+            if raw_field_id:
+                entry["field_id"] = str(raw_field_id).strip()
+            else:
                 prop = entry.get("canonical_property") or entry.get("label") or "field"
                 entry["field_id"] = f"{str(system).strip().lower()}.{prop}"
             out.append(entry)

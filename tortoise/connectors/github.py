@@ -294,7 +294,9 @@ class GitHubConnector:
         for issue in raw_issues:
             issue_number = issue.get("number")
             prev_props = (
-                read_entity_props(proj, f"github-issue-{self.repo}-{issue_number}")
+                read_entity_props(
+                    proj, f"github-issue-{self.repo}-{issue_number}", label="Object"
+                )
                 if issue_number else None
             )
             entities = self._issue_to_entities(issue, previous_props=prev_props)

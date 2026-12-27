@@ -1412,7 +1412,7 @@ class GitHubIndexer:
 
         _prev_issue = github_map._norm_issue(issue)
         _prev_props = read_entity_props(
-            proj, f"github-issue-{repo}-{_prev_issue['number']}"
+            proj, f"github-issue-{repo}-{_prev_issue['number']}", label="Object"
         ) if _prev_issue.get("number") else {}
         obj = github_map.issue_to_object(
             issue, repo, synced_at=_now_iso(), previous_props=_prev_props
@@ -1469,9 +1469,18 @@ class GitHubIndexer:
             and stored_title is not None
             and stored_title != obj.get("title")
         )
-        sdk._apply_and_journal(
-            proj, obj, journal=(not _obj_registered) or _title_changed)
-        if ((not _obj_registered) or _title_changed) and journal_ids is not None:
+        _canonical_keys = (
+            "canonicalSystem", "externalId", "lastSyncedAt", "officialState",
+            "propertyAuthority", "canonicalFieldSchema", "driftHealthCards",
+        )
+        _canonical_changed = _obj_registered and any(
+            str(_prev_props.get(k)) != str(obj.get(k)) for k in _canonical_keys
+        )
+        _journal_obj = (
+            (not _obj_registered) or _title_changed or _canonical_changed
+        )
+        sdk._apply_and_journal(proj, obj, journal=_journal_obj)
+        if _journal_obj and journal_ids is not None:
             journal_ids.add(("ObjectRegistered", obj_id))
 
         subjects, about_ids = github_map.issue_to_subjects(issue)
