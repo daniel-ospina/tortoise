@@ -1218,7 +1218,11 @@ class TestGraphSurface:
         r = tc.post("/v1/graphs", json={
             "org_id": "team-free-001", "name": "research"})
         assert r.status_code == 402, r.text
-        assert "Upgrade" in r.json()["detail"]
+        detail = r.json()["detail"]
+        assert "Upgrade" in detail["message"]
+        # #5208: the tier gate is machine-distinguishable from a quota refusal
+        assert detail["code"] == "tier_required"
+        assert detail["feature"] == "custom_graphs"
 
     def test_list_graphs_derives_default_and_key_count(self, user_client):
         """E7/C2: list derives the default graph from organizations.graph_name;

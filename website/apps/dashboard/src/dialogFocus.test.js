@@ -3,7 +3,7 @@
 // both optional and injected, so tests use plain-object fakes — no jsdom).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { rememberRestoreTarget, rememberFocusedTrigger, restoreFocus, focusableWithin, containTabFocus, applyBackgroundInert } from './dialogFocus.js'
+import { rememberRestoreTarget, rememberFocusedTrigger, restoreFocus, deferRestoreFocus, cancelDeferredRestore, focusableWithin, containTabFocus, applyBackgroundInert } from './dialogFocus.js'
 
 function makeFake({ id = 'el', connected = true } = {}) {
   const calls = []
@@ -50,6 +50,93 @@ test('restoreFocus does not re-focus an element that already owns focus', () => 
   holder.current = el
   assert.equal(restoreFocus(holder, other.el), el)
   assert.deepEqual(calls, ['focus'])
+})
+
+function makeDeferredEnv(initialActive) {
+  const body = makeFake({ id: 'body' }).el
+  const documentElement = makeFake({ id: 'html' }).el
+  const doc = { body, documentElement, activeElement: initialActive }
+  const frames = new Map()
+  let nextId = 1
+  const schedule = (cb) => { const id = nextId; nextId += 1; frames.set(id, cb); return id }
+  const cancel = (id) => { frames.delete(id) }
+  const flush = () => {
+    const pending = [...frames.entries()]
+    frames.clear()
+    for (const [, cb] of pending) cb()
+  }
+  return { doc, schedule, cancel, flush }
+}
+
+test('deferRestoreFocus restores on the next frame when focus was dropped to body', () => {
+  const { el, calls } = makeFake({ id: 'trigger' })
+  const env = makeDeferredEnv(makeFake({ id: 'dialog' }).el)
+  const holder = { current: el }
+  deferRestoreFocus(holder, { doc: env.doc, schedule: env.schedule, cancel: env.cancel })
+  assert.deepEqual(calls, [], 'nothing focuses before the frame')
+  env.doc.activeElement = env.doc.body
+  env.flush()
+  assert.deepEqual(calls, ['focus'])
+  assert.equal(holder.current, null)
+})
+
+test('deferRestoreFocus does not steal focus moved to another control before the frame', () => {
+  const { el, calls } = makeFake({ id: 'trigger' })
+  const env = makeDeferredEnv(makeFake({ id: 'dialog' }).el)
+  const holder = { current: el }
+  deferRestoreFocus(holder, { doc: env.doc, schedule: env.schedule, cancel: env.cancel })
+  env.doc.activeElement = makeFake({ id: 'other' }).el
+  env.flush()
+  assert.deepEqual(calls, [])
+  assert.equal(holder.current, null, 'the stale trigger is consumed, not left for a later restore')
+})
+
+test('deferRestoreFocus runs fallback only when nothing restores and focus did not move', () => {
+  const env = makeDeferredEnv(makeFake({ id: 'dialog' }).el)
+  let fallbacks = 0
+  const holder = { current: null }
+  deferRestoreFocus(holder, {
+    doc: env.doc, schedule: env.schedule, cancel: env.cancel, fallback: () => { fallbacks += 1 },
+  })
+  env.doc.activeElement = env.doc.body
+  env.flush()
+  assert.equal(fallbacks, 1)
+  deferRestoreFocus(holder, {
+    doc: env.doc, schedule: env.schedule, cancel: env.cancel, fallback: () => { fallbacks += 1 },
+  })
+  env.doc.activeElement = makeFake({ id: 'other' }).el
+  env.flush()
+  assert.equal(fallbacks, 1, 'focus moved elsewhere: neither restore nor fallback runs')
+})
+
+test('deferRestoreFocus is cancellable and a fresh capture drops the pending frame', () => {
+  const env = makeDeferredEnv(makeFake({ id: 'dialog' }).el)
+  const triggerA = makeFake({ id: 'a' })
+  const triggerB = makeFake({ id: 'b' })
+  const holder = { current: triggerA.el }
+  const cancel = deferRestoreFocus(holder, { doc: env.doc, schedule: env.schedule, cancel: env.cancel })
+  cancel()
+  env.flush()
+  assert.deepEqual(triggerA.calls, [])
+  assert.equal(holder.current, triggerA.el, 'cancel does not consume the captured target')
+
+  deferRestoreFocus(holder, { doc: env.doc, schedule: env.schedule, cancel: env.cancel })
+  rememberFocusedTrigger(holder, { activeElement: triggerB.el, body: env.doc.body })
+  env.flush()
+  assert.deepEqual(triggerA.calls, [], 'the reopen cancelled the stale frame')
+  assert.deepEqual(triggerB.calls, [])
+  assert.equal(holder.current, triggerB.el)
+
+  deferRestoreFocus(holder, { doc: env.doc, schedule: env.schedule, cancel: env.cancel })
+  cancelDeferredRestore(holder)
+  env.flush()
+  assert.deepEqual(triggerB.calls, [], 'explicit cancel (unmount) drops the frame')
+
+  // a synchronous restore consumes the holder and drops the pending frame
+  deferRestoreFocus(holder, { doc: env.doc, schedule: env.schedule, cancel: env.cancel })
+  restoreFocus(holder, env.doc.body)
+  env.flush()
+  assert.deepEqual(triggerB.calls, ['focus'], 'only the synchronous restore ran')
 })
 
 test('rememberRestoreTarget stores only focusable elements', () => {

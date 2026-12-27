@@ -14,7 +14,10 @@ is TERMINAL:
   - revoked    (status='revoked')
   - orphaned   (no Invitation node exists)
 Rows backing a still-pending, unexpired invite are KEPT (the legit
-'invited' placeholder). Supabase path untouched (fake rows are registry-only).
+'invited' placeholder). Supabase mode REFUSES (exit 0) and opens nothing: the
+fake rows are registry-only so there is nothing to sweep there, and OPENING the
+registry namespace would auto-create `registry_control_plane` — the graph the
+#669 flip deliberately deleted (see `_supabase_lane_refusal`).
 
 Idempotent — re-running finds nothing. `--dry-run` reports without writing.
 
@@ -25,7 +28,11 @@ Defaults to TORTOISE_DB_URI env var (or docker://:falkordb@localhost:6379/tortoi
 Test safety: the guard runs on the graph the sweep ACTUALLY writes (the
 SDK-resolved registry graph), never on the URI path — so a test-prefixed
 `--uri` never auto-approves a write to the shared registry graph, and `--yes`
-is required for a real run (#5188).
+is required for a real run (#5188). #5233: the guard runs on the SDK's
+NAME-ONLY derivation (`_registry_graph_name()`) BEFORE the graph is opened, so
+a REFUSED run creates nothing — opening first materialized both
+`registry_tortoise` and `registry_control_plane`
+(docs/ops/669-post-flip-verification.md).
 """
 from __future__ import annotations
 
@@ -48,6 +55,25 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(_HERE))
 
 DEFAULT_URI = "docker://:falkordb@localhost:6379/tortoise"
+
+
+def _supabase_lane_refusal() -> str | None:
+    """The #669 resurrection guard, same as clear_max_sessions_4010.py: a
+    Supabase-mode control plane has NO registry graph — `registry_control_plane`
+    is the graph the flip DELETED, and opening it would auto-create it and then
+    report "0 rows — graph is clean" about the graph it just created. #5233:
+    the #4010 script carried this refusal and this one did not; the asymmetry
+    was not deliberate (Supabase has no registry Membership placeholders).
+    """
+    try:
+        from tortoise.supabase_control import registry_lane_refusal
+    except Exception as exc:  # pragma: no cover - exercised via monkeypatch
+        return ("control plane mode could not be determined "
+                f"({type(exc).__name__}: {exc}) — refusing to open the "
+                "registry graph. Re-run once tortoise.supabase_control "
+                "imports.")
+    return registry_lane_refusal(
+        "invite ghost rows are registry-only")
 
 
 def test_guard(graph_name: str, yes: bool = False) -> None:
@@ -85,6 +111,14 @@ def main() -> int:
     ap.add_argument("--uri", default=os.environ.get("TORTOISE_DB_URI", DEFAULT_URI))
     args = ap.parse_args()
 
+    # The #669 resurrection guard runs BEFORE any connection: opening the
+    # registry namespace in Supabase mode would create the graph the flip
+    # deleted.
+    refusal = _supabase_lane_refusal()
+    if refusal is not None:
+        print(f"⛔ {refusal}")
+        return 0
+
     # Connect through the SDK (registry namespace) so the sweep shares the
     # exact registry graph + namespace logic as the invite endpoints — and so
     # the printed registry name comes from that SAME derivation. #3634: do
@@ -94,13 +128,24 @@ def main() -> int:
 
     sdk = TortoiseSDK(namespace="registry")
     try:
-        reg = sdk._get_registry()
-        target = reg.name
+        # #5233: the guard runs on the NAME-ONLY derivation, BEFORE anything is
+        # opened. `_get_registry()` materializes `registry_tortoise` (via
+        # `_get_proj`) and `registry_control_plane` (via
+        # `_ensure_registry_indexes`), so gating after it made "the guard
+        # refused" and "nothing happened" different statements.
+        target = sdk._registry_graph_name()
         # The URI path never names this graph — `TortoiseSDK(namespace="registry")`
         # derives the registry name from the NAMESPACE, not from the URI path.
         # #5188: gate on the RESOLVED name, never the URI path — a test-prefixed
         # `--uri` used to auto-approve a sweep of the shared registry graph.
         test_guard(target, args.yes)
+        reg = sdk._get_registry()
+        if reg.name != target:
+            # The operator consented to `target`; the SDK opened another graph.
+            # Never sweep a graph the guard did not approve (#5188's contract).
+            print(f"⛔ refusing to sweep: the guard approved '{target}' but the "
+                  f"SDK resolved '{reg.name}'.")
+            return 1
         print(f"Registry graph (SDK-resolved): {target}")
         result = sdk._sweep_invite_ghost_memberships(dry_run=args.dry_run)
     finally:

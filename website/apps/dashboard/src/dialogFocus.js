@@ -22,12 +22,31 @@
 // The helpers take their document/element inputs explicitly and never touch a
 // global at import time.
 
+// Pending deferred restores, keyed by the holder that requested them. A new
+// capture, a synchronous restore or an explicit cancel drops the pending frame
+// so a stale restore can never focus an element of a reused holder (#17518).
+const pendingRestores = new WeakMap()
+
+function dropPendingRestore(holderRef) {
+  if (!holderRef || typeof holderRef !== 'object') return
+  const cancel = pendingRestores.get(holderRef)
+  if (!cancel) return
+  pendingRestores.delete(holderRef)
+  cancel()
+}
+
+// Cancel a deferred restore scheduled for this holder (reopen, unmount).
+export function cancelDeferredRestore(holderRef) {
+  dropPendingRestore(holderRef)
+}
+
 // Save the element focus should return to when a surface closes. Used with an
 // explicit element when the restore target is NOT the one that currently owns
 // focus — the '+ Create new organization' item lives inside the account menu,
 // which unmounts under the create-team dialog, so the always-mounted blob
 // trigger button is the real anchor (see main.jsx account menu).
 export function rememberRestoreTarget(holderRef, el) {
+  dropPendingRestore(holderRef)
   holderRef.current = (el && typeof el.focus === 'function') ? el : null
 }
 
@@ -37,6 +56,7 @@ export function rememberRestoreTarget(holderRef, el) {
 // restoring to <body> would recreate the exact bug this module removes. The
 // call site passes its own `doc` in tests; browsers default to the global.
 export function rememberFocusedTrigger(holderRef, doc) {
+  dropPendingRestore(holderRef)
   const d = doc || (typeof document !== 'undefined' ? document : null)
   if (!d) { holderRef.current = null; return }
   const el = d.activeElement
@@ -49,6 +69,7 @@ export function rememberFocusedTrigger(holderRef, doc) {
 // the surface was open, the element already owns focus, or it is not
 // focusable.
 export function restoreFocus(holderRef, activeElementOverride) {
+  dropPendingRestore(holderRef)
   const el = holderRef ? holderRef.current : null
   if (holderRef) holderRef.current = null
   if (!el || typeof el.focus !== 'function') return null
@@ -63,6 +84,50 @@ export function restoreFocus(holderRef, activeElementOverride) {
   if (active && active === el) return el // focus already on the trigger
   el.focus()
   return el
+}
+
+// Defer restoreFocus one frame for the cases where the trigger is not yet
+// focusable (a busy-clearing React commit re-enables it), WITHOUT stealing
+// focus from a control the user has already moved to in the meantime (#17518).
+// Returns a cancel function; re-capturing the trigger also cancels the frame.
+export function deferRestoreFocus(holderRef, opts) {
+  const o = opts || {}
+  const d = o.doc || (typeof document !== 'undefined' ? document : null)
+  const schedule = typeof o.schedule === 'function'
+    ? o.schedule
+    : (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 0))
+  const cancel = typeof o.cancel === 'function'
+    ? o.cancel
+    : (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)
+  const fallback = typeof o.fallback === 'function' ? o.fallback : null
+  // Snapshot the control owning focus when the close begins — normally a
+  // control inside the closing dialog (or the dialog container).
+  const activeAtClose = d ? d.activeElement : null
+  dropPendingRestore(holderRef)
+  let cancelled = false
+  let frameId = null
+  const cancelFn = () => {
+    cancelled = true
+    if (frameId !== null) { cancel(frameId); frameId = null }
+    if (holderRef && pendingRestores.get(holderRef) === cancelFn) pendingRestores.delete(holderRef)
+  }
+  if (holderRef && typeof holderRef === 'object') pendingRestores.set(holderRef, cancelFn)
+  frameId = schedule(() => {
+    frameId = null
+    if (cancelled) return
+    if (holderRef && pendingRestores.get(holderRef) === cancelFn) pendingRestores.delete(holderRef)
+    const active = d ? d.activeElement : null
+    const target = holderRef ? holderRef.current : null
+    // If focus has moved to another control since the close began, the user
+    // already chose where focus belongs: consume the holder and leave it there.
+    if (active && d && active !== activeAtClose
+      && active !== d.body && active !== d.documentElement && active !== target) {
+      if (holderRef) holderRef.current = null
+      return
+    }
+    if (!restoreFocus(holderRef) && fallback) fallback()
+  })
+  return cancelFn
 }
 
 // ── APG containment (#2577) ──────────────────────────────────────────────

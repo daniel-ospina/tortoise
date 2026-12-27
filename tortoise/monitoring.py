@@ -4868,6 +4868,51 @@ CONTROL_PLANE_BACKLOG = 128
 #: refused are simply dropped (never a user-visible failure).
 CONTROL_PLANE_TELEMETRY_BACKLOG = 256
 
+#: #5324: a DEDICATED pool for the STRIPE BILLING NOTIFY lane
+#: (``notify_billing_event`` — a blocking Resend email POST plus a blocking
+#: Telegram POST, both off the event loop via ``_cp_offload``).
+#:
+#: This is the ONE payload the code itself calls UNRECOVERABLE: the
+#: ``WebhookEvent`` idempotency marker is committed BEFORE the notify, so a
+#: REFUSED submission (bounded backlog full — the callable never runs) is a
+#: PERMANENT loss, because Stripe's retry then sees ``is_first=False``. #4456
+#: routed it through the shared ``telemetry`` pool, where ``update_last_used``,
+#: ``analytics_event``, ``github_repos_count`` and
+#: ``data_source_demand_read`` compete for the same slots — so a generic
+#: telemetry stall could REFUSE the one payload that cannot be re-sent. A pool
+#: of its OWN removes that cross-tenant driver: the billing notify can now only
+#: be refused by the billing-notify lane itself, i.e. by its own provider being
+#: wedged. It is the #3498 review P1 isolation argument applied to a DELIVERY
+#: guarantee rather than to latency (``telemetry`` #3498, ``oauth`` #3669,
+#: ``graph`` #3773, ``org`` #7678).
+#:
+#: WIDTH = 2. The call is TWO blocking HTTP legs with a 15 s timeout each
+#: (``notify._send_resend``; ``telegram_push.send_message``), so one notify can
+#: occupy a worker for ~30 s while the webhook's own await is abandoned at the
+#: seam's 10 s bound (``cancel_on_timeout=False`` keeps it running). Width 2
+#: means one wedged notify leaves a worker draining — width 1 could not, and an
+#: unrecoverable payload must not have a single point of self-refusal. It is
+#: NOT a regression on ordering: the 4-worker telemetry pool it came from gave
+#: no cross-event ordering either, and each notification is self-describing and
+#: independently delivered, so order is cosmetic here. Two is still HALF the
+#: telemetry pool it replaced, because this lane is O(billing-events), not
+#: O(requests).
+#:
+#: BACKLOG = 64, sized for a Stripe RETRY cluster rather than for telemetry
+#: noise: a control-plane or provider outage makes Stripe re-deliver, and its
+#: exponential backoff spreads retries over days but clusters the events of one
+#: outage. 64 absorbs that cluster while the lane's own provider is degraded,
+#: and is 4x below the 256 the notify inherited from generic telemetry. It
+#: stays BOUNDED, so a genuinely wedged lane still fails fast (and escalates
+#: through ``alert_billing_notify_refused``) instead of buffering without limit.
+#: Deliberately NOT ``_SingleSlotWorker.MAX_BACKLOG`` (32) either: 32 is the
+#: generic probe default, and a value that coincides with it would make the
+#: selector's ``max_backlog=`` pass-through unmeasurable
+#: (``tests/test_billing_notify_pool_5324.py``).
+CONTROL_PLANE_BILLING_WORKER_NAME = "tortoise-billing-notify"
+CONTROL_PLANE_BILLING_WORKERS = 2
+CONTROL_PLANE_BILLING_BACKLOG = 64
+
 #: #10618: a DEDICATED pool for the per-request ``#308`` telemetry hooks
 #: (``hosted_api._abuse_post_auth`` and its two siblings, plus
 #: ``first_api_call``, AND — since #10720 — the `/mcp` R4 geo hook in
@@ -4877,11 +4922,12 @@ CONTROL_PLANE_TELEMETRY_BACKLOG = 256
 #: They are not on ``telemetry`` because that pool also carries the
 #: **unrecoverable** ``billing_notify`` (its ``WebhookEvent`` marker is already
 #: committed, so a refused submission is a notification lost for good — see
-#: ``hosted_api._log_billing_notify_refused``). ``check_new_country`` does a
-#: PostgREST round trip on a cold geo cache (``abuse.py``; the lookup used to
-#: span a PROCESS-GLOBAL lock, fixed in #10720), so a cold geo stall could have
-#: offered that round trip the capacity a permanently-lost billing notify needs;
-#: on their OWN pool the hooks can only ever starve themselves (#3060's rule).
+#: ``hosted_api._log_billing_notify_refused``), which since #5324 has its OWN
+#: ``billing`` pool. ``check_new_country`` does a PostgREST round trip on a cold
+#: geo cache (``abuse.py``; the lookup used to span a PROCESS-GLOBAL lock, fixed
+#: in #10720), so a cold geo stall must never be offered the capacity a
+#: permanently-lost billing notify needs; on their OWN pool the hooks can only
+#: ever starve themselves (#3060's rule).
 CONTROL_PLANE_ABUSE_WORKER_NAME = "tortoise-abuse"
 
 #: Hook pool size. Each call is microseconds of accounting plus, on a cold geo
@@ -4904,8 +4950,9 @@ CONTROL_PLANE_METERING_WORKERS = 2
 CONTROL_PLANE_METERING_BACKLOG = 128
 
 #: #17224: dedicated lane for best-effort memory-injection feedback writes.
-#: Kept out of ``telemetry`` because that lane carries the unrecoverable
-#: ``billing_notify``; per-request feedback writes must never consume it.
+#: Kept out of ``telemetry`` because per-request feedback writes must never
+#: consume the lane that carries billing-notify-adjacent telemetry (#5324 gave
+#: the unrecoverable ``billing_notify`` its own pool).
 CONTROL_PLANE_FEEDBACK_WORKER_NAME = "tortoise-feedback"
 CONTROL_PLANE_FEEDBACK_WORKERS = 2
 CONTROL_PLANE_FEEDBACK_BACKLOG = 128
@@ -5766,7 +5813,10 @@ def control_plane_worker(pool: str = "auth") -> _SingleSlotWorker:
     queue behind the shared default executor's other tenants (and they can
     never queue behind it); ``pool="org"`` (#7678) keeps the
     org-create lane's SEQUENTIAL gate reads off auth capacity so a create-org
-    request is not the sum of its queue waits behind authentication work. The graph pool's callables SET
+    request is not the sum of its queue waits behind authentication work;
+    ``pool="billing"`` (#5324) is the Stripe billing notify's own pool, so the
+    one UNRECOVERABLE payload (its idempotency marker is already committed) can
+    never be refused by generic telemetry work. The graph pool's callables SET
     ContextVars (the #2600 actor bind), so it must be reached ONLY through the
     hosted ``_graph_offload`` wrapper, which runs them under a copy of the
     caller's context — a bare ``run_control_plane_call(..., pool="graph")``
@@ -5802,6 +5852,10 @@ def control_plane_worker(pool: str = "auth") -> _SingleSlotWorker:
         return daemon_worker(CONTROL_PLANE_OAUTH_WORKER_NAME,
                              workers=CONTROL_PLANE_OAUTH_WORKERS,
                              max_backlog=CONTROL_PLANE_OAUTH_BACKLOG)
+    if pool == "billing":
+        return daemon_worker(CONTROL_PLANE_BILLING_WORKER_NAME,
+                             workers=CONTROL_PLANE_BILLING_WORKERS,
+                             max_backlog=CONTROL_PLANE_BILLING_BACKLOG)
     if pool == "telemetry":
         return daemon_worker(CONTROL_PLANE_TELEMETRY_WORKER_NAME,
                              workers=CONTROL_PLANE_TELEMETRY_WORKERS,
@@ -6184,11 +6238,13 @@ async def run_control_plane_call(fn, *, op: str,
     AND registry reads (#3718); ``_get_registry()`` uses the existing
     connection, so a registry read belongs here, not on ``"auth"`` — a separate
     pool for the same isolation reason — ``"org"``
-    (#7678) for the org-create lane's sequential gate reads and provision write —
-    or ``"abuse"`` (#10618) for the per-request ``#308`` abuse hooks, its own
-    lane because ``"telemetry"`` also carries the UNRECOVERABLE
-    ``billing_notify`` (a refusal there is a permanent loss), so sharing it would
-    let an attacker-suppressible hook starve a cannot-be-re-fired notify.
+    (#7678) for the org-create lane's sequential gate reads and provision write,
+    ``"billing"`` (#5324) for the Stripe billing notify, whose delivery is
+    UNRECOVERABLE (its idempotency marker is committed before it runs) and so
+    must never share capacity with generic best-effort telemetry — or
+    ``"abuse"`` (#10618) for the per-request ``#308`` abuse hooks, its own
+    lane because sharing any best-effort lane would let an attacker-suppressible
+    hook starve a cannot-be-re-fired notify.
 
     Fail-closed: a missed bound or a saturated backlog raises
     :class:`ControlPlaneOffloadError`. A builtin ``TimeoutError`` raised by

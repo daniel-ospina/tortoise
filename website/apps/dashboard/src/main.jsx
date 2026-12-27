@@ -251,7 +251,7 @@ import { GithubDisconnectControl } from './githubDisconnect.js'
 // #2392: minimal a11y focus management for the dialog family — capture the
 // opening trigger, restore focus to it on close (pure, node --test
 // unit-tested — dialogFocus.test.js).
-import { rememberFocusedTrigger, rememberRestoreTarget, restoreFocus, containTabFocus, applyBackgroundInert } from './dialogFocus.js'
+import { rememberFocusedTrigger, rememberRestoreTarget, restoreFocus, deferRestoreFocus, cancelDeferredRestore, containTabFocus, applyBackgroundInert } from './dialogFocus.js'
 // #3501/#4054: the BFF session gate — the ONE place a `/api/session` response is
 // interpreted, and the ONE place a redirect to /auth is authorized. Pure and
 // node --test unit-tested (sessionGate.test.js). This is the client half of the
@@ -1814,6 +1814,7 @@ function Dashboard({ initialHash, onAccountChange }) {
   // (add-email submit / unlink button) is captured at the gesture start;
   // on close the dialog hands focus back instead of dropping it on <body>.
   const reauthRestoreRef = React.useRef(null)
+  React.useEffect(() => () => cancelDeferredRestore(reauthRestoreRef), [])
   // #2392 (a11y): every reauth close path (Escape/backdrop/✕ from the
   // dialog, password success, MAX-attempts bail, provider round-trip with no
   // pending action) restores focus to the trigger. Opens capture separately
@@ -1823,15 +1824,12 @@ function Dashboard({ initialHash, onAccountChange }) {
     setReauthOpen(false)
     setProfileBusy('')
     // #2392 a11y: defer restoreFocus to after React commits the busy-clearing
-    // update — a disabled trigger button is not focusable. Calling
-    // synchronously would run against the pre-render DOM where the trigger is
-    // still disabled from profileBusy='reauth'. The rAF fires after React
-    // reconciles, re-enables the button, and the painted DOM is focusable.
-    // (The ref holds a JS reference to the element — it survives the deferred
-    // callback: the element isn't GC'd until the ref is cleared.)
-    // #2577: the same deferral also lands AFTER ReauthDialog's inert cleanup, so
-    // the background is focusable again by the time the restore runs.
-    requestAnimationFrame(() => restoreFocus(reauthRestoreRef))
+    // update — a disabled trigger button is not focusable.
+    // #2577: the deferral also lands AFTER ReauthDialog's inert cleanup.
+    // #17518: the deferred restore is guarded — if the user has moved focus to
+    // another control by the time the frame fires, it drops the restore
+    // instead of stealing focus, and re-capturing the trigger cancels it.
+    deferRestoreFocus(reauthRestoreRef)
   }
   // #1765 review P1: the pre-reauth session user id (verify the provider
   // round-trip didn't switch accounts before resuming the pending action)
@@ -3686,6 +3684,7 @@ function claimIntentInFlight() {
   const [packsAddNs, setPacksAddNs] = React.useState('') // chosen namespace in the Add picker
   const packsReqRef = React.useRef(0) // a slow load must not clobber a NEWER graph's read
   const packsTriggerRef = React.useRef(null) // dialogFocus.js: the control that opened the dialog
+  React.useEffect(() => () => cancelDeferredRestore(packsTriggerRef), [])
   // #2577 (a11y): the Configured-packs dialog is a FOURTH aria-modal surface, so
   // it owes the same two containment obligations the other three carry — Tab
   // wrapped (containTabFocus) and the background inert (applyBackgroundInert,
@@ -8347,7 +8346,8 @@ function claimIntentInFlight() {
   async function loadGraphPacks(graphId, trigger) {
     const _teamAtCall = currentOrgId
     const seq = ++packsReqRef.current
-    if (trigger) packsTriggerRef.current = trigger
+    if (trigger) rememberRestoreTarget(packsTriggerRef, trigger)
+    else cancelDeferredRestore(packsTriggerRef)
     setPacksGraphId(graphId)
     setPacksStatus('loading')
     setPacksError(null)
@@ -8405,7 +8405,7 @@ function claimIntentInFlight() {
     // inside a still-inert subtree cannot take focus (the effect cleanup
     // re-runs the same one-shot release harmlessly).
     if (packsInertRef.current) packsInertRef.current()
-    requestAnimationFrame(() => restoreFocus(packsTriggerRef))
+    deferRestoreFocus(packsTriggerRef)
   }
 
   // After a successful save the PUT response's revision is THIS write's own
@@ -8670,9 +8670,18 @@ function claimIntentInFlight() {
           // empty body) left the customer at a tier ceiling with no way to talk
           // to us. The server's own copies of this sentence are routed, so this
           // one was the only silent copy (round 6).
-          setError({ message: typeof b.detail === 'string'
-            ? b.detail
-            : withLimitContact('Invites require the Builder or Team tier — upgrade to invite members.'), status: res.status })
+          // #5208: a STRUCTURED detail ({"code", "message", …}) — a member cap
+          // (`quota_exceeded`) vs a tier gate (`tier_required`) — must render
+          // its own message and carry its code; falling through to the tier
+          // copy below would tell a Builder-tier user at the seat cap to
+          // upgrade to the tier they already hold.
+          const d = b.detail
+          setError({ message: typeof d === 'string'
+            ? d
+            : (d && typeof d.message === 'string' ? d.message
+              : withLimitContact('Invites require the Builder or Team tier — upgrade to invite members.')),
+          code: d && typeof d === 'object' && typeof d.code === 'string' ? d.code : undefined,
+          status: res.status })
           setBusy(false)
           return
         }
@@ -15281,7 +15290,10 @@ function MemorySources(props) {
   const closeSourceModal = () => {
     setSourceModal(null)
     if (sourceModalInertRef.current) sourceModalInertRef.current()
-    requestAnimationFrame(() => restoreFocus(sourceModalRestoreRef))
+    // #2577: release inert before restoring focus. #17518: the deferred restore
+    // is guarded — a frame firing after the user focused another control drops
+    // the restore instead of stealing it back to the tile.
+    deferRestoreFocus(sourceModalRestoreRef)
   }
   const openSourceModal = (source, trigger) => {
     rememberFocusedTrigger(sourceModalRestoreRef, undefined)
@@ -15305,6 +15317,10 @@ function MemorySources(props) {
   // #2392: restore focus to the tile that opened the dialog (or the catalog
   // search if the invoker is gone), and close on Escape.
   const comingSoonRestoreRef = React.useRef(null)
+  React.useEffect(() => () => {
+    cancelDeferredRestore(sourceModalRestoreRef)
+    cancelDeferredRestore(comingSoonRestoreRef)
+  }, [])
   const catalogSearchRef = React.useRef(null)
   const comingSoonCloseRef = React.useRef(null)
   // #8670 (a11y): APG containment for the coming-soon dialog; release held in
@@ -15418,9 +15434,9 @@ function MemorySources(props) {
     setComingSoonOrg(null)
     // #8670: release the inert background BEFORE the restore lands.
     if (comingSoonInertRef.current) comingSoonInertRef.current()
-    requestAnimationFrame(() => {
-      if (restoreFocus(comingSoonRestoreRef)) return
-      catalogSearchRef.current?.focus()
+    // #17518: guarded deferred restore — never steals focus moved elsewhere.
+    deferRestoreFocus(comingSoonRestoreRef, {
+      fallback: () => catalogSearchRef.current?.focus(),
     })
   }
   const openComingSoon = (key, trigger) => {
@@ -15831,7 +15847,7 @@ function MemorySources(props) {
             tabIndex={-1}
             onKeyDown={(e) => {
               if (e.key === 'Tab') { if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault() }
-              else if (e.key === 'Escape') closeSourceModal()
+              else if (e.key === 'Escape') { e.stopPropagation(); closeSourceModal() }
             }}
           >
             <div className="integration-source-modal-head">

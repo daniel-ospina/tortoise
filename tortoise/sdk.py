@@ -14445,7 +14445,8 @@ def _mark_embedded_opened(db_path: str) -> None:
         _embedded_busy_known.add(str(db_path))
 
 
-def _stream_to_payload(summary: dict, session_id: str, stream: dict) -> dict:
+def _stream_to_payload(summary: dict, session_id: str, stream: dict,
+                       *, object_kind_canon=None) -> dict:
     """Payload from the constructed graph stream (the wired structure).
 
     T4 (#1272): stream ids from the LLM are NOT trustworthy (the prompt says
@@ -14514,7 +14515,18 @@ def _stream_to_payload(summary: dict, session_id: str, stream: dict) -> dict:
             o["target"] = t
         operators.append(o)
 
-    entities = [e for e in stream.get("entities", []) if e.get("name")]
+    if object_kind_canon is None:
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        object_kind_canon = _object_kind_canonical(build_master_list())
+    entities = []
+    for e in stream.get("entities", []):
+        if not e.get("name"):
+            continue
+        ent = dict(e)
+        kind = ent.get("kind")
+        if isinstance(kind, str) and kind:
+            ent["kind"] = object_kind_canon.resolve(kind) or "core:other"
+        entities.append(ent)
     return {
         "schema_version": "1", "session_id": session_id,
         "client_commit_id": "", "captured_at": _now_iso(),
@@ -15016,6 +15028,60 @@ def _derive_graph_name(*, namespace: str | None,
 
     return refuse_id_shaped_graph_name(
         uri_graph or "tortoise", where="sdk._derive_graph_name")
+
+
+def _derive_registry_graph_name(*, namespace: str | None,
+                                graph_name: str | None) -> str:
+    """The ONE ``(namespace, main-graph-name)`` → registry-graph-name derivation.
+
+    Extracted from ``TortoiseSDK._get_registry`` (#5233) so a caller that must
+    know the registry graph's NAME *without opening it* derives it identically
+    instead of re-implementing the branches — the same single-source argument
+    ``_derive_graph_name`` carries for the main graph, and the reason #3634
+    forbids a second copy at the call sites.
+
+    A name-only path must exist because ``_get_registry()`` materializes the
+    graph it names: in FalkorDB the first DDL on an absent graph brings it into
+    existence, and ``_get_registry()`` issues a ``CREATE INDEX`` per label via
+    ``_ensure_registry_indexes``. A destructive-op CLI gating on
+    ``_get_registry().name`` had therefore already created the graph before its
+    guard could refuse.
+
+    * a TEST-DERIVED main graph (``tortoise_test_*``/``test_*``) emits
+      ``{ns}_{graph_name}_control_plane`` — prefixed with ``test_`` only when
+      it does not already comply, so a derived name ALWAYS matches an
+      ownership set instead of leaking one server graph per mint (#3634).
+      ``test-hosted`` ⇒ ``test_hosted_test_hosted_tortoise_control_plane``,
+      never ``test_test_hosted_...``.
+    * a namespaced non-test graph emits ``{ns}_control_plane`` (shared — never
+      prefixed; for a ``team_``/``org_`` namespace it matches
+      ``_SWEEP_OWNED_PREFIXES``).
+    * no namespace emits ``control_plane``.
+
+    The hyphenated ``test-*`` namespace family is normalized here (not by the
+    caller) so every caller gets the SAME ``ns`` — the normalization
+    ``_get_proj`` applies for the main graph.
+    """
+    ns = namespace or ""
+    # Epic #1647 (T7): the hyphenated test-* namespace family is normalized
+    # identically so the control-plane path derives its name from the SAME `ns`
+    # string as `_get_proj` (test-tiers → test_tiers_tortoise).
+    if ns.startswith("test-"):
+        ns = ns.replace("-", "_")
+    if graph_name and graph_name.startswith(("tortoise_test_", "test_")):
+        registry_name = (f"{ns}_{graph_name}_control_plane" if ns
+                         else f"{graph_name}_control_plane")
+        # #3634 / epic CI-3 half 2: WITHOUT this the derived name matches
+        # NEITHER ownership set, so every mint leaks one server graph
+        # (E2E-7). Prepend only when absent — `test-hosted` derivatives
+        # already comply, and double-prefixing breaks
+        # tests/test_derived_names.py.
+        if not registry_name.startswith(("test_", "tortoise_test_")):
+            registry_name = f"test_{registry_name}"
+        return registry_name
+    if ns:
+        return f"{ns}_control_plane"        # shared — NEVER prefixed
+    return "control_plane"                  # shared — NEVER prefixed
 
 
 class InvertedSupersedeWindow(ValueError):
@@ -18864,17 +18930,27 @@ class TortoiseSDK:
                 inner.args = (legible,)
             raise inner from None
 
+    def _resolved_graph_name(self) -> str:
+        """The MAIN graph name this SDK resolves to — purely, no connection.
+
+        Extracted from ``_get_proj`` (#5233) so the projection and the
+        name-only registry derivation read ONE resolution. ``_get_proj``
+        materializes the graph (``FalkorProjection.__init__`` runs
+        ``_ensure_indexes``, whose DDL auto-creates a missing graph), so a
+        caller that needs the name BEFORE committing to an open cannot ask the
+        projection for it.
+        """
+        # Resolve the URI's own graph name first (used as the fallback
+        # when no namespace is set — preserves the conftest per-session
+        # test graph, #221).
+        return _derive_graph_name(
+            namespace=self._namespace, graph_name=self._graph_name,
+            uri_graph=_uri_graph_name(self._db_uri))
+
     def _get_proj(self) -> FalkorProjection:
         newly_created = self._proj is None
         if newly_created:
-            # Resolve the URI's own graph name first (used as the fallback
-            # when no namespace is set — preserves the conftest per-session
-            # test graph, #221).
-            uri_graph = _uri_graph_name(self._db_uri)
-
-            graph_name = _derive_graph_name(
-                namespace=self._namespace, graph_name=self._graph_name,
-                uri_graph=uri_graph)
+            graph_name = self._resolved_graph_name()
             if self._db_uri is not None:
                 # Multi-tenant isolation (#7886): pass the namespaced graph
                 # name so tenants never share the URI's default graph.
@@ -19077,6 +19153,28 @@ class TortoiseSDK:
                 f"Override with TORTOISE_ALLOW_PRODUCTION=1."
             )
 
+    def _registry_graph_name(self) -> str:
+        """The registry control-plane graph NAME, without opening anything.
+
+        #5233: the destructive-op graph-scripts must run their consent guard
+        BEFORE they touch the registry namespace. ``_get_registry()`` cannot
+        serve that ordering — it materializes ``registry_tortoise`` (via
+        ``_get_proj``) AND ``registry_control_plane`` (via
+        ``_ensure_registry_indexes``) — so a refused run would still have
+        created both graphs. This derives the SAME name through the SAME
+        single-source functions (``_derive_graph_name`` +
+        ``_derive_registry_graph_name``) with no connection, no index DDL and
+        no journal append, so the guard can refuse before any side effect.
+
+        Equality with ``_get_registry()._name`` holds on the CLI path by
+        construction (``TortoiseSDK(namespace="registry")`` passes no explicit
+        ``path=``, so the TEST redirect cannot intervene).
+        ``tests/test_derived_names.py`` pins the equality.
+        """
+        return _derive_registry_graph_name(
+            namespace=self._namespace,
+            graph_name=self._resolved_graph_name())
+
     def _get_registry(self, *, create: bool = True):
         """Return the control_plane registry graph handle (cached).
 
@@ -19103,45 +19201,20 @@ class TortoiseSDK:
         Registry graph name is namespace-scoped (``{ns}_control_plane``) so
         different namespaces never share registry state, and test graphs get
         an isolated name derived from ``{ns}_{test_graph}_control_plane`` that
-        carries an approved ``test_``/``tortoise_test_`` prefix (#3634) so
-        parallel test runs stay independent (#135, #139) and the reaper owns
-        the graph.
+        carries an approved ``test_``/``tortoise_test_`` prefix (#3634) — see
+        :meth:`_registry_graph_name`, the one derivation.
         """
         if self._registry_g is None:
             proj = self._get_proj()
-            graph_name = getattr(proj, "graph_name", None)
-            ns = self._namespace or ""
-            # Epic #1647 (T7): the hyphenated test-* namespace family is
-            # normalized in _get_proj (test-tiers → test_tiers_tortoise); the
-            # control-plane path normalizes identically so it derives its name
-            # from the SAME `ns` string. For a test graph the emitted name is
-            # `{ns}_{test_graph}_control_plane`, prefixed with `test_` only when
-            # it does not already start with `test_`/`tortoise_test_` (below).
-            # So `test-hosted` emits
-            # `test_hosted_test_hosted_tortoise_control_plane`, never
-            # `test_test_hosted_...` — and that name therefore ALWAYS matches
-            # `_SERVER_WIPE_PREFIXES`: `wipe_server` owns it by prefix. The
-            # journal append below is the ADDITIONAL ownership record, read by
-            # the journal sweep (`_SWEEP_OWNED_PREFIXES`). The shared-name
-            # branch emits `{ns}_control_plane` / `control_plane`, never
-            # prefixed — for `registry` and the no-namespace path those match
-            # NEITHER set, but a `team_`/`org_` namespace DOES match
-            # `_SWEEP_OWNED_PREFIXES` (never `_SERVER_WIPE_PREFIXES`).
-            if ns.startswith("test-"):
-                ns = ns.replace("-", "_")
-            if graph_name and graph_name.startswith(("tortoise_test_", "test_")):
-                registry_name = f"{ns}_{graph_name}_control_plane" if ns else f"{graph_name}_control_plane"
-                # #3634 / epic CI-3 half 2: WITHOUT this the derived name matches
-                # NEITHER ownership set, so every mint leaks one server graph
-                # (E2E-7). Prepend only when absent — `test-hosted` derivatives
-                # already comply, and double-prefixing breaks
-                # tests/test_derived_names.py.
-                if not registry_name.startswith(("test_", "tortoise_test_")):
-                    registry_name = f"test_{registry_name}"
-            elif ns:
-                registry_name = f"{ns}_control_plane"      # shared — NEVER prefixed
-            else:
-                registry_name = "control_plane"            # shared — NEVER prefixed
+            # #5233: the branch logic is the single-source
+            # `_derive_registry_graph_name` (shared with the name-only
+            # `_registry_graph_name`), so the guard's name and the opened name
+            # cannot drift. Reads `proj.graph_name` (NOT `_resolved_graph_name`)
+            # deliberately: the TEST redirect can rewrite the projection's
+            # name, and tests/test_derived_names.py pins that honour.
+            registry_name = _derive_registry_graph_name(
+                namespace=self._namespace,
+                graph_name=getattr(proj, "graph_name", None))
             if not create:
                 # `create=False` is the probe contract: a graph this store does
                 # not already hold is reported ABSENT, never brought into being.
@@ -27776,7 +27849,14 @@ class TortoiseSDK:
             # FAIL-OPEN onto the wider vocabulary — not the fail-closed
             # direction taken here.)
             try:
-                gate = _installed_namespaces_for_gate(self)
+                if hasattr(self, "_proj"):
+                    from tortoise.pack_manifest_store import tenant_view
+                    _view = tenant_view(self)
+                    gate = _view["installed_namespaces"]
+                    _tenant_manifests = _view["yaml"]
+                else:
+                    gate = None
+                    _tenant_manifests = None
             except Exception as e:  # noqa: BLE001, RUF100 — an outage must
                 # never raise out of a public method, and must never widen
                 # the gate to the catalog union (see above).
@@ -27784,7 +27864,9 @@ class TortoiseSDK:
                     f"Layer-1 gate resolution failed: {type(e).__name__}: {e}")
             else:
                 l1, _model = validate_payload_dict(
-                    payload, vocab=compile_vocab(installed_namespaces=gate))
+                    payload, vocab=compile_vocab(
+                        installed_namespaces=gate,
+                        tenant_manifests=_tenant_manifests))
                 if not l1.ok:
                     for field, reasons in l1.errors.items():
                         for r in reasons:
@@ -27890,7 +27972,13 @@ class TortoiseSDK:
             stream = construct_graph(summary, extractor_model or _default_byok_model())
         except Exception:
             stream = None
-        payload = _summary_to_payload(summary, session_id, stream=stream)
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        _v1_master = build_master_list(self) if hasattr(self, "_proj") \
+            else build_master_list()
+        _kind_canon = _object_kind_canonical(_v1_master)
+        payload = _summary_to_payload(
+            summary, session_id, stream=stream,
+            object_kind_canon=_kind_canon)
         # T5 (#1272): compute the replay-safe client_commit_id in the mapper
         # so the payload is complete on BOTH the POST and the error path
         # (canonical excludes confidence/c_cal/status — enrichment is
@@ -94301,17 +94389,22 @@ def _model_adapter(model_id: str, max_tokens: int | None = 4000, temperature: fl
 
 
 def _summary_to_payload(summary: dict, session_id: str,
-                       stream: dict | None = None) -> dict:
+                       stream: dict | None = None, *,
+                       object_kind_canon=None) -> dict:
     """Map the summary to the derived-commit payload. When a constructed
     stream (Step 2 output) is provided, its wired structure (argument points
     with about_entities + IMPL/NAND operators, a MITIGATES payload entry
     routed to mitigate_operator (#4937) + decision events) is used directly; otherwise the loose mapping is applied."""
     if stream and (stream.get("points") or stream.get("events")):
-        return _stream_to_payload(summary, session_id, stream)
+        return _stream_to_payload(summary, session_id, stream,
+                                  object_kind_canon=object_kind_canon)
     """Map the summary stream to the derived-commit payload (#1013 shape):
     decisions -> events[] (eventKind decision, about_entities = options);
     logic -> points[] (pointKind statement) + IMPL/NAND between logic points;
     state -> entities[]; issues -> events[] (occurrence)."""
+    if object_kind_canon is None:
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        object_kind_canon = _object_kind_canonical(build_master_list())
     from tortoise.ids import content_hash
 
     events = []
@@ -94375,7 +94468,9 @@ def _summary_to_payload(summary: dict, session_id: str,
         # DECLARED family fallback (`core:other`), which
         # `kind_fallbacks.writable_kind` drops at the door — the fold then
         # supplies `other` ON CREATE and touches nothing ON MATCH.
-        _ekind = st.get("objectKind") or "core:other"
+        _raw_kind = st.get("objectKind")
+        _ekind = _raw_kind if isinstance(_raw_kind, str) and _raw_kind else "core:other"
+        _ekind = object_kind_canon.resolve(_ekind) or "core:other"
         key = (name, _ekind)
         if not name or key in seen:
             continue

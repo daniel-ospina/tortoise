@@ -231,6 +231,8 @@ from tortoise.projection import (
 )
 from tortoise.quota import (  # #5425 refusal seam; #4051 count-scope split
     TENANT_GRAPH_RESOURCES,
+    member_limit_payload,  # #5208 member-cap 402 detail
+    tier_required_payload,  # #5208 tier-entitlement 402 detail
     with_limit_contact,
 )
 
@@ -478,8 +480,8 @@ _WEBSITE_SEED_EXECUTOR = ThreadPoolExecutor(
 
 # #16804: dedicated audit-event writer pool. Keeps sync audit appends off both
 # the loop's shared default `asyncio.to_thread` executor and the unrecoverable
-# `billing_notify` "telemetry" daemon pool, without dropping audit records on
-# saturation.
+# `billing_notify` daemon pool (its own `billing` lane since #5324), without
+# dropping audit records on saturation.
 _AUDIT_EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="tortoise-audit")
 
@@ -18306,11 +18308,12 @@ def _suspended_detail() -> dict:
 # the request path", so they move to a bounded control-plane pool — the #3060
 # pattern applied to the last two per-request tenants of the shared pool. They
 # get their OWN pool (``monitoring.CONTROL_PLANE_ABUSE_*``, ``pool="abuse"``)
-# rather than riding ``telemetry``: that pool also carries the UNRECOVERABLE
-# ``billing_notify`` (its ``WebhookEvent`` marker is already committed, so a
-# refused submission is a notification lost for good), and ``check_new_country``
+# rather than riding ``telemetry``: that pool carries best-effort request
+# telemetry and the UNRECOVERABLE ``billing_notify`` (its ``WebhookEvent``
+# marker is already committed, so a refused submission is a notification lost
+# for good — its own ``billing`` pool since #5324), and ``check_new_country``
 # does a PostgREST round trip on a cold geo cache (its lookup USED to span a
-# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall could have offered
+# PROCESS-GLOBAL lock — fixed in #10720), so a cold geo stall must never offer
 # that round trip the capacity a billing notify needs. On their own pool the
 # hooks can only ever starve themselves.
 #
@@ -19391,11 +19394,21 @@ class _OffloadRefused:
 OFFLOAD_REFUSED = _OffloadRefused()
 
 #: Rate limit for the ``BILLING_NOTIFY_REFUSED`` ERROR floor (#4456 plan §4).
-#: The shared telemetry pool is reachable by any tenant, so ONE saturation
-#: refuses a notify per billing webhook for EVERY tenant — the repo already
-#: ruled against per-drop alert amplification (``operator_alert._log_shed``),
-#: so the ERROR line is shed-logged too. One line per window is enough to see
-#: the outage; the suppressed count is deliberately not carried.
+#: ONE saturation refuses a notify per billing webhook — and a refusal is a
+#: PERMANENT loss (the marker is already committed, so Stripe's retry sees
+#: ``is_first=False``), so this ERROR floor is the only record when the alert
+#: channel is absent. The repo ruled against per-drop alert amplification
+#: (``operator_alert._log_shed``), so it is shed-logged too: one line per
+#: window is enough to see the outage; the suppressed count is deliberately
+#: not carried.
+#:
+#: #5324 kept this floor even after the notify got its OWN pool: the pool
+#: removes the GENERIC-TELEMETRY driver (a PostgREST stall can no longer refuse
+#: a notify), but it is not a proof that refusal is unreachable — the lane can
+#: still refuse ITSELF (both notify workers wedged on a 15 s Resend/Telegram
+#: timeout, 64 queued). The refusal is narrower and now self-inflicted, which is
+#: exactly when an ERROR line is cheap; removing the detection would trade a
+#: one-line log for an invisible loss.
 _BILLING_REFUSED_LOG_INTERVAL_S = 60.0
 #: ``None`` = never logged (NOT ``0.0`` — ``time.monotonic()``'s reference
 #: point is undefined, so a fresh-boot clock would suppress every line).
@@ -19465,7 +19478,10 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
     ``unavailable`` factory and is the only sanctioned way onto that pool.
     Routing a registry read to ``"auth"`` here hands it the sign-in 503 copy
     (#3718). Or ``"org"`` (#7678) for the org-create lane's sequential gate
-    reads and provision write.
+    reads and provision write. Or ``"billing"`` (#5324) for the Stripe billing
+    notify — the one UNRECOVERABLE payload (its ``WebhookEvent`` marker is
+    committed before the notify runs), which must never share capacity with
+    generic best-effort telemetry.
 
     ``unavailable`` (#3669) overrides the fail-closed error FACTORY. The
     auth/REST lane keeps the repo-standard 503 ``control_plane_unavailable``;
@@ -37108,11 +37124,11 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # the gate removal; the off-switch lives in _capture_session_impl only).
     from tortoise.commit_idempotency import CommitRecordStore
     from tortoise.commit_schema import (
+        MAX_ENTITIES,
         compile_vocab,
         plan_commit,
         validate_payload_dict,
     )
-    from tortoise.pack_state import graph_installed_namespaces
 
     # [1] Layer-1 (400 class = missing required fields; 422 class = shape +
     # semantic violations with field reasons). The derived payload has NO
@@ -37157,8 +37173,11 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         with the SAME set Layer-1 used — a second ``graph_installed_namespaces``
         call would be a second whole-graph scan AND a second answer.
         """
-        installed = graph_installed_namespaces(sdk)
-        return installed, compile_vocab(installed_namespaces=installed)
+        from tortoise.pack_manifest_store import tenant_view
+        view = tenant_view(sdk)
+        installed = view["installed_namespaces"]
+        return installed, compile_vocab(
+            installed_namespaces=installed, tenant_manifests=view["yaml"])
 
     _gate_ns, _gate_vocab = await _graph_offload(
         _resolve_gate, op="commit_gate_vocab")
@@ -37167,27 +37186,34 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         raise HTTPException(
             status_code=400,
             detail="; ".join(reasons for reasons in result.errors.get("required", [])))
-    if not result.ok or payload is None:
-        detail: dict = {k: list(v) for k, v in result.errors.items()}
-        if result.code:
-            detail["code"] = result.code
-        raise HTTPException(status_code=422, detail=detail)
 
     # ── #5475: the entity-kind refusal, decided BEFORE the write phase ────
-    # Layer-1 does not gate ``entities[].kind`` (#5202), and this door persists
-    # it through the now-gated ``sdk.create_entity``. Refusing there — step 6 of
-    # ``_execute_commit_writes`` — would land the 422 ON TOP OF a half-written
-    # commit (session, sources, points and earlier entities already stored, the
-    # :CommitRecord left `partial`), which is a different promise from every
-    # other 422 on this route (a pre-write Layer-1 rejection). So the same
-    # decision is taken here, on the same approval set, before the first write;
-    # the boundary clause below stays as the last resort for any kind leg this
+    # A kind naming a pack this graph has NOT approved is refused here, on the
+    # same approval set Layer-1 used and BEFORE the Layer-1 vocab 422 — so the
+    # client keeps the actionable Option-A message (which pack, how to install
+    # it) rather than the generic vocab-mismatch one. An APPROVED namespace
+    # whose spelling is off-vocabulary (``core:workItem``, #5202) falls through
+    # to Layer-1's ``entities[].kind`` gate instead. Refusing at the write phase
+    # — step 6 of ``_execute_commit_writes`` — would land the 422 ON TOP OF a
+    # half-written commit (session, sources, points and earlier entities
+    # already stored, the :CommitRecord left `partial`), which is a different
+    # promise from every other 422 on this route (a pre-write rejection). The
+    # boundary clause below stays as the last resort for any kind leg this
     # pre-check does not enumerate.
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
-    for _entity in payload.entities:
-        _prop = ("subjectKind" if _is_subject_kind(_entity.kind)
-                 else "objectKind")
-        _refusal = sdk._unapproved_kind_refusal(_prop, _entity.kind, _gate_ns)
+    _raw_entities = raw.get("entities") if isinstance(raw, dict) else None
+    # Bounded by MAX_ENTITIES: this scan runs BEFORE Layer-1's rejection, so an
+    # over-cap list — already invalid, and refused by Layer-1's own cap 422 —
+    # must not be walked, and each distinct kind is tested once.
+    _bounded = (isinstance(_raw_entities, list)
+                and len(_raw_entities) <= MAX_ENTITIES)
+    _unique_kinds = dict.fromkeys(
+        _kind for _e in (_raw_entities if _bounded else [])
+        if isinstance(_e, dict)
+        and isinstance((_kind := _e.get("kind")), str) and _kind)
+    for _kind in _unique_kinds:
+        _prop = "subjectKind" if _is_subject_kind(_kind) else "objectKind"
+        _refusal = sdk._unapproved_kind_refusal(_prop, _kind, _gate_ns)
         if _refusal is not None:
             raise HTTPException(
                 status_code=422,
@@ -37200,6 +37226,12 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
                     "installed_namespaces": sorted(_refusal.installed or ()),
                 },
             )
+
+    if not result.ok or payload is None:
+        detail: dict = {k: list(v) for k, v in result.errors.items()}
+        if result.code:
+            detail["code"] = result.code
+        raise HTTPException(status_code=422, detail=detail)
 
     # #405 Phase A/B: additive warnings[] ride the 200 (warn-first — the
     # write proceeds). Phase B (wired-but-inactive in prod — no production
@@ -41468,10 +41500,13 @@ async def _provision_preflight(org: dict) -> None:
     dashboard) cannot re-copy the ordering wrong."""
     _ensure_not_suspended(org)
     from tortoise.billing import effective_tier
-    if effective_tier(org) in _GRAPH_TIER_BLOCKED:
+    _tier = effective_tier(org)
+    if _tier in _GRAPH_TIER_BLOCKED:
         raise HTTPException(
             status_code=402,
-            detail=with_limit_contact("Custom graphs require the Builder plan. Upgrade to create " "multiple graphs."),
+            detail=tier_required_payload(
+                with_limit_contact("Custom graphs require the Builder plan. Upgrade to create multiple graphs."),
+                feature="custom_graphs", current_tier=_tier),
             headers={"X-Upgrade-CTA": "pro"},
         )
 
@@ -45633,8 +45668,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
             from tortoise.billing import effective_tier
             tier = effective_tier(org)
             if tier in ("free", "solo"):
-                raise HTTPException(status_code=402,
-                                    detail=with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"))
+                raise HTTPException(status_code=402, detail=tier_required_payload(
+                    with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"),
+                    feature="invites", current_tier=tier))
             # #1965: per-org lock around the capacity check + mint — two
             # concurrent invites must not both read active+pending < 2 and
             # both mint past max_users. Serialized per org_id; the count
@@ -45656,8 +45692,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                     pending = [i for i in _pending_rows
                                if not i.get("expires_at") or i["expires_at"] > now]
                     if len(active) + len(pending) >= 2:  # Builder max_users=2
-                        raise HTTPException(status_code=402,
-                                            detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                        raise HTTPException(status_code=402, detail=member_limit_payload(
+                            with_limit_contact("Member limit reached — upgrade to invite more"),
+                            used=len(active) + len(pending), limit=2))
                 inv = await _cp_offload(
                     lambda: invitation_mint(
                         get_control_plane(), org_id, email, role,
@@ -45679,7 +45716,7 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                     "token": inv["token"], "expires_at": inv["expires_at"],
                     "role": role}
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
             raise
         except Exception:
@@ -45716,8 +45753,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
         # active-only `_check_org_limit(limits, "users")` for Builder (cycle-2 P2:
         # active-only under-counted pending seats).
         if tier in ("free", "solo"):
-            raise HTTPException(status_code=402,
-                                detail=with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"))
+            raise HTTPException(status_code=402, detail=tier_required_payload(
+                with_limit_contact("Invites require the Builder or Team tier — upgrade to invite members"),
+                feature="invites", current_tier=tier))
         if tier == "pro":
             from datetime import datetime as _pdt
             active = reg.query(
@@ -45732,8 +45770,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                 params={"tid": org_id, "now": now},
             ).result_set[0][0]
             if active + pending >= 2:  # Builder max_users=2
-                raise HTTPException(status_code=402,
-                                    detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                raise HTTPException(status_code=402, detail=member_limit_payload(
+                    with_limit_contact("Member limit reached — upgrade to invite more"),
+                    used=active + pending, limit=2))
 
         # Invitation node via SDK (token returned once); roles admin/member allowed here
         import uuid as _uuid
@@ -46044,7 +46083,7 @@ async def accept_invite(body: dict, request: Request,
             _forget_invite_accept(request, token)
             return res
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
             raise
         except Exception:
@@ -46112,7 +46151,9 @@ async def accept_invite(body: dict, request: Request,
         if _org_tier == "free" and await _count_active_free_memberships(user["user_id"]) >= 1:
             raise HTTPException(
                 status_code=402,
-                detail=with_limit_contact("You already have a free team — this team requires a paid plan" " to join"))
+                detail=tier_required_payload(
+                    with_limit_contact("You already have a free team — this team requires a paid plan to join"),
+                    feature="team_join", current_tier=_org_tier))
 
     # #1965: per-org lock around the capacity pre-check + consume. The
     # capacity pre-check runs INSIDE the lock BEFORE the accepted_at write
@@ -46138,7 +46179,9 @@ async def accept_invite(body: dict, request: Request,
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
-                    detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                    detail=member_limit_payload(
+                        with_limit_contact("Member limit reached — upgrade to invite more"),
+                        used=_cap_active, limit=_cap_max))
 
         # Token single-use: CONDITIONAL claim — the SET's own matched-row
         # count is authoritative (P2-1 concurrency review, cross-lane half):
@@ -46611,7 +46654,9 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
         if _org_tier == "free" and await _count_active_free_memberships(user["user_id"]) >= 1:
             raise HTTPException(
                 status_code=402,
-                detail=with_limit_contact("You already have a free team — this team requires a paid plan" " to join"))
+                detail=tier_required_payload(
+                    with_limit_contact("You already have a free team — this team requires a paid plan to join"),
+                    feature="team_join", current_tier=_org_tier))
     async with _invite_org_lock(org_id):
         _cap_row = reg.query(
             "MATCH (t:Team {id:$id}) RETURN properties(t)",
@@ -46626,7 +46671,9 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
-                    detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                    detail=member_limit_payload(
+                        with_limit_contact("Member limit reached — upgrade to invite more"),
+                        used=_cap_active, limit=_cap_max))
         # Token single-use + OTP single-use: CONDITIONAL write (still-pending
         # guard) + the write's OWN matched-row count IS the authoritative
         # single-use claim — a concurrent accept (email-match invitee racing
@@ -46765,7 +46812,7 @@ async def _accept_mismatch_v2(body: dict, request: Request, user: dict,
                 raise HTTPException(status_code=403, detail={
                     "error_code": "invite_otp_invalid",
                     "message": msg}) from None
-            raise HTTPException(status_code=e.status, detail=msg)  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         await _arm_invitee_member_progress_off_loop(
             res["org_id"], user["user_id"])
         _forget_invite_accept(request, token)
@@ -46906,7 +46953,7 @@ async def resend_invite(invitation_id: str, org_id: str, request: Request,
                     actor_user_id=user["user_id"]),
                 op="invitation_resend")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         try:
             from tortoise.email_notify import send_invite_email
             send_invite_email(org_id, res["email"], res["role"],
@@ -47000,7 +47047,7 @@ async def expire_invite(invitation_id: str, org_id: str,
                     actor_user_id=user["user_id"]),
                 op="invitation_expire")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
     sdk = _make_sdk(namespace="registry")
     reg = sdk._get_registry()
     rows = reg.query(
@@ -47164,7 +47211,9 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
         if org_tier == "free" and await _count_active_free_memberships(user["user_id"]) >= 1:
             raise HTTPException(
                 status_code=402,
-                detail=with_limit_contact("You already have a free team — this team requires a paid plan" " to join"))
+                detail=tier_required_payload(
+                    with_limit_contact("You already have a free team — this team requires a paid plan to join"),
+                    feature="team_join", current_tier=org_tier))
 
     # #1965: same per-org lock + capacity pre-check as the TOKEN accept
     # branch — the max_users pre-check runs INSIDE the lock BEFORE the
@@ -47185,7 +47234,9 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
-                    detail=with_limit_contact("Member limit reached — upgrade to invite more"))
+                    detail=member_limit_payload(
+                        with_limit_contact("Member limit reached — upgrade to invite more"),
+                        used=_cap_active, limit=_cap_max))
         # Single-use: CONDITIONAL claim — the SET's own matched-row count is
         # authoritative (P2-1 cross-lane half, by-id twin): a concurrent v2
         # OTP-mismatch winner on the SAME invitation row (or a same-user
@@ -47254,7 +47305,7 @@ async def accept_invite_by_id(invitation_id: str,
                         user.get("email")),
                     op="invitation_accept_by_id")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         # #2003 (W7): arm the invitee's member slot (fail-soft).
         await _arm_invitee_member_progress_off_loop(
             res.get("org_id") or "", user["user_id"])
@@ -47287,7 +47338,7 @@ async def decline_invite(invitation_id: str,
                     get_control_plane(), invitation_id, email),
                 op="decline_invitation_by_email")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
     sdk = _make_sdk(namespace="registry")
     reg = sdk._get_registry()
     rows = reg.query(
@@ -47351,7 +47402,7 @@ async def rescind_invite(invitation_id: str, org_id: str,
                     get_control_plane(), invitation_id, org_id, user["user_id"]),
                 op="invitation_rescind")
         except InvitationError as e:
-            raise HTTPException(status_code=e.status, detail=str(e))  # noqa: B904
+            raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
             raise
         except Exception:
@@ -65067,7 +65118,9 @@ def _require_backup_tier(org: dict) -> None:
     if not hourly_backups_enabled(tier):
         raise HTTPException(
             status_code=402,
-            detail=with_limit_contact("Backups are a Builder feature — upgrade to enable hourly backups"),
+            detail=tier_required_payload(
+                with_limit_contact("Backups are a Builder feature — upgrade to enable hourly backups"),
+                feature="hourly_backups", current_tier=tier),
         )
 
 
@@ -68541,10 +68594,19 @@ async def webhooks_stripe(request: Request):
             # so a black-holed socket would delay uvicorn's shutdown — and a
             # notify would park one of the six workers the /health probe uses
             # (#3060; #4468 tracks the same residual
-            # on the capture-cost lane). The telemetry pool is a
+            # on the capture-cost lane). The #3498 named pool this rides is a
             # process-lifetime DAEMON pool with a bounded backlog, so a wedged
             # notify is abandoned at the seam's wait bound instead of
             # delaying shutdown, and it can never occupy an auth slot.
+            #
+            # #3498/#4456/#5324: the pool is the notify's OWN. #4456 put it on
+            # the shared telemetry pool for the #2850/#3060 reasons above; #5324
+            # split it out because that pool also carries ``update_last_used``,
+            # ``analytics_event``, ``github_repos_count`` and
+            # ``data_source_demand_read`` — a generic telemetry stall could
+            # therefore REFUSE this one UNRECOVERABLE payload (see
+            # ``CONTROL_PLANE_BILLING_WORKER_NAME``). The dedicated pool means
+            # only the billing-notify lane can refuse a billing notify.
             #
             # #4456 P1: the wait bound must NOT cancel a QUEUED submission.
             # ``wait_for`` cancels the awaitable, ``asyncio.wrap_future``
@@ -68572,7 +68634,7 @@ async def webhooks_stripe(request: Request):
                     lambda: notify_billing_event(
                         notify_kind, {"org_id": org_id, "tier": tier},
                         {"subscription_status": etype}),
-                    op="billing_notify", best_effort=True,
+                    op="billing_notify", best_effort=True, pool="billing",
                     cancel_on_timeout=False)
                 if result is OFFLOAD_REFUSED:
                     with suppress(Exception):

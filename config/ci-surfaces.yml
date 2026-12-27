@@ -2389,6 +2389,12 @@ surfaces:
   # monkeypatches — tortoise/monitoring.py (the offload pool) and the
   # tortoise/notify.py notifier — which fall through to `core`.
   - test_notify_offloop_4456.py
+  # #5324: the billing notify's OWN control-plane pool (the one UNRECOVERABLE
+  # payload must not share capacity with generic best-effort telemetry). Same
+  # dual registration as the guard above and for the same reason: the files it
+  # guards are tortoise/hosted_api.py (which selects `api`) and
+  # tortoise/monitoring.py (the pool registry), which falls through to `core`.
+  - test_billing_notify_pool_5324.py
   - test_delivery_tenancy.py  # C6 #2115: delivery-shape tenancy + session_recording per-graph override
   - test_metering_period_window.py
   - test_metering_window_admission.py  # #3981: the seven swallow sites report the dropped increment (caller-level; the coverage is the proof)
@@ -7508,6 +7514,15 @@ surfaces:
   - test_5361_inverted_window_read_path.py
   - test_ask_eval_only.py
   - test_backfill_ghost_members_guard.py
+  # #5233: DUAL-REGISTERED with `api`. The `api` entry alone left this guard
+  # asleep exactly when the file it guards moved: `graph-scripts/` is a fallback
+  # tree, so a `graph-scripts/clear_max_sessions_4010.py`-only diff selects
+  # `core` and NOT `api` — verified with
+  # `tools/ci_selection.py --changed-files graph-scripts/clear_max_sessions_4010.py`
+  # (surfaces ['core'], file ABSENT from the run set). The #5233 guard ORDERING
+  # pin lives in this file, so without the `core` arm the fix would ship with
+  # its own regression guard unselected (#1349/#2938/#3154 class).
+  - test_issue_4010_sessions_unlimited.py
   - test_backup_ledger_5062.py
   # #4282: dual-registered with `api` because `api` is keyed on SOURCE PATTERNS, and
   # the files this guard protects are not api-owned: `tools/bridge_table.py`, the
@@ -10145,6 +10160,7 @@ surfaces:
   # file from here.
   - test_14407_alert_delivery.py
   - test_notify_offloop_4456.py  # #4456: billing notify off-loop + never-raise in webhooks_stripe (dual: api)
+  - test_billing_notify_pool_5324.py  # #5324: billing notify's own control-plane pool (dual: api)
   - test_object_registered_journal.py   # #2194 ObjectRegistered journaling (docker lane)
   # #3301: the four search legs must apply the canonical OBJECT vocabulary —
   # per-leg returned-set tests (docker lane).
@@ -17592,6 +17608,7 @@ durations:
   test_merge_throughput.py: 8.8  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 7.4
   test_mergify_config_guard.py: 18.5  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 17.4
   test_notify_offloop_4456.py: 1.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.9
+  test_billing_notify_pool_5324.py: 3.1
   test_pack_extraction_slots_v31.py: 0.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.5
   test_pr_lead_time.py: 0.5  # ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 0.1
   test_pytest_attribution.py: 4.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 4.3 — ci-timing junit-census+top-15 2026-12-14 (run 49196071237): the reading saw 100 of 103 testcases pytest collects = 3.6s in the largest single job (not summed across legs), a LOWER bound; kept 4.9

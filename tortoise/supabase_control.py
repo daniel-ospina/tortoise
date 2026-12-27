@@ -389,6 +389,30 @@ def is_supabase_enabled() -> bool:
     return configured
 
 
+def registry_lane_refusal(detail: str = "nothing to clear") -> str | None:
+    """Refuse the FalkorDB registry graph when the control plane is Supabase.
+
+    The #669 resurrection guard: a Supabase-mode control plane has NO registry
+    graph — `registry_control_plane` is the graph the flip DELETED, and a
+    MATCH/CREATE INDEX on it auto-creates it. Opening it from a registry-only
+    sweep would resurrect a deliberately deleted production graph and then
+    report a meaningless "0 rows — graph is clean" about the graph it just
+    created. Returns the refusal reason, or None when the registry lane is the
+    active control plane. Callers fail closed on an import error themselves.
+    """
+    try:
+        enabled = is_supabase_enabled()
+    except Exception as exc:  # pragma: no cover - exercised via monkeypatch
+        return ("control plane mode could not be determined "
+                f"({type(exc).__name__}: {exc}) — refusing to open the "
+                "registry graph. Re-run once tortoise.supabase_control "
+                "imports.")
+    if enabled:
+        return ("control plane is Supabase — the registry graph does not exist "
+                f"({detail}). Refusing to open it; nothing to clear.")
+    return None
+
+
 _LOGIC_TREE_RESERVED = ',()"'
 
 
@@ -2479,6 +2503,19 @@ class InvitationError(Exception):
         super().__init__(message)
         self.status = status
 
+    @property
+    def detail(self) -> dict | str:
+        """The wire `detail` the REST layer answers with (#5208).
+
+        A raise site that built a structured refusal (a `RefusalPayload` — a
+        dict whose ``__str__`` is the human message, from ``quota.
+        tier_required_payload`` / ``member_limit_payload``) passes it as the
+        message; the hosted layer forwards THIS, so a structured 402 is not
+        flattened back to prose on the way out. Otherwise the prose itself.
+        """
+        arg = self.args[0] if self.args else ""
+        return arg if isinstance(arg, dict) else str(arg)
+
 
 def expire_stale_invitations(cp, *, now: str | None = None,
                             org_id: str | None = None,
@@ -2777,11 +2814,13 @@ def invitation_accept(cp, token: str, user_id: str,
     if (org.get("subscription_status") not in _BILLING_ACTIVE_STATUSES
             or grace_degraded) \
             and count_active_free_memberships(cp, user_id) >= 1:
-        from tortoise.quota import with_limit_contact
+        from tortoise.quota import tier_required_payload, with_limit_contact
         raise InvitationError(
-            with_limit_contact(
-                "You already have a free team — this team "
-                "requires a paid plan to join"),
+            tier_required_payload(
+                with_limit_contact(
+                    "You already have a free team — this team "
+                    "requires a paid plan to join"),
+                feature="team_join", current_tier=tier),
             status=402)
     lim = tier_limits(tier)
     from tortoise.quota import coerce_limit
@@ -2797,9 +2836,12 @@ def invitation_accept(cp, token: str, user_id: str,
                      ("status", "eq", "active")],
         )
         if len(member_count) >= _max_users:
-            from tortoise.quota import with_limit_contact
+            from tortoise.quota import member_limit_payload, with_limit_contact
             raise InvitationError(
-                with_limit_contact("Member limit reached"), status=402)
+                member_limit_payload(
+                    with_limit_contact("Member limit reached"),
+                    used=len(member_count), limit=_max_users),
+                status=402)
 
     # Single-use: conditional PATCH (status='pending' filter) then verify.
     accept_body: dict = {"status": "accepted", "accepted_at": now.isoformat()}
@@ -7570,9 +7612,12 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
                      ("status", "eq", "active")],
         )
         if len(member_count) >= _max_users:
-            from tortoise.quota import with_limit_contact
+            from tortoise.quota import member_limit_payload, with_limit_contact
             raise InvitationError(
-                with_limit_contact("Member limit reached"), status=402)
+                member_limit_payload(
+                    with_limit_contact("Member limit reached"),
+                    used=len(member_count), limit=_max_users),
+                status=402)
 
     # #1877 free-org entitlement (join side): the target org has no
     # active paid subscription AND the invitee already holds a free org →
@@ -7581,11 +7626,13 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
     if (org.get("subscription_status") not in _BILLING_ACTIVE_STATUSES
             or grace_degraded) \
             and count_active_free_memberships(cp, user_id) >= 1:
-        from tortoise.quota import with_limit_contact
+        from tortoise.quota import tier_required_payload, with_limit_contact
         raise InvitationError(
-            with_limit_contact(
-                "You already have a free team — this team "
-                "requires a paid plan to join"),
+            tier_required_payload(
+                with_limit_contact(
+                    "You already have a free team — this team "
+                    "requires a paid plan to join"),
+                feature="team_join", current_tier=tier),
             status=402)
 
     # Single-use: conditional PATCH (status='pending' filter) — the PATCH's

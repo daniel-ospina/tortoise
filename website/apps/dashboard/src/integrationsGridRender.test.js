@@ -1184,9 +1184,9 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // transition MOVES focus, and the runtime property (document.activeElement
   // while the POST is in flight) is asserted in the browser lane
   // (tests/e2e/test_dashboard_onboarding.py).
-  assert.match(mainCode, /requestAnimationFrame\(\(\) => \{/,
-    'closing defers focus restoration one frame (dialogFocus.js)')
-  assert.match(mainCode, /restoreFocus\(comingSoonRestoreRef\)/,
+  assert.match(mainCode, /comingSoonInertRef\.current\(\)[\s\S]{0,400}?deferRestoreFocus\(comingSoonRestoreRef/,
+    'closing releases the inert background before the guarded deferred restore (dialogFocus.js)')
+  assert.match(mainCode, /deferRestoreFocus\(comingSoonRestoreRef/,
     'closing returns focus to the invoking tile (dialogFocus.js)')
   assert.match(mainCode, /catalogSearchRef\.current\?\.focus\(\)/,
     'a vanished invoker falls back to the catalog search')

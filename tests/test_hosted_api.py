@@ -6421,8 +6421,13 @@ class TestBackupEndpoints:
         """Free tier cannot create/restore backups (402 upgrade prompt)."""
         r = client.post("/backups")
         assert r.status_code == 402
+        detail = r.json()["detail"]
+        assert detail["code"] == "tier_required"
+        assert detail["feature"] == "hourly_backups"
+        assert "Builder feature" in detail["message"]
         r = client.post("/backups/restore", json={"backup_key": "x", "confirm": True})
         assert r.status_code == 402
+        assert r.json()["detail"]["code"] == "tier_required"
 
     def test_backup_solo_tier_402(self, client):
         """Solo tier cannot create backups (hourly_backups:false in pricing.json).
@@ -6438,6 +6443,10 @@ class TestBackupEndpoints:
             assert r.status_code == 402, (
                 f"expected 402 for solo tier, got {r.status_code}: {r.text}"
             )
+            detail = r.json()["detail"]
+            assert detail["code"] == "tier_required"
+            assert detail["feature"] == "hourly_backups"
+            assert detail["current_tier"] == "solo"
             r = client.post(
                 "/backups/restore",
                 json={"backup_key": "x", "confirm": True},
@@ -10369,7 +10378,10 @@ class TestProvisioningService:
             r = tc.post(f"/v1/organizations/{tid}/graphs", json={"name": "x"},
                         headers={"Authorization": f"Bearer {key['api_key']}"})
             assert r.status_code == 402, r.text
-            assert "Upgrade" in r.json()["detail"]
+            detail = r.json()["detail"]
+            assert "Upgrade" in detail["message"]
+            assert detail["code"] == "tier_required"
+            assert detail["feature"] == "custom_graphs"
             assert r.headers.get("X-Upgrade-CTA") == "pro"
         finally:
             gen.close()

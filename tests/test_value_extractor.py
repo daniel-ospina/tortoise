@@ -92,6 +92,26 @@ class TestSummaryToPayload:
         assert cid  # deterministic id computable (endpoint recomputes it)
 
 
+    def test_entity_kinds_normalize_to_the_declared_spelling(self):
+        """#5202: the v1 producer canonicalises entity kinds like the v2
+        extractor, so a case variant the enforcer folds cannot reach the door
+        as an off-vocabulary spelling."""
+        s = {"session": {"summary": "S"},
+             "state": [{"name": "a", "objectKind": "core:workitem"},
+                       {"name": "b", "objectKind": "acme:team"},
+                       {"name": "c", "objectKind": 123}],
+             "decisions": [], "logic": [], "issues": []}
+        p = _summary_to_payload(s, "s1")
+        assert {e["name"]: e["kind"] for e in p["entities"]} == {
+            "a": "core:WorkItem", "b": "core:other", "c": "core:other"}
+        stream = {"entities": [
+            {"name": "c", "kind": "core:workitem"},
+            {"name": "d", "kind": "acme:team"}]}
+        q = _stream_to_payload({}, "s1", stream)
+        assert {e["name"]: e["kind"] for e in q["entities"]} == {
+            "c": "core:WorkItem", "d": "core:other"}
+
+
 class TestStreamToPayload:
     """T4 (#1272): construct-stream ids re-derived from content, operators
     remapped, points enriched at the neutral prior, payload Layer-1-valid."""

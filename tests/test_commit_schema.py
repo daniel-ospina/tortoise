@@ -111,6 +111,56 @@ def _valid(n_points: int = 1, **overrides) -> CommitPayload:
     return payload
 
 
+# ── #5202: entities[].kind is a closed-vocab section ─────────────────────────
+
+class TestEntityKindGate5202:
+    """The FOURTH kind-bearing section. `entities[].kind` is what the hosted
+    door persists verbatim as the Object's `objectKind`, so it gets the same
+    closed-vocab check as points/events/sources — and the vocabulary's
+    declared spelling is case-SENSITIVE, because a cased variant of a
+    canonical kind is the defect (`core:workItem` beside `core:WorkItem`)."""
+
+    def test_declared_spellings_are_admitted(self):
+        result, _ = _check(_raw_payload(entities=[
+            {"name": "Alpha", "kind": "core:WorkItem",
+             "passes_frequency_gate": True},
+            {"name": "Alpha", "kind": "Project",
+             "passes_frequency_gate": True},
+            {"name": "Alpha", "kind": "core:team",
+             "passes_frequency_gate": True},
+            {"name": "Alpha", "kind": "dev:epic",
+             "passes_frequency_gate": True},
+        ]))
+        assert result.ok, result.errors
+
+    def test_case_variant_and_undeclared_kinds_are_refused(self):
+        result, _ = _check(_raw_payload(entities=[
+            {"name": "Alpha", "kind": "core:workItem",
+             "passes_frequency_gate": True},
+            {"name": "Alpha", "kind": "dev:tool",
+             "passes_frequency_gate": True},
+            {"name": "Alpha", "kind": "totally:madeUp",
+             "passes_frequency_gate": True},
+        ]))
+        assert not result.ok
+        assert set(result.errors) == {
+            "entities[0].kind", "entities[1].kind", "entities[2].kind"}
+        assert result.code == "calibration_mismatch"
+
+    def test_a_hand_built_vocab_without_object_kinds_stays_permissive(self):
+        """A compile always fills object_kinds; a hand-built Vocab that omits
+        it must not reject every entity kind (the pre-#5202 callers)."""
+        from tortoise.commit_schema import Vocab
+        hand = Vocab(point_kinds=frozenset({"decision"}),
+                     source_kinds=frozenset({"session"}))
+        assert hand.object_kinds == frozenset()
+        result, _ = validate_payload_dict(
+            _finalize(_raw_payload(entities=[
+                {"name": "Alpha", "kind": "totally:madeUp",
+                 "passes_frequency_gate": True}])), vocab=hand)
+        assert result.ok, result.errors
+
+
 # ── Layer-1: 400 class (missing required fields) ──────────────────────────
 
 class TestRequiredFields:
@@ -526,7 +576,11 @@ class TestCommitIdMismatch:
 # ── Participant slots (#1418: object + event-as-content) ─────────────────────
 
 _SLOTS = {
-    "subject": [{"name": "Alpha", "kind": "Team", "confidence": 0.8}],
+    # #5202: `team` is the declared bare spelling of the core Subject kind
+    # `core:team`; `Team` is in no vocabulary. The fixture used the undeclared
+    # capitalisation while `entities[].kind` went unchecked — Layer-1 now
+    # gates that section, as it already did points/events/sources.
+    "subject": [{"name": "Alpha", "kind": "team", "confidence": 0.8}],
     "object": [{"name": "Alpha", "kind": "Project", "confidence": 0.9}],
     "event": [{"name": "the Aug 3 meeting", "kind": "meeting",
                 "confidence": 0.7}],
@@ -535,7 +589,7 @@ _SLOTS = {
 # emitted entities the _SLOTS subject/object refs must resolve against
 _SLOT_ENTITIES = [
     {"name": "Alpha", "kind": "Project", "passes_frequency_gate": True},
-    {"name": "Alpha", "kind": "Team", "passes_frequency_gate": True},
+    {"name": "Alpha", "kind": "team", "passes_frequency_gate": True},
 ]
 
 
@@ -581,7 +635,7 @@ class TestParticipantSlots:
         # direction the #1370 re-validation names (typed slots reuse entity
         # names; names must resolve against emitted entities[])
         result, _ = _check(_raw_payload(points=[_point(
-            0, slots={"subject": [{"name": "Ghost", "kind": "Team",
+            0, slots={"subject": [{"name": "Ghost", "kind": "team",
                                     "confidence": 0.8}]})]))
         assert not result.ok
         assert result.errors["points[0].slots.subject"]
@@ -611,7 +665,7 @@ class TestParticipantSlots:
 
     def test_slot_confidence_out_of_range_422(self):
         result, _ = _check(_raw_payload(points=[_point(
-            0, slots={"subject": [{"name": "Alpha", "kind": "Team",
+            0, slots={"subject": [{"name": "Alpha", "kind": "team",
                                     "confidence": 1.5}]})]))
         assert not result.ok
         assert any(k.startswith("points[0].slots") for k in result.errors)
@@ -629,7 +683,7 @@ class TestParticipantSlots:
         # c_cal: it must NOT change the commit id
         a = _raw_payload(points=[_point(0, slots=_SLOTS)])
         b = _raw_payload(points=[_point(0, slots={
-            "subject": [{"name": "Alpha", "kind": "Team",
+            "subject": [{"name": "Alpha", "kind": "team",
                           "confidence": 0.99}],
             "object": [{"name": "Alpha", "kind": "Project",
                           "confidence": 0.99}],
@@ -646,7 +700,7 @@ class TestParticipantSlots:
     def test_slot_name_change_changes_id(self):
         a = _raw_payload(points=[_point(0, slots=_SLOTS)])
         b = _raw_payload(points=[_point(0, slots={
-            "subject": [{"name": "Beta", "kind": "Team",
+            "subject": [{"name": "Beta", "kind": "team",
                           "confidence": 0.8}],
             "object": [{"name": "Alpha", "kind": "Project",
                           "confidence": 0.9}],

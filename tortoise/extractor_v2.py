@@ -121,7 +121,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as _dc_field
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import entity_verdict as _entity_verdict  # #12296: the verdict step's bands
 from . import failure_policy as _failure_policy  # #5095: S3's failure policy (§4.4 G3)
@@ -9235,7 +9235,9 @@ def _clean_slots(raw, warnings: list[str], ctx: str,
     # (_object_kind_forms — master + pack object/document kinds) — a slot
     # referencing an emitted pack-kind entity (e.g. dev:apiSpec) must keep
     # its kind and resolve, not be repaired to core:other and dropped.
-    entity_forms = _object_kind_forms(master) if master else None
+    # #5202: the gate supplies the DECLARED spelling, so a slot's kind matches
+    # the entity lane's canonicalised kind exactly.
+    entity_canon = _object_kind_canonical(master) if master else None
     # FIX M's event-side mirror (#5806): the event lane gates against the
     # SAME widened vocabulary as execute_embed's event gate
     # (_event_kind_forms — master forms plus pack DECLARED eventKinds,
@@ -9282,13 +9284,16 @@ def _clean_slots(raw, warnings: list[str], ctx: str,
                     warnings.append(f"minted slot kind {kind!r} ('{name[:60]}'"
                                     f") → repaired to {_EVENT_FALLBACK['kind']}")
                     kind = _EVENT_FALLBACK["kind"]
-            elif entity_forms and not sentinel and \
-                    kind.lower() not in entity_forms and \
-                    kind.lower().rsplit(":", 1)[-1] not in {
-                        f.lower().rsplit(":", 1)[-1] for f in entity_forms}:
-                warnings.append(f"minted slot kind {kind!r} ('{name[:60]}'"
-                                f") → repaired to {_ENTITY_FALLBACK['kind']}")
-                kind = _ENTITY_FALLBACK["kind"]
+            elif entity_canon is not None and not sentinel:
+                resolved = entity_canon.resolve(kind)
+                if resolved is None:
+                    warnings.append(f"minted slot kind {kind!r} "
+                                    f"('{name[:60]}')"
+                                    f" → repaired to "
+                                    f"{_ENTITY_FALLBACK['kind']}")
+                    kind = _ENTITY_FALLBACK["kind"]
+                else:
+                    kind = resolved
             try:
                 conf = float(r.get("confidence"))
             except (TypeError, ValueError):
@@ -15689,11 +15694,14 @@ def _minted_kind_report(embed_list: dict, master: dict | None = None) -> list[st
     SAME vocabulary as its execute_embed gate: entities → the EXTENDED
     object vocabulary (master + pack object/document kinds — FIX M),
     events → the EXTENDED event vocabulary (FIX A), points → the master's
-    "points" section ONLY (FIX P — pack point kinds are never writable)."""
+    "points" section ONLY (FIX P — pack point kinds are never writable).
+
+    #5202: the entity lane asks the same ``_object_kind_canonical`` resolve
+    the write gate uses, so a spelling the repair pass falls back
+    (``dev:tool``, an undeclared namespace) is reported — the report agrees
+    with the write gate (a case fix such as ``core:workItem`` is not minted)."""
     master = master or build_master_list()
-    obj_forms = _object_kind_forms(master)
-    full = {k.lower() for k in obj_forms if ":" in k}
-    bare = {k.lower().rsplit(":", 1)[-1] for k in obj_forms}
+    obj_canon = _object_kind_canonical(master)
     point_full = {k.lower() for k in master["points"]}
     point_bare = {k.lower().rsplit(":", 1)[-1] for k in master["points"]}
     minted: list[str] = []
@@ -15709,7 +15717,7 @@ def _minted_kind_report(embed_list: dict, master: dict | None = None) -> list[st
         # object/document kinds — FIX M: a classifier-assigned synthesized
         # object kind is writable at execute_embed, so it is NOT minted;
         # the report must agree with the write gate).
-        if k and k.lower() != UNCLASSIFIED and k.lower() not in full and k.lower() not in bare:
+        if k and k.lower() != UNCLASSIFIED and obj_canon.resolve(k) is None:
             minted.append(f"{k} (entity '{_clip(e.get('name', ''))}')")
     for ev in embed_list.get("events", []) or []:
         if not isinstance(ev, dict):
@@ -16418,11 +16426,104 @@ def _event_kind_forms(master: dict) -> set[str]:
 #: including the kindDefs-less ones: the classifier can assign them via the
 #: kind index's "objects" section (FIX L synthesis), so the entity write
 #: gate must accept them (FIX M candidate/write-gate alignment — the events
-#: lane's FIX A mirror). Full + bare forms, case-folded. Cached per INSTALLED
+#: lane's FIX A mirror). Cached per INSTALLED
 #: namespace set, never once per process (see ``_PACK_EVENT_FORMS`` — the
 #: same #5163 review P1: an unkeyed global admitted every pack on every graph).
 #: Bounded + LRU + thread-safe via ``GateMemo`` (``tortoise/_gate_memo.py``).
+#: #5202: the memo stores the DECLARED spellings (not case-folded forms) so
+#: one compile serves both the acceptance view and the spelling resolution.
 _PACK_OBJECT_FORMS = GateMemo()
+
+
+class _ObjectKindCanon(NamedTuple):
+    """The DECLARED spelling of every accepted entity kind (#5202).
+
+    ``exact`` maps ``casefold(declared form) → declared form`` for both the
+    namespaced and the bare spelling (``core:workitem → core:WorkItem``,
+    ``workitem → WorkItem``, ``epic → epic``).
+    """
+
+    exact: dict[str, str]
+
+    def resolve(self, kind: str) -> str | None:
+        """The declared spelling of ``kind``, else None (→ family fallback).
+
+        A pure case fix: the input's namespace shape is preserved, so a bare
+        hit never re-namespaces an undeclared kind (``acme:team`` stays a
+        non-hit and falls back — promoting a foreign kind into a core Subject
+        kind is the #1370 subject-binding bypass).
+        """
+        return self.exact.get(kind.casefold())
+
+
+def _object_kind_canonical(master: dict) -> _ObjectKindCanon:
+    """Compile the declared-spelling map over the same sources as
+    ``_object_kind_forms`` (the master's kind sections ∪ the gated packs'
+    declared object/document kinds), so the accepted set and the declared
+    spelling cannot drift apart.
+
+    #5202: the repair test used to be a membership test in a case-folded set
+    whose hit kept the model's own text, so ``core:workItem`` was accepted
+    un-repaired and written verbatim. Resolving the hit to the declared
+    spelling keeps acceptance and removes the off-vocabulary output.
+    """
+    exact: dict[str, str] = {}
+
+    def _add(form: str) -> None:
+        exact.setdefault(form.casefold(), form)
+
+    for section in ("objects", "subjects", "points", "events",
+                    "pack_kinds", "document_kinds"):
+        for key in master.get(section, {}):
+            ns, _, kind = key.rpartition(":")
+            _add(key)
+            if kind:
+                _add(kind)
+    # Phase 3 (#15783): core:budget is a governed Core Type Scheme object concept
+    # and is always writable alongside core §5 kinds (core:spec lives in
+    # core:documentGenres rather than core:objectTypes). #16871 promoted
+    # `core:risk` the same way, with `dev:risk` as its backward-compatible read
+    # alias, so both spellings are writable alongside core:budget.
+    for form in ("budget", "core:budget", "risk", "core:risk"):
+        _add(form)
+    gate = _installed_pack_ns(master)
+    # `dev:risk` is a RETIRED pack spelling; only admit it where the dev pack
+    # is installed (or the gate is ungated), else the S5 write gate would admit
+    # a `dev:` form on a graph whose gate excludes `dev:` (#5163 scope).
+    if gate is None or "dev:" in gate:
+        _add("dev:risk")
+    pack_forms = _PACK_OBJECT_FORMS.get(gate)
+    if pack_forms is None:
+        forms: tuple[str, ...] = ()
+        try:
+            from tortoise.pack_registry import (
+                PackRegistry,
+                default_packs_dir,
+            )
+            packs_dir = default_packs_dir()
+            reg = PackRegistry(packs_dir)
+            reg.load_all()
+            cache = reg.concept_cache
+            collected: list[str] = []
+            for ns, pack in reg.packs.items():
+                if gate is not None and f"{ns}:" not in gate:
+                    continue
+                for k in (pack.object_kinds or []) + \
+                        (pack.document_kinds or []):
+                    full_k = f"{ns}:{k}"
+                    hits = cache.resolve_by_label(full_k, include_deprecated=True)
+                    if hits and hits[0].status == "deprecated":
+                        continue
+                    collected.append(full_k)
+                    collected.append(k)
+            forms = tuple(collected)
+        except Exception:  # noqa: BLE001, RUF100 — never let the write
+            # gate raise (fail-open to the master-forms-only gate)
+            forms = ()
+        pack_forms = _PACK_OBJECT_FORMS.put_if_absent(gate, forms)
+    for form in pack_forms:
+        _add(form)
+    return _ObjectKindCanon(exact=exact)
 
 
 def _object_kind_forms(master: dict) -> set[str]:
@@ -16434,48 +16535,16 @@ def _object_kind_forms(master: dict) -> set[str]:
     marketing:keyword) **for the namespaces this graph installs**. Full +
     bare forms, case-folded. The gate must never raise: a pack-registry
     failure degrades to the master-forms-only set (mirrors
-    _event_kind_forms)."""
-    forms = master_kind_forms(master)
-    # Phase 3 (#15783): core:budget is a governed Core Type Scheme object concept
-    # and is always writable alongside core §5 kinds (core:spec lives in
-    # core:documentGenres rather than core:objectTypes). #16871 promoted
-    # `core:risk` the same way, with `dev:risk` as its backward-compatible read
-    # alias, so both spellings are writable alongside core:budget.
-    forms |= {"budget", "core:budget", "risk", "core:risk"}
-    gate = _installed_pack_ns(master)
-    # `dev:risk` is a RETIRED pack spelling; only admit it where the dev pack
-    # is installed (or the gate is ungated), else the S5 write gate would admit
-    # a `dev:` form on a graph whose gate excludes `dev:` (#5163 scope).
-    if gate is None or "dev:" in gate:
-        forms.add("dev:risk")
-    pack_forms = _PACK_OBJECT_FORMS.get(gate)
-    if pack_forms is None:
-        pack_forms = set()
-        try:
-            from tortoise.pack_registry import (
-                PackRegistry,
-                default_packs_dir,
-            )
-            packs_dir = default_packs_dir()
-            reg = PackRegistry(packs_dir)
-            reg.load_all()
-            cache = reg.concept_cache
-            for ns, pack in reg.packs.items():
-                if gate is not None and f"{ns}:" not in gate:
-                    continue
-                for k in (pack.object_kinds or []) + \
-                        (pack.document_kinds or []):
-                    full_k = f"{ns}:{k}"
-                    hits = cache.resolve_by_label(full_k, include_deprecated=True)
-                    if hits and hits[0].status == "deprecated":
-                        continue
-                    pack_forms.add(full_k.lower())
-                    pack_forms.add(k.lower())
-        except Exception:  # noqa: BLE001, RUF100 — never let the write
-            # gate raise (fail-open to the master-forms-only gate)
-            pack_forms = set()
-        pack_forms = _PACK_OBJECT_FORMS.put_if_absent(gate, pack_forms)
-    return forms | pack_forms
+    _event_kind_forms).
+
+    #5202: the ACCEPTANCE view, derived from ``_object_kind_canonical`` — the
+    same compile the write path resolves spellings through, so the accepted
+    set cannot drift from the declared spelling."""
+    forms: set[str] = set()
+    for declared in _object_kind_canonical(master).exact.values():
+        forms.add(declared)
+        forms.add(declared.lower())
+    return forms
 
 
 def _canonicalize_nand_direction(src: str, dst: str, turns: dict) -> \
@@ -17795,6 +17864,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 kinds_per_norm.setdefault(_norm(_n), set()).add(
                     _full_kind(_e.get("kind"))
                 )
+    canon = _object_kind_canonical(master)
     for e in embed_list.get("entities", []) or []:
         if not isinstance(e, dict):
             warnings.append(f"non-dict entity entry {e!r} skipped")
@@ -17809,7 +17879,13 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # EXTENDED object vocabulary (master + pack object/document kinds —
         # the classifier's synthesized object kinds, e.g. dev:apiSpec,
         # pm:kanbanBoard, marketing:keyword, must survive un-repaired).
-        forms = _object_kind_forms(master)
+        #
+        # #5202: the SAME compile supplies the canonical SPELLING. The old
+        # test was membership in a case-folded set whose hit kept the model's
+        # own text, so ``core:workItem`` and ``dev:tool`` (bare-name fold hit)
+        # were stored verbatim — the production census spellings. Acceptance
+        # is unchanged; the emitted spelling is the declared one, which is
+        # what Layer-1's entity-kind gate admits.
         if kind.lower() == UNCLASSIFIED:
             # #1695 Task 5: the classify-later sentinel is NEVER written to
             # the graph — best core kind + warning (the orchestrator's
@@ -17818,12 +17894,15 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                             f"repaired to {_ENTITY_FALLBACK['kind']} "
                             "(reserved sentinel)")
             kind = _ENTITY_FALLBACK["kind"]
-        elif kind.lower() not in forms and \
-                kind.lower().rsplit(":", 1)[-1] not in {f.lower().rsplit(":", 1)[-1]
-                                                        for f in forms}:
-            warnings.append(f"minted entity kind {kind!r} ('{name[:60]}') "
-                            f"→ repaired to {_ENTITY_FALLBACK['kind']}")
-            kind = _ENTITY_FALLBACK["kind"]
+        else:
+            resolved = canon.resolve(kind)
+            if resolved is None:
+                warnings.append(f"minted entity kind {kind!r} "
+                                f"('{name[:60]}') "
+                                f"→ repaired to {_ENTITY_FALLBACK['kind']}")
+                kind = _ENTITY_FALLBACK["kind"]
+            else:
+                kind = resolved
         if _norm(name) in _entity_holds:  # F3: identity is `_norm`
             key = (name, kind)
             if key in seen_entities:
