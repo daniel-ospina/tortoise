@@ -82,7 +82,7 @@ set -euo pipefail
 
 SKILLS_VERSION="v4"   # bump when the skill set changes
 SKILLS_BASE="https://app.premiselabs.co/skills"
-# v4 (#17419): -tortoise-file-finding (retired — covered by how-to-use-tortoise / tortoise_ingest_knowledge).
+# v4 (#17419): -tortoise-file-finding (retired — covered by how-to-use-tortoise / tortoise_ingest).
 # v3 (#4365): -tortoise-onboarding. Onboarding is a one-time SETUP FLOW, not a
 # reusable capability, so it is NOT installed into a harness's skills
 # namespace — it is DELIVERED as instructions (the setup guide at
@@ -454,11 +454,14 @@ describe_tools() {
       edit) _part="editing files" ;; find) _part="finding files" ;;
       read) _part="reading files" ;; write) _part="writing files" ;;
       bash) _part="running shell commands" ;; grep) _part="searching file contents" ;;
-      mcp__tortoise__tortoise_create_entity) _part="creating graph points" ;;
-      mcp__tortoise__tortoise_register_source) _part="registering sources" ;;
-      mcp__tortoise__tortoise_link_entities) _part="linking graph entities" ;;
-      mcp__tortoise__tortoise_search_knowledge) _part="searching the graph" ;;
-      mcp__tortoise__tortoise_graph_overview) _part="reading the graph overview" ;;
+      mcp__tortoise__tortoise_write_tool) _part="writing to the graph" ;;
+      mcp__tortoise__tortoise_admin_tool) _part="administering the graph" ;;
+      mcp__tortoise__tortoise_search) _part="searching the graph" ;;
+      mcp__tortoise__tortoise_get) _part="reading a graph entity" ;;
+      mcp__tortoise__tortoise_explore) _part="exploring graph connections" ;;
+      mcp__tortoise__tortoise_read_tool) _part="reading the graph" ;;
+      mcp__tortoise__tortoise_discover_tools) _part="discovering graph tools" ;;
+      mcp__tortoise__tortoise_ingest) _part="ingesting knowledge" ;;
       *) _part="the tool '$_tok'" ;;
     esac
     if [ -n "$_desc" ]; then _desc="$_desc, $_part"; else _desc="$_part"; fi

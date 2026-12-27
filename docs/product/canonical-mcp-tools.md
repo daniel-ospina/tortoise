@@ -18,6 +18,31 @@ related:
   - "#4113"
   - "#4114"
 ---
+**Amended 2026-12-27 (#17543 — MCP v2 Hybrid 2-Layer Surface, AD-6 / AD-6b / AD-6e / AD-6g / AD-6h):**
+The owner-approved MCP v2 surface replaces the flat 29-tool surface with an 8-tool
+always-on Layer 1 core plus deferred atomic domain toolsets (`author`, `decide`,
+`history`, `workspace`) served at 0 upfront tokens behind `tortoise_discover_tools`
+and three risk-tier dispatchers. The **MCP target count is 8**:
+`tortoise_search`, `tortoise_get`, `tortoise_explore`, `tortoise_ingest`,
+`tortoise_discover_tools`, `tortoise_read_tool`, `tortoise_write_tool`, and
+`tortoise_admin_tool`. Layer 2 toolset members (`create_entity`, `link_entities`,
+`link_evidence`, `link_provenance`, `annotate_evidence`, `update_entity`,
+`retract_entity`, `supersede_entity`, `delete_entity`, `manage_choices`,
+`adjust_relevance`, `rank_options`, `find_knowledge_gaps`, `conclude_decision`,
+`get_at_date`, `belief_timeline`, `graph_overview`, `show_goal_map`,
+`list_workspace_sources`, `check_connection`, `check_ingest_status`,
+`register_source`, `capture_session`, `configure_workspace_source`,
+`set_source_trust`) are reachable only through discovery and the tier dispatchers,
+never in the default `tools/list` schema (schema budget <= 2,000 tokens). The 83
+#3883 warning shims are replaced by a clean break: every removed pre-v2 name returns
+an actionable error naming its replacement and asking the client to refresh
+`tools/list_changed`. `#4122` risk-derived hints/permissions, `#9660` 2-step
+`dry_run` -> `confirmation` token, `#10084` optional `graph`, `#15147 S9`
+read-only `rank_options`, `#16596` visibility redaction, and `#329` CLI-only
+`index`/`mine` are preserved.
+status: approved · principal: daniel-ospina · issue #17543 · decisions AD-6, AD-6b, AD-6e, AD-6g, AD-6h · date: 2026-12-27.
+
+
 
 # Canonical MCP tool list — 23 proposed tools (the beta target is 29 since the 2026-12-08 merge of the 2026-12-04 #15147 amendment and the 2026-12-07 #15195 amendment; it was 27 at the 2026-10-17 #3540 amendment, and 26 before that)
 
@@ -482,7 +507,7 @@ surface follows the design of record for the decision process and its options
 (`docs/plans/2026-12-03-decision-process-and-options.md`) — a decision **is** an event with a
 lifecycle, its options are **entities**, and ranking is a **read-only scenario**. **One tool is
 ADDED and three are RESHAPED in place; no name is retired**, so the retired population is unchanged
-at 82, the merged list gains `tortoise_rank_options`, and the **MCP target count is 29** (it was 27 at
+at 82, the merged list gains `tortoise_rank_options`, and the **MCP target count is 8** (it was 27 at
 this amendment, 28 after the 2026-12-07 #15195 door — whose own `+1` STACKS with this one rather than
 competing with it). On its own base this change added the one door and left the served population at
 110 rows; merged ON TOP of the 2026-12-07 choice-set door the live surface took it 28 → 29, and the
@@ -890,7 +915,7 @@ support edges) and is named in the new door's description so the two are not con
 *support*, this records *pick-one belief*.
 
 **Counts after this amendment**: MCP tools **27 → 28** at this amendment, then **28 → 29** once #15147's
-approved `tortoise_rank_options` merged on top, so the **MCP target count is 29**; SDK public
+approved `tortoise_rank_options` merged on top, so the **MCP target count is 8**; SDK public
 methods unchanged at **39** (the door is served by the SDK's private `_choice_set_write` seam, so no
 40th public method is minted);
 retired-forward unchanged at 82. `high_water_counts.tools` is raised 27 → 28 **explicitly** in the

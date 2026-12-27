@@ -387,7 +387,7 @@ def _seed(db: str):
     # Entities with `consideredIn` edges and a `selectedIn` selection, which is
     # exactly what a ranking reads. No evidence statements, so this adds no Points
     # and cannot perturb a row that counts claims/operators.
-    s["probe_decision"] = sdk.write_question(
+    s["probe_decision"] = sdk._write_question(
         ["probe option A", "probe option B"], [], 0)["decision_id"]
 
     s["topic"] = "probe-topic"
@@ -917,15 +917,15 @@ def _probe_sdk_methods(sdk, s: dict, tmpdir: str) -> list[Row]:
     # rows do not close the store every other row reads).
     calls = {
         "search_knowledge": lambda: sdk.search_knowledge("capstone"),
-        "list_knowledge": lambda: sdk.list_knowledge("claim"),
-        "check_confidence": lambda: sdk.check_confidence(
+        "list_knowledge": lambda: sdk._list_knowledge("claim"),
+        "check_confidence": lambda: sdk._check_confidence(
             s["calibrated"], require_calibration=False),
         "get_entity": lambda: sdk.get_entity(s["claim"]),
         "get_historical_knowledge": lambda: sdk.get_historical_knowledge(
             s["claim"], "2026-11-20"),
         "explore_connections": lambda: sdk.explore_connections(s["claim"]),
         "graph_overview": lambda: sdk.graph_overview(section="pointkinds"),
-        "review_link_candidates": lambda: sdk.review_link_candidates(),
+        "review_link_candidates": lambda: sdk._review_link_candidates(),
         "poll_events": lambda: sdk.poll_events(),
         "create_entity": lambda: sdk.create_entity("point", "A probe SDK claim."),
         "write_knowledge_batch": lambda: sdk.write_knowledge_batch(
@@ -933,28 +933,28 @@ def _probe_sdk_methods(sdk, s: dict, tmpdir: str) -> list[Row]:
                           "kind": "statement"}]}),
         "register_source": lambda: sdk.register_source(
             "https://example.test/probe-c", "web"),
-        "index_sources_from_directory": lambda: sdk.index_sources_from_directory(
+        "index_sources_from_directory": lambda: sdk._index_sources_from_directory(
             str(src_dir)),
         "ingest_knowledge": lambda: sdk.ingest_knowledge(
             items=[{"content": "A mined SDK probe statement."}]),
-        "mine_knowledge_from_directory": lambda: sdk.mine_knowledge_from_directory(
+        "mine_knowledge_from_directory": lambda: sdk._mine_knowledge_from_directory(
             str(src_dir)),
         "manage_source_trust": lambda: sdk.manage_source_trust(
             s["source_url"], tier="high"),
         "link_entities": lambda: sdk.link_entities("IMPL", link_a, link_b),
-        "write_question": lambda: sdk.write_question(
+        "write_question": lambda: sdk._write_question(
             ["Ship it", "Hold it"], ["The probe suite is green."], 0),
-        "record_decision": lambda: sdk.record_decision(
+        "record_decision": lambda: sdk._record_decision(
             s["subject"], s["object"], [s["claim"]]),
         "update_knowledge": lambda: sdk.update_knowledge(
             s["claim"], topic="probe-sdk-updated"),
         "supersede_knowledge": lambda: sdk.supersede_knowledge(old, new),
         "delete_knowledge": lambda: sdk.delete_knowledge(doomed_del),
-        "adjust_relationship": lambda: sdk.adjust_relationship(
+        "adjust_relationship": lambda: sdk._adjust_relationship(
             s["operator"], bias=0.5),
-        "refresh_confidence": lambda: sdk.refresh_confidence(
+        "refresh_confidence": lambda: sdk._refresh_confidence(
             scope="changed", claims=[s["calibrated"]]),
-        "approve_merge": lambda: sdk.approve_merge(s["claim"]),
+        "approve_merge": lambda: sdk._approve_merge(s["claim"]),
         "check_connection": lambda: sdk.check_connection(),
     }
 
@@ -1004,7 +1004,7 @@ def _probe_sdk_methods(sdk, s: dict, tmpdir: str) -> list[Row]:
             # would report the method broken; only the answering half would hide the
             # default a caller meets.
             default_status, _default_ms, _shape, default_note = _measure(
-                lambda: sdk.check_confidence(s["calibrated"]))
+                lambda: sdk._check_confidence(s["calibrated"]))
             status_word, ms, shape, note = _measure(fn)
             if default_status == FAIL and status_word == PASS:
                 note = (f"default `require_calibration=None` raises ({default_note[:120]}); "

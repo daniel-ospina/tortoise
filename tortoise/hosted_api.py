@@ -23555,7 +23555,7 @@ async def list_sources(
 
     There was no ``/v1/sources`` route at all, so "where did this come from?"
     was unanswerable through the app door. Delegates to
-    ``TortoiseSDK.list_knowledge(kind='source')`` — the SAME arm the
+    ``TortoiseSDK._list_knowledge(kind='source')`` — the SAME arm the
     ``tortoise_list_knowledge`` MCP tool serves — so the two doors cannot
     disagree about what a provenance Source is.
 
@@ -23579,7 +23579,7 @@ async def list_sources(
         return _paged("sources", [], candidates=0, offset=offset, exact=True)
     sdk = await _data_sdk_offloaded(org, attach_projection=True)
     rows = await _read_offload(
-        lambda: sdk.list_knowledge(kind="source"), op="list_sources")
+        lambda: sdk._list_knowledge(kind="source"), op="list_sources")
     rows = list(rows or [])
     if _vis is not None:
         rows = [
@@ -23768,7 +23768,7 @@ async def get_entity_belief(entity_id: str, org: dict = Depends(get_current_org_
     than letting an absence read as a measurement.
 
     ⚠️ **THIS GET CAN WRITE — but only for a node that HAS a persisted belief.**
-    ``TortoiseSDK.check_confidence(claim_id=…)`` reaches ``get_confidence``,
+    ``TortoiseSDK._check_confidence(claim_id=…)`` reaches ``get_confidence``,
     whose lazy-consistency pass dreams a DIRTY root; that is why the
     ``tortoise_check_confidence`` MCP tool is tiered ``maintenance`` and not
     ``read``. A ``graphs:read`` scope is deliberately sufficient (the same
@@ -23963,7 +23963,7 @@ async def get_entity_belief(entity_id: str, org: dict = Depends(get_current_org_
     if has_belief:
         try:
             view = await _read_offload(
-                lambda: sdk.check_confidence(claim_id=entity_id),
+                lambda: sdk._check_confidence(claim_id=entity_id),
                 op="get_entity_belief.confidence")
         except CalibrationError as e:
             raise HTTPException(

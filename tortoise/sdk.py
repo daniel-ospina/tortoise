@@ -17579,6 +17579,22 @@ def _query_point_dedup_hit(
     return row[0] if row and isinstance(row[0], str) else None
 
 
+# MCP v2 (#17543): the SDK methods that left the public surface, mapped to the
+# private implementations internal callers and legacy fixtures still use.
+_V2_RETIRED_SDK_ALIASES: dict[str, str] = {
+    "check_confidence": "_check_confidence",
+    "write_question": "_write_question",
+    "record_decision": "_record_decision",
+    "list_knowledge": "_list_knowledge",
+    "review_link_candidates": "_review_link_candidates",
+    "refresh_confidence": "_refresh_confidence",
+    "approve_merge": "_approve_merge",
+    "index_sources_from_directory": "_index_sources_from_directory",
+    "mine_knowledge_from_directory": "_mine_knowledge_from_directory",
+    "adjust_relationship": "_adjust_relationship",
+}
+
+
 class TortoiseSDK:
     """Layer 1 facade for Tortoise epistemic graph interaction.
 
@@ -17613,6 +17629,9 @@ class TortoiseSDK:
         A name that was never public keeps the interpreter's own shape — only a name
         the owner actually retired gets the migration hint.
         """
+        target = _V2_RETIRED_SDK_ALIASES.get(name)
+        if target is not None:
+            return object.__getattribute__(self, target)
         hint = retirement_hint(name)
         if hint is not None:
             raise AttributeError(hint)
@@ -39583,7 +39602,7 @@ class TortoiseSDK:
             })
         return out
 
-    def approve_merge(self, candidate_id: str, action: str = "merge",
+    def _approve_merge(self, candidate_id: str, action: str = "merge",
                       target_id: str | None = None) -> dict:
         """Review a dedup candidate — a content Point OR an entity (Object/Subject).
 
@@ -41173,7 +41192,7 @@ class TortoiseSDK:
         return result
 
     # ── Operator action consolidation (epic #888 W2) ──────────────────
-    def adjust_relationship(self, operator_id: str, *,
+    def _adjust_relationship(self, operator_id: str, *,
                             bias: float | None = None,
                             precision: float | None = None,
                             consistency: float | None = None,
@@ -42997,7 +43016,7 @@ class TortoiseSDK:
                 _include_decisions=True,
                 _scope_word=_scope_named if _scope_given else None)
         if mode == "full_text":
-            return self.list_knowledge(
+            return self._list_knowledge(
                 "claim", point_kind=kind, limit=20 if limit is None else limit,
                 offset=offset, include_retracted=include_retracted, **filters)
         if mode == "tag":
@@ -43087,7 +43106,7 @@ class TortoiseSDK:
         "topic", "diary",
     )
 
-    def list_knowledge(self, kind: str = "claim", *,
+    def _list_knowledge(self, kind: str = "claim", *,
                        point_kind: str | None = None,
                        id: str | None = None,
                        url: str | None = None,
@@ -43162,7 +43181,7 @@ class TortoiseSDK:
                 "read per author")
         return self._diary_read(agent, last_n=limit, wing=wing)
 
-    def check_confidence(self, claim_id: str | None = None, *,
+    def _check_confidence(self, claim_id: str | None = None, *,
                          topic: str | None = None,
                          session: bool = False,
                          calibrate: bool = False,
@@ -43454,7 +43473,7 @@ class TortoiseSDK:
     #: The `kind=` values :meth:`review_link_candidates` dispatches on.
     REVIEW_LINK_CANDIDATE_KINDS = ("connections", "dedup", "cross_lens")
 
-    def review_link_candidates(self, kind: str = "connections", *,
+    def _review_link_candidates(self, kind: str = "connections", *,
                                mode: str = "both",
                                scope: str | None = None,
                                candidate_type: str = "content",
@@ -53461,7 +53480,7 @@ class TortoiseSDK:
             params={"id": op_id, "now": _now_iso()},
         )
 
-    def write_question(self, options: list[str], evidence: list[str],
+    def _write_question(self, options: list[str], evidence: list[str],
                        choice: int | None = None,
                        option_entities: list[str] | None = None,
                        criteria_entities: list[str] | None = None) -> dict:
@@ -54091,7 +54110,7 @@ class TortoiseSDK:
             **_selection_echo,
         }
 
-    def record_decision(self, approver_id: str | None = None,
+    def _record_decision(self, approver_id: str | None = None,
                         artifact_id: str | None = None,
                         point_ids: list[str] | None = None,
                         decision_content: str | None = None,
@@ -59663,7 +59682,7 @@ class TortoiseSDK:
             direction=direction, include_draft=include_draft, stats=stats)
         return list(ops), anchors_out
 
-    def refresh_confidence(self, scope: str = "changed", *,
+    def _refresh_confidence(self, scope: str = "changed", *,
                            claims: list[str] | None = None) -> dict:
         """Recompute confidence after changes — approved row 26, with the scope STATED.
 
@@ -59714,7 +59733,7 @@ class TortoiseSDK:
             offset = 0
             page = 200
             while True:
-                chunk = self.list_knowledge(
+                chunk = self._list_knowledge(
                     kind="claim", point_kind="claim", limit=page, offset=offset)
                 rows = chunk.get("results") or []
                 anchors.extend(
@@ -93128,7 +93147,7 @@ class TortoiseSDK:
             "an assessment"
         )
 
-    def index_sources_from_directory(self, directory: str, *,
+    def _index_sources_from_directory(self, directory: str, *,
                                      file_type: str = "auto",
                                      corpus_name: str | None = None,
                                      extract_metadata: bool = True,
@@ -94075,7 +94094,7 @@ class TortoiseSDK:
         )
         return result
 
-    def mine_knowledge_from_directory(self, directory: str, *,
+    def _mine_knowledge_from_directory(self, directory: str, *,
                                       extract_entities: bool = True,
                                       progress_file: str | None = None,
                                       model: object = None,
@@ -94297,6 +94316,46 @@ class TortoiseSDK:
             self, entity, word=word, confirmation=confirmation,
             max_depth=DEFAULT_MAX_DEPTH if max_depth is None else max_depth,
             successor=successor, successors=successors)
+
+
+    # ── MCP v2 SDK parity promotions (#17543, AD-6) ──────────────────────────
+    def rank_options(self, decision: str, *, visibility=None) -> dict:
+        """Rank a decision's options against each other (read-only what-if)."""
+        return self._rank_options(decision, visibility=visibility)
+
+    def manage_choices(self, *, operation: str = "add",
+                       word: str | None = None,
+                       source: str | None = None,
+                       members: list[str] | None = None,
+                       retire: list[str] | None = None,
+                       set: str | None = None) -> dict:
+        """Record and edit a set of alternatives, collaborators, or members."""
+        return self._choice_set_write(
+            operation=operation, word=word, source=source,
+            members=members, retire=retire, set=set)
+
+    def adjust_relevance(self, id: str, *, reason: str | None = None,
+                         magnitude: str | None = None,
+                         charge: str | None = None,
+                         credibility: str | int | float | None = None) -> dict:
+        """Adjust how much an existing evidence link bears on the matter."""
+        return self._mitigate_operator(
+            id, reason or "relevance adjusted",
+            credibility=credibility, charge=charge, magnitude=magnitude)
+
+    def find_knowledge_gaps(self, query: str | None = None, *,
+                            kind: str | None = None, limit: int = 20,
+                            min_load: int = 1, max_support: int = 2,
+                            include_superseded: bool = False):
+        """Find load-bearing but under-supported claims (knowledge gaps)."""
+        return self._recall_gaps(
+            query, kind=kind, limit=limit, min_load=min_load,
+            max_support=max_support, include_superseded=include_superseded)
+
+    def belief_timeline(self, topic: str, limit: int = 50) -> list[dict]:
+        """Dated, ordered chain of concluded decisions about a topic."""
+        return self._belief_timeline(topic, limit=limit)
+
 
 
 class _V2SessionMock:
@@ -94955,7 +95014,7 @@ _SPENDS_THE_VERDICT_UNITS_13829: tuple[str, ...] = (
     # #16385 Slice 1 — record-first link, operator, adjust & decision doors
     "_create_operator", "link_entities", "_create_edge",
     "_mitigate_operator", "_annotate_operator",
-    "write_question", "record_decision",
+    "_write_question", "_record_decision",
     # #16385 Slice 2 — record-first entity, source, update, supersede & ingest doors
     "_create_subject", "_create_object", "_create_event", "_create_document",
     "_create_source", "register_source", "manage_source_trust",

@@ -948,7 +948,7 @@ def _apply_clarify_action(
         surv_id = str(payload.get("survivor_id") or "")
         if not cand_id or not surv_id:
             raise ValueError("merge_entities payload missing candidate_id or survivor_id")
-        res = sdk.approve_merge(cand_id, action="merge", target_id=surv_id)
+        res = sdk._approve_merge(cand_id, action="merge", target_id=surv_id)
         return {"action": "merge_entities", "candidate_id": cand_id, "survivor_id": surv_id, "result": res}
 
     if kind == "spine_bridge":

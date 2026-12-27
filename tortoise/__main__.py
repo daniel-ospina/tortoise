@@ -20601,7 +20601,7 @@ def _cmd_list_sources(args) -> int:
 
     try:
         # #11609: `list_sources` retired into `list_knowledge(kind='source')`.
-        sources = sdk.list_knowledge(kind="source")
+        sources = sdk._list_knowledge(kind="source")
         if not sources:
             print("No sources found.")
             return 0
@@ -20833,7 +20833,7 @@ def _cmd_index_directory(args) -> int:
         else:
             sdk = TortoiseSDK(db_path=target)
         sdk._proj = _projection_for(target)
-        report = sdk.index_sources_from_directory(
+        report = sdk._index_sources_from_directory(
             corpus_dir,
             extract_metadata=bool(args.metadata),
             corpus_name=args.corpus_name,

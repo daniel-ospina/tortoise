@@ -27,6 +27,8 @@ from typing import Any, Callable, Optional  # noqa: UP035
 
 from mcp.types import ToolAnnotations
 
+from tortoise.mcp_v2 import CORE_PARAMETERS as _V2_CORE_PARAMETERS
+
 # #14033 / #15521: the caller-facing state-question guidance is owned by the
 # recogniser module (`tortoise/state_intent.py`, stdlib-only — so this import cannot
 # cycle). The DOOR serves the short pointer; the guidance itself is published from
@@ -2656,6 +2658,11 @@ class FastMCPAdapter:
                 annotations=entry.annotations,
                 meta=tool_meta,
             )
+            if entry.name in _V2_CORE_PARAMETERS:
+                # Authored, flattened, union-free schema (MCP v2).
+                tool = tool.model_copy(update={
+                    "parameters": _V2_CORE_PARAMETERS[entry.name],
+                })
             tool = _with_graph_argument(tool, entry.name)
             tool = _with_search_scope_help(tool, entry.name)
             tool = _with_write_question_open_choice(tool, entry.name)
@@ -3492,14 +3499,56 @@ def _apply_groups(entries: list[ToolDefinition]) -> list[ToolDefinition]:
     ]
 
 
-# The LIVE, advertised surface. Every entry here is registered on both surfaces.
-TOOL_REGISTRY = _apply_groups(
-    [t for t in _ENTRY_DECLARATIONS if t.name not in RETIRED_USE_INSTEAD]
-)
-# The RETIRED names: served ONLY through the warning shim, never advertised.
-RETIRED_TOOL_REGISTRY = _apply_groups(
-    [t for t in _ENTRY_DECLARATIONS if t.name in RETIRED_USE_INSTEAD]
-)
+# ── MCP v2 hybrid surface (#17543, AD-6 / AD-6b / AD-6e / AD-6g / AD-6h) ──
+# Layer 1 is the eight always-on core tools. Layer 2 (deferred atomic domain
+# toolsets) is served on demand through `tortoise_discover_tools` and the
+# three risk-tier dispatchers; its definitions live in `tortoise/mcp_v2.py`.
+#
+# The pre-v2 names (29 live + 83 retired shims) are a CLEAN BREAK: no
+# compatibility shim answers them. `mcp_server._RemovedToolTransform` returns a
+# crisp actionable error naming the replacement and asking the client to refresh
+# its tool list.
+from tortoise.mcp_v2 import CORE_DESCRIPTIONS as _V2_CORE_DESCRIPTIONS  # noqa: E402
+
+_V2_SDK_METHODS = {
+    "tortoise_search": "search_knowledge",
+    "tortoise_get": "get_entity",
+    "tortoise_explore": "explore_connections",
+    "tortoise_ingest": "ingest_knowledge",
+    "tortoise_discover_tools": "",
+    "tortoise_read_tool": "",
+    "tortoise_write_tool": "",
+    "tortoise_admin_tool": "",
+}
+
+_V2_ENTRY_DECLARATIONS: list[ToolDefinition] = [
+    ToolDefinition(
+        name=name,
+        id=f"surface.v2.{name.removeprefix('tortoise_')}",
+        description=_V2_CORE_DESCRIPTIONS[name],
+        risk=risk,
+        http_policy=True,
+        sdk_method=_V2_SDK_METHODS[name],
+        group="memory",
+    )
+    for name, risk in (
+        ("tortoise_search", "read"),
+        ("tortoise_get", "read"),
+        ("tortoise_explore", "read"),
+        ("tortoise_ingest", "write"),
+        ("tortoise_discover_tools", "read"),
+        ("tortoise_read_tool", "read"),
+        ("tortoise_write_tool", "write"),
+        ("tortoise_admin_tool", "admin"),
+    )
+]
+
+# The LIVE, advertised surface — the 8-tool MCP v2 core.
+TOOL_REGISTRY = _apply_groups(_V2_ENTRY_DECLARATIONS)
+# The clean break retired the #3883 warning shims entirely; removed names now
+# answer through an actionable error catalogue in `mcp_v2.REMOVED_TOOL_MESSAGES`.
+RETIRED_TOOL_REGISTRY = []
+_TOOL_BY_NAME = None
 
 
 def tools_by_group(group: str) -> list[ToolDefinition]:

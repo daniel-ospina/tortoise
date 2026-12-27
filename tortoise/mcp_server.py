@@ -178,8 +178,11 @@ _MCP_INSTRUCTIONS = (
     # nowhere; it also still named `tortoise_session_capture`, which is RETIRED and only
     # answers through the #3883 shim. Both are replaced by their live destinations, read
     # from `RETIRED_USE_INSTEAD` rather than chosen here.
-    "tortoise_search_knowledge surfaces durable facts from prior "
-    "sessions; tortoise_ingest_knowledge ingests a document/text, session transcript, or distilled batch. "
+    "tortoise_search finds durable facts; tortoise_get fetches one thing with evidence; "
+    "tortoise_explore walks connections; tortoise_ingest ingests text, a URL, or a file. "
+    "Call tortoise_discover_tools to browse deferred atomic domain toolsets, then use "
+    "tortoise_read_tool / tortoise_write_tool / tortoise_admin_tool (matching risk tier) "
+    "to run them. "
     "Only persist information that is durable, factual, and reusable — "
     "not transient task chatter. Cite what you act on, and prefer the "
     "structured pointKinds over free text. If a search/query returns "
@@ -207,7 +210,7 @@ _MCP_INSTRUCTIONS = (
     "asked for. If the refusal repeats with the graph you were asked for, stop and tell "
     "the user which graph was refused — never retry with `graph` dropped. "
     "Accepts, in order of preference: the graph's id, the namespace string "
-    "`tortoise_graph_overview(section=\"graphs\")` returns for it (e.g. "
+    "`tortoise_read_tool(name=\"graph_overview\", arguments={\"section\":\"graphs\"})` returns for it (e.g. "
     "`org_<workspace>_<graph_id>` — listings report namespaces, not ids), "
     "or its name when unique in this workspace. An unknown, "
     "ambiguous, deleted or other-workspace graph is refused. Any graph OTHER "
@@ -2310,7 +2313,17 @@ def _enforce_mcp_tool_scope(name: str) -> None:
     scopes = _current_scopes.get()
     legacy = bool(_current_legacy_full_access.get())
     policy = _mcp_auth.current_effective_policy()
+    from tortoise.mcp_v2 import DEFERRED_TOOLS as _V2_DEFERRED
+    from tortoise.mcp_v2 import REMOVED_TOOL_MESSAGES as _V2_REMOVED
+    if name in _V2_REMOVED:
+        return  # removed name: the transform returns the actionable error
     entry = get_tool_by_name().get(name)
+    if entry is None and name in _V2_DEFERRED:
+        _d = _V2_DEFERRED[name]
+        from tortoise.tool_registry import ToolDefinition as _TD
+        entry = _TD(name=_d.name, id=f"deferred.{_d.name}",
+                    description=_d.description, risk=_d.risk,
+                    http_policy=True, sdk_method="")
     _args = _CURRENT_TOOL_ARGS.get()
     _is_graphs_discovery = (
         name == "tortoise_list_graphs"
@@ -14268,7 +14281,8 @@ def create_http_app(*, allowed_origins: list[str] | None = None,
                 onboarding_done = await _org_onboarding_complete()
 
             def _visible(t):
-                if t.name not in HTTP_ALLOWED:
+                from tortoise.mcp_v2 import DEFERRED_TOOLS as _V2_DEFERRED_NAMES
+                if t.name not in HTTP_ALLOWED and t.name not in _V2_DEFERRED_NAMES:
                     return False
                 _entry = _by_name.get(t.name)
                 tgroup = getattr(_entry, "group", None)
@@ -15210,6 +15224,15 @@ _wq_params = [
 tortoise_write_question.__signature__ = inspect.signature(
     tortoise_write_question).replace(parameters=_wq_params)
 
+# ── MCP v2 core handlers (#17543) ───────────────────────────────────────────
+# Capture the legacy readers before replacing the module-level names: the new
+# surface is a clean break, but the old request helpers still resolve here.
+_legacy_tortoise_get = globals().get("tortoise_get")
+_legacy_tortoise_search = globals().get("tortoise_search")
+from tortoise import mcp_v2 as _mcp_v2  # noqa: E402
+
+globals().update(_mcp_v2.CORE_HANDLERS)
+
 from tortoise.tool_registry import TOOL_REGISTRY, FastMCPAdapter  # noqa: E402
 
 _adapter = FastMCPAdapter(mcp)
@@ -15353,16 +15376,160 @@ class _RetiredToolTransform(Transform):
         return self._shims.get(name)
 
 
-from tortoise.tool_registry import RETIRED_TOOL_REGISTRY  # noqa: E402
+from fastmcp.exceptions import ToolError as _V2ToolError  # noqa: E402
 
-_RETIRED_SHIMS = build_retired_tools(RETIRED_TOOL_REGISTRY, {
-    t.name: globals()[t.name]
-    for t in RETIRED_TOOL_REGISTRY
-    if t.name in globals()
-})
-if not getattr(mcp, "_retired_tool_transform_registered", False):
-    mcp.add_transform(_RetiredToolTransform(_RETIRED_SHIMS))
-    mcp._retired_tool_transform_registered = True
+
+def _populate_removed_messages() -> dict[str, str]:
+    """Complete the removed-name catalogue (all 29 live + 83 retired pre-v2 names)."""
+    from tortoise.mcp_v2 import REMOVED_TOOL_MESSAGES, _removed
+    try:
+        import tortoise.tool_registry as _tr
+        old_names = [t.name for t in getattr(_tr, "_ENTRY_DECLARATIONS", [])]
+        old_names += list(getattr(_tr, "RETIRED_USE_INSTEAD", {}) or {})
+        live_core = set(_mcp_v2.CORE_TOOLS)
+        for old in set(old_names):
+            if old in live_core or old in REMOVED_TOOL_MESSAGES:
+                continue
+            target = (getattr(_tr, "RETIRED_USE_INSTEAD", {}) or {}).get(old)
+            if not target:
+                target = (
+                    "tortoise_search / tortoise_get / tortoise_explore / tortoise_ingest "
+                    "or tortoise_discover_tools for the deferred toolsets"
+                )
+            _removed(old, target)
+    except Exception:
+        pass
+    return REMOVED_TOOL_MESSAGES
+
+
+_REMOVED_TOOL_MESSAGES = _populate_removed_messages()
+
+
+def _make_removed_tool(name: str, message: str):
+    """A non-advertised tool that raises the actionable removal error."""
+    from fastmcp.tools import FunctionTool
+
+    def _removed_call(**kwargs):
+        raise _V2ToolError(message)
+
+    return FunctionTool(
+        name=name,
+        description=message,
+        parameters={"type": "object", "additionalProperties": True},
+        fn=_removed_call,
+    )
+
+
+_REMOVED_TOOLS_CACHE: dict[str, Any] = {}
+
+
+def _removed_tool(name: str):
+    if name not in _REMOVED_TOOL_MESSAGES:
+        return None
+    tool = _REMOVED_TOOLS_CACHE.get(name)
+    if tool is None:
+        tool = _make_removed_tool(name, _REMOVED_TOOL_MESSAGES[name])
+        _REMOVED_TOOLS_CACHE[name] = tool
+    return tool
+
+
+_DEFERRED_TOOL_CACHE: dict[str, Any] = {}
+
+
+def _deferred_tool(name: str):
+    """Build the FastMCP Tool for one deferred Layer-2 tool (lazy)."""
+    tool = _DEFERRED_TOOL_CACHE.get(name)
+    if tool is not None:
+        return tool
+    spec = _mcp_v2.DEFERRED_TOOLS.get(name)
+    if spec is None:
+        return None
+    from fastmcp.tools import FunctionTool
+
+    from tortoise.tool_registry import annotations_for_risk
+
+    tool = FunctionTool.from_function(
+        spec.handler,
+        name=spec.name,
+        description=spec.description,
+        annotations=annotations_for_risk(spec.risk, None),
+    )
+    tool = tool.model_copy(update={"parameters": spec.parameters})
+    _DEFERRED_TOOL_CACHE[name] = tool
+    return tool
+
+
+def _requested_toolsets() -> set[str]:
+    """The `?toolsets=core,author,decide` profile for the current HTTP request."""
+    try:
+        from fastmcp.server.dependencies import get_http_request
+        req = get_http_request()
+        raw = req.query_params.get("toolsets")
+    except Exception:
+        return set()
+    if not raw:
+        return set()
+    return {part.strip().lower() for part in str(raw).split(",") if part.strip()}
+
+
+class _MCPV2Transform(Transform):
+    """Advertise the 8-tool core by default; defer Layer 2 toolsets behind
+    `?toolsets=` / discovery. Removed pre-v2 names resolve to an actionable error."""
+
+    async def list_tools(self, tools: Any) -> Any:
+        base = list(tools)
+        requested = _requested_toolsets()
+        if not requested:
+            return [t for t in base if getattr(t, "name", None) not in _mcp_v2.DEFERRED_TOOLS]
+        all_on = "all" in requested or "*" in requested
+        names = []
+        for spec in _mcp_v2.DEFERRED_TOOLS.values():
+            if all_on or spec.toolset in requested:
+                tool = _deferred_tool(spec.name)
+                if tool is not None:
+                    names.append(tool)
+        existing = {getattr(t, "name", None) for t in base}
+        return [t for t in base if getattr(t, "name", None) not in _mcp_v2.DEFERRED_TOOLS] + [
+            t for t in names if t.name not in existing
+        ]
+
+    async def get_tool(self, name: str, call_next: Any, *, version: Any = None) -> Any:
+        tool = await call_next(name, version=version)
+        if tool is not None:
+            return tool
+        deferred = _deferred_tool(name)
+        if deferred is not None:
+            return deferred
+        return _removed_tool(name)
+
+
+if not getattr(mcp, "_mcp_v2_transform_registered", False):
+    mcp.add_transform(_MCPV2Transform())
+    mcp._mcp_v2_transform_registered = True
+
+
+# ── Read-only tortoise:// MCP Resources (human @-mentions, AD-6g) ────────────
+@mcp.resource("tortoise://overview", mime_type="application/json")
+def _tortoise_overview_resource() -> str:
+    """Read-only workspace overview for human @-mentions."""
+    import json as _json
+    try:
+        data = _mcp_v2.graph_overview(section="summary")
+    except Exception as exc:
+        data = {"error": str(exc)}
+    return _json.dumps(data, default=str, ensure_ascii=False)
+
+
+@mcp.resource("tortoise://entity/{entity_id}", mime_type="application/json")
+def _tortoise_entity_resource(entity_id: str) -> str:
+    """Read-only entity/claim view for human @-mentions."""
+    import json as _json
+    try:
+        data = _mcp_v2.tortoise_get(entity_id)
+    except Exception as exc:
+        data = {"error": str(exc)}
+    return _json.dumps(data, default=str, ensure_ascii=False)
+
 
 # ── Wave 3B.3: module-level verb wrappers (post-registration) ────────────
 # The FastMCP adapter above registered the byte-identical handler objects whose
@@ -16529,6 +16696,13 @@ _MCP_INTERACTIVE_WRITE_TOOLS: frozenset[str] = frozenset({
 # slow capture/mining/other calls sharing anyio's default 40-thread limiter
 # cannot starve interactive reads into 504 Gateway Timeouts.
 _MCP_INTERACTIVE_READ_TOOLS: frozenset[str] = frozenset({
+    "tortoise_search",
+    "tortoise_get",
+    "tortoise_explore",
+    "tortoise_discover_tools",
+    "tortoise_read_tool",
+    "tortoise_write_tool",
+    "tortoise_admin_tool",
     "tortoise_check_connection",
     "tortoise_explore_connections",
     "tortoise_get_entity",

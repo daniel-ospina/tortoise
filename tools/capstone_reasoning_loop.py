@@ -1035,7 +1035,7 @@ def run_l3(work_dir: Path, db_uri: str | None = None) -> dict:
         details["search"] = {"returned": len(ids), "live_successor": new_id in ids}
 
         # 2. retrieval
-        listed = sdk.list_knowledge(kind="claim", limit=200)
+        listed = sdk._list_knowledge(kind="claim", limit=200)
         listed_ids = {row.get("id") for row in _result_rows(listed)}
         live_now = live_judgements(sdk, goal_id=goal["id"])
         latest = latest_judgement(sdk, goal_id=goal["id"],

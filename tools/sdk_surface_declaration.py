@@ -2,7 +2,7 @@
 """The approved-surface declaration is a GATE, not a comment (#4282 phase 1.1).
 
 WHAT IT CHECKS
-    `tortoise/__all__.py` declares the **42 approved SDK methods** and nothing else. This
+    `tortoise/__all__.py` declares the **37 approved SDK methods** and nothing else. This
     tool reconciles that declaration against the two things it can be wrong about, in BOTH
     directions each:
 
@@ -89,7 +89,7 @@ BASELINE_DOC = ROOT / "docs" / "product" / "sdk-surface-baseline.md"
 CONSTRUCTOR = "Tortoise"
 
 #: Exact row count in `docs/product/beta-sdk-surface.md` (40 from 2026-09-21 + rows 41-42 SDK-only bulk ops, 2026-12-22).
-APPROVED_ROW_COUNT = 42
+APPROVED_ROW_COUNT = 37
 
 #: Rows 1-42 of the approved table: `| 3 | \`search_knowledge\` | ... |`. Scoped to the
 #: recommended-surface section ON PURPOSE — the document carries other tables, and a

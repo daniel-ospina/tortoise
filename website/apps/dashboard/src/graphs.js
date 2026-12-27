@@ -74,7 +74,7 @@ export function isDefaultGraph(g) {
 //     (onboarding_state.session_recording, the #1927 flag)
 // The write surface is PATCH /v1/graphs/{graph_id} with the strict body
 // `{recording: true|false|null}` (team:manage key or owner/admin session),
-// and `tortoise_graph_set_recording` is its MCP twin (both share
+// and `tortoise_admin_tool(name="configure_workspace_source")` is its MCP twin (both share
 // `_apply_graph_recording_override`). A null/absent field on an older row
 // payload reads as 'inherit' — never as a fabricated 'off'.
 //
