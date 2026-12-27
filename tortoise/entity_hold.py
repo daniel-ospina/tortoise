@@ -28,9 +28,6 @@ from .entity_resolver import normalize_entity_name
 
 HOLD_ITEM_KIND = "entity_hold"
 _NEVER_MERGE_PROP = "never_merge_with"
-#: A ``resolving`` claim older than this is reclaimed so a crashed worker can
-#: never strand a hold out of the queue forever (#17488).
-RESOLVING_LEASE_SECONDS = 300
 
 
 def _now_iso() -> str:
@@ -345,6 +342,8 @@ def write_never_merge_guard(
 
 
 def _is_stale_resolving(item: Mapping[str, Any]) -> bool:
+    from .memory_consolidation import RESOLVING_LEASE_SECONDS
+
     if str(item.get("status") or "") != "resolving":
         return False
     updated = str(item.get("updated_at") or "")
@@ -361,6 +360,8 @@ def _is_stale_resolving(item: Mapping[str, Any]) -> bool:
 
 def _claim_hold(proj: Any, item_id: str) -> None:
     """Atomically claim an open (or stale-resolving) hold before resolving it."""
+    from .memory_consolidation import RESOLVING_LEASE_SECONDS
+
     now = datetime.now(UTC)
     now_iso = now.isoformat()
     stale_before = (now - timedelta(seconds=RESOLVING_LEASE_SECONDS)).isoformat()

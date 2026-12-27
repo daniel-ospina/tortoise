@@ -419,6 +419,14 @@ _PAYLOAD_ID_KEYS: tuple[str, ...] = (
     "target_id",
 )
 
+#: A ``resolving`` claim on a Clarify ``entity_hold`` older than this is treated
+#: as stale and reclaimed/re-openable so a crashed worker cannot strand it (#17488).
+RESOLVING_LEASE_SECONDS = 300
+
+
+def _stale_resolving_before(ref_now: datetime) -> str:
+    return (ref_now - timedelta(seconds=RESOLVING_LEASE_SECONDS)).isoformat()
+
 
 def _is_clarify_item_visible(item: Mapping[str, Any], *, visibility: Any = None) -> bool:
     """Return True iff EVERY entity_id, source_id, and payload target ID on the
@@ -788,7 +796,7 @@ def _upsert_clarify_item(
 
     now_dt = _parse_iso(now_iso)
     stale_before = (
-        (now_dt - timedelta(seconds=300)).isoformat()
+        _stale_resolving_before(now_dt)
         if now_dt is not None else (now_iso or "")
     )
     _graph_query(
@@ -908,7 +916,10 @@ def list_clarify_queue(
     rows = proj.g.ro_query(
         "MATCH (c:ConsolidationClarify) "
         "WHERE coalesce(c.status, 'open') = 'open' "
+        "   OR (c.status = 'resolving' AND (c.updatedAt IS NULL "
+        "       OR c.updatedAt = '' OR c.updatedAt < $stale_before)) "
         "RETURN properties(c)",
+        params={"stale_before": _stale_resolving_before(ref_now)},
     ).result_set
 
     visible_open: list[dict[str, Any]] = []
@@ -1021,7 +1032,10 @@ def batch_accept_clarify_items(
     rows = proj.g.ro_query(
         "MATCH (c:ConsolidationClarify) "
         "WHERE coalesce(c.status, 'open') = 'open' "
+        "   OR (c.status = 'resolving' AND (c.updatedAt IS NULL "
+        "       OR c.updatedAt = '' OR c.updatedAt < $stale_before)) "
         "RETURN properties(c)",
+        params={"stale_before": _stale_resolving_before(ref_now)},
     ).result_set
 
     explicit_set = {str(i) for i in item_ids if i} if item_ids is not None else None
