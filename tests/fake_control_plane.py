@@ -177,6 +177,7 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("connector_sync_jobs", "finished_at"),
     ("connector_sync_jobs", "created_at"),
     ("connector_sync_jobs", "updated_at"),
+    ("connector_sync_admitted_points", "created_at"),
     ("deck_views", "viewed_at"),
     # #13094 steps 1-2 (migration 20261201000001): `public.graph_event`, the change
     # feed's record home. `ts` is the node's own instant stored as `timestamptz`
@@ -1199,6 +1200,55 @@ class FakeControlPlane:
                 "retry_delay_seconds": delay,
             }
 
+        if fn == "record_connector_sync_admitted_points":
+            points = p.get("p_points")
+            if not isinstance(points, list):
+                return {"recorded": 0, "reason": "invalid_points"}
+            rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            recorded = 0
+            for e in points:
+                if not isinstance(e, dict):
+                    continue
+                coord = str(e.get("coordinate") or "")
+                pid = str(e.get("point_id") or "")
+                if not coord or not pid:
+                    continue
+                rows.append({
+                    "id": str(uuid.uuid4()),
+                    "job_id": str(p.get("p_job_id")),
+                    "org_id": p.get("p_org_id"),
+                    "connector_id": str(p.get("p_connector_id")),
+                    "external_coordinate": coord,
+                    "point_id": pid,
+                    "created_at": iso(now),
+                })
+                recorded += 1
+            return {"recorded": recorded}
+
+        if fn == "take_connector_sync_admitted_points":
+            rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            kept = []
+            taken: list[str] = []
+            for row in rows:
+                if (row.get("org_id") == p.get("p_org_id")
+                        and str(row.get("connector_id")) == str(p.get("p_connector_id"))
+                        and row.get("external_coordinate") == p.get("p_coordinate")):
+                    taken.append(str(row.get("point_id")))
+                else:
+                    kept.append(row)
+            self.tables["connector_sync_admitted_points"] = kept
+            return {"point_ids": taken}
+
+        if fn == "clear_connector_sync_job_admissions":
+            rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            kept = [
+                row for row in rows
+                if str(row.get("job_id")) != str(p.get("p_job_id"))
+            ]
+            cleared = len(rows) - len(kept)
+            self.tables["connector_sync_admitted_points"] = kept
+            return {"cleared": cleared}
+
         if fn == "connector_sync_queue_health":
             org_filter = p.get("p_org_id")
             scoped = [
@@ -1324,6 +1374,9 @@ class FakeControlPlane:
             "claim_connector_sync_job",
             "complete_connector_sync_job",
             "fail_connector_sync_job",
+            "record_connector_sync_admitted_points",
+            "take_connector_sync_admitted_points",
+            "clear_connector_sync_job_admissions",
             "connector_sync_queue_health",
         ):
             with self._patch_lock:

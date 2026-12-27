@@ -51,6 +51,7 @@ BOUNDARIES, STATED SO THEY CANNOT DRIFT
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import random
@@ -270,18 +271,17 @@ def build_admission_bundle(
         idx = len(points)
         src_ref = f"csrc-{idx}"
         pt_ref = f"cpt-{idx}"
-        url = item.source_url or f"connector://{connector_id}/{coordinate}"
+        # The real :Source writer has a closed property allowlist, so do not put
+        # undeclared tenancy props on Source rows; the default URL hashes the
+        # coordinate so no raw coordinate/PII is embedded in a source URL.
+        coord_hash = hashlib.sha256(coordinate.encode("utf-8")).hexdigest()[:16]
+        url = item.source_url or f"connector://{connector_id}/{coord_hash}"
         org_id = str(connector.get("org_id") or job.org_id)
         logical_key = _canonical_logical_source_key(connector)
         sources.append({
             "ref": src_ref,
             "url": url,
             "sourceKind": item.source_kind or "document",
-            "externalCoordinate": coordinate,
-            "orgId": org_id,
-            "connectorId": connector_id,
-            "logicalSourceKey": logical_key,
-            "configGeneration": int(job.config_generation),
         })
         props: dict[str, Any] = dict(item.properties or {})
         props.update({
@@ -442,6 +442,20 @@ class ConnectorSyncWorker:
         self.cp = cp
         self.sdk = sdk
         self._sdk_factory = sdk_factory
+        if (isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int)
+                or not 1 <= lease_seconds <= 3600):
+            raise ValueError("lease_seconds must be an int in 1..3600")
+        if (isinstance(max_attempts, bool) or not isinstance(max_attempts, int)
+                or not 1 <= max_attempts <= 50):
+            raise ValueError("max_attempts must be an int in 1..50")
+        if (isinstance(max_tenant_running, bool)
+                or not isinstance(max_tenant_running, int)
+                or not 1 <= max_tenant_running <= 100):
+            raise ValueError("max_tenant_running must be an int in 1..100")
+        if backoff_base_seconds <= 0 or backoff_cap_seconds <= 0:
+            raise ValueError("backoff base/cap must be positive")
+        if not 0.0 <= backoff_jitter <= 1.0:
+            raise ValueError("backoff_jitter must be in 0..1")
         self.worker_id = worker_id or (
             f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         )
@@ -497,6 +511,8 @@ class ConnectorSyncWorker:
             max_attempts=self.max_attempts,
             now=_iso(now) if now is not None else None,
         )
+        if result.get("reason") == "invalid_max_attempts":
+            raise RuntimeError("connector_sync enqueue refused: invalid_max_attempts")
         self._emit_metric({
             "event": "connector_sync_enqueue",
             "org_id": org_id,
@@ -565,6 +581,12 @@ class ConnectorSyncWorker:
             now=_iso(when),
         )
         if not claim.get("claimed"):
+            reason = claim.get("reason")
+            if reason in (
+                "missing_worker_id", "invalid_lease_seconds",
+                "invalid_max_tenant_running",
+            ):
+                raise RuntimeError(f"connector_sync claim refused: {reason}")
             return None
         raw_job = claim.get("job")
         if not isinstance(raw_job, Mapping):
@@ -731,6 +753,13 @@ class ConnectorSyncWorker:
                     duration_seconds=elapsed(),
                     adapter_metrics=dict(batch.metrics or {}),
                 )
+            try:
+                sc.connector_sync_clear_job_admissions(
+                    self.cp, job_id=job.job_id)
+            except Exception:
+                _logger.warning(
+                    "connector_sync clear admission ledger failed job=%s",
+                    job.job_id, exc_info=True)
             return SyncCycleOutcome(
                 job_id=job.job_id,
                 org_id=job.org_id,
@@ -907,49 +936,54 @@ class ConnectorSyncWorker:
             # Never persist the refused coordinate/PII in last_error/logs.
             raise SyncPermanentError("coordinate_refused") from None
 
-    def _cleanup_tombstoned_coordinate(
+    def _cleanup_admitted_points(
         self,
         sdk: Any,
         *,
+        job: SyncJob,
         org_id: str,
         connector_id: str,
-        logical_key: str,
         coordinate: str,
     ) -> int:
-        """Delete prior worker-admitted nodes for a newly tombstoned coordinate.
+        """Delete only points this connector's worker created for a coordinate.
 
-        Covers the retry/crash path: a point written before a tombstone landed
-        (or before compensation could run) is cleaned up the next time the job
-        is processed, matched by its own org/connector/source-key props.
+        Uses the durable admission ledger so retries/crash recovery never delete
+        pre-existing or sibling-coordinate knowledge; a failed delete re-records
+        the remaining ids for the next attempt.
         """
-        deleter = getattr(sdk, "delete_knowledge", None)
-        if not callable(deleter) or not callable(getattr(sdk, "_get_proj", None)):
-            return 0
         try:
-            from tortoise.connectors.analytic_base import _sweep_coordinate_entities
-
-            rows = _sweep_coordinate_entities(sdk, coordinate)
+            point_ids = sc.connector_sync_take_admitted_points(
+                self.cp, org_id=org_id, connector_id=connector_id,
+                coordinate=coordinate)
         except Exception as exc:
             raise SyncRetryableError(
                 f"erasure_cleanup_query_failed: {type(exc).__name__}") from exc
+        if not point_ids:
+            return 0
+        deleter = getattr(sdk, "delete_knowledge", None)
+        if not callable(deleter):
+            raise SyncPermanentError("admission_door_cannot_compensate_erasure")
         deleted = 0
-        for node_id, props in rows:
-            if not isinstance(props, Mapping):
-                continue
-            if str(props.get("orgId") or "") != org_id:
-                continue
-            if str(props.get("connectorId") or "") != connector_id:
-                continue
-            node_key = props.get("logicalSourceKey")
-            if node_key is not None and str(node_key) != logical_key:
-                continue
+        remaining = list(point_ids)
+        for pid in point_ids:
             try:
-                if deleter(node_id) is False:
-                    continue
+                if deleter(pid) is not False:
+                    deleted += 1
+                remaining.remove(pid)
             except Exception as exc:
+                if remaining:
+                    try:
+                        sc.connector_sync_record_admitted_points(
+                            self.cp, job_id=job.job_id, org_id=org_id,
+                            connector_id=connector_id,
+                            points=[{"coordinate": coordinate,
+                                     "point_id": p} for p in remaining])
+                    except Exception:
+                        _logger.warning(
+                            "erasure cleanup re-record failed job=%s",
+                            job.job_id, exc_info=True)
                 raise SyncRetryableError(
                     f"erasure_cleanup_delete_failed: {type(exc).__name__}") from exc
-            deleted += 1
         return deleted
 
     def _default_admit_items(
@@ -977,9 +1011,9 @@ class ConnectorSyncWorker:
             ):
                 # Erased coordinates stay erased: never resurrect them, and
                 # clean up any residue from a crashed earlier attempt.
-                self._cleanup_tombstoned_coordinate(
-                    sdk, org_id=org_id, connector_id=connector_id,
-                    logical_key=logical_key, coordinate=coordinate)
+                self._cleanup_admitted_points(
+                    sdk, job=job, org_id=org_id, connector_id=connector_id,
+                    coordinate=coordinate)
                 withheld += 1
                 continue
             seen.add(coordinate)
@@ -996,9 +1030,9 @@ class ConnectorSyncWorker:
                 job=job, connector=connector,
                 coordinate=coordinate, logical_key=logical_key,
             ):
-                self._cleanup_tombstoned_coordinate(
-                    sdk, org_id=org_id, connector_id=connector_id,
-                    logical_key=logical_key, coordinate=coordinate)
+                self._cleanup_admitted_points(
+                    sdk, job=job, org_id=org_id, connector_id=connector_id,
+                    coordinate=coordinate)
                 withheld += 1
                 continue
             pre_written.append(item)
@@ -1020,7 +1054,11 @@ class ConnectorSyncWorker:
         created_count = int(created.get("points") or 0)
 
         results = report.get("results")
-        created_point_ids: dict[str, str] = {}
+        bundle_coord_by_ref = {
+            str(pt["ref"]): str((pt.get("props") or {})["externalCoordinate"])
+            for pt in bundle["points"]
+        }
+        created_entries: list[dict[str, str]] = []
         if isinstance(results, list):
             for entry in results:
                 if not isinstance(entry, Mapping) or entry.get("section") != "points":
@@ -1028,14 +1066,35 @@ class ConnectorSyncWorker:
                 ref = entry.get("ref")
                 result = entry.get("result")
                 pid = result.get("id") if isinstance(result, Mapping) else None
-                if (ref and pid and not entry.get("deduped")):
-                    created_point_ids[str(ref)] = str(pid)
+                coord = bundle_coord_by_ref.get(str(ref)) if ref else None
+                if coord and pid and not entry.get("deduped"):
+                    created_entries.append({
+                        "coordinate": coord, "point_id": str(pid)})
+        if created_entries:
+            try:
+                sc.connector_sync_record_admitted_points(
+                    self.cp, job_id=job.job_id, org_id=org_id,
+                    connector_id=connector_id, points=created_entries)
+            except Exception as exc:
+                # Ledger write failed after the graph write: compensate the
+                # just-created points and retry so no unledgered residue remains.
+                deleter = getattr(sdk, "delete_knowledge", None)
+                if callable(deleter):
+                    for entry in created_entries:
+                        try:
+                            deleter(entry["point_id"])
+                        except Exception:
+                            _logger.warning(
+                                "admission ledger failure compensation failed",
+                                exc_info=True)
+                raise SyncRetryableError(
+                    f"admission_ledger_failed: {type(exc).__name__}") from exc
 
         # Post-write compensation: if a tombstone landed during the write, the
         # newly created point must not survive; delete ONLY points this write
         # created (never a dedup/fold hit onto pre-existing knowledge).
         tombstoned_after = [
-            (idx, item) for idx, item in enumerate(kept)
+            item for item in kept
             if not self._coordinate_admitted(
                 job=job, connector=connector,
                 coordinate=(item.external_coordinate or "").strip(),
@@ -1044,22 +1103,13 @@ class ConnectorSyncWorker:
         ]
         compensated = 0
         if tombstoned_after:
-            deleter = getattr(sdk, "delete_knowledge", None)
-            if not callable(deleter):
-                raise SyncPermanentError("admission_door_cannot_compensate_erasure")
-            for idx, item in tombstoned_after:
-                pid = created_point_ids.get(f"cpt-{idx}")
-                if pid:
-                    if deleter(pid) is False:
-                        raise SyncRetryableError("erasure_compensation_failed")
-                    compensated += 1
-                # Clean any residue for this coordinate as well (covers a prior
-                # crashed compensation); this matches worker props only.
-                self._cleanup_tombstoned_coordinate(
-                    sdk, org_id=org_id, connector_id=connector_id,
-                    logical_key=logical_key,
-                    coordinate=(item.external_coordinate or "").strip())
-            withheld += compensated
+            for item in tombstoned_after:
+                coordinate = (item.external_coordinate or "").strip()
+                compensated_here = self._cleanup_admitted_points(
+                    sdk, job=job, org_id=org_id, connector_id=connector_id,
+                    coordinate=coordinate)
+                compensated += compensated_here
+            withheld += len(tombstoned_after)
             created_count = max(0, created_count - compensated)
 
         return AdmissionReport(

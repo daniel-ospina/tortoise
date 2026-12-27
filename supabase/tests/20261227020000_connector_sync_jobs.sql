@@ -39,6 +39,18 @@ SELECT tests.assert(
 SELECT tests.assert(
   (SELECT relrowsecurity FROM pg_class WHERE relname='connector_sync_jobs') = true,
   '2639: RLS enabled on connector_sync_jobs');
+SELECT tests.assert(
+  EXISTS (SELECT 1 FROM information_schema.tables
+          WHERE table_schema='public' AND table_name='connector_sync_admitted_points'),
+  '2639: connector_sync_admitted_points table exists');
+SELECT tests.assert(
+  (SELECT relrowsecurity FROM pg_class WHERE relname='connector_sync_admitted_points') = true,
+  '2639: RLS enabled on connector_sync_admitted_points');
+SELECT tests.assert(
+  (SELECT count(*) FROM pg_indexes
+    WHERE schemaname='public' AND tablename='connector_sync_admitted_points'
+      AND indexname='idx_connector_sync_admitted_points_lookup') = 1,
+  '2639: admission ledger lookup index exists');
 
 DO $$ BEGIN
   PERFORM tests.assert(
@@ -53,6 +65,18 @@ DO $$ BEGIN
   PERFORM tests.assert(
     has_table_privilege('service_role', 'public.connector_sync_jobs', 'INSERT') = true,
     '2639: service_role can insert');
+  PERFORM tests.assert(
+    has_table_privilege('anon', 'public.connector_sync_admitted_points', 'SELECT') = false,
+    '2639: anon has no access to admission ledger');
+  PERFORM tests.assert(
+    has_table_privilege('authenticated', 'public.connector_sync_admitted_points', 'SELECT') = false,
+    '2639: authenticated has no access to admission ledger');
+  PERFORM tests.assert(
+    has_function_privilege('anon', 'public.take_connector_sync_admitted_points(text, uuid, text)', 'EXECUTE') = false,
+    '2639: anon cannot take admission ledger rows');
+  PERFORM tests.assert(
+    has_function_privilege('service_role', 'public.take_connector_sync_admitted_points(text, uuid, text)', 'EXECUTE') = true,
+    '2639: service_role can take admission ledger rows');
   PERFORM tests.assert(
     has_function_privilege('anon', 'public.claim_connector_sync_job(text, integer, timestamptz, integer, text[])', 'EXECUTE') = false,
     '2639: anon cannot execute claim RPC');
@@ -529,6 +553,39 @@ BEGIN
     '2639: stale cancelled job did not advance cursor');
 END $$;
 
+-- ── 10. Admission ledger: record, take-by-coordinate, clear-by-job ──────────
+DO $$
+DECLARE
+  r JSONB;
+  j JSONB;
+  v_job UUID;
+  v_conn UUID := 'aa000000-0000-0000-0000-000000000004'::uuid;
+BEGIN
+  INSERT INTO public.connectors (id, org_id, source_type, config, graph_id, config_generation)
+  VALUES (v_conn, 'org-a-2639', 'asana', '{}'::jsonb, 'graph-a-2639', 1)
+  ON CONFLICT (id) DO NOTHING;
+  r := public.enqueue_connector_sync_job('org-a-2639', v_conn, 'manual', 'ledger-1', 5, '2026-01-04T00:00:00Z'::timestamptz);
+  v_job := (r->>'job_id')::uuid;
+
+  r := public.record_connector_sync_admitted_points(
+    v_job, 'org-a-2639', v_conn,
+    '[{"coordinate":"coord-a","point_id":"pt-1"},{"coordinate":"coord-a","point_id":"pt-2"},{"coordinate":"coord-b","point_id":"pt-3"}]'::jsonb,
+    '2026-01-04T00:00:01Z'::timestamptz);
+  PERFORM tests.assert((r->>'recorded')::int = 3, '2639: ledger records three points');
+
+  r := public.take_connector_sync_admitted_points('org-a-2639', v_conn, 'coord-a');
+  PERFORM tests.assert(jsonb_array_length(r->'point_ids') = 2, '2639: take removes matching coordinate ids');
+  PERFORM tests.assert((r->'point_ids') ?& ARRAY['pt-1','pt-2'] OR ((r->'point_ids') ? 'pt-1' AND (r->'point_ids') ? 'pt-2'), '2639: take returns both ids');
+  r := public.take_connector_sync_admitted_points('org-a-2639', v_conn, 'coord-a');
+  PERFORM tests.assert(jsonb_array_length(r->'point_ids') = 0, '2639: take is idempotent');
+
+  r := public.clear_connector_sync_job_admissions(v_job);
+  PERFORM tests.assert((r->>'cleared')::int = 1, '2639: clear removes remaining job admissions');
+  PERFORM tests.assert(
+    (SELECT count(*) FROM public.connector_sync_admitted_points WHERE job_id = v_job) = 0,
+    '2639: ledger empty after clear');
+END $$;
+
 -- ── Cleanup ─────────────────────────────────────────────────────────────────
 DELETE FROM public.connector_sync_jobs
  WHERE org_id IN ('org-a-2639', 'org-b-2639');
@@ -537,6 +594,7 @@ DELETE FROM public.connectors
    'aa000000-0000-0000-0000-000000000001'::uuid,
    'aa000000-0000-0000-0000-000000000002'::uuid,
    'aa000000-0000-0000-0000-000000000003'::uuid,
+   'aa000000-0000-0000-0000-000000000004'::uuid,
    'bb000000-0000-0000-0000-000000000001'::uuid
  );
 DELETE FROM public.organizations WHERE id IN ('org-a-2639', 'org-b-2639');

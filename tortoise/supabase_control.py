@@ -3968,6 +3968,40 @@ def connector_sync_job_fail(cp, *, org_id: str, connector_id: str,
     return _connector_sync_rpc(cp, "fail_connector_sync_job", body)
 
 
+def connector_sync_record_admitted_points(cp, *, job_id: str, org_id: str,
+                                          connector_id: str,
+                                          points: list[dict],
+                                          now: str | None = None) -> dict:
+    body: dict = {
+        "p_job_id": job_id,
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_points": points,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "record_connector_sync_admitted_points", body)
+
+
+def connector_sync_take_admitted_points(cp, *, org_id: str, connector_id: str,
+                                        coordinate: str) -> list[str]:
+    result = _connector_sync_rpc(
+        cp, "take_connector_sync_admitted_points",
+        {"p_org_id": org_id, "p_connector_id": connector_id,
+         "p_coordinate": coordinate})
+    ids = result.get("point_ids")
+    if not isinstance(ids, list):
+        raise RuntimeError(
+            "take_connector_sync_admitted_points returned invalid point_ids: "
+            f"{result!r}")
+    return [str(x) for x in ids if x]
+
+
+def connector_sync_clear_job_admissions(cp, *, job_id: str) -> dict:
+    return _connector_sync_rpc(
+        cp, "clear_connector_sync_job_admissions", {"p_job_id": job_id})
+
+
 def connector_sync_queue_health(cp, *, org_id: str | None = None,
                                 now: str | None = None) -> dict:
     body: dict = {"p_org_id": org_id}

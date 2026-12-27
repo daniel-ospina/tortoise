@@ -726,6 +726,121 @@ REVOKE ALL ON FUNCTION public.fail_connector_sync_job(TEXT, UUID, UUID, UUID, TE
 GRANT EXECUTE ON FUNCTION public.fail_connector_sync_job(TEXT, UUID, UUID, UUID, TEXT, BOOLEAN, DOUBLE PRECISION, timestamptz)
     TO service_role;
 
+-- ── 4b. Admission ledger for retried erasure cleanup ────────────────────────
+-- Records the graph point ids a sync job CREATED (never dedup hits) so a later
+-- tombstone/retry can delete only worker-created residue and never pre-existing
+-- or sibling-coordinate knowledge. Service-role only.
+
+CREATE TABLE IF NOT EXISTS public.connector_sync_admitted_points (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    job_id              UUID NOT NULL REFERENCES public.connector_sync_jobs(job_id) ON DELETE CASCADE,
+    org_id              TEXT NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+    connector_id        UUID NOT NULL REFERENCES public.connectors(id) ON DELETE CASCADE,
+    external_coordinate TEXT NOT NULL,
+    point_id            TEXT NOT NULL,
+    created_at          timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_connector_sync_admitted_points_lookup
+    ON public.connector_sync_admitted_points(org_id, connector_id, external_coordinate);
+
+ALTER TABLE public.connector_sync_admitted_points ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS connector_sync_admitted_points_service_role_all
+    ON public.connector_sync_admitted_points;
+CREATE POLICY connector_sync_admitted_points_service_role_all
+    ON public.connector_sync_admitted_points
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+REVOKE ALL ON public.connector_sync_admitted_points FROM anon, authenticated, public;
+GRANT ALL ON public.connector_sync_admitted_points TO service_role;
+
+CREATE OR REPLACE FUNCTION public.record_connector_sync_admitted_points(
+    p_job_id UUID,
+    p_org_id TEXT,
+    p_connector_id UUID,
+    p_points JSONB,
+    p_at timestamptz DEFAULT now()
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_count INTEGER := 0;
+BEGIN
+    IF p_points IS NULL OR jsonb_typeof(p_points) <> 'array' THEN
+        RETURN jsonb_build_object('recorded', 0, 'reason', 'invalid_points');
+    END IF;
+    INSERT INTO public.connector_sync_admitted_points (
+        job_id, org_id, connector_id, external_coordinate, point_id, created_at
+    )
+    SELECT p_job_id, p_org_id, p_connector_id,
+           e->>'coordinate', e->>'point_id', p_at
+      FROM jsonb_array_elements(p_points) e
+     WHERE COALESCE(e->>'coordinate', '') <> ''
+       AND COALESCE(e->>'point_id', '') <> '';
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN jsonb_build_object('recorded', v_count);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.record_connector_sync_admitted_points(UUID, TEXT, UUID, JSONB, timestamptz)
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_connector_sync_admitted_points(UUID, TEXT, UUID, JSONB, timestamptz)
+    TO service_role;
+
+CREATE OR REPLACE FUNCTION public.take_connector_sync_admitted_points(
+    p_org_id TEXT,
+    p_connector_id UUID,
+    p_coordinate TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_ids JSONB;
+BEGIN
+    WITH deleted AS (
+        DELETE FROM public.connector_sync_admitted_points
+         WHERE org_id = p_org_id
+           AND connector_id = p_connector_id
+           AND external_coordinate = p_coordinate
+        RETURNING point_id
+    )
+    SELECT COALESCE(jsonb_agg(point_id), '[]'::jsonb) INTO v_ids FROM deleted;
+    RETURN jsonb_build_object('point_ids', v_ids);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.take_connector_sync_admitted_points(TEXT, UUID, TEXT)
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.take_connector_sync_admitted_points(TEXT, UUID, TEXT)
+    TO service_role;
+
+CREATE OR REPLACE FUNCTION public.clear_connector_sync_job_admissions(
+    p_job_id UUID
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_count INTEGER := 0;
+BEGIN
+    DELETE FROM public.connector_sync_admitted_points WHERE job_id = p_job_id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN jsonb_build_object('cleared', v_count);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.clear_connector_sync_job_admissions(UUID)
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.clear_connector_sync_job_admissions(UUID)
+    TO service_role;
+
 -- ── 5. Structured health / lag / error metrics ──────────────────────────────
 
 CREATE OR REPLACE FUNCTION public.connector_sync_queue_health(

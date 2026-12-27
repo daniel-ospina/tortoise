@@ -31,7 +31,6 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 from cryptography.fernet import Fernet
 
@@ -1182,29 +1181,19 @@ def test_tombstoned_coordinate_cleanup_deletes_prior_worker_residue() -> None:
         "logical_source_key": canonical, "external_coordinate": "erased-coord",
         "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
     }]
-
-    class _Graph:
-        def ro_query(self, cypher, **kwargs):
-            assert "externalCoordinate" in cypher
-            return SimpleNamespace(result_set=[
-                ("old-worker-point", {
-                    "orgId": ORG_A, "connectorId": CONN_A,
-                    "logicalSourceKey": canonical,
-                }),
-                ("unrelated-point", {
-                    "orgId": "other-org", "connectorId": CONN_A,
-                    "logicalSourceKey": canonical,
-                }),
-            ])
+    cp.tables["connector_sync_admitted_points"] = [
+        {"id": "adm-1", "job_id": "job-old", "org_id": ORG_A,
+         "connector_id": CONN_A, "external_coordinate": "erased-coord",
+         "point_id": "old-worker-point", "created_at": T0.isoformat()},
+        {"id": "adm-2", "job_id": "job-old", "org_id": ORG_A,
+         "connector_id": CONN_A, "external_coordinate": "other-coord",
+         "point_id": "other-coord-point", "created_at": T0.isoformat()},
+    ]
 
     class _CleanupSDK(_RecordingSDK):
         def __init__(self):
             super().__init__()
             self.deleted: list[str] = []
-            self._proj = SimpleNamespace(g=_Graph())
-
-        def _get_proj(self):
-            return self._proj
 
         def delete_knowledge(self, entity_id: str) -> bool:
             self.deleted.append(entity_id)
@@ -1223,6 +1212,9 @@ def test_tombstoned_coordinate_cleanup_deletes_prior_worker_residue() -> None:
     assert sdk.deleted == ["old-worker-point"]
     assert outcome.items_withheld == 1
     assert outcome.items_created == 1
+    remaining_ledger = cp.tables["connector_sync_admitted_points"]
+    assert all(r["external_coordinate"] != "erased-coord" for r in remaining_ledger)
+    assert any(r["point_id"] == "other-coord-point" for r in remaining_ledger)
 
 
 def test_tombstone_during_write_does_not_delete_deduped_existing_point() -> None:
@@ -1271,6 +1263,24 @@ def test_tombstone_during_write_does_not_delete_deduped_existing_point() -> None
     assert outcome is not None and outcome.status == "done"
     assert sdk.deleted == []
     assert ("statement", "existing content") in sdk.points
+
+
+def test_worker_rejects_invalid_configuration() -> None:
+    cp = _cp()
+    bad = [
+        {"lease_seconds": 0},
+        {"lease_seconds": 3601},
+        {"max_attempts": 0},
+        {"max_attempts": 51},
+        {"max_tenant_running": 0},
+        {"max_tenant_running": 101},
+        {"backoff_base_seconds": 0},
+        {"backoff_cap_seconds": -1},
+        {"backoff_jitter": 1.5},
+    ]
+    for kwargs in bad:
+        with pytest.raises(ValueError):
+            ConnectorSyncWorker(cp, sdk=_RecordingSDK(), **kwargs)
 
 
 def test_sweep_only_enqueues_supported_source_types_and_missing_graph_dead_letters() -> None:
@@ -1519,6 +1529,7 @@ _RPC_CASTS = {
     "p_lock_token": "uuid",
     "p_new_cursor": "jsonb",
     "p_result": "jsonb",
+    "p_points": "jsonb",
     "p_max_attempts": "integer",
     "p_lease_seconds": "integer",
     "p_max_tenant_running": "integer",
