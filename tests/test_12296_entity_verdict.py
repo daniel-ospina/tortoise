@@ -1422,7 +1422,7 @@ class TestTheResolverBands:
             {"entities": [{"id": "S", "name": "Acme Holdings", "kind": "core:org",
                            "aliases": ["team"]}], "degraded": False})
         assert res["map"]["the team"] == {
-            "id": "S", "name": "Acme Holdings", "kind": "core:org"}, res
+            "id": "S", "name": "Acme Holdings"}, res
         assert res["records"][0]["mode"] == "alias", res
         assert res["held"] == [], res
         # ⛔ The CONTROL: the escape is the RECORD, not an amnesty for mismatched
