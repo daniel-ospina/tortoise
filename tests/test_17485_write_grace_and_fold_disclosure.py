@@ -82,6 +82,7 @@ class _Graph:
         self.deleted: list[str] = []
         self.meta: dict[str, object] = {}
         self.created_at = dict(created_at or {})
+        self.statements: list[str] = []
 
     def _ids(self) -> dict[str, int]:
         return {k: i + 1 for i, k in enumerate(sorted(self.nodes))}
@@ -96,6 +97,7 @@ class _Graph:
 
     def query(self, statement: str, params: dict | None = None) -> object:
         params = params or {}
+        self.statements.append(statement)
 
         class _R:
             result_set = []  # noqa: RUF012 — throwaway fake
@@ -198,6 +200,14 @@ def test_the_admission_window_is_server_owned_not_a_node_property():
     ranked = _rank(graph, write_grace_s=DEFAULT_WRITE_GRACE_S)
     assert [c.key for c in ranked] == ["touched"]
     assert ranked[0].first_written_at is None
+    # The resident scan never even ASKS for a node create stamp, and a fresh
+    # createdAt supplied in the row does not enter the window either.
+    scan_statements = [s for s in graph.statements
+                       if "SKIP $start LIMIT $limit" in s]
+    assert scan_statements
+    for _stmt in scan_statements:
+        assert "createdAt" not in _stmt and "ingestedAt" not in _stmt
+        assert "startedAt" not in _stmt
 
     pe.note_recent_write("Point", "touched")
     ranked = _rank(graph, write_grace_s=DEFAULT_WRITE_GRACE_S)
@@ -205,7 +215,7 @@ def test_the_admission_window_is_server_owned_not_a_node_property():
 
 
 def test_every_created_label_enters_the_admission_window(embedded_sdk):
-    """Subject (SubjectAdded), Object, Event, Source (id) and Point are admitted."""
+    """Object/Subject/Event/Source/Document/Point/Operator are admitted."""
     sdk = embedded_sdk
     pe.reset_write_admission_for_tests()
     obj = sdk.create_entity("object", "Admission Object 17485")["node"]["id"]
@@ -214,10 +224,21 @@ def test_every_created_label_enters_the_admission_window(embedded_sdk):
                            status="live")["node"]["id"]
     src = sdk.register_source("https://example.invalid/admission-17485",
                               "web")["id"]
+    doc = sdk.create_entity("document", "Admission Document 17485",
+                            documentKind="note")["node"]["id"]
     pt = sdk._create_point("statement", "Admission Point 17485")["id"]
+    a = sdk._create_point("statement", "Admission Op A 17485")["id"]
+    b = sdk._create_point("statement", "Admission Op B 17485")["id"]
+    op = sdk._create_operator("NAND", a, [b], promote_source=False)
+    op_id = op["id"]
+    row = sdk._get_proj().g.query(
+        "MATCH (n:Point {id:$id}) RETURN n.createdAt", {"id": op_id}
+    ).result_set
+    assert row and row[0][0], "the operator must carry createdAt"
     keys = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
     for label, key in (("object", obj), ("subject", subj), ("event", ev),
-                       ("source", src), ("point", pt)):
+                       ("source", src), ("source", doc), ("point", pt),
+                       ("point", op_id)):
         assert (label, key) in keys, (label, key, sorted(keys))
 
 
@@ -496,6 +517,22 @@ def test_the_alias_and_operator_doors_disclose_a_denied_fold(embedded_sdk):
     assert "cache_fold_denied" not in normal
     assert "residency" not in normal
 
+    # A folded alias write carrying EVERY disclosure-named tenant prop must not
+    # masquerade as a record-only verdict (the namespace is server-owned), and
+    # the reserved props are not stored on the node.
+    spoofed_folded = sdk._create_object(
+        "Spoof Folded Object 17485", cache_fold_denied=True,
+        residency="record-only", used_mb=122, limit_mb=115.5,
+        cache_fold={"dimension": "graph_storage"})
+    for _key in ("cache_fold_denied", "residency", "used_mb", "limit_mb",
+                 "cache_fold"):
+        assert _key not in spoofed_folded, (_key, spoofed_folded)
+    _spoof_rows = sdk._get_proj().g.query(
+        "MATCH (n:Object {id:$id}) RETURN n.residency, n.cache_fold_denied",
+        {"id": spoofed_folded["id"]},
+    ).result_set
+    assert _spoof_rows and not any(_spoof_rows[0]), _spoof_rows
+
 
 def test_an_event_created_without_started_at_still_gets_the_window(embedded_sdk):
     """`tortoise_create_entity(type='event')` must stamp the Event's create time."""
@@ -604,13 +641,17 @@ def test_the_rest_point_response_carries_the_disclosure():
 
 def test_the_point_door_discloses_a_denied_fold_without_polluting_the_node(
         embedded_sdk):
-    """The container discloses a record-only point, and a tenant property that
-    happens to be named like a disclosure key stays on its node."""
+    """The container discloses a record-only point; disclosure-named tenant
+    props are reserved and never reach the reply or the node."""
     sdk = embedded_sdk
     with_prop = sdk.create_entity(
         "point", "Point with a tenant residency prop 17485",
-        residency="tenant-value")["node"]
-    assert with_prop.get("residency") == "tenant-value"
+        residency="tenant-value", topic="ordinary")["node"]
+    assert "residency" not in with_prop, with_prop
+    assert with_prop.get("topic") == "ordinary"
+    clean = sdk.create_entity("point", "Folded point without denial 17485")
+    assert "cache_fold_denied" not in clean
+    assert "residency" not in clean
 
     _publish_denial()
     reply = sdk.create_entity("point", "Denied fold point via container 17485")
@@ -619,23 +660,66 @@ def test_the_point_door_discloses_a_denied_fold_without_polluting_the_node(
     assert "cache_fold_denied" not in (reply.get("node") or {})
     assert "residency" not in (reply.get("node") or {})
 
-    # The dedup/revision arm (same content, with props) keeps the node clean too.
+    # The dedup/revision arm keeps the node clean too: the reserved name is
+    # stripped at intake even on a hostile value equal to a disclosure value.
     sdk._create_point("statement", "Dedup base point 17485")
     _publish_denial()
     deduped = sdk.create_entity(
-        "point", "Dedup base point 17485", residency="tenant-value")
+        "point", "Dedup base point 17485",
+        residency="record-only", topic="revised")
     assert deduped.get("cache_fold_denied") is True, deduped
     deduped_node = deduped.get("node") or {}
     assert "cache_fold_denied" not in deduped_node, deduped_node
-    assert deduped_node.get("residency") == "tenant-value", deduped_node
+    assert "residency" not in deduped_node, deduped_node
 
-    # Even a tenant value that equals a disclosure value is a tenant value.
+
+def test_every_nested_write_of_a_composite_door_is_denied(embedded_sdk):
+    """One published denial spans every nested write of a composite door."""
+    sdk = embedded_sdk
+    g = sdk._get_proj().g
+
+    # 1. Multi-item batch ingest: every Point must be record-only, not just
+    #    the first one to consume the verdict.
     _publish_denial()
-    deduped2 = sdk.create_entity(
-        "point", "Dedup base point 17485", residency="record-only")
-    assert deduped2.get("cache_fold_denied") is True, deduped2
-    assert (deduped2.get("node") or {}).get("residency") == "record-only"
-    assert "cache_fold_denied" not in (deduped2.get("node") or {})
+    batch = sdk.write_knowledge_batch({"points": [
+        {"kind": "statement", "content": f"Batch item {i} 17485"}
+        for i in range(3)
+    ]})
+    assert batch.get("cache_fold_denied") is True, batch
+    batch_ids = (batch.get("ids") or {}).get("points") or []
+    assert len(batch_ids) == 3, batch
+    resident = g.query(
+        "MATCH (n:Point) WHERE n.id IN $ids RETURN count(n)",
+        {"ids": batch_ids}).result_set[0][0]
+    assert resident == 0, "every batch item must stay record-only"
+
+    # 2. Bulk retract: every id must keep its live status in the graph.
+    pts = [sdk._create_point("statement", f"Retract item {i} 17485")["id"]
+           for i in range(3)]
+    _publish_denial()
+    retracted = sdk.bulk_retract_knowledge(pts)
+    assert retracted.get("cache_fold_denied") is True, retracted
+    statuses = g.query(
+        "MATCH (n:Point) WHERE n.id IN $ids RETURN collect(n.status)",
+        {"ids": pts}).result_set[0][0]
+    assert statuses == ["live"] * 3, statuses
+
+    # 3. Decision selection: the option stays draft and no selection edge lands.
+    question = sdk.write_question(options=["Opt A", "Opt B"], evidence=[],
+                                  choice=None)
+    dec = question["decision_id"]
+    opt = question["option_ids"][0]
+    _publish_denial()
+    decision = sdk.record_decision(decision_id=dec, selected_option_id=opt)
+    assert decision.get("cache_fold_denied") is True, decision
+    opt_status = g.query(
+        "MATCH (n) WHERE n.id = $id RETURN properties(n).status",
+        {"id": opt}).result_set[0][0]
+    assert opt_status == "draft", opt_status
+    edge_count = g.query(
+        "MATCH (a)-[:selectedIn]->(d {id:$d}) RETURN count(a)",
+        {"d": dec}).result_set[0][0]
+    assert edge_count == 0, edge_count
 
 
 def test_a_consumed_denial_is_attributed_once_not_reused():

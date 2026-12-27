@@ -4806,9 +4806,11 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
                     from tortoise.allowance_gate import clear_cache_fold_skipped
 
                     clear_cache_fold_skipped()
-            if _disclosure and isinstance(result, dict):
+            if isinstance(result, dict) and not isinstance(result, _SafeError):
                 from tortoise.sdk import _merge_cache_fold_disclosure
 
+                # Merge even with no verdict: the helper also strips a tenant
+                # prop in the server-owned disclosure namespace from the reply.
                 return _merge_cache_fold_disclosure(result, _disclosure)
             return result
     return _gated

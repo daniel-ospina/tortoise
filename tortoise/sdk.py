@@ -9959,6 +9959,14 @@ _RESERVED_RECORDING_PROPS = frozenset(
     {"recorded_by", "recordedBy", "recording_context"})
 _RESERVED_ACTOR_PROPS = _RESERVED_ACTOR_PROPS | _RESERVED_RECORDING_PROPS
 
+#: #17485 — the SERVER-OWNED cache-fold disclosure reply namespace. A tenant prop
+#: using one of these names is STRIPPED AND IGNORED at props intake (the same
+#: posture as the reserved actor keys): on a flat reply the node IS the reply,
+#: so a tenant `cache_fold_denied=True` / `residency="record-only"` would
+#: masquerade as the cache verdict, and `residency` is also the read marker.
+_CACHE_FOLD_DISCLOSURE_KEYS = ("residency", "cache_fold_denied", "used_mb",
+                               "limit_mb", "cache_fold")
+
 
 from tortoise.record_projection import (  # noqa: E402
     _SESSION_COORDINATE_KEYS as _NARRATIVE_SESSION_COORDINATE_KEYS,
@@ -10540,6 +10548,12 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
         _logger.warning(
             "ignoring client-supplied %r on tenant props", _reserved)
         props.pop(_reserved_key)
+    for _fold_key in _keys_matching_names(props, _CACHE_FOLD_DISCLOSURE_KEYS):
+        _fold_name = _matching_name(_fold_key, _CACHE_FOLD_DISCLOSURE_KEYS)
+        _logger.warning(
+            "ignoring client-supplied %r on tenant props "
+            "(server-owned cache-fold disclosure name, #17485)", _fold_name)
+        props.pop(_fold_key)
     # #2296 review: an `_emit_event`-owned name must never survive as a caller
     # prop. Python binds a `**props` key to a named parameter (or an explicit
     # keyword) AT THE CALL, so every door that splats caller props into
@@ -15383,9 +15397,11 @@ def _cache_fold_disclosing(fn):
             out = fn(*args, **kwargs)
             # Only the OUTERMOST write merges: a nested door's dict feeds its
             # parent (and a flat point reply must not carry transient keys).
-            disclosure = _cache_fold_disclosure_payload() if outer else {}
-            if disclosure and isinstance(out, dict):
-                return _merge_cache_fold_disclosure(out, disclosure)
+            # Merge even when there is no verdict: the helper also strips a
+            # tenant-supplied key from the server-owned disclosure namespace.
+            if outer and isinstance(out, dict):
+                return _merge_cache_fold_disclosure(
+                    out, _cache_fold_disclosure_payload())
             return out
         finally:
             _FOLD_WRITE_DEPTH.reset(token)
@@ -15422,25 +15438,20 @@ def _cache_fold_outer_write_scoped(fn):
     return _wrapped
 
 
-#: The keys `_cache_fold_disclosure_payload` emits; popped out of a point
-#: `node` so `node` stays shape-consistent with `_get_point` (#17485).
-_CACHE_FOLD_DISCLOSURE_KEYS = ("residency", "cache_fold_denied", "used_mb",
-                               "limit_mb", "cache_fold")
-
-
 def _merge_cache_fold_disclosure(out: dict, disclosure: dict) -> dict:
     """Merge the fold-skip *disclosure* into *out* — the VERDICT always wins.
 
-    The disclosure keys share the reply namespace with tenant properties on flat
-    point/alias replies (#17485). The disclosure is a statement about system
-    state, so it is never suppressed by a node property of the same name (a
-    tenant prop `cache_fold_denied=False` must not turn a denied write into a
-    `false` verdict). Container replies keep the tenant property on its nested
-    `node`, where the disclosure keys never land.
+    The disclosure namespace is SERVER-OWNED (#17485): a tenant copy of a
+    disclosure key on the reply's top level is stripped before the server
+    verdict (when one exists) is applied. That keeps a folded write from
+    masquerading as record-only on a flat reply (where the node IS the reply);
+    container replies keep tenant properties on their nested `node`, untouched.
     """
+    _drop = {id(k) for k in _keys_matching_names(out, _CACHE_FOLD_DISCLOSURE_KEYS)}
+    cleaned = {k: v for k, v in out.items() if id(k) not in _drop}
     if not disclosure:
-        return out
-    return {**out, **disclosure}
+        return cleaned
+    return {**cleaned, **disclosure}
 
 
 def _note_written(label: str, key: object) -> None:
@@ -33700,6 +33711,7 @@ class TortoiseSDK:
             maintenance=maintenance,
         )
 
+    @_cache_fold_denial_scoped
     @_cache_fold_disclosing
     def bulk_retract_knowledge(
         self,
@@ -50362,6 +50374,7 @@ class TortoiseSDK:
         return self._ingest(bundle, granularity, promotion_policy=promotion_policy)
 
     @_correlate_batch_ingest
+    @_cache_fold_denial_scoped
     @_cache_fold_disclosing
     def _ingest(self, bundle: dict, granularity: str = "bulk", *,
                promotion_policy: str = "gated") -> dict:
@@ -54321,6 +54334,7 @@ class TortoiseSDK:
             **_selection_echo,
         }
 
+    @_cache_fold_denial_scoped
     @_cache_fold_outer_write_scoped
     def record_decision(self, approver_id: str | None = None,
                         artifact_id: str | None = None,
@@ -85230,6 +85244,11 @@ class TortoiseSDK:
         advisory the return is the same node the alias returned before.
         """
         node = dict(result["node"])
+        # #17485: the flat reply is the node itself, so a tenant prop in the
+        # server-owned disclosure namespace must be stripped before the real
+        # verdict (if any) is copied from the container's server-owned keys.
+        for _fold_key in _keys_matching_names(node, _CACHE_FOLD_DISCLOSURE_KEYS):
+            node.pop(_fold_key, None)
         _adv = result.get("advisories")
         if _adv:
             node["advisories"] = _adv
@@ -89899,8 +89918,7 @@ class TortoiseSDK:
             result.update(self._provenance_advisory(result, props,
                                                     entity_type="document"))
             _doc_disclosure = _cache_fold_disclosure_payload()
-            if _doc_disclosure:
-                result = _merge_cache_fold_disclosure(result, _doc_disclosure)
+            result = _merge_cache_fold_disclosure(result, _doc_disclosure)
             return result
 
     def _resolve_source_url(self, url: str) -> str:
@@ -90182,6 +90200,12 @@ class TortoiseSDK:
                     f"minted by the server on the `updatedAt` clock and the "
                     f"transition facts are journal-only (#3644)."
                 )
+        for _fold_key in _keys_matching_names(props, _CACHE_FOLD_DISCLOSURE_KEYS):
+            _logger.warning(
+                "ignoring client-supplied %r on tenant props "
+                "(server-owned cache-fold disclosure name, #17485)",
+                _matching_name(_fold_key, _CACHE_FOLD_DISCLOSURE_KEYS))
+            props.pop(_fold_key)
         ev = {
             "url": url,
             "sourceKind": sourceKind,
