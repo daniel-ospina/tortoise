@@ -178,7 +178,7 @@ def test_hook_artifact_carries_the_version_marker():
     """The install contract is one marker, column-0, one per file, and ONE
     generation for the whole Cursor seam.
 
-    Mutation: delete ``# tortoise-hook-version: 13`` from the shipped hook — the
+    Mutation: delete the ``# tortoise-hook-version: <N>`` marker from the shipped hook — the
     install then has no generation to compare and this REDs; give the two
     script files different numbers — ``contract_version`` collapses to ``None``
     and the generation pin REDs."""

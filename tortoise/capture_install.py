@@ -299,11 +299,11 @@ CURSOR_SCRIPT_NAME = "tortoise-session-end.sh"
 CURSOR_EVENT = "sessionEnd"
 
 #: #2122: Cursor's shipped sessionStart INJECTION hook and the event it
-#: registers.  `sessionStart` is Cursor's ONE push seam — the per-turn
-#: `beforeSubmitPrompt` event has no injection field — and its output contract
-#: is `{"additional_context": <digest>}` (snake_case).  Declared beside the
-#: capture half so the two script/event pairs a Cursor install writes cannot
-#: drift apart (#3971).
+#: registers.  `sessionStart` (cold-context digest) and `postToolUse`
+#: (throttled mid-turn context, #8109) are the two Cursor events whose output
+#: contract carries `additional_context` (snake_case); `beforeSubmitPrompt`
+#: has no injection field.  Declared beside the capture half so the script/
+#: event pairs a Cursor install writes cannot drift apart (#3971).
 CURSOR_SESSION_START_SCRIPT_NAME = "tortoise-session-start.sh"
 CURSOR_SESSION_START_EVENT = "sessionStart"
 
