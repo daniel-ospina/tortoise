@@ -56,6 +56,8 @@ _SUP_SECRET = "".join(("sup3r", "secret"))
         "postgresql://db.example.com/db\x00?sslmode=require",
         "postgresql://db.example.com/db?sslmode=disable\x00&sslmode=require",
         "host=db.example.com \x00 host=localhost",
+        "host=localhost\u00a0,db.example.com dbname=db user=u",
+        "host=localhost\u3000,db.example.com dbname=db user=u",
         # libpq userinfo ends at the FIRST @; `?`/`#` are userinfo data
         "postgresql://localhost?@db.example.com:5432/postgres",
         "postgresql://localhost:5432#@db.example.com:5432/postgres",
@@ -124,6 +126,7 @@ def test_postgres_tls_gate_agrees_with_libpq_conninfo_parse(monkeypatch):
         "postgresql://db.example.com/db\x00?sslmode=require",
         "postgresql://db.example.com/db?sslmode=disable\x00&sslmode=require",
         "host=db.example.com \x00 host=localhost",
+        "host=localhost\u00a0,db.example.com dbname=db user=u",
     ]
     loopback = {"", "127.0.0.1", "localhost", "::1"}
     shapes += [

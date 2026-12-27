@@ -1332,28 +1332,29 @@ def _pq_conninfo_pairs(dsn: str) -> list[tuple[str, str]]:
     """Parse libpq's keyword/value conninfo grammar, preserving pair order."""
     params: list[tuple[str, str]] = []
     i, n = 0, len(dsn)
+    ws = _PG_ASCII_WHITESPACE
     while i < n:
-        while i < n and dsn[i].isspace():
+        while i < n and dsn[i] in ws:
             i += 1
         if i >= n:
             break
         word_start = i
-        while i < n and not dsn[i].isspace() and dsn[i] != "=":
+        while i < n and dsn[i] not in ws and dsn[i] != "=":
             i += 1
         word = dsn[word_start:i]
         j = i
-        while j < n and dsn[j].isspace():
+        while j < n and dsn[j] in ws:
             j += 1
         if not word:
             i += 1
-            while i < n and (dsn[i] == "\\" or not dsn[i].isspace()):
+            while i < n and (dsn[i] == "\\" or dsn[i] not in ws):
                 i += 2 if dsn[i] == "\\" else 1
             continue
         if j >= n or dsn[j] != "=":
             i = j
             continue
         j += 1
-        while j < n and dsn[j].isspace():
+        while j < n and dsn[j] in ws:
             j += 1
         chars: list[str] = []
         if j < n and dsn[j] == "'":
@@ -1370,7 +1371,7 @@ def _pq_conninfo_pairs(dsn: str) -> list[tuple[str, str]]:
                 chars.append(dsn[j])
                 j += 1
         else:
-            while j < n and (dsn[j] == "\\" or not dsn[j].isspace()):
+            while j < n and (dsn[j] == "\\" or dsn[j] not in ws):
                 if dsn[j] == "\\":
                     if j + 1 < n:
                         chars.append(dsn[j + 1])
