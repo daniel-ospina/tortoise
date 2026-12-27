@@ -2440,34 +2440,18 @@ GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET: frozenset[str] = frozenset({
 #: ⛔ BUDGETED, because this string is served ONCE PER ADVERTISING TOOL — the
 #: parameter schema is copied onto every non-excluded tool, so every character
 #: here costs `N_tools x len` in the payload a client sends (and, on the venue
-#: #10084 is about, in the payload that was being refused). The rationale for
-#: `graph` being a per-call argument rather than a connection binding is NOT
-#: operative instruction, so it lives once in `mcp_server._MCP_INSTRUCTIONS`
-#: (the server `instructions` field, sent once per session) instead of here.
-#: `tests/test_10084_graph_argument_omit_first.py` pins the ceiling so the
-#: rationale cannot drift back in one well-meaning paragraph at a time.
+#: #10084 is about, in the payload that was being refused). The rationale and
+#: the detailed `graph` rules live once in `mcp_server._MCP_INSTRUCTIONS` (the
+#: server `instructions` field, sent once per session) instead of here; what
+#: stays is the compact, self-sufficient guard that must reach the model even
+#: on a host that ignores or truncates `initialize.instructions` (#17513).
+#: `tests/test_10084_graph_argument_omit_first.py` pins the 180-character
+#: ceiling so the rules cannot drift back in one well-meaning paragraph at a
+#: time.
 GRAPH_ARGUMENT_DESCRIPTION = (
-    "Optional graph to act on: this parameter MAY be omitted. Omitting it is legal, "
-    "and for a workspace credential, omission targets the default graph (a graph-bound "
-    "credential's omission stays on its own graph, never on the default) — that is what "
-    "omission MEANS, not a form to prefer. "
-    "An explicit `graph=\"default\"` targets the same graph as omitting it (a "
-    "graph-bound credential is refused rather than re-pointed); a host may refuse a "
-    "write call that carries `graph` whatever its value (measured on the ChatGPT "
-    "venue), which is a fact about hosts, never permission to drop the argument. "
-    "If the graph you are acting on is NOT this workspace's default, SEND it — "
-    "including when a host has already refused an earlier call. Never drop `graph` to "
-    "get a write through: the write would land on the default graph instead of the one "
-    "asked for. If the refusal repeats with the graph you were asked for, stop and tell "
-    "the user which graph was refused — never retry with `graph` dropped. "
-    "Accepts, in order of preference: the graph's id, the namespace string "
-    "`tortoise_graph_overview(section=\"graphs\")` returns for it (e.g. "
-    "`org_<workspace>_<graph_id>` — listings report namespaces, not ids), "
-    "or its name when unique in this workspace. An unknown, "
-    "ambiguous, deleted or other-workspace graph is refused. Any graph OTHER "
-    "than `default` needs a HOSTED workspace connection: a stdio or self-host "
-    "server has no workspace graph set to resolve a name or id against, so it "
-    "refuses one rather than guessing a target."
+    "Optional `graph`: omit for default or credential-bound graph; pass "
+    "id/namespace/unique name for another hosted graph. Never drop a "
+    "non-default graph if a host refuses."
 )
 
 

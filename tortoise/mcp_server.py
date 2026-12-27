@@ -184,15 +184,36 @@ _MCP_INSTRUCTIONS = (
     "not transient task chatter. Cite what you act on, and prefer the "
     "structured pointKinds over free text. If a search/query returns "
     "nothing relevant, say so plainly instead of fabricating recollection. "
-    # #10084: the RATIONALE for the write tools' optional `graph` parameter
-    # lives HERE, once per session, and not in `GRAPH_ARGUMENT_DESCRIPTION` —
-    # that string is copied onto every advertising tool's schema, so a
-    # paragraph there is paid N_tools times in every client payload (the
-    # schema is what a venue refuses, #10084). What stays there is what the
-    # model must know IN ORDER TO BUILD the call.
+    # #10084 / #17513: the RATIONALE and the detailed `graph` rules live HERE,
+    # once per session, and not in `GRAPH_ARGUMENT_DESCRIPTION` — that string is
+    # copied onto every advertising tool's schema, so a paragraph there is paid
+    # N_tools times in every client payload (the schema is what a venue refuses,
+    # #10084). What stays on the parameter is the compact guard a caller needs
+    # even on a host that ignores or truncates `initialize.instructions`.
     "Write tools take an optional `graph` argument. It is optional because a "
     "graph is working context, not an identity, so the target is stated per "
-    "call rather than bound into the connection (#9340)."
+    "call rather than bound into the connection (#9340). "
+    "Optional graph to act on: this parameter MAY be omitted. Omitting it is legal, "
+    "and for a workspace credential, omission targets the default graph (a graph-bound "
+    "credential's omission stays on its own graph, never on the default) — that is what "
+    "omission MEANS, not a form to prefer. "
+    "An explicit `graph=\"default\"` targets the same graph as omitting it (a "
+    "graph-bound credential is refused rather than re-pointed); a host may refuse a "
+    "write call that carries `graph` whatever its value (measured on the ChatGPT "
+    "venue), which is a fact about hosts, never permission to drop the argument. "
+    "If the graph you are acting on is NOT this workspace's default, SEND it — "
+    "including when a host has already refused an earlier call. Never drop `graph` to "
+    "get a write through: the write would land on the default graph instead of the one "
+    "asked for. If the refusal repeats with the graph you were asked for, stop and tell "
+    "the user which graph was refused — never retry with `graph` dropped. "
+    "Accepts, in order of preference: the graph's id, the namespace string "
+    "`tortoise_graph_overview(section=\"graphs\")` returns for it (e.g. "
+    "`org_<workspace>_<graph_id>` — listings report namespaces, not ids), "
+    "or its name when unique in this workspace. An unknown, "
+    "ambiguous, deleted or other-workspace graph is refused. Any graph OTHER "
+    "than `default` needs a HOSTED workspace connection: a stdio or self-host "
+    "server has no workspace graph set to resolve a name or id against, so it "
+    "refuses one rather than guessing a target."
 )
 
 mcp = FastMCP("tortoise", instructions=_MCP_INSTRUCTIONS)

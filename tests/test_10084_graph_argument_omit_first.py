@@ -42,6 +42,7 @@ too, the re-brief would buy nothing.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 
 import pytest
@@ -56,6 +57,12 @@ def _advertised() -> dict[str, dict]:
 
 def _props(name: str) -> dict:
     return (_advertised()[name].get("properties") or {})
+
+
+def _graph_rules() -> str:
+    """The moved `graph` rules — served once in `initialize.instructions` (#17513)."""
+    text = mcp_server._MCP_INSTRUCTIONS
+    return text[text.index("Optional graph to act on:"):text.index("Accepts")]
 
 
 # ── what the model is told to send ─────────────────────────────────────────
@@ -74,7 +81,7 @@ def test_the_description_states_the_parameter_is_optional_not_a_drop_tactic():
     natural way to soften a rule is to append a hedge INSIDE an existing one (“…;
     when in doubt, leave it out”), which neither reds. So all three are pinned:
     sentence count, the fact-bearing sentences, and any drop-the-argument hedge."""
-    head = GRAPH_ARGUMENT_DESCRIPTION.split("Accepts")[0]
+    head = _graph_rules()
     sentences = [s for s in re.split(r"(?<=\.)\s+", head.strip()) if s]
     assert len(sentences) == 6, sentences
     assert sentences[0] == "Optional graph to act on: this parameter MAY be omitted.", sentences[0]
@@ -111,18 +118,67 @@ def test_the_description_stays_within_its_measured_budget():
     it is paid on the venue #10084 is about (a client-side refusal of the JSON
     tool schema / call payload).
 
-    The budget is the measured 1484-character text plus headroom for one more
-    operative rule; anything larger needs a deliberate edit here, with its
+    The budget is 180 characters (#17513): the parameter is copied onto every
+    advertising tool, while the detailed rules and rationale live once in
+    `_MCP_INSTRUCTIONS`. Anything larger needs a deliberate edit here, with its
     delta stated, rather than one more explanatory paragraph."""
-    assert len(GRAPH_ARGUMENT_DESCRIPTION) <= 1500, (
-        f"{len(GRAPH_ARGUMENT_DESCRIPTION)} chars exceeds the 1500 budget — keep "
-        "operative rules here and put rationale in `_MCP_INSTRUCTIONS`")
+    assert len(GRAPH_ARGUMENT_DESCRIPTION) <= 180, (
+        f"{len(GRAPH_ARGUMENT_DESCRIPTION)} chars exceeds the 180 budget — move "
+        "explanatory rules into `_MCP_INSTRUCTIONS`")
+    assert "org_<workspace>_<graph_id>" not in GRAPH_ARGUMENT_DESCRIPTION
+    assert "Optional graph to act on:" not in GRAPH_ARGUMENT_DESCRIPTION
+
+
+def test_the_compact_description_is_self_sufficient_on_hosts_that_ignore_instructions():
+    """ChatGPT/Claude.ai/Claude Desktop have been measured to ignore or
+    discard `initialize.instructions`, so the per-tool string must still carry
+    the operational guard by itself (#17513)."""
+    compact = GRAPH_ARGUMENT_DESCRIPTION
+    assert "Optional" in compact and "omit" in compact
+    assert "default" in compact and "credential-bound" in compact
+    assert "id/namespace/unique name" in compact
+    assert "another hosted graph" in compact
+    assert "Never drop a non-default graph if a host refuses" in compact
+    for hedge in ("leave it out", "when in doubt", "drop it", "don't send",
+                  "do not send", "omit it", "should omit", "must omit"):
+        assert hedge not in compact.lower(), (hedge, compact)
+
+
+def test_the_total_tools_list_schema_payload_stays_small():
+    """Total `tools/list` payload regression pin (#17513).
+
+    Measured before this change at the same serialization: 83,876 bytes
+    (~20,969 tokens at 4 chars/token), of which 40,446 bytes were the
+    1,492-char `graph` description copied onto 27 advertising tools.
+    Measured after moving the rules into `_MCP_INSTRUCTIONS`: 47,993 bytes
+    (~11,998 tokens), with 4,563 bytes of per-tool `graph` descriptions.
+    The ceiling leaves room for normal tool growth but reds if the essay
+    drifts back onto every parameter schema."""
+    tools = asyncio.run(mcp_server.mcp.list_tools())
+    serialized = [
+        t.to_mcp_tool().model_dump(mode="json", by_alias=True, exclude_none=True)
+        for t in tools
+    ]
+    payload = json.dumps(serialized, separators=(",", ":"), ensure_ascii=False)
+    assert len(payload) <= 55_000, (
+        f"tools/list payload grew to {len(payload)} bytes (ceiling 55,000); the "
+        "per-tool `graph` description must stay compact")
+    assert (len(payload) + 3) // 4 <= 14_000, (
+        f"tools/list payload is ~{(len(payload) + 3) // 4} tokens (ceiling 14,000)")
+    advertised = _advertised()
+    graph_bytes = sum(
+        len(json.dumps(props["graph"]["description"], ensure_ascii=False))
+        for name, props in advertised.items()
+        if name not in GRAPH_ARGUMENT_EXCLUDED and "graph" in props
+    )
+    assert graph_bytes <= 5_000, (
+        f"the copied `graph` descriptions total {graph_bytes} bytes (ceiling 5,000)")
 
 
 def test_the_description_sends_a_graph_that_is_not_the_default():
     """The rule is TARGET-based, not ask-based: a target established by a system
     prompt or an earlier turn still has to be sent."""
-    head = GRAPH_ARGUMENT_DESCRIPTION.split("Accepts")[0]
+    head = _graph_rules()
     assert "NOT this workspace's default, SEND it" in head, head
 
 
@@ -130,7 +186,7 @@ def test_the_description_forbids_dropping_the_argument_to_get_a_write_through():
     """The anti-bypass clause. Without it the text TEACHES that a host refuses a
     routing argument, and the obvious retry after a block — drop `graph` — lands
     the write on the DEFAULT graph: #9340's silent-wrong-graph failure class."""
-    head = GRAPH_ARGUMENT_DESCRIPTION.split("Accepts")[0]
+    head = _graph_rules()
     assert "Never drop `graph`" in head, head
     assert "including when a host has already refused an earlier call" in head, head
 
@@ -139,7 +195,7 @@ def test_the_description_does_not_claim_a_non_redundant_argument_is_safe():
     """The measured block was value-independent (a NON-EXISTENT graph id was
     refused the same way as the no-op), so a qualifier like "redundant" would
     read as permission for a routing argument the host refuses anyway."""
-    head = GRAPH_ARGUMENT_DESCRIPTION.split("Accepts")[0]
+    head = _graph_rules()
     assert "redundant routing argument" not in head, head
     assert "whatever its value" in head, head
 
@@ -150,7 +206,7 @@ def test_the_host_observation_names_its_object_and_is_not_a_blanket_rule():
     bypass the anti-bypass sentence forbids. The claim is an observation about a
     WRITE carrying `graph`, so it must name the object and stay value-independent
     (#10084 review P2; the issue itself records the trigger as NOT established)."""
-    head = GRAPH_ARGUMENT_DESCRIPTION.split("Accepts")[0]
+    head = _graph_rules()
     assert "a host may refuse a write call that carries `graph` whatever its value" in head, head
     assert "carries a routing argument at all" not in head, head
     # and it is an OBSERVATION, never an instruction to drop the argument
@@ -163,7 +219,7 @@ def test_the_anti_bypass_clause_has_a_stop_condition():
     UNBOUNDED one is not: without a terminal action a model facing a host that
     keeps refusing has no exit except the one the clause forbids — dropping the
     argument, which writes to the default graph instead (#10084 review P3)."""
-    head = GRAPH_ARGUMENT_DESCRIPTION.split("Accepts")[0]
+    head = _graph_rules()
     assert "If the refusal repeats with the graph you were asked for" in head, head
     assert "never retry with `graph` dropped" in head, head
 
@@ -175,7 +231,7 @@ def test_the_omit_rule_is_qualified_for_a_graph_bound_credential():
     targets the default" tells a bound key's caller to omit its way into the
     WRONG graph — and the qualification is what the sibling `graph="default"`
     sentence already carries (#10084 review P3)."""
-    head = GRAPH_ARGUMENT_DESCRIPTION.split("Accepts")[0]
+    head = _graph_rules()
     assert "for a workspace credential, omission targets the default" in head, head
     assert "graph-bound credential's omission stays on its own graph" in head, head
 
@@ -185,7 +241,7 @@ def test_the_no_op_equivalence_is_qualified_for_a_graph_bound_credential():
     credential: `mcp_auth.plan_graph_target` refuses it rather than re-pointing
     (pinned by `test_9340_graph_tool_argument.py::
     test_a_bound_credential_cannot_ask_for_the_default_graph`)."""
-    head = GRAPH_ARGUMENT_DESCRIPTION.split("Accepts")[0]
+    head = _graph_rules()
     no_op_sentence = head[head.index('graph="default"') :]
     assert "graph-bound credential is refused rather than" in no_op_sentence, no_op_sentence
     assert "do not send the redundant" not in no_op_sentence, no_op_sentence
@@ -194,9 +250,13 @@ def test_the_no_op_equivalence_is_qualified_for_a_graph_bound_credential():
 def test_the_description_still_carries_the_forms_that_are_accepted():
     """Optional is not omit-first: the accepted forms and the transport limits
     #9340 pins must survive the re-wording."""
-    assert "org_<workspace>_<graph_id>" in GRAPH_ARGUMENT_DESCRIPTION
-    assert "HOSTED" in GRAPH_ARGUMENT_DESCRIPTION
-    assert "namespace" in GRAPH_ARGUMENT_DESCRIPTION
+    rules = mcp_server._MCP_INSTRUCTIONS
+    assert "org_<workspace>_<graph_id>" in rules
+    assert "HOSTED" in rules
+    assert "namespace" in rules
+    compact = GRAPH_ARGUMENT_DESCRIPTION.lower()
+    assert "namespace" in compact and "unique name" in compact
+    assert "hosted" in compact
 
 
 # ── what the surface ACCEPTS is unchanged (no surface change) ──────────────
