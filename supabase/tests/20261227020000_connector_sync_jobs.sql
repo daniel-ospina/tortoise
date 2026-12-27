@@ -697,9 +697,50 @@ BEGIN
     '2639: expired lease requeued beside queued follow-up and reclaimed');
 END $$;
 
+-- ── 12. Cursor tombstone fence with raw coordinate ─────────────────────────
+DO $$
+DECLARE
+  r JSONB;
+  j JSONB;
+  v_conn UUID := 'dd000000-0000-0000-0000-000000000001'::uuid;
+  v_job UUID;
+  v_token UUID;
+BEGIN
+  INSERT INTO public.organizations (id, name, graph_name)
+  VALUES ('org-d-2639', 'Queue Org D', 'org_d_2639')
+  ON CONFLICT (id) DO NOTHING;
+  INSERT INTO public.connectors (id, org_id, source_type, config, graph_id, config_generation)
+  VALUES (v_conn, 'org-d-2639', 'cursor_fence_test', '{}'::jsonb,
+          'graph-d-2639', 1)
+  ON CONFLICT (id) DO NOTHING;
+  INSERT INTO public.connector_erasure_tombstones
+    (org_id, connector_id, logical_source_key, external_coordinate, erased_at)
+  VALUES ('org-d-2639', v_conn, 'cursor_fence_test:' || v_conn::text,
+          'acct:item:2', '2026-01-06T00:00:00Z'::timestamptz)
+  ON CONFLICT DO NOTHING;
+  r := public.enqueue_connector_sync_job(
+    'org-d-2639', v_conn, 'manual', NULL, 5, '2026-01-06T00:00:00Z'::timestamptz);
+  v_job := (r->>'job_id')::uuid;
+  r := public.claim_connector_sync_job(
+    'worker-d', 60, '2026-01-06T00:00:01Z'::timestamptz, 1,
+    ARRAY['cursor_fence_test']);
+  v_token := ((r->'job')->>'lock_token')::uuid;
+  r := public.complete_connector_sync_job(
+    'org-d-2639', v_conn, v_job, v_token,
+    '{"page":1,"last":"acct:item:2"}'::jsonb, '{"ok":true}'::jsonb,
+    '2026-01-06T00:00:02Z'::timestamptz);
+  PERFORM tests.assert((r->>'completed')::boolean = false,
+    '2639: cursor with erased coordinate refused');
+  PERFORM tests.assert((r->>'reason') = 'erased_cursor_tombstoned',
+    '2639: cursor fence reasons erased_cursor_tombstoned');
+  PERFORM tests.assert(
+    (SELECT sync_cursor FROM public.connectors WHERE id = v_conn) IS NULL,
+    '2639: refused cursor did not advance connector');
+END $$;
+
 -- ── Cleanup ─────────────────────────────────────────────────────────────────
 DELETE FROM public.connector_sync_jobs
- WHERE org_id IN ('org-a-2639', 'org-b-2639', 'org-c-2639');
+ WHERE org_id IN ('org-a-2639', 'org-b-2639', 'org-c-2639', 'org-d-2639');
 DELETE FROM public.connectors
  WHERE id IN (
    'aa000000-0000-0000-0000-000000000001'::uuid,
@@ -707,7 +748,8 @@ DELETE FROM public.connectors
    'aa000000-0000-0000-0000-000000000003'::uuid,
    'aa000000-0000-0000-0000-000000000004'::uuid,
    'bb000000-0000-0000-0000-000000000001'::uuid,
-   'cc000000-0000-0000-0000-000000000001'::uuid
+   'cc000000-0000-0000-0000-000000000001'::uuid,
+   'dd000000-0000-0000-0000-000000000001'::uuid
  );
 DELETE FROM public.organizations
- WHERE id IN ('org-a-2639', 'org-b-2639', 'org-c-2639');
+ WHERE id IN ('org-a-2639', 'org-b-2639', 'org-c-2639', 'org-d-2639');

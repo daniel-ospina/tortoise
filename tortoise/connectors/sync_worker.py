@@ -752,6 +752,9 @@ class ConnectorSyncWorker:
             if next_cursor == {}:
                 # An empty default checkpoint must never wipe a committed cursor.
                 next_cursor = None
+            if next_cursor is not None and self._cursor_hits_tombstone(
+                    job=job, connector=connector, cursor=next_cursor):
+                raise SyncPermanentError("erased_cursor_tombstoned")
             # Re-check the fence before admitting so a rotation observed after
             # the poll does not reach the write door at all. (The residual race
             # between this check and the graph write is stated in the module
@@ -1013,6 +1016,34 @@ class ConnectorSyncWorker:
         if self.sdk is None:
             raise SyncPermanentError("no_admission_door_configured")
         return self.sdk
+
+    def _cursor_hits_tombstone(
+        self,
+        *,
+        job: SyncJob,
+        connector: Mapping[str, Any],
+        cursor: Mapping[str, Any],
+    ) -> bool:
+        from tortoise.connectors.analytic_base import (
+            _contains_any,
+            _erase_tokens,
+        )
+
+        try:
+            rows = sc.erasure_tombstones_for_connector(
+                self.cp,
+                org_id=job.org_id,
+                connector_id=job.connector_id,
+                logical_source_key=_canonical_logical_source_key(connector),
+            )
+        except Exception as exc:
+            raise SyncRetryableError(
+                f"cursor_tombstone_check_failed: {type(exc).__name__}") from exc
+        for row in rows:
+            coord = str(row.get("external_coordinate") or "")
+            if coord and _contains_any(cursor, _erase_tokens(coord, ())):
+                return True
+        return False
 
     def _coordinate_admitted(
         self,

@@ -589,12 +589,57 @@ DECLARE
     v_job public.connector_sync_jobs%ROWTYPE;
     v_conn public.connectors%ROWTYPE;
     v_cursor_advanced BOOLEAN := false;
+    v_logical_key TEXT;
+    v_cursor_text TEXT;
 BEGIN
     IF p_new_cursor IS NOT NULL AND jsonb_typeof(p_new_cursor) <> 'object' THEN
         RETURN jsonb_build_object(
             'completed', false,
             'cursor_advanced', false,
             'reason', 'invalid_cursor_shape'
+        );
+    END IF;
+    SELECT * INTO v_conn
+      FROM public.connectors
+     WHERE id = p_connector_id
+       AND org_id = p_org_id;
+    IF FOUND THEN
+        v_logical_key := COALESCE(
+            NULLIF(btrim(v_conn.logical_source_key), ''),
+            v_conn.source_type || ':' || v_conn.id::text);
+    END IF;
+    v_cursor_text := p_new_cursor::text;
+    IF p_new_cursor IS NOT NULL AND v_cursor_text IS NOT NULL
+       AND v_cursor_text <> '' AND EXISTS (
+        SELECT 1
+          FROM public.connector_erasure_tombstones t
+         WHERE t.org_id = p_org_id
+           AND (
+               t.connector_id = p_connector_id
+               OR (v_logical_key IS NOT NULL
+                   AND t.logical_source_key = v_logical_key)
+           )
+           AND t.external_coordinate <> ''
+           AND (
+               v_cursor_text LIKE '%' || t.external_coordinate || '%'
+               OR (
+                   position(':' in t.external_coordinate) > 0
+                   AND length(reverse(split_part(reverse(t.external_coordinate), ':', 1))) >= 4
+                   AND v_cursor_text ~ (
+                       '(^|[^A-Za-z0-9_])'
+                       || regexp_replace(
+                           reverse(split_part(reverse(t.external_coordinate), ':', 1)),
+                           '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g'
+                       )
+                       || '($|[^A-Za-z0-9_])'
+                   )
+               )
+           )
+    ) THEN
+        RETURN jsonb_build_object(
+            'completed', false,
+            'cursor_advanced', false,
+            'reason', 'erased_cursor_tombstoned'
         );
     END IF;
 

@@ -1695,6 +1695,27 @@ def test_run_forever_survives_transient_control_plane_errors() -> None:
     assert iterations == 2
 
 
+def test_cursor_embedding_erased_coordinate_dead_letters_without_advance() -> None:
+    cp = _cp()
+    canonical = f"synthetic_feed:{CONN_A}"
+    cp.tables.setdefault("connector_erasure_tombstones", []).append({
+        "id": "tomb-cursor", "org_id": ORG_A, "connector_id": CONN_A,
+        "logical_source_key": canonical, "external_coordinate": "acct:item:2",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    })
+    adapter = _StaticAdapter(
+        items=[_item("coord-1")], cursor={"page": 1, "last": "acct:item:2"})
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "dead_letter"
+    assert "erased_cursor_tombstoned" in (outcome.error or "")
+    assert _connector(cp, CONN_A)["sync_cursor"] is None
+
+
 def test_build_admission_bundle_hashes_coordinate_source_url() -> None:
     job = SyncJob(
         job_id="j1", org_id=ORG_A, connector_id=CONN_A, trigger="manual",
@@ -2029,7 +2050,15 @@ class _PGliteCP:
         if where:
             sql += " WHERE " + " AND ".join(where)
         if order:
-            sql += f" ORDER BY {order}"
+            parts = []
+            for part in str(order).split(","):
+                piece = part.strip()
+                if "." in piece:
+                    col, direction = piece.rsplit(".", 1)
+                    if direction.lower() in ("asc", "desc"):
+                        piece = f"{col} {direction.upper()}"
+                parts.append(piece)
+            sql += " ORDER BY " + ", ".join(parts)
         if limit is not None:
             sql += f" LIMIT {int(limit)}"
         rows = self.pg.query(sql, params)
