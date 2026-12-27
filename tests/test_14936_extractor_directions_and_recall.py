@@ -422,11 +422,22 @@ def test_rule1_keeps_separate_periods_neutral_but_dated_records_contradict():
         assert "fy2024 vs fy2025 revenue" in low and "q1 vs q2 churn" in low
         assert "dated editions of the same standing record" in low
         assert "contradiction" in low
+    for replacement in (llm_choice._SYSTEM_NLI_FAST.lower(),
+                        s2_decision_seam._NLI_CRITERIA["replacement"].lower()):
+        assert "dated editions" in replacement
+        assert "distinct impersonal records" in replacement
+        assert "never" in replacement
+    assert "same-source rule does not apply to differently dated editions" in (
+        llm_choice._SYSTEM_NLI_CONFIRM_REASONED.lower())
+    assert "differently dated editions of the same standing record are distinct" in (
+        s2_decision_seam._NLI_CRITERIA["neutral"].lower())
     cases = [
         ("The 2024 lease says the licence limit is 20.",
          "The 2026 lease says the licence limit is 25."),
         ("The 2024 lease says the office is in Lisbon.",
          "The 2026 lease now says the office is in Porto."),
+        ("The 2026 lease now says the office is in Porto.",
+         "The 2024 lease says the office is in Lisbon."),
     ]
     for statement_a, statement_b in cases:
         model = _TwoStepNliModel([
