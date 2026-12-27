@@ -608,10 +608,15 @@ def build_evidence_clusters(
     Structural keys (union-find — transitive, deterministic, NO learned
     weights): same S0a identity; same ``origin_event_id``; same
     ``origin_source_url`` (and a copy's origin URL equals the origin source's
-    own URL); same normalized email Message-ID (own, In-Reply-To, or
-    References); a shared exact verbatim span hash (#2684); a graph
-    ``references``/``wasDerivedFrom`` link. A source with no identity receives
-    a unique per-row key so unknown-identity sources stay distinct.
+    own URL); the same email Message-ID (a forwarded copy preserving the
+    original Message-ID); a shared exact verbatim span hash (#2684); a graph
+    ``references``/``wasDerivedFrom`` link. Email ``In-Reply-To`` and
+    ``References`` headers are retained as provenance/direction metadata but
+    do NOT assert copy identity by themselves: two independent replies to (or
+    referencing) one root are separate testimony (§6.1) — they collapse only
+    when an explicit copy signal (same Message-ID, span hash, origin, or
+    Source→Source edge) joins them. A source with no identity receives a unique
+    per-row key so unknown-identity sources stay distinct.
 
     Each returned cluster keeps the STRONGEST member (strongest tier, highest
     factor, newest effective clock) and preserves EVERY member citation in
@@ -672,24 +677,16 @@ def build_evidence_clusters(
         origin_evt = rec.get("origin_event_id")
         if origin_evt is not None and str(origin_evt).strip():
             register(("origin_event", str(origin_evt).strip()), i, "origin_event_id")
-        mids: list[str] = []
         own_mid = _normalize_message_id(rec.get("message_id"))
         if own_mid:
-            mids.append(own_mid)
-        reply = _normalize_message_id(rec.get("in_reply_to"))
-        if reply:
-            mids.append(reply)
-        for mid in _email_reference_list(rec.get("email_references")):
-            if mid not in mids:
-                mids.append(mid)
-        for mid in mids:
-            register(("message_id", mid), i, "email_message_id")
+            register(("message_id", own_mid), i, "email_message_id")
         span_hashes = rec.get("span_hashes") or ()
         if isinstance(span_hashes, str):
             span_hashes = [span_hashes]
         for h in span_hashes:
             if h:
                 register(("span_hash", str(h)), i, "verbatim_span_hash")
+
 
     for link in links:
         if isinstance(link, (tuple, list)):

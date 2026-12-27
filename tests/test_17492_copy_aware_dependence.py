@@ -87,9 +87,7 @@ class TestPureClusterModel:
              {"origin_event_id": "evt-1"}),
             ("origin_source_url", {"origin_source_url": "https://origin.example/doc"},
              {"origin_source_url": "https://origin.example/doc"}),
-            ("message_reply", {"message_id": "<m1@x>"}, {"in_reply_to": "<m1@x>"}),
-            ("message_refs", {"message_id": "<m1@x>"},
-             {"email_references": ["<m1@x>", "<m0@x>"]}),
+            ("message_same_id", {"message_id": "<m1@x>"}, {"message_id": "<m1@x>"}),
             ("span_hash", {"span_hashes": ["abc123"]}, {"span_hashes": ["abc123"]}),
         ]
         for name, a_kw, b_kw in cases:
@@ -101,6 +99,27 @@ class TestPureClusterModel:
             # The two copies must be in ONE cluster.
             assert len(clusters) == 1, f"{name}: expected one cluster, got {clusters}"
             assert clusters[0]["members"] == ["https://a.example", "https://b.example"]
+
+    def test_thread_lineage_is_not_copy_identity(self):
+        """§6.1: two independent replies that reference one root stay separate."""
+        records = [
+            self._rec("https://root.example", message_id="<root@x>",
+                      text="root body"),
+            self._rec("https://reply1.example", message_id="<r1@x>",
+                      in_reply_to="<root@x>", email_references=["<root@x>"],
+                      text="reply one body"),
+            self._rec("https://reply2.example", message_id="<r2@x>",
+                      in_reply_to="<root@x>", email_references=["<root@x>"],
+                      text="reply two body"),
+        ]
+        clusters = build_evidence_clusters(records)
+        assert len(clusters) == 3
+        # Only an explicit copy signal (same Message-ID) collapses.
+        records[1]["message_id"] = "<root@x>"
+        clusters = build_evidence_clusters(records)
+        assert len(clusters) == 2
+        linked = next(c for c in clusters if len(c["members"]) == 2)
+        assert linked["members"] == ["https://reply1.example", "https://root.example"]
 
     def test_graph_links_and_independent_sources(self):
         records = [
@@ -212,7 +231,8 @@ class TestEchoChamberGuard:
                 originSourceUrl="https://meet.example/transcript")
         _source(sdk, "https://notion.example/summary", tier="T2")
         _source(sdk, "https://mail.example/forward", tier="T2",
-                messageId="<fwd-1@mail>", inReplyTo="<meet-1@mail>")
+                messageId="<meet-1@mail>",
+                originSourceUrl="https://meet.example/transcript")
         sdk._get_proj().g.query(
             "MATCH (a:Source {url:$a}), (b:Source {url:$b}) "
             "CREATE (a)-[:wasDerivedFrom]->(b)",
@@ -258,9 +278,15 @@ class TestEchoChamberGuard:
         evidence = sdk._provenance(p)["evidence_sources"]
         assert evidence["effective_independent_count"] == 1
         assert len(evidence["citations"]) == 5
-        copied = [c for c in evidence["citations"] if c["structural_link"]]
-        assert copied and all("copied/derived from" in c["structural_link"]
-                              for c in copied)
+        by_url = {c["url"]: c for c in evidence["citations"]}
+        for leaf in ("https://slack.example/recap", "https://notion.example/summary",
+                     "https://mail.example/forward"):
+            assert by_url[leaf]["structural_link"] == (
+                "copied/derived from https://meet.example/transcript")
+        # The origin is never labelled a copy; symmetric links are neutral.
+        assert by_url["https://meet.example/transcript"]["structural_link"] is None
+        assert by_url["https://crm.example/note"]["structural_link"].startswith(
+            "same evidence cluster as")
 
     def test_two_independent_witnesses_corroborate_normally(self, sdk):
         _source(sdk, "https://transcript.example", "meeting_transcript",
@@ -336,19 +362,31 @@ class TestEchoChamberGuard:
 
     def test_email_message_id_chain_links_copies(self, sdk):
         _source(sdk, "https://m1.example", tier="T2", messageId="<orig@mail>")
+        # In-Reply-To alone is thread lineage, not copy identity.
         _source(sdk, "https://m2.example", tier="T2", inReplyTo="<orig@mail>")
-        _source(sdk, "https://m3.example", tier="T2",
-                emailReferences=["<orig@mail>", "<root@mail>"])
+        # Forwarded copy preserving the original Message-ID IS a copy.
+        _source(sdk, "https://m3.example", tier="T2", messageId="<orig@mail>")
+        # A different message that only references the root is independent.
+        _source(sdk, "https://m4.example", tier="T2", messageId="<reply@mail>",
+                emailReferences=["<orig@mail>"])
         p = sdk._create_point(
             "statement", "Email chain claim", status="live",
             extractedFrom="https://m1.example")["id"]
-        for u in ("https://m2.example", "https://m3.example"):
+        for u in ("https://m2.example", "https://m3.example", "https://m4.example"):
             sdk._get_proj()._link_source(p, u)
         _inherit(sdk)
-        assert _alpha(sdk, p) == pytest.approx(TIER_PRIORS["T2"][0])
+        # {m1, m3} = ONE cluster; m2 and m4 are separate -> three T2 clusters.
+        expected = aggregate_prior(
+            [("T2", FRESH, None, 1.0)] * 3, recency_decay=1.0)
+        assert _alpha(sdk, p) == pytest.approx(expected[0])
         evidence = sdk._provenance(p)["evidence_sources"]
-        assert evidence["effective_independent_count"] == 1
-        assert evidence["clusters"][0]["link_reasons"] == ["email_message_id"]
+        assert evidence["effective_independent_count"] == 3
+        by_url = {c["url"]: c for c in evidence["citations"]}
+        assert by_url["https://m1.example"]["cluster"] == by_url["https://m3.example"]["cluster"]
+        assert by_url["https://m2.example"]["cluster"] != by_url["https://m1.example"]["cluster"]
+        assert by_url["https://m4.example"]["cluster"] != by_url["https://m1.example"]["cluster"]
+        reasons = {r for cl in evidence["clusters"] for r in cl["link_reasons"]}
+        assert "email_message_id" in reasons
 
 
 class TestDerivativeDisclosure:
@@ -465,3 +503,71 @@ class TestOperationalSourceReliability:
 
         # The prior still never folds the dissent in.
         assert _alpha(sdk, a) == pytest.approx(TIER_PRIORS["T3"][0])
+
+
+
+class TestReviewRegressions:
+    def test_neutral_origin_bridges_tiered_copies(self, sdk):
+        """Review P1: structural connectivity passes through a neutral origin."""
+        _source(sdk, "https://origin-neutral.example", tier=None)
+        _source(sdk, "https://copy1.example", tier="T4")
+        _source(sdk, "https://copy2.example", tier="T4")
+        p = sdk._create_point(
+            "statement", "Bridged claim", status="live",
+            extractedFrom="https://origin-neutral.example")["id"]
+        sdk._get_proj().g.query(
+            "MATCH (o:Source {url:$o}), (c1:Source {url:$c1}), (c2:Source {url:$c2}) "
+            "CREATE (c1)-[:wasDerivedFrom]->(o) CREATE (c2)-[:wasDerivedFrom]->(o)",
+            params={"o": "https://origin-neutral.example",
+                    "c1": "https://copy1.example",
+                    "c2": "https://copy2.example"},
+        )
+        sdk._get_proj()._link_source(p, "https://copy1.example")
+        sdk._get_proj()._link_source(p, "https://copy2.example")
+        _inherit(sdk)
+        assert _alpha(sdk, p) == pytest.approx(TIER_PRIORS["T4"][0])
+        evidence = sdk._provenance(p)["evidence_sources"]
+        assert evidence["effective_independent_count"] == 1
+
+    def test_effective_count_excludes_neutral_citation(self, sdk):
+        _source(sdk, "https://tiered.example", tier="T2")
+        _source(sdk, "https://neutral.example", tier=None)
+        p = sdk._create_point(
+            "statement", "Tiered plus neutral", status="live",
+            extractedFrom="https://tiered.example")["id"]
+        sdk._get_proj()._link_source(p, "https://neutral.example")
+        _inherit(sdk)
+        evidence = sdk._provenance(p)["evidence_sources"]
+        assert evidence["effective_independent_count"] == 1
+        assert len(evidence["citations"]) == 2
+
+    def test_derivative_text_prefers_claim_quote_over_source_summary(self, sdk):
+        _source(sdk, "https://s1.example", tier="T2", speaker="Alice",
+                date=FRESH, summary="Alice status update")
+        _source(sdk, "https://s2.example", tier="T2", speaker="Alice",
+                date=LATER, summary="Alice status update")
+        p = sdk._create_point(
+            "statement", "we approved two million for q3", status="live",
+            extractedFrom="https://s1.example",
+            quote="we approved two million for q3",
+        )["id"]
+        sdk._get_proj()._link_source(p, "https://s2.example")
+        _inherit(sdk)
+        evidence = sdk._provenance(p)["evidence_sources"]
+        assert evidence["derivative_disclosures"], (
+            "the claim quote (not the generic source summary) must drive overlap")
+
+    def test_visibility_scoped_source_reliability_omits_copy_extras(self, sdk):
+        from tortoise.ep_visibility import ep_visibility_scope
+
+        _source(sdk, "https://visible.example", tier="T2")
+        _source(sdk, "https://hidden.example", tier="T2")
+        p = sdk._create_point(
+            "statement", "Visible claim", status="live",
+            extractedFrom="https://visible.example")["id"]
+        sdk._get_proj()._link_source(p, "https://hidden.example")
+        with ep_visibility_scope({"https://visible.example"}):
+            rel = sdk._get_source_reliability("https://visible.example")
+        assert "source_dissent" not in rel
+        assert "derivative_disclosure" not in rel
+        assert "hidden.example" not in repr(rel)

@@ -60967,14 +60967,19 @@ class TortoiseSDK:
             # `agentSession` is already registered NEUTRAL in
             # `SOURCE_KIND_DEFAULTS`; this makes the explicit-tier case agree
             # with it instead of silently overriding the ruling.
-            if skind == "agentSession" or ctier == "agentSession":
+            is_session_kind = skind == "agentSession" or ctier == "agentSession"
+            if is_session_kind:
                 session_sources.append((pid, url))
-                continue
-            tier = resolve_tier(
-                ctier, skind, concept_cache=_skos_cc, kind_concept_id=skcid,
-            )
-            if tier is None:
-                continue  # neutral source — no inheritance contribution
+                tier = None  # session weight is session_support_pc, never a tier
+            else:
+                tier = resolve_tier(
+                    ctier, skind, concept_cache=_skos_cc, kind_concept_id=skcid,
+                )
+            # #17492 review P1: record NEUTRAL / session sources too so
+            # structural connectivity can pass THROUGH a neutral origin (two
+            # tiered copies linked via a neutral document must still be one
+            # cluster). Neutral-only clusters are excluded from the prior's
+            # groups below — they contribute no tiered evidence as before.
             # Read the assessment factor HERE, per row, BEFORE collapsing.
             # `assess_source` keys it on the RESOLVED stored url, and two nodes
             # of one canonical identity can resolve to different urls — so
@@ -60998,7 +61003,7 @@ class TortoiseSDK:
                 "in_reply_to": irt,
                 "email_references": erefs,
                 "speaker": spk_src or pspk,
-                "text": ssummary or pquote or pcontent or stitle or "",
+                "text": pquote or pcontent or ssummary or stitle or "",
                 "span_hashes": [],
             })
 
@@ -61016,18 +61021,20 @@ class TortoiseSDK:
                 rec["span_hashes"] = sorted(
                     span_hash_by_source.get(str(rec.get("url") or ""), ()))
             clusters = build_evidence_clusters(recs, links=links)
-            point_sources[pid] = [
-                {
-                    "url": c["url"],
-                    "tier": c["tier"],
-                    "sourceDate": c["source_date"],
-                    "ingestedAt": c["ingested_at"],
-                    "factor": c["factor"],
-                    "members": c["members"],
-                    "link_reasons": c["link_reasons"],
-                }
-                for c in clusters
-            ]
+            contributing = [c for c in clusters if c.get("tier") is not None]
+            if contributing:
+                point_sources[pid] = [
+                    {
+                        "url": c["url"],
+                        "tier": c["tier"],
+                        "sourceDate": c["source_date"],
+                        "ingestedAt": c["ingested_at"],
+                        "factor": c["factor"],
+                        "members": c["members"],
+                        "link_reasons": c["link_reasons"],
+                    }
+                    for c in contributing
+                ]
 
         # ── #398 carrier rule ────────────────────────────────────────────
         # A session Source is a CARRIER when it `references` (Ontology §3.4 —
@@ -91147,7 +91154,7 @@ class TortoiseSDK:
                 "in_reply_to": irt,
                 "email_references": erefs,
                 "speaker": spk_src or pspk,
-                "text": ssummary or pquote or pcontent or stitle or "",
+                "text": pquote or pcontent or ssummary or stitle or "",
                 "span_hashes": [],
             })
         urls = [rec["url"] for rec in records]
@@ -91164,27 +91171,81 @@ class TortoiseSDK:
         for disc in disclosures:
             for src in disc["sources"]:
                 badge_by_url.setdefault(src, disc["badge"])
+        from tortoise.source_identity import normalize_source_url
+
+        def _norm_id(value) -> str:
+            text = str(value or "").strip()
+            return normalize_source_url(text) if text else ""
+
+        def _norm_mid(value) -> str:
+            return str(value or "").strip().strip("<>").strip().casefold()
+
+        # Direction comes only from explicit evidence (originSourceUrl,
+        # In-Reply-To → Message-ID, or a directed Source→Source edge). Symmetric
+        # links (shared originEventId / span hash / Message-ID) get a
+        # direction-neutral label; an explicit origin is never labelled a copy.
+        structural_links: dict[str, str | None] = {}
+        for cl in clusters:
+            if not cl.get("structural"):
+                continue
+            members = set(cl["members"])
+            cl_records = {r["url"]: r for r in cl.get("records", [])}
+            mid_map: dict[str, str] = {}
+            for u, r in cl_records.items():
+                mm = _norm_mid(r.get("message_id"))
+                if mm:
+                    mid_map.setdefault(mm, u)
+            parent_of: dict[str, str] = {}
+            for u, r in cl_records.items():
+                parents: set[str] = set()
+                osrc = r.get("origin_source_url")
+                if osrc:
+                    no = _norm_id(osrc)
+                    for other, other_rec in cl_records.items():
+                        if other == u:
+                            continue
+                        oi = _norm_id(other_rec.get("canonical_url") or other_rec.get("url"))
+                        if oi and oi == no:
+                            parents.add(other)
+                rep = _norm_mid(r.get("in_reply_to"))
+                if rep:
+                    owner = mid_map.get(rep)
+                    if owner and owner != u:
+                        parents.add(owner)
+                for (a_url, b_url, _why) in links:
+                    if a_url == u and b_url in members and b_url != u:
+                        parents.add(b_url)
+                if parents:
+                    parent_of[u] = sorted(parents)[0]
+            parent_roots = set(parent_of.values())
+            for u in cl["members"]:
+                if u in parent_of:
+                    structural_links[u] = f"copied/derived from {parent_of[u]}"
+                elif u in parent_roots:
+                    structural_links[u] = None  # explicit origin / parent
+                else:
+                    others = [m for m in cl["members"] if m != u]
+                    structural_links[u] = (
+                        f"same evidence cluster as {others[0]}" if others else None)
+
         citations = []
         for rec in sorted(records, key=lambda r: r["url"]):
             ci = cluster_by_url.get(rec["url"])
-            cl = clusters[ci] if ci is not None else None
-            link = None
-            if cl and cl.get("structural"):
-                others = [m for m in cl["members"] if m != rec["url"]]
-                origin = others[0] if others else cl["url"]
-                link = f"copied/derived from {origin}"
             citation = {
                 "url": rec["url"],
                 "sourceKind": rec.get("source_kind"),
                 "tier": rec.get("tier"),
                 "cluster": ci,
-                "structural_link": link,
+                "structural_link": structural_links.get(rec["url"]),
             }
             if rec["url"] in badge_by_url:
                 citation["derivative_disclosure"] = badge_by_url[rec["url"]]
             citations.append(citation)
         return {
-            "effective_independent_count": len(clusters),
+            # Only clusters that actually contribute tiered evidence count;
+            # neutral / session-only clusters are still listed as citations.
+            "effective_independent_count": sum(
+                1 for cl in clusters if cl.get("tier") is not None),
             "citations": citations,
             "derivative_disclosures": disclosures,
             "clusters": [
@@ -91246,7 +91307,7 @@ class TortoiseSDK:
                 "in_reply_to": irt,
                 "email_references": erefs,
                 "speaker": spk_src or pspk,
-                "text": ssummary or pquote or pcontent or stitle or "",
+                "text": pquote or pcontent or ssummary or stitle or "",
                 "span_hashes": [],
             })
         if not records_by_point:
@@ -91362,12 +91423,12 @@ class TortoiseSDK:
             # the reliability cache (so a resolved contradiction is visible at
             # the next read).
             out = dict(resp)
-            try:
-                out["source_dissent"] = self._source_dissent_report(
-                    url, include_events=_vis is None)
-                out["derivative_disclosure"] = self._source_derivative_disclosures(url)
-            except Exception as exc:
-                _logger.warning("source inspection extras failed for %r: %s", url, exc)
+            if _vis is None:
+                try:
+                    out["source_dissent"] = self._source_dissent_report(url)
+                    out["derivative_disclosure"] = self._source_derivative_disclosures(url)
+                except Exception as exc:
+                    _logger.warning("source inspection extras failed for %r: %s", url, exc)
             return out
         interval = float(os.environ.get("TORTOISE_EP_REINHERIT_INTERVAL", "3600"))
 
