@@ -65,10 +65,16 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import pytest
 import requests
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("RUN_BLOG_E2E") != "1",
-    reason="RUN_BLOG_E2E=1 required (blog e2e suite)",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        os.environ.get("RUN_BLOG_E2E") != "1",
+        reason="RUN_BLOG_E2E=1 required (blog e2e suite)",
+    ),
+    # #4387: this suite is live-by-design when opt-in (production assertions
+    # require ALLOW_PROD=1), so the suite egress guard must delegate to the
+    # real network for it rather than block its `requests` calls.
+    pytest.mark.integration,
+]
 
 # Harness contract (test_legal_pages.py convention): no production assertions
 # pre-merge — ALLOW_PROD=1 is required to point at https:// URLs. APP is in this

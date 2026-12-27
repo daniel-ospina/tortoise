@@ -226,7 +226,7 @@ _SOCKET_FLAG = "unixsocket"
 # At the time of writing the widest is `test` at 90 (`python-ci.yml`);
 # `test-slow` 60,
 # `post-merge-validation.yml::validate` 60, `perf-lane` 45, `test-d14-hosted-api`
-# 50, `test-carve-out` 30, `ci.yml::flip-gate` 30 (capped by #10327's review —
+# 70, `test-carve-out` 30, `ci.yml::flip-gate` 30 (capped by #10327's review —
 # it was UNCAPPED at 360 and invisible to an earlier, narrower population),
 # `test-record-postgres` 20 (raised to 50 on 2026-11-05 for a post-step cache
 # save, then put BACK to 20 when #11063 made that job restore-only and removed

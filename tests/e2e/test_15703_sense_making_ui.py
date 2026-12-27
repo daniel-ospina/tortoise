@@ -380,7 +380,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
     try:
         # ── Scenario 0: Default All-Goals Overview landing & single-row toolbar ──
         page.goto(f"{base_url}/#/map", wait_until="domcontentloaded", timeout=20_000)
-        expect(page.get_by_text("All Goals (4)", exact=True)).to_be_visible(timeout=15_000)
+        expect(page.locator(".sm-breadcrumbs").get_by_text("Goal Mind Map (4)", exact=True)).to_be_visible(timeout=15_000)
         expect(page.get_by_role("article", name="Platform Reliability 2027")).to_be_visible()
         expect(page.get_by_role("article", name="Zero-downtime releases")).to_be_visible()
         overview_toolbar = page.locator(".sm-map-toolbar").bounding_box()
@@ -393,7 +393,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         page.get_by_role("button", name="Zoom into Zero-downtime releases").click()
         expect(page.get_by_role("button", name="← All goals (4)")).to_be_visible(timeout=15_000)
         page.get_by_role("button", name="← All goals (4)").click()
-        expect(page.get_by_text("All Goals (4)", exact=True)).to_be_visible(timeout=15_000)
+        expect(page.locator(".sm-breadcrumbs").get_by_text("Goal Mind Map (4)", exact=True)).to_be_visible(timeout=15_000)
 
         # ── Scenario 1: Goal Cascade Journey ──────────────────────────────────
         page.goto(f"{base_url}/#/map/goal/{root_goal}", wait_until="domcontentloaded", timeout=20_000)
@@ -543,9 +543,9 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         page.get_by_role("button", name="Save dates").click()
         expect(page.get_by_role("button", name=re.compile(r"Backfill webhook logs \(Feb 10 – Feb 25\)"))).to_be_visible(timeout=15_000)
 
-        # Deep-link compatibility: #/map/goals -> Strategy Map, #/map/work -> Cascade
+        # Deep-link compatibility: #/map/goals -> Goal Mind Map, #/map/work -> Cascade
         page.goto(f"{base_url}/#/map/goals", wait_until="domcontentloaded", timeout=20_000)
-        expect(page.get_by_role("button", name=re.compile(r"^Strategy Map \(4\)$"))).to_have_attribute("aria-pressed", "true", timeout=15_000)
+        expect(page.get_by_role("button", name=re.compile(r"^Goal Mind Map \(4\)$"))).to_have_attribute("aria-pressed", "true", timeout=15_000)
         page.goto(f"{base_url}/#/map/work", wait_until="domcontentloaded", timeout=20_000)
         expect(page.get_by_role("table", name="Work cascade")).to_be_visible(timeout=15_000)
 

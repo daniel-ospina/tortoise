@@ -207,3 +207,38 @@ test('getWorkCascade omits default view=cascade and sends view=timeline, group_b
   assert.match(seen[1], /parent_id=subj-1/)
   assert.match(seen[1], /parent_layer=Subject/)
 })
+
+test('getPeopleGoals, getGoalWorkItems, and unlinkRelation hit expected routes and invalidate cache', async () => {
+  const orgId = `org-people-${Date.now()}-${Math.random()}`
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url: String(url), method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null })
+    return jsonResponse({ ok: true, mode: 'overview', people: [], goals: [] })
+  }
+  const api = createWorkspaceApi({ orgId, fetchImpl, cacheTtlMs: 5000 })
+
+  await api.getPeopleGoals({ personId: 'p:1', product: 'Core', limit: 20, workLimit: 5, workOffset: 5 })
+  assert.match(calls[0].url, /\/sense-making\/people\?/)
+  assert.match(calls[0].url, /person_id=p%3A1/)
+  assert.match(calls[0].url, /product=Core/)
+  assert.match(calls[0].url, /work_offset=5/)
+
+  await api.getGoalWorkItems('g/1', { openLimit: 5, openOffset: 5, closedLimit: 5, closedOffset: 0, includeDrafts: true })
+  assert.match(calls[1].url, /\/sense-making\/goals\/g%2F1\/work\?/)
+  assert.match(calls[1].url, /open_offset=5/)
+  assert.match(calls[1].url, /include_drafts=true/)
+
+  // Cached repeat hits nothing until unlinkRelation invalidates the scope
+  await api.getGoalWorkItems('g/1', { openLimit: 5, openOffset: 5, closedLimit: 5, closedOffset: 0, includeDrafts: true })
+  assert.equal(calls.length, 2)
+
+  await api.unlinkRelation({ from_id: 'g/1', to_id: 'p:1', predicate: 'ownedBy' })
+  assert.equal(calls[2].method, 'POST')
+  const unlinkUrl = new URL(calls[2].url, 'http://local.test')
+  assert.equal(unlinkUrl.pathname, '/api/v1/relations/unlink')
+  assert.equal(unlinkUrl.searchParams.get('org_id'), orgId)
+  assert.deepEqual(calls[2].body, { from_id: 'g/1', to_id: 'p:1', predicate: 'ownedBy' })
+
+  await api.getGoalWorkItems('g/1', { openLimit: 5, openOffset: 5, closedLimit: 5, closedOffset: 0, includeDrafts: true })
+  assert.equal(calls.length, 4, 'unlinkRelation must invalidate cached GET reads')
+})
