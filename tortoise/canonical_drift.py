@@ -369,8 +369,9 @@ def _is_truthy(value: Any) -> bool:
 # OSS core stays deterministic). Triage is bounded per entity evaluation and
 # cached per (signal, official-state) pair so no unbounded LLM call is made per
 # signal pair. Deterministic structured/prose checks always run first.
-_SEMANTIC_TRIAGE: dict[str, Any] = {"fn": None, "max_calls": 2}
+_SEMANTIC_TRIAGE: dict[str, Any] = {"fn": None, "max_calls": 2, "cache": {}}
 _SEMANTIC_TRIAGE_DEFAULT_MAX = 2
+_SEMANTIC_TRIAGE_CACHE_MAX = 256
 
 
 def register_semantic_triage(fn: Any, *, max_calls: int = _SEMANTIC_TRIAGE_DEFAULT_MAX) -> None:
@@ -384,11 +385,13 @@ def register_semantic_triage(fn: Any, *, max_calls: int = _SEMANTIC_TRIAGE_DEFAU
         raise TypeError("semantic triage seam must be callable")
     _SEMANTIC_TRIAGE["fn"] = fn
     _SEMANTIC_TRIAGE["max_calls"] = max(0, int(max_calls))
+    _SEMANTIC_TRIAGE["cache"] = {}
 
 
 def unregister_semantic_triage() -> None:
     _SEMANTIC_TRIAGE["fn"] = None
     _SEMANTIC_TRIAGE["max_calls"] = _SEMANTIC_TRIAGE_DEFAULT_MAX
+    _SEMANTIC_TRIAGE["cache"] = {}
 
 
 def reset_semantic_triage() -> None:
@@ -459,10 +462,25 @@ _CHURN_METRIC_RE = re.compile(
     r"definition|coefficient)s?\b",
     re.IGNORECASE,
 )
+_PAUSE_OBJECT_PHRASES = (
+    r"deal|contract|renewal|account|subscription|agreement|opportunity|"
+    r"proposal|order|purchase"
+)
+_PAUSE_VERBS = (
+    r"paused?|pausing|cancell?ed|cancel(?:l)?ing|terminated|terminating|"
+    r"shelved|deferred|postponed"
+)
 _PAUSE_RE = re.compile(
-    r"\b(paused?|pausing|on hold|put(?:ting)? (?:it |the deal )?on hold|"
-    r"cancell?ed|cancel(?:l)?ing|terminated|terminating|stall(?:ed|ing)?|shelved|"
-    r"deferred|postponed)\b",
+    rf"(?:"
+    rf"\b(?:{_PAUSE_VERBS})\s+(?:the\s+|our\s+|their\s+|this\s+|a\s+|its\s+)?"
+    rf"(?:{_PAUSE_OBJECT_PHRASES})\b"
+    rf"|\b(?:{_PAUSE_OBJECT_PHRASES})\s+"
+    rf"(?:(?:is|was|are|were|now|got|has been|have been|been)\s+)?"
+    rf"(?:{_PAUSE_VERBS})\b"
+    rf"|\b(?:{_PAUSE_OBJECT_PHRASES})\s+(?:is\s+|was\s+)?(?:now\s+)?on hold\b"
+    rf"|\bput\s+(?:(?:the|it|this|our|their)\s+)?"
+    rf"(?:(?:{_PAUSE_OBJECT_PHRASES})\s+)?on hold\b"
+    rf")",
     re.IGNORECASE,
 )
 _DEAL_CONTEXT_RE = re.compile(
@@ -487,11 +505,18 @@ _WON_STAGE_RE = re.compile(
     r"\b(closed[\s_-]*won|won the deal|signed the contract|contract signed)\b",
     re.IGNORECASE,
 )
+_STATUS_CLAIM_SUBJECT_RE = (
+    r"(?:the|this|that|an?|our|its)\s+"
+    r"(?:issue|ticket|bug|task|item|work item|deal|contract|account|status|case)"
+)
 _CLOSED_PROSE_RE = re.compile(
-    r"(?:\b(?:issue|ticket|bug|pull request|pr|task|item|record|account|"
-    r"deal|contract|status|upstream)\b[^.\n]{0,40}"
-    r"\bclosed(?![\s_-]*(?:won|lost))\b|"
-    r"\bclosed upstream\b|\bmarked (?:as )?closed\b)",
+    rf"(?:"
+    rf"\b{_STATUS_CLAIM_SUBJECT_RE}\b[^.\n]{{0,30}}"
+    rf"\b(?:was|is|now|got|been|has been|marked|reported|confirmed)\s+"
+    rf"(?:as\s+)?closed(?![\w-])"
+    rf"|\bclosed upstream\b"
+    rf"|\bmarked (?:as )?closed(?![\w-])\b"
+    rf")",
     re.IGNORECASE,
 )
 _REOPENED_PROSE_RE = re.compile(
@@ -685,7 +710,7 @@ def _negated_closed(text: str, match: Any) -> bool:
 def _is_renewal_date_postponement(text: str, match: Any) -> bool:
     """"postponed/deferred" inside a renewal-date clause is a date shift,
     not a deal churn/pause contradiction; the date comparison owns it."""
-    if match.group(0).strip().lower() not in ("deferred", "postponed"):
+    if not re.search(r"\b(?:deferred|postponed)\b", match.group(0), re.IGNORECASE):
         return False
     for cue in _RENEWAL_CUE_RE.finditer(text):
         if normalize_period_hint(text[cue.end():cue.end() + 70]):
@@ -783,6 +808,9 @@ def _semantic_triage_result(
     )
     if cache_key in cache:
         return cache[cache_key]
+    global_cache = _SEMANTIC_TRIAGE.setdefault("cache", {})
+    if cache_key in global_cache:
+        return global_cache[cache_key]
     if int(budget.get("used", 0)) >= int(budget.get("limit", 0)):
         return None
     budget["used"] = int(budget.get("used", 0)) + 1
@@ -806,6 +834,9 @@ def _semantic_triage_result(
                 ),
             }
     cache[cache_key] = result
+    if len(global_cache) >= _SEMANTIC_TRIAGE_CACHE_MAX:
+        global_cache.pop(next(iter(global_cache)), None)
+    global_cache[cache_key] = result
     return result
 
 
@@ -909,9 +940,7 @@ def classify_signal_against_official(
         ):
             churn_noun_match = _CHURN_NOUN_RE.search(text)
         churn_match = churn_event or churn_noun_match
-        pause_match = (
-            _PAUSE_RE.search(text) if deal_like and deal_context else None
-        )
+        pause_match = _PAUSE_RE.search(text) if deal_like else None
         if pause_match and _is_renewal_date_postponement(text, pause_match):
             pause_match = None
         if churn_match or pause_match:

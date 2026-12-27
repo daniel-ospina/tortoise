@@ -401,7 +401,11 @@ def convert_amount(
         return None
     if src == dst:
         return amount
-    as_of_iso = parse_utc(as_of).isoformat() if as_of else None
+    as_of_dt = parse_utc(as_of) if as_of else None
+    if as_of and as_of_dt is None:
+        # An unparseable as_of cannot be dated to a rate → incomparable.
+        return None
+    as_of_iso = as_of_dt.isoformat() if as_of_dt is not None else None
 
     def _pick(base: str, quote: str) -> Decimal | None:
         entries = _FX_RATES.get((base, quote)) or []

@@ -770,6 +770,14 @@ def test_semantic_triage_is_cost_bounded_and_cached(live_env):
             "semantic_triage_contradiction" in s["reasons"]
             for s in record["contradicting_signals"]
         )
+        # A repeat evaluation (e.g. another drift queue read) reuses the
+        # cached per-(signal, official-state) verdicts and never re-bills the
+        # same pair.
+        again = evaluate_entity_drift(entity_id, props, signals)
+        assert again is not None and again["has_drift"] is True
+        assert len({c["signal_text"] for c in calls}) == len(calls), (
+            "the same (signal, official-state) pair must not be re-billed"
+        )
     finally:
         sdk.close()
 
@@ -1285,6 +1293,30 @@ def test_multi_provider_sync_keeps_schema_binding_and_authority_unresolved():
     authority = json.loads(out["propertyAuthority"])
     assert authority["stage"].get("unresolved") is True
     assert len(authority["stage"]["candidates"]) == 2
+    # A legacy system-less schema entry attributed through property authority
+    # to CRM-A is also not dropped by CRM-B's sync.
+    legacy_prev = {
+        "propertyAuthority": json.dumps({
+            "stage": {"authority": "CRM-A", "system": "CRM-A", "fieldId": "s1"}
+        }),
+        "canonicalFieldSchema": json.dumps({
+            "s1": {
+                "label": "Stage", "type": "string",
+                "canonicalProperty": "stage", "status": "active",
+            }
+        }),
+        "officialState": json.dumps({"stage": "Negotiation"}),
+    }
+    legacy_out = canonical_schema.build_canonical_props(
+        legacy_prev,
+        [{"field_id": "b1", "label": "Stage", "value": "Proposal",
+          "canonical_property": "stage"}],
+        system="CRM-B", external_id="B1",
+    )
+    legacy_cards = json.loads(legacy_out["driftHealthCards"])
+    assert not any(c["kind"] == "field_dropped" for c in legacy_cards)
+    assert json.loads(legacy_out["canonicalFieldSchema"])["s1"]["status"] == "active"
+    assert json.loads(legacy_out["officialState"])["stage"] == "Negotiation"
 
 
 def test_churn_pause_prose_requires_deal_like_official_state():
@@ -1305,6 +1337,11 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         "Cache churned under load and retried",
         "Add test for expired certificate; it will not renew automatically",
         "Fix: subscription cancelled event not emitted",
+        "Bug: closed-loop controller oscillates on startup",
+        "The bug in the closed source dependency",
+        "Fix: button item was closed twice",
+        "The record was closed after merge",
+        "The PR was closed as duplicate",
     ):
         verdict = classify_signal_against_official(
             {"content": text},
@@ -1321,11 +1358,31 @@ def test_churn_pause_prose_requires_deal_like_official_state():
         "renewalDate": "2026-09-30",
     }
     deal_binding = {"system_key": "crm", "system_name": "CRM", "external_id": "DEAL-1"}
-    verdict = classify_signal_against_official(
-        {"content": "Acme paused the deal until Q4"},
-        deal_official,
-        deal_binding,
-        "deal-1",
+    # Routine meeting/context prose is not a deal pause.
+    for text in (
+        "Customer cancelled the meeting",
+        "The customer postponed the kickoff",
+        "Deal review deferred to next week",
+        "Proposal stalled in legal",
+    ):
+        routine = classify_signal_against_official(
+            {"content": text}, deal_official, deal_binding, "deal-1",
+        )
+        assert routine["verdict"] == "neutral", (text, routine)
+    for text in ("Acme paused the deal until Q4", "Deal is on hold"):
+        verdict = classify_signal_against_official(
+            {"content": text},
+            deal_official,
+            deal_binding,
+            "deal-1",
+        )
+        assert verdict["verdict"] == "contradicts", (text, verdict)
+        assert "prose_churn_or_pause" in verdict["reasons"]
+    # A malformed as_of date cannot be dated to an FX rate → incomparable.
+    register_fx_rate("EUR", "USD", 1.1, as_of="2026-06-01")
+    fx = compare_money(
+        parse_money("€50k/yr"),
+        parse_money("$55k/yr"),
+        as_of="June 2026",
     )
-    assert verdict["verdict"] == "contradicts"
-    assert "prose_churn_or_pause" in verdict["reasons"]
+    assert fx.status == "incomparable"

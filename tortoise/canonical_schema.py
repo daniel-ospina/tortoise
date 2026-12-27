@@ -256,18 +256,28 @@ def reconcile_canonical_sync(
         str(k): dict(v) for k, v in previous_schema.items() if isinstance(v, Mapping)
     }
 
-    def _schema_key(field_id: str) -> str:
-        meta = schema.get(field_id)
-        owner = str((meta or {}).get("system") or "").strip()
-        if meta is None or not owner or owner == sys_name:
-            return field_id
-        # Field IDs are provider-scoped; namespace a colliding ID by system.
-        return f"{sys_name}:{field_id}"
-
     prior_authority_raw = decode_json_prop(prev.get("propertyAuthority"), {}) or {}
     prior_authority: Mapping[str, Any] = (
         prior_authority_raw if isinstance(prior_authority_raw, Mapping) else {}
     )
+
+    def _meta_system(meta: Mapping[str, Any]) -> str:
+        owner = str(meta.get("system") or "").strip()
+        if owner:
+            return owner
+        prop = str(meta.get("canonicalProperty") or "").strip()
+        auth = prior_authority.get(prop) if prop else None
+        if isinstance(auth, Mapping):
+            return str(auth.get("authority") or auth.get("system") or "").strip()
+        return ""
+
+    def _schema_key(field_id: str) -> str:
+        meta = schema.get(field_id)
+        owner = _meta_system(meta) if meta is not None else ""
+        if meta is None or not owner or owner == sys_name:
+            return field_id
+        # Field IDs are provider-scoped; namespace a colliding ID by system.
+        return f"{sys_name}:{field_id}"
 
     def _foreign_authority(prop: str) -> bool:
         entry = prior_authority.get(prop)
@@ -285,7 +295,7 @@ def reconcile_canonical_sync(
     # Dropped fields: present in THIS system's schema but absent from this
     # partial sync. Another provider's fields are never dropped by our sync.
     for key, meta in list(schema.items()):
-        meta_system = str(meta.get("system") or "").strip()
+        meta_system = _meta_system(meta)
         if meta_system and meta_system != sys_name:
             continue
         field_id = str(meta.get("fieldId") or key)
@@ -605,11 +615,8 @@ def apply_canonical_sync(
     reproduces the canonical binding. Refuses a missing entity rather than
     reporting a sync that wrote nothing.
     """
-    previous = sdk.get_entity(entity_id)
-    if not previous or (
-        "residency" in previous
-        and not any(k in previous for k in ("id", "eventId", "url"))
-    ):
+    previous = sdk.get_entity(entity_id, cache_only=True)
+    if not previous:
         raise LookupError(f"canonical sync target entity {entity_id!r} not found")
     reconciled = reconcile_canonical_sync(
         dict(previous),
