@@ -1666,6 +1666,10 @@ def test_merge_provenance_props_are_server_managed(rest_env):
         with pytest.raises(ValueError, match="internal merge provenance"):
             sdk.update_knowledge(entity, merge_history=json.dumps([]))
         with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.update_knowledge(
+                entity, props={"merge_receipt": json.dumps({"merge_id": "y"})}
+            )
+        with pytest.raises(ValueError, match="internal merge provenance"):
             sdk.create_entity(
                 "object", "Forged Provenance New", objectKind="core:plan",
                 merge_receipt=json.dumps({"merge_id": "x"}),
