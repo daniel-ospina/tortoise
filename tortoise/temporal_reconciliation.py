@@ -86,6 +86,7 @@ def evidence_instant(
                 "precision": precision,
                 "field": key,
             }
+    candidates: list[tuple[object, object]] = []
     try:
         rows = proj.g.query(
             "MATCH (p:Point {id:$id})-[:extractedFrom]->(s:Source) "
@@ -95,8 +96,44 @@ def evidence_instant(
         ).result_set
     except Exception:
         rows = []
+    candidates.extend((url, raw) for url, raw in (rows or ()))
+    # #17493: a superseded historical claim's extractedFrom edge may have been
+    # transferred to its successor. Its own retained reference + recorded
+    # read-version still names the source it came from, so recover the
+    # evidence clock from that source (version-verified when a hash was read).
+    refs: list[str] = []
+    raw_refs = props.get("extractedFrom")
+    if isinstance(raw_refs, str) and raw_refs.strip():
+        refs.append(raw_refs.strip())
+    elif isinstance(raw_refs, (list, tuple)):
+        refs.extend(r.strip() for r in raw_refs
+                    if isinstance(r, str) and r.strip())
+    expected_hash: dict[str, str] = {}
+    raw_transit = props.get("sourceVersionTransit")
+    if isinstance(raw_transit, (list, tuple)):
+        for pair in raw_transit:
+            if (isinstance(pair, (list, tuple)) and len(pair) >= 2
+                    and isinstance(pair[0], str) and isinstance(pair[1], str)):
+                expected_hash[pair[0]] = pair[1]
+    if refs:
+        try:
+            own_rows = proj.g.query(
+                "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
+                "RETURN DISTINCT coalesce(s.url, ''), s.sourceDate, "
+                "coalesce(s.id, ''), coalesce(s.contentHash, '') "
+                "ORDER BY coalesce(s.url, '')",
+                params={"keys": sorted(set(refs))},
+            ).result_set
+        except Exception:
+            own_rows = []
+        for url, raw, sid, digest in own_rows or ():
+            hashes = [expected_hash[k] for k in (url, sid)
+                      if isinstance(k, str) and k in expected_hash]
+            if hashes and any(h != digest for h in hashes):
+                continue
+            candidates.append((url, raw))
     best: tuple[float, str, object] | None = None
-    for url, raw in rows or ():
+    for url, raw in candidates:
         epoch = _orderable_epoch(raw)
         if epoch is None:
             continue
@@ -249,6 +286,51 @@ def _terminalize_claim(
     )
 
 
+def _existing_chain_order(
+    proj: Any, ids: list[str], edges: set[tuple[str, str]],
+    props_by_id: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Chronological old→new order of an existing lineage, preserving the
+    recorded CORRECTS direction (notably for equal-instant claims)."""
+    id_set = set(ids)
+    older_to_newer: dict[str, list[str]] = {pid: [] for pid in ids}
+    indeg: dict[str, int] = {pid: 0 for pid in ids}
+    for newer, older in sorted(edges):
+        if newer in id_set and older in id_set:
+            older_to_newer[older].append(newer)
+            indeg[newer] += 1
+    ready = sorted((p for p in ids if indeg[p] == 0), key=str)
+    out: list[str] = []
+    while ready:
+        cur = ready.pop(0)
+        out.append(cur)
+        for nxt in older_to_newer[cur]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                ready.append(nxt)
+                ready.sort(key=str)
+    if len(out) != len(ids):
+        seen = set(out)
+        out.extend(sorted(
+            (p for p in ids if p not in seen),
+            key=lambda pid: _chain_order_key(proj, pid, props_by_id[pid]),
+        ))
+    return out
+
+
+def _insert_claim_into_order(
+    proj: Any, existing: list[str], new_id: str,
+    props_by_id: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Insert a new claim at its evidence-time position without reordering
+    existing equal-instant members (their recorded direction is preserved)."""
+    new_key = _chain_order_key(proj, new_id, props_by_id[new_id])
+    for idx, pid in enumerate(existing):
+        if new_key < _chain_order_key(proj, pid, props_by_id[pid]):
+            return [*existing[:idx], new_id, *existing[idx:]]
+    return [*existing, new_id]
+
+
 def reconcile_point_supersession(
     proj: Any, sdk: Any, old_id: str, new_id: str,
 ) -> dict[str, Any] | None:
@@ -313,9 +395,12 @@ def reconcile_point_supersession(
 
     _new_epoch = float(ev_new["epoch"])
     _old_epoch = float(ev_old["epoch"])
-    order = sorted(
-        lineage, key=lambda pid: _chain_order_key(proj, pid, props_by_id[pid])
-    )
+    existing_edges = _intra_corrects_edges(proj, lineage)
+    existing_ids = [pid for pid in lineage if pid != new_id]
+    existing_order = _existing_chain_order(
+        proj, existing_ids, existing_edges, props_by_id)
+    order = _insert_claim_into_order(
+        proj, existing_order, new_id, props_by_id)
     # Fast forward-append path: the arriving claim is already the newest in
     # this lineage and `old_id` is its live predecessor. Use the canonical
     # supersede write (including the #16672 probabilistic gate and edge
@@ -340,8 +425,6 @@ def reconcile_point_supersession(
             "live": new_id,
             "chain": order,
         }
-
-    existing_edges = _intra_corrects_edges(proj, lineage)
 
     # Pre-write guards for every live lineage member that will be terminalized
     # (historical insert terminalizes the arriving claim; the numeric-bound
@@ -372,7 +455,7 @@ def reconcile_point_supersession(
                 "handled": True,
                 "applied": True,
                 "contested": True,
-                "inserted_historical": new_id if new_id != order[-1] else None,
+                "inserted_historical": None,
                 "live": order[-1],
                 "chain": order,
             }
@@ -383,13 +466,66 @@ def reconcile_point_supersession(
 
     now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
     changed: list[str] = []
+    pending_set = set(pending_live)
+    live_top = order[-1]
     with _live_write_scope("temporal_reconciliation"):
+        # Every live lineage member takes the canonical supersede write against
+        # the live top: that preserves the full edge-transfer semantics
+        # (operators, direct IMPL/NAND, structural about*/extractedFrom) exactly
+        # as chronological ingestion converges them onto the live winner. Its
+        # bound/successor edge is corrected to the immediate chronological
+        # neighbour below when insertion lands it before an intermediate claim.
+        for pid in pending_live:
+            idx = order.index(pid)
+            newer = order[idx + 1]
+            ev_newer = evidence_instant(proj, newer, props_by_id[newer])
+            if ev_newer is None:
+                return None
+            bound = ev_newer["value"]
+            precision = (
+                ev_newer["precision"] if ev_newer["field"] == "validFrom"
+                else None
+            )
+            vf_kwarg = None
+            if newer == live_top and ev_newer["field"] != "validFrom":
+                raw = ev_newer["value"]
+                if isinstance(raw, str) and raw.strip():
+                    vf_kwarg = raw
+            # The #16672 gate was evaluated immediately above for (pid, newer);
+            # bypass here only to avoid a second evaluation while using the door
+            # for its journaled edge transfer + decay.
+            sdk._supersede_point(
+                pid, live_top, valid_from=vf_kwarg,
+                _bypass_probabilistic_gate=True,
+            )
+            exp_row = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN n.expiredAt",
+                params={"id": pid},
+            ).result_set
+            expired_at = str(exp_row[0][0]) if exp_row and exp_row[0][0] else now
+            if newer != live_top or (
+                ev_newer["field"] != "validFrom" and vf_kwarg is None
+            ):
+                _emit_point_superseded(
+                    sdk, pid, newer, bound=bound, precision=precision,
+                    expired_at=expired_at, now=now,
+                )
+                proj.g.query(
+                    "MATCH (n:Point {id:$id}) SET n.validTo = $vt, "
+                    "n.validToPrecision = $vtp, n.updatedAt = $now RETURN n.id",
+                    params={
+                        "id": pid, "vt": bound, "vtp": precision, "now": now,
+                    },
+                )
+            changed.append(pid)
+
+        # Existing terminal members whose immediate successor changed are
+        # narrowed/rewired in place (status/expiry unchanged).
         for idx, older in enumerate(order):
-            if idx == len(order) - 1:
+            if idx == len(order) - 1 or older in pending_set:
                 continue
             newer = order[idx + 1]
             ev_newer = evidence_instant(proj, newer, props_by_id[newer])
-            # Eligibility checked every member above, so a bound always exists.
             if ev_newer is None:
                 return None
             bound = ev_newer["value"]
@@ -398,7 +534,6 @@ def reconcile_point_supersession(
                 else None
             )
             older_props = props_by_id[older]
-            already_terminal = _is_terminal(older_props)
             edge_ok = (newer, older) in existing_edges and not any(
                 src != newer and tgt == older for src, tgt in existing_edges
             )
@@ -406,7 +541,7 @@ def reconcile_point_supersession(
                 str(older_props.get("validTo")) == str(bound)
                 and older_props.get("validToPrecision") == precision
             )
-            if already_terminal and edge_ok and value_ok:
+            if edge_ok and value_ok:
                 continue
             _terminalize_claim(
                 sdk,
@@ -416,7 +551,7 @@ def reconcile_point_supersession(
                 bound=bound,
                 precision=precision,
                 existing_props=older_props,
-                already_terminal=already_terminal,
+                already_terminal=True,
                 now=now,
             )
             changed.append(older)

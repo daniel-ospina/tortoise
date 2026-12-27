@@ -288,6 +288,56 @@ def test_undated_claims_keep_the_explicit_direction_precision_honestly(sdk):
     assert _corrects_edges(sdk, [old, new]) == {(new, old)}
 
 
+def test_historical_insert_transfers_structural_edges_to_live_winner(): 
+    """#17493 review P1: aboutObject/edge wiring converges on the live winner
+    regardless of whether the older claim arrived late or chronologically."""
+    def run(order):
+        db = os.path.join(tempfile.mkdtemp(prefix="tortoise_17493_edges_"), "t.db")
+        local = TortoiseSDK(db)
+        try:
+            proj = local._get_proj()
+            target = local.create_entity(
+                "object", "Edge Target", objectKind="core:Project"
+            )["node"]["id"]
+            ids = {}
+            seen: list[str] = []
+            for key in order:
+                pid = _ingest_claim(local, key)
+                ids[key] = pid
+                proj.g.query(
+                    "MATCH (p:Point {id:$p}), (e:Object {id:$e}) "
+                    "MERGE (p)-[:aboutObject]->(e)",
+                    params={"p": pid, "e": target},
+                )
+                if seen:
+                    live = ids[max(seen, key=lambda k: _EVENTS[k]["date"])]
+                    apply_supersessions(
+                        proj, local,
+                        [{"superseded": live, "supersedes_by": pid}],
+                        session_id="session-edges",
+                    )
+                seen.append(key)
+            counts = {
+                key: proj.g.query(
+                    "MATCH (:Point {id:$p})-[:aboutObject]->(:Object)"
+                    " RETURN count(*)",
+                    params={"p": ids[key]},
+                ).result_set[0][0]
+                for key in _CHRONO
+            }
+            return counts
+        finally:
+            local.close()
+            shutil.rmtree(os.path.dirname(db), ignore_errors=True)
+
+    chrono_counts = run(_CHRONO)
+    late_counts = run(("jun", "mar", "feb", "jan"))
+    # Same-target edges MERGE rather than duplicate; the live winner holds one
+    # aboutObject edge, the superseded historical claims hold none.
+    assert chrono_counts == {"jan": 0, "feb": 0, "mar": 0, "jun": 1}, chrono_counts
+    assert late_counts == chrono_counts, (late_counts, chrono_counts)
+
+
 def test_same_payload_out_of_order_pt_records_converge(sdk):
     """#17493 review P1: same-payload pt_ records are ordered by evidence time."""
     proj = sdk._get_proj()
@@ -449,6 +499,37 @@ def test_equal_evidence_instants_keep_explicit_direction(sdk):
     assert _props(sdk, a)["validTo"] == "2026-04-01"
     assert _props(sdk, b)["status"] == "live"
     assert _corrects_edges(sdk, [a, b]) == {(b, a)}
+
+
+def test_equal_instant_chain_direction_survives_later_evidence_time(sdk):
+    """A later claim must not re-sort an existing equal-instant pair by id."""
+    proj = sdk._get_proj()
+    a = sdk._create_point(
+        "statement", "Equal-chain a", id="pt_bbbbbbbb",
+        validFrom="2026-04-01", dedup=False,
+    )["id"]
+    b = sdk._create_point(
+        "statement", "Equal-chain b", id="pt_aaaaaaaa",
+        validFrom="2026-04-01", dedup=False,
+    )["id"]
+    c = sdk._create_point(
+        "statement", "Equal-chain c", id="pt_cccccccc",
+        validFrom="2026-06-01", dedup=False,
+    )["id"]
+    apply_supersessions(
+        proj, sdk, [{"superseded": a, "supersedes_by": b}],
+        session_id="session-eq-1",
+    )
+    apply_supersessions(
+        proj, sdk, [{"superseded": b, "supersedes_by": c}],
+        session_id="session-eq-2",
+    )
+    assert _props(sdk, c).get("status") == "live"
+    assert _props(sdk, b).get("status") == "superseded"
+    assert _props(sdk, a).get("status") == "superseded"
+    assert _props(sdk, a)["validTo"] == "2026-04-01"
+    assert _props(sdk, b)["validTo"] == "2026-06-01"
+    assert _corrects_edges(sdk, [a, b, c]) == {(c, b), (b, a)}
 
 
 def test_numeric_when_evidence_instant_bounds_valid_to_directly(sdk):
