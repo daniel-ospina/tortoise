@@ -1498,7 +1498,10 @@ class FakeControlPlane:
                         return "[ERASED]"
                     return node
                 if isinstance(node, dict):
-                    return {k: scrub_node(v) for k, v in node.items()}
+                    return {
+                        scrub_node(k) if isinstance(k, str) else k: scrub_node(v)
+                        for k, v in node.items()
+                    }
                 if isinstance(node, list):
                     return [scrub_node(v) for v in node]
                 return node

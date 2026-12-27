@@ -339,6 +339,7 @@ DECLARE
     v_running INTEGER := 0;
     v_org RECORD;
     v_job_id UUID;
+    v_conn_id UUID;
     v_job public.connector_sync_jobs%ROWTYPE;
 BEGIN
     IF p_worker_id IS NULL OR btrim(p_worker_id) = '' THEN
@@ -351,11 +352,24 @@ BEGIN
         RETURN jsonb_build_object('claimed', false, 'reason', 'invalid_max_tenant_running');
     END IF;
 
-    -- Reap expired leases (worker crash recovery). The attempt was counted at
-    -- claim time; an expired lease either re-queues immediately or, once the
-    -- attempt budget is spent, dead-letters — never silently drops. Jobs are
-    -- updated before connectors (same job->connector lock order as
-    -- complete/fail) to avoid an ABBA deadlock on lease expiry.
+    -- Reap expired leases (worker crash recovery). Lock connectors first
+    -- (connector->job order shared with complete/fail/erasure scrub).
+    PERFORM 1
+      FROM public.connectors c
+     WHERE EXISTS (
+         SELECT 1
+           FROM public.connector_sync_jobs j
+          WHERE j.org_id = c.org_id
+            AND j.connector_id = c.id
+            AND j.status = 'running'
+            AND j.locked_until IS NOT NULL
+            AND j.locked_until <= p_at
+            AND (p_org_id IS NULL OR j.org_id = p_org_id)
+            AND (p_graph_id IS NULL OR c.graph_id::text = p_graph_id)
+            AND (p_source_types IS NULL OR c.source_type = ANY(p_source_types))
+     )
+     ORDER BY c.id
+       FOR UPDATE;
     WITH expired AS (
         UPDATE public.connector_sync_jobs j
            SET status = CASE WHEN j.attempt >= j.max_attempts THEN 'dead_letter' ELSE 'queued' END,
@@ -485,7 +499,7 @@ BEGIN
             CONTINUE;
         END IF;
 
-        SELECT j.job_id INTO v_job_id
+        SELECT j.job_id, j.connector_id INTO v_job_id, v_conn_id
           FROM public.connector_sync_jobs j
           JOIN public.connectors c
             ON c.id = j.connector_id
@@ -506,9 +520,25 @@ BEGIN
                   AND (r.locked_until IS NULL OR r.locked_until > p_at)
            )
          ORDER BY j.available_at ASC, j.created_at ASC, j.job_id ASC
-           FOR UPDATE OF j, c SKIP LOCKED
          LIMIT 1;
         IF v_job_id IS NULL THEN
+            CONTINUE;
+        END IF;
+        PERFORM 1
+          FROM public.connectors c
+         WHERE c.id = v_conn_id
+           AND c.org_id = v_org.org_id
+           FOR UPDATE SKIP LOCKED;
+        IF NOT FOUND THEN
+            CONTINUE;
+        END IF;
+        SELECT j.job_id INTO v_job_id
+          FROM public.connector_sync_jobs j
+         WHERE j.job_id = v_job_id
+           AND j.status = 'queued'
+           AND j.available_at <= p_at
+           FOR UPDATE SKIP LOCKED;
+        IF NOT FOUND THEN
             CONTINUE;
         END IF;
 
@@ -619,7 +649,8 @@ BEGIN
         v_out := '{}'::jsonb;
         FOR v_k IN SELECT jsonb_object_keys(p_val) LOOP
             v_out := v_out || jsonb_build_object(
-                v_k, public.connector_sync_scrub_jsonb(p_val -> v_k, p_tokens));
+                public.connector_sync_scrub_jsonb(to_jsonb(v_k), p_tokens) #>> '{}',
+                public.connector_sync_scrub_jsonb(p_val -> v_k, p_tokens));
         END LOOP;
         RETURN v_out;
     END IF;

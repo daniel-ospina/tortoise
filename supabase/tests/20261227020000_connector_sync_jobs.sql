@@ -858,6 +858,32 @@ BEGIN
     '2639: pruned job row removed');
 END $$;
 
+-- ── 14. Serialized erasure scrub RPC (keys + values) ───────────────────────
+DO $$
+DECLARE
+  r JSONB;
+  v_conn UUID := 'dd000000-0000-0000-0000-000000000001'::uuid;
+BEGIN
+  UPDATE public.connectors
+     SET sync_cursor = '{"coord-pii":"v","other":"coord-pii"}'::jsonb,
+         last_error = 'err coord-pii'
+   WHERE id = v_conn AND org_id = 'org-d-2639';
+  r := public.scrub_connector_sync_erasure(
+    'org-d-2639', v_conn, ARRAY['coord-pii']);
+  PERFORM tests.assert((r->>'cursor_scrubbed')::boolean = true,
+    '2639: scrub RPC scrubs connector cursor');
+  PERFORM tests.assert((r->>'error_scrubbed')::boolean = true,
+    '2639: scrub RPC scrubs connector last_error');
+  PERFORM tests.assert(
+    (SELECT sync_cursor::text FROM public.connectors WHERE id = v_conn)
+      NOT LIKE '%coord-pii%',
+    '2639: scrub RPC scrubs cursor keys and values');
+  PERFORM tests.assert(
+    (SELECT last_error FROM public.connectors WHERE id = v_conn)
+      NOT LIKE '%coord-pii%',
+    '2639: scrub RPC scrubs last_error value');
+END $$;
+
 -- ── Cleanup ─────────────────────────────────────────────────────────────────
 DELETE FROM public.connector_sync_jobs
  WHERE org_id IN ('org-a-2639', 'org-b-2639', 'org-c-2639', 'org-d-2639');
