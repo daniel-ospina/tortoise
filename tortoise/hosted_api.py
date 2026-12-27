@@ -37183,9 +37183,16 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
     # promise from every other 422 on this route (a pre-write rejection). The
     # boundary clause below stays as the last resort for any kind leg this
     # pre-check does not enumerate.
+    from tortoise.quota import MAX_ENTITIES as _MAX_ENTITIES
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
     _raw_entities = raw.get("entities") if isinstance(raw, dict) else None
-    for _entity in (_raw_entities if isinstance(_raw_entities, list) else []):
+    # #5202 review P1: this scan runs BEFORE Layer-1's rejection, so it is not
+    # bounded by MAX_ENTITIES the way walking ``payload.entities`` was. An
+    # over-cap list is already invalid — let Layer-1's own cap 422 refuse it
+    # rather than paying the per-kind test on every item.
+    if not isinstance(_raw_entities, list) or len(_raw_entities) > _MAX_ENTITIES:
+        _raw_entities = []
+    for _entity in _raw_entities:
         _kind = _entity.get("kind") if isinstance(_entity, dict) else None
         if not isinstance(_kind, str) or not _kind:
             continue

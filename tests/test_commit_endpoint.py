@@ -4693,6 +4693,30 @@ class Test5475CommitDoorKindRefusal:
             n = g.query(f"MATCH (n:{label}) RETURN count(n)").result_set[0][0]
             assert n == 0, f"the refused commit left {n} :{label} node(s)"
 
+    def test_over_cap_entity_list_is_refused_by_the_cap_not_the_kind_scan(self, client):
+        """#5202 review P1: the pre-write entity-kind scan is bounded by
+        MAX_ENTITIES — an over-cap payload is refused by Layer-1's cap 422
+        (the deterministic answer for an oversized list), not by a per-entity
+        namespace walk over the whole raw list."""
+        from tortoise.quota import MAX_ENTITIES
+        sdk = _team_sdk()
+        sdk._get_proj().g.query(
+            "MERGE (p:PackInstall {namespace:'dev'}) SET p.version='0.0.0', "
+            "    p.status='active', p.source='starter'")
+        entities = [{"name": f"Campaign{i}", "kind": "marketing:campaign",
+                     "passes_frequency_gate": True}
+                    for i in range(MAX_ENTITIES + 1)]
+        r = _commit(client, _raw_payload(n_points=0, entities=entities))
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert detail["entities"] == [
+            f"entity count {MAX_ENTITIES + 1} exceeds MAX_ENTITIES "
+            f"({MAX_ENTITIES})"], r.text
+        g = sdk._get_proj().g
+        for label in ("Point", "Object", "Source", "Session", "CommitRecord"):
+            n = g.query(f"MATCH (n:{label}) RETURN count(n)").result_set[0][0]
+            assert n == 0, f"the refused commit left {n} :{label} node(s)"
+
 
 # ── #9876 — the create-side AMBIGUITY refusal on the hosted COMMIT path ──────
 #
