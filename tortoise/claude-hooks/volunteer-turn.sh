@@ -357,14 +357,11 @@ IN="$(cat)"
 
 # ── Devin CLI per-turn user capture spool (#2124) ─────────────────────────
 # Runs before the inject-disabled exit so TORTOISE_INJECT=0 leaves Devin
-# session capture intact (bidirectional decoupling). Respects TORTOISE_CAPTURE=0,
-# TORTOISE_CAPTURE_CONSENT=0, and ~/.tortoise/settings.json capture.harnesses.devin.
+# session capture intact (bidirectional decoupling). Respects TORTOISE_CAPTURE=0
+# and ~/.tortoise/settings.json capture.harnesses.devin.
 if [ "$HARNESS" = "devin" ] && [ -n "$IN" ]; then
   _DEVIN_CAP_OFF=0
   case "${TORTOISE_CAPTURE:-}" in
-    0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) _DEVIN_CAP_OFF=1 ;;
-  esac
-  case "${TORTOISE_CAPTURE_CONSENT:-}" in
     0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) _DEVIN_CAP_OFF=1 ;;
   esac
   if [ "$_DEVIN_CAP_OFF" = "0" ] && command -v python3 >/dev/null 2>&1; then

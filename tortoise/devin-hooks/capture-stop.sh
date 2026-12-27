@@ -19,9 +19,6 @@ set -euo pipefail
 case "${TORTOISE_CAPTURE:-}" in
   0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) exit 0 ;;
 esac
-case "${TORTOISE_CAPTURE_CONSENT:-}" in
-  0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) exit 0 ;;
-esac
 
 PY3="$(command -v python3 || true)"
 [ -z "$PY3" ] && exit 0

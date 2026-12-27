@@ -9580,6 +9580,17 @@ def _install_read_hook_impl(args) -> int:
         else None
     )
 
+    def _is_our_devin_stop(entry) -> bool:
+        """Structurally ours: a single-token command ending capture-stop.sh."""
+        cmd_d = _cmd_dict(entry)
+        if cmd_d is None:
+            return False
+        try:
+            toks = _shlex.split(cmd_d["command"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        return len(toks) == 1 and toks[0].endswith("capture-stop.sh")
+
     def _document(entries) -> dict:
         """The on-disk document carrying ``entries`` for this harness."""
         if wrapped:
@@ -10610,6 +10621,15 @@ def _install_read_hook_impl(args) -> int:
             # broad marker also matches a user wrapper and another product's
             # live hook, which install deliberately leaves untouched.
             deletable = [e for e in ups if _entry_is_ours(e)]
+            # #2124: `install devin` registers BOTH the read hook and the Stop
+            # capture hook in one unit, so uninstall must remove both — leaving
+            # Stop behind kept capturing assistant turns after the user was
+            # told the seam was uninstalled.
+            stop_entries = hooks.get("Stop") if devin_stop_reg is not None else None
+            stop_deletable = (
+                [e for e in stop_entries if _is_our_devin_stop(e)]
+                if isinstance(stop_entries, list) else []
+            )
             if not deletable:
                 if ours:
                     print(f"{target} has volunteer-turn.sh registration(s) "
@@ -10618,20 +10638,29 @@ def _install_read_hook_impl(args) -> int:
                           "malformed entry). Remove the entry manually if "
                           "you want it gone.", file=_sys.stderr)
                     return 1
-                # #2383: nothing of ours present — never rewrite the file
-                # and claim "Uninstalled".
-                print(f"No volunteer-turn.sh registration in {target} — "
-                      "nothing to remove.")
-                return 0
-            remaining = [e for e in ups if e not in deletable]
-            if remaining:
-                hooks[event_name] = remaining
-            else:
-                hooks.pop(event_name, None)
+                if not stop_deletable:
+                    # #2383: nothing of ours present — never rewrite the file
+                    # and claim "Uninstalled".
+                    print(f"No volunteer-turn.sh registration in {target} — "
+                          "nothing to remove.")
+                    return 0
+            if deletable:
+                remaining = [e for e in ups if e not in deletable]
+                if remaining:
+                    hooks[event_name] = remaining
+                else:
+                    hooks.pop(event_name, None)
             if wrapped:
                 existing_json["hooks"] = hooks
                 if not hooks:
                     existing_json.pop("hooks", None)
+            if stop_deletable:
+                stop_remaining = [e for e in stop_entries
+                                  if e not in stop_deletable]
+                if stop_remaining:
+                    hooks["Stop"] = stop_remaining
+                else:
+                    hooks.pop("Stop", None)
             # Unwrapped (devin): ``hooks`` IS ``existing_json``, already
             # updated in place.  Assigning ``existing_json["hooks"] =
             # hooks`` here would self-reference the dict (json.dumps then
@@ -10657,7 +10686,11 @@ def _install_read_hook_impl(args) -> int:
                 # #3918: atomic write-back — a failed uninstall must leave the
                 # registration intact, never a truncated document.
                 _atomic_write_text(target, out)
-                print(f"Uninstalled volunteer-turn.sh from {target}")
+                if deletable:
+                    print(f"Uninstalled volunteer-turn.sh from {target}")
+                if stop_deletable:
+                    print(f"Removed {len(stop_deletable)} Devin Stop capture "
+                          f"registration(s) from {target}")
             return 0
         # Merge: append our registration under event_name only when no
         # volunteer-turn.sh entry is present (idempotent — wrapper-aware).
@@ -22659,9 +22692,10 @@ def main(argv: list[str] | None = None) -> int:
              "removed (a user wrapper or a foreign hook is refused, not "
              "deleted). What happens to the CAPTURE seam is per harness: Pi "
              "keeps its capture hook (this verb only unregisters the read "
-             "hook), while Hermes has no separate capture switch, so its "
-             "`install hermes --uninstall` removes both the plugin and the "
-             "`mcp_servers.tortoise` entry")
+             "hook), Devin exposes no separate recorder verb so `install devin "
+             "--uninstall` removes its Stop capture hook too, while Hermes has "
+             "no separate capture switch, so its `install hermes --uninstall` "
+             "removes both the plugin and the `mcp_servers.tortoise` entry")
     # #15545: Hermes' `mcp_servers` entry is written with `auth: oauth` (no
     # credential at all) unless the user hands the installer a key. When they
     # do, the token goes to `$HERMES_HOME/.env` and config.yaml carries only a

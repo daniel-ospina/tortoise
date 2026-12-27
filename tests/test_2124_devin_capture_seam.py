@@ -92,12 +92,20 @@ def test_install_devin_registers_stop_capture_merges_heals_and_keeps_uninstall_d
     assert healed["Stop"][1]["hooks"][0]["command"].endswith("devin-hooks/capture-stop.sh")
     assert Path(healed["Stop"][1]["hooks"][0]["command"]).exists()
 
-    # Uninstall removes only volunteer-turn.sh (Stop capture hook stays intact).
+    # Uninstall removes BOTH halves this installer wrote (read hook + Stop
+    # capture) while leaving the foreign Stop hook in place.
     r_un = _run(["install", "devin", "--dir", str(proj), "--uninstall"], env)
     assert r_un.returncode == 0, r_un.stderr
     after = json.loads(target.read_text(encoding="utf-8"))
     assert "UserPromptSubmit" not in after
-    assert len(after["Stop"]) == 2
+    stop_after = [h["command"] for e in after["Stop"] for h in e["hooks"]]
+    assert stop_after == ["./custom-stop.sh"], stop_after
+
+    # Uninstall is idempotent and never leaves our Stop hook behind alone.
+    r_un2 = _run(["install", "devin", "--dir", str(proj), "--uninstall"], env)
+    assert r_un2.returncode == 0, r_un2.stderr
+    assert [h["command"] for e in json.loads(target.read_text())["Stop"]
+            for h in e["hooks"]] == ["./custom-stop.sh"]
 
 
 def test_devin_hooks_spool_both_turns_with_0600_and_bidirectional_decoupling(tmp_path):
@@ -188,7 +196,22 @@ def test_devin_hooks_spool_both_turns_with_0600_and_bidirectional_decoupling(tmp
         text=True,
         timeout=30,
     )
+    # Malformed lines are tolerated, including a non-string role (would raise
+    # TypeError if compared unhashable against the role allow-list).
+    with spool_file.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"session_id": "devin-sess-42", "role": ["user"],
+                             "text": "corrupt"}) + "\n")
     assert parse_devin(spool_file) == turns
+
+
+def test_devin_is_in_the_session_harness_vocabulary():
+    """`sessions import --harness devin` POSTs this value verbatim, so both the
+    server vocabulary and its spool mirror must accept it (a 422 is permanent)."""
+    from tortoise.capture_spool import SESSION_HARNESSES
+    from tortoise.hosted_api import _SESSION_HARNESS_VALUES
+
+    assert "devin" in _SESSION_HARNESS_VALUES
+    assert "devin" in SESSION_HARNESSES
 
 
 def test_pyproject_ships_devin_hooks():

@@ -5562,6 +5562,11 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
         if harness in ("codexDesktop", "codex-desktop"):
             hint = ("Codex Desktop records through the `codex` seam — run "
                     "`tortoise record off --harness codex`.")
+        elif harness == "devin":
+            hint = ("Devin CLI capture is installed by `tortoise install devin` — "
+                    "run `tortoise install devin --uninstall` to remove the "
+                    "Stop capture hook, or set capture.harnesses.devin=false "
+                    "in ~/.tortoise/settings.json to stop capturing.")
         else:
             hint = ("Tortoise files no sessions from this harness, so there "
                     "is nothing to stop.")

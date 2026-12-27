@@ -1678,7 +1678,8 @@ def parse_devin(path: str | Path) -> list[dict]:
             continue
         role = rec.get("role")
         body = rec.get("text")
-        if role not in _KEEP_ROLES or not isinstance(body, str):
+        if (not isinstance(role, str) or role not in _KEEP_ROLES
+                or not isinstance(body, str)):
             continue
         content = body.strip()
         if not content:
