@@ -648,6 +648,9 @@ routes:
   - method: POST
     path: /v1/relations/mitigate
     class: tenant
+  - method: POST
+    path: /v1/relations/unlink
+    class: tenant
   - method: GET
     path: /v1/sense-making/clarify
     class: tenant
@@ -712,6 +715,9 @@ routes:
     path: /v1/sense-making/goals/{goal_id}/targets
     class: tenant
   - method: GET
+    path: /v1/sense-making/goals/{goal_id}/work
+    class: tenant
+  - method: GET
     path: /v1/sense-making/indicators/feeds
     class: tenant
   - method: GET
@@ -719,6 +725,9 @@ routes:
     class: tenant
   - method: GET
     path: /v1/sense-making/model/kinds/{kind_slug}
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/people
     class: tenant
   - method: GET
     path: /v1/sense-making/search
