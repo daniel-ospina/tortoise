@@ -809,7 +809,10 @@ def _order_pt_records_by_evidence(proj, records, order):
         return (0, float(ev["epoch"]), rec_idx)
 
     pt_record_indices = [order[pos] for pos in pt_positions]
-    if not any(_pt_key(idx)[0] == 0 for idx in pt_record_indices):
+    # Precision-honest: a wave with ANY undated record keeps payload order —
+    # sorting dated records ahead of undated ones would move a middle link
+    # ahead of its predecessor and break the chain.
+    if any(_pt_key(idx)[0] != 0 for idx in pt_record_indices):
         return order
     pt_record_indices.sort(key=_pt_key)
     for slot, rec_idx in zip(pt_positions, pt_record_indices, strict=True):

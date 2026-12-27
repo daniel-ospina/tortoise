@@ -275,6 +275,10 @@ def reconcile_point_supersession(
         # Undated claims carry no evidence time to order by — the ordinary
         # path keeps the caller's explicit direction (#2349 precision-honest).
         return None
+    if float(ev_new["epoch"]) == float(ev_old["epoch"]):
+        # Equal evidence instants are legal (zero-length window, #4021); keep
+        # the record's explicit direction rather than tie-breaking across it.
+        return None
 
     existing_lineage = _lineage_ids(proj, [old_id])
     if new_id in existing_lineage:
@@ -307,27 +311,27 @@ def reconcile_point_supersession(
         if _is_terminal(p) and str(p.get("status") or "").strip().lower() != "superseded":
             return None
 
-    _new_key = (float(ev_new["epoch"]), str(new_id))
-    _old_key = (float(ev_old["epoch"]), str(old_id))
+    _new_epoch = float(ev_new["epoch"])
+    _old_epoch = float(ev_old["epoch"])
     order = sorted(
         lineage, key=lambda pid: _chain_order_key(proj, pid, props_by_id[pid])
     )
     # Fast forward-append path: the arriving claim is already the newest in
     # this lineage and `old_id` is its live predecessor. Use the canonical
     # supersede write (including the #16672 probabilistic gate and edge
-    # transfer); pass the evidence boundary only when it came from `when` or
+    # transfer); pass the evidence boundary when it came from `when` or
     # `:Source.sourceDate` (a stored `validFrom` is read directly by the door).
-    if (
-        _new_key > _old_key
-        and order[-1] == new_id
-        and order[-2] == old_id
-        and not _is_terminal(props_old)
-    ):
-        vf_kwarg = None
-        if ev_new["field"] != "validFrom":
-            raw_bound = ev_new["value"]
-            if isinstance(raw_bound, str) and raw_bound.strip():
-                vf_kwarg = raw_bound
+    # A numeric epoch cannot ride the kwarg (the door str()-es it), so it takes
+    # the canonical custom path below and keeps its numeric bound directly.
+    use_fast = _new_epoch > _old_epoch and order[-1] == new_id and order[-2] == old_id
+    vf_kwarg = None
+    if use_fast and ev_new["field"] != "validFrom":
+        raw_bound = ev_new["value"]
+        if isinstance(raw_bound, str) and raw_bound.strip():
+            vf_kwarg = raw_bound
+        else:
+            use_fast = False
+    if use_fast and not _is_terminal(props_old):
         sdk._supersede_point(old_id, new_id, valid_from=vf_kwarg)
         return {
             "handled": True,
@@ -338,6 +342,40 @@ def reconcile_point_supersession(
         }
 
     existing_edges = _intra_corrects_edges(proj, lineage)
+
+    # Pre-write guards for every live lineage member that will be terminalized
+    # (historical insert terminalizes the arriving claim; the numeric-bound
+    # forward path terminalizes the old live claim). Mirrors the canonical
+    # door: operator/lifecycle guard, #2351 claim-class override guard, and
+    # the #16672 probabilistic gate (a Band 1/2 challenge must not terminalize
+    # a grounded target).
+    from . import claim_class as _claim_class
+    from .probabilistic_supersession import evaluate_and_record_supersession
+
+    pending_live = [
+        pid for pid in order[:-1] if not _is_terminal(props_by_id[pid])
+    ]
+    for pid in pending_live:
+        idx = order.index(pid)
+        newer = order[idx + 1]
+        sdk._assert_lifecycle_guard(pid, method="supersession", role="source")
+        _classes = _claim_class.classes_for_ids(proj.g, [newer, pid])
+        if _claim_class.blocks_override(
+            _classes.get(newer), _classes.get(pid)
+        ):
+            raise ValueError(_claim_class.supersede_refusal(
+                old_id=pid, new_id=newer))
+        _settle, _prob = evaluate_and_record_supersession(
+            sdk, pid, newer, label="Point")
+        if not _settle:
+            return {
+                "handled": True,
+                "applied": True,
+                "contested": True,
+                "inserted_historical": new_id if new_id != order[-1] else None,
+                "live": order[-1],
+                "chain": order,
+            }
 
     from datetime import datetime, timezone
 
@@ -368,7 +406,7 @@ def reconcile_point_supersession(
                 str(older_props.get("validTo")) == str(bound)
                 and older_props.get("validToPrecision") == precision
             )
-            if already_terminal and older != new_id and edge_ok and value_ok:
+            if already_terminal and edge_ok and value_ok:
                 continue
             _terminalize_claim(
                 sdk,
@@ -378,7 +416,7 @@ def reconcile_point_supersession(
                 bound=bound,
                 precision=precision,
                 existing_props=older_props,
-                already_terminal=already_terminal and older != new_id,
+                already_terminal=already_terminal,
                 now=now,
             )
             changed.append(older)

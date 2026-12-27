@@ -370,6 +370,44 @@ def test_probabilistic_gate_still_guards_a_grounded_target(sdk):
     )
 
 
+def test_probabilistic_gate_guards_historical_insert_on_grounded_claim(sdk):
+    """The historical-insert path must not let a low-authority newer claim
+    terminalize an older grounded claim (same #16672 guard as the forward path)."""
+    proj = sdk._get_proj()
+    strong_url = "https://strong.example.test/hist-grounded"
+    sdk.register_source(
+        strong_url, "document", tier="T1", contentHash="strong-hash-2",
+        sourceDate="2026-01-01", title="grounded historical claim",
+        raw_state="present",
+    )
+    strong = sdk._create_point(
+        "statement", "Grounded historical price is $900/mo",
+        id=point_content_id("Grounded historical price is $900/mo"),
+        extractedFrom=[strong_url], validFrom="2026-01-01",
+    )["id"]
+    weak_url = "https://weak.example.test/hist-challenge"
+    sdk.register_source(
+        weak_url, "agentSession", tier="T4", contentHash="weak-hash-2",
+        sourceDate="2026-02-01", title="weak newer claim",
+    )
+    weak = sdk._create_point(
+        "statement", "Grounded historical price is $1200/mo",
+        id=point_content_id("Grounded historical price is $1200/mo"),
+        extractedFrom=[weak_url], validFrom="2026-02-01",
+    )["id"]
+    # The older grounded claim arrives paired against the newer live one.
+    apply_supersessions(
+        proj,
+        sdk,
+        [{"superseded": weak, "supersedes_by": strong}],
+        session_id="session-hist-band",
+    )
+    assert _props(sdk, strong).get("status") == "live"
+    assert _props(sdk, strong).get("supersessionBand") in (
+        "unverified_challenge", "likely_superseded",
+    )
+
+
 def test_historical_document_entry_respects_caller_visibility(sdk):
     """The recovered historical source pointer must honour ep visibility."""
     old = _ingest_claim(sdk, "jan")
@@ -386,45 +424,53 @@ def test_historical_document_entry_respects_caller_visibility(sdk):
         assert sdk._raw_entry_for_point(old) is None
 
 
-def test_equal_evidence_instants_tie_break_deterministically():
-    """Two claims on the same evidence date converge to ONE chain direction in
-    both arrival orders, chosen by the stable point id (never arrival order)."""
+def test_equal_evidence_instants_keep_explicit_direction(sdk):
+    """Equal evidence instants are legal (zero-length window, #4021) and the
+    record's explicit direction is preserved rather than tie-broken across."""
+    proj = sdk._get_proj()
+    a = sdk._create_point(
+        "statement", "Equal-date claim a",
+        id=point_content_id("Equal-date claim a"),
+        validFrom="2026-04-01", dedup=False,
+    )["id"]
+    b = sdk._create_point(
+        "statement", "Equal-date claim b",
+        id=point_content_id("Equal-date claim b"),
+        validFrom="2026-04-01", dedup=False,
+    )["id"]
+    applied = apply_supersessions(
+        proj,
+        sdk,
+        [{"superseded": a, "supersedes_by": b}],
+        session_id="session-equal",
+    )
+    assert applied == 1
+    assert _props(sdk, a)["status"] == "superseded"
+    assert _props(sdk, a)["validTo"] == "2026-04-01"
+    assert _props(sdk, b)["status"] == "live"
+    assert _corrects_edges(sdk, [a, b]) == {(b, a)}
 
-    results = []
-    for order in (("a", "b"), ("b", "a")):
-        db = os.path.join(tempfile.mkdtemp(prefix="tortoise_17493_tie_"), "t.db")
-        local = TortoiseSDK(db)
-        try:
-            proj = local._get_proj()
-            created = {}
-            for tag in order:
-                content = f"Tie-break claim {tag}"
-                pid = local._create_point(
-                    "statement",
-                    content,
-                    id=point_content_id(content),
-                    validFrom="2026-04-01",
-                    dedup=False,
-                )["id"]
-                created[tag] = pid
-                if len(created) > 1:
-                    prior = created[order[0]]
-                    apply_supersessions(
-                        proj,
-                        local,
-                        [{"superseded": prior, "supersedes_by": pid}],
-                        session_id="session-tie",
-                    )
-            results.append(
-                (
-                    _props(local, created["a"])["status"],
-                    _props(local, created["b"])["status"],
-                    _corrects_edges(local, [created["a"], created["b"]]),
-                )
-            )
-        finally:
-            local.close()
-            shutil.rmtree(os.path.dirname(db), ignore_errors=True)
-    assert results[0] == results[1], results
-    statuses = {results[0][0], results[0][1]}
-    assert statuses == {"live", "superseded"}
+
+def test_numeric_when_evidence_instant_bounds_valid_to_directly(sdk):
+    """A numeric epoch `when` is a real evidence instant and must not fall
+    back to the successor's createdAt as the predecessor's validTo."""
+    proj = sdk._get_proj()
+    a = sdk._create_point(
+        "statement", "Numeric when old",
+        id=point_content_id("Numeric when old"),
+        when="2026-01-01", dedup=False,
+    )["id"]
+    b = sdk._create_point(
+        "statement", "Numeric when new",
+        id=point_content_id("Numeric when new"),
+        when=1770000000, dedup=False,
+    )["id"]
+    applied = apply_supersessions(
+        proj,
+        sdk,
+        [{"superseded": a, "supersedes_by": b}],
+        session_id="session-numeric-when",
+    )
+    assert applied == 1
+    assert _props(sdk, a)["validTo"] == 1770000000
+    assert _props(sdk, b)["status"] == "live"
