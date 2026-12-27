@@ -316,14 +316,21 @@ def test_a_denied_fold_is_disclosed_on_the_write_reply(embedded_sdk, kind):
     # The node really is record-only: a second write without a denial folds and
     # is the only one the graph holds.
     nid = node.get("id") or node.get("eventId")
-    assert sdk._get_point(nid) == {} if kind == "point" else True
+    graph = sdk._get_proj().g
+    label = "Point" if kind == "point" else "Object"
+    present = graph.query(
+        f"MATCH (n:{label} {{id:$id}}) RETURN count(n)", {"id": nid}
+    ).result_set[0][0]
+    assert present == 0, "the denied write must be record-only (not in FalkorDB)"
 
     normal = sdk.create_entity(kind, "Folded Value Proposition")
     assert "cache_fold_denied" not in normal
     assert "residency" not in normal
     nid2 = normal["node"].get("id") or normal["node"].get("eventId")
-    if kind == "point":
-        assert sdk._get_point(nid2) != {}
+    folded_present = graph.query(
+        f"MATCH (n:{label} {{id:$id}}) RETURN count(n)", {"id": nid2}
+    ).result_set[0][0]
+    assert folded_present == 1, "the folded write must land in FalkorDB"
 
 
 # ── the coarse end-to-end behaviour at a 101 %-cap sweep ───────────────────
@@ -451,6 +458,12 @@ def test_a_skip_from_another_door_never_leaks_onto_the_next_write(embedded_sdk):
     clean = sdk.create_entity("object", "Folded Object After Update 17485")
     assert "cache_fold_denied" not in clean, clean
     assert "residency" not in clean, clean
+
+    _publish_denial()
+    sdk.update_knowledge(pid, props={"content": "Seed point updated again"})
+    doc = sdk._create_document("Folded Doc After Update 17485", "report")
+    assert "cache_fold_denied" not in doc, doc
+    assert "residency" not in doc, doc
 
 
 def test_the_rest_point_response_carries_the_disclosure():

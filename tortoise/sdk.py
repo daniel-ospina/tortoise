@@ -26640,6 +26640,8 @@ class TortoiseSDK:
                 return _with_end_receipt(
                     {**self._get_point(pid), **_revision_applied,
                      **_dedup_fields,
+                     # #17485 — a denied revision fold discloses too.
+                     **_cache_fold_disclosure_payload(),
                      # `_merge_advisories`, never a second `**` splat: BOTH the
                      # kind↔layer note and the #10368 refusal ride the one
                      # `advisories` key, and a splat would REPLACE the list and
@@ -89425,6 +89427,7 @@ class TortoiseSDK:
 
     def _create_document(self, title: str, documentKind: str, **props) -> dict:
         """Thin alias for create_entity(type='document') — epic #888 W2."""
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         # #8171 (review P2): this door routes `extractedFrom` to the SAME
         # `_link_source` as `create_entity`, so it needs the SAME pre-write
@@ -89571,6 +89574,7 @@ class TortoiseSDK:
             that would carry raw payload are refused (see ``_SOURCE_EXTRA_PROPS``
             in ``projection/entities.py`` for the declared :Source surface).
         """
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _source_tags = props.pop("tags", None)
         # The nested MCP payload cannot redirect the MERGE to a second
@@ -92482,6 +92486,7 @@ class TortoiseSDK:
         `tests/test_references_boundary_5213.py` pins this behaviour — read it
         before re-routing this method through the anchor.
         """
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         # R5 class 4 (#9553): the RECORD carrier for an edge minted here is
         # emitted at the MINT — `projection.edges._EdgeHandlers.create_edge` /
         # `create_about_edge` → `_record_structural_edges` — not at this door.
