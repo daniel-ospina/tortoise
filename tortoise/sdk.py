@@ -21162,8 +21162,16 @@ class TortoiseSDK:
                     cur["outdated"] = True
                     replayed[_key] = cur
             elif etype == "PointsMerged":
-                for mid in ev.get("merge_ids") or ():
-                    replayed.pop(("Point", mid), None)
+                raw_merge_ids = None
+                if isinstance(ev.get("point"), dict):
+                    raw_merge_ids = ev["point"].get("merge_ids")
+                if raw_merge_ids is None:
+                    raw_merge_ids = ev.get("merge_ids")
+                if isinstance(raw_merge_ids, str):
+                    raw_merge_ids = [raw_merge_ids]
+                if isinstance(raw_merge_ids, (list, tuple, set)):
+                    for mid in raw_merge_ids:
+                        replayed.pop(("Point", mid), None)
             elif etype == "ObjectRegistered":
                 oid = ev.get("id")
                 if "Object" in label_set and isinstance(oid, str) and (want is None or oid in want):
@@ -21557,6 +21565,17 @@ class TortoiseSDK:
                     and ev.get("cache_tier") != "record_only"
                     and ev.get("id") in (src_id, tgt_id)):
                 exists = False
+            elif etype == "PointsMerged":
+                raw_merge_ids = None
+                if isinstance(ev.get("point"), dict):
+                    raw_merge_ids = ev["point"].get("merge_ids")
+                if raw_merge_ids is None:
+                    raw_merge_ids = ev.get("merge_ids")
+                if isinstance(raw_merge_ids, str):
+                    raw_merge_ids = [raw_merge_ids]
+                if isinstance(raw_merge_ids, (list, tuple, set)) and (
+                        src_id in raw_merge_ids or tgt_id in raw_merge_ids):
+                    exists = False
         return exists
 
     def _selected_count_in_record(self, decision_id: str) -> int:
@@ -82000,6 +82019,7 @@ class TortoiseSDK:
                         )
             _evicted_updated = False
             _evicted_result: dict | None = None
+            _evited_landed: list[tuple[str, str, str]] = []
             if (not _matched_labels
                     and (bool(_props_base) or _has_tags_prop
                          or _ue_point_status_updated is not None)
@@ -82015,6 +82035,7 @@ class TortoiseSDK:
                 for _tlbl, _tjid, _tbase in self._lookup_entity_for_update_in_record(id_val):
                     if _tlbl not in _allowed_labels:
                         continue
+                    _ev_applied_props: dict = {}
                     _ev_tags = _raw_tags_prop or []
                     _ev_cmap: dict | None = None
                     # Read prior TAGGED rows BEFORE committing entity mutations
@@ -82213,6 +82234,10 @@ class TortoiseSDK:
                         self._emit_entity_tag_edge_events(_tlbl, _tjid, _ev_sync)
                     tag_target_found = True
                     _evicted_updated = True
+                    if (_ev_applied_props or _has_tags_prop
+                            or (_tlbl == "Point"
+                                and _ue_point_status_updated is not None)):
+                        _evited_landed.append((_tlbl, "id", _tjid))
                     if _evicted_result is None:
                         _ev_out = dict(_tbase)
                         _ev_out.setdefault("id", _tjid)
@@ -82254,6 +82279,16 @@ class TortoiseSDK:
                     _preview_merged[_pk] = _pv
             return _preview_merged
         elif _evicted_updated:
+            if (_evited_landed
+                    and _deferred_graph_cache_applies.get() is None):
+                _ev_dirty_ids = self._belief_point_ids(_evited_landed)
+                for _ev_lbl, _ev_jid in (
+                        (_lbl, _jid)
+                        for _lbl, _prop, _jid in _evited_landed
+                        if _lbl == "Point"):
+                    if _ev_jid not in _ev_dirty_ids:
+                        _ev_dirty_ids.append(_ev_jid)
+                self._mark_dirty(_ev_dirty_ids)
             from .ep_visibility import strip_internal_ep_props
             return self._get_entity(post_write_id) or (
                 strip_internal_ep_props(_evicted_result) if _evicted_result else {}

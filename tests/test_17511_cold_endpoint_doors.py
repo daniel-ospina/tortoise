@@ -181,10 +181,17 @@ def test_cold_update_knowledge_persists_status_ended_at_and_content(
     _install_fake_pg(monkeypatch, sdk, pg_nodes)
     _evict_from_falkor(sdk, [point, obj, event])
 
+    _ep_before_rows = sdk._get_proj().g.query(
+        "MATCH (m:EpMeta) RETURN coalesce(m.ep_version, 0)").result_set
+    _ep_before = int(_ep_before_rows[0][0]) if _ep_before_rows else 0
     revised_point = sdk.update_knowledge(point, content="revised claim")
     assert revised_point.get("content") == "revised claim", revised_point
     assert revised_point.get("id") == point
     assert revised_point.get("updatedAt"), revised_point
+    _ep_after_rows = sdk._get_proj().g.query(
+        "MATCH (m:EpMeta) RETURN coalesce(m.ep_version, 0)").result_set
+    _ep_after = int(_ep_after_rows[0][0]) if _ep_after_rows else 0
+    assert _ep_after > _ep_before, (_ep_before, _ep_after)
 
     restatus_point = sdk.update_knowledge(point, status="live")
     assert restatus_point.get("status") == "live", restatus_point
