@@ -2283,9 +2283,16 @@ def get_write_tool_names() -> frozenset[str]:
     `tortoise_onboarding_seed` and `tortoise_onboarding_demo_create` (write).
     The four-shim / live gap is unchanged by that: the two #3540 retirements
     are still members of the four shims, so 45 - 41 = 4 still holds."""
-    return frozenset(
-        t.name for t in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY) if t.writes
-    )
+    names = {t.name for t in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY) if t.writes}
+    try:
+        from tortoise.mcp_v2 import deferred_risk_map
+        names.update(
+            name for name, risk in deferred_risk_map().items()
+            if risk in ("write", "destructive", "admin")
+        )
+    except Exception:
+        pass
+    return frozenset(names)
 
 
 _TOOL_BY_NAME: dict[str, ToolDefinition] | None = None

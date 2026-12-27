@@ -1679,6 +1679,17 @@ def _confirmation_tool_names() -> frozenset[str]:
                 continue
             if "confirmation" in params:
                 names.add(entry.name)
+        try:
+            from tortoise.mcp_v2 import DEFERRED_TOOLS
+            for deferred in DEFERRED_TOOLS.values():
+                try:
+                    params = inspect.signature(deferred.handler).parameters
+                except (TypeError, ValueError):
+                    continue
+                if "confirmation" in params:
+                    names.add(deferred.name)
+        except Exception:
+            pass
         _CONFIRMATION_TOOLS = frozenset(names)
     return _CONFIRMATION_TOOLS
 
@@ -1704,6 +1715,12 @@ def _arguments_say_preview(name: str, arguments) -> bool:
     """
     if not isinstance(arguments, dict):
         return False
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner_name = arguments.get("name")
+        inner_args = arguments.get("arguments")
+        if isinstance(inner_name, str) and inner_name not in (
+                "tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+            return _arguments_say_preview(inner_name, inner_args)
     if name in _dry_run_tool_names():
         # ⛔ The DEFAULT can itself be the preview: the (`#11609` batch-1 ARCHIVED)
         # handler of `tortoise_backfill_v25` was `dry_run: bool = True`, so the
@@ -3308,6 +3325,13 @@ def _is_preview(name: str, arguments: dict[str, Any] | None, result: Any) -> boo
       way an unconfirmed `tortoise_delete` — no `dry_run` argument at all,
       nothing written — is labelled correctly.
     """
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner_name = (arguments or {}).get("name") if isinstance(arguments, dict) else None
+        inner_args = (arguments or {}).get("arguments") if isinstance(arguments, dict) else None
+        if isinstance(inner_name, str) and inner_name not in (
+                "tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+            return _is_preview(inner_name, inner_args, result)
+        return False
     if name not in _dry_run_tool_names():
         return False
     return ((isinstance(arguments, dict)
@@ -4263,6 +4287,14 @@ _QUOTA_GATED: frozenset[str] = frozenset({
 from tortoise.tool_registry import get_tool_by_name, get_write_tool_names  # noqa: E402
 
 WRITE_TOOL_NAMES: frozenset[str] = get_write_tool_names()
+try:
+    from tortoise.mcp_v2 import deferred_risk_map as _v2_deferred_risk_map
+    WRITE_TOOL_NAMES = frozenset(WRITE_TOOL_NAMES) | frozenset(
+        name for name, risk in _v2_deferred_risk_map().items()
+        if risk in ("write", "destructive", "admin")
+    ) | frozenset({"tortoise_write_tool", "tortoise_admin_tool"})
+except Exception:
+    pass
 
 # #4057: a tool is dry-run-capable iff its SERVED HANDLER declares a `dry_run`
 # parameter — the fact this metering needs. It is deliberately NOT "the raw
@@ -4324,6 +4356,17 @@ def _dry_run_tool_names() -> frozenset[str]:
                 continue
             if "dry_run" in params:
                 names.add(entry.name)
+        try:
+            from tortoise.mcp_v2 import DEFERRED_TOOLS
+            for deferred in DEFERRED_TOOLS.values():
+                try:
+                    params = inspect.signature(deferred.handler).parameters
+                except (TypeError, ValueError):
+                    continue
+                if "dry_run" in params:
+                    names.add(deferred.name)
+        except Exception:
+            pass
         _DRY_RUN_TOOLS = frozenset(names)
     return _DRY_RUN_TOOLS
 

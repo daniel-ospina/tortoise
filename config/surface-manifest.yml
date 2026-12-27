@@ -307,604 +307,479 @@
 # silently drops the record. The VALUE itself is still never hand-derived — it is the digest
 # `check --provenance-strict` compares. A reader holding the "always regenerate" page should put
 # it down here, not "fix" a row by cutting.
-
 manifest_version: 1
 issue: 3863
-cut_at_commit: f365130244e304f18ca1d93a1a36c4d5fdb5db1e
+cut_at_commit: 20eaf1d9218ecc2440938af51f4ef2a5c1a16ad8
 allowed_transforms:
 - _HTTPToolFilter
 - _MCPV2Transform
 response_fields:
 - response: tortoise_get
   field: <row>.direction (type="governance" arm)
-  emitted_when: 'the same #14852 key as tortoise_get_entity — `tortoise_get(id, type="governance")`
-    dispatches to that door''s arm, so "in" (declared; the Subject owns the row) and
-    "out" (the row owns the Subject) carry the same meaning and the same filter rule.'
-  unchanged_when_off: NO — one additive key per governance row; every other `type`
-    arm is byte-identical. Not flag-gated.
+  emitted_when: 'the same #14852 key as tortoise_get_entity — `tortoise_get(id, type="governance")` dispatches to
+    that door''s arm, so "in" (declared; the Subject owns the row) and "out" (the row owns the Subject) carry the
+    same meaning and the same filter rule.'
+  unchanged_when_off: NO — one additive key per governance row; every other `type` arm is byte-identical. Not flag-gated.
 - response: tortoise_search
   field: ep.informed_order
-  emitted_when: 'a Point hit that carries an `ep` block also carries `informed_order`
-    when the answer is knowable -- "consulted" when the ORDER read the belief layer
-    (order_by=graph|confidence, or recall_state''s StateRanker) AND that read answered
-    for THIS row; "not_consulted" when the order measured no belief at all -- the
-    relevance path never reads the posterior, and a read that FAILED, or that answered
-    none of the rows on this page, collapses to this same state because every score
-    on it then came from a neutral default. The key is ABSENT in two cases -- the
-    stage that produced the order cannot say (a caller-supplied ranker whose read
-    is not observable), and a MIXED page where the read answered other rows but not
-    this one (no persisted belief was supplied for it) -- no claim is made rather
-    than a guess. #10137.'
-  unchanged_when_off: yes — no flag; the key is additive and the order, scores and
-    every other field are byte-identical to the pre-#10137 response
+  emitted_when: 'a Point hit that carries an `ep` block also carries `informed_order` when the answer is knowable
+    -- "consulted" when the ORDER read the belief layer (order_by=graph|confidence, or recall_state''s StateRanker)
+    AND that read answered for THIS row; "not_consulted" when the order measured no belief at all -- the relevance
+    path never reads the posterior, and a read that FAILED, or that answered none of the rows on this page, collapses
+    to this same state because every score on it then came from a neutral default. The key is ABSENT in two cases
+    -- the stage that produced the order cannot say (a caller-supplied ranker whose read is not observable), and
+    a MIXED page where the read answered other rows but not this one (no persisted belief was supplied for it) --
+    no claim is made rather than a guess. #10137.'
+  unchanged_when_off: yes — no flag; the key is additive and the order, scores and every other field are byte-identical
+    to the pre-#10137 response
 - response: tortoise_search
   field: ep.ep_state
-  emitted_when: 'ALWAYS on a Point hit that carries an `ep` block — the #11702 state
-    NAME for the belief beside it, one of "measured" (a READABLE belief this claim
-    MEASURED — the α predicate `posterior_alpha IS NOT NULL OR (ep_alpha IS NOT NULL
-    AND NOT baseline_set)` is true, spelled out because `baseline_set` gates the `ep_alpha`
-    arm ONLY; a direct update_point(…) writes a `posterior_alpha` too, so the token
-    is NOT proof of an EP pass), "baseline" (a READABLE belief EP has not measured:
-    the belief comes from the `n.confidence` mirror, from a declared baseline, or
-    from a terminal claim whose posterior decayed), or "absent" (NO readable belief
-    — the value is null). The three tokens are decided by TWO RULES, never by a list
-    of shapes: the VALUE rule (the `n.confidence` mirror when it is a readable probability,
-    else α/(α+β) when both operands are readable, non-negative and sum to > 0, else
-    null) decides absent-vs-present, then the α predicate decides measured-vs-baseline,
-    and THEN the #2490 fold turns `measured` into `baseline` for a TERMINAL claim;
-    so "absent" is exactly "the value is null" at the `ep` block. It is the key that
-    makes `ep.confidence_mean` readable: the value is `null` if and only if the state
-    is "absent", so a consumer never has to infer the state from the number. It is
-    emitted from the same `EpBreakdown` the `ep` block is serialised from, with the
-    SAME mirror-first precedence as every other surface (the `n.confidence` mirror
-    leads, then posterior_alpha/beta, then ep_alpha/beta) and the SAME value rule
-    (a half pair, a degenerate α+β of 0, a negative operand and an unreadable operand
-    all carry no belief — unless a `n.confidence` mirror supplies one, because the
-    mirror leads). The three tokens are shared with recall_ranking.ep_state, gaps_ranking.ep_state,
-    graph_ranking.ep_state and the SubgraphExpander node payload, so all of them join
-    on one vocabulary. #11702.'
-  unchanged_when_off: 'NO — additive key on an existing `ep` block, so the key set
-    grows by one on every Point hit that carries one (the values are the #11702 contract
-    change; the field itself is additive). Not flag-gated'
+  emitted_when: 'ALWAYS on a Point hit that carries an `ep` block — the #11702 state NAME for the belief beside
+    it, one of "measured" (a READABLE belief this claim MEASURED — the α predicate `posterior_alpha IS NOT NULL
+    OR (ep_alpha IS NOT NULL AND NOT baseline_set)` is true, spelled out because `baseline_set` gates the `ep_alpha`
+    arm ONLY; a direct update_point(…) writes a `posterior_alpha` too, so the token is NOT proof of an EP pass),
+    "baseline" (a READABLE belief EP has not measured: the belief comes from the `n.confidence` mirror, from a declared
+    baseline, or from a terminal claim whose posterior decayed), or "absent" (NO readable belief — the value is
+    null). The three tokens are decided by TWO RULES, never by a list of shapes: the VALUE rule (the `n.confidence`
+    mirror when it is a readable probability, else α/(α+β) when both operands are readable, non-negative and sum
+    to > 0, else null) decides absent-vs-present, then the α predicate decides measured-vs-baseline, and THEN the
+    #2490 fold turns `measured` into `baseline` for a TERMINAL claim; so "absent" is exactly "the value is null"
+    at the `ep` block. It is the key that makes `ep.confidence_mean` readable: the value is `null` if and only if
+    the state is "absent", so a consumer never has to infer the state from the number. It is emitted from the same
+    `EpBreakdown` the `ep` block is serialised from, with the SAME mirror-first precedence as every other surface
+    (the `n.confidence` mirror leads, then posterior_alpha/beta, then ep_alpha/beta) and the SAME value rule (a
+    half pair, a degenerate α+β of 0, a negative operand and an unreadable operand all carry no belief — unless
+    a `n.confidence` mirror supplies one, because the mirror leads). The three tokens are shared with recall_ranking.ep_state,
+    gaps_ranking.ep_state, graph_ranking.ep_state and the SubgraphExpander node payload, so all of them join on
+    one vocabulary. #11702.'
+  unchanged_when_off: 'NO — additive key on an existing `ep` block, so the key set grows by one on every Point hit
+    that carries one (the values are the #11702 contract change; the field itself is additive). Not flag-gated'
 - response: sdk:get_organisation_account
   field: plan.limit
-  emitted_when: 'PRESENCE is the contract, and it has three states because a missing
-    key and a null one mean different things (#10015). A number = a bounded allowance.
-    null = UNLIMITED — the encoding `quota.resolve_org_limits` documents for a key
-    that is PRESENT with no value (`billing.apply_limits` writes NULL for exactly
-    that). The key is ABSENT when the limit could not be read — the shape `enforce_org_limit`
-    treats as fail-closed — because `null` would read as unlimited and tell a capped
-    account it has no cap. A consumer must read the KEY, never only its value: `plan.limit`
-    omitted is UNKNOWN, not unlimited, and not 0.'
-  unchanged_when_off: n/a — not flag-gated. This is a NEW endpoint (approved SDK row
-    28), so there is no prior response body to keep byte-identical; the three states
-    above are its initial contract.
+  emitted_when: 'PRESENCE is the contract, and it has three states because a missing key and a null one mean different
+    things (#10015). A number = a bounded allowance. null = UNLIMITED — the encoding `quota.resolve_org_limits`
+    documents for a key that is PRESENT with no value (`billing.apply_limits` writes NULL for exactly that). The
+    key is ABSENT when the limit could not be read — the shape `enforce_org_limit` treats as fail-closed — because
+    `null` would read as unlimited and tell a capped account it has no cap. A consumer must read the KEY, never
+    only its value: `plan.limit` omitted is UNKNOWN, not unlimited, and not 0.'
+  unchanged_when_off: n/a — not flag-gated. This is a NEW endpoint (approved SDK row 28), so there is no prior response
+    body to keep byte-identical; the three states above are its initial contract.
 - response: sdk:get_organisation_account
   field: plan.at_cap
-  emitted_when: 'PRESENT only when the answer is knowable: `true` when `used >= limit`
-    (the predicate `enforce_org_limit` itself refuses on, so the read and the 402
-    agree) and `false` when the plan is unlimited. ABSENT when `used` could not be
-    counted under a bounded limit — a `false` there would be the falsely reassuring
-    answer #4331 forbids on /v1/team. At-cap is a STATE in this reply, never an exception:
-    the account is held at its cap on purpose (#10175) and must read as held.'
-  unchanged_when_off: n/a — not flag-gated; PAIRED with `plan.used`, which is null
-    (never a false 0) when the count failed.
+  emitted_when: 'PRESENT only when the answer is knowable: `true` when `used >= limit` (the predicate `enforce_org_limit`
+    itself refuses on, so the read and the 402 agree) and `false` when the plan is unlimited. ABSENT when `used`
+    could not be counted under a bounded limit — a `false` there would be the falsely reassuring answer #4331 forbids
+    on /v1/team. At-cap is a STATE in this reply, never an exception: the account is held at its cap on purpose
+    (#10175) and must read as held.'
+  unchanged_when_off: n/a — not flag-gated; PAIRED with `plan.used`, which is null (never a false 0) when the count
+    failed.
 - response: tortoise_search
   field: status
-  emitted_when: the hosted GET /v1/search response, when TORTOISE_READ_STATUS is truthy
-    (1/true/yes/on; unset or 0 means off) — one of the four recorded terms available|empty|degraded|unconfigured
-    (tortoise/status_vocabulary.py is their ONE home; the read path consumes them
-    in tortoise/read_status.py; roadmap §7 item 9)
+  emitted_when: the hosted GET /v1/search response, when TORTOISE_READ_STATUS is truthy (1/true/yes/on; unset or
+    0 means off) — one of the four recorded terms available|empty|degraded|unconfigured (tortoise/status_vocabulary.py
+    is their ONE home; the read path consumes them in tortoise/read_status.py; roadmap §7 item 9)
   unchanged_when_off: yes — results and count stay byte-identical and the key is absent
 - response: tortoise_search
   field: residency
-  emitted_when: 'the hosted GET /v1/search response, when TORTOISE_RESIDENCY is truthy
-    (1/true/yes/on; unset or 0 means off) AND the consulted scope''s known-hot set
-    could be read (a store that is DOWN leaves the key absent but emits status degraded
-    — even when TORTOISE_READ_STATUS is off — so the impairment is still carried)
-    — one of hot|not-hot. Its OWN field, never a fifth term of the recorded status
-    vocabulary (tortoise/status_vocabulary.py forbids one; tortoise/residency.py is
-    the marker''s ONE home, #7952 §17.2). `not-hot` means the read falls outside the
-    KNOWN-HOT SET because the cache is partial by design — the same answer a real
-    absence gives, which is why it is a marker and not an empty result; under it `status`
-    is never `empty` (§17.3; the truth fetch is #7953, not built)'
-  unchanged_when_off: yes — results, count and status stay byte-identical and the
-    key is absent
+  emitted_when: 'the hosted GET /v1/search response, when TORTOISE_RESIDENCY is truthy (1/true/yes/on; unset or
+    0 means off) AND the consulted scope''s known-hot set could be read (a store that is DOWN leaves the key absent
+    but emits status degraded — even when TORTOISE_READ_STATUS is off — so the impairment is still carried) — one
+    of hot|not-hot. Its OWN field, never a fifth term of the recorded status vocabulary (tortoise/status_vocabulary.py
+    forbids one; tortoise/residency.py is the marker''s ONE home, #7952 §17.2). `not-hot` means the read falls outside
+    the KNOWN-HOT SET because the cache is partial by design — the same answer a real absence gives, which is why
+    it is a marker and not an empty result; under it `status` is never `empty` (§17.3; the truth fetch is #7953,
+    not built)'
+  unchanged_when_off: yes — results, count and status stay byte-identical and the key is absent
 - response: tortoise_search
   field: claim_class
-  emitted_when: '#2351 (epic #2349 E-derived) — the claim''s asserted/derived class,
-    emitted ONLY when the CALLER opts in by passing claim_class to the SDK verb `tortoise_fts_query`
-    (then every returned Point carries the key, and the same seam FILTERS pre-truncation).
-    Recorded because CONTRIBUTING''s carve-out is about what `tools/surface_manifest.py
-    check` FAILS on, not about what goes unrecorded — but stated precisely: the served
-    handlers (`tortoise_search` and the hosted GET /v1/search) do not declare or forward
-    the parameter today, so NO served response carries this key. Making it reachable
-    from a served surface widens an advertised tool schema and is an MCP/SDK Surface
+  emitted_when: '#2351 (epic #2349 E-derived) — the claim''s asserted/derived class, emitted ONLY when the CALLER
+    opts in by passing claim_class to the SDK verb `tortoise_fts_query` (then every returned Point carries the key,
+    and the same seam FILTERS pre-truncation). Recorded because CONTRIBUTING''s carve-out is about what `tools/surface_manifest.py
+    check` FAILS on, not about what goes unrecorded — but stated precisely: the served handlers (`tortoise_search`
+    and the hosted GET /v1/search) do not declare or forward the parameter today, so NO served response carries
+    this key. Making it reachable from a served surface widens an advertised tool schema and is an MCP/SDK Surface
     Approval decision, not a consequence of this row'
-  unchanged_when_off: yes — the caller has to pass the parameter, so every pre-#2351
-    call returns rows with no claim_class key at all (byte-identical)
+  unchanged_when_off: yes — the caller has to pass the parameter, so every pre-#2351 call returns rows with no claim_class
+    key at all (byte-identical)
 - response: tortoise_search
   field: outdated
-  emitted_when: the legacy flag half of the terminal vocabulary is set on the Point
-    (invalidate_point terminalises WITHOUT stamping status) — present only when true
-  unchanged_when_off: n/a — not flag-gated; the key is absent on every non-outdated
-    hit, so those responses stay byte-identical
+  emitted_when: the legacy flag half of the terminal vocabulary is set on the Point (invalidate_point terminalises
+    WITHOUT stamping status) — present only when true
+  unchanged_when_off: n/a — not flag-gated; the key is absent on every non-outdated hit, so those responses stay
+    byte-identical
 - response: tortoise_search
   field: isClosed
-  emitted_when: '#14796 (review round 8, F1) — the POSITION axis of the currency rule
-    (tortoise/live.py), emitted from the SAME state map `status` and `outdated` come
-    from: the point''s durable isClosed marker, normalised with bool(), so a stored
-    integer 1 reads true exactly as live.py and the Cypher twin (coalesce(n.isClosed,false)
-    <> false) both read it. Present whenever the producing query''s state decoration
-    reached the row — always on an ordinary Point hit, where isClosed defaults to
-    false — and ABSENT on a hit whose state map could not be read (the decoration
-    failed, or the entity type is not a Point: the FTS leg also serves :Object/:Subject,
-    which carry neither this key nor pipelineSlot), so those responses stay byte-identical.
-    It exists on the wire because the ask lane''s D8 degradation gate reads the axis
-    off the hit dict (`tortoise/ask_lane.py`); without it that gate answered from
-    the lifecycle word alone on every production hit'
-  unchanged_when_off: n/a — not flag-gated; the key is absent on an undecorated hit
-    and on every :Object/:Subject hit
+  emitted_when: '#14796 (review round 8, F1) — the POSITION axis of the currency rule (tortoise/live.py), emitted
+    from the SAME state map `status` and `outdated` come from: the point''s durable isClosed marker, normalised
+    with bool(), so a stored integer 1 reads true exactly as live.py and the Cypher twin (coalesce(n.isClosed,false)
+    <> false) both read it. Present whenever the producing query''s state decoration reached the row — always on
+    an ordinary Point hit, where isClosed defaults to false — and ABSENT on a hit whose state map could not be read
+    (the decoration failed, or the entity type is not a Point: the FTS leg also serves :Object/:Subject, which carry
+    neither this key nor pipelineSlot), so those responses stay byte-identical. It exists on the wire because the
+    ask lane''s D8 degradation gate reads the axis off the hit dict (`tortoise/ask_lane.py`); without it that gate
+    answered from the lifecycle word alone on every production hit'
+  unchanged_when_off: n/a — not flag-gated; the key is absent on an undecorated hit and on every :Object/:Subject
+    hit
 - response: tortoise_search
   field: pipelineSlot
-  emitted_when: '#14796 (review round 8, F1) — the POSITION axis''s second marker,
-    from the same state map: the resolved pipeline slot the point sits in, carried
-    as stored (compared EXACTLY, never stripped, to live.py''s TERMINAL_STAGE_SLOT).
-    Absent when the row stores no slot, and absent together with isClosed on an undecorated
+  emitted_when: '#14796 (review round 8, F1) — the POSITION axis''s second marker, from the same state map: the
+    resolved pipeline slot the point sits in, carried as stored (compared EXACTLY, never stripped, to live.py''s
+    TERMINAL_STAGE_SLOT). Absent when the row stores no slot, and absent together with isClosed on an undecorated
     or :Object/:Subject hit'
-  unchanged_when_off: n/a — not flag-gated; the key is absent whenever no slot is
-    stored
+  unchanged_when_off: n/a — not flag-gated; the key is absent whenever no slot is stored
 - response: tortoise_search
   field: truncated
-  emitted_when: 'ALWAYS on the hosted GET /v1/search body, and (since #8447 C2 / PR
-    #10622) ALWAYS on the hosted `GET /v1/points` body too — where `total_available`
-    is NEVER emitted: the cut there is proved by an internal `limit+1` probe row,
-    so `exact` is false and only `truncated` is published. On /v1/search it is the
-    #8447 truncation marker: true when the delivered set is NOT the whole set this
-    read matched (the `limit` cap cut rows, a downstream stage dropped them — a `min_confidence`
-    floor, a hit whose entity read came back empty — or a retrieval leg that was ASKED
-    and never answered: it raised, missed the collective deadline (including the dense
-    leg''s bounded query-encode wait expiring), or its circuit breaker refused); false
-    only when nothing was dropped. It answers "did I get everything this read matched?",
-    NOT "did the cap fire?" — a row lost downstream is as unreachable as one lost
-    at the cap, so a cap-only reading would report a filtered-empty read COMPLETE.
-    A leg that was NEVER ASKED (no embedder installed, say) is not a drop: that is
-    `status: degraded`, the recorded vocabulary, and marking it here would make the
-    field meaningless. Not flag-gated (unlike status / residency): its own decision
-    is two len() calls over lists the read already holds, and it additionally asks
-    the retrieval path for a per-leg trace when the caller supplied none — an append-only
-    audit record, one entry per asked leg, that never changes which rows are returned
-    (a leg that was ASKED and never answered drops rows exactly as a cap does, so
-    the proof is not optional). Bounded, not free; and a default-off marker would
-    still preserve the defect it fixes. Its ONE home is tortoise/truncation.py; it
-    is its OWN field and never a fifth read-status term (#7952 §17.2 forbids one).
-    OVERRIDES: the #1745 fail-safe default-OFF convention — there is no retrieval
-    delta to measure on a response marker, and a default-off marker is the silent-subset
-    bug itself (precedent: #8487). The MCP tool `tortoise_search` returns a bare list,
-    so it does not carry the field; wrapping a list in an object is a declared return-type
-    change and therefore an MCP Surface Approval decision, not a consequence of this
-    row'
-  unchanged_when_off: n/a — always emitted; the flag is never consulted, so it cannot
-    be off. `results` and `count` keep their exact prior values and the parameter
-    set is unchanged
+  emitted_when: 'ALWAYS on the hosted GET /v1/search body, and (since #8447 C2 / PR #10622) ALWAYS on the hosted
+    `GET /v1/points` body too — where `total_available` is NEVER emitted: the cut there is proved by an internal
+    `limit+1` probe row, so `exact` is false and only `truncated` is published. On /v1/search it is the #8447 truncation
+    marker: true when the delivered set is NOT the whole set this read matched (the `limit` cap cut rows, a downstream
+    stage dropped them — a `min_confidence` floor, a hit whose entity read came back empty — or a retrieval leg
+    that was ASKED and never answered: it raised, missed the collective deadline (including the dense leg''s bounded
+    query-encode wait expiring), or its circuit breaker refused); false only when nothing was dropped. It answers
+    "did I get everything this read matched?", NOT "did the cap fire?" — a row lost downstream is as unreachable
+    as one lost at the cap, so a cap-only reading would report a filtered-empty read COMPLETE. A leg that was NEVER
+    ASKED (no embedder installed, say) is not a drop: that is `status: degraded`, the recorded vocabulary, and marking
+    it here would make the field meaningless. Not flag-gated (unlike status / residency): its own decision is two
+    len() calls over lists the read already holds, and it additionally asks the retrieval path for a per-leg trace
+    when the caller supplied none — an append-only audit record, one entry per asked leg, that never changes which
+    rows are returned (a leg that was ASKED and never answered drops rows exactly as a cap does, so the proof is
+    not optional). Bounded, not free; and a default-off marker would still preserve the defect it fixes. Its ONE
+    home is tortoise/truncation.py; it is its OWN field and never a fifth read-status term (#7952 §17.2 forbids
+    one). OVERRIDES: the #1745 fail-safe default-OFF convention — there is no retrieval delta to measure on a response
+    marker, and a default-off marker is the silent-subset bug itself (precedent: #8487). The MCP tool `tortoise_search`
+    returns a bare list, so it does not carry the field; wrapping a list in an object is a declared return-type
+    change and therefore an MCP Surface Approval decision, not a consequence of this row'
+  unchanged_when_off: n/a — always emitted; the flag is never consulted, so it cannot be off. `results` and `count`
+    keep their exact prior values and the parameter set is unchanged
 - response: tortoise_search
   field: total_available
-  emitted_when: 'the hosted GET /v1/search body, ONLY when `truncated` is true AND
-    the count is EXACT — i.e. no retrieval leg filled its own window (len(candidates)
-    < str_limit) and every ASKED leg answered (a leg that never answered could have
-    matched rows nobody read), so the population behind the cut is the whole match
-    set. ABSENT means the exact total is UNKNOWN, never zero: a candidate pool is
-    itself bounded, so publishing a saturated count would render a lower bound as
-    a total — the same defect one level down (Elasticsearch carries `hits.total.relation:
+  emitted_when: 'the hosted GET /v1/search body, ONLY when `truncated` is true AND the count is EXACT — i.e. no
+    retrieval leg filled its own window (len(candidates) < str_limit) and every ASKED leg answered (a leg that never
+    answered could have matched rows nobody read), so the population behind the cut is the whole match set. ABSENT
+    means the exact total is UNKNOWN, never zero: a candidate pool is itself bounded, so publishing a saturated
+    count would render a lower bound as a total — the same defect one level down (Elasticsearch carries `hits.total.relation:
     eq|gte` for exactly this; Google documents `totalResults` as an estimate)'
-  unchanged_when_off: n/a — not flag-gated; the key is absent on every complete or
-    unprovable read, so those responses are byte-identical to their pre-#8447 form
+  unchanged_when_off: n/a — not flag-gated; the key is absent on every complete or unprovable read, so those responses
+    are byte-identical to their pre-#8447 form
 - response: tortoise_search
   field: state_question
-  emitted_when: 'the hosted GET /v1/search response, whenever the read PUBLISHED a
-    state-question report into the call''s sink — not flag-gated, for the same reason
-    #8447''s truncation marker is not: a declined state question is otherwise indistinguishable
-    from an honest empty (the caller reads rows and cannot tell "the route did not
-    engage" from "nothing has ended"), and gating the marker off is that silent-subset
-    defect itself (precedent: #8487). ⛔ ITS TRIGGER IS THE ROUTE, NOT A CUE: a report
-    is published on every arm that RECOGNISED the question, and the COMMITMENTS shapes
-    fire with `state_cue()` returning None (`current commitments`, `what are we currently
-    committed to`) — so "the read saw a state cue" is FALSE as a condition, and the
-    arms are stated one by one. ROUTED `ended` — a shape fired and the read''s `entity_type`
-    is in `ended.FAMILIES` (the hosted route passes none, so its default `point` is
-    what a customer gets): `routed: true`, `population: ended`, `cue` = the matched
-    question, plus `shape`. ROUTED `commitments` — a shape fired, `entity_type` is
-    `object`, and the caller''s `kind` (if any) leaves at least one commitment kind
-    after expansion: `routed: true`, `population: commitments`, same keys. DECLINED
-    by FAMILY (`reason: family`) — a shape fired that this read has no arm for, on
-    TWO axes that share the token: an ending shape on a family with no lifecycle,
-    or a commitments shape on any `entity_type` but `object`. DECLINED by KIND (`reason:
-    family`, `hint` carries the KIND remedy) — a commitments shape on `object` whose
-    `kind=` filter excludes every commitment kind, so the relevance answer is kept
-    and REPORTED rather than silently abandoned. DECLINED by SHAPE (`reason: shape`)
-    — no shape applied but `state_cue(query)` saw an ENDING cue, and the cue is that
-    ending word. `{routed, population, cue}` on every payload, plus `shape` on a ROUTED
-    read or `reason` + `hint` on a DECLINED one (`reason` is a closed token: `shape`
-    when no shape applied, `family` when a shape fired but this read has no arm for
-    that population; `hint` is the remedy). `cue` is the wording that was SEEN — the
-    matched question on a routed read and on a `reason: family` decline, the ending
-    word only on a `reason: shape` decline — so its presence is NOT proof the route
-    fired: branch on `routed`. ABSENT entirely where neither a shape nor a cue was
-    seen, and on every call the router does not run for: no `query`, an explicit `ended_scope`
-    or `include_terminal`, or any other retrieval knob. NO report on a call that supplied
-    any retrieval knob (`min_confidence`, `threshold`, `order_by`, `relationship_filter`,
-    `traversal_path`) at a value other than its default, or the door''s own `include_retracted=True`
-    (which the SDK forwards as `include_terminal`): those keep the relevance read
-    the caller asked for, un-routed and un-reported (the router runs only for a plain
-    question). ⛔ AND ABSENT FOR A `search_knowledge` CALLER THAT NAMED THE POPULATION:
-    scope="current" (the served schema''s advertised `default`) suppresses the ENDED
-    arm BY REQUEST, so for a family the ended read SERVES a fired shape reports nothing
-    — the caller already chose the read. (A family with NO lifecycle still reports
-    its decline under that word (`reason: family`): no `scope` value can give an Event
-    an arm. The COMMITMENTS population is LIVE and still routes, so its reports are
-    unaffected.) ⛔ THE PUBLISHER OF THIS FIELD TAKES NO `scope`: hosted `GET /v1/search`
-    declares none (so it always gets the default read), and `search_knowledge` — the
-    only entry point that sets the flag — has no sink for this report; the door''s
-    per-reply `scopeNote` is what tells that caller. #15583 The read''s other knobs
-    (`fusion_*`, `time_aware`, …) are SDK-only and naming one here is REFUSED, and
-    `ended_scope=` / `include_terminal=` are parameters of the SDK''s own read, NOT
-    of this tool, which declares and forwards neither (#13558). The payload''s ONE
-    home is tortoise/state_intent.py (#14033)'
-  unchanged_when_off: yes — no flag; the key is absent where neither a state shape
-    nor an ending cue was seen (and for any knob-bearing call), so `results`, `count`
-    and every other field stay byte-identical and the parameter set is unchanged
+  emitted_when: 'the hosted GET /v1/search response, whenever the read PUBLISHED a state-question report into the
+    call''s sink — not flag-gated, for the same reason #8447''s truncation marker is not: a declined state question
+    is otherwise indistinguishable from an honest empty (the caller reads rows and cannot tell "the route did not
+    engage" from "nothing has ended"), and gating the marker off is that silent-subset defect itself (precedent:
+    #8487). ⛔ ITS TRIGGER IS THE ROUTE, NOT A CUE: a report is published on every arm that RECOGNISED the question,
+    and the COMMITMENTS shapes fire with `state_cue()` returning None (`current commitments`, `what are we currently
+    committed to`) — so "the read saw a state cue" is FALSE as a condition, and the arms are stated one by one.
+    ROUTED `ended` — a shape fired and the read''s `entity_type` is in `ended.FAMILIES` (the hosted route passes
+    none, so its default `point` is what a customer gets): `routed: true`, `population: ended`, `cue` = the matched
+    question, plus `shape`. ROUTED `commitments` — a shape fired, `entity_type` is `object`, and the caller''s `kind`
+    (if any) leaves at least one commitment kind after expansion: `routed: true`, `population: commitments`, same
+    keys. DECLINED by FAMILY (`reason: family`) — a shape fired that this read has no arm for, on TWO axes that
+    share the token: an ending shape on a family with no lifecycle, or a commitments shape on any `entity_type`
+    but `object`. DECLINED by KIND (`reason: family`, `hint` carries the KIND remedy) — a commitments shape on `object`
+    whose `kind=` filter excludes every commitment kind, so the relevance answer is kept and REPORTED rather than
+    silently abandoned. DECLINED by SHAPE (`reason: shape`) — no shape applied but `state_cue(query)` saw an ENDING
+    cue, and the cue is that ending word. `{routed, population, cue}` on every payload, plus `shape` on a ROUTED
+    read or `reason` + `hint` on a DECLINED one (`reason` is a closed token: `shape` when no shape applied, `family`
+    when a shape fired but this read has no arm for that population; `hint` is the remedy). `cue` is the wording
+    that was SEEN — the matched question on a routed read and on a `reason: family` decline, the ending word only
+    on a `reason: shape` decline — so its presence is NOT proof the route fired: branch on `routed`. ABSENT entirely
+    where neither a shape nor a cue was seen, and on every call the router does not run for: no `query`, an explicit
+    `ended_scope` or `include_terminal`, or any other retrieval knob. NO report on a call that supplied any retrieval
+    knob (`min_confidence`, `threshold`, `order_by`, `relationship_filter`, `traversal_path`) at a value other than
+    its default, or the door''s own `include_retracted=True` (which the SDK forwards as `include_terminal`): those
+    keep the relevance read the caller asked for, un-routed and un-reported (the router runs only for a plain question).
+    ⛔ AND ABSENT FOR A `search_knowledge` CALLER THAT NAMED THE POPULATION: scope="current" (the served schema''s
+    advertised `default`) suppresses the ENDED arm BY REQUEST, so for a family the ended read SERVES a fired shape
+    reports nothing — the caller already chose the read. (A family with NO lifecycle still reports its decline under
+    that word (`reason: family`): no `scope` value can give an Event an arm. The COMMITMENTS population is LIVE
+    and still routes, so its reports are unaffected.) ⛔ THE PUBLISHER OF THIS FIELD TAKES NO `scope`: hosted `GET
+    /v1/search` declares none (so it always gets the default read), and `search_knowledge` — the only entry point
+    that sets the flag — has no sink for this report; the door''s per-reply `scopeNote` is what tells that caller.
+    #15583 The read''s other knobs (`fusion_*`, `time_aware`, …) are SDK-only and naming one here is REFUSED, and
+    `ended_scope=` / `include_terminal=` are parameters of the SDK''s own read, NOT of this tool, which declares
+    and forwards neither (#13558). The payload''s ONE home is tortoise/state_intent.py (#14033)'
+  unchanged_when_off: yes — no flag; the key is absent where neither a state shape nor an ending cue was seen (and
+    for any knob-bearing call), so `results`, `count` and every other field stay byte-identical and the parameter
+    set is unchanged
 - response: tortoise_search
   field: provenance.source
-  emitted_when: 'TORTOISE_SEARCH_PROVENANCE is truthy (1/true/yes/on; unset or 0 means
-    off) AND the hit is a Point carrying `extractedFrom` — the Source/document ref
-    (#3837, objectives 5/9). Recorded here because the #3986 answer to "is a default-off
-    field a surface change?" is the carve-out, NOT an exemption from this block'
-  unchanged_when_off: yes — the whole `provenance` block is absent when the flag is
-    off, so the row is byte-identical
+  emitted_when: 'TORTOISE_SEARCH_PROVENANCE is truthy (1/true/yes/on; unset or 0 means off) AND the hit is a Point
+    carrying `extractedFrom` — the Source/document ref (#3837, objectives 5/9). Recorded here because the #3986
+    answer to "is a default-off field a surface change?" is the carve-out, NOT an exemption from this block'
+  unchanged_when_off: yes — the whole `provenance` block is absent when the flag is off, so the row is byte-identical
 - response: tortoise_search
   field: provenance.captured_at
-  emitted_when: the same flag AND the Point carries `createdAt` — when the fact entered
-    memory (#3837)
-  unchanged_when_off: yes — nested in the same flag-gated `provenance` block; absent
-    when the flag is off
+  emitted_when: the same flag AND the Point carries `createdAt` — when the fact entered memory (#3837)
+  unchanged_when_off: yes — nested in the same flag-gated `provenance` block; absent when the flag is off
 - response: tortoise_search
   field: quote
-  emitted_when: '#8658 — the Point''s own verbatim anchor (the quote an extractor
-    lifted from its source turn). Present only when the Point CARRIES the property,
-    whatever wrote it (the E3 extractor OR a plain `create_point(quote=…)` write —
-    the read path emits on presence, it does not ask who wrote); it is the key `retrieval._is_own_source`
+  emitted_when: '#8658 — the Point''s own verbatim anchor (the quote an extractor lifted from its source turn).
+    Present only when the Point CARRIES the property, whatever wrote it (the E3 extractor OR a plain `create_point(quote=…)`
+    write — the read path emits on presence, it does not ask who wrote); it is the key `retrieval._is_own_source`
     and `_same_fact` collapse a distilled point''s own source chunk/turn onto'
-  unchanged_when_off: n/a — not flag-gated; the key is absent on every unprovenanced
-    hit, so those responses stay byte-identical
+  unchanged_when_off: n/a — not flag-gated; the key is absent on every unprovenanced hit, so those responses stay
+    byte-identical
 - response: tortoise_search
   field: source_turn_id
-  emitted_when: '#8658 — the source-turn index the quote anchors to, as the WRITER
-    stored it (the extractor declares it a 0-based int, `commit_schema` `Field(ge=0)`,
-    but the read path does NOT type-check a passthrough prop, so a row can carry a
-    str — treat the type as declared, not enforced). Turn 0 is the FIRST turn and
-    is a real value: emitted on presence, never dropped as falsey. Absent when the
-    Point records no source turn'
-  unchanged_when_off: n/a — not flag-gated; absent (not empty, not null) on every
-    hit whose Point records no source turn, so those responses stay byte-identical
+  emitted_when: '#8658 — the source-turn index the quote anchors to, as the WRITER stored it (the extractor declares
+    it a 0-based int, `commit_schema` `Field(ge=0)`, but the read path does NOT type-check a passthrough prop, so
+    a row can carry a str — treat the type as declared, not enforced). Turn 0 is the FIRST turn and is a real value:
+    emitted on presence, never dropped as falsey. Absent when the Point records no source turn'
+  unchanged_when_off: n/a — not flag-gated; absent (not empty, not null) on every hit whose Point records no source
+    turn, so those responses stay byte-identical
 - response: tortoise_search
   field: span_start
-  emitted_when: '#8658 / #5007 — the start character offset of the quote in its source
-    text. A POINTER, not a payload. The pair-or-neither invariant is a WRITE-DOOR
-    rule, not a read guarantee: the SDK write doors refuse a half span (`commit_schema.validate_span`
-    via `create_point` / `update_point` / `update_entity`), but this read emits each
-    offset INDEPENDENTLY, so a node written outside those doors (raw Cypher tooling
-    / repair) can return one side. 0 is a real offset'
-  unchanged_when_off: n/a — not flag-gated; absent on every spanless hit, so those
-    responses stay byte-identical
+  emitted_when: '#8658 / #5007 — the start character offset of the quote in its source text. A POINTER, not a payload.
+    The pair-or-neither invariant is a WRITE-DOOR rule, not a read guarantee: the SDK write doors refuse a half
+    span (`commit_schema.validate_span` via `create_point` / `update_point` / `update_entity`), but this read emits
+    each offset INDEPENDENTLY, so a node written outside those doors (raw Cypher tooling / repair) can return one
+    side. 0 is a real offset'
+  unchanged_when_off: n/a — not flag-gated; absent on every spanless hit, so those responses stay byte-identical
 - response: tortoise_search
   field: span_end
-  emitted_when: '#8658 / #5007 — the end character offset of the quote in its source
-    text; see span_start (same write-door identity, same independent read-side emission)'
-  unchanged_when_off: n/a — not flag-gated; absent on every spanless hit, so those
-    responses stay byte-identical
+  emitted_when: '#8658 / #5007 — the end character offset of the quote in its source text; see span_start (same
+    write-door identity, same independent read-side emission)'
+  unchanged_when_off: n/a — not flag-gated; absent on every spanless hit, so those responses stay byte-identical
 - response: tortoise_search
   field: valid_from_precision
-  emitted_when: '#2350 — the hit is a Point carrying a validity window, and the START''s
-    precision: year|month|day, or null where the stored start is PRESENT but names
-    no instant (`""`, `TBD`, `not-a-date` — the #6140 ruling makes that "no start
-    was recorded", so there is no granularity to claim; #9201). A legacy bare-ISO
-    (orderable) start reads as day; a caller-DECLARED token is reported only once
-    that bound itself ORDERS — since #9244 a declaration annotates a bound, it cannot
-    summon one, so a token declared on an unorderable start still reads null. Emitted
-    with the same block as valid_to_precision and end_state, whenever valid_from /
-    valid_to / valid_from_precision / valid_to_precision is present'
-  unchanged_when_off: n/a — not flag-gated; an undated hit stays byte-identical (no
-    window keys at all), never a defaulted value
+  emitted_when: '#2350 — the hit is a Point carrying a validity window, and the START''s precision: year|month|day,
+    or null where the stored start is PRESENT but names no instant (`""`, `TBD`, `not-a-date` — the #6140 ruling
+    makes that "no start was recorded", so there is no granularity to claim; #9201). A legacy bare-ISO (orderable)
+    start reads as day; a caller-DECLARED token is reported only once that bound itself ORDERS — since #9244 a declaration
+    annotates a bound, it cannot summon one, so a token declared on an unorderable start still reads null. Emitted
+    with the same block as valid_to_precision and end_state, whenever valid_from / valid_to / valid_from_precision
+    / valid_to_precision is present'
+  unchanged_when_off: n/a — not flag-gated; an undated hit stays byte-identical (no window keys at all), never a
+    defaulted value
 - response: tortoise_search
   field: valid_to_precision
-  emitted_when: '#2350 — the end precision of the hit''s validity window: year|month|day,
-    the end-only `unknown` marker (the window ENDED but is un-datable), or null where
-    the stored end is PRESENT but names no instant (`TBD` — no granularity to claim;
-    #9201, and #9244 for a caller-DECLARED token: a declaration annotates a bound,
-    it cannot summon one — the same gate the start row records, applied to BOTH ends;
-    null here pairs with end_state `unknown`, because a stored end that names no instant
-    is an un-datable end — owner ruling 2026-10-25, #9202). ABSENT (not null) when
-    the window has no end at all, so the open shape stays distinguishable. Emitted
-    with the same block as valid_from_precision and end_state'
-  unchanged_when_off: n/a — not flag-gated; absent when the point has no end, so an
-    open-ended hit stays byte-identical
+  emitted_when: '#2350 — the end precision of the hit''s validity window: year|month|day, the end-only `unknown`
+    marker (the window ENDED but is un-datable), or null where the stored end is PRESENT but names no instant (`TBD`
+    — no granularity to claim; #9201, and #9244 for a caller-DECLARED token: a declaration annotates a bound, it
+    cannot summon one — the same gate the start row records, applied to BOTH ends; null here pairs with end_state
+    `unknown`, because a stored end that names no instant is an un-datable end — owner ruling 2026-10-25, #9202).
+    ABSENT (not null) when the window has no end at all, so the open shape stays distinguishable. Emitted with the
+    same block as valid_from_precision and end_state'
+  unchanged_when_off: n/a — not flag-gated; absent when the point has no end, so an open-ended hit stays byte-identical
 - response: tortoise_search
   field: end_state
-  emitted_when: '#2350 — the 3-state window end, one of open|known|unknown (tortoise/validity.py
-    is its ONE home), emitted whenever the point carries ANY window information so
-    an ended-unknown window is never read as still-true (the #2349 fabricated-coverage
-    hazard)'
-  unchanged_when_off: n/a — not flag-gated; the key is absent on undated hits (byte-identical),
-    never defaulted
+  emitted_when: '#2350 — the 3-state window end, one of open|known|unknown (tortoise/validity.py is its ONE home),
+    emitted whenever the point carries ANY window information so an ended-unknown window is never read as still-true
+    (the #2349 fabricated-coverage hazard)'
+  unchanged_when_off: n/a — not flag-gated; the key is absent on undated hits (byte-identical), never defaulted
 - response: tortoise_search
   field: provenance.currency
-  emitted_when: 'TORTOISE_SEARCH_PROVENANCE is truthy (1/true/yes/on; unset or 0 means
-    off) AND the hit is a Point — the §4.6 AGGREGATE over the Point''s `extractedFrom`
-    links: current (every link current, at least one link), stale (ANY link behind),
-    unknown (no link, or a pair with an absent operand). Never one link''s verdict,
-    and never a stored field (tortoise/search_engine.py::aggregate_currency is its
-    ONE home)'
-  unchanged_when_off: yes — the whole `provenance` block is absent when the flag is
-    off, so the row is byte-identical
+  emitted_when: 'TORTOISE_SEARCH_PROVENANCE is truthy (1/true/yes/on; unset or 0 means off) AND the hit is a Point
+    — the §4.6 AGGREGATE over the Point''s `extractedFrom` links: current (every link current, at least one link),
+    stale (ANY link behind), unknown (no link, or a pair with an absent operand). Never one link''s verdict, and
+    never a stored field (tortoise/search_engine.py::aggregate_currency is its ONE home)'
+  unchanged_when_off: yes — the whole `provenance` block is absent when the flag is off, so the row is byte-identical
 - response: tortoise_search
   field: provenance.fyi
-  emitted_when: 'the same flag AND a `stale` verdict with at least one behind link
-    — {reason: source-version-drift, sources: [{source, recorded, current, currency}]},
-    the OUT-OF-DATE FACT DISCLOSED CARRYING ITS SOURCE (owner ruling 2026-09-26: withheld
-    as the answer, disclosed as a sourced FYI). Omitted for current/unknown, so its
+  emitted_when: 'the same flag AND a `stale` verdict with at least one behind link — {reason: source-version-drift,
+    sources: [{source, recorded, current, currency}]}, the OUT-OF-DATE FACT DISCLOSED CARRYING ITS SOURCE (owner
+    ruling 2026-09-26: withheld as the answer, disclosed as a sourced FYI). Omitted for current/unknown, so its
     absence means `no drift` rather than `drift we failed to name`'
-  unchanged_when_off: yes — nested in the same flag-gated `provenance` block; absent
-    when the flag is off
+  unchanged_when_off: yes — nested in the same flag-gated `provenance` block; absent when the flag is off
 - response: sdk:get_historical_knowledge
   field: malformed
-  emitted_when: only in the honest-absence branch, and only when a chain window is
-    inverted (validTo before validFrom, so it covers no instant)
-  unchanged_when_off: 'yes — no flag; this key is ABSENT rather than false when no
-    window is inverted, so a non-inverted reply never gains it. (That was the #5361
-    baseline; since #7818 the found AND ambiguous replies additionally carry the uniform
-    `status`, and the ambiguous reply also carries `found` — see those rows below.)'
+  emitted_when: only in the honest-absence branch, and only when a chain window is inverted (validTo before validFrom,
+    so it covers no instant)
+  unchanged_when_off: 'yes — no flag; this key is ABSENT rather than false when no window is inverted, so a non-inverted
+    reply never gains it. (That was the #5361 baseline; since #7818 the found AND ambiguous replies additionally
+    carry the uniform `status`, and the ambiguous reply also carries `found` — see those rows below.)'
 - response: sdk:get_historical_knowledge
   field: malformed_ids
-  emitted_when: the same condition as malformed, and always alongside it — the ids
-    of the chain entries carrying an inverted window
+  emitted_when: the same condition as malformed, and always alongside it — the ids of the chain entries carrying
+    an inverted window
   unchanged_when_off: yes — absent when no window is inverted (#5361)
 - response: sdk:get_historical_knowledge
   field: nearest.malformed
-  emitted_when: ALWAYS in the honest-absence branch, on every call that reports a
-    nearest entry; true iff that entry is the inverted one
-  unchanged_when_off: 'NO — deliberately not gated. nearest gains this key (true or
-    false) whenever it is present, so the absence-branch reply gains one key on every
-    call. (That was the #5361 baseline; since #7818 every reply additionally carries
-    the uniform `status`, and the ambiguous reply also carries `found` — see those
-    rows below.)'
+  emitted_when: ALWAYS in the honest-absence branch, on every call that reports a nearest entry; true iff that entry
+    is the inverted one
+  unchanged_when_off: 'NO — deliberately not gated. nearest gains this key (true or false) whenever it is present,
+    so the absence-branch reply gains one key on every call. (That was the #5361 baseline; since #7818 every reply
+    additionally carries the uniform `status`, and the ambiguous reply also carries `found` — see those rows below.)'
 - response: sdk:get_historical_knowledge
   field: status
-  emitted_when: 'ALWAYS, on every reply — the uniform three-value reply contract added
-    by #7818, one of found|ambiguous|absent. `found` means exactly one window covers
-    the instant (`valid_point` present); `ambiguous` means two or more cover it (`candidates`
-    present, `valid_point` ABSENT); `absent` means none does. Branch on `status`,
-    never on `found` alone — see the `found` row below'
-  unchanged_when_off: n/a — not gated by a flag; every reply gains the key, so no
-    pre-#7818 reply shape is byte-identical (the key is always present, never omitted)
+  emitted_when: 'ALWAYS, on every reply — the uniform three-value reply contract added by #7818, one of found|ambiguous|absent.
+    `found` means exactly one window covers the instant (`valid_point` present); `ambiguous` means two or more cover
+    it (`candidates` present, `valid_point` ABSENT); `absent` means none does. Branch on `status`, never on `found`
+    alone — see the `found` row below'
+  unchanged_when_off: n/a — not gated by a flag; every reply gains the key, so no pre-#7818 reply shape is byte-identical
+    (the key is always present, never omitted)
 - response: sdk:get_historical_knowledge
   field: found
-  emitted_when: 'ALWAYS, on every reply — a boolean. True on the `found` reply (`valid_point`
-    present) and, since #7818, also on the `ambiguous` reply (two candidates WERE
-    found; `valid_point` is what is absent); false on `absent`. Before #7818 the `ambiguous`
-    reply OMITTED the key, so a consumer reading `.get("found")` read a genuine two-candidate
-    ambiguity as nothing-was-true-at-that-instant'
-  unchanged_when_off: 'NO for the ambiguous reply, yes for the found and absent replies
-    — not flag-gated. On the found and absent replies the value is unchanged; on the
-    ambiguous reply `found` changed from ABSENT to True, which is the deliberate #7818
-    contract fix (a consumer must branch on `status`, not on `found` alone)'
+  emitted_when: 'ALWAYS, on every reply — a boolean. True on the `found` reply (`valid_point` present) and, since
+    #7818, also on the `ambiguous` reply (two candidates WERE found; `valid_point` is what is absent); false on
+    `absent`. Before #7818 the `ambiguous` reply OMITTED the key, so a consumer reading `.get("found")` read a genuine
+    two-candidate ambiguity as nothing-was-true-at-that-instant'
+  unchanged_when_off: 'NO for the ambiguous reply, yes for the found and absent replies — not flag-gated. On the
+    found and absent replies the value is unchanged; on the ambiguous reply `found` changed from ABSENT to True,
+    which is the deliberate #7818 contract fix (a consumer must branch on `status`, not on `found` alone)'
 - response: sdk:get_historical_knowledge
-  field: chain[].valid_from_precision / chain[].valid_to_precision / chain[].end_state
-    (and the same triple on valid_point / candidates / nearest)
-  emitted_when: '#2350 — the additive precision block on EVERY chain entry and on
-    each resolved entry: valid_from_precision (year|month|day, or null for a PRESENT
-    bound that names no instant — #9201), valid_to_precision (year|month|day, the
-    end-only `unknown`, or null for a present un-datable end), end_state (open|known|unknown;
-    a stored-but-un-datable END reads `unknown` — owner ruling 2026-10-25, #9202).
-    Resolved by `window_read_fields` in tortoise/validity.py, the ONE read-projection
-    home'
-  unchanged_when_off: n/a — not flag-gated; additive keys, and a legacy dated window
-    still reads as day / open
+  field: chain[].valid_from_precision / chain[].valid_to_precision / chain[].end_state (and the same triple on valid_point
+    / candidates / nearest)
+  emitted_when: '#2350 — the additive precision block on EVERY chain entry and on each resolved entry: valid_from_precision
+    (year|month|day, or null for a PRESENT bound that names no instant — #9201), valid_to_precision (year|month|day,
+    the end-only `unknown`, or null for a present un-datable end), end_state (open|known|unknown; a stored-but-un-datable
+    END reads `unknown` — owner ruling 2026-10-25, #9202). Resolved by `window_read_fields` in tortoise/validity.py,
+    the ONE read-projection home'
+  unchanged_when_off: n/a — not flag-gated; additive keys, and a legacy dated window still reads as day / open
 - response: sdk:get_historical_knowledge
   field: end_state_unknown
-  emitted_when: '#2350 — only when at least one COVERING candidate''s end is un-datable
-    (validToPrecision = unknown with no validTo, or a stored validTo that names no
-    instant — owner ruling 2026-10-25, #9202); true, and always alongside indeterminate_end_ids'
-  unchanged_when_off: yes — absent when no covering candidate has an unknown end,
-    so those replies stay byte-identical
+  emitted_when: '#2350 — only when at least one COVERING candidate''s end is un-datable (validToPrecision = unknown
+    with no validTo, or a stored validTo that names no instant — owner ruling 2026-10-25, #9202); true, and always
+    alongside indeterminate_end_ids'
+  unchanged_when_off: yes — absent when no covering candidate has an unknown end, so those replies stay byte-identical
 - response: sdk:get_historical_knowledge
   field: indeterminate_end_ids
-  emitted_when: 'the same condition as end_state_unknown, always alongside it — the
-    ids of the covering candidates whose end is un-datable (#2350, #9202)'
+  emitted_when: 'the same condition as end_state_unknown, always alongside it — the ids of the covering candidates
+    whose end is un-datable (#2350, #9202)'
   unchanged_when_off: yes — absent when no covering candidate has an unknown end
 - response: sdk:get_historical_knowledge
   field: current.status / current.terminal
-  emitted_when: '#11826 — ALWAYS, on every reply that has a chain (both keys sit in
-    the `current` block, which is the CHAIN HEAD: the point the walk STARTED from,
-    which for a superseded predecessor IS that predecessor). `current.status` is the
-    STORED status rendered as every other read surface renders it (an absent status
-    reads `live` — live.status_as_reported, #9974 R1); `current.terminal` is live.is_terminal_status
-    (the terminal vocabulary OR the legacy outdated=true flag), i.e. the predicate
-    EP itself applies. Before #11826 the block carried only id + content, so a superseded
-    predecessor was served as the current claim with nothing a consumer could branch
-    on'
-  unchanged_when_off: 'NO — not flag-gated. Every reply that reaches the chain gains
-    both keys, so no pre-#11826 reply that carried `current` is byte-identical (the
-    keys are always present, never omitted). The other reply branches (a missing asked
-    point) return BEFORE the chain is built and carry no `current` at all, unchanged.
-    ⛔ `current.status` and the reply-level `status` are DIFFERENT closed vocabularies
-    in one payload (lifecycle word vs found|ambiguous|absent) — never mirror the handling
-    of the reply-level one onto the nested one. The pair can also disagree BY DESIGN:
-    a legacy `outdated=true` point with no stored status reads `status="live"` beside
-    `terminal=true`, because `status` is the stored word (the #9974 R1 rendering rule)
-    and `terminal` is the predicate.'
+  emitted_when: '#11826 — ALWAYS, on every reply that has a chain (both keys sit in the `current` block, which is
+    the CHAIN HEAD: the point the walk STARTED from, which for a superseded predecessor IS that predecessor). `current.status`
+    is the STORED status rendered as every other read surface renders it (an absent status reads `live` — live.status_as_reported,
+    #9974 R1); `current.terminal` is live.is_terminal_status (the terminal vocabulary OR the legacy outdated=true
+    flag), i.e. the predicate EP itself applies. Before #11826 the block carried only id + content, so a superseded
+    predecessor was served as the current claim with nothing a consumer could branch on'
+  unchanged_when_off: 'NO — not flag-gated. Every reply that reaches the chain gains both keys, so no pre-#11826
+    reply that carried `current` is byte-identical (the keys are always present, never omitted). The other reply
+    branches (a missing asked point) return BEFORE the chain is built and carry no `current` at all, unchanged.
+    ⛔ `current.status` and the reply-level `status` are DIFFERENT closed vocabularies in one payload (lifecycle
+    word vs found|ambiguous|absent) — never mirror the handling of the reply-level one onto the nested one. The
+    pair can also disagree BY DESIGN: a legacy `outdated=true` point with no stored status reads `status="live"`
+    beside `terminal=true`, because `status` is the stored word (the #9974 R1 rendering rule) and `terminal` is
+    the predicate.'
 - response: tortoise_search
   field: graph_ranking.confidence
-  emitted_when: 'order_by="graph" ONLY: the hit''s belief VALUE as the GraphRanker
-    read it — `float | null`. `null` is the #11702 absent state (`graph_ranking.ep_state`
-    is "absent" beside it), never a neutral 0.5; the value follows the mirror-first
-    precedence (`n.confidence`, the #2206 served belief) with the persisted α/β mean
-    as the fallback for a node the flush never reached. Present only when the signal
-    read answered for this id (a hit absent from the read emits neither key). This
-    is the field the pre-#11702 payload left out entirely, so a consumer could not
-    tell "no evidence" from "neutral evidence" on this surface at all'
+  emitted_when: 'order_by="graph" ONLY: the hit''s belief VALUE as the GraphRanker read it — `float | null`. `null`
+    is the #11702 absent state (`graph_ranking.ep_state` is "absent" beside it), never a neutral 0.5; the value
+    follows the mirror-first precedence (`n.confidence`, the #2206 served belief) with the persisted α/β mean as
+    the fallback for a node the flush never reached. Present only when the signal read answered for this id (a hit
+    absent from the read emits neither key). This is the field the pre-#11702 payload left out entirely, so a consumer
+    could not tell "no evidence" from "neutral evidence" on this surface at all'
   unchanged_when_off: NO — additive key on an existing payload. Not flag-gated
 - response: tortoise_search
   field: graph_ranking.ep_state
-  emitted_when: 'order_by="graph" ONLY (the graph_ranking block is the GraphRanker''s
-    own payload): the same three-token #11702 state — "measured" | "baseline" | "absent".
-    Emitted together with graph_ranking.confidence so the pair is always readable;
-    a hit whose belief is absent carries confidence null and the belief TERM is dropped
-    from its boost (the remaining term keeps its own weight, so absence never scores
-    above a measured 0.5)'
+  emitted_when: 'order_by="graph" ONLY (the graph_ranking block is the GraphRanker''s own payload): the same three-token
+    #11702 state — "measured" | "baseline" | "absent". Emitted together with graph_ranking.confidence so the pair
+    is always readable; a hit whose belief is absent carries confidence null and the belief TERM is dropped from
+    its boost (the remaining term keeps its own weight, so absence never scores above a measured 0.5)'
   unchanged_when_off: NO — additive key on an existing payload. Not flag-gated
 - response: tortoise_search
   field: graph_ranking.belief_informed_order
-  emitted_when: 'order_by="graph" ONLY: false when this hit has no belief, i.e. its
-    boost was computed from the structural term alone and no confidence entered its
-    score. Present so the ORDER can be explained without re-deriving it from confidence
-    being null'
+  emitted_when: 'order_by="graph" ONLY: false when this hit has no belief, i.e. its boost was computed from the
+    structural term alone and no confidence entered its score. Present so the ORDER can be explained without re-deriving
+    it from confidence being null'
   unchanged_when_off: NO — additive key on an existing payload. Not flag-gated
 - response: tortoise_search
   field: graph_ranking.identity_match
-  emitted_when: 'order_by="graph" ONLY, and ONLY for an ENTITY row — i.e. entity_type
-    in {object, subject, source, document}; a point/event/operator row emits neither
-    this key nor graph_ranking.signal_family. true when the row''s identity surface
-    equals the query under entity_resolver.normalize_entity_name (NFKC → casefold
-    → drop a leading article → non-word runs to space, the #12047 fold the match ladder
-    itself uses), false otherwise. It is a CATEGORICAL order dimension, not a tuned
-    weight: rows with it true sort ahead of every scored row (#12184, the #2598 draft
-    shape), and it is deliberately BOOLEAN — a second fuzzy similarity constant is
-    a REFUSED row (#11901 §7). The surface compared is `content` as the search row
-    carries it (SearchResult.to_dict has no `name`), and the SDK''s own entity fetch
-    fills that column: from n.name for Object/Subject, and from n.title for source/document
-    — so those two row types are compared on their TITLE. The term is therefore RARE
-    there (the query must equal the whole title) but LIVE, not inert: when it fires,
-    that row sorts ahead of every scored row. `_searchText` — the column the Source
-    fulltext index is declared on — is a DIFFERENT column and is never the surface
-    compared here. Absent from a point/event row by design — a claim has no identity
-    property'
-  unchanged_when_off: NO — additive key on an existing payload (present only on entity
-    rows). Not flag-gated
+  emitted_when: 'order_by="graph" ONLY, and ONLY for an ENTITY row — i.e. entity_type in {object, subject, source,
+    document}; a point/event/operator row emits neither this key nor graph_ranking.signal_family. true when the
+    row''s identity surface equals the query under entity_resolver.normalize_entity_name (NFKC → casefold → drop
+    a leading article → non-word runs to space, the #12047 fold the match ladder itself uses), false otherwise.
+    It is a CATEGORICAL order dimension, not a tuned weight: rows with it true sort ahead of every scored row (#12184,
+    the #2598 draft shape), and it is deliberately BOOLEAN — a second fuzzy similarity constant is a REFUSED row
+    (#11901 §7). The surface compared is `content` as the search row carries it (SearchResult.to_dict has no `name`),
+    and the SDK''s own entity fetch fills that column: from n.name for Object/Subject, and from n.title for source/document
+    — so those two row types are compared on their TITLE. The term is therefore RARE there (the query must equal
+    the whole title) but LIVE, not inert: when it fires, that row sorts ahead of every scored row. `_searchText`
+    — the column the Source fulltext index is declared on — is a DIFFERENT column and is never the surface compared
+    here. Absent from a point/event row by design — a claim has no identity property'
+  unchanged_when_off: NO — additive key on an existing payload (present only on entity rows). Not flag-gated
 - response: tortoise_search
   field: graph_ranking.signal_family
-  emitted_when: '"entity" on every row of an entity_type in {object, subject, source,
-    document} read — the name of the signal set that produced graph_ranking.graph_boost,
-    so an order built on an entity''s INBOUND CLAIMS (degree = claim count, confidence
-    = mean claim belief) is visible instead of looking like the point family''s own-belief/operator-connectivity
-    score. Absent for entity_type point/event/operator: those keep the point and event
-    families, which are named by the existing payload shape rather than by this key.
-    This is the field the pre-#12184 payload could not express at all — the same constant
-    boost was emitted whichever family had (not) answered'
-  unchanged_when_off: NO — additive key on an existing payload (present only on entity
-    rows). Not flag-gated
+  emitted_when: '"entity" on every row of an entity_type in {object, subject, source, document} read — the name
+    of the signal set that produced graph_ranking.graph_boost, so an order built on an entity''s INBOUND CLAIMS
+    (degree = claim count, confidence = mean claim belief) is visible instead of looking like the point family''s
+    own-belief/operator-connectivity score. Absent for entity_type point/event/operator: those keep the point and
+    event families, which are named by the existing payload shape rather than by this key. This is the field the
+    pre-#12184 payload could not express at all — the same constant boost was emitted whichever family had (not)
+    answered'
+  unchanged_when_off: NO — additive key on an existing payload (present only on entity rows). Not flag-gated
 - response: tortoise_search
   field: superseded_by.superseded_at
-  emitted_when: 'PRESENT-ONLY, on a `superseded_by` block that already exists — the
-    instant the replaced claim stopped being valid, read from the SAME `validTo` bound
-    `supersede_point` closes (E6 #1538 D2/D5), so the label states WHEN beside WHAT.
-    Absent on an undated window, so every legacy decoration stays byte-identical.
-    #14721'
-  unchanged_when_off: NO — additive key inside an existing block, present only when
-    the row carries the bound. Not flag-gated
+  emitted_when: 'PRESENT-ONLY, on a `superseded_by` block that already exists — the instant the replaced claim stopped
+    being valid, read from the SAME `validTo` bound `supersede_point` closes (E6 #1538 D2/D5), so the label states
+    WHEN beside WHAT. Absent on an undated window, so every legacy decoration stays byte-identical. #14721'
+  unchanged_when_off: NO — additive key inside an existing block, present only when the row carries the bound. Not
+    flag-gated
 - response: tortoise_search
   field: superseded_by.source
-  emitted_when: 'PRESENT-ONLY, on a `superseded_by` block that already exists — the
-    provenance of the SUCCESSOR (`coalesce(new.sessionId, new.session_id)`), i.e.
-    which document established the correction. Without it the label answered what
-    replaced the claim and when, but not from where, which is the third element a
-    reader needs to judge the correction. Absent when the successor carries neither
-    spelling. #14721'
-  unchanged_when_off: NO — additive key inside an existing block, present only when
-    the successor names a session. Not flag-gated
+  emitted_when: 'PRESENT-ONLY, on a `superseded_by` block that already exists — the provenance of the SUCCESSOR
+    (`coalesce(new.sessionId, new.session_id)`), i.e. which document established the correction. Without it the
+    label answered what replaced the claim and when, but not from where, which is the third element a reader needs
+    to judge the correction. Absent when the successor carries neither spelling. #14721'
+  unchanged_when_off: NO — additive key inside an existing block, present only when the successor names a session.
+    Not flag-gated
 - response: tortoise_search
   field: superseded_by
-  emitted_when: 'PRESENT-ONLY, on a non-Point entity hit whose node carries a successor
-    — the successor as the WRITE DOOR stored it, which for a non-Point family is its
-    NAME verbatim (§4.2/§4.3: `_supersede_entity` takes an id and stores `str(name).strip()`),
-    never an id and never a block. The OBJECT arm has served this since its status
-    projection (`#1350`) — what `#15184` added was the ORDER resolving a NAME carrier,
-    i.e. the reason the field is useful, not the field. The SUBJECT arm serves it
-    since `#15217`, which also brought the sibling `status` key to the same rows (`live`,
-    or the stored word — a key Points have carried since `#1353` D8 and Objects since
-    `#1350`, read as `live` rather than `""` since `#10524`), so a replaced Subject
-    is labelled as well as ordered. THIS SPELLING never appears on a Point, whose
-    carrier is the `superseded_by` block the two rows above describe. #14853'
-  unchanged_when_off: NO for a live Subject hit — it gains `status` ("live", or the
-    stored word), which it did not carry before `#15217`; yes for a Point hit and
-    for a live Object, whose key set is unchanged. Not flag-gated.
+  emitted_when: 'PRESENT-ONLY, on a non-Point entity hit whose node carries a successor — the successor as the WRITE
+    DOOR stored it, which for a non-Point family is its NAME verbatim (§4.2/§4.3: `_supersede_entity` takes an id
+    and stores `str(name).strip()`), never an id and never a block. The OBJECT arm has served this since its status
+    projection (`#1350`) — what `#15184` added was the ORDER resolving a NAME carrier, i.e. the reason the field
+    is useful, not the field. The SUBJECT arm serves it since `#15217`, which also brought the sibling `status`
+    key to the same rows (`live`, or the stored word — a key Points have carried since `#1353` D8 and Objects since
+    `#1350`, read as `live` rather than `""` since `#10524`), so a replaced Subject is labelled as well as ordered.
+    THIS SPELLING never appears on a Point, whose carrier is the `superseded_by` block the two rows above describe.
+    #14853'
+  unchanged_when_off: NO for a live Subject hit — it gains `status` ("live", or the stored word), which it did not
+    carry before `#15217`; yes for a Point hit and for a live Object, whose key set is unchanged. Not flag-gated.
 - response: tortoise_search
   field: _meta.tortoise_error
-  emitted_when: 'the same #8482 repair on this tool''s wrap envelope (the P0 fixture
-    of the issue). `_meta.tortoise_error` is set ONLY by the transport wait-bound
-    refusal; a `_safe` failure is dropped from `structured_content` and survives as
-    the JSON text in `content`'
-  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are
-    byte-identical
+  emitted_when: 'the same #8482 repair on this tool''s wrap envelope (the P0 fixture of the issue). `_meta.tortoise_error`
+    is set ONLY by the transport wait-bound refusal; a `_safe` failure is dropped from `structured_content` and
+    survives as the JSON text in `content`'
+  unchanged_when_off: yes — a successful call's `structured_content` and `_meta` are byte-identical
 - response: tortoise_search
   field: relationships_unavailable
-  emitted_when: only on a Point search whose bounded relationship-decoration query
-    RAISED — every hit of the batch carries it, because the failure is a property
-    of the batch decoration, not of one point (#6971). The value is the reason constant
-    RELATIONSHIPS_UNAVAILABLE plus the recorded cause; the SDK search assembly relays
-    it from the RelationshipDecoration's decoration_error attribute (tortoise/search_engine.py
-    is the constant's ONE home; tortoise/sdk.py::tortoise_fts_query is the relay)
-  unchanged_when_off: yes — not flag-gated; the key is ABSENT unless the query raised,
-    so a search whose decoration did not raise stays byte-identical (relationships
-    included) and simply omits this key
+  emitted_when: only on a Point search whose bounded relationship-decoration query RAISED — every hit of the batch
+    carries it, because the failure is a property of the batch decoration, not of one point (#6971). The value is
+    the reason constant RELATIONSHIPS_UNAVAILABLE plus the recorded cause; the SDK search assembly relays it from
+    the RelationshipDecoration's decoration_error attribute (tortoise/search_engine.py is the constant's ONE home;
+    tortoise/sdk.py::tortoise_fts_query is the relay)
+  unchanged_when_off: yes — not flag-gated; the key is ABSENT unless the query raised, so a search whose decoration
+    did not raise stays byte-identical (relationships included) and simply omits this key
 - response: tortoise_search
   field: subject_unavailable
-  emitted_when: only on a Point search where the WHOLE batch resolved no `subject`
-    AND the graph has no `aboutSubject` producer at all — the loud half of a read
-    surface that would otherwise be silently empty; a mixed batch needs no marker
-    and the probe fails OPEN (any probe error reads as available, so a broken probe
-    never fabricates the claim). The reason constant SUBJECT_BINDING_UNAVAILABLE lives
-    in tortoise/search_engine.py; the SDK search assembly and its embedded fallback
-    both set the key (#4889)
-  unchanged_when_off: yes — not flag-gated; the key is ABSENT whenever a subject resolved
-    or the graph can carry one, so those responses stay byte-identical and simply
-    omit this key; no other key is affected either way
+  emitted_when: only on a Point search where the WHOLE batch resolved no `subject` AND the graph has no `aboutSubject`
+    producer at all — the loud half of a read surface that would otherwise be silently empty; a mixed batch needs
+    no marker and the probe fails OPEN (any probe error reads as available, so a broken probe never fabricates the
+    claim). The reason constant SUBJECT_BINDING_UNAVAILABLE lives in tortoise/search_engine.py; the SDK search assembly
+    and its embedded fallback both set the key (#4889)
+  unchanged_when_off: yes — not flag-gated; the key is ABSENT whenever a subject resolved or the graph can carry
+    one, so those responses stay byte-identical and simply omit this key; no other key is affected either way
 - response: sdk:poll_events
   field: changes
-  emitted_when: the same field on the SDK/assembly half — `TortoiseSDK.poll_events`
-    is the ONE assembly site (tortoise/sdk.py) that the MCP tool above and the hosted
-    events endpoint both relay, so the switch and the shape are identical on all three
-    surfaces. See the `tortoise_poll_events` row above for the full contract
-  unchanged_when_off: the `changes` key is ABSENT and the reply's SHAPE is unchanged
-    — `events` and `next_cursor` only, NOT byte-identical (the hard-delete `deleted`
-    marker, see below). The same two qualifications as the `tortoise_poll_events`
-    row above apply, for the same reason — the WRITE side (the `PointRevised` store
-    half, and the hard-delete `deleted` marker) is not scoped to the reader
+  emitted_when: the same field on the SDK/assembly half — `TortoiseSDK.poll_events` is the ONE assembly site (tortoise/sdk.py)
+    that the MCP tool above and the hosted events endpoint both relay, so the switch and the shape are identical
+    on all three surfaces. See the `tortoise_poll_events` row above for the full contract
+  unchanged_when_off: the `changes` key is ABSENT and the reply's SHAPE is unchanged — `events` and `next_cursor`
+    only, NOT byte-identical (the hard-delete `deleted` marker, see below). The same two qualifications as the `tortoise_poll_events`
+    row above apply, for the same reason — the WRITE side (the `PointRevised` store half, and the hard-delete `deleted`
+    marker) is not scoped to the reader
 - response: tortoise_search
-  field: successorId / successorName / allSuccessorIds / stage / endedAt / linkedEvents
-    / the ended-row shape (the ended_scope read) — each a separate row key, never
-    a wrapper object
-  emitted_when: 'only for a call that passes ended_scope=True (#13302). Those rows
-    are NOT match rows: they describe an ENDED record and say how it ended, from the
-    record''s own fields — `status` (the lifecycle word: `deprecated` = nothing replaced
-    it, `superseded` = see the successor), the successor as the TWO facts the model
-    actually records (**`successorId`/`allSuccessorIds` from a Point''s CORRECTS edge,
-    and `successorName` from the `supersededBy`/`superseded_by` carrier — that carrier
-    holds a NAME by ONTOLOGY §4.2/§4.3, so it is never served under an `…Id` key and
-    an Object/Subject row has `successorId: null` beside its `successorName`**), `stage`
-    {id, slot, outcome, since} on a record ended on the POSITION axis, `isClosed`/`outdated`,
-    `endedAt` plus the raw `validTo`/`expiredAt`/`supersededAt`/`pipelineStageSince`/`updatedAt`
-    it was resolved from, and `linkedEvents` (the Events wired to the record of ANY
-    kind — a mention as well as an occurrence, so an empty list is **necessary but
-    not sufficient**: the occurrence/mention split is `planned_occurrence.OCCURRENCE_EVENT_KINDS`,
-    #13128). Selection is the shared currency predicate `live._terminal_expression`
-    in the positive direction, so no status list, slot literal or visibility field
-    is added anywhere.'
-  unchanged_when_off: 'yes — ended_scope defaults to False and the branch returns
-    before any retrieval runs, so with the flag off the read is byte-identical to
-    pre-#13302: same rows, same keys, same order. ⛔ Deliberately NOT exposed on the
-    MCP `tortoise_search` door yet: that is a served-declaration change needing owner
-    approval (surface-guard), and the implementation plan marks read-tool scope parameters
-    (S6) not-gated-yet.'
+  field: successorId / successorName / allSuccessorIds / stage / endedAt / linkedEvents / the ended-row shape (the
+    ended_scope read) — each a separate row key, never a wrapper object
+  emitted_when: 'only for a call that passes ended_scope=True (#13302). Those rows are NOT match rows: they describe
+    an ENDED record and say how it ended, from the record''s own fields — `status` (the lifecycle word: `deprecated`
+    = nothing replaced it, `superseded` = see the successor), the successor as the TWO facts the model actually
+    records (**`successorId`/`allSuccessorIds` from a Point''s CORRECTS edge, and `successorName` from the `supersededBy`/`superseded_by`
+    carrier — that carrier holds a NAME by ONTOLOGY §4.2/§4.3, so it is never served under an `…Id` key and an Object/Subject
+    row has `successorId: null` beside its `successorName`**), `stage` {id, slot, outcome, since} on a record ended
+    on the POSITION axis, `isClosed`/`outdated`, `endedAt` plus the raw `validTo`/`expiredAt`/`supersededAt`/`pipelineStageSince`/`updatedAt`
+    it was resolved from, and `linkedEvents` (the Events wired to the record of ANY kind — a mention as well as
+    an occurrence, so an empty list is **necessary but not sufficient**: the occurrence/mention split is `planned_occurrence.OCCURRENCE_EVENT_KINDS`,
+    #13128). Selection is the shared currency predicate `live._terminal_expression` in the positive direction, so
+    no status list, slot literal or visibility field is added anywhere.'
+  unchanged_when_off: 'yes — ended_scope defaults to False and the branch returns before any retrieval runs, so
+    with the flag off the read is byte-identical to pre-#13302: same rows, same keys, same order. ⛔ Deliberately
+    NOT exposed on the MCP `tortoise_search` door yet: that is a served-declaration change needing owner approval
+    (surface-guard), and the implementation plan marks read-tool scope parameters (S6) not-gated-yet.'
 approval_status: approved
 approval_principal: daniel-ospina
 approval_pr: '4120'
@@ -941,8 +816,7 @@ rows:
   used_by: never called, eval-harness, tooling, docs
   recommendation: keep
   basis: observed
-  reason: not called over MCP, but used by eval-harness, tooling — removing it would
-    break that
+  reason: not called over MCP, but used by eval-harness, tooling — removing it would break that
   recommended_family: null
   proposed: false
   exemption: false
@@ -950,7 +824,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_ingest
-  served_from: tortoise/mcp_v2.py:6c965f03575e509c
+  served_from: tortoise/mcp_v2.py:a0a11c14a29985eb
   served_attributes: 02de7d32550aa75a
   family: memory
   family_rank: 1
@@ -975,8 +849,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_write_tool
-  served_from: tortoise/mcp_v2.py:51ecb1711862852d
-  served_attributes: c900cc919f8c2f12
+  served_from: tortoise/mcp_v2.py:afb62eb68389465f
+  served_attributes: 1d97488f02ad25b0
   family: memory
   family_rank: 1
   served: http
@@ -992,9 +866,8 @@ rows:
   used_by: never called, docs
   recommendation: review
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable
-    uses it. This is the residue that needs your judgement — I am not calling it fat
-    on `never called` alone
+  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
+    that needs your judgement — I am not calling it fat on `never called` alone
   recommended_family: null
   proposed: false
   exemption: false
@@ -1003,7 +876,7 @@ rows:
   cluster_canonical: null
 - name: tortoise_discover_tools
   served_from: tortoise/mcp_v2.py:537011c9db79cf71
-  served_attributes: 22d5a946e21877e0
+  served_attributes: 14c5fbf77a98f456
   family: memory
   family_rank: 1
   served: http
@@ -1019,9 +892,8 @@ rows:
   used_by: never called, docs
   recommendation: review
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable
-    uses it. This is the residue that needs your judgement — I am not calling it fat
-    on `never called` alone
+  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
+    that needs your judgement — I am not calling it fat on `never called` alone
   recommended_family: null
   proposed: false
   exemption: false
@@ -1029,8 +901,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_admin_tool
-  served_from: tortoise/mcp_v2.py:2e67037999c9d63f
-  served_attributes: c900cc919f8c2f12
+  served_from: tortoise/mcp_v2.py:9eafdfa9d72638c1
+  served_attributes: 1d97488f02ad25b0
   family: memory
   family_rank: 1
   served: http
@@ -1046,9 +918,8 @@ rows:
   used_by: never called, docs
   recommendation: review
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable
-    uses it. This is the residue that needs your judgement — I am not calling it fat
-    on `never called` alone
+  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
+    that needs your judgement — I am not calling it fat on `never called` alone
   recommended_family: null
   proposed: false
   exemption: false
@@ -1081,8 +952,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_read_tool
-  served_from: tortoise/mcp_v2.py:786d90751d73dda0
-  served_attributes: c900cc919f8c2f12
+  served_from: tortoise/mcp_v2.py:eab0b9024c9470a6
+  served_attributes: 1d97488f02ad25b0
   family: memory
   family_rank: 1
   served: http
@@ -1098,9 +969,8 @@ rows:
   used_by: never called, docs
   recommendation: review
   basis: observed
-  reason: never called and referenced only from documentation, so nothing observable
-    uses it. This is the residue that needs your judgement — I am not calling it fat
-    on `never called` alone
+  reason: never called and referenced only from documentation, so nothing observable uses it. This is the residue
+    that needs your judgement — I am not calling it fat on `never called` alone
   recommended_family: null
   proposed: false
   exemption: false
@@ -1125,9 +995,8 @@ rows:
   used_by: never called, tooling, docs
   recommendation: merge
   basis: decided
-  reason: '`tortoise_get_entity` in the same group already does this job (its own
-    description names what it consolidates), so this is one name too many — the caller
-    keeps working either way'
+  reason: '`tortoise_get_entity` in the same group already does this job (its own description names what it consolidates),
+    so this is one name too many — the caller keeps working either way'
   recommended_family: null
   proposed: false
   exemption: false
@@ -1147,8 +1016,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.add_member.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1171,8 +1039,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.adjust_relevance.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: docs
   recommendation: review
@@ -1195,8 +1062,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.belief_timeline.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1219,8 +1085,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.bulk_delete_knowledge.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1243,8 +1108,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.bulk_retract_knowledge.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1290,13 +1154,12 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.close.
-  dependency: 'reached by no registered MCP tool; caller categories: cli, documentation,
-    engine, eval-harness, other-tooling, tenant-rest'
+  dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, eval-harness, other-tooling,
+    tenant-rest'
   lifecycle: active
   used_by: eval-harness, tooling, skill-docs, docs
   recommendation: review
-  reason: 'no MCP tool binds it; callers: cli, documentation, engine, eval-harness,
-    other-tooling, tenant-rest'
+  reason: 'no MCP tool binds it; callers: cli, documentation, engine, eval-harness, other-tooling, tenant-rest'
   recommended_family: null
   proposed: false
   exemption: false
@@ -1315,13 +1178,12 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.create_entity.
-  dependency: 'reached by no registered MCP tool; caller categories: documentation,
-    engine, eval-harness, other-tooling, tenant-rest'
+  dependency: 'reached by no registered MCP tool; caller categories: documentation, engine, eval-harness, other-tooling,
+    tenant-rest'
   lifecycle: active
   used_by: eval-harness, tooling, skill-docs, docs
   recommendation: review
-  reason: 'no MCP tool binds it; callers: documentation, engine, eval-harness, other-tooling,
-    tenant-rest'
+  reason: 'no MCP tool binds it; callers: documentation, engine, eval-harness, other-tooling, tenant-rest'
   recommended_family: null
   proposed: false
   exemption: false
@@ -1340,8 +1202,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.create_key.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1364,8 +1225,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.create_memory_graph.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1411,8 +1271,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.delete_memory_graph.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1458,8 +1317,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.find_knowledge_gaps.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: docs
   recommendation: review
@@ -1551,8 +1409,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.graph_overview.
-  dependency: 'reached by no registered MCP tool; caller categories: cli, documentation,
-    engine, other-tooling'
+  dependency: 'reached by no registered MCP tool; caller categories: cli, documentation, engine, other-tooling'
   lifecycle: active
   used_by: tooling, skill-docs, docs
   recommendation: review
@@ -1621,8 +1478,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.list_keys.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1645,8 +1501,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.list_members.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1669,8 +1524,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.list_memory_graphs.
-  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling,
-    tenant-rest'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1693,8 +1547,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.manage_choices.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: docs
   recommendation: review
@@ -1740,8 +1593,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.poll_events.
-  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling,
-    tenant-rest'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1764,8 +1616,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.rank_options.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1788,8 +1639,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.register_source.
-  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling,
-    tenant-rest'
+  dependency: 'reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1812,8 +1662,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.remove_member.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1859,8 +1708,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.revoke_key.
-  dependency: 'reached by no registered MCP tool; caller categories: none outside
-    tests'
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
@@ -1906,8 +1754,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.supersede_knowledge.
-  dependency: 'reached by no registered MCP tool; caller categories: documentation,
-    engine, other-tooling, tenant-rest'
+  dependency: 'reached by no registered MCP tool; caller categories: documentation, engine, other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, skill-docs, docs
   recommendation: review
@@ -1930,8 +1777,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.update_knowledge.
-  dependency: 'reached by no registered MCP tool; caller categories: documentation,
-    engine, other-tooling'
+  dependency: 'reached by no registered MCP tool; caller categories: documentation, engine, other-tooling'
   lifecycle: active
   used_by: tooling, skill-docs, docs
   recommendation: review
@@ -1977,8 +1823,7 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.write_knowledge_batch.
-  dependency: 'reached by no registered MCP tool; caller categories: other-tooling,
-    tenant-rest'
+  dependency: 'reached by no registered MCP tool; caller categories: other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review

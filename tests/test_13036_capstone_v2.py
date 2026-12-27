@@ -333,13 +333,25 @@ HTTP_POLICY_DISAGREEMENTS: dict[str, str] = {
 # ── transport helpers (the fixture shape from tests/test_mcp_http.py) ───────
 
 def _parse_sse_json(r):
-    """Parse a body that may be SSE-framed (event: message\\ndata: {...})."""
+    """Parse a body that may be SSE-framed (event: message data: {...}).
+
+    A tool may emit MCP notifications (e.g. tools/list_changed from deferred
+    toolset discovery) before its JSON-RPC response; return the response event.
+    """
     text = r.text
     if text.startswith("event:") or "\ndata: " in text:
+        msgs = []
         for line in text.splitlines():
             if line.startswith("data: "):
-                return json.loads(line[len("data: "):])
-        return None
+                import json
+                try:
+                    msgs.append(json.loads(line[len("data: "):]))
+                except ValueError:
+                    continue
+        for msg in reversed(msgs):
+            if isinstance(msg, dict) and ("id" in msg or "result" in msg or "error" in msg):
+                return msg
+        return msgs[-1] if msgs else None
     return r.json()
 
 

@@ -210,7 +210,7 @@ def test_three_tier_dispatch_and_retired_errors(seeded):
     assert disc["count"] == 5 and all(t["toolset"] == "decide" for t in disc["tools"])
 
 
-def test_deferred_author_decide_history_workspace(seeded):
+def test_deferred_author_decide_history_workspace(seeded, monkeypatch):
     door, s, sdk = seeded
     # author: annotate evidence partial update preserves omitted axes
     door.call("tortoise_write_tool", {
@@ -327,9 +327,14 @@ def test_deferred_author_decide_history_workspace(seeded):
         "name": "check_connection", "arguments": {},
     })
     assert "connected" in conn
+    from tortoise import mcp_server as _m
+    monkeypatch.setattr(
+        _m, "tortoise_onboarding_github_connect",
+        lambda: {"auth_url": "https://example.test/github/connect"})
     _, cfg = door.call("tortoise_admin_tool", {
         "name": "configure_workspace_source",
         "arguments": {"source": "github", "action": "connect"},
     })
     assert cfg.get("requires_user") is True
-    assert "auth_url" in cfg and cfg.get("elicitation")
+    assert cfg.get("auth_url") == "https://example.test/github/connect"
+    assert cfg.get("elicitation")
