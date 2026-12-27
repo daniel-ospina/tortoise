@@ -4504,6 +4504,7 @@ async def post_clarify_batch_accept(
     def _do(sdk):
         from .memory_consolidation import (
             BATCH_ACCEPT_CONFIDENCE_FLOOR,
+            _is_id_admitted,
             batch_accept_clarify_items,
             list_clarify_queue,
         )
@@ -4574,17 +4575,17 @@ async def post_clarify_batch_accept(
                         return []
 
                     for gid in _guard_ids(cand_id):
-                        if not _admit_node(visibility, gid):
+                        if not _is_id_admitted(gid, visibility=visibility):
                             raise SenseMakingNotFoundError(
                                 "Entity not found")
                         _require_promote_capability(
                             scoped_org, capabilities, gid)
                         for prev in _guard_ids(gid):
-                            if not _admit_node(visibility, prev):
+                            if not _is_id_admitted(prev, visibility=visibility):
                                 raise SenseMakingNotFoundError(
                                     "Entity not found")
                     for gid in _guard_ids(surv_id):
-                        if not _admit_node(visibility, gid):
+                        if not _is_id_admitted(gid, visibility=visibility):
                             raise SenseMakingNotFoundError(
                                 "Entity not found")
                     for label in ("Object", "Subject"):
@@ -4597,7 +4598,7 @@ async def post_clarify_batch_accept(
                             dep_id = str(row[0] or "") if row else ""
                             if not dep_id:
                                 continue
-                            if not _admit_node(visibility, dep_id):
+                            if not _is_id_admitted(dep_id, visibility=visibility):
                                 raise SenseMakingNotFoundError(
                                     "Entity not found")
                             _require_promote_capability(
@@ -4621,7 +4622,7 @@ async def post_clarify_batch_accept(
                         seen: set[str] = set()
                         while cur and cur not in seen:
                             seen.add(cur)
-                            if not _admit_node(visibility, cur):
+                            if not _is_id_admitted(cur, visibility=visibility):
                                 raise SenseMakingNotFoundError(
                                     "Entity not found")
                             nxt = _resolved_from(cur)
@@ -4663,7 +4664,7 @@ async def post_clarify_batch_accept(
                                 ).result_set
                                 if prows and prows[0] and prows[0][0]:
                                     peer_id = str(prows[0][0])
-                            if not _admit_node(visibility, peer_id):
+                            if not _is_id_admitted(peer_id, visibility=visibility):
                                 raise SenseMakingNotFoundError(
                                     "Entity not found")
                             _require_promote_capability(
@@ -5089,6 +5090,7 @@ async def post_unmerge_entity(
     def _do(sdk):
         from .entity_hold import write_never_merge_guard
         from .entity_resolver import get_merge_receipt, merge_receipt_is_anchored
+        from .memory_consolidation import _is_id_admitted
 
         g = sdk._get_proj().g
         canonical, _ = _resolve_admitted_entity(
@@ -5129,14 +5131,15 @@ async def post_unmerge_entity(
                 # the survivor so a forged/mismatched receipt cannot touch an
                 # unadmitted entity (#17488).
                 if merged_pre != canonical:
-                    if not _admit_node(visibility, merged_pre):
+                    if not _is_id_admitted(merged_pre, visibility=visibility):
                         raise SenseMakingNotFoundError(
                             f"Entity not found: {entity_id!r}")
                     _require_promote_capability(
                         scoped_org, capabilities, merged_pre
                     )
                     reverse_target = merged_pre
-            if survivor_pre and not _admit_node(visibility, survivor_pre):
+            if survivor_pre and not _is_id_admitted(
+                survivor_pre, visibility=visibility):
                 raise SenseMakingNotFoundError(
                     f"Entity not found: {entity_id!r}")
             if survivor_pre:
@@ -5150,7 +5153,7 @@ async def post_unmerge_entity(
                 dep_s = str(dep_id or "")
                 if not dep_s:
                     continue
-                if not _admit_node(visibility, dep_s):
+                if not _is_id_admitted(dep_s, visibility=visibility):
                     raise SenseMakingNotFoundError(
                         f"Entity not found: {entity_id!r}")
                 _require_promote_capability(
@@ -5158,12 +5161,12 @@ async def post_unmerge_entity(
                 )
             for gid in pre_receipt.get("prior_survivor_never_merge") or ():
                 gid_s = str(gid or "")
-                if gid_s and not _admit_node(visibility, gid_s):
+                if gid_s and not _is_id_admitted(gid_s, visibility=visibility):
                     raise SenseMakingNotFoundError(
                         f"Entity not found: {entity_id!r}")
             for gid in pre_receipt.get("propagated_guard_ids") or ():
                 gid_s = str(gid or "")
-                if gid_s and not _admit_node(visibility, gid_s):
+                if gid_s and not _is_id_admitted(gid_s, visibility=visibility):
                     raise SenseMakingNotFoundError(
                         f"Entity not found: {entity_id!r}")
             for entry in pre_receipt.get("guard_partner_prior") or ():
@@ -5172,7 +5175,7 @@ async def post_unmerge_entity(
                 gid = str(entry.get("id") or "")
                 if not gid:
                     continue
-                if not _admit_node(visibility, gid):
+                if not _is_id_admitted(gid, visibility=visibility):
                     raise SenseMakingNotFoundError(
                         f"Entity not found: {entity_id!r}")
                 _require_promote_capability(
@@ -5180,7 +5183,7 @@ async def post_unmerge_entity(
                 )
                 for prev in entry.get("prior_never_merge_with") or ():
                     prev_s = str(prev or "")
-                    if prev_s and not _admit_node(visibility, prev_s):
+                    if prev_s and not _is_id_admitted(prev_s, visibility=visibility):
                         raise SenseMakingNotFoundError(
                             f"Entity not found: {entity_id!r}")
             for edge in pre_receipt.get("repointed_edges") or ():
@@ -5203,7 +5206,7 @@ async def post_unmerge_entity(
                     ).result_set
                     if _prows and _prows[0] and _prows[0][0]:
                         peer_id = str(_prows[0][0])
-                if not _admit_node(visibility, peer_id):
+                if not _is_id_admitted(peer_id, visibility=visibility):
                     raise SenseMakingNotFoundError(
                         f"Entity not found: {entity_id!r}")
                 _require_promote_capability(
@@ -5233,7 +5236,7 @@ async def post_unmerge_entity(
                 **guard,
                 "never_merge_with": {
                     k: [x for x in (ids or [])
-                        if _admit_node(visibility, str(x))]
+                        if _is_id_admitted(str(x), visibility=visibility)]
                     for k, ids in stored_guards.items()
                 },
             }

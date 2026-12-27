@@ -2139,3 +2139,63 @@ def test_unmerge_error_does_not_echo_hidden_resolved_from(rest_env):
         assert c_id not in r.text
     finally:
         smr._resolve_read_visibility = orig_vis
+
+
+def test_batch_accept_gates_merge_incident_edge_peers(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    try:
+        primary = sdk.create_entity(
+            "object", "Beta Billing Cloud", objectKind="product",
+            description="Automated enterprise billing platform",
+        )["node"]["id"]
+        dup = sdk.create_entity(
+            "object", "Beta Billing Cloud Platform", objectKind="product",
+            description="Enterprise billing cloud duplicate entry",
+        )["node"]["id"]
+        hidden = sdk.create_entity(
+            "object", "Edge Peer Hidden", objectKind="product",
+        )["node"]["id"]
+        sdk.link_entities("related", dup, hidden)
+        sdk.register_source("https://docs.beta.test/billing-spec", "T1")
+        sdk.register_source("https://crm.beta.test/enterprise-deals", "T2")
+        sdk.link_entities(
+            "references", "https://docs.beta.test/billing-spec", primary,
+            entity_label="Object")
+        sdk.link_entities(
+            "references", "https://crm.beta.test/enterprise-deals", primary,
+            entity_label="Object")
+        cycle = run_consolidation_cycle(sdk)
+        item = next(
+            it for it in cycle["clarify_items"]
+            if it["kind"] == "merge_entities"
+            and set(it["entity_ids"]) == {primary, dup}
+        )
+    finally:
+        sdk.close()
+
+    class _Vis:
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id in {primary, dup}
+
+    orig_vis = smr._resolve_read_visibility
+    smr._resolve_read_visibility = lambda _org: _Vis()
+    try:
+        r = client.post(
+            "/v1/sense-making/clarify/batch-accept",
+            json={"item_ids": [item["id"]], "min_confidence": 0.0},
+        )
+        assert r.status_code == 404, r.text
+        assert hidden not in r.text
+    finally:
+        smr._resolve_read_visibility = orig_vis
+
+    sdk2 = seed_sdk()
+    try:
+        row = sdk2._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from",
+            params={"id": dup},
+        ).result_set[0]
+        assert row[0] is None
+    finally:
+        sdk2.close()
