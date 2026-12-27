@@ -10142,6 +10142,12 @@ _NARRATIVE_LABELS: frozenset = frozenset({"Event", "Source", "Document"})
 # the #4647 representability loop cannot drift apart on which keys they cover.
 _BELIEF_PROPS = ("confidence", "posterior_alpha", "posterior_beta")
 
+#: Internal opt-out for a wrapped door whose own semantics own the clock
+#: (`_supersede_entity` keeps its exact journaled state; Point supersession
+#: stamping is owned by `_supersede_point` / `PointSuperseded`).
+_updated_at_stamp_suppressed: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tortoise_updated_at_stamp_suppressed", default=False)
+
 #: The fields a `PointRevised` record carries through the CacheFoldDenial arm
 #: (#16297 review 6) — everything the fold's `_revise_point` whitelist applies
 #: from a `:Point` update, so a quantity edit rides `PointRevised` (never an
@@ -20978,6 +20984,49 @@ class TortoiseSDK:
         except Exception:  # noqa: BLE001, RUF100
             return None
         return None
+
+    def _mutation_clock_previous(self, id_val: str) -> tuple[list[str], bool, bool]:
+        """Stored ``updatedAt`` values, legacy snake presence, and Point-ness."""
+        stamps: list[str] = []
+        legacy = False
+        is_point = False
+        seen: list[dict] = []
+        if self._pg_record_scope() is not None:
+            try:
+                for _lbl, _jid, _p in self._lookup_entity_for_update_in_record(id_val):
+                    if _lbl == "Point":
+                        is_point = True
+                    if isinstance(_p, dict):
+                        seen.append(_p)
+            except Exception:  # noqa: BLE001, RUF100
+                seen = []
+        if not seen:
+            try:
+                _proj = self._get_proj()
+                for _hit in _proj._resolve_entity(
+                        id_val, by_id=True, by_eventId=True, by_url=True):
+                    if _hit.get("label") == "Point":
+                        is_point = True
+                    _p = _hit.get("properties")
+                    if isinstance(_p, dict):
+                        seen.append(_p)
+            except Exception:  # noqa: BLE001, RUF100
+                try:
+                    _ent = self._get_entity(id_val)
+                    if isinstance(_ent, dict):
+                        if "pointKind" in _ent or "point_kind" in _ent:
+                            is_point = True
+                        seen.append(_ent)
+                except Exception:  # noqa: BLE001, RUF100
+                    pass
+        for _p in seen:
+            if "updated_at" in _p:
+                legacy = True
+            for _k in ("updatedAt", "updated_at"):
+                _v = _p.get(_k)
+                if isinstance(_v, str) and _v.strip():
+                    stamps.append(_v)
+        return stamps, legacy, is_point
 
     @staticmethod
     @contextlib.contextmanager
@@ -33850,7 +33899,9 @@ class TortoiseSDK:
         # undeclared transition by a fixed sentence. This relay is the one the
         # absorbed door used, so the container's behaviour IS the door's.
         with _cache_fold_denial_scope():
-            return self._update_entity_any(id, **props)
+            return self._update_entity_any(
+                id, _stamp_updated_at=not _updated_at_stamp_suppressed.get(),
+                **props)
 
     @_embed_seam.mark_interactive_write
     def delete_knowledge(self, id: str) -> bool:
@@ -36316,7 +36367,6 @@ class TortoiseSDK:
         replays the caller's instant rather than its own clock, and the #5358
         inversion guard runs against the value that is actually stored.
         """
-        from datetime import datetime, timezone
         proj = self._get_proj()
         if id == corrected_by_id:
             raise ValueError(
@@ -36337,7 +36387,8 @@ class TortoiseSDK:
         # raises (structural failure — would orphan an outdated point).
         self._assert_lifecycle_guard(
             corrected_by_id, method="invalidation", role="corrector")
-        now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
+        now = _mint_monotonic_updated_at(
+            self._mutation_clock_previous(id)[0])
         # #2350 (E-prec): 'unknown' closes the window WITHOUT a fabricated
         # validTo — the closed-unknown state (utopia's ``valid_to_precision``
         # pattern). Resolved before the #5358 inversion guard, which only
@@ -37048,10 +37099,14 @@ class TortoiseSDK:
         # Always write the precision slot (None clears a stale token) so the
         # bound and its annotation move together (#3644).
         _win_props = {"validTo": _win_to, "validToPrecision": _win_prec}
-        applied = self.update_knowledge(
-            old_id, status=_SUPERSEDED_STATUS,
-            supersededBy=successor_name, supersededAt=instant,
-            **_win_props, **_alignment)
+        _no_stamp = _updated_at_stamp_suppressed.set(True)
+        try:
+            applied = self.update_knowledge(
+                old_id, status=_SUPERSEDED_STATUS,
+                supersededBy=successor_name, supersededAt=instant,
+                **_win_props, **_alignment)
+        finally:
+            _updated_at_stamp_suppressed.reset(_no_stamp)
         if not applied:
             # The write path reports `{}` when it matched nothing. A supersession
             # that did not land must never be reported as one — the phantom-claim
@@ -37172,9 +37227,7 @@ class TortoiseSDK:
         from the new point. ``edges_transferred`` counts the PRIMARY edges
         (operator/direct/structural); the INPUT mirrors ride along uncounted.
         """
-        from datetime import datetime, timezone
         proj = self._get_proj()
-        now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
         # ⛔ BOUND BEFORE THE GUARDS, NOT AFTER (#12914 re-review finding 3).
         # The driver renders a parameter through `quote_string` -> `v.replace(...)`
@@ -37192,6 +37245,8 @@ class TortoiseSDK:
             old_id = str.__str__(old_id)
         if issubclass(type(new_id), str):
             new_id = str.__str__(new_id)
+        now = _mint_monotonic_updated_at(
+            self._mutation_clock_previous(old_id)[0])
 
         # #432/#2498: the SHARED transition guard — old point must exist, be
         # a statement (not an operator), and not already be terminal. The
@@ -38961,7 +39016,6 @@ class TortoiseSDK:
         from .ep_visibility import require_action
 
         require_action("can_delete")
-        from datetime import datetime, timezone
         proj = self._get_proj()
         # P1 (code-review): validate FIRST, then emit, then mutate — the emit
         # before the guard produced phantom PointRetracted events on the
@@ -38976,7 +39030,8 @@ class TortoiseSDK:
         # → `:Source.updatedAt`), so the producer must mint the instant once —
         # a second read here, and a third at replay, made live/rebuild/fold
         # hold three different stamps for one retraction.
-        _now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
+        _now = _mint_monotonic_updated_at(
+            self._mutation_clock_previous(id)[0])
         # #4282: refuse an INVERTED window BEFORE any mutation (the same shared
         # guard `invalidate_point` / `supersede_point` use, #5358) — a retraction
         # that names an end before the stored start would persist a window
@@ -42400,6 +42455,50 @@ class TortoiseSDK:
                            tenant_id=_sdk_read_tenant_id(self))
         return [strip_internal_ep_props(p, visible_ids=_vis) for p in points]
 
+    def _read_points_listing_record(
+        self, conn, cur, org_id: str, graph_id: str, *,
+        kind: str | None, filters: dict, include_retracted: bool,
+        skip: int, limit: int, visible_ids,
+    ):
+        """Record-served ``_paginated_query`` (``TORTOISE_RECORD_SERVE``)."""
+        from . import record_serve
+        from .concept_cache import expand_filter_kind_concept_ids
+
+        expanded = self._read_filter_kinds(kind) if kind else []
+        kcids = None
+        cache = None
+        if kind:
+            cache = record_serve.read_concept_cache(
+                conn, org_id=org_id, graph_id=graph_id, cur=cur,
+            )
+            fallback_cache = None
+            try:
+                fallback_cache = _get_kind_expander().concept_cache
+            except Exception:  # noqa: BLE001, RUF100
+                fallback_cache = None
+            kcids = expand_filter_kind_concept_ids(
+                kind,
+                primary_cache=(
+                    cache if getattr(cache, "_concepts", None) else None
+                ),
+                fallback_cache=fallback_cache,
+                entity_type="point",
+            )
+        return record_serve.read_points_listing(
+            conn,
+            org_id=org_id,
+            graph_id=graph_id,
+            expanded_kinds=expanded,
+            kind_concept_ids=kcids,
+            filters=filters,
+            include_retracted=include_retracted or "status" in filters,
+            include_operators=not bool(self._operator_scope_clauses(kind)),
+            offset=skip,
+            limit=limit,
+            cur=cur,
+            visible_ids=visible_ids,
+        )
+
     def _paginated_query(self, kind: str | None = None,
                         skip: int = 0, limit: int = 20,
                         *, include_retracted: bool = False,
@@ -42430,6 +42529,54 @@ class TortoiseSDK:
             raise ValueError(f"skip must be >= 0, got {skip}")
         if limit < 1:
             raise ValueError(f"limit must be >= 1, got {limit}")
+        from .ep_visibility import (
+            filter_visible_operator_rows,
+            is_id_visible,
+            operator_visible_endpoints,
+            resolve_visible_ids,
+        )
+        _vis = resolve_visible_ids()
+        if _vis is not None and len(_vis) == 0:
+            return {"results": [], "total": 0, "hasMore": False}
+        for _fk in filters:
+            from .security import validate_filter_key
+            validate_filter_key(_fk)
+        _record_served, _record_page, _record_fallback = self._record_serve_skos_read(
+            "_paginated_query",
+            lambda conn, cur, org_id, graph_id: self._read_points_listing_record(
+                conn, cur, org_id, graph_id, kind=kind, filters=filters,
+                include_retracted=include_retracted, skip=skip, limit=limit,
+                visible_ids=_vis,
+            ),
+        )
+        if _record_served:
+            _rows_out, _total = _record_page
+            _ledger_record("Point", _rows_out, kind="lookup",
+                           tenant_id=_sdk_read_tenant_id(self))
+            _results = [
+                _drop_vector_props(r, visible_ids=_vis) for r in _rows_out
+            ]
+            if _vis is not None:
+                _results = [
+                    r for r in _results
+                    if is_id_visible(r.get("id"), _vis)
+                ]
+                if any(
+                    isinstance(r, dict) and (r.get("is_operator") or r.get("op_type"))
+                    for r in _results
+                ):
+                    try:
+                        _vis_graph = self._get_proj().g
+                        _results = filter_visible_operator_rows(
+                            _vis_graph, _results, _vis,
+                        )
+                    except Exception:  # noqa: BLE001, RUF100 — fail closed
+                        _results = []
+            return {
+                "results": _results,
+                "total": _total,
+                "hasMore": skip + limit < _total,
+            }
         proj = self._get_proj()
         _op_clauses = self._operator_scope_clauses(kind)
         clauses = list(_op_clauses)
@@ -42471,13 +42618,6 @@ class TortoiseSDK:
             validate_filter_key(key)
             clauses.append(_property_filter_clause(key))
             params[key] = val
-        from .ep_visibility import (
-            filter_visible_operator_rows,
-            is_id_visible,
-            operator_visible_endpoints,
-            resolve_visible_ids,
-        )
-        _vis = resolve_visible_ids()
         _effective_vis = _vis
         if _vis is not None:
             if len(_vis) == 0:
@@ -42506,6 +42646,9 @@ class TortoiseSDK:
                         "AND n.op_type IS NULL"
                     )
                 if len(_effective_vis) == 0:
+                    if _record_fallback is not None:
+                        from .record_serve import note_fallback
+                        note_fallback(_record_fallback)
                     return {"results": [], "total": 0, "hasMore": False}
             _vis_param = "_ep_vis_ids"
             while _vis_param in params:
@@ -42557,6 +42700,9 @@ class TortoiseSDK:
         # ONE site covers BOTH approved names for this read — `list_knowledge(
         # kind="claim")` and `search_knowledge(mode="full_text")` — because the
         # docstring's delegation is exactly why the two cannot disagree.
+        if _record_fallback is not None:
+            from .record_serve import note_fallback
+            note_fallback(_record_fallback)
         return {"results": [_drop_vector_props(r, visible_ids=_vis) for r in results],
                 "total": total, "hasMore": skip + limit < total}
 
@@ -79093,6 +79239,7 @@ class TortoiseSDK:
     @_cache_fold_disclosing
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
                        _target_label: str | None = None,
+                       _stamp_updated_at: bool = False,
                        **props) -> dict:
         if not isinstance(id_val, str):
             # #16297 review 6: a non-`str` id must reach a named refusal, never
@@ -79153,6 +79300,16 @@ class TortoiseSDK:
         # `_money_views_for_update`.
         _ue_cache_denial = _published_cache_fold_denial()
         _ue_point_status_updated: str | None = None
+        _ue_clock_cache: list[tuple[str, bool]] = []
+
+        def _ue_mutation_stamp() -> tuple[str, bool] | None:
+            if not _stamp_updated_at:
+                return None
+            if not _ue_clock_cache:
+                _prev, _legacy, _ = self._mutation_clock_previous(id_val)
+                _ue_clock_cache.append(
+                    (_mint_monotonic_updated_at(_prev), _legacy))
+            return _ue_clock_cache[0]
         # #16297 review 2/4 (TOCTOU): the reading-value guard reads the stored
         # Event here and the commit runs at the foot of this method — the window
         # between them is the lookup→commit race. `@_serialized_reading_event_write`
@@ -80747,11 +80904,18 @@ class TortoiseSDK:
                 # node cannot replay as.
                 # A cold/evicted Point (`_rec_pt_for_lifecycle`) has no cache row
                 # to SET, so the record-first journal arm is the only write.
+                _status_state = {"status": _status}
+                if _stamp_updated_at and not _status_entailed:
+                    _status_stamp = _ue_mutation_stamp()
+                    if _status_stamp is not None:
+                        _status_state["updatedAt"] = _status_stamp[0]
+                        if _status_stamp[1]:
+                            _status_state["updated_at"] = _status_stamp[0]
                 if _ue_cache_denial is not None:
                     for _lifecycle_id in _lifecycle_ids:
                         _restatus_committed = self._journal_entity_mutation(
                             "Point", _lifecycle_id, "restatus",
-                            state={"status": _status})
+                            state=_status_state)
                         if _restatus_committed is False:
                             from .live_write import raise_write_not_landed
                             raise_write_not_landed(
@@ -80765,7 +80929,7 @@ class TortoiseSDK:
                     _wrote = proj.g.query(
                         "MATCH (n:Point) WHERE n.id IN $ids SET n += $s "
                         "RETURN count(n)",
-                        params={"ids": _lifecycle_ids, "s": {"status": _status}},
+                        params={"ids": _lifecycle_ids, "s": _status_state},
                     ).result_set
                     if _wrote and _wrote[0][0]:
                         # Journaled against the POINT id the node replays as, once
@@ -80774,7 +80938,7 @@ class TortoiseSDK:
                         for _lifecycle_id in _lifecycle_ids:
                             self._journal_entity_mutation(
                                 "Point", _lifecycle_id, "restatus",
-                                state={"status": _status})
+                                state=_status_state)
                     elif _rec_pt_for_lifecycle is not None:
                         # #17511: the Point is bound in the truth store but absent
                         # from the derived FalkorDB cache (evicted/record-only), so
@@ -80783,7 +80947,7 @@ class TortoiseSDK:
                         for _lifecycle_id in _lifecycle_ids:
                             _restatus_committed = self._journal_entity_mutation(
                                 "Point", _lifecycle_id, "restatus",
-                                state={"status": _status})
+                                state=_status_state)
                             if _restatus_committed is False:
                                 from .live_write import raise_write_not_landed
                                 raise_write_not_landed(
@@ -81632,6 +81796,17 @@ class TortoiseSDK:
                 for _tlbl, _tjid, _tbase in _resolved_targets:
                     if _tlbl == "Point":
                         _pt_p = dict(_props_base)
+                        _pt_effective = any(
+                            not (k == "content" and v is None)
+                            for k, v in _props_base.items()
+                        )
+                        if _stamp_updated_at and _pt_effective:
+                            _pt_stamp = _ue_mutation_stamp()
+                            if _pt_stamp is not None:
+                                _pt_p["updatedAt"] = _pt_stamp[0]
+                                if _pt_stamp[1] or isinstance(
+                                        _tbase.get("updated_at"), str):
+                                    _pt_p["updated_at"] = _pt_stamp[0]
                         # #16297 review 6: grade the renderer union (a `str`
                         # subclass key is filed by the writer under its base
                         # content, never its hash) — same discipline as the
@@ -81673,7 +81848,10 @@ class TortoiseSDK:
                                 _pt_p, _PR_POINT_FIELDS)
                             _content_rendered = lifecycle_props_by_rendering(
                                 _pt_p, ("content",))
-                            _pr_has_content = "content" in _content_rendered
+                            _pr_has_content = (
+                                "content" in _content_rendered
+                                and _content_rendered["content"] is not None
+                            )
                             # An explicit-null alias only clears that alias —
                             # never reassign the clear to the canonical key.
                             if ("point_kind" in _pr_updates
@@ -81696,6 +81874,16 @@ class TortoiseSDK:
                             # #16207: no explicit-null alias entry belongs in a
                             # journal state — that null is for the live `SET` map.
                             _other_pt_p = drop_null_kind_aliases(_other_pt_p)
+                            if _stamp_updated_at and _other_pt_p:
+                                _stamp_keys = [
+                                    k for k in ("updatedAt", "updated_at")
+                                    if k in _other_pt_p
+                                ]
+                                if _stamp_keys and not any(
+                                        k not in ("updatedAt", "updated_at")
+                                        for k in _other_pt_p):
+                                    for _sk in _stamp_keys:
+                                        _pr_updates[_sk] = _other_pt_p.pop(_sk)
                             _ue_d_tags = _raw_tags_prop or []
                             _ue_d_cmap: dict | None = None
                             if _has_tags_prop and isinstance(_ue_d_tags, (list, tuple)):
@@ -81762,6 +81950,9 @@ class TortoiseSDK:
                             _merged_pt = dict(_tbase)
                             _merged_pt.setdefault("id", _tjid)
                             _merged_pt["status"] = _ue_point_status_updated
+                            for _sk in ("updatedAt", "updated_at"):
+                                if _status_state.get(_sk) is not None:
+                                    _merged_pt[_sk] = _status_state[_sk]
                             if _ue_result is None:
                                 _ue_result = _merged_pt
                     else:
@@ -82146,6 +82337,28 @@ class TortoiseSDK:
                     _pt_derived_embedding = False
                     point_props, _pt_content_journal, _pt_derived_embedding = \
                         _point_content_revision(proj, id_val, point_props)
+                    _pt_clock = (
+                        _ue_mutation_stamp()
+                        if _stamp_updated_at and point_props else None
+                    )
+                    if _pt_clock is not None:
+                        _stamp_val = _pt_clock[0]
+                        point_props = dict(point_props)
+                        point_props["updatedAt"] = _stamp_val
+                        if _pt_clock[1] or "updated_at" in point_props or "updated_at" in props:
+                            point_props["updated_at"] = _stamp_val
+                        journaled_updates["updatedAt"] = _stamp_val
+                        if _pt_clock[1] or "updated_at" in point_props:
+                            journaled_updates["updated_at"] = _stamp_val
+                        for _pk in (
+                            "tags", "talkingPointStatus", "talking_point_status",
+                            "invalidationReason", "invalidation_reason",
+                            "talkingPointId", "talking_point_id",
+                        ):
+                            if _pk in point_props:
+                                journaled_updates[_pk] = point_props[_pk]
+                        if _pt_content_journal:
+                            _pt_content_journal["updatedAt"] = _stamp_val
                     # #11702 cycle 32: the belief props this door APPLIES must
                     # also be the ones it JOURNALS. `journaled_updates` above is
                     # the annotator set plus `mentions`; neither the caller's
@@ -82317,15 +82530,18 @@ class TortoiseSDK:
                     # `apply_entity_merge` and the forced-merge path emit), and it
                     # is emitted only after the write LANDED.
                     if (res.result_set and res.result_set[0][0]
-                            and ("aliases" in point_props or "semantics" in point_props)):
+                            and ("aliases" in point_props
+                                 or "semantics" in point_props)):
                         _pt_mut_state: dict[str, Any] = {}
                         if "aliases" in point_props:
                             _pt_mut_state["aliases"] = point_props["aliases"]
                             _pt_mut_state["_aliasText"] = point_props.get("_aliasText")
                         if "semantics" in point_props:
                             _pt_mut_state["semantics"] = point_props["semantics"]
-                        self._journal_entity_mutation(
-                            "Point", _journal_id, "revise", state=_pt_mut_state)
+                        if _pt_mut_state:
+                            self._journal_entity_mutation(
+                                "Point", _journal_id, "revise",
+                                state=_pt_mut_state)
                     if _has_tags_prop and res.result_set and res.result_set[0][0]:
                         tag_target_found = True
                         self._sync_entity_tags(
@@ -82784,7 +83000,10 @@ class TortoiseSDK:
                             _ev_content_r = lifecycle_props_by_rendering(
                                 _ev_pt_props, ("content",),
                             )
-                            _ev_has_content = "content" in _ev_content_r
+                            _ev_has_content = (
+                                "content" in _ev_content_r
+                                and _ev_content_r["content"] is not None
+                            )
                             if ("point_kind" in _ev_pr_updates
                                     and "pointKind" not in _ev_pr_updates
                                     and _ev_pr_updates["point_kind"] is not None):
@@ -93386,7 +93605,9 @@ class TortoiseSDK:
             {**payload, **answer.as_wire()}, visible_ids=_vis,
         )
 
-    def _update_entity_any(self, id_val: str, **props) -> dict:
+    def _update_entity_any(self, id_val: str, *,
+                           _stamp_updated_at: bool = False,
+                           **props) -> dict:
         """Update any entity's properties. Implementation behind
         update(id, ...) — the consolidated Point/entity update (epic #888 W2).
 
@@ -93421,6 +93642,7 @@ class TortoiseSDK:
         _reserved = sorted(
             set(_drop_reserved_emit_props(props)) - _RESERVED_ACTOR_PROPS)
         return self._update_entity(id_val, _reserved_supplied=_reserved,
+                                   _stamp_updated_at=_stamp_updated_at,
                                    **props)
 
     def _delete_entity__svc(self, id_val: str) -> bool:
@@ -96030,6 +96252,81 @@ def _mint_source_window_instant() -> str:
             now = _bump_instant(floor)
         _source_window_instant_floor = now
         return now
+
+
+def _mint_monotonic_updated_at(previous: str | list[str] | tuple[str, ...] | None = None,
+                               *, now: str | None = None) -> str:
+    """Mint an ``updatedAt`` instant strictly after *previous*.
+
+    The mutation clock is a cursor: ``GET /v1/talking-points?since=`` advances on
+    a strict increase. A wall clock that stalls, steps backward, or a stored
+    seed stamp ahead of now otherwise leaves the cursor stuck. The rendered ISO
+    text must ALSO sort strictly after every previous stamp under the record's
+    TEXT ordering, so a ``Z``/offset or fractional spelling never compares less
+    than a same-second seed even when the parsed instant is later.
+    """
+    from datetime import datetime, timedelta
+
+    def _parse(value):
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt
+
+    stamps = [
+        s for s in ([previous] if isinstance(previous, str) else list(previous or ()))
+        if isinstance(s, str) and s.strip()
+    ]
+    candidate_text = now or _now_iso()
+    candidate_dt = _parse(candidate_text)
+    if candidate_dt is None:
+        candidate_dt = _parse(_now_iso())
+        assert candidate_dt is not None
+    base_dt = None
+    style_prev = None
+    for s in stamps:
+        dt = _parse(s)
+        if dt is None:
+            continue
+        if base_dt is None or dt > base_dt:
+            base_dt = dt
+            style_prev = s.strip()
+    if base_dt is not None and candidate_dt <= base_dt:
+        candidate_dt = base_dt + timedelta(seconds=1)
+
+    def _render(dt):
+        if style_prev is None:
+            return dt.astimezone(UTC).isoformat()
+        style_dt = _parse(style_prev)
+        style = style_prev
+        is_z = style.endswith("Z") or style.endswith("z")
+        tz = UTC if is_z else (style_dt.tzinfo if style_dt else UTC)
+        rendered_dt = dt.astimezone(tz)
+        spec = "microseconds" if rendered_dt.microsecond else "seconds"
+        text = rendered_dt.isoformat(timespec=spec)
+        if is_z and text.endswith("+00:00"):
+            text = text[:-6] + "Z"
+        return text
+
+    candidate = _render(candidate_dt)
+    # Bump by whole seconds until the rendered text (and parsed instant) is
+    # strictly after EVERY previous stamp.
+    for _ in range(10000):
+        parsed_ok = all(
+            (_parse(s) is None or candidate_dt > _parse(s))
+            for s in stamps
+        )
+        text_ok = all(candidate > s for s in stamps)
+        if parsed_ok and text_ok:
+            return candidate
+        candidate_dt = candidate_dt + timedelta(seconds=1)
+        candidate = _render(candidate_dt)
+    return candidate
 
 
 def _bump_instant(value: str) -> str:

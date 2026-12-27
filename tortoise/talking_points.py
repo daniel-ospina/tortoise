@@ -553,18 +553,46 @@ def read_talking_points(
     if visible_ids is not None and len(visible_ids) == 0:
         return []
 
-    graph = _graph_handle(sdk)
-    query = (
-        "MATCH (n:Point) "
-        "WHERE (n.pointKind = $kind OR n.point_kind = $kind OR n.kind = $kind) "
-        "AND (n.is_operator IS NULL OR n.is_operator = false) "
-        "RETURN properties(n)"
-    )
-    rows = _run_read_query(graph, query, {"kind": MARKETING_TALKING_POINT_KIND})
+    from . import record_serve as _record_serve
+
+    served = False
+    raw_rows: list[Any] = []
+    fallback_reason: str | None = None
+    record_reader = getattr(sdk, "_record_serve_skos_read", None)
+    if callable(record_reader):
+        served, record_rows, fallback_reason = record_reader(
+            "read_talking_points",
+            lambda conn, cur, org_id, graph_id: _record_serve.read_points_listing(
+                conn,
+                org_id=org_id,
+                graph_id=graph_id,
+                expanded_kinds=[MARKETING_TALKING_POINT_KIND],
+                include_retracted=True,
+                include_operators=False,
+                offset=0,
+                limit=None,
+                cur=cur,
+                visible_ids=visible_ids,
+            )[0],
+        )
+        if served:
+            raw_rows = list(record_rows or ())
+    graph = None
+    if not served:
+        graph = _graph_handle(sdk)
+        query = (
+            "MATCH (n:Point) "
+            "WHERE (n.pointKind = $kind OR n.point_kind = $kind OR n.kind = $kind) "
+            "AND (n.is_operator IS NULL OR n.is_operator = false) "
+            "RETURN properties(n)"
+        )
+        rows = _run_read_query(graph, query, {"kind": MARKETING_TALKING_POINT_KIND})
+        for row in rows:
+            props = row[0] if isinstance(row, (list, tuple)) and row else row
+            raw_rows.append(props)
 
     items: list[tuple[datetime, str, dict[str, Any], str | None]] = []
-    for row in rows:
-        props = row[0] if isinstance(row, (list, tuple)) and row else row
+    for props in raw_rows:
         if not isinstance(props, Mapping) or not _match_kind(props):
             continue
         node_id = _first_present(props, "id", "eventId", "url")
@@ -595,12 +623,19 @@ def read_talking_points(
 
     if visible_ids is not None and items:
         node_ids = sorted({node_id for *_, node_id in items if node_id})
-        try:
-            hidden = claims_with_hidden_incident_edges(
-                graph, node_ids, visible_ids,
-            )
-        except Exception:
+        if served:
+            # The record row does not carry the live EP edge topology the
+            # cache's hidden-incident check reads; do not mix record rows with
+            # a stale cache graph answer. Redact variance for every item
+            # (fail closed) when the caller is visibility-scoped.
             hidden = set(node_ids)
+        else:
+            try:
+                hidden = claims_with_hidden_incident_edges(
+                    graph, node_ids, visible_ids,
+                )
+            except Exception:
+                hidden = set(node_ids)
         for _dt, _tp_id, item, node_id in items:
             # Keep the mapping per row: duplicate talkingPointId values must
             # not let a later visible node mask an earlier node's hidden edge.
@@ -609,6 +644,8 @@ def read_talking_points(
                 item["ep_variance"] = None
 
     items.sort(key=lambda row: (row[0], row[1]))
+    if fallback_reason is not None:
+        _record_serve.note_fallback(fallback_reason)
     return [row[2] for row in items]
 
 

@@ -72358,6 +72358,7 @@ async def list_talking_points(
     graph the SDK actually opened. Invalid cursors/filters return 400 and a
     mismatched ``graph_id`` returns 403.
     """
+    from tortoise import record_serve
     from tortoise.talking_points import (
         InvalidISO8601Error,
         TalkingPointContractError,
@@ -72386,5 +72387,15 @@ async def list_talking_points(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except record_serve.RecordUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"the record could not answer this read ({exc}) — "
+                "absence is NOT established"
+            ),
+        ) from exc
+    except record_serve.RecordServeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
         sdk.close()
