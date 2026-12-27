@@ -309,7 +309,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 3812f48c853a220f1f6908afbbfc3d47b14561e1
+cut_at_commit: c0ad760d5fc9bcbbcb0b629ab561cf236203a5cd
 allowed_transforms:
 - _HTTPToolFilter
 - _MCPV2Transform
@@ -799,7 +799,7 @@ high_water_counts:
 retired: []
 rows:
 - name: tortoise_search
-  served_from: tortoise/mcp_v2.py:3e35596c3e3425ed
+  served_from: tortoise/mcp_v2.py:d1aa5d83f9d83ab1
   served_attributes: 005d3772fcabf26b
   family: memory
   family_rank: 1
@@ -824,7 +824,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_ingest
-  served_from: tortoise/mcp_v2.py:a0a11c14a29985eb
+  served_from: tortoise/mcp_v2.py:541af647c320510c
   served_attributes: 02de7d32550aa75a
   family: memory
   family_rank: 1
@@ -927,7 +927,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_explore
-  served_from: tortoise/mcp_v2.py:fdbab5f0ab5a4bd9
+  served_from: tortoise/mcp_v2.py:3d571d2d8580b735
   served_attributes: 76c70ad4ed2ac44f
   family: memory
   family_rank: 1
@@ -978,7 +978,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_get
-  served_from: tortoise/mcp_v2.py:0f85e0ac4a00d4ef
+  served_from: tortoise/mcp_v2.py:e4b36bdd85dd4d92
   served_attributes: ac904014d3f85674
   family: graph
   family_rank: 2

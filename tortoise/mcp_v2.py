@@ -45,6 +45,18 @@ def _err(message: str, code: str | None = None, **extra: Any) -> dict:
     return out
 
 
+def _safe_msg(exc: Any) -> str:
+    msg = str(exc.get("error", exc)) if isinstance(exc, dict) else str(exc)
+    with contextlib.suppress(Exception):
+        msg = _server()._scrub_error(msg)
+    return msg
+
+
+def _exc_err(exc: Exception, code: str | None = None, **extra: Any) -> dict:
+    """Error envelope whose message is scrubbed by the server's scrubber."""
+    return _err(_safe_msg(exc), code, **extra)
+
+
 def _server():
     from tortoise import mcp_server
     return mcp_server
@@ -161,9 +173,8 @@ def _is_terminal_row(row: dict) -> bool:
 
 # ── Core Layer 1 handlers ────────────────────────────────────────────────────
 
-def _clean_search_rows(result: Any, *, contested_only: bool = False,
-                       min_confidence: float = 0.0) -> Any:
-    rows, envelope = _rows_of(result)
+def _filter_clean_rows(rows: list, *, contested_only: bool = False,
+                       min_confidence: float = 0.0) -> list:
     cleaned = [_plain_confidence(r) for r in rows]
     if contested_only:
         cleaned = [r for r in cleaned
@@ -174,6 +185,14 @@ def _clean_search_rows(result: Any, *, contested_only: bool = False,
                    if isinstance(r, dict)
                    and (r.get("confidence_percent") is None
                         or float(r["confidence_percent"]) >= floor)]
+    return cleaned
+
+
+def _clean_search_rows(result: Any, *, contested_only: bool = False,
+                       min_confidence: float = 0.0) -> Any:
+    rows, envelope = _rows_of(result)
+    cleaned = _filter_clean_rows(rows, contested_only=contested_only,
+                                 min_confidence=min_confidence)
     if envelope is not None:
         out = _strip_payload(envelope)
         if "results" in out:
@@ -223,6 +242,77 @@ def tortoise_search(query: str | None = None,
     if sort_val not in ("relevance", "confidence", "graph"):
         sort_val = "relevance"
     has_query = query is not None and str(query).strip() != ""
+    need_filter = bool(contested_only or (min_confidence and min_confidence > 0))
+
+    def _paged_reply(rows_in, envelope, *, clean_now=True):
+        cleaned = (_filter_clean_rows(rows_in, contested_only=contested_only,
+                                      min_confidence=min_confidence)
+                   if clean_now else rows_in)
+        page = cleaned[offset: offset + limit]
+        out = _strip_payload(envelope) if isinstance(envelope, dict) else {}
+        if "results" in out or "result" not in out:
+            out["results"] = page
+        if "result" in out:
+            out["result"] = page
+        out["total"] = len(cleaned)
+        out["hasMore"] = offset + limit < len(cleaned)
+        if "count" in out:
+            out["count"] = len(page)
+        return out
+
+    def _scan_query(population: str):
+        page_size = min(200, max(limit * 4, 50))
+        all_rows: list = []
+        envelope = None
+        sdk_offset = 0
+        for _ in range(25):
+            if population == "history":
+                res = _call(
+                    sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
+                    entity_type=entity_type, limit=page_size, offset=sdk_offset,
+                    include_retracted=True, scope="all",
+                    min_confidence=min_confidence, order_by=sort_val,
+                    threshold=threshold,
+                    relationship_filter=relationship_filter,
+                    traversal_path=traversal_path, agent=agent, topics=topics,
+                    after=after, before=before, title=title, body=body, repo=repo,
+                )
+            else:
+                res = _call(
+                    sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
+                    entity_type=entity_type, limit=page_size, offset=sdk_offset,
+                    include_retracted=include_retracted, scope=scope,
+                    min_confidence=min_confidence, order_by=sort_val,
+                    threshold=threshold, relationship_filter=relationship_filter,
+                    traversal_path=traversal_path, agent=agent, topics=topics,
+                    after=after, before=before, title=title, body=body, repo=repo,
+                )
+            rows, env = _rows_of(res)
+            if envelope is None and isinstance(env, dict):
+                envelope = env
+            if population == "history":
+                rows = [r for r in rows if isinstance(r, dict) and _is_terminal_row(r)]
+            all_rows.extend(rows)
+            if len(rows) < page_size or len(all_rows) >= 2000:
+                break
+            sdk_offset += len(rows)
+        return all_rows, envelope
+
+    def _scan_browse(fetch_page, envelope=None):
+        scan_limit = min(200, max(limit * 4, 50))
+        all_rows: list = []
+        off = 0
+        for _ in range(25):
+            res = fetch_page(scan_limit, off)
+            rows, env = _rows_of(res)
+            if envelope is None and isinstance(env, dict):
+                envelope = env
+            all_rows.extend(rows)
+            if len(rows) < scan_limit or len(all_rows) >= 2000:
+                break
+            off += len(rows)
+        return all_rows, envelope
+
     try:
         if not has_query:
             # Deterministic browse (replaces list_knowledge overlap).
@@ -231,6 +321,12 @@ def tortoise_search(query: str | None = None,
                 or kind in ("source", "batch", "namespace", "topic", "diary")
             ):
                 _kind = kind if kind in ("source", "batch", "namespace", "topic", "diary") else "source"
+                if _kind != "source" and need_filter:
+                    def _fetch(klimit, koff):
+                        return _call(sdk._list_knowledge, _kind,
+                                     limit=klimit, offset=koff)
+                    rows, env = _scan_browse(_fetch)
+                    return _paged_reply(rows, env)
                 _lkw = {"limit": limit, "offset": offset}
                 if _kind == "source":
                     _lkw.pop("offset", None)
@@ -238,13 +334,27 @@ def tortoise_search(query: str | None = None,
                 return _clean_search_rows(res, contested_only=contested_only,
                                           min_confidence=min_confidence)
             if scope == "history":
+                if need_filter:
+                    rows, env = _scan_query("history")
+                    return _paged_reply(rows, env)
                 res = _call(
                     sdk.search_knowledge, None, mode="hybrid",
                     entity_type=entity_type, kind=kind, scope="history",
                     limit=limit, offset=offset, min_confidence=min_confidence,
                     order_by=sort_val,
                 )
-            elif entity_type == "point" and (kind or scope is None or scope == "current"):
+                return _clean_search_rows(res, contested_only=contested_only,
+                                          min_confidence=min_confidence)
+            if entity_type == "point" and (kind or scope is None or scope == "current"):
+                if need_filter:
+                    def _fetch_claims(klimit, koff):
+                        return _call(
+                            sdk.list_knowledge, "claim", point_kind=kind,
+                            limit=klimit, offset=koff,
+                            include_retracted=(include_retracted or scope == "all"),
+                        )
+                    rows, env = _scan_browse(_fetch_claims)
+                    return _paged_reply(rows, env)
                 res = _call(
                     sdk.list_knowledge, "claim", point_kind=kind,
                     limit=limit, offset=offset,
@@ -259,6 +369,9 @@ def tortoise_search(query: str | None = None,
                 )
             return _clean_search_rows(res, contested_only=contested_only,
                                       min_confidence=min_confidence)
+        if need_filter:
+            rows, env = _scan_query("history" if scope == "history" else "current")
+            return _paged_reply(rows, env)
         if scope == "history":
             # A query over the ended population: search both, then keep ended rows.
             fetch_n = min(200, max(limit * 4, 40))
@@ -274,12 +387,7 @@ def tortoise_search(query: str | None = None,
             )
             rows, _env = _rows_of(res)
             ended = [r for r in rows if isinstance(r, dict) and _is_terminal_row(r)]
-            page = ended[offset: offset + limit]
-            cleaned = _clean_search_rows(page, contested_only=contested_only,
-                                         min_confidence=min_confidence)
-            rows_out = cleaned.get("results", []) if isinstance(cleaned, dict) else cleaned
-            return {"results": rows_out, "total": len(ended),
-                    "hasMore": offset + limit < len(ended)}
+            return _paged_reply(ended, None, clean_now=False)
         res = _call(
             sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
             entity_type=entity_type, limit=limit, offset=offset,
@@ -292,7 +400,7 @@ def tortoise_search(query: str | None = None,
         return _clean_search_rows(res, contested_only=contested_only,
                                   min_confidence=min_confidence)
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def _source_context(sdk, entity_id: str, entity: dict, context_chars: int) -> dict:
@@ -451,7 +559,7 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
                 except Exception:
                     pass
             except Exception as exc:
-                evidence = {"error": str(exc)}
+                evidence = {"error": _safe_msg(exc)}
             out["evidence"] = evidence
         if include_source_context:
             try:
@@ -478,7 +586,7 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
                             "overlay": overlay}
         return _strip_payload(out)
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def tortoise_explore(node_id_or_query: str, hops: int = 2,
@@ -510,12 +618,13 @@ def tortoise_explore(node_id_or_query: str, hops: int = 2,
             out = {"results": out}
         return out
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 _INGEST_JOBS: dict[str, dict] = {}
 _INGEST_LOCK = threading.Lock()
 _INGEST_ASYNC_AFTER_S = 10.0
+_INGEST_SAFETY_MARGIN_S = 2.0
 _INGEST_JOB_TTL_S = 3600.0
 _INGEST_JOB_MAX = 200
 
@@ -565,7 +674,7 @@ def _ingest_job(job_id: str, sdk, kwargs: dict) -> None:
             job = _INGEST_JOBS.get(job_id)
             if job is not None:
                 job.update(
-                    status="failed", error=str(exc), finished_at=time.time())
+                    status="failed", error=_safe_msg(exc), finished_at=time.time())
 
 
 def tortoise_ingest(text: str | None = None, url: str | None = None,
@@ -580,7 +689,8 @@ def tortoise_ingest(text: str | None = None, url: str | None = None,
     """Ingest text, a URL, or a base64 file into the graph (extractor-first core door).
 
     Returns the ingest result, or {job_id} async handle when the work runs past
-    10 seconds (poll via the workspace check_ingest_status tool).
+    a few seconds (poll via the workspace check_ingest_status tool), leaving
+    enough headroom under the transport wait bound to return the handle.
     """
     provided = [n for n, v in (("text", text), ("url", url),
                                ("file_base64", file_base64)) if v is not None]
@@ -604,10 +714,20 @@ def tortoise_ingest(text: str | None = None, url: str | None = None,
         except Exception as exc:
             result["error"] = exc
 
+    def _join_timeout() -> float:
+        timeout = _INGEST_ASYNC_AFTER_S
+        with contextlib.suppress(Exception):
+            arrival = _server()._wait_bound_arrival()
+            if arrival is not None:
+                from tortoise.mcp_auth import _TRANSPORT_WAIT_BOUND_S
+                remaining = max(0.5, _TRANSPORT_WAIT_BOUND_S - (time.monotonic() - arrival))
+                timeout = min(timeout, max(1.0, remaining - _INGEST_SAFETY_MARGIN_S))
+        return timeout
+
     th = threading.Thread(target=lambda: ctx.run(_run), name="tortoise-ingest",
                           daemon=True)
     th.start()
-    th.join(timeout=_INGEST_ASYNC_AFTER_S)
+    th.join(timeout=_join_timeout())
     if th.is_alive():
         job_id = f"ing_{uuid.uuid4().hex[:16]}"
         owner = _job_owner()
@@ -661,7 +781,7 @@ def create_entity(type: str, name: str, props: Any = None,
     try:
         return _strip_payload(m.tortoise_create_entity(t, name, props=p))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def link_entities(relation: str, from_id: str, to_id: str,
@@ -678,7 +798,7 @@ def link_entities(relation: str, from_id: str, to_id: str,
             semantics=semantics, confidence=confidence, weight=weight,
             label=label, batch_id=batch_id, idempotency_key=idempotency_key))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def link_evidence(relation: str, from_id: str, to_id: str = "",
@@ -704,7 +824,7 @@ def link_evidence(relation: str, from_id: str, to_id: str = "",
             relation, from_id, parsed, target_ids=(targets if len(targets) > 1 else None),
             direction=direction, confidence=confidence, label=label))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def link_provenance(relation: str = "references", from_id: str = "",
@@ -732,18 +852,25 @@ def link_provenance(relation: str = "references", from_id: str = "",
         tgt = entity_id or to_id or target_id or dst_id
     if not src or not tgt:
         return _err("link_provenance: provide from_id/source_url and to_id/entity_id")
+    m = _server()
     try:
         if rel == "references":
             label = entity_label or "Source"
-            # Anchored writer with journaling: write the edge then journal it.
-            sdk._link_source_to_entity(
+            # Record-first journaling: append DirectEdgeCreated before the
+            # graph write; a failed journal append fails closed rather than
+            # leaving an edge that disappears on rebuild.
+            emitted = sdk._emit_event(
+                "DirectEdgeCreated",
+                id=f"{src}->{tgt}:references",
+                src=src, tgt=tgt, edge_type="references",
+                source_label="Source", target_label=label)
+            if emitted is False:
+                return _err("link_provenance: journal append failed; graph edge not written")
+            res = m._safe(m._quota_gated(
+                sdk._link_source_to_entity, "points", truth_carried=False),
                 src, tgt, label, source_kind or "document")
-            with contextlib.suppress(Exception):
-                sdk._emit_event(
-                    "DirectEdgeCreated",
-                    id=f"{src}->{tgt}:references",
-                    src=src, tgt=tgt, edge_type="references",
-                    source_label="Source", target_label=label)
+            if isinstance(res, dict) and res.get("error"):
+                return _strip_payload(res)
             return {"linked": True, "relation": "references",
                     "source_url": src, "entity_id": tgt,
                     "entity_label": label, "anchored": label in ("Event", "Document", "Source")}
@@ -761,16 +888,22 @@ def link_provenance(relation: str = "references", from_id: str = "",
             except Exception:
                 present = []
             if hasattr(sdk, "_fold_source_evidence") and source not in present:
-                sdk._fold_source_evidence(point, present, [source])
+                res = m._safe(m._quota_gated(
+                    sdk._fold_source_evidence, "points", truth_carried=True),
+                    point, present, [source])
             else:
-                sdk._get_proj()._link_source(point, source, source_kind)
+                res = m._safe(m._quota_gated(
+                    lambda: sdk._get_proj()._link_source(point, source, source_kind),
+                    "points", truth_carried=False))
+            if isinstance(res, dict) and res.get("error"):
+                return _strip_payload(res)
             return {"linked": True, "relation": "extractedFrom",
                     "point_id": point, "source_url": source}
         if rel == "wasDerivedFrom":
-            return sdk.link_entities("wasDerivedFrom", src, tgt)
+            return _strip_payload(m.tortoise_link_entities("wasDerivedFrom", src, tgt))
         return _err("link_provenance: relation must be extractedFrom | references | wasDerivedFrom")
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def annotate_evidence(id: str, bias: float | None = None,
@@ -782,12 +915,15 @@ def annotate_evidence(id: str, bias: float | None = None,
     if all(v is None for v in (bias, precision, consistency, directness)):
         return _err("annotate_evidence: provide at least one of bias, precision, consistency, directness")
     sdk = _sdk()
+    m = _server()
     try:
-        return _strip_payload(sdk._adjust_relationship(
+        res = m._safe(m._quota_gated(
+            sdk._adjust_relationship, "points", truth_carried=True),
             id, bias=bias, precision=precision,
-            consistency=consistency, directness=directness))
+            consistency=consistency, directness=directness)
+        return _strip_payload(res)
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def update_entity(id: str, props: Any = None, graph: str | None = None) -> Any:
@@ -799,7 +935,7 @@ def update_entity(id: str, props: Any = None, graph: str | None = None) -> Any:
     try:
         return _strip_payload(m.tortoise_update_entity(id, p))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def retract_entity(id: str, valid_until: str | None = None,
@@ -807,6 +943,7 @@ def retract_entity(id: str, valid_until: str | None = None,
                    graph: str | None = None) -> Any:
     """Tombstone-retract a node (Point) or archive an Object/Subject."""
     sdk = _sdk()
+    m = _server()
     try:
         label = None
         try:
@@ -814,18 +951,27 @@ def retract_entity(id: str, valid_until: str | None = None,
         except Exception:
             label = None
         if label in ("Object", "Subject"):
-            return _strip_payload(sdk.update_knowledge(id, status="archived"))
+            res = m._safe(m._quota_gated(
+                sdk.update_knowledge, "points", truth_carried=True),
+                id, status="archived")
+            return _strip_payload(res)
         if valid_to_precision is not None and valid_until is not None:
             return _err("retract_entity: pass either valid_until or valid_to_precision='unknown', not both")
         if valid_to_precision == "unknown":
             # Persist the unknown-end marker BEFORE tombstones remove the live window.
-            sdk.update_knowledge(id, validTo=None, validToPrecision="unknown")
-        res = sdk._retract_point(id, valid_to=valid_until)
-        if isinstance(res, dict) and valid_to_precision:
+            upd = m._safe(m._quota_gated(
+                sdk.update_knowledge, "points", truth_carried=True),
+                id, validTo=None, validToPrecision="unknown")
+            if isinstance(upd, dict) and upd.get("error"):
+                return _strip_payload(upd)
+        res = m._safe(m._quota_gated(
+            sdk._retract_point, "points", truth_carried=True),
+            id, valid_to=valid_until)
+        if isinstance(res, dict) and valid_to_precision and not res.get("error"):
             res = {**res, "valid_to_precision": valid_to_precision}
         return _strip_payload(res)
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def supersede_entity(old_id: str, new_id: str,
@@ -848,11 +994,13 @@ def supersede_entity(old_id: str, new_id: str,
             kwargs["valid_from"] = start
         if valid_to_precision is not None:
             kwargs["valid_to_precision"] = valid_to_precision
-        res = sdk.supersede_knowledge(
+        m = _server()
+        res = m._safe(m._quota_gated(
+            sdk.supersede_knowledge, "points", truth_carried=True),
             old_id, new_id, transfer_edges=transfer_edges, **kwargs)
         return _strip_payload(res)
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def delete_entity(id: str, dry_run: bool = False,
@@ -864,7 +1012,7 @@ def delete_entity(id: str, dry_run: bool = False,
         return _strip_payload(m.tortoise_delete_knowledge(
             id, dry_run=dry_run, confirmation=confirmation))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 # ── decide toolset ───────────────────────────────────────────────────────────
@@ -875,14 +1023,17 @@ def manage_choices(operation: str = "add", word: str | None = None,
                    graph: str | None = None) -> Any:
     """Record and edit a set of alternatives, collaborators, or members."""
     sdk = _sdk()
+    m = _server()
     try:
         mem = members if isinstance(members, list) else ([members] if members else None)
         ret = retire if isinstance(retire, list) else ([retire] if retire else None)
-        return _strip_payload(sdk._choice_set_write(
+        res = m._safe(m._quota_gated(
+            sdk._choice_set_write, "points", truth_carried=True),
             operation=operation, word=word, source=source,
-            members=mem, retire=ret, set=set))
+            members=mem, retire=ret, set=set)
+        return _strip_payload(res)
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def adjust_relevance(id: str, reason: str, magnitude: str = "moderate",
@@ -896,7 +1047,7 @@ def adjust_relevance(id: str, reason: str, magnitude: str = "moderate",
             id, reason, magnitude=magnitude, charge=charge,
             credibility=credibility))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def rank_options(decision: str, graph: str | None = None) -> Any:
@@ -905,7 +1056,7 @@ def rank_options(decision: str, graph: str | None = None) -> Any:
     try:
         return _strip_payload(sdk._rank_options(decision))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def find_knowledge_gaps(query: str | None = None, kind: str | None = None,
@@ -924,7 +1075,7 @@ def find_knowledge_gaps(query: str | None = None, kind: str | None = None,
             out = {"results": out}
         return out
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def conclude_decision(decision_id: str = "", option_id: str | None = None,
@@ -939,6 +1090,7 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
         [option_id or option] if (option_id or option) else [])
     if not opts:
         return _err("conclude_decision: provide option_id or option_ids")
+    m = _server()
     try:
         try:
             existing = sdk.get_entity(decision_id)
@@ -946,13 +1098,34 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
             existing = None
         if not isinstance(existing, dict) or not existing:
             return _err(f"conclude_decision: unknown decision {decision_id!r}")
+        event_kind = str(existing.get("eventKind") or "").strip().lower()
+        if not (event_kind == "decision" or event_kind.endswith(":decision")):
+            return _err(
+                f"conclude_decision: target {decision_id!r} is not a decision Event "
+                f"(eventKind={existing.get('eventKind')!r})")
+        if ended_at:
+            upd = m._safe(m._quota_gated(
+                sdk.update_knowledge, "points", truth_carried=True),
+                decision_id, endedAt=ended_at)
+            if isinstance(upd, dict) and upd.get("error"):
+                return _strip_payload(upd)
         selected = []
         last = None
-        for opt in opts:
-            last = sdk.link_entities("selectedIn", opt, decision_id)
-            selected.append(opt)
-        if ended_at:
-            sdk.update_knowledge(decision_id, endedAt=ended_at)
+        try:
+            for opt in opts:
+                last = m._safe(m._quota_gated(
+                    sdk.link_entities, "points", truth_carried=True),
+                    "selectedIn", opt, decision_id)
+                if isinstance(last, dict) and last.get("error"):
+                    raise RuntimeError(str(last.get("error")))
+                selected.append(opt)
+        except Exception:
+            if ended_at:
+                with contextlib.suppress(Exception):
+                    m._safe(m._quota_gated(
+                        sdk.update_knowledge, "points", truth_carried=True),
+                        decision_id, endedAt=None)
+            raise
         got = {}
         try:
             got = _call(sdk.get_entity, decision_id) or {}
@@ -966,7 +1139,7 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
                 "ended_at": persisted_ended,
                 "last_write": _strip_payload(last) if isinstance(last, dict) else None}
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 # ── history toolset ──────────────────────────────────────────────────────────
@@ -977,7 +1150,7 @@ def get_at_date(point_id: str, at_date: str, graph: str | None = None) -> Any:
     try:
         return _strip_payload(m.tortoise_get_historical_knowledge(point_id, at_date))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def belief_timeline(topic: str, limit: int = 50,
@@ -988,7 +1161,7 @@ def belief_timeline(topic: str, limit: int = 50,
         rows = sdk._belief_timeline(topic, limit=limit)
         return _strip_payload({"result": rows})
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 # ── workspace toolset ────────────────────────────────────────────────────────
@@ -1017,7 +1190,7 @@ def graph_overview(section: str = "summary", entity_id: str | None = None,
             res = sc
         return _strip_payload(res)
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def show_goal_map(graph: str | None = None) -> Any:
@@ -1057,7 +1230,7 @@ def show_goal_map(graph: str | None = None) -> Any:
         return {"text": text, "workspace_url": url,
                 "goal_count": len(goals or [])}
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def list_workspace_sources(graph: str | None = None) -> Any:
@@ -1066,7 +1239,7 @@ def list_workspace_sources(graph: str | None = None) -> Any:
     try:
         return _strip_payload(m._sources_view())
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def check_connection(key_id: str | None = None,
@@ -1076,7 +1249,7 @@ def check_connection(key_id: str | None = None,
     try:
         return _strip_payload(m.tortoise_check_connection(key_id))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def check_ingest_status(job_id: str | None = None,
@@ -1105,7 +1278,7 @@ def register_source(url: str, sourceKind: str, tier: str | None = None,
         return _strip_payload(m.tortoise_register_source(
             url, sourceKind, tier=tier, sourceDate=sourceDate, props=props))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 def capture_session(conversation: Any, harness: str | None = None,
@@ -1120,7 +1293,7 @@ def capture_session(conversation: Any, harness: str | None = None,
             conversation, harness=harness, session_id=session_id,
             machine_id=machine_id, model=model))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 async def _emit_url_mode_elicitation(ctx: Any, message: str, url: str) -> str:
@@ -1227,7 +1400,7 @@ def set_source_trust(url: str, tier: str | None = None,
         return _strip_payload(m.tortoise_manage_source_trust(
             url, tier=tier, assessor=assessor, score=score, rationale=rationale))
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
 
 
 # ── Schemas (flattened, union-free, with real enums) ─────────────────────────
@@ -1582,8 +1755,6 @@ def _lookup_target(name: str) -> tuple[str, str, Callable[..., Any]] | None:
     if raw in DEFERRED_TOOLS:
         t = DEFERRED_TOOLS[raw]
         return t.name, t.risk, t.handler
-    if raw in _CORE_RISK and raw not in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
-        return raw, _CORE_RISK[raw], globals().get(raw)
     if raw.startswith("tortoise_") and raw[len("tortoise_"):] in DEFERRED_TOOLS:
         t = DEFERRED_TOOLS[raw[len("tortoise_"):]]
         return t.name, t.risk, t.handler
@@ -1641,7 +1812,7 @@ def _dispatch_tier(tier: str, name: str, arguments: Any = None,
                 graph_ref,
                 writes=(tier != "read" and risk not in ("read", "maintenance")))
         except Exception as exc:
-            return _err(str(exc), getattr(exc, "code", "invalid_graph"))
+            return _exc_err(exc, getattr(exc, "code", "invalid_graph"))
     try:
         sig = inspect.signature(handler)
         if ctx is not None and "ctx" in sig.parameters:
@@ -1660,7 +1831,7 @@ def _dispatch_tier(tier: str, name: str, arguments: Any = None,
     except TypeError as exc:
         return _err(f"{tier}: invalid arguments for {tname!r}: {exc}", "invalid_arguments")
     except Exception as exc:
-        return _err(str(exc))
+        return _exc_err(exc)
     finally:
         if old_target is not None:
             from tortoise import mcp_auth
