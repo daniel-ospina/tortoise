@@ -274,3 +274,75 @@ def test_document_entity_mutation_label_is_not_legacy_for_state_ops():
          "id": "p", "state": {"content": "new"}},
     ])
     assert state.typed_nodes[("Point", "p")]["content"] == "p"
+
+
+def test_tests_snapshot_edges_require_valid_shape_and_pins():
+    bad_shape = fold_events([
+        _pt("a"), _pt("b"),
+        {"type": "DirectEdgeCreated", "src": "a", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "tests"},
+    ])
+    assert all(e["rel"] != "tests" for e in bad_shape.edges.values())
+    # A forged pin is not materialized in the snapshot (projection records
+    # diagnostics then omits it too).
+    forged = fold_events([
+        {"type": "ObjectRegistered", "id": "o", "name": "O",
+         "objectKind": "core:WorkItem"},
+        _pt("t"),
+        {"type": "DirectEdgeCreated", "src": "o", "tgt": "t",
+         "source_label": "Bogus", "target_label": "Point",
+         "edge_type": "tests"},
+    ])
+    assert all(e["rel"] != "tests" for e in forged.edges.values())
+    # Valid tests shape is kept.
+    good = fold_events([
+        {"type": "ObjectRegistered", "id": "o", "name": "O",
+         "objectKind": "core:WorkItem"},
+        _pt("t"),
+        {"type": "DirectEdgeCreated", "src": "o", "tgt": "t",
+         "source_label": "Object", "target_label": "Point",
+         "edge_type": "tests"},
+    ])
+    assert any(e["rel"] == "tests" for e in good.edges.values())
+
+
+def test_operator_promoted_restores_live_status_unlike_point_promoted():
+    state = fold_events([
+        {"type": "PointAdded", "point": {
+            "id": "o", "content": "o", "pointKind": "statement",
+            "status": "draft", "is_operator": True, "op_type": "IMPL"}},
+        _pt("s"),
+        {"type": "PointSuperseded", "id": "o", "new_id": "s"},
+        {"type": "OperatorPromoted", "point": {
+            "id": "o", "content": "o", "pointKind": "statement",
+            "status": "live", "is_operator": True, "op_type": "IMPL"}},
+    ])
+    assert state.typed_nodes[("Point", "o")]["status"] == "live"
+
+
+def test_mitigation_edges_match_graph_identity_strength_and_multi_input():
+    def op(i):
+        return {"type": "PointAdded", "point": {
+            "id": i, "content": i, "pointKind": "statement",
+            "status": "live"}}
+    base = {
+        "type": "OperatorAdded", "point": {
+            "id": "m", "content": "mit", "pointKind": "statement",
+            "status": "live", "mitigation_strength": 0.5,
+            "operator": {"op_type": "IMPL", "inputs": ["op1", "op2"]},
+        },
+    }
+    miss = fold_events([op("op1"), op("op2"), base])
+    assert not any(e["rel"] == "mitigated_by" for e in miss.edges.values())
+    good_pt = {**base["point"], "is_operator": False}
+    good = fold_events([op("op1"), op("op2"),
+                        {"type": "OperatorAdded", "point": good_pt}])
+    mit_edges = {(e["src"], e["tgt"]) for e in good.edges.values()
+                 if e["rel"] == "mitigated_by"}
+    assert mit_edges == {("op1", "m"), ("op2", "m")}
+    bad_strength = fold_events([op("op1"), {
+        "type": "OperatorAdded", "point": {
+            **good_pt, "mitigation_strength": 5.0}}])
+    assert not any(e["rel"] == "mitigated_by"
+                   for e in bad_strength.edges.values())

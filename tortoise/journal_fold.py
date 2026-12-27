@@ -886,10 +886,12 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
         _birth = seq if (
             _is_new_incarnation or ("Point", pid) not in state.typed_nodes
         ) else None
-        if not _is_new_incarnation:
-            # #6239: a promotion is a same-node draft->live snapshot; over a
-            # status it could not have overwritten live (a supersede is
-            # terminal) the status column is a no-op.
+        if etype == "PointPromoted":
+            # #6239: a Point promotion is a same-node draft->live snapshot; over
+            # a status it could not have overwritten live (a supersede is
+            # terminal) the status column is a no-op. OperatorPromoted is not
+            # gated here — graph replay and the reference fold let it restore
+            # status='live'.
             from .projection.entities import promote_status_applies
 
             _prior_status = state.typed_nodes.get(("Point", pid), {}).get("status")
@@ -929,16 +931,26 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
                         "label": merged.get("label"),
                         "confidence": None,
                     }
-            elif (merged.get("mitigation_strength") is not None
-                    and inputs and isinstance(inputs[0], str)):
-                op_id = inputs[0]
-                key = ("mitigated_by", op_id, pid, "Point", "Point", 0)
-                state.edges[key] = {
-                    "rel": "mitigated_by", "src": op_id, "tgt": pid,
-                    "src_label": "Point", "tgt_label": "Point",
-                    "idx": 0, "direction": None, "weight": None,
-                    "label": None, "confidence": None,
-                }
+            else:
+                from .ep import mechanism_rel_type as _mech_rel_type
+                from .projection.entities import (
+                    has_usable_mitigation_strength,
+                    is_non_operator_payload,
+                )
+
+                if (is_non_operator_payload(base)
+                        and has_usable_mitigation_strength(base)
+                        and _mech_rel_type(op_type) == "IMPL"):
+                    for inp in inputs:
+                        if not isinstance(inp, str) or not inp:
+                            continue
+                        key = ("mitigated_by", inp, pid, "Point", "Point", 0)
+                        state.edges[key] = {
+                            "rel": "mitigated_by", "src": inp, "tgt": pid,
+                            "src_label": "Point", "tgt_label": "Point",
+                            "idx": 0, "direction": None, "weight": None,
+                            "label": None, "confidence": None,
+                        }
     elif etype in ("PointRevised", "OperatorAnnotated"):
         pid = ev.get("id")
         if isinstance(pid, str) and pid:
@@ -1151,8 +1163,20 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                     ev_seq, "tgt", tgt, tgt_lbl_hint,
                     allow_legacy_point_fallback=True,
                 )
-                snap_ok = (
+                tgt_props = (state.typed_nodes.get(snap_tgt, {})
+                             if snap_tgt is not None else {})
+                tgt_is_op = (
+                    bool(tgt_props.get("is_operator"))
+                    or tgt_props.get("op_type") is not None
+                )
+                snap_shape_ok = (
                     snap_src is not None and snap_tgt is not None
+                    and snap_src[0] in ("Object", "Event")
+                    and snap_tgt[0] == "Point"
+                    and not tgt_is_op
+                )
+                snap_ok = (
+                    not pin_invalid and snap_shape_ok
                     and not state._suppressed_at(
                         ev_seq, snap_src, src, src_lbl_hint, allow_raw=True)
                     and not state._suppressed_at(
