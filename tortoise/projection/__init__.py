@@ -22032,6 +22032,7 @@ class FalkorProjection(
                 ID_ADDRESSED_TARGET_ADDRESSING,
                 STRUCTURAL_REL_LABELS,
                 STRUCTURAL_REPOINT_RELS,
+                delete_refused_structural_target,
                 resolve_structural_target,
             )
 
@@ -22771,7 +22772,18 @@ class FalkorProjection(
                             # an unjournaled producer): pass-2's resurrection
                             # could not have attached a same-rel edge either
                             # (name/url-based match), so nothing to clean or
-                            # re-create.
+                            # re-create — EXCEPT #5228: `aboutDocument`'s
+                            # resurrection also matches by TITLE while the
+                            # resolver (D10) refuses a title key, so the refusal
+                            # must be completed by dropping that stale
+                            # incidence on the dead old node.
+                            if _src_is_terminal(src):
+                                delete_refused_structural_target(
+                                    self.g, src, etype, tgt,
+                                    exempt_internals={
+                                        tid for s_, e_, tid
+                                        in replayed_at_terminal
+                                        if s_ == src and e_ == etype})
                             continue
                         # Delete-leg (old-side resurrection cleanup) runs BEFORE
                         # the dedupe skip — a dropped duplicate still cleans its
