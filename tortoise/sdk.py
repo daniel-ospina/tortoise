@@ -85999,7 +85999,9 @@ class TortoiseSDK:
                         continue
                     int_entries = True
                     ev_type = str(ev_dict.get("type") or "")
-                    ev_payload = record_projection.journal_payload(ev_dict)
+                    ev_payload = record_projection.journal_payload(
+                        ev_dict, org_id=pg_org_id, graph_id=pg_graph_id
+                    )
                     rcur.execute(
                         "SELECT 1 FROM public.journal_event "
                         "WHERE org_id = %s AND graph_id = %s AND seq = %s "
