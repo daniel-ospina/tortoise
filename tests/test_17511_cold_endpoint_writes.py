@@ -90,7 +90,7 @@ def test_cold_property_updates_persist_and_preserve_tags(journal_sdk):
     obj_res = sdk._update_entity(obj, status="live")
     assert obj_res.get("status") == "live", obj_res
     ev_stamp = "2026-12-27T12:00:00+00:00"
-    ev_res = sdk._update_entity(ev, endedAt=ev_stamp)
+    ev_res = sdk._update_entity(ev, status="live", endedAt=ev_stamp)
     assert ev_res.get("endedAt") == ev_stamp, ev_res
 
     mutations = [
@@ -298,6 +298,18 @@ def test_direct_close_readings_repairs_cold_decision(journal_sdk):
     assert close["reason"] is None, close
     assert len(close["written"]) == 2, close
     assert close["unlinked"] == [], close
+
+
+def test_cold_lifecycle_carrier_guard_consults_record(journal_sdk):
+    sdk = journal_sdk
+    obj = sdk.create_entity(
+        "object", "Cold carrier object", objectKind="core:concept",
+        status="live")["node"]["id"]
+    _evict_from_falkor(sdk, [obj])
+    with pytest.raises(ValueError):
+        sdk._update_entity(obj, supersededBy="successor")
+    res = sdk._update_entity(obj, status="superseded", supersededBy="successor")
+    assert res.get("status") == "superseded", res
 
 
 def test_cold_terminal_object_cannot_be_resurrected(journal_sdk):
@@ -521,7 +533,8 @@ def test_postgres_record_cold_endpoint_parity(tmp_path, monkeypatch):
             # 1. cold property updates
             assert sdk._update_entity(obj, status="live").get("status") == "live"
             stamp = "2026-12-27T12:00:00+00:00"
-            assert sdk._update_entity(ev, endedAt=stamp).get("endedAt") == stamp
+            assert sdk._update_entity(
+                ev, status="live", endedAt=stamp).get("endedAt") == stamp
             assert sdk._lookup_nodes_in_record(
                 [obj], labels=("Object",))[obj][1].get("status") == "live"
 

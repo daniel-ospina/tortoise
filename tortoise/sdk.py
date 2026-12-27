@@ -21590,6 +21590,171 @@ class TortoiseSDK:
                 exists = False
         return exists
 
+    def _has_event_source_edge_in_record(self, event_id: str,
+                                        source_url: str) -> bool:
+        """Record-edge check for ``(Source)-[:references]->(Event)`` (#17511).
+
+        The reading's ``sourceUrl`` is its EventRecorded carrier; this helper
+        routes cold-reading provenance through the truth store's edge record
+        instead of trusting a graph-only property read.
+        """
+        if not isinstance(event_id, str) or not event_id:
+            return False
+        if not isinstance(source_url, str) or not source_url:
+            return False
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            src_props = self._lookup_source_by_url_in_record(source_url)
+            candidates = [source_url]
+            if isinstance(src_props, dict) and src_props:
+                sid = src_props.get("id") or src_props.get("url")
+                if isinstance(sid, str) and sid:
+                    candidates.insert(0, sid)
+            for src_key in dict.fromkeys(candidates):
+                if self._has_edge_in_record(
+                        src_key, event_id, "references", force=True):
+                    return True
+            return False
+        if self._has_edge_in_record(
+                source_url, event_id, "references", force=True):
+            return True
+        if not getattr(self, "_event_log_path", None):
+            return False
+        import json as _json
+
+        ev_b = event_id.encode("utf-8", errors="ignore")
+        src_b = source_url.encode("utf-8", errors="ignore")
+        found = False
+        for raw_bytes in self._iter_journal_lines():
+            raw_b = raw_bytes.strip()
+            if not raw_b or (ev_b not in raw_b and src_b not in raw_b):
+                continue
+            try:
+                ev = _json.loads(raw_b)
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            if not isinstance(ev, dict):
+                continue
+            etype = ev.get("type")
+            if etype == "EventRecorded":
+                payload = ev.get("event") if isinstance(ev.get("event"), dict) else ev
+                eid = payload.get("eventId") or payload.get("id")
+                if eid == event_id:
+                    ev_src = (payload.get("sourceUrl")
+                              or payload.get("provenance_source_url"))
+                    if ev_src == source_url:
+                        found = True
+            elif (
+                (etype == "DirectEdgeDeleted"
+                 and ev.get("edge_type") == "references"
+                 and ev.get("tgt") == event_id)
+                or (etype == "EntityMutated"
+                    and ev.get("op") == "delete"
+                    and ev.get("cache_tier") != "record_only"
+                    and event_id in (ev.get("id"), ev.get("eventId")))
+            ):
+                found = False
+        return found
+
+    def _record_event_lifecycle(self, event_id: str) -> dict | None:
+        """Cold :Event lifecycle fields from the truth store (#17511)."""
+        if not isinstance(event_id, str) or not event_id:
+            return None
+        try:
+            hits = self._lookup_nodes_by_label_in_record(
+                [event_id], labels=("Event",))
+        except Exception:  # noqa: BLE001, RUF100
+            return None
+        for (_lbl, nid), props in (hits or {}).items():
+            if not isinstance(props, dict):
+                continue
+            if event_id not in (
+                nid, props.get("id"), props.get("eventId"), props.get("url"),
+            ):
+                continue
+            return {
+                "endedAt": props.get("endedAt"),
+                "eventKind": props.get("eventKind"),
+                "status": props.get("status"),
+            }
+        return None
+
+    def _stored_goal_ending_record_view(self, id_val: str, *,
+                                        label: str | None = None) -> dict:
+        """Record-backed :func:`_stored_goal_ending_view` for cold nodes (#17511)."""
+        labels = (label,) if label else ("Point", "Object", "Subject")
+        try:
+            hits = self._lookup_nodes_by_label_in_record(id_val and [id_val],
+                                                         labels=labels)
+        except Exception:  # noqa: BLE001, RUF100
+            return {}
+        rows: list[dict] = []
+        for (lbl, nid), props in (hits or {}).items():
+            if not isinstance(props, dict):
+                continue
+            if id_val not in (
+                nid, props.get("id"), props.get("eventId"), props.get("url"),
+            ):
+                continue
+            carrier = props.get("supersededBy", props.get("superseded_by"))
+            named = (_successor_name_of(carrier)
+                     if isinstance(carrier, str) and carrier.strip() else None)
+            if named is None and lbl == "Point":
+                named = self._record_corrects_successor(id_val)
+            rows.append({
+                "status": props.get("status"),
+                "goalState": props.get("goalState"),
+                "successor": named,
+                "outdated": props.get("outdated"),
+            })
+        if not rows:
+            return {}
+        view = dict(rows[0])
+        view["anyGoalState"] = any(
+            r.get("goalState") is not None for r in rows)
+        if len(rows) > 1:
+            keys = {
+                (r.get("status"), r.get("goalState"), r.get("successor"),
+                 bool(r.get("outdated")))
+                for r in rows
+            }
+            if len(keys) > 1:
+                view["conflict"] = True
+        return view
+
+    def _record_corrects_successor(self, predecessor_id: str) -> str | None:
+        """Incoming CORRECTS successor for a cold Point goal (#17511)."""
+        if not isinstance(predecessor_id, str) or not predecessor_id:
+            return None
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            try:
+                with self._scoped_pg_record(org_id) as (_conn, cur):
+                    cur.execute(
+                        "SELECT src_key FROM public.relation "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND rel_type = 'CORRECTS' AND tgt_key = %s "
+                        "ORDER BY id LIMIT 1",
+                        (org_id, graph_id, predecessor_id),
+                    )
+                    row = cur.fetchone()
+                    return str(row[0]) if row and row[0] else None
+            except Exception:  # noqa: BLE001, RUF100
+                return None
+        if not getattr(self, "_event_log_path", None):
+            return None
+        try:
+            snap = self._journal_truth_snapshot()
+        except Exception:  # noqa: BLE001, RUF100
+            return None
+        for ed in snap.get("edges") or ():
+            if (ed.get("rel") == "CORRECTS"
+                    and ed.get("tgt") == predecessor_id
+                    and isinstance(ed.get("src"), str)):
+                return ed["src"]
+        return None
+
     # ── #16404: read-only truth-store decision / scenario hydration ──
 
     def _truth_store_source(self):
@@ -78435,7 +78600,7 @@ class TortoiseSDK:
             from .relation_guards import _fold
             if _fold(props["label"]) == "tests":
                 from .navigation import is_operator_node
-                point = _ue_record_rows(False).get(":Point")
+                point = _ue_record_rows(True).get(":Point")
                 if point is None:
                     rows = self._get_proj().g.ro_query(
                         "MATCH (p:Point {id:$id}) RETURN p.is_operator, p.op_type",
@@ -78485,9 +78650,12 @@ class TortoiseSDK:
                                 # key alone (#13065 review, note on the earlier
                                 # wording, which claimed `id` was the whole key
                                 # space THIS DOOR uses).
-                                goal_ending=lambda: _stored_goal_ending_view(
-                                    self._get_proj(), id_val,
-                                    label=_target_label))
+                                goal_ending=lambda: (
+                                    _stored_goal_ending_view(
+                                        self._get_proj(), id_val,
+                                        label=_target_label)
+                                    or self._stored_goal_ending_record_view(
+                                        id_val, label=_target_label)))
         # ── #15708: `aliases` is ONE value across two stores ──
         # The array is normalised through the SHARED policy's MECHANICAL bounds
         # (per-item shape/length, the cap, the no-self-alias rule) and
@@ -79252,11 +79420,30 @@ class TortoiseSDK:
                 _carrier_rows = proj.g.query(
                     f"MATCH (n:{_carrier_label} {{id:$id}}) RETURN n.status",
                     params={"id": id_val}).result_set
-                if not _carrier_rows:
+                _carrier_found = bool(_carrier_rows)
+                _carrier_status = _carrier_rows[0][0] if _carrier_rows else None
+                if not _carrier_found:
+                    try:
+                        _hits = self._lookup_nodes_by_label_in_record(
+                            [id_val], labels=(_carrier_label,))
+                    except Exception:  # noqa: BLE001, RUF100
+                        _hits = {}
+                    for (_cl, _cnid), _cprops in (_hits or {}).items():
+                        if not isinstance(_cprops, dict):
+                            continue
+                        if id_val not in (
+                            _cnid, _cprops.get("id"),
+                            _cprops.get("eventId"), _cprops.get("url"),
+                        ):
+                            continue
+                        _carrier_found = True
+                        _carrier_status = _cprops.get("status")
+                        break
+                if not _carrier_found:
                     continue
                 _refuse_bare_lifecycle_carrier(
                     props, label=_carrier_label, surface="update_entity",
-                    stored_status=_carrier_rows[0][0])
+                    stored_status=_carrier_status)
                 break
         # ── #11825 → #13100: an `:Event` target, BEFORE the first write ──
         # ⛔ THIS BLOCK MUST PRECEDE the Point status arm below, which WRITES
@@ -79321,10 +79508,22 @@ class TortoiseSDK:
                 stored_event_lifecycle,
             )
             _stored = stored_event_lifecycle(proj.g, id_val)
+            _sel_count = _selected_count(proj.g, id_val)
+            if _stored is None:
+                _stored = self._record_event_lifecycle(id_val)
             if _stored is not None:
+                if _sel_count == 0:
+                    try:
+                        _part = self._truth_store_participation(
+                            id_val, force=True)
+                    except Exception:  # noqa: BLE001, RUF100
+                        _part = None
+                    if isinstance(_part, dict):
+                        _sel_count = max(
+                            _sel_count, len(_part.get("selected") or []))
                 refuse_event_lifecycle_state(
                     props, door="update_entity", stored=_stored,
-                    selected_count=_selected_count(proj.g, id_val))
+                    selected_count=_sel_count)
             # (`stored` carries the WORD too: a delta declaring only
             # `endedAt` is judged against the node's real status.)
         # ⛔ No `props` surgery here on purpose. The word arm accepts the four
@@ -93098,12 +93297,48 @@ class TortoiseSDK:
                 if _created and entity_label in ("Event", "Document"):
                     _tgt_lbl = ("Source" if entity_label == "Document"
                                 else entity_label)
+                    _repair_tgt_id = entity_id
+                    try:
+                        _thits = self._lookup_nodes_by_label_in_record(
+                            [entity_id], labels=(_tgt_lbl,))
+                    except Exception:  # noqa: BLE001, RUF100
+                        _thits = {}
+                    _resolved_tgt = None
+                    for (_tl, _tnid), _tprops in (_thits or {}).items():
+                        if not isinstance(_tprops, dict):
+                            continue
+                        if entity_id not in (
+                            _tnid, _tprops.get("id"),
+                            _tprops.get("eventId"), _tprops.get("url"),
+                        ):
+                            continue
+                        _resolved_tgt = (
+                            _tprops.get("id") or _tprops.get("eventId")
+                            or _tprops.get("url") or _tnid)
+                        break
+                    if _resolved_tgt is None and entity_label == "Document":
+                        _sprops2 = self._lookup_source_by_url_in_record(entity_id)
+                        if isinstance(_sprops2, dict) and _sprops2:
+                            _resolved_tgt = (
+                                _sprops2.get("id") or _sprops2.get("url"))
+                    if _resolved_tgt is None:
+                        for _hit in proj._resolve_entity(
+                                entity_id, by_id=True, by_eventId=True,
+                                by_url=True):
+                            if _hit.get("label") != _tgt_lbl:
+                                continue
+                            _resolved_tgt = (
+                                (_hit.get("properties") or {}).get("id")
+                                or _hit.get("value") or entity_id)
+                            break
+                    if _resolved_tgt:
+                        _repair_tgt_id = str(_resolved_tgt)
                     proj.g.query(
                         f"MATCH (s:Source {{id:$sid}})-[r:references]->"
                         f"(e:{_tgt_lbl} {{id:$eid}}) "
                         "WHERE r.sourceVersion IS NULL SET r.sourceVersion = $h",
-                        params={"sid": str(_src_id), "eid": entity_id,
-                                "h": _src_hash},
+                        params={"sid": str(_src_id),
+                                "eid": _repair_tgt_id, "h": _src_hash},
                     )
         self._carry_provenance_references_record(
             proj, source_url, entity_id, entity_label)

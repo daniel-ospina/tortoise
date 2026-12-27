@@ -451,36 +451,11 @@ def _provenance_linked_many(sdk, reading_ids: list[str],
             )
         ]
         if cold_missing:
-            lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
-            if callable(lookup):
-                try:
-                    hits = lookup(cold_missing, labels=("Event",))
-                except Exception:  # noqa: BLE001, RUF100 — best-effort record read
-                    hits = {}
-                for (_lbl, rid), props in (hits or {}).items():
-                    if not isinstance(props, dict):
-                        continue
-                    if source_url in (
-                        props.get("sourceUrl"),
-                        props.get("provenance_source_url"),
-                    ):
+            has_source_edge = getattr(sdk, "_has_event_source_edge_in_record", None)
+            if callable(has_source_edge):
+                for rid in cold_missing:
+                    if has_source_edge(rid, source_url):
                         found.add(rid)
-                        if isinstance(props.get("id"), str):
-                            found.add(props["id"])
-                        if isinstance(props.get("eventId"), str):
-                            found.add(props["eventId"])
-            cold_missing = [rid for rid in cold_missing if rid not in found]
-            if cold_missing:
-                has_edge = getattr(sdk, "_has_edge_in_record", None)
-                look_src = getattr(sdk, "_lookup_source_by_url_in_record", None)
-                src_props = look_src(source_url) if callable(look_src) else None
-                src_id = None
-                if isinstance(src_props, dict) and src_props:
-                    src_id = src_props.get("id") or src_props.get("url")
-                if callable(has_edge) and isinstance(src_id, str) and src_id:
-                    for rid in cold_missing:
-                        if has_edge(src_id, rid, "references", force=True):
-                            found.add(rid)
     return found
 
 
