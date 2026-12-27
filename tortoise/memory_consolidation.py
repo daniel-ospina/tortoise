@@ -65,11 +65,12 @@ DEFAULT_COST_PER_1K_TOKENS_USD = 0.002
 DEFAULT_FATIGUE_CAP = 5
 DEFAULT_SNOOZE_DAYS = 14
 BATCH_ACCEPT_CONFIDENCE_FLOOR = 0.85
-#: #17490: the retrospective reconciliation pass is incremental + blocking-based
-#: (shared entity anchors + lexical/record blocking), so it does not inherit
-#: the old 200-node O(N²) scan ceiling. The budget still bounds a cycle; this is
-#: the default ceiling for a full first scan.
-DEFAULT_MAX_NODES = 20_000
+#: The legacy deterministic detectors keep their bounded 200-node snapshot
+#: (they contain O(objects²) / O(claims×spines) loops). The #17490 retrospective
+#: pass has its own ceiling and blocking-based incremental scan so it can cover
+#: 10k+ Points without turning those legacy loops quadratic.
+DEFAULT_MAX_NODES = 200
+DEFAULT_MAX_RECONCILIATION_POINTS = 20_000
 DEFAULT_MAX_RECONCILIATION_PAIRS = 2_000
 RECONCILIATION_ANCHOR_BUCKET_CAP = 200
 RECONCILIATION_TOKEN_BUCKET_CAP = 150
@@ -312,11 +313,14 @@ class ConsolidationBudget:
     cost_per_1k_tokens_usd: float = DEFAULT_COST_PER_1K_TOKENS_USD
     monthly_spend_usd: float = 0.0
     deterministic_only: bool = True
+    max_reconciliation_points: int = DEFAULT_MAX_RECONCILIATION_POINTS
     max_reconciliation_pairs: int = DEFAULT_MAX_RECONCILIATION_PAIRS
 
     def __post_init__(self) -> None:
         if self.max_nodes < 0:
             raise ValueError("max_nodes must be >= 0")
+        if self.max_reconciliation_points < 0:
+            raise ValueError("max_reconciliation_points must be >= 0")
         if self.max_reconciliation_pairs < 0:
             raise ValueError("max_reconciliation_pairs must be >= 0")
         if self.max_proposals < 0:
@@ -1412,8 +1416,10 @@ def _write_reconciliation_watermark(
     )
 
 
-def _load_reconciliation_points(proj: Any, *, limit: int) -> list[dict[str, Any]]:
-    rows = proj.g.ro_query(
+def _load_reconciliation_points(
+    proj: Any, *, limit: int | None = None
+) -> tuple[list[dict[str, Any]], bool]:
+    base = (
         "MATCH (p:Point) "
         "WHERE NOT (coalesce(p.status, 'live') IN "
         "['deprecated','retracted','superseded','archived','deleted']) "
@@ -1427,9 +1433,18 @@ def _load_reconciliation_points(proj: Any, *, limit: int) -> list[dict[str, Any]
         "coalesce(p.pointKind, 'statement'), p.extractedFrom, p.source, "
         "p.source_id, p.sourceId "
         "ORDER BY coalesce(p.updatedAt, p.createdAt, '') ASC, p.id ASC "
-        "LIMIT $lim",
-        params={"lim": max(1, int(limit))},
-    ).result_set
+    )
+    truncated = False
+    if limit is None:
+        rows = proj.g.ro_query(base).result_set
+    else:
+        probe_limit = max(1, int(limit)) + 1
+        rows = proj.g.ro_query(
+            base + "LIMIT $lim", params={"lim": probe_limit}
+        ).result_set
+        truncated = len(rows) > max(1, int(limit))
+        if truncated:
+            rows = rows[:max(1, int(limit))]
     out: list[dict[str, Any]] = []
     for row in rows:
         if not row or not row[0]:
@@ -1453,7 +1468,7 @@ def _load_reconciliation_points(proj: Any, *, limit: int) -> list[dict[str, Any]
             "point_kind": str(row[5] or "statement"),
             "prop_source_refs": sorted(set(refs)),
         })
-    return out
+    return out, truncated
 
 
 def _load_reconciliation_sources(
@@ -1465,10 +1480,10 @@ def _load_reconciliation_sources(
         for cypher in (
             "MATCH (p:Point)-[:extractedFrom|references]->(s:Source) "
             "WHERE p.id IN $ids RETURN DISTINCT p.id, s.id, s.url, "
-            "coalesce(s.credibilityTier, ''), coalesce(s.createdAt, s.updatedAt, '')",
+            "coalesce(s.credibilityTier, ''), coalesce(s.updatedAt, s.createdAt, '')",
             "MATCH (s:Source)-[:references]->(p:Point) "
             "WHERE p.id IN $ids RETURN DISTINCT p.id, s.id, s.url, "
-            "coalesce(s.credibilityTier, ''), coalesce(s.createdAt, s.updatedAt, '')",
+            "coalesce(s.credibilityTier, ''), coalesce(s.updatedAt, s.createdAt, '')",
         ):
             try:
                 rows = proj.g.ro_query(cypher, params={"ids": point_ids}).result_set
@@ -1598,6 +1613,15 @@ def _same_attribute(attr_a: set[str], attr_b: set[str]) -> tuple[bool, set[str],
     return same, shared, ratio
 
 
+def _declared_reconciliation_constraints() -> tuple[Any, ...]:
+    try:
+        from .declared_constraints import declared_constraints
+
+        return tuple(declared_constraints() or ())
+    except Exception:  # noqa: BLE001, RUF100
+        return ()
+
+
 def _classify_reconciliation_pair(
     a: Mapping[str, Any],
     b: Mapping[str, Any],
@@ -1657,17 +1681,10 @@ def _classify_reconciliation_pair(
     try:
         from .constraint_incompatibility import check_pair
 
-        constraints: Any = ()
-        try:
-            from .declared_constraints import declared_constraints
-
-            constraints = declared_constraints() or ()
-        except Exception:  # noqa: BLE001, RUF100
-            constraints = ()
         cv = check_pair(
             ca,
             cb,
-            constraints=constraints,
+            constraints=_declared_reconciliation_constraints(),
             subjects=shared_anchor_names or (),
         )
     except Exception:  # noqa: BLE001, RUF100
@@ -1819,7 +1836,10 @@ def _confirm_reconciliation_verdict(
             return dict(verdict) | {"confirmed": True} if fired else None
         if band == "constraint":
             constraint = verdict.get("constraint") or {}
-            if not (isinstance(constraint, Mapping) and constraint.get("constraint")):
+            expected_cid = (
+                str(constraint.get("constraint")) if isinstance(constraint, Mapping) else ""
+            )
+            if not expected_cid:
                 return None
             try:
                 from .constraint_incompatibility import check_pair
@@ -1827,12 +1847,13 @@ def _confirm_reconciliation_verdict(
                 cv = check_pair(
                     ca,
                     cb,
-                    constraints=(),
+                    constraints=_declared_reconciliation_constraints(),
                     subjects=shared_anchor_names or (),
                 )
             except Exception:  # noqa: BLE001, RUF100
                 cv = None
-            return dict(verdict) | {"confirmed": True} if cv is not None else None
+            got_cid = str(getattr(cv, "constraint_id", "") or "") if cv is not None else ""
+            return dict(verdict) | {"confirmed": True} if got_cid == expected_cid else None
         if band in ("attribute_conflict", "lexical_opposition"):
             if differing not in _ATTRIBUTE_CONTRADICTION_DIMENSIONS and band == "attribute_conflict":
                 return None
@@ -2104,6 +2125,7 @@ def run_retrospective_reconciliation(
         "backend": "embedded_blocking",
         "scanned_points": 0,
         "dirty_points": 0,
+        "points_truncated": False,
         "candidate_pairs": 0,
         "pairs_truncated": False,
         "contradictions_found": 0,
@@ -2118,16 +2140,24 @@ def run_retrospective_reconciliation(
         "agent_source_id": None,
         "budget_capped": False,
     }
-    if cfg.max_nodes <= 0 or cfg.max_reconciliation_pairs <= 0:
+    if (
+        cfg.max_nodes <= 0
+        or cfg.max_reconciliation_points <= 0
+        or cfg.max_reconciliation_pairs <= 0
+    ):
         stats["budget_capped"] = True
         return stats
 
-    points = _load_reconciliation_points(proj, limit=cfg.max_nodes)
+    watermark = _read_reconciliation_watermark(proj)
+    # Load the whole live-Point index (O(N), one read) so a bounded dirty scan
+    # still blocks new claims against every older claim; max_reconciliation_points
+    # bounds how many dirty points are processed per cycle (cursor-safe).
+    points, points_truncated = _load_reconciliation_points(proj, limit=None)
+    stats["points_truncated"] = bool(points_truncated)
     stats["scanned_points"] = len(points)
     point_ids = [str(p["id"]) for p in points]
     links, source_meta = _load_reconciliation_sources(proj, point_ids)
     anchors_by_point, anchor_meta = _load_reconciliation_anchors(proj, point_ids)
-    watermark = _read_reconciliation_watermark(proj)
     dirty_ids, mode = _select_dirty_point_ids(
         points,
         links,
@@ -2136,8 +2166,23 @@ def run_retrospective_reconciliation(
         force_full=force_full,
         since=since,
     )
+    point_by_id = {str(p["id"]): p for p in points}
+    dirty_ids = sorted(
+        dirty_ids,
+        key=lambda pid: (
+            str((point_by_id.get(pid) or {}).get("updated_at") or ""),
+            pid,
+        ),
+    )
+    dirty_cap = int(cfg.max_reconciliation_points)
+    dirty_truncated = len(dirty_ids) > dirty_cap
+    if dirty_truncated:
+        dirty_ids = dirty_ids[:dirty_cap]
+        stats["budget_capped"] = True
     stats["mode"] = mode
     stats["dirty_points"] = len(dirty_ids)
+    stats["dirty_points_truncated"] = bool(dirty_truncated)
+    defer_watermark = mode == "since"
 
     pairs: list[tuple[str, str]] = []
     used_record = False
@@ -2152,17 +2197,31 @@ def run_retrospective_reconciliation(
         stats["pairs_truncated"] = bool(truncated)
         if truncated:
             stats["budget_capped"] = True
+            defer_watermark = True
     stats["backend"] = "record+blocking" if used_record else "embedded_blocking"
     stats["candidate_pairs"] = len(pairs)
+    def _watermark_target() -> tuple[str, str]:
+        if dirty_truncated and dirty_ids and not defer_watermark:
+            last_pid = dirty_ids[-1]
+            last = point_by_id.get(last_pid) or {}
+            return (
+                str(last.get("updated_at") or ""),
+                str(last.get("id") or last_pid),
+            )
+        if points:
+            last = points[-1]
+            return (
+                str(last.get("updated_at") or ""),
+                str(last.get("id") or ""),
+            )
+        return (
+            str((watermark or {}).get("updated_at") or ""),
+            str((watermark or {}).get("last_id") or ""),
+        )
+
     if not pairs:
-        if not dry_run:
-            if points:
-                last = points[-1]
-                wm_ts = str(last.get("updated_at") or "")
-                wm_id = str(last.get("id") or "")
-            else:
-                wm_ts = str((watermark or {}).get("updated_at") or "")
-                wm_id = str((watermark or {}).get("last_id") or "")
+        if not dry_run and not defer_watermark:
+            wm_ts, wm_id = _watermark_target()
             _write_reconciliation_watermark(
                 proj,
                 updated_at=wm_ts,
@@ -2170,8 +2229,6 @@ def run_retrospective_reconciliation(
                 last_run_at=now_iso,
             )
         return stats
-
-    point_by_id = {str(p["id"]): p for p in points}
     existing_nand = _load_existing_nand_pairs(proj, point_ids)
     folded_ids: set[str] = set()
     queued_clarify: list[dict[str, Any]] = []
@@ -2273,6 +2330,7 @@ def run_retrospective_reconciliation(
                         fold_record["sources_attached"] = missing
                 except Exception as exc:  # noqa: BLE001, RUF100
                     fold_record["source_fold_error"] = f"{type(exc).__name__}: {exc}"
+                    defer_watermark = True
                 try:
                     sdk.approve_merge(fid, action="merge", target_id=sid)
                     fold_record["written"] = True
@@ -2280,6 +2338,7 @@ def run_retrospective_reconciliation(
                     stats["duplicates_folded"] += 1
                 except Exception as exc:  # noqa: BLE001, RUF100
                     fold_record["merge_error"] = f"{type(exc).__name__}: {exc}"
+                    defer_watermark = True
             else:
                 fold_record["planned"] = True
             stats["folds"].append(fold_record)
@@ -2322,6 +2381,7 @@ def run_retrospective_reconciliation(
         if impact >= HIGH_IMPACT_NAND_THRESHOLD:
             if not _can_queue():
                 stats["budget_capped"] = True
+                defer_watermark = True
                 assessment["action"] = "high_impact_clarify_capped"
                 stats["assessments"].append(assessment)
                 continue
@@ -2385,6 +2445,7 @@ def run_retrospective_reconciliation(
         # Low-impact deterministic conflict -> autonomous T4-cited NAND (#14924).
         if len(nand_proposals) + len(stats["proposals"]) >= cfg.max_proposals:
             stats["budget_capped"] = True
+            defer_watermark = True
             assessment["action"] = "nand_write_capped"
             stats["assessments"].append(assessment)
             continue
@@ -2405,6 +2466,7 @@ def run_retrospective_reconciliation(
                 stats["nands_written"] += 1
             except Exception as exc:  # noqa: BLE001, RUF100
                 assessment["write_error"] = f"{type(exc).__name__}: {exc}"
+                defer_watermark = True
         else:
             stats["nands_written"] += 1
         proposal: dict[str, Any] = {
@@ -2426,14 +2488,8 @@ def run_retrospective_reconciliation(
     stats["proposals"] = nand_proposals
     stats["clarify_items"] = queued_clarify
     stats["agent_source_id"] = agent_source_id
-    if not dry_run:
-        if points:
-            last = points[-1]
-            wm_ts = str(last.get("updated_at") or "")
-            wm_id = str(last.get("id") or "")
-        else:
-            wm_ts = str((watermark or {}).get("updated_at") or "")
-            wm_id = str((watermark or {}).get("last_id") or "")
+    if not dry_run and not defer_watermark:
+        wm_ts, wm_id = _watermark_target()
         _write_reconciliation_watermark(
             proj,
             updated_at=wm_ts,

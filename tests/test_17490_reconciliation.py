@@ -443,3 +443,58 @@ def test_embedded_fallback_reconciliation_has_no_postgres_requirement(tmp_path):
         assert _nand_pairs(sdk, [a, b])
     finally:
         sdk.close()
+
+
+def test_capped_conflicts_defer_watermark_and_legacy_max_nodes_does_not_truncate(tmp_path):
+    sdk = _open_sdk(tmp_path, "t17490_caps")
+    try:
+        s1 = "https://github.test/cap/1"
+        s2 = "https://meeting.test/cap/2"
+        sdk.register_source(s1, "github_issue")
+        sdk.register_source(s2, "meeting_transcript")
+        a1 = _add_point(sdk, "Kestrel queue depth limit is 100 messages per minute.", s1)
+        b1 = _add_point(sdk, "Kestrel queue depth limit is 250 messages per minute.", s2)
+        a2 = _add_point(sdk, "Osprey queue depth limit is 10 messages per minute.", s2)
+        b2 = _add_point(sdk, "Osprey queue depth limit is 20 messages per minute.", s1)
+
+        # Legacy max_nodes=1 must not truncate the retrospective pass; a
+        # max_proposals=1 cap must not advance the watermark past unprocessed
+        # conflicts.
+        tight = ConsolidationBudget(max_nodes=1, max_proposals=1)
+        r1 = run_consolidation_cycle(sdk, budget=tight)
+        rec1 = r1["reconciliation"]
+        assert rec1["scanned_points"] >= 4
+        assert rec1["dirty_points"] >= 2
+        assert r1["contradictions_found"] >= 2
+        assert r1["nands_written"] == 1
+        assert rec1["budget_capped"] is True
+
+        # The deferred watermark lets the next cycle process the dropped pair.
+        r2 = run_consolidation_cycle(sdk, budget=ConsolidationBudget(max_nodes=1))
+        assert r2["contradictions_found"] >= 1
+        nand_pairs = _nand_pairs(sdk, [a1, b1, a2, b2])
+        assert frozenset((a1, b1)) in nand_pairs
+        assert frozenset((a2, b2)) in nand_pairs
+    finally:
+        sdk.close()
+
+
+def test_dirty_point_budget_still_blocks_against_full_live_index(tmp_path):
+    sdk = _open_sdk(tmp_path, "t17490_dirtycap")
+    try:
+        s1 = "https://github.test/dcap/1"
+        s2 = "https://meeting.test/dcap/2"
+        sdk.register_source(s1, "github_issue")
+        sdk.register_source(s2, "meeting_transcript")
+        a = _add_point(sdk, "Pine queue depth limit is 10 messages per minute.", s1)
+        b = _add_point(sdk, "Pine queue depth limit is 99 messages per minute.", s2)
+        rec = run_retrospective_reconciliation(
+            sdk, budget=ConsolidationBudget(max_reconciliation_points=1)
+        )
+        assert rec["scanned_points"] >= 2
+        assert rec["dirty_points"] == 1
+        assert rec["dirty_points_truncated"] is True
+        assert rec["contradictions_found"] >= 1
+        assert _nand_pairs(sdk, [a, b]) == {frozenset((a, b))}
+    finally:
+        sdk.close()

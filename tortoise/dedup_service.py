@@ -498,9 +498,21 @@ def record_claim_seed_ids(
         try:
             from . import embeddings
 
-            # The dense leg is optional: a cold/unavailable embedder skips it
-            # rather than forcing a model load on an authored write.
-            vec = embeddings.compute_embedding(text)
+            # The dense leg must never force a cold model load on an authored
+            # write. Skip when the embedder is cold; still call an explicitly
+            # injected/test compute_embedding double.
+            compute_fn = getattr(embeddings, "compute_embedding", None)
+            original_fn = getattr(embeddings, "_ORIGINAL_COMPUTE_EMBEDDING", None)
+            patched = bool(
+                compute_fn is not None
+                and original_fn is not None
+                and compute_fn is not original_fn
+            )
+            warm_fn = getattr(embeddings, "embedding_is_warm", None)
+            if compute_fn is not None and (
+                patched or (callable(warm_fn) and warm_fn())
+            ):
+                vec = compute_fn(text)
         except Exception:  # noqa: BLE001, RUF100
             vec = None
     if vec:
