@@ -659,7 +659,7 @@ def _parse_xlsx(raw: bytes, filename: str, *, kind: str = "xlsx") -> TabularPars
 
 
 def _parse_calamine(raw: bytes, filename: str, ext: str) -> TabularParseResult:
-    """Parse .xls/.xlsm/.xlsb/.ods through python-calamine (Rust-backed).
+    """Parse .xls/.xlsb/.ods through python-calamine (Rust-backed).
 
     The zip-shaped variants are measured BEFORE calamine opens them (the same
     zip-bomb/entry-count bounds the xlsx path applies); a legacy .xls is an

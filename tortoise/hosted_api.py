@@ -10642,6 +10642,15 @@ _READ_QUERY_OMITTED = object()
 #: on an internal route.
 _TRANSPORT_WAIT_BOUND_EXEMPT_PREFIX = "/v1/internal/"
 
+#: OVERRIDES: uniform per-route timeout bounds — the #17486 document upload
+#: carries a multi-MB request body (ingress time is inside the bound) and can
+#: run OCR/LLM extraction; it owns its own bounds (body cap + 202 job polling),
+#: so the 10 s transport wait must not abandon the request mid-upload. Only the
+#: POST upload path is exempt; the GET list/poll reads stay bounded.
+_TRANSPORT_WAIT_BOUND_EXEMPT_RE = (
+    re.compile(r"^/v1/graphs/[^/]+/documents/?$"),
+)
+
 #: Analytics event name for a breach. Recorded through the EXISTING writer (no
 #: new table, no new metric endpoint). The `org_id` comes from
 #: ``scope["state"]["org_id"]`` — populated by the auth dependency, which has
@@ -11535,6 +11544,11 @@ class WaitBoundMiddleware:
         if route_path.startswith(_TRANSPORT_WAIT_BOUND_EXEMPT_PREFIX):
             # #4939: a class the #3834 ruling never reached — internal operator /
             # cron endpoints, which publish their own patience. See the constant.
+            await self.app(scope, receive, send)
+            return
+        if (scope.get("method", "").upper() == "POST"
+                and any(p.search(route_path)
+                        for p in _TRANSPORT_WAIT_BOUND_EXEMPT_RE)):
             await self.app(scope, receive, send)
             return
 
@@ -44744,7 +44758,8 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
 #: running on the dedicated executor (no abandoned write / duplicate retry).
 _DOCUMENT_UPLOAD_SYNC_WAIT_S = 8.0
 _DOCUMENT_UPLOAD_JOB_TTL_S = 600.0
-_DOCUMENT_UPLOAD_JOB_POLL_MS = 500.0
+_DOCUMENT_UPLOAD_MAX_ACTIVE = 4
+_DOCUMENT_UPLOAD_MAX_ACTIVE_PER_ORG = 2
 _DOCUMENT_UPLOAD_MAX_JOBS = 64
 _DOCUMENT_UPLOAD_JOBS: dict[str, dict] = {}
 
@@ -44755,13 +44770,15 @@ def _prune_document_upload_jobs() -> None:
     for jid, job in list(_DOCUMENT_UPLOAD_JOBS.items()):
         created = float(job.get("created_at") or now)
         if job.get("status") == "started" and now - created > _DOCUMENT_UPLOAD_JOB_TTL_S:
-            # A cancelled/lost task must not leave a permanently pending job.
-            job.update(
-                status="failed", http_status=500,
-                detail={"error_code": "DOCUMENT_INGEST_FAILED",
-                        "message": "the upload job was lost before completing — retry"},
-                finished_at=now,
-            )
+            task = job.get("task")
+            if task is None or getattr(task, "done", lambda: False)():
+                # A cancelled/lost task must not leave a permanently pending job.
+                job.update(
+                    status="failed", http_status=500,
+                    detail={"error_code": "DOCUMENT_INGEST_FAILED",
+                            "message": "the upload job was lost before completing — retry"},
+                    finished_at=now,
+                )
         if (job.get("status") != "started"
                 and now - float(job.get("finished_at") or now) > _DOCUMENT_UPLOAD_JOB_TTL_S):
             _DOCUMENT_UPLOAD_JOBS.pop(jid, None)
@@ -44827,7 +44844,7 @@ async def _run_document_upload_job(
         result = await _run_off_loop(_DOCUMENT_INGEST_EXECUTOR, write)
     except (DocumentIngestError, TabularIngestError, ValueError) as exc:
         http_status, detail = _document_ingest_error(exc)
-        if job is not None:
+        if job is not None and job.get("status") == "started":
             job.update(status="failed", http_status=http_status, detail=detail,
                        finished_at=time.monotonic())
         return None
@@ -44846,7 +44863,7 @@ async def _run_document_upload_job(
         _logger.warning("document upload metering/audit failed: %s", exc)
         _alert_unmetered("document_ingest_metering", org_id, exc)
     finally:
-        if job is not None:
+        if job is not None and job.get("status") == "started":
             job.update(status="completed", result=result,
                        finished_at=time.monotonic())
     return result
@@ -44880,6 +44897,18 @@ async def ingest_document_upload(
     org_id = org.get("org_id")
     if not org_id:
         raise HTTPException(status_code=401, detail="Authentication required")
+    _prune_document_upload_jobs()
+    active_jobs = [j for j in _DOCUMENT_UPLOAD_JOBS.values()
+                   if j.get("status") == "started"]
+    org_active = sum(1 for j in active_jobs if j.get("org_id") == org_id)
+    if (len(active_jobs) >= _DOCUMENT_UPLOAD_MAX_ACTIVE
+            or org_active >= _DOCUMENT_UPLOAD_MAX_ACTIVE_PER_ORG):
+        raise HTTPException(
+            status_code=429,
+            detail={"error_code": "DOCUMENT_UPLOAD_BUSY",
+                    "message": "too many document uploads are already in progress — wait for one to finish and retry"},
+            headers={"Retry-After": "10"},
+        )
 
     cap, cap_detail = _document_upload_wire_cap()
     raw = await _read_capped_body(request, cap, cap_detail)
@@ -45036,32 +45065,54 @@ async def list_documents(
     real_id, namespace = await _resolve_ingest_target(
         org_id, graph_id, org, require_write=False)
     target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+
+    visible_ids = resolve_visible_ids()
+    if visible_ids is not None and len(visible_ids) == 0:
+        return {"documents": [], "count": 0,
+                "target_graph_id": real_id, "target_namespace": namespace}
     sdk = await _data_sdk_offloaded(target_org, attach_projection=True)
 
     def _read():
-        return sdk._get_proj().g.ro_query(
-            "MATCH (s:Source) WHERE s.documentKind IS NOT NULL "
-            "OPTIONAL MATCH (p:Point)-[:extractedFrom]->(s) "
-            "RETURN s.url, s.title, s.sourceKind, s.sourceDate, "
-            "s.documentKind, count(p) AS points, "
-            "coalesce(s.ingestedAt, s.createdAt, '') AS sort "
-            "ORDER BY sort DESC, s.url ASC "
-            "LIMIT $limit",
-            params={"limit": limit},
-        ).result_set
+        if visible_ids is None:
+            cypher = (
+                "MATCH (s:Source) WHERE s.documentKind IS NOT NULL "
+                "OPTIONAL MATCH (p:Point)-[:extractedFrom]->(s) "
+                "RETURN s.url, s.title, s.sourceKind, s.sourceDate, "
+                "s.documentKind, count(p) AS points, s.id, "
+                "coalesce(s.ingestedAt, s.createdAt, '') AS sort "
+                "ORDER BY sort DESC, s.url ASC LIMIT $limit"
+            )
+            params = {"limit": limit}
+        else:
+            cypher = (
+                "MATCH (s:Source) WHERE s.documentKind IS NOT NULL "
+                "  AND (s.id IN $_ep_vis_ids OR s.url IN $_ep_vis_ids) "
+                "OPTIONAL MATCH (p:Point)-[:extractedFrom]->(s) "
+                "WHERE p.id IN $_ep_vis_ids "
+                "RETURN s.url, s.title, s.sourceKind, s.sourceDate, "
+                "s.documentKind, count(p) AS points, s.id, "
+                "coalesce(s.ingestedAt, s.createdAt, '') AS sort "
+                "ORDER BY sort DESC, s.url ASC LIMIT $limit"
+            )
+            params = {"limit": limit, "_ep_vis_ids": sorted(visible_ids)}
+        return sdk._get_proj().g.ro_query(cypher, params=params).result_set
 
     rows = await _read_offload(_read, op="list_documents")
-    documents = [
-        {
+    documents = []
+    for row in rows:
+        if visible_ids is not None and not (
+                is_id_visible(row[6], visible_ids)
+                or is_id_visible(row[0], visible_ids)):
+            continue
+        documents.append({
             "url": row[0],
             "title": row[1] or "",
             "source_kind": row[2] or "document",
             "source_date": row[3],
             "document_kind": row[4] or "",
             "points": int(row[5] or 0),
-        }
-        for row in rows
-    ]
+        })
     return {"documents": documents, "count": len(documents),
             "target_graph_id": real_id, "target_namespace": namespace}
 

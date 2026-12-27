@@ -457,10 +457,11 @@ def _parse_pdf(data: bytes) -> ParsedDocument:
         warnings.append(f"unreadable_pages:{unreadable_pages}")
     if image_pages and nonwhite < MIN_PDF_TEXT_CHARS:
         ocr_text = _pdf_ocr_text(data, len(pages))
-        if _nonwhite_len(ocr_text) > nonwhite:
+        ocr_nonwhite = _nonwhite_len(ocr_text)
+        if ocr_nonwhite > nonwhite:
             text = ocr_text
-            nonwhite = _nonwhite_len(text)
-        warnings.append(f"ocr_pages:{len(pages)}")
+            nonwhite = ocr_nonwhite
+            warnings.append(f"ocr_pages:{len(pages)}")
     if image_pages:
         warnings.append(f"pages_with_images:{image_pages}")
 
@@ -1062,7 +1063,7 @@ def parse_document_bytes(
 
 
 def declares_document_format(filename: str | None) -> bool:
-    """True when the NAME claims a format this module parses (PDF/DOCX/HTML).
+    """True when the NAME claims a format this module parses (PDF/DOCX/HTML/transcripts).
 
     The ingest door uses this to decide whether a file that decoded as UTF-8
     should still be PARSED. It exists as a function so the extension list has
