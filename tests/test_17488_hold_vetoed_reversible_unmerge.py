@@ -958,6 +958,30 @@ def test_folded_variant_same_spelling_merge_resolves_reingest(
         )
         assert out.get("resolution_held") in (None, [])
         assert out["resolution"][0]["resolves_to"] == cand
+        # Payload must not carry the conflicting mention kind; committing it
+        # through the same door must leave the candidate's kind unchanged.
+        payload_entities = [
+            e for e in (out.get("payload") or {}).get("entities") or []
+            if isinstance(e, dict) and str(e.get("name") or "").casefold() == "acme"
+        ]
+        assert all(str(e.get("kind") or "") != "core:project" for e in payload_entities), payload_entities
+        from tortoise.subject_binding import is_subject_kind
+
+        for e in (out.get("payload") or {}).get("entities") or []:
+            if not isinstance(e, dict) or not e.get("name"):
+                continue
+            ek = str(e.get("kind") or "")
+            is_sub = is_subject_kind(ek)
+            sdk2.create_entity(
+                "subject" if is_sub else "object",
+                str(e["name"]),
+                **({("subjectKind" if is_sub else "objectKind"): ek} if ek else {}),
+            )
+        stored_kind = sdk2._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.objectKind, n.subjectKind",
+            params={"id": cand},
+        ).result_set[0]
+        assert (stored_kind[0] or stored_kind[1]) == "core:plan"
     finally:
         sdk2.close()
 
@@ -1029,3 +1053,157 @@ def test_merge_refuses_when_mention_cannot_be_recorded(rest_env):
     )
     assert r.status_code == 422, r.text
     assert [it["id"] for it in _open_hold_items(client)] == [item_id]
+
+
+def test_keep_separate_rolls_back_partial_guards_and_created_entity(
+    rest_env, monkeypatch,
+):
+    import tortoise.entity_hold as eh
+
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    c1 = sdk.create_entity("object", "Rollback Cand One", objectKind="core:plan")["node"]["id"]
+    c2 = sdk.create_entity("object", "Rollback Cand Two", objectKind="core:plan")["node"]["id"]
+    item_id = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Rollback Mention",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [
+                {"id": c1, "name": "Rollback Cand One", "kind": "core:plan"},
+                {"id": c2, "name": "Rollback Cand Two", "kind": "core:plan"},
+            ],
+        }],
+        session_id="s-rollback",
+    )["items"][0]["id"]
+    sdk.close()
+
+    real_guard = eh.write_never_merge_guard
+    calls = {"n": 0}
+
+    def _fail_second(sdk_, a, b, **kw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("simulated second guard failure")
+        return real_guard(sdk_, a, b, **kw)
+
+    monkeypatch.setattr(eh, "write_never_merge_guard", _fail_second)
+    r = client.post(
+        f"/v1/sense-making/entity-holds/{item_id}/keep-separate", json={}
+    )
+    assert r.status_code >= 400, r.text
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        rows = g.ro_query(
+            "MATCH (n:Object) WHERE n.name = 'Rollback Mention' RETURN n.id"
+        ).result_set
+        assert rows == [], rows
+        for cid in (c1, c2):
+            props = g.ro_query(
+                "MATCH (n:Object {id:$id}) RETURN n.never_merge_with, n.dedup_reviewed",
+                params={"id": cid},
+            ).result_set[0]
+            assert not (props[0] or [])
+            assert props[1] is None
+        hold_status = g.ro_query(
+            "MATCH (c:ConsolidationClarify {id:$id}) RETURN c.status",
+            params={"id": item_id},
+        ).result_set[0][0]
+        assert hold_status == "open"
+    finally:
+        sdk2.close()
+    assert item_id in {it["id"] for it in _open_hold_items(client)}
+
+
+def test_unmerge_and_history_admit_eventid_keyed_peer(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    a_id = sdk.create_entity(
+        "object", "Event Peer Survivor", objectKind="core:plan"
+    )["node"]["id"]
+    b_id = sdk.create_entity(
+        "object", "Event Peer Candidate", objectKind="core:plan"
+    )["node"]["id"]
+    ev_id = sdk.create_entity(
+        "event", "Event peer linked to candidate", eventKind="occurrence"
+    )["node"]["eventId"]
+    g0 = sdk._get_proj().g
+    g0.query(
+        "MATCH (ev:Event {eventId:$eid}) REMOVE ev.id",
+        params={"eid": ev_id},
+    )
+    g0.query(
+        "MATCH (b:Object {id:$bid}), (ev:Event {eventId:$eid}) "
+        "CREATE (b)-[:related]->(ev)",
+        params={"bid": b_id, "eid": ev_id},
+    )
+    merged = sdk.approve_merge(b_id, action="merge", target_id=a_id)
+    merge_id = merged["merge_id"]
+    receipt = sdk._get_proj().g.ro_query(
+        "MATCH (n:Object {id:$id}) RETURN n.merge_receipt", params={"id": b_id}
+    ).result_set[0][0]
+    import json as _json
+    rec = _json.loads(receipt) if isinstance(receipt, str) else dict(receipt or {})
+    assert any(
+        e.get("peer_id_prop") == "eventId" and e.get("peer_id") == ev_id
+        for e in rec.get("repointed_edges") or []
+    ), rec.get("repointed_edges")
+    sdk.close()
+
+    class _Vis:
+        def __init__(self, allowed):
+            self.allowed_ids = frozenset(allowed)
+
+        def allows_node(self, entity_id: str) -> bool:
+            return entity_id in self.allowed_ids
+
+    orig_vis = smr._resolve_read_visibility
+    # Peer visibility via its eventId identity keeps the receipt and allows unmerge.
+    smr._resolve_read_visibility = lambda _org: _Vis([a_id, b_id, ev_id])
+    try:
+        rh = client.get(f"/v1/sense-making/entities/{a_id}/history")
+        assert rh.status_code == 200, rh.text
+        assert rh.json()["merge"]["can_unmerge"] is True, rh.json()["merge"]
+        # Peer hidden => receipt omitted and unmerge refused before mutation.
+        smr._resolve_read_visibility = lambda _org: _Vis([a_id, b_id])
+        rh2 = client.get(f"/v1/sense-making/entities/{a_id}/history")
+        assert rh2.json()["merge"]["receipts"] == []
+        ru = client.post(
+            f"/v1/sense-making/entities/{b_id}/unmerge",
+            json={"merge_id": merge_id},
+        )
+        assert ru.status_code == 404, ru.text
+        assert ev_id not in ru.text
+    finally:
+        smr._resolve_read_visibility = orig_vis
+    # Promotion authority is checked on the resolved peer identity too.
+    class _DenyPeer:
+        def can_promote(self, entity_id: str) -> bool:
+            return entity_id != ev_id
+
+    orig_promo = smr._resolve_promotion_authority
+    smr._resolve_promotion_authority = lambda _org: _DenyPeer()
+    try:
+        ru_denied = client.post(
+            f"/v1/sense-making/entities/{b_id}/unmerge",
+            json={"merge_id": merge_id},
+        )
+        assert ru_denied.status_code == 403, ru_denied.text
+    finally:
+        smr._resolve_promotion_authority = orig_promo
+    r_ok = client.post(
+        f"/v1/sense-making/entities/{b_id}/unmerge",
+        json={"merge_id": merge_id},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    sdk2 = seed_sdk()
+    try:
+        edges = sdk2._get_proj().g.ro_query(
+            "MATCH (b:Object {id:$bid})-[:related]->(ev:Event {eventId:$eid}) RETURN count(*)",
+            params={"bid": b_id, "eid": ev_id},
+        ).result_set
+        assert edges and int(edges[0][0] or 0) == 1
+    finally:
+        sdk2.close()

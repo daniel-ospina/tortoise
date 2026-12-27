@@ -509,10 +509,22 @@ def resolve_entity_hold_keep_separate(
     candidate_ids = [c["id"] for c in candidates]
     # Validate every candidate row exists BEFORE creating the distinct entity
     # or writing any guard, so a stale/missing candidate cannot leave an orphan
-    # entity or a partial guard behind on a failed request.
+    # entity or a partial guard behind on a failed request. Keep a snapshot of
+    # the guard-owned props so a mid-loop failure can restore every candidate.
+    _guard_fields = (
+        _NEVER_MERGE_PROP, "dedup_rejected_targets", "dedup_target_id",
+        "dedup_reviewed", "reviewed",
+    )
+    guard_snapshots: dict[str, dict[str, Any]] = {}
     for cid in candidate_ids:
-        if _entity_row(sdk, cid) is None:
+        row = _entity_row(sdk, cid)
+        if row is None:
             raise ValueError(f"No entity {cid!r}")
+        snap: dict[str, Any] = {}
+        for field in _guard_fields:
+            val = row.get(field)
+            snap[field] = list(val) if isinstance(val, (list, tuple)) else val
+        guard_snapshots[cid] = snap
     is_subject = is_subject_kind(mention_kind)
     props: dict[str, Any] = {}
     if mention_kind:
@@ -536,6 +548,7 @@ def resolve_entity_hold_keep_separate(
     from .ids import ulid
 
     entity_id = ""
+    guards: list[dict[str, Any]] = []
     try:
         created = sdk.create_entity(
             "subject" if is_subject else "object",
@@ -552,18 +565,28 @@ def resolve_entity_hold_keep_separate(
             raise ValueError(
                 f"created entity {entity_id!r} is one of the hold's candidates — "
                 "refusing a self-guard")
-        guards = []
         for cid in candidate_ids:
             guards.append(write_never_merge_guard(
                 sdk, entity_id, cid, reason="keep_separate", actor_id=actor_id))
+        now_iso = _now_iso()
+        _mark_hold_resolved(
+            proj,
+            item_id,
+            action="keep_separate",
+            resolved_entity_id=entity_id,
+            actor_id=actor_id,
+            now_iso=now_iso,
+            guard={"never_merge_with": candidate_ids},
+        )
     except Exception:
-        if entity_id:
-            _label = "Subject" if is_subject else "Object"
+        # Roll back every mutation this call made: candidate guard writes, the
+        # created entity (through the journaled delete path), and the claim.
+        for cid, snap in guard_snapshots.items():
             with contextlib.suppress(Exception):
-                proj.g.query(
-                    f"MATCH (n:{_label} {{id: $id}}) DETACH DELETE n",
-                    params={"id": entity_id},
-                )
+                sdk.update_knowledge(cid, **snap)
+        if entity_id:
+            with contextlib.suppress(Exception):
+                sdk.delete_knowledge(entity_id)
         with contextlib.suppress(Exception):
             proj.g.query(
                 "MATCH (c:ConsolidationClarify {id: $cid}) "
@@ -571,16 +594,6 @@ def resolve_entity_hold_keep_separate(
                 params={"cid": item_id},
             )
         raise
-    now_iso = _now_iso()
-    _mark_hold_resolved(
-        proj,
-        item_id,
-        action="keep_separate",
-        resolved_entity_id=entity_id,
-        actor_id=actor_id,
-        now_iso=now_iso,
-        guard={"never_merge_with": candidate_ids},
-    )
     return {
         "item_id": item_id,
         "action": "keep_separate",
