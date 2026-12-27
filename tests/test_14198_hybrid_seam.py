@@ -2440,9 +2440,9 @@ class TestDeciderRungStage2Confirm15834:
       while non-mutating labels (`neutral`, `entailment`) still resolve on `jev`;
     * unconfirmed decider (`dispatch_decider`) + Stage-2 confirm routes ONLY mutating
       proposals through Stage-2 confirmation (including `#15835` `NEWER:` direction
-      gating, Guard 5 cross-source downgrade, override to `neutral`, and
-      `MAX_ESCALATE_CALLS_PER_CAPTURE` ceiling), using 1-shot NLI relation criteria
-      with preserved `Provenance:` tail;
+      gating, Guard 5 cross-source downgrade, override to `neutral`, and batched
+      multi-pair verification with no flat call cap), using 1-shot NLI relation
+      criteria with preserved `Provenance:` tail;
     * self-confirming `llm_choice.as_decider(confirm_on_write=True)` is not double-
       confirmed, and non-NLI dispatch choices (`part_of`, `impl`) are unaffected;
     """
@@ -2555,7 +2555,7 @@ class TestDeciderRungStage2Confirm15834:
 
     def test_cascaded_jev_stage1_plus_stage2_confirm_end_to_end(self) -> None:
         from tortoise import s2_decision_seam
-        from tortoise.connection_dispatch import MAX_ESCALATE_CALLS_PER_CAPTURE
+        from tortoise.connection_dispatch import MAX_PAIRS_PER_FAMILY
 
         pair = batch("The lease says 1000.", "The lease now says 1200.",
                      source_a="doc-a", source_b="doc-a")
@@ -2647,12 +2647,14 @@ class TestDeciderRungStage2Confirm15834:
         assert "RuntimeError" in str(out_boom["nand"][0]["choice"].get("confirm_error"))
         assert esc_after_boom == [], "confirm exception must fail closed, never fall through"
 
-        # 7. Per-capture ceiling bounds Stage-2 confirm calls too (both via
-        # `escalate.confirm_write` and explicit `confirm=`), failing closed on overflow.
+        # 7. NO flat per-capture call cap (#16069/#4010): >20 candidate pairs all
+        #    verify, Stage-2 confirmations are batched (5–15 pairs per call), and
+        #    nothing is held by a call ceiling. The bound is DocumentBudget +
+        #    per-call HTTP timeout.
         many_points = [
             {"content": f"The metric is {i}.", "about_entities": ["metric"],
              "source_ref": "doc-a"}
-            for i in range(8)  # C(8,2) = 28 > MAX_ESCALATE_CALLS_PER_CAPTURE (16)
+            for i in range(8)  # C(8,2) = 28 pairs, capped at MAX_PAIRS_PER_FAMILY
         ]
         many_batch = {
             "points": many_points, "events": [],
@@ -2671,23 +2673,40 @@ class TestDeciderRungStage2Confirm15834:
             decider=s2_decision_seam.dispatch_decider(
                 transport=self._jev_transport("contradiction", [])),
             confirm=counting_confirm)
-        assert confirm_calls == MAX_ESCALATE_CALLS_PER_CAPTURE
-        assert out_cap["stats"]["escalate_budget_exhausted"] is True
-        assert any(v["verdict"] == "held" for v in out_cap["nand"])
+        assert len(out_cap["nand"]) == MAX_PAIRS_PER_FAMILY
+        assert confirm_calls == MAX_PAIRS_PER_FAMILY
+        assert out_cap["stats"]["escalate_budget_exhausted"] is False
+        assert all(v["verdict"] == NLI_CONTRADICTION for v in out_cap["nand"])
 
-        # Same ceiling via production `escalate=as_escalate(...)` (`confirm_write`).
-        m_cap = FakeModel(
-            ["REASON: incompatible.\nNEWER: NONE\nLABEL: contradiction"]
-            * (MAX_ESCALATE_CALLS_PER_CAPTURE + 10)
-        )
+        # Production `escalate=as_escalate(...)` batches Stage-2 confirm into 5–15
+        # pair JSON calls: 24 pairs verify in 2 calls, no pair dropped or held.
+        class _BatchConfirmModel(FakeModel):
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                self.calls.append({"system": system, "user": user,
+                                   "max_tokens": max_tokens})
+                import re as _re
+
+                ids = sorted(set(_re.findall(r"\[P(\d+)\]", user)),
+                             key=int)
+                if ids:
+                    entries = ", ".join(
+                        f'{{"id": "P{i}", "newer": "NONE", '
+                        f'"kind": "none", "label": "contradiction"}}'
+                        for i in ids)
+                    return '{"results": [' + entries + "]}"
+                return ("REASON: incompatible.\nNEWER: NONE\n"
+                        "LABEL: contradiction")
+
+        m_cap = _BatchConfirmModel([])
         out_esc_cap = dispatch_connections(
             many_batch,
             decider=s2_decision_seam.dispatch_decider(
                 transport=self._jev_transport("contradiction", [])),
             escalate=llm_choice.as_escalate(model=m_cap))
-        assert len(m_cap.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE
-        assert out_esc_cap["stats"]["escalate_budget_exhausted"] is True
-        assert any(v["verdict"] == "held" for v in out_esc_cap["nand"])
+        assert 2 <= len(m_cap.calls) <= 4, len(m_cap.calls)
+        assert len(out_esc_cap["nand"]) == MAX_PAIRS_PER_FAMILY
+        assert all(v["verdict"] == NLI_CONTRADICTION for v in out_esc_cap["nand"])
+        assert out_esc_cap["stats"]["escalate_budget_exhausted"] is False
 
     def test_self_confirming_as_decider_and_direct_confirm_and_seam_guards(
             self) -> None:
