@@ -21594,9 +21594,17 @@ class TortoiseSDK:
                     sources.discard(ev["id"])
                 continue
             if etype == "PointsMerged":
-                for merged_id in ev.get("merge_ids") or ():
-                    if isinstance(merged_id, str):
-                        sources.discard(merged_id)
+                raw_merge_ids = None
+                if isinstance(ev.get("point"), dict):
+                    raw_merge_ids = ev["point"].get("merge_ids")
+                if raw_merge_ids is None:
+                    raw_merge_ids = ev.get("merge_ids")
+                if isinstance(raw_merge_ids, str):
+                    raw_merge_ids = [raw_merge_ids]
+                if isinstance(raw_merge_ids, (list, tuple, set)):
+                    for merged_id in raw_merge_ids:
+                        if isinstance(merged_id, str):
+                            sources.discard(merged_id)
                 continue
             if ev.get("edge_type") != "selectedIn":
                 continue

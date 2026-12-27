@@ -1677,14 +1677,19 @@ def _rollback_member_edges(sdk, proj, source: str, members: list[str]) -> None:
         with contextlib.suppress(Exception):
             if src_label and tgt_label:
                 proj.g.query(
-                    f"MATCH (a:{src_label} {{id:$s}})-[r:hasMember]->"
-                    f"(b:{tgt_label} {{id:$t}}) DELETE r",
+                    f"MATCH (a:{src_label})-[r:hasMember]->"
+                    f"(b:{tgt_label}) "
+                    "WHERE (a.id = $s OR a.eventId = $s OR a.url = $s) "
+                    "AND (b.id = $t OR b.eventId = $t OR b.url = $t) "
+                    "DELETE r",
                     params={"s": source, "t": member},
                 )
             else:
                 proj.g.query(
                     "MATCH (a)-[r:hasMember]->(b) "
-                    "WHERE a.id = $s AND b.id = $t DELETE r",
+                    "WHERE (a.id = $s OR a.eventId = $s OR a.url = $s) "
+                    "AND (b.id = $t OR b.eventId = $t OR b.url = $t) "
+                    "DELETE r",
                     params={"s": source, "t": member},
                 )
 
@@ -1714,7 +1719,8 @@ def _member_edge_preexists(sdk, proj, source: str, member: str) -> bool:
 
 
 def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
-                        readd: set[str] | frozenset[str] = frozenset()) -> None:
+                        readd: set[str] | frozenset[str] = frozenset()
+                        ) -> list[str]:
     """Write the bare ``hasMember`` carrier edges before any journal records."""
     written: list[str] = []
     try:
@@ -1745,6 +1751,7 @@ def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
         if written:
             _rollback_member_edges(sdk, proj, state.source, written)
         raise
+    return written
 
 
 def _write_membership(sdk, proj, state: SetState, members: list[str], *,
@@ -2198,6 +2205,8 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
     with _cache_write_authorized(WRITE_LANE):
         couplings, created_ops = _mint_missing_pairs(
             sdk, charge, word, missing_pairs)
+        _new_edges: list[str] = []
+        _membership_committed = False
         try:
             # Compute snapshots read-only BEFORE any journal write so every
             # MEMBER_ADDED immediately references its minted operators (#15195).
@@ -2205,7 +2214,7 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             owned = list(dict.fromkeys(list(state.inventory) + list(created_ops)))
             snapshots = _snapshot_members(
                 proj, state.source, post_live, state.charge, owned)
-            _write_member_edges(sdk, proj, state, resolved)
+            _new_edges = _write_member_edges(sdk, proj, state, resolved)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
                               word=word, charge=charge)
@@ -2213,12 +2222,15 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             added, already, _new = _write_membership(
                 sdk, proj, state, resolved, initial_snapshots=snapshots,
                 edges_written=True)
+            _membership_committed = True
             # ⛔ EVERY live member re-records, not only the ones this call named: a
             # newly added member's `member↔member` pairs are incident to members that
             # are not in `resolved`, and their snapshots must name them or a later
             # retirement leaves an operator with a deleted input (§6.4).
             _record_snapshots(sdk, proj, state, extra_ops=created_ops)
         except BaseException:
+            if not _membership_committed and _new_edges:
+                _rollback_member_edges(sdk, proj, state.source, _new_edges)
             # Roll back only newly minted operators not already referenced by a
             # committed member snapshot, so a late failure never leaves live
             # membership with zero operators across `rebuild_all`.
@@ -2354,6 +2366,8 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
         # deletes only unreferenced newly minted operators (#15195).
         couplings, created_ops = _mint_missing_pairs(
             sdk, charge, word, missing_pairs)
+        _new_edges: list[str] = []
+        _membership_committed = False
         try:
             retire_plan = [
                 (m, [oid for oid in state.snapshot_for(m) if oid])
@@ -2371,7 +2385,8 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
             ]
             snapshots = _snapshot_members(
                 proj, state.source, post_live, state.charge, owned)
-            _write_member_edges(sdk, proj, state, resolved, readd=readded)
+            _new_edges = _write_member_edges(
+                sdk, proj, state, resolved, readd=readded)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id,
                               source=source_id, word=word, charge=charge)
@@ -2383,6 +2398,7 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
                 sdk, proj, state, resolved,
                 initial_snapshots=snapshots, readd=readded,
                 edges_written=True)
+            _membership_committed = True
             for member in retire_targets:
                 if member in readded:
                     continue
@@ -2397,6 +2413,8 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
                 n, _m = _delete_operators(sdk, ops)
                 removed += n
         except BaseException:
+            if not _membership_committed and _new_edges:
+                _rollback_member_edges(sdk, proj, state.source, _new_edges)
             referenced = {
                 oid for ids in state.live.values() for oid in (ids or ())
             }
