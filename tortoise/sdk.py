@@ -15299,12 +15299,16 @@ def _cache_fold_disclosing(fn):
         token = _FOLD_WRITE_DEPTH.set(_FOLD_WRITE_DEPTH.get() + 1)
         try:
             if outer:
-                from .allowance_gate import clear_cache_fold_skipped
-                clear_cache_fold_skipped()
+                try:
+                    from .allowance_gate import clear_cache_fold_skipped
+                except Exception:  # noqa: BLE001, RUF100 — never fail a write
+                    clear_cache_fold_skipped = None  # type: ignore[assignment]
+                if clear_cache_fold_skipped is not None:
+                    clear_cache_fold_skipped()
             out = fn(*args, **kwargs)
             disclosure = _cache_fold_disclosure_payload()
             if disclosure and isinstance(out, dict):
-                return {**out, **disclosure}
+                return _merge_cache_fold_disclosure(out, disclosure)
             return out
         finally:
             _FOLD_WRITE_DEPTH.reset(token)
@@ -15328,8 +15332,12 @@ def _cache_fold_outer_write_scoped(fn):
         token = _FOLD_WRITE_DEPTH.set(_FOLD_WRITE_DEPTH.get() + 1)
         try:
             if outer:
-                from .allowance_gate import clear_cache_fold_skipped
-                clear_cache_fold_skipped()
+                try:
+                    from .allowance_gate import clear_cache_fold_skipped
+                except Exception:  # noqa: BLE001, RUF100 — never fail a write
+                    clear_cache_fold_skipped = None  # type: ignore[assignment]
+                if clear_cache_fold_skipped is not None:
+                    clear_cache_fold_skipped()
             return fn(*args, **kwargs)
         finally:
             _FOLD_WRITE_DEPTH.reset(token)
@@ -15341,6 +15349,24 @@ def _cache_fold_outer_write_scoped(fn):
 #: `node` so `node` stays shape-consistent with `_get_point` (#17485).
 _CACHE_FOLD_DISCLOSURE_KEYS = ("residency", "cache_fold_denied", "used_mb",
                                "limit_mb", "cache_fold")
+
+
+def _merge_cache_fold_disclosure(out: dict, disclosure: dict) -> dict:
+    """Merge *disclosure* into *out* without dropping a differing tenant value.
+
+    The disclosure keys (`residency`, `cache_fold_denied`, …) share the reply
+    namespace with tenant properties on flat point/alias replies (#17485). A key
+    that already carries a DIFFERENT value is a tenant property: it is left as it
+    is, never overwritten and never stripped.
+    """
+    if not disclosure:
+        return out
+    merged = dict(out)
+    for key, value in disclosure.items():
+        if key in merged and merged[key] != value:
+            continue
+        merged[key] = value
+    return merged
 
 
 def _cache_fold_disclosure_payload() -> dict:
@@ -26713,9 +26739,11 @@ class TortoiseSDK:
                 # not ride into the point dict (nor overwrite a tenant prop named
                 # like a disclosure key); the container and the MCP seam attach
                 # it from `_cache_fold_disclosure_payload()` at the top level.
+                _rev_disclosure = _cache_fold_disclosure_payload()
                 _rev_applied = {
                     _k: _v for _k, _v in (_revision_applied or {}).items()
-                    if _k not in _CACHE_FOLD_DISCLOSURE_KEYS}
+                    if not (_k in _CACHE_FOLD_DISCLOSURE_KEYS
+                            and _v == _rev_disclosure.get(_k))}
                 return _with_end_receipt(
                     {**self._get_point(pid), **_rev_applied,
                      **_dedup_fields,
@@ -84915,7 +84943,8 @@ class TortoiseSDK:
         # doors behind them) must disclose a record-only write too — the alias
         # unwraps `result["node"]` and would otherwise drop it.
         for _key in _CACHE_FOLD_DISCLOSURE_KEYS:
-            if _key in result:
+            if _key in result and (_key not in node
+                                   or node[_key] == result[_key]):
                 node[_key] = result[_key]
         return node
 

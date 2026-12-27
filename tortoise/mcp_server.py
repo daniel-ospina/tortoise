@@ -4775,7 +4775,9 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
             else:
                 _disclosure = _cache_fold_disclosure_payload()
             if _disclosure and isinstance(result, dict):
-                return {**result, **_disclosure}
+                from tortoise.sdk import _merge_cache_fold_disclosure
+
+                return _merge_cache_fold_disclosure(result, _disclosure)
             return result
     return _gated
 

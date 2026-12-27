@@ -528,7 +528,7 @@ def test_the_point_door_discloses_a_denied_fold_without_polluting_the_node(
     assert deduped.get("cache_fold_denied") is True, deduped
     deduped_node = deduped.get("node") or {}
     assert "cache_fold_denied" not in deduped_node, deduped_node
-    assert deduped_node.get("residency") != "record-only", deduped_node
+    assert deduped_node.get("residency") == "tenant-value", deduped_node
 
 
 def test_a_consumed_denial_is_attributed_once_not_reused():
