@@ -455,6 +455,25 @@ def test_goal_cascade_is_usable_as_an_option_without_self_wiring(sdk_factory):
             params={"goals": [goal_option]},
         ).result_set
         assert int(rows[0][0]) == 0, "goal option entity received a self-loop IMPL"
+        opt_rows = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object) WHERE o.name = 'Canary rollout' RETURN o.id"
+        ).result_set
+        assert opt_rows
+        other_option = opt_rows[0][0]
+        attached = sdk._get_proj().g.ro_query(
+            "MATCH (s)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
+            "WHERE s.id = $g AND t.id IN $opts RETURN count(op)",
+            params={"g": goal_option, "opts": [goal_option, other_option]},
+        ).result_set
+        assert int(attached[0][0]) == 0, (
+            "goal option entity was injected as a criterion and wired to options"
+        )
+        selected = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object {id: $g})-[:selectedIn]->(d:Event {eventKind: 'decision'}) "
+            "RETURN count(*)",
+            params={"g": goal_option},
+        ).result_set
+        assert int(selected[0][0]) >= 1, "goal option was not selectable as the chosen option"
     finally:
         sdk.close()
 
@@ -486,6 +505,41 @@ def test_discovery_read_failure_is_not_reported_as_abstention(
         assert disc["failed"] is True
         assert disc["abstained"] is False
         assert "graph read failed" in disc["reason"]
+        out = capsys.readouterr().out
+        assert "org criteria discovery failed" in out
+        assert "no active Goal Cascade matched (abstained)" not in out
+    finally:
+        sdk.close()
+
+
+def test_neighbor_read_failure_is_a_failed_discovery_not_abstention(
+    sdk_factory, monkeypatch, capsys
+):
+    import tortoise.decide_wiring as dw
+
+    fixture = _load_fixture()
+    sdk = sdk_factory()
+    try:
+        _seed_graph(sdk, fixture["seeds"]["seeded_org"])
+        decide = _load_decide_script()
+        monkeypatch.setattr(
+            dw, "_goal_neighbor_context",
+            lambda g, ids, **kw: ({gid: {} for gid in ids},
+                                  ["neighbor query failed: boom"]),
+        )
+        data = {
+            "context": "release reliability rollout strategy",
+            "title": "Choose rollout strategy for zero-downtime releases",
+            "options": {"opt:a": {"text": "Canary rollout", "status": "live"}},
+            "criteria": {},
+            "findings": {},
+            "edges": [],
+        }
+        run = decide.file_decision(sdk, data)
+        disc = run["criteria_discovery"]
+        assert disc["failed"] is True
+        assert disc["abstained"] is False
+        assert "neighbor query failed" in disc["reason"]
         out = capsys.readouterr().out
         assert "org criteria discovery failed" in out
         assert "no active Goal Cascade matched (abstained)" not in out

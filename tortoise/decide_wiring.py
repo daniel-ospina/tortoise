@@ -1942,11 +1942,15 @@ def _goal_neighbor_context(
         "AND n <> g "
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
         "AND (n.objectKind IN $kinds OR n.pointKind IN $kinds) "
+        "AND coalesce(n.outdated, false) = false "
+        "AND coalesce(n.isClosed, false) = false "
         "AND coalesce(r.direction, '->') <> '-' "
         "RETURN gid, coalesce(n.id, n.eventId, n.url) AS nid, labels(n) AS labels, "
         "n.name AS name, n.content AS content, n.description AS description, "
         "n.objectKind AS objectKind, n.pointKind AS pointKind, n.status AS status, "
-        "coalesce(r.label, type(r)) AS relation, type(r) AS mechanism"
+        "coalesce(r.label, type(r)) AS relation, type(r) AS mechanism, "
+        "coalesce(n.outdated, false) AS outdated, "
+        "coalesce(n.isClosed, false) AS isClosed, n.pipelineSlot AS pipelineSlot"
     )
     operator_body = (
         "MATCH (g)-[r1]-(op:Point {is_operator:true})-[r2]-(n) "
@@ -1956,11 +1960,15 @@ def _goal_neighbor_context(
         "AND coalesce(n.is_operator, false) = false AND n <> g "
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
         "AND (n.objectKind IN $kinds OR n.pointKind IN $kinds) "
+        "AND coalesce(n.outdated, false) = false "
+        "AND coalesce(n.isClosed, false) = false "
         "RETURN gid, coalesce(n.id, n.eventId, n.url) AS nid, labels(n) AS labels, "
         "n.name AS name, n.content AS content, n.description AS description, "
         "n.objectKind AS objectKind, n.pointKind AS pointKind, n.status AS status, "
         "coalesce(r2.label, op.label, type(r2)) AS relation, "
-        "coalesce(op.op_type, type(r2)) AS mechanism"
+        "coalesce(op.op_type, type(r2)) AS mechanism, "
+        "coalesce(n.outdated, false) AS outdated, "
+        "coalesce(n.isClosed, false) AS isClosed, n.pipelineSlot AS pipelineSlot"
     )
     query = " UNION ".join(
         _sm._indexed_unwind_query(
@@ -1980,10 +1988,11 @@ def _goal_neighbor_context(
         warnings.append(f"neighbor query failed: {exc}")
         return out, warnings
     for row in rows or ():
-        if not row or len(row) < 11:
+        if not row or len(row) < 14:
             continue
         (gid, nid, labels, name, content, description, object_kind,
-         point_kind, status, relation, mechanism) = row[:11]
+         point_kind, status, relation, mechanism, outdated, is_closed,
+         pipeline_slot) = row[:14]
         if not gid or not nid or gid not in out:
             continue
         if str(mechanism or "").strip().upper() == "NAND":
@@ -2000,7 +2009,12 @@ def _goal_neighbor_context(
             "objectKind": object_kind,
             "pointKind": point_kind,
             "status": status,
+            "outdated": bool(outdated),
+            "isClosed": bool(is_closed),
+            "pipelineSlot": pipeline_slot,
         }
+        if _sm._is_work_retracted(raw_props):
+            continue
         node = _sm._project_node(
             raw_props, list(labels or []), registry=registry
         )
@@ -2130,6 +2144,16 @@ def discover_goal_criteria(
         g_handle, goal_ids, registry=registry, visibility=visibility
     )
     warnings.extend(kwarnings)
+    if kwarnings:
+        return _discover_aggregate({
+            "query": query_text,
+            "disclosure": None,
+            "reason": kwarnings[0],
+            "goals_examined": len(goals),
+            "abstained": False,
+            "failed": True,
+            "warnings": warnings,
+        }, include_org_criteria=True)
 
     scored: list[dict] = []
     for goal in goals:
