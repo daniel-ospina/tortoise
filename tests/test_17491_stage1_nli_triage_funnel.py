@@ -452,11 +452,12 @@ class TestStage1CalibratedRouting:
         assert probs["p1"]["neutral"] == pytest.approx(0.46396, abs=0.01)
         assert sum(probs["p1"].values()) == pytest.approx(1.0)
 
-    def test_backend_label_map_must_be_complete_three_class(self):
+    def test_backend_label_map_must_be_complete_three_class(self, tmp_path):
         from tortoise.stage1_nli_gate import (
             LocalNliScorer,
             _cross_encoder_label_map,
             _model_label_map,
+            _onnx_label_map,
         )
 
         assert _model_label_map(
@@ -490,6 +491,22 @@ class TestStage1CalibratedRouting:
             0: "neutral", 1: "contradiction", 2: "entailment"
         }
         assert _cross_encoder_label_map(object()) is None
+
+        assert _onnx_label_map([tmp_path / "config.json"]) is None
+        no_labels = tmp_path / "no_labels.json"
+        no_labels.write_text('{"num_labels": 3}', encoding="utf-8")
+        assert _onnx_label_map([no_labels]) is None
+        bad_json = tmp_path / "bad.json"
+        bad_json.write_text("not json", encoding="utf-8")
+        assert _onnx_label_map([bad_json]) is None
+        onnx_cfg = tmp_path / "onnx" / "config.json"
+        onnx_cfg.parent.mkdir()
+        onnx_cfg.write_text(
+            '{"id2label": {"0": "neutral", "1": "contradiction", '
+            '"2": "entailment"}}', encoding="utf-8")
+        assert _onnx_label_map([onnx_cfg]) == {
+            0: "neutral", 1: "contradiction", 2: "entailment"
+        }
 
         class _Tokenized:
             def __init__(self):

@@ -708,7 +708,9 @@ batched verification (`#16069`, `#16034`, `#4010`).
 explicit falsy restores the pre-`#17491` shape),
 `TORTOISE_S3_DISPATCH_STAGE1_BACKEND` (`auto` | `onnx` | `cross-encoder` |
 `seam` | `deterministic`), `TORTOISE_S3_DISPATCH_STAGE1_ONNX_PATH` (directory containing
-`model.onnx` or `onnx/model_quantized.onnx` + `tokenizer.json`), and
+`model.onnx` or `onnx/model_quantized.onnx`, `tokenizer.json`, and a
+`config.json` whose `id2label` is a complete contiguous 3-class
+contradiction/entailment/neutral map), and
 `TORTOISE_S3_DISPATCH_STAGE1_MODEL` (optional sentence-transformers
 cross-encoder id). The local backend is lazy — no model is downloaded at
 import/test time — and an absent runtime/model falls back to the deterministic

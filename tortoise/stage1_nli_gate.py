@@ -55,6 +55,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .env_truthy import env_flag
 
@@ -545,6 +546,20 @@ def _cross_encoder_label_map(cross_encoder: object) -> dict[int, str] | None:
         config = getattr(cross_encoder, "config", None)
     return _model_label_map(getattr(config, "id2label", None))
 
+
+def _onnx_label_map(config_files: Sequence[Path]) -> dict[int, str] | None:
+    for config_file in config_files:
+        if not config_file.is_file():
+            continue
+        try:
+            cfg = json.loads(config_file.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001, RUF100
+            return None
+        if not isinstance(cfg, Mapping) or "id2label" not in cfg:
+            return None
+        return _model_label_map(cfg.get("id2label"))
+    return None
+
 class LocalNliScorer:
     """Lazy optional local NLI scorer (ONNX Runtime preferred, cross-encoder next).
 
@@ -578,8 +593,6 @@ class LocalNliScorer:
         self._load_cross_encoder()
 
     def _load_onnx(self) -> None:
-        from pathlib import Path
-
         root = Path(self.onnx_path)
         candidates = [root / "model.onnx", root / "onnx" / "model_quantized.onnx",
                       root / "onnx" / "model.onnx", root]
@@ -587,6 +600,16 @@ class LocalNliScorer:
         if model_file is None:
             raise Stage1BackendUnavailable(
                 f"ONNX model artifact not found under {root}")
+        labels = _onnx_label_map([
+            model_file.parent / "config.json",
+            root / "onnx" / "config.json",
+            root / "config.json",
+        ])
+        if labels is None:
+            raise Stage1BackendUnavailable(
+                "ONNX model config.json with a complete 3-class "
+                "contradiction/entailment/neutral id2label mapping is required")
+        self._labels = labels
         try:
             import onnxruntime as ort  # type: ignore[import-not-found]
         except Exception as exc:  # noqa: BLE001, RUF100
@@ -603,21 +626,6 @@ class LocalNliScorer:
         except Exception as exc:  # noqa: BLE001, RUF100
             raise Stage1BackendUnavailable(
                 f"tokenizers is not installed ({type(exc).__name__})") from exc
-        config_file = root / "config.json"
-        if config_file.is_file():
-            try:
-                cfg = json.loads(config_file.read_text(encoding="utf-8"))
-            except Exception as exc:  # noqa: BLE001, RUF100
-                raise Stage1BackendUnavailable(
-                    f"ONNX config.json could not be read "
-                    f"({type(exc).__name__}: {exc})") from exc
-            if isinstance(cfg, Mapping) and "id2label" in cfg:
-                labels = _model_label_map(cfg.get("id2label"))
-                if labels is None:
-                    raise Stage1BackendUnavailable(
-                        "ONNX config.json id2label is not a complete 3-class "
-                        "contradiction/entailment/neutral mapping")
-                self._labels = labels
         try:
             self._tokenizer = Tokenizer.from_file(str(tokenizer_file))
             if hasattr(self._tokenizer, "enable_truncation"):
