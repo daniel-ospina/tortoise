@@ -175,11 +175,16 @@ def test_three_tier_dispatch_and_retired_errors(seeded):
     })
     assert r_bad.get("code") == "tier_mismatch"
 
-    # write tier accepts additive write, refuses admin/destructive
+    # write tier accepts additive write, refuses destructive/admin
     _, w_ok = door.call("tortoise_write_tool", {
+        "name": "link_entities",
+        "arguments": {"relation": "related", "from_id": s["claim"], "to_id": s["claim2"]},
+    })
+    assert not (isinstance(w_ok, dict) and w_ok.get("error")), w_ok
+    _, w_dest = door.call("tortoise_write_tool", {
         "name": "create_entity", "arguments": {"type": "point", "name": "v2 created point"},
     })
-    assert (w_ok.get("node") or w_ok).get("content") == "v2 created point"
+    assert w_dest.get("code") == "tier_mismatch"
     _, w_bad = door.call("tortoise_write_tool", {
         "name": "delete_entity", "arguments": {"id": s["claim2"]},
     })
@@ -213,12 +218,12 @@ def test_three_tier_dispatch_and_retired_errors(seeded):
 def test_deferred_author_decide_history_workspace(seeded, monkeypatch):
     door, s, sdk = seeded
     # author: annotate evidence partial update preserves omitted axes
-    door.call("tortoise_write_tool", {
+    door.call("tortoise_admin_tool", {
         "name": "annotate_evidence",
         "arguments": {"id": s["operator"], "bias": 0.1, "precision": 0.9,
                       "consistency": 0.8, "directness": 0.7},
     })
-    _, a2 = door.call("tortoise_write_tool", {
+    _, a2 = door.call("tortoise_admin_tool", {
         "name": "annotate_evidence", "arguments": {"id": s["operator"], "bias": 0.3},
     })
     assert a2["annotator_bias"] == 0.3
@@ -257,23 +262,23 @@ def test_deferred_author_decide_history_workspace(seeded, monkeypatch):
     assert xrows and xrows[0][0] == s["source"]
 
     # retract_entity unknown precision + supersede_entity
-    _, made = door.call("tortoise_write_tool", {
+    _, made = door.call("tortoise_admin_tool", {
         "name": "create_entity", "arguments": {"type": "point", "name": "to retract"},
     })
     rid = (made.get("node") or made)["id"]
-    _, rr = door.call("tortoise_write_tool", {
+    _, rr = door.call("tortoise_admin_tool", {
         "name": "retract_entity",
         "arguments": {"id": rid, "valid_to_precision": "unknown"},
     })
     assert rr.get("status") == "retracted"
     assert rr.get("validToPrecision") == "unknown"
-    _, old = door.call("tortoise_write_tool", {
+    _, old = door.call("tortoise_admin_tool", {
         "name": "create_entity", "arguments": {"type": "point", "name": "old v2"},
     })
-    _, new = door.call("tortoise_write_tool", {
+    _, new = door.call("tortoise_admin_tool", {
         "name": "create_entity", "arguments": {"type": "point", "name": "new v2"},
     })
-    _, sup = door.call("tortoise_write_tool", {
+    _, sup = door.call("tortoise_admin_tool", {
         "name": "supersede_entity",
         "arguments": {"old_id": (old.get("node") or old)["id"],
                       "new_id": (new.get("node") or new)["id"]},
@@ -285,13 +290,13 @@ def test_deferred_author_decide_history_workspace(seeded, monkeypatch):
         "name": "find_knowledge_gaps", "arguments": {"query": "capstone", "limit": 3},
     })
     assert "results" in gaps
-    _, dec = door.call("tortoise_write_tool", {
+    _, dec = door.call("tortoise_admin_tool", {
         "name": "create_entity",
         "arguments": {"type": "event", "name": "decide v2",
                       "props": {"eventKind": "decision"}},
     })
     did = (dec.get("node") or dec)["id"]
-    _, opt = door.call("tortoise_write_tool", {
+    _, opt = door.call("tortoise_admin_tool", {
         "name": "create_entity",
         "arguments": {"type": "object", "name": "opt v2",
                       "props": {"objectKind": "core:thing"}},

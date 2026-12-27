@@ -262,43 +262,33 @@ def tortoise_search(query: str | None = None,
         return out
 
     def _scan_query(population: str):
-        page_size = min(200, max(limit * 4, 50))
-        all_rows: list = []
-        envelope = None
-        sdk_offset = 0
-        for _ in range(25):
-            if population == "history":
-                res = _call(
-                    sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
-                    entity_type=entity_type, limit=page_size, offset=sdk_offset,
-                    include_retracted=True, scope="all",
-                    min_confidence=min_confidence, order_by=sort_val,
-                    threshold=threshold,
-                    relationship_filter=relationship_filter,
-                    traversal_path=traversal_path, agent=agent, topics=topics,
-                    after=after, before=before, title=title, body=body, repo=repo,
-                )
-            else:
-                res = _call(
-                    sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
-                    entity_type=entity_type, limit=page_size, offset=sdk_offset,
-                    include_retracted=include_retracted, scope=scope,
-                    min_confidence=min_confidence, order_by=sort_val,
-                    threshold=threshold, relationship_filter=relationship_filter,
-                    traversal_path=traversal_path, agent=agent, topics=topics,
-                    after=after, before=before, title=title, body=body, repo=repo,
-                )
-            rows, env = _rows_of(res)
-            raw_n = len(rows)
-            if envelope is None and isinstance(env, dict):
-                envelope = env
-            if population == "history":
-                rows = [r for r in rows if isinstance(r, dict) and _is_terminal_row(r)]
-            all_rows.extend(rows)
-            if raw_n < page_size or len(all_rows) >= 2000:
-                break
-            sdk_offset += raw_n
-        return all_rows, envelope
+        # Hybrid search takes no offset; fetch one wide window and page locally.
+        scan_limit = min(2000, max(offset + limit, limit * 4, 200))
+        if population == "history":
+            res = _call(
+                sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
+                entity_type=entity_type, limit=scan_limit,
+                include_retracted=True, scope="all",
+                min_confidence=min_confidence, order_by=sort_val,
+                threshold=threshold,
+                relationship_filter=relationship_filter,
+                traversal_path=traversal_path, agent=agent, topics=topics,
+                after=after, before=before, title=title, body=body, repo=repo,
+            )
+        else:
+            res = _call(
+                sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
+                entity_type=entity_type, limit=scan_limit,
+                include_retracted=include_retracted, scope=scope,
+                min_confidence=min_confidence, order_by=sort_val,
+                threshold=threshold, relationship_filter=relationship_filter,
+                traversal_path=traversal_path, agent=agent, topics=topics,
+                after=after, before=before, title=title, body=body, repo=repo,
+            )
+        rows, env = _rows_of(res)
+        if population == "history":
+            rows = [r for r in rows if isinstance(r, dict) and _is_terminal_row(r)]
+        return rows, env
 
     def _scan_browse(fetch_page, envelope=None):
         scan_limit = min(200, max(limit * 4, 50))
@@ -342,17 +332,8 @@ def tortoise_search(query: str | None = None,
                 rows, env = _rows_of(res)
                 return _paged_reply(rows, env)
             if scope == "history":
-                if need_filter:
-                    rows, env = _scan_query("history")
-                    return _paged_reply(rows, env)
-                res = _call(
-                    sdk.search_knowledge, None, mode="hybrid",
-                    entity_type=entity_type, kind=kind, scope="history",
-                    limit=limit, offset=offset, min_confidence=min_confidence,
-                    order_by=sort_val,
-                )
-                return _clean_search_rows(res, contested_only=contested_only,
-                                          min_confidence=min_confidence)
+                rows, env = _scan_query("history")
+                return _paged_reply(rows, env)
             if entity_type == "point" and (kind or scope is None or scope == "current"):
                 if need_filter:
                     def _fetch_claims(klimit, koff):
@@ -369,33 +350,29 @@ def tortoise_search(query: str | None = None,
                     include_retracted=(include_retracted or scope == "all"),
                 )
             else:
-                if need_filter:
-                    def _fetch_entities(klimit, koff):
-                        return _call(
-                            sdk.search_knowledge, None, mode="hybrid",
-                            entity_type=entity_type, kind=kind, scope=scope,
-                            limit=klimit, offset=koff,
-                            min_confidence=min_confidence, order_by=sort_val,
-                        )
-                    rows, env = _scan_browse(_fetch_entities)
+                if need_filter or offset:
+                    res = _call(
+                        sdk.search_knowledge, None, mode="hybrid",
+                        entity_type=entity_type, kind=kind, scope=scope,
+                        limit=min(2000, max(offset + limit, limit * 4, 200)),
+                        min_confidence=min_confidence, order_by=sort_val,
+                    )
+                    rows, env = _rows_of(res)
                     return _paged_reply(rows, env)
                 res = _call(
                     sdk.search_knowledge, None, mode="hybrid",
                     entity_type=entity_type, kind=kind, scope=scope,
-                    limit=limit, offset=offset, min_confidence=min_confidence,
+                    limit=limit, min_confidence=min_confidence,
                     order_by=sort_val,
                 )
             return _clean_search_rows(res, contested_only=contested_only,
                                       min_confidence=min_confidence)
-        if need_filter:
+        if need_filter or offset or scope == "history":
             rows, env = _scan_query("history" if scope == "history" else "current")
-            return _paged_reply(rows, env)
-        if scope == "history":
-            rows, env = _scan_query("history")
             return _paged_reply(rows, env)
         res = _call(
             sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
-            entity_type=entity_type, limit=limit, offset=offset,
+            entity_type=entity_type, limit=limit,
             include_retracted=include_retracted, scope=scope,
             min_confidence=min_confidence, order_by=sort_val,
             threshold=threshold, relationship_filter=relationship_filter,
@@ -797,17 +774,19 @@ def create_entity(type: str, name: str, props: Any = None,
         return _exc_err(exc)
 
 
-def link_entities(relation: str, from_id: str, to_id: str,
-                  operator: Any = None, direction: str | None = None,
+def link_entities(relation: str, from_id: str, to_id: str = "",
+                  target_ids: Any = None, operator: Any = None,
+                  direction: str | None = None,
                   semantics: str | None = None, confidence: float | None = None,
                   weight: float | None = None, label: str | None = None,
                   batch_id: str | None = None, idempotency_key: str | None = None,
                   graph: str | None = None) -> Any:
-    """Create a pure structural edge between two nodes."""
+    """Create a structural edge or carrying operator between nodes."""
     m = _server()
     try:
         return _strip_payload(m.tortoise_link_entities(
-            relation, from_id, to_id, operator=operator, direction=direction,
+            relation, from_id, to_id or None, target_ids=target_ids,
+            operator=operator, direction=direction,
             semantics=semantics, confidence=confidence, weight=weight,
             label=label, batch_id=batch_id, idempotency_key=idempotency_key))
     except Exception as exc:
@@ -869,24 +848,26 @@ def link_provenance(relation: str = "references", from_id: str = "",
     try:
         if rel == "references":
             label = entity_label or "Source"
-            # Record-first journaling: append DirectEdgeCreated before the
-            # graph write; a failed journal append fails closed rather than
-            # leaving an edge that disappears on rebuild.
-            emitted = sdk._emit_event(
-                "DirectEdgeCreated",
-                id=f"{src}->{tgt}:references",
-                src=src, tgt=tgt, edge_type="references",
-                source_label="Source", target_label=label)
-            if emitted is False:
-                return _err("link_provenance: journal append failed; graph edge not written")
+            if label not in ("Source", "Event", "Object", "Subject", "Document"):
+                return _err(
+                    "link_provenance: entity_label must be Source | Event | Object | Subject | Document")
+            def _write_reference():
+                emitted = sdk._emit_event(
+                    "DirectEdgeCreated",
+                    id=f"{src}->{tgt}:references",
+                    src=src, tgt=tgt, edge_type="references",
+                    source_label="Source", target_label=label)
+                if emitted is False:
+                    raise RuntimeError(
+                        "link_provenance: journal append failed; graph edge not written")
+                sdk._link_source_to_entity(src, tgt, label, source_kind or "document")
             res = m._safe(m._quota_gated(
-                sdk._link_source_to_entity, "points", truth_carried=False),
-                src, tgt, label, source_kind or "document")
+                _write_reference, "points", truth_carried=False))
             if isinstance(res, dict) and res.get("error"):
                 return _strip_payload(res)
             return {"linked": True, "relation": "references",
                     "source_url": src, "entity_id": tgt,
-                    "entity_label": label, "anchored": label in ("Event", "Document", "Source")}
+                    "entity_label": label, "anchored": label in ("Event", "Document")}
         if rel == "extractedFrom":
             # point -> Source edge, journaled through the fold path
             point = src
@@ -1536,7 +1517,7 @@ class DeferredTool:
 
 _DEFERRED: tuple[DeferredTool, ...] = (
     # author
-    DeferredTool("create_entity", "author", "write",
+    DeferredTool("create_entity", "author", "destructive",
                  "Create a point, subject, object, event, or document entity.",
                  _schema({"type": _enum("Entity type.", ("point", "subject", "object", "event", "document")),
                           "name": _s("Entity name or claim content."),
@@ -1544,9 +1525,11 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "graph": GRAPH_PROP}, ["type", "name"]), create_entity),
     DeferredTool("link_entities", "author", "write",
                  "Create a pure structural edge between two nodes.",
-                 _schema({"relation": _s("Structural relation name."),
+                 _schema({"relation": _s("Structural relation or epistemic meaning name."),
                           "from_id": _s("Source node id."),
-                          "to_id": _s("Target node id."),
+                          "to_id": _s("Target node id (omit when using target_ids)."),
+                          "target_ids": _arr("Multiple target ids (operator fan-out)."),
+                          "operator": _b("Force a carrying operator edge (IMPL/NAND/coherence)."),
                           "direction": _s("Optional edge direction."),
                           "semantics": _s("Optional Layer-2 meaning."),
                           "confidence": _n("Optional confidence 0..1."),
@@ -1554,7 +1537,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "label": _s("Optional predicate label."),
                           "batch_id": _s("Optional batch id."),
                           "idempotency_key": _s("Optional idempotency key."),
-                          "graph": GRAPH_PROP}, ["relation", "from_id", "to_id"]), link_entities),
+                          "graph": GRAPH_PROP}, ["relation", "from_id"]), link_entities),
     DeferredTool("link_evidence", "author", "write",
                  "Connect evidence with supports/refutes/mutuallySupportive/mutuallyExclusive; one operator can fan out to many targets.",
                  _schema({"relation": _enum("Evidence relation.", ("supports", "refutes", "mutuallySupportive", "mutuallyExclusive")),
@@ -1575,7 +1558,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "entity_label": _enum("Target entity label.", ("Source", "Event", "Object", "Subject")),
                           "source_kind": _s("Source kind for a newly minted source."),
                           "graph": GRAPH_PROP}), link_provenance),
-    DeferredTool("annotate_evidence", "author", "write",
+    DeferredTool("annotate_evidence", "author", "destructive",
                  "Update one or more of the four evidence-grade axes (bias/precision/consistency/directness), preserving omitted axes.",
                  _schema({"id": _s("Evidence/operator id."),
                           "bias": _n("0..1 (higher = more one-sided)."),
@@ -1583,18 +1566,18 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "consistency": _n("0..1."),
                           "directness": _n("0..1."),
                           "graph": GRAPH_PROP}, ["id"]), annotate_evidence),
-    DeferredTool("update_entity", "author", "write",
+    DeferredTool("update_entity", "author", "destructive",
                  "Update an entity's properties (props only).",
                  _schema({"id": _s("Entity id."),
                           "props": _obj("Property bag to apply."),
                           "graph": GRAPH_PROP}, ["id", "props"]), update_entity),
-    DeferredTool("retract_entity", "author", "write",
+    DeferredTool("retract_entity", "author", "destructive",
                  "Tombstone-retract a claim (no successor) or archive an Object/Subject.",
                  _schema({"id": _s("Entity/claim id."),
                           "valid_until": _s("Optional instant the claim stopped holding (ISO-8601)."),
                           "valid_to_precision": _enum("Window-end precision.", ("unknown",),),
                           "graph": GRAPH_PROP}, ["id"]), retract_entity),
-    DeferredTool("supersede_entity", "author", "write",
+    DeferredTool("supersede_entity", "author", "destructive",
                  "Replace a node with a successor, keeping history (transfer_edges=None picks by label).",
                  _schema({"old_id": _s("Predecessor id."),
                           "new_id": _s("Successor id."),
@@ -1610,7 +1593,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "confirmation": _s("Confirmation token from the preview call."),
                           "graph": GRAPH_PROP}, ["id"]), delete_entity),
     # decide
-    DeferredTool("manage_choices", "decide", "write",
+    DeferredTool("manage_choices", "decide", "destructive",
                  "Record and edit a set of alternatives, collaborators, or members (add/retire/merge).",
                  _schema({"operation": _enum("Set operation.", ("add", "retire", "merge"), default="add"),
                           "word": _enum("Set meaning.", ("mutuallyExclusive", "hasPart", "hasMember", "competesWith", "participants", "options"),),
@@ -1619,7 +1602,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "retire": _arr("Member ids/names to retire."),
                           "set": _s("Set id (retire only)."),
                           "graph": GRAPH_PROP}), manage_choices),
-    DeferredTool("adjust_relevance", "decide", "write",
+    DeferredTool("adjust_relevance", "decide", "destructive",
                  "Change how much an evidence link contributes (relevance modifier).",
                  _schema({"id": _s("Evidence/operator id."),
                           "reason": _s("Why the relevance changes."),
@@ -2007,7 +1990,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_operator_action": "tortoise_write_tool(name='adjust_relevance', ...) or tortoise_write_tool(name='annotate_evidence', ...)",
     "tortoise_refresh_confidence": "tortoise_admin_tool or the SDK",
     "tortoise_dream": "tortoise_admin_tool or the SDK",
-    "tortoise_dream_health": "tortoise_read_tool(name='graph_overview', arguments={'section':'structure_check'})",
+    "tortoise_dream_health": "tortoise_read_tool(name='graph_overview', arguments={'section': 'structure_check'})",
     "tortoise_rank_options": "tortoise_read_tool(name='rank_options', ...)",
     "tortoise_choices": "tortoise_write_tool(name='manage_choices', ...)",
     "tortoise_manage_sources": "tortoise_admin_tool(name='configure_workspace_source', ...) or tortoise_read_tool(name='list_workspace_sources', ...)",
@@ -2017,19 +2000,19 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_mine_knowledge_from_directory": "the tortoise CLI (mine is CLI-only)",
     "tortoise_ingest_knowledge": "tortoise_ingest(...) or tortoise_write_tool(name='capture_session', ...)",
     "tortoise_session_capture": "tortoise_write_tool(name='capture_session', ...)",
-    "tortoise_write_question": "tortoise_write_tool(name='conclude_decision', ...)",
-    "tortoise_record_decision": "tortoise_write_tool(name='conclude_decision', ...)",
-    "tortoise_file_decision": "tortoise_write_tool(name='conclude_decision', ...)",
-    "tortoise_file_human_approval": "tortoise_write_tool(name='conclude_decision', ...)",
+    "tortoise_write_question": "tortoise_write_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
+    "tortoise_record_decision": "tortoise_write_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
+    "tortoise_file_decision": "tortoise_write_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
+    "tortoise_file_human_approval": "tortoise_write_tool(name='create_entity', arguments={'type': 'event', 'props': {'eventKind': 'decision'}, ...})",
     "tortoise_belief_timeline": "tortoise_read_tool(name='belief_timeline', ...)",
     "tortoise_get_historical_knowledge": "tortoise_read_tool(name='get_at_date', ...)",
     "tortoise_poll_events": "the SDK (poll_events) or REST",
     "tortoise_graph_set_recording": "tortoise_admin_tool(name='configure_workspace_source', arguments={'action':'set_recording', ...})",
     "tortoise_check_connection": "tortoise_read_tool(name='check_connection', ...)",
     "tortoise_approve_merge": "tortoise_search or the SDK",
-    "tortoise_validate_domain": "tortoise_read_tool(name='graph_overview', ...)",
-    "tortoise_audit": "tortoise_read_tool(name='graph_overview', ...)",
-    "tortoise_summarize_structure": "tortoise_read_tool(name='graph_overview', ...)",
+    "tortoise_validate_domain": "tortoise_read_tool(name='graph_overview', arguments={'section': 'summary'})",
+    "tortoise_audit": "tortoise_read_tool(name='graph_overview', arguments={'section': 'structure_check'})",
+    "tortoise_summarize_structure": "tortoise_read_tool(name='graph_overview', arguments={'section': 'summary'})",
     "tortoise_check_structure": "tortoise_read_tool(name='graph_overview', arguments={'section':'structure_check'})",
     "tortoise_assess_source": "tortoise_admin_tool(name='set_source_trust', ...)",
     "tortoise_calibrate_summary": "tortoise_search or tortoise_read_tool(name='graph_overview', ...)",
@@ -2038,7 +2021,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_create_event": "tortoise_write_tool(name='create_entity', arguments={'type':'event', ...})",
     "tortoise_create_object": "tortoise_write_tool(name='create_entity', arguments={'type':'object', ...})",
     "tortoise_create_subject": "tortoise_write_tool(name='create_entity', arguments={'type':'subject', ...})",
-    "tortoise_diary_read": "tortoise_search(query=None, kind='diary', agent=<agent>)",
+    "tortoise_diary_read": "tortoise_search(query=...)",
     "tortoise_diary_write": "tortoise_write_tool(name='create_entity', arguments={'type': 'point', ...})",
     "tortoise_entity_profile": "tortoise_get(id_or_url, include_evidence=True)",
     "tortoise_events_poll": "the SDK (poll_events) or REST",
@@ -2058,7 +2041,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_list_namespaces": "tortoise_search(query=None, kind='namespace')",
     "tortoise_list_pointkinds": "tortoise_read_tool(name='graph_overview', arguments={'section': 'taxonomy'})",
     "tortoise_list_sources": "tortoise_read_tool(name='list_workspace_sources', ...)",
-    "tortoise_list_tags": "tortoise_search(query=...)",
+    "tortoise_list_tags": "the SDK graph_overview(section='tags')",
     "tortoise_list_topics": "tortoise_read_tool(name='graph_overview', ...) or tortoise_search",
     "tortoise_mine_conversations": "the tortoise CLI (mine is CLI-only)",
     "tortoise_mine_knowledge_from_session": "the tortoise CLI (mine is CLI-only)",
@@ -2075,7 +2058,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_session_context": "the SDK (session context)",
     "tortoise_set_point_baseline": "tortoise_write_tool(name='annotate_evidence', ...)",
     "tortoise_set_source_tier": "tortoise_admin_tool(name='set_source_trust', ...)",
-    "tortoise_stale": "tortoise_read_tool(name='graph_overview', ...) or tortoise_search",
+    "tortoise_stale": "tortoise_read_tool(name='graph_overview', arguments={'section': 'structure_check'}) or tortoise_search",
     "tortoise_status": "tortoise_read_tool(name='graph_overview', arguments={'section':'structure_check'})",
     "tortoise_suggest_entry_points": "tortoise_search or tortoise_read_tool(name='find_knowledge_gaps', ...)",
     "tortoise_taxonomy": "tortoise_read_tool(name='graph_overview', arguments={'section':'taxonomy'})",

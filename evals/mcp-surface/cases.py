@@ -50,9 +50,9 @@ CASES = [
     },
     {
         "tool": "tortoise_write_tool",
-        "args": {"name": "create_entity", "arguments": {"type": "point", "name": "A MCP v2 surface-eval point"}},
-        "expect": {"identity.outcome": "minted"},
-        "why": "a write-tier deferred tool is dispatched and mints a node; destructive/admin targets are refused fail-closed.",
+        "args": {"name": "register_source", "arguments": {"url": "https://example.test/mcp-v2-eval", "sourceKind": "web"}},
+        "expect": {"url": "https://example.test/mcp-v2-eval", "sourceKind": "web"},
+        "why": "an additive write-tier deferred tool is dispatched; destructive/admin targets are refused fail-closed.",
     },
     {
         "tool": "tortoise_admin_tool",
