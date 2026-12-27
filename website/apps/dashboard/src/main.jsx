@@ -4989,7 +4989,7 @@ function claimIntentInFlight() {
   const [wizardKeyMode, setWizardKeyMode] = React.useState('included')
   // #1998 fold-in (durable connect key, PR #2161 finding): the connect step's
   // universal command must embed a DURABLE key. #2246 (ADR-010): the browser
-  // never holds a session credential — the gate sources from the usable
+  // never holds an API key — the gate sources from the usable
   // durable ROWS or the first-timer welcomeKey, and when a usable durable
   // exists the wizard mints a fresh provisioned key on demand (POST
   // /v1/team/keys) — held HERE in-memory, shown once in the command snippet;
@@ -6225,9 +6225,9 @@ function claimIntentInFlight() {
           if (sessionTokenRef.current === SESSION_PRESENT) {
             // The welcome card must render: leave the checking state + mark
             // authed (the normal completeLogin path never runs for first-timers).
-            // #3501: `sessionRef` holds the BFF profile (no access token — the
-            // browser has none); the first-org provisioning call reads its own
-            // session server-side.
+            // #3501: `sessionRef` holds the BFF profile (no access token — for
+            // the BFF session the browser has none); the first-org
+            // provisioning call reads its own session server-side.
             sessionRef.current = { user: profile, expiresAt: gate.expiresAt }
             setChecking(false)
             setAuthed(true)
