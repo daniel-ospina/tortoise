@@ -104,12 +104,13 @@ GRANT ALL ON public.connector_sync_jobs TO service_role;
 -- Delivery identity keys outlive the job that absorbed them: a webhook
 -- retry after its coalesced job completed still resolves to that job.
 CREATE TABLE IF NOT EXISTS public.connector_sync_idempotency_keys (
+    id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id             TEXT NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
     connector_id       UUID NOT NULL REFERENCES public.connectors(id) ON DELETE CASCADE,
     idempotency_key    TEXT NOT NULL CHECK (btrim(idempotency_key) <> ''),
     job_id             UUID NOT NULL REFERENCES public.connector_sync_jobs(job_id) ON DELETE CASCADE,
     created_at         timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (connector_id, idempotency_key)
+    UNIQUE (connector_id, idempotency_key)
 );
 
 ALTER TABLE public.connector_sync_idempotency_keys ENABLE ROW LEVEL SECURITY;
@@ -517,6 +518,55 @@ $$;
 REVOKE ALL ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER, TEXT[])
     FROM public, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_connector_sync_job(TEXT, INTEGER, timestamptz, INTEGER, TEXT[])
+    TO service_role;
+
+-- ── 2b. Lease renewal (heartbeat) ───────────────────────────────────────────
+
+CREATE OR REPLACE FUNCTION public.renew_connector_sync_job(
+    p_org_id TEXT,
+    p_connector_id UUID,
+    p_job_id UUID,
+    p_lock_token UUID,
+    p_lease_seconds INTEGER DEFAULT 120,
+    p_at timestamptz DEFAULT now()
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_locked_until timestamptz;
+BEGIN
+    IF p_lease_seconds IS NULL OR p_lease_seconds < 1 OR p_lease_seconds > 3600 THEN
+        RETURN jsonb_build_object('renewed', false, 'reason', 'invalid_lease_seconds');
+    END IF;
+    IF p_lock_token IS NULL THEN
+        RETURN jsonb_build_object('renewed', false, 'reason', 'missing_lock_token');
+    END IF;
+    UPDATE public.connector_sync_jobs
+       SET locked_until = p_at + make_interval(secs => p_lease_seconds),
+           updated_at = p_at
+     WHERE job_id = p_job_id
+       AND org_id = p_org_id
+       AND connector_id = p_connector_id
+       AND status = 'running'
+       AND lock_token = p_lock_token
+    RETURNING locked_until INTO v_locked_until;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('renewed', false, 'reason', 'not_running_or_lock_lost');
+    END IF;
+    RETURN jsonb_build_object(
+        'renewed', true,
+        'job_id', p_job_id,
+        'locked_until', v_locked_until
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.renew_connector_sync_job(TEXT, UUID, UUID, UUID, INTEGER, timestamptz)
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.renew_connector_sync_job(TEXT, UUID, UUID, UUID, INTEGER, timestamptz)
     TO service_role;
 
 -- ── 3. Atomic completion: cursor advance + job done ─────────────────────────

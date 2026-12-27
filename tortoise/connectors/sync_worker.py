@@ -275,7 +275,12 @@ def build_admission_bundle(
         # undeclared tenancy props on Source rows; the default URL hashes the
         # coordinate so no raw coordinate/PII is embedded in a source URL.
         coord_hash = hashlib.sha256(coordinate.encode("utf-8")).hexdigest()[:16]
-        url = item.source_url or f"connector://{connector_id}/{coord_hash}"
+        default_url = f"connector://{connector_id}/{coord_hash}"
+        raw_url = (item.source_url or "").strip()
+        # Never persist an adapter URL that embeds the raw coordinate: a :Source
+        # node has no tenancy props for erasure scope, so the identifier would
+        # survive graph erasure. Fall back to the hashed connector URL.
+        url = raw_url if raw_url and coordinate not in raw_url else default_url
         org_id = str(connector.get("org_id") or job.org_id)
         logical_key = _canonical_logical_source_key(connector)
         sources.append({
@@ -438,6 +443,7 @@ class ConnectorSyncWorker:
         backoff_cap_seconds: float = DEFAULT_BACKOFF_CAP_SECONDS,
         backoff_jitter: float = DEFAULT_BACKOFF_JITTER,
         max_tenant_running: int = DEFAULT_MAX_TENANT_RUNNING,
+        heartbeat_interval_seconds: float | None = None,
     ) -> None:
         self.cp = cp
         self.sdk = sdk
@@ -458,6 +464,10 @@ class ConnectorSyncWorker:
             raise ValueError("backoff_cap_seconds must not exceed 86400")
         if not 0.0 <= backoff_jitter <= 1.0:
             raise ValueError("backoff_jitter must be in 0..1")
+        if heartbeat_interval_seconds is not None and (
+                not isinstance(heartbeat_interval_seconds, (int, float))
+                or heartbeat_interval_seconds <= 0):
+            raise ValueError("heartbeat_interval_seconds must be positive")
         self.worker_id = worker_id or (
             f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         )
@@ -472,6 +482,11 @@ class ConnectorSyncWorker:
         self.backoff_cap_seconds = float(backoff_cap_seconds)
         self.backoff_jitter = float(backoff_jitter)
         self.max_tenant_running = int(max_tenant_running)
+        self.heartbeat_interval_seconds = (
+            float(heartbeat_interval_seconds)
+            if heartbeat_interval_seconds is not None
+            else max(1.0, self.lease_seconds / 3.0)
+        )
         self._recent_metrics: deque[dict[str, Any]] = deque(maxlen=100)
         self._stats: dict[str, Any] = {
             "jobs_claimed": 0,
@@ -484,6 +499,7 @@ class ConnectorSyncWorker:
             "last_error": None,
             "last_success_at": None,
             "last_outcome": None,
+            "lease_renewals": 0,
         }
 
     # -- public API ---------------------------------------------------------
@@ -594,7 +610,39 @@ class ConnectorSyncWorker:
         if not isinstance(raw_job, Mapping):
             raise RuntimeError(f"claim returned no job row: {claim!r}")
         job = SyncJob.from_row(raw_job)
-        outcome = self._execute(job, when)
+        hb_stop = threading.Event()
+
+        def _heartbeat() -> None:
+            while not hb_stop.wait(self.heartbeat_interval_seconds):
+                try:
+                    receipt = sc.connector_sync_job_renew(
+                        self.cp,
+                        org_id=job.org_id,
+                        connector_id=job.connector_id,
+                        job_id=job.job_id,
+                        lock_token=job.lock_token or "",
+                        lease_seconds=self.lease_seconds,
+                        now=_iso(_as_utc(self._clock())),
+                    )
+                except Exception as exc:
+                    _logger.warning(
+                        "connector_sync lease renew failed job=%s: %s",
+                        job.job_id, exc)
+                    continue
+                if receipt.get("renewed"):
+                    self._stats["lease_renewals"] += 1
+                else:
+                    break
+
+        hb_thread = threading.Thread(
+            target=_heartbeat, name=f"sync-heartbeat-{job.job_id[:8]}",
+            daemon=True)
+        hb_thread.start()
+        try:
+            outcome = self._execute(job, when)
+        finally:
+            hb_stop.set()
+            hb_thread.join(timeout=1.0)
         self._stats["jobs_claimed"] += 1
         self._record_outcome(outcome)
         return outcome
@@ -623,16 +671,31 @@ class ConnectorSyncWorker:
                 last_sweep is None
                 or (now - last_sweep).total_seconds() >= sweep_interval
             ):
-                self.sweep_due(now)
+                try:
+                    self.sweep_due(now)
+                except Exception as exc:
+                    _logger.warning(
+                        "connector_sync sweep failed: %s", exc)
+                    self._stats["last_error"] = f"sweep_error: {type(exc).__name__}"
                 last_sweep = now
             while True:
-                outcome = self.run_one()
+                try:
+                    outcome = self.run_one()
+                except Exception as exc:
+                    _logger.warning(
+                        "connector_sync run_one failed: %s", exc)
+                    self._stats["last_error"] = f"run_error: {type(exc).__name__}"
+                    break
                 if outcome is None:
                     break
-            self._emit_metric({
-                "event": "connector_sync_queue_health",
-                **self.health(now=_as_utc(self._clock())),
-            })
+            try:
+                self._emit_metric({
+                    "event": "connector_sync_queue_health",
+                    **self.health(now=_as_utc(self._clock())),
+                })
+            except Exception as exc:
+                _logger.warning(
+                    "connector_sync health failed: %s", exc)
             if max_iterations is not None and iterations >= max_iterations:
                 break
             if stop.wait(poll_interval):

@@ -877,6 +877,7 @@ class FakeControlPlane:
                     for k in idem_keys
                 ):
                     idem_keys.append({
+                        "id": str(uuid.uuid4()),
                         "org_id": org_id,
                         "connector_id": str(connector_id),
                         "idempotency_key": key,
@@ -914,6 +915,7 @@ class FakeControlPlane:
             jobs.append(job)
             if key is not None:
                 idem_keys.append({
+                    "id": str(uuid.uuid4()),
                     "org_id": org_id,
                     "connector_id": str(connector_id),
                     "idempotency_key": key,
@@ -1063,6 +1065,35 @@ class FakeControlPlane:
                 "reaped": reaped,
                 "cancelled_stale": cancelled,
                 "job": None,
+            }
+
+        if fn == "renew_connector_sync_job":
+            lease = p.get("p_lease_seconds", 120)
+            if (isinstance(lease, bool) or not isinstance(lease, int)
+                    or lease < 1 or lease > 3600):
+                return {"renewed": False, "reason": "invalid_lease_seconds"}
+            token = p.get("p_lock_token")
+            if token is None:
+                return {"renewed": False, "reason": "missing_lock_token"}
+            job = next(
+                (j for j in jobs
+                 if str(j.get("job_id")) == str(p.get("p_job_id"))
+                 and j.get("org_id") == p.get("p_org_id")
+                 and str(j.get("connector_id")) == str(p.get("p_connector_id"))),
+                None,
+            )
+            if (job is None or job.get("status") != "running"
+                    or str(job.get("lock_token")) != str(token)):
+                return {
+                    "renewed": False,
+                    "reason": "not_running_or_lock_lost",
+                }
+            job["locked_until"] = iso(now + timedelta(seconds=lease))
+            job["updated_at"] = iso(now)
+            return {
+                "renewed": True,
+                "job_id": job["job_id"],
+                "locked_until": job["locked_until"],
             }
 
         if fn == "complete_connector_sync_job":
@@ -1440,6 +1471,7 @@ class FakeControlPlane:
         if fn in (
             "enqueue_connector_sync_job",
             "claim_connector_sync_job",
+            "renew_connector_sync_job",
             "complete_connector_sync_job",
             "fail_connector_sync_job",
             "record_connector_sync_admitted_points",

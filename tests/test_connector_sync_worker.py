@@ -48,6 +48,7 @@ from tortoise.connectors.sync_worker import (
     ConnectorSyncWorker,
     StaleSyncGenerationError,
     SyncBatch,
+    SyncJob,
     SyncPermanentError,
     SyncRetryableError,
     build_admission_bundle,
@@ -300,7 +301,7 @@ def test_build_admission_bundle_dedupes_and_carries_provenance() -> None:
     for src, pt in zip(bundle["sources"], bundle["points"], strict=True):
         assert pt["extractedFrom"] == src["ref"]
         assert src["sourceKind"] == "document"
-        assert src["url"].startswith("https://source.example.test/")
+        assert src["url"].startswith("connector://")
         props = pt["props"]
         assert props["connectorId"] == CONN_A
         assert props["configGeneration"] == 3
@@ -393,7 +394,7 @@ def test_enqueue_claim_complete_advances_cursor_and_emits_metrics() -> None:
     assert len(sdk.points) == 2
     for pt in sdk.points.values():
         assert pt["status"] == "draft"
-        assert pt["source_url"].startswith("https://source.example.test/")
+        assert pt["source_url"].startswith("connector://")
         assert pt["props"]["externalCoordinate"] in ("coord-1", "coord-2")
 
     # structured telemetry: enqueue metric + sync outcome metric
@@ -1595,6 +1596,12 @@ def test_erasure_scrubs_queue_ledger_and_job_payloads() -> None:
         "connector_id": CONN_A, "external_coordinate": coord_hash,
         "point_id": "pt-1", "created_at": T0.isoformat(),
     })
+    job["idempotency_key"] = "delivery-coord-pii"
+    cp.tables["connector_sync_idempotency_keys"] = [{
+        "id": "idem-1", "org_id": ORG_A, "connector_id": CONN_A,
+        "idempotency_key": "delivery-coord-pii", "job_id": enq["job_id"],
+        "created_at": T0.isoformat(),
+    }]
     erase_customer_pii(
         cp, org_id=ORG_A, connector_id=CONN_A,
         external_coordinate="coord-pii")
@@ -1603,6 +1610,103 @@ def test_erasure_scrubs_queue_ledger_and_job_payloads() -> None:
     assert "coord-pii" not in json.dumps(ledger)
     assert "coord-pii" not in (job.get("last_error") or "")
     assert "coord-pii" not in json.dumps(job.get("result"))
+    assert "coord-pii" not in str(job.get("idempotency_key"))
+    keys = cp.tables["connector_sync_idempotency_keys"]
+    assert all("coord-pii" not in str(k.get("idempotency_key")) for k in keys)
+
+
+def test_long_poll_heartbeat_renews_lease() -> None:
+    import time as _time
+
+    cp = _cp()
+
+    class _SlowAdapter(_StaticAdapter):
+        def poll(self, *, connector, cursor, credential):
+            _time.sleep(0.15)
+            return super().poll(
+                connector=connector, cursor=cursor, credential=credential)
+
+    adapter = _SlowAdapter(items=[_item("coord-1")], cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        lease_seconds=3, heartbeat_interval_seconds=0.05,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert worker.stats()["lease_renewals"] >= 1
+
+
+def test_run_forever_survives_transient_control_plane_errors() -> None:
+    class _FlakyCP:
+        def __init__(self, inner):
+            self._inner = inner
+            self._fail_claim = True
+            self._fail_health = True
+
+        def rpc_value(self, fn, body=None):
+            if fn == "claim_connector_sync_job" and self._fail_claim:
+                self._fail_claim = False
+                raise RuntimeError("transient claim timeout")
+            if fn == "connector_sync_queue_health" and self._fail_health:
+                self._fail_health = False
+                raise RuntimeError("transient health timeout")
+            return self._inner.rpc_value(fn, body)
+
+        def query(self, *args, **kwargs):
+            return self._inner.query(*args, **kwargs)
+
+        def query_with_total(self, *args, **kwargs):
+            return self._inner.query_with_total(*args, **kwargs)
+
+    worker = ConnectorSyncWorker(
+        _FlakyCP(_cp()), sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter()}, clock=lambda: T0,
+    )
+    iterations = worker.run_forever(
+        poll_interval=0, sweep_interval=1e9, run_sweep=False,
+        max_iterations=2)
+    assert iterations == 2
+
+
+def test_erasure_deletes_source_nodes_with_erased_token(sdk_factory) -> None:
+    from tortoise.connectors.analytic_base import erase_customer_pii
+
+    cp = _cp()
+    sdk = sdk_factory()
+    sdk.write_knowledge_batch({
+        "sources": [{
+            "url": "https://source.example.test/coord-pii",
+            "sourceKind": "document",
+        }],
+    })
+    before = sdk._get_proj().g.ro_query(
+        "MATCH (s:Source) WHERE s.url CONTAINS 'coord-pii' RETURN s.id"
+    ).result_set
+    assert before
+    erase_customer_pii(
+        cp, sdk=sdk, org_id=ORG_A, connector_id=CONN_A,
+        external_coordinate="coord-pii")
+    after = sdk._get_proj().g.ro_query(
+        "MATCH (s:Source) WHERE s.url CONTAINS 'coord-pii' RETURN s.id"
+    ).result_set
+    assert not after
+
+
+def test_build_admission_bundle_hashes_coordinate_source_url() -> None:
+    job = SyncJob(
+        job_id="j1", org_id=ORG_A, connector_id=CONN_A, trigger="manual",
+        idempotency_key=None, config_generation=1, status="running",
+        attempt=1, max_attempts=5,
+    )
+    connector = {"id": CONN_A, "org_id": ORG_A, "graph_id": "graph-sync-a",
+                 "logical_source_key": f"synthetic_feed:{CONN_A}"}
+    bundle = build_admission_bundle(
+        job=job, connector=connector, items=[_item("coord-pii")])
+    source_url = bundle["sources"][0]["url"]
+    assert source_url.startswith("connector://")
+    assert "coord-pii" not in source_url
 
 
 def test_enqueue_does_not_coalesce_onto_stale_generation_queued_job() -> None:

@@ -629,6 +629,22 @@ BEGIN
   PERFORM tests.assert((j->>'job_id')::uuid = v_first, '2639: claimed the org-c job');
   v_token := (j->>'lock_token')::uuid;
 
+  -- Lease heartbeat renews locked_until while the worker is executing.
+  r := public.renew_connector_sync_job(
+    'org-c-2639', v_conn, v_first, v_token, 120,
+    '2026-01-05T00:00:02Z'::timestamptz);
+  PERFORM tests.assert((r->>'renewed')::boolean = true,
+    '2639: lease renew succeeds for live claim');
+  PERFORM tests.assert(
+    (SELECT locked_until FROM public.connector_sync_jobs WHERE job_id = v_first)
+      = '2026-01-05T00:02:02Z'::timestamptz,
+    '2639: lease renewal extends locked_until');
+  r := public.renew_connector_sync_job(
+    'org-c-2639', v_conn, v_first, '00000000-0000-0000-0000-000000000099'::uuid,
+    120, '2026-01-05T00:00:02Z'::timestamptz);
+  PERFORM tests.assert((r->>'renewed')::boolean = false,
+    '2639: lease renew refuses wrong lock token');
+
   -- A webhook while the job is running creates a queued follow-up (not a
   -- coalesce onto the already-polled running job) and keeps its delivery key.
   r := public.enqueue_connector_sync_job(

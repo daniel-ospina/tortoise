@@ -3968,6 +3968,21 @@ def connector_sync_job_fail(cp, *, org_id: str, connector_id: str,
     return _connector_sync_rpc(cp, "fail_connector_sync_job", body)
 
 
+def connector_sync_job_renew(cp, *, org_id: str, connector_id: str,
+                             job_id: str, lock_token: str,
+                             lease_seconds: int, now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_job_id": job_id,
+        "p_lock_token": lock_token,
+        "p_lease_seconds": lease_seconds,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "renew_connector_sync_job", body)
+
+
 def connector_sync_record_admitted_points(cp, *, job_id: str, org_id: str,
                                           connector_id: str,
                                           points: list[dict],
@@ -4010,12 +4025,13 @@ def connector_sync_clear_job_admissions(cp, *, job_id: str) -> dict:
         cp, "clear_connector_sync_job_admissions", {"p_job_id": job_id})
 
 
-def connector_sync_jobs_scrub(cp, *, org_id: str, scrub) -> int:
-    """Scrub erased tokens from queue-job error/result payloads for an org."""
+def connector_sync_jobs_scrub(cp, *, org_id: str, scrub, key_scrub=None) -> int:
+    """Scrub erased tokens from queue-job error/result/key payloads for an org."""
+    key_scrub = key_scrub or scrub
     rows = _keyset_iter_all(
         cp, "connector_sync_jobs",
         id_col="job_id",
-        select=["job_id", "last_error", "result"],
+        select=["job_id", "last_error", "result", "idempotency_key"],
         base_filters=[("org_id", "eq", org_id)],
     )
     changed = 0
@@ -4031,6 +4047,11 @@ def connector_sync_jobs_scrub(cp, *, org_id: str, scrub) -> int:
             scrubbed = scrub(result)
             if scrubbed != result:
                 patch["result"] = scrubbed
+        key = row.get("idempotency_key")
+        if isinstance(key, str):
+            scrubbed = key_scrub(key)
+            if scrubbed != key:
+                patch["idempotency_key"] = scrubbed
         if not patch:
             continue
         _cp_rows(
@@ -4038,6 +4059,32 @@ def connector_sync_jobs_scrub(cp, *, org_id: str, scrub) -> int:
             filters=[("org_id", "eq", org_id),
                      ("job_id", "eq", row.get("job_id"))],
             json_body=patch,
+        )
+        changed += 1
+    return changed
+
+
+def connector_sync_idempotency_keys_scrub(cp, *, org_id: str, scrub) -> int:
+    """Scrub erased tokens from retained webhook delivery keys for an org."""
+    rows = _keyset_iter_all(
+        cp, "connector_sync_idempotency_keys",
+        id_col="id",
+        select=["id", "idempotency_key"],
+        base_filters=[("org_id", "eq", org_id)],
+    )
+    changed = 0
+    for row in rows:
+        key = row.get("idempotency_key")
+        if not isinstance(key, str):
+            continue
+        scrubbed = scrub(key)
+        if scrubbed == key:
+            continue
+        _cp_rows(
+            cp, "connector_sync_idempotency_keys", method="PATCH",
+            filters=[("org_id", "eq", org_id),
+                     ("id", "eq", row.get("id"))],
+            json_body={"idempotency_key": scrubbed},
         )
         changed += 1
     return changed
