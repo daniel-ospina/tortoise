@@ -828,6 +828,126 @@ def test_discarding_an_unconsumed_verdict_keeps_an_earlier_skip_marker():
     assert cache_fold_skipped_denial() is not None
 
 
+def test_the_mcp_write_gate_merges_the_fold_disclosure(monkeypatch):
+    """The MCP write gate attaches the server verdict to every tool reply."""
+    from tortoise import mcp_server
+    from tortoise.allowance_gate import cache_fold_denial, note_cache_fold_skipped
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_server, "_prepare_gated_operator_kwargs",
+                        lambda fn, kw: "stub")
+
+    def _folded_write():
+        assert cache_fold_denial() is not None, "the denial was not published"
+        note_cache_fold_skipped()
+        return {"id": "mcp-17485"}
+
+    _publish_denial()
+    denied = mcp_server._quota_gated(_folded_write, "points")()
+    assert denied.get("cache_fold_denied") is True, denied
+    assert denied.get("residency") == "record-only", denied
+
+    clean = mcp_server._quota_gated(lambda: {"id": "mcp-clean"}, "points")()
+    assert "cache_fold_denied" not in clean, clean
+    assert "residency" not in clean, clean
+
+
+def test_link_entities_discloses_a_denied_fold(embedded_sdk):
+    """`tortoise_link_entities` attaches the fold verdict to its reply."""
+    sdk = embedded_sdk
+    a = sdk._create_point("statement", "Link Entity A 17485")["id"]
+    b = sdk._create_point("statement", "Link Entity B 17485")["id"]
+    _publish_denial()
+    # The derivation arm returns only {derived, src, dst} from its writer, so
+    # the verdict MUST come from link_entities' own merge.
+    denied = sdk.link_entities("wasDerivedFrom", a, b)
+    assert isinstance(denied, dict), denied
+    assert denied.get("cache_fold_denied") is True, denied
+    assert denied.get("residency") == "record-only", denied
+
+    c = sdk._create_point("statement", "Link Entity C 17485")["id"]
+    clean = sdk.link_entities("wasDerivedFrom", a, c)
+    assert "cache_fold_denied" not in clean, clean
+    assert "residency" not in clean, clean
+
+
+def _drive_capture_door(monkeypatch, tmp_path, *, session_id, request):
+    """Drive hosted_api._capture_session_impl over-cap for one receipt arm."""
+    import asyncio
+
+    import tortoise.record_writer as record_writer
+    from tests.test_13134_capture_cache_fold import (
+        _APPLIED,
+        CONV,
+        ORG,
+        _graph_row,
+        _RecordSeam,
+    )
+    from tortoise import hosted_api as ha
+    from tortoise import metering
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://unused/record")
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(metering, "get_graph_storage_reading",
+                        lambda _org: _graph_row(244.0))
+    monkeypatch.setattr(record_writer, "write_live_record", _RecordSeam(_APPLIED))
+    instance = TortoiseSDK(
+        db_path=str(tmp_path / f"{session_id}.db"),
+        event_log_path=str(tmp_path / f"{session_id}-events.jsonl"))
+    instance._bind_record_tenant(ORG, f"g-{session_id}")
+
+    async def _sdk_for(_org, **_kwargs):
+        return instance
+
+    async def _bounded(_slot, _fn, /, *_args, **_kwargs):
+        return ([{"id": f"{session_id}-p0", "content": "c"}],
+                {"errors": [], "warnings": [], "mode": "v2", "stats": {}})
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _sdk_for)
+    monkeypatch.setattr(ha, "_run_capture_bounded", _bounded)
+    org = {"org_id": ORG, "graph_id": None, "key_id": None, "tier": "solo",
+           "scopes": [], "legacy_full_access": True, "max_points": 100_000,
+           "max_sessions": None, "max_graph_storage_mb": 77}
+    body = ha.SessionRequest(conversation=CONV, session_id=session_id,
+                             harness="claude")
+    slot = ha._reserve_capture_slot(ha._capture_session_key(org, session_id))
+
+    async def _drive():
+        return await ha._capture_session_impl(body, request, org, slot=slot)
+
+    try:
+        return asyncio.run(_drive())
+    finally:
+        slot.release()
+
+
+def test_both_capture_receipts_disclose_a_denied_fold_at_the_door(
+        monkeypatch, tmp_path, force_sparse_tfidf):
+    """Both hosted capture receipts carry the disclosure, not just the helper."""
+    from types import SimpleNamespace
+
+    from tests.test_14232_ingest_ack_split import _force_ack
+
+    clear_cache_fold_denial()
+    receipt = _drive_capture_door(
+        monkeypatch, tmp_path, session_id="s-17485-sync", request=None)
+    assert isinstance(receipt, dict), receipt
+    assert receipt.get("cache_fold_denied") is True, receipt
+    assert receipt.get("residency") == "partial", receipt
+
+    clear_cache_fold_denial()
+    _force_ack(monkeypatch)
+    ack = _drive_capture_door(
+        monkeypatch, tmp_path, session_id="s-17485-ack",
+        request=SimpleNamespace(state=SimpleNamespace()))
+    assert isinstance(ack, dict), ack
+    assert ack.get("status") == "accepted", ack
+    assert ack.get("cache_fold_denied") is True, ack
+    assert ack.get("residency") == "partial", ack
+
+
 def test_the_capture_receipts_disclose_a_denied_fold():
     """Both capture receipts (in-budget and async ack) share the disclosure."""
     import os as _os
