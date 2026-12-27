@@ -601,7 +601,10 @@ def note_recent_write(label: Any, key: Any) -> None:
         return
     now = time.monotonic()
     with _ADMISSION_LOCK:
-        if (family, key) in _ADMISSION_RECENT:
+        existing = _ADMISSION_RECENT.get((family, key))
+        if existing is not None and (now - existing) < max(
+                write_grace_seconds(), 1.0):
+            # Still inside its window: a re-touch does not extend the clock.
             return
         if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
             # Drop entries that are already outside the configured window, then
@@ -629,7 +632,6 @@ _CREATION_EVENT_LABELS: Mapping[str, tuple[str, str]] = {
     "EventRecorded": ("Event", "id"),
     "SourceCreated": ("Source", "id"),
     "DocumentCreated": ("Source", "id"),
-    "SourceVersioned": ("Source", "id"),
 }
 
 
@@ -665,7 +667,11 @@ def recent_write_keys(window_s: float, *, now: float | None = None) -> set[
     reference = time.monotonic() if now is None else float(now)
     cutoff = reference - float(window_s)
     with _ADMISSION_LOCK:
-        return {k for k, t in _ADMISSION_RECENT.items() if t >= cutoff}
+        # Expired entries are FORGOTTEN here, so a node that is evicted and
+        # later re-created (same stable identity) can be admitted again.
+        for key in [k for k, t in _ADMISSION_RECENT.items() if t < cutoff]:
+            _ADMISSION_RECENT.pop(key, None)
+        return set(_ADMISSION_RECENT)
 
 
 def reset_write_admission_for_tests() -> None:

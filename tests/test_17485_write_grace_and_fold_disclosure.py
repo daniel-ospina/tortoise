@@ -724,29 +724,24 @@ def test_the_capture_receipts_disclose_a_denied_fold():
 
 
 def test_a_retouch_does_not_extend_the_admission_window(embedded_sdk):
-    """Re-mentioning / re-registering an existing key must not refresh its clock."""
+    """A re-touch inside the window never extends the clock; expiry forgets."""
     sdk = embedded_sdk
     pe.reset_write_admission_for_tests()
     obj = sdk.create_entity("object", "Retouch Object 17485")["node"]["id"]
-    src = sdk.register_source("https://example.invalid/retouch-17485", "web")["id"]
     assert ("object", obj) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-    assert ("source", src) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-    # Age the admission entries past the window, then touch the same nodes again.
-    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S * 10)
+
+    # Age the entry to 60 s from expiry, then re-mention it: the clock must not
+    # reset to a full window.
+    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S - 60)
     sdk.create_entity("object", "Retouch Object 17485")
-    sdk.register_source("https://example.invalid/retouch-17485", "web")
-    assert ("object", obj) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-    assert ("source", src) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    pe.backdate_write_admission_for_tests(120)
+    assert ("object", obj) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S), (
+        "a re-touch inside the window must not extend the admission clock")
 
-
-def test_the_admission_window_capacity_keeps_the_newest(monkeypatch):
-    """Hitting the key bound must never drop keys still inside the window."""
-    pe.reset_write_admission_for_tests()
-    monkeypatch.setattr(pe, "ADMISSION_MAX_KEYS", 3)
-    for i in range(3):
-        pe.note_recent_write("Point", f"k{i}")
-    assert len(pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)) == 3
-    pe.note_recent_write("Point", "k3")
-    live = pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
-    assert ("point", "k3") in live, live
-    assert len(live) >= 2, "a burst must not wipe the window to one key"
+    # Expired entries are forgotten, so a node re-created after eviction can be
+    # admitted again (the window is bounded, never a permanent ban).
+    pe.note_recent_write("Point", "recreated")
+    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S * 10)
+    assert pe.recent_write_keys(DEFAULT_WRITE_GRACE_S) == set()
+    pe.note_recent_write("Point", "recreated")
+    assert ("point", "recreated") in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)

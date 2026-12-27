@@ -90166,10 +90166,6 @@ class TortoiseSDK:
                     _initial_doc_guard_url=_initial_doc_guard_url,
                     _initial_doc_guard_metered=_initial_doc_guard_metered,
                 )
-                _note_written(
-                    "Source",
-                    (result.get("id") or result.get("url"))
-                    if isinstance(result, dict) else url)
             _src_eff_denial = (
                 _src_denial if _src_denial is not None
                 else _published_cache_fold_denial()
