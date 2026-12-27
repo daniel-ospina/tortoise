@@ -1196,24 +1196,35 @@ class TestPostMergeFixes15953:
         ])
         assert tot_roll["model"] is None
 
-        # 3f. The LIVE jev producer (`s2_decision_seam.classify_tail`) reports
-        # `model`/`model_served`/`unavailable` and NO `provider`, so live spend resolves
-        # to the `unknown` route and stays on the unpriced floor. Pinned so the receipt
-        # cannot silently claim a route the producer never supplied.
-        tot_live = _jev_totals([
-            {"choice": {"calls": 1, "cost_usd": 0.0,
-                        "input_tokens": 100, "output_tokens": 10,
-                        "model": "jev-latest"}},
-        ])
-        assert tot_live["provider"] is None and tot_live["model"] == "jev-latest"
+        # 3f. The LIVE jev producer (`s2_decision_seam.classify_tail`) supplies
+        # `provider` (#15958), so live spend resolves to `<provider>/<model>` and
+        # only stays on the unpriced floor because `PRICING_MAP` has no row for
+        # the seam's route — honest `calls_without_cost`, never a fake table price.
+        from tortoise import s2_decision_seam as seam
+
+        _assign, tail_stats = seam.classify_tail(
+            [("t1", "the plan", ["core:plan", "core:workflow"])],
+            transport=lambda _payload: {
+                "model": "jev-1.14.0",
+                "answers": {"kind_c0": {"type": "choice",
+                                         "choice": "core:plan"}},
+                "usage": {"input_tokens": 100},
+            },
+        )
+        assert tail_stats["provider"] == "typesafe"
+        tot_live = _jev_totals([{"choice": tail_stats}])
+        assert tot_live["provider"] == "typesafe"
+        assert tot_live["model"] == "jev-1.14.0"
         llm_live = _empty_llm_stats()
         rollup_dispatch_spend(llm_live, {"jev": tot_live})
-        assert llm_live["by_stage"]["dispatch_jev"]["unknown"]["jev-latest"]["calls"] == 1
+        assert llm_live["by_stage"]["dispatch_jev"]["typesafe"]["jev-1.14.0"]["calls"] == 1
         assert llm_live["calls_priced_from_table"] == 0
+        assert llm_live["calls_without_cost"] == 1
+        assert llm_live["cost_complete"] is False
         # The BUCKET's cache split, not only `stage_stats["cost"]`'s (`#15954`
         # post-merge): deleting those two lines left every other assertion green while
         # `by_stage`'s hit+miss stopped summing to its own `prompt_tokens`.
-        _live_bucket = llm_live["by_stage"]["dispatch_jev"]["unknown"]["jev-latest"]
+        _live_bucket = llm_live["by_stage"]["dispatch_jev"]["typesafe"]["jev-1.14.0"]
         assert _live_bucket["prompt_cache_hit_tokens"] == 0
         assert _live_bucket["prompt_cache_miss_tokens"] == 100
         assert _live_bucket["prompt_tokens"] == 100

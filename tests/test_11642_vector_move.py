@@ -961,3 +961,45 @@ def test_halfvec_savepoint_retries_only_the_missing_function(monkeypatch, label,
     statements.clear()
     assert search() == cur.fetchall.return_value
     assert all("halfvec" not in q for q in statements)
+
+
+def test_halfvec_contract_drops_only_legacy_float32_hnsw_with_preflight_guard():
+    from pathlib import Path
+
+    from tortoise.record_projection import RECORD_MIGRATIONS
+
+    expand_name = "20261226010000_record_embedding_halfvec_hnsw.sql"
+    contract_name = "20261227015000_record_drop_legacy_float32_hnsw.sql"
+    assert contract_name in RECORD_MIGRATIONS
+    assert RECORD_MIGRATIONS.index(contract_name) > RECORD_MIGRATIONS.index(expand_name)
+
+    raw = (Path(__file__).resolve().parents[1] / "supabase/migrations" / contract_name).read_text()
+    sql = " ".join(" ".join(line.partition("--")[0] for line in raw.splitlines()).split())
+    assert "CREATE EXTENSION IF NOT EXISTS vector;" in sql
+    assert "pg_catalog.to_regprocedure('public.record_embedding_halfvec(public.vector)')" in sql
+    assert "PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);" in sql
+    assert "PERFORM pg_catalog.set_config('search_path', saved_search_path, true);" in sql
+    assert "WHERE n.nspname = 'public' AND t.relname = req.tbl_name AND i.relname = req.halfvec_idx" in sql
+    assert "AND ix.indisvalid AND ix.indisready AND ix.indpred IS NULL" in sql
+    assert "AND am.amname = 'hnsw' AND opcn.nspname = 'public' AND opc.opcname = 'halfvec_cosine_ops'" in sql
+    assert (
+        "pg_catalog.pg_get_expr(ix.indexprs, ix.indrelid) = "
+        "'(public.record_embedding_halfvec(embedding_vec))::public.halfvec(384)'"
+    ) in sql
+    assert "INTO unexpected_targets" in sql
+    assert "AND am.amname = 'hnsw' AND opcn.nspname = 'public' AND opc.opcname = 'vector_cosine_ops'" in sql
+    assert "AND a.attname = 'embedding_vec'" in sql
+    assert sql.index("END $$;") < sql.index("DROP INDEX IF EXISTS")
+    assert "Before running any concurrent drop" in " ".join(
+        line.lstrip("- ").strip() for line in raw.splitlines()
+    )
+
+    for forbidden in ("ALTER TABLE", "DROP COLUMN", "CONCURRENTLY", "idx_concept_embedding_vec_hnsw"):
+        assert forbidden.lower() not in sql.lower()
+
+    for table in ("point", "event", "object", "source", "subject"):
+        drop_stmt = f"DROP INDEX IF EXISTS public.idx_{table}_embedding_vec_hnsw;"
+        assert drop_stmt in sql
+        assert "-- " + drop_stmt.replace("INDEX IF", "INDEX CONCURRENTLY IF") in raw
+        assert f"idx_{table}_embedding_vec_halfvec_hnsw" in sql
+        assert f"DROP INDEX IF EXISTS public.idx_{table}_embedding_vec_halfvec_hnsw" not in sql

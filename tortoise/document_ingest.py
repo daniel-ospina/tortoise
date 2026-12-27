@@ -248,6 +248,60 @@ def require_ingestible_text(parsed, *, source: str = "document") -> str:
 # ── verified file → capture turn (#16006) ──────────────────────────────────
 
 
+def _labelled_turn(
+    text: str,
+    source_id: str,
+    *,
+    doc_id: str | None = None,
+    source_ref: str | None = None,
+) -> dict:
+    """One capture turn carrying a resolved source identity.
+
+    ``source_id`` must be a clean non-empty identity the caller already resolved
+    (never a filename or chat-derived guess); optional ``doc_id`` / ``source_ref``
+    follow the same rule. A present-but-malformed value is refused, never
+    downgraded into an unlabelled turn.
+    """
+    if not isinstance(source_id, str) or not source_id.strip():
+        raise DocumentIngestError(
+            "a source turn needs a non-empty resolved source identity",
+            reason=REASON_SOURCE_IDENTITY_INVALID)
+    if not isinstance(text, str):
+        raise DocumentIngestError(
+            "document payload must be text", reason=REASON_NOT_BYTES)
+    turn: dict = {
+        "role": "user", "content": text, "source_id": source_id.strip(),
+    }
+    for field, value in (("doc_id", doc_id), ("source_ref", source_ref)):
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise DocumentIngestError(
+                f"{field!r} must be a non-empty string when supplied, got "
+                f"{value!r}",
+                reason=REASON_SOURCE_IDENTITY_INVALID)
+        turn[field] = value
+    return turn
+
+
+def source_turn_from_text(
+    text: str,
+    *,
+    source_id: str,
+    doc_id: str | None = None,
+    source_ref: str | None = None,
+) -> dict:
+    """Build ONE labelled capture turn from text and an already-resolved identity.
+
+    Used by document producers that already hold the parsed/redacted text and the
+    resolved source identity (``source_url`` / Source URL) — the turn itself now
+    states that identity, so Guard 5 grades the document as its own party rather
+    than relying on capture-wide inference.
+    """
+    return _labelled_turn(
+        text, source_id, doc_id=doc_id, source_ref=source_ref)
+
+
 def source_turn_from_document(
     key: SourceKey,
     raw: bytes,
@@ -313,17 +367,8 @@ def source_turn_from_document(
         raw_bytes, filename=filename, mime_type=mime_type)
     text = require_ingestible_text(parsed, source=source_id)
 
-    turn: dict = {"role": "user", "content": text, "source_id": source_id}
-    for field, value in (("doc_id", doc_id), ("source_ref", source_ref)):
-        if value is None or value == "":
-            continue
-        if not isinstance(value, str) or not value.strip():
-            raise DocumentIngestError(
-                f"{field!r} must be a non-empty string when supplied, got "
-                f"{value!r}",
-                reason=REASON_SOURCE_IDENTITY_INVALID)
-        turn[field] = value
-    return turn
+    return _labelled_turn(
+        text, source_id, doc_id=doc_id, source_ref=source_ref)
 
 
 # ── URL → bytes (SSRF-guarded, bounded, pinned) ───────────────────────────
@@ -718,4 +763,5 @@ __all__ = [
     "parse_document_payload",
     "require_ingestible_text",
     "source_turn_from_document",
+    "source_turn_from_text",
 ]

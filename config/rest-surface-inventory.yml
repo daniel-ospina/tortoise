@@ -276,6 +276,19 @@ routes:
     # onto it in the same batch that archived the door.
     path: /v1/graphs/{graph_id}/ingest
     class: tenant
+  - method: GET
+    # #17486 — document upload/source listing + async job poll for the Dashboard.
+    path: /v1/graphs/{graph_id}/documents
+    class: tenant
+  - method: POST
+    # #17486 — the Dashboard's document upload door (same SDK ingest_knowledge
+    # pipeline as the MCP content_base64 arm; tenant from credential, graph from path).
+    path: /v1/graphs/{graph_id}/documents
+    class: tenant
+  - method: GET
+    # #17486 — poll a slow upload job started by the POST above.
+    path: /v1/graphs/{graph_id}/documents/uploads/{job_id}
+    class: tenant
   - method: POST
     # #10180 — make an existing graph the org's DEFAULT graph (moves
     # `kind='default'` and `organizations.graph_name` in one transaction).
@@ -648,6 +661,9 @@ routes:
   - method: POST
     path: /v1/relations/mitigate
     class: tenant
+  - method: POST
+    path: /v1/relations/unlink
+    class: tenant
   - method: GET
     path: /v1/sense-making/clarify
     class: tenant
@@ -712,6 +728,9 @@ routes:
     path: /v1/sense-making/goals/{goal_id}/targets
     class: tenant
   - method: GET
+    path: /v1/sense-making/goals/{goal_id}/work
+    class: tenant
+  - method: GET
     path: /v1/sense-making/indicators/feeds
     class: tenant
   - method: GET
@@ -719,6 +738,9 @@ routes:
     class: tenant
   - method: GET
     path: /v1/sense-making/model/kinds/{kind_slug}
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/people
     class: tenant
   - method: GET
     path: /v1/sense-making/search

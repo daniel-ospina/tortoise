@@ -122,6 +122,7 @@ from typing import Any
 # #14796: the reader rule is ONE predicate — a goal's own retirement question is
 # the same question, so it is asked of the same functions instead of a vocabulary
 # test written beside it (the spelling that answered from the word axis alone).
+from .ep_visibility import internal_entity_read_scope
 from .live import (
     _terminal_excluded,
     is_terminal_status,
@@ -393,7 +394,8 @@ def _assert_supersession_scope(
     # `TORTOISE_RECORD_SERVE`, so a plain call can answer from the record or
     # with a truthy `{"residency": "not-hot"}` marker. This judgement logic
     # wants the CACHE's answer, `{}` for "not there".
-    node = sdk.get_entity(previous_point_id, cache_only=True) or {}
+    with internal_entity_read_scope():
+        node = sdk.get_entity(previous_point_id, cache_only=True) or {}
     if not node:
         # ⛔ A MISSING predecessor is not a FOREIGN one, and the distinction is
         # what a caller acts on: `get_entity` answers `{}` for an id no node
@@ -1161,7 +1163,8 @@ def definition_boundary(
     if not indicator_id:
         return None
     try:
-        node = sdk.get_entity(indicator_id, cache_only=True)
+        with internal_entity_read_scope():
+            node = sdk.get_entity(indicator_id, cache_only=True)
     except Exception:
         return BOUNDARY_UNREADABLE
     proj_getter = getattr(sdk, "_get_proj", None)
@@ -2282,7 +2285,8 @@ def _subject_for(sdk: Any, indicator_id: str | None, goal_id: str) -> str:
         if not node_id:
             continue
         try:
-            node = sdk.get_entity(node_id, cache_only=True)
+            with internal_entity_read_scope():
+                node = sdk.get_entity(node_id, cache_only=True)
         except Exception:  # pragma: no cover - a missing node is not fatal here
             node = None
         if node and node.get("name"):
@@ -2350,7 +2354,8 @@ def _goal_retired_on_status(sdk: Any, goal_id: str) -> bool:
     malformed status can speak for.
     """
     try:
-        node = sdk.get_entity(goal_id, cache_only=True) or {}
+        with internal_entity_read_scope():
+            node = sdk.get_entity(goal_id, cache_only=True) or {}
     except Exception:
         # ⛔ #13065 review round 13, finding 2 (P2): this is FAIL-CLOSED, and the
         # `# pragma: no cover` that used to sit here is gone so the coverage floor
@@ -2507,7 +2512,8 @@ def _point_status(sdk: Any, point_id: str) -> Any:
     """The point's stored ``status``; ``_ABSENT`` if there is no such point;
     ``_READ_FAILED`` if the read itself failed."""
     try:
-        node = sdk.get_entity(point_id, cache_only=True) or {}
+        with internal_entity_read_scope():
+            node = sdk.get_entity(point_id, cache_only=True) or {}
     except Exception:
         return _READ_FAILED
     if not node:
@@ -2877,7 +2883,9 @@ def record_judgement(
     # refuse it is `create_operator`, which runs AFTER the point and its baseline
     # have landed — leaving a live `derived` claim with `goalId` pointing at
     # nothing and no arrow (measured with a stale/typo'd id).
-    if not (sdk.get_entity(goal_id, cache_only=True) or {}):
+    with internal_entity_read_scope():
+        goal_exists = bool(sdk.get_entity(goal_id, cache_only=True) or {})
+    if not goal_exists:
         raise ValueError(
             f"goal {goal_id!r} does not exist — refusing to mint a judgement for "
             "a goal that cannot receive its belief arrow."

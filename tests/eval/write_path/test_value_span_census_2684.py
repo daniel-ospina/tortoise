@@ -659,7 +659,13 @@ def test_every_stamped_span_addresses_the_whole_quote_and_carries_a_value():
     3. **the address carries a value** — by an INDEPENDENT detector in this
        file, so the leg still discriminates if ``_carries_value`` regresses to
        always-True (the three ``valuefree_quote`` points would then be stamped
-       and this leg would fire)."""
+       and this leg would fire).
+    4. **the derived content identity is available from the committed point
+       fields** (#2684): ``verbatim_span_hash(quote, start, end)`` is not None
+       for every stamped span — the identity is computable from what the node
+       actually carries (``quote`` + the offsets), over the whole population."""
+    from tortoise.commit_schema import verbatim_span_hash
+
     census = _census()
     assert census["spans"], "no spans to check — the census is empty"
     for session, arm, content, quote, span, _turn_idx, turn in census["spans"]:
@@ -675,6 +681,9 @@ def test_every_stamped_span_addresses_the_whole_quote_and_carries_a_value():
         assert INDEPENDENT_VALUE_RE.search(addressed), (
             f"{session}/{arm}: span addresses value-free text {addressed!r} "
             f"for {content[:60]!r} (independent value detector found nothing)")
+        assert verbatim_span_hash(quote, start, end) is not None, (
+            f"{session}/{arm}: no span content identity derivable from the "
+            f"point's own fields ({quote[:60]!r}, {span})")
 
 
 # ── the dedupe half of T-1 — MEASURED, and NOT discriminating here ────────

@@ -338,6 +338,7 @@ class MockExtractor:
                 # #49 Phase 2: context is deprecated — use extractedFrom for provenance
                 pid = api.add_point(content=text, provenance=prov,
                                     extractedFrom=source_id,
+                                    source_ref=source_id,
                                     pointKind=_classify_point_kind(text))
                 pids.append((pid, text.lower(), prov))
 
@@ -409,6 +410,7 @@ class MockExtractor:
                 # #49 Phase 2: context is deprecated — use extractedFrom for provenance
                 pid = api.add_point(content=text, provenance=prov,
                                     extractedFrom=source_id,
+                                    source_ref=source_id,
                                     pointKind=_classify_point_kind(text))
                 low = _PUNC.sub('', f" {text.lower()} ")
                 gate = None
@@ -1337,7 +1339,8 @@ class LLMExtractor:
             prov = provenance(source_id, span, quote=text, speaker=speaker,
                               extracted_by=self.version)
             # #49 Phase 2: context is deprecated — use extractedFrom for provenance
-            ids.append(api.add_point(content, prov, extractedFrom=source_id))
+            ids.append(api.add_point(content, prov, extractedFrom=source_id,
+                                     source_ref=source_id))
 
         # #1194 flood bound: the relation model can emit up to O(n²) relations
         # (the prompt says "only relations the speaker asserted", but nothing
@@ -1426,6 +1429,7 @@ class LLMExtractor:
                     confidence=pd["confidence"],
                     authoredBy=authored_by,
                     extractedFrom=source_id,
+                    source_ref=source_id,
                 )
                 all_point_ids.append(pid)
                 all_contents.append(pd["content"])

@@ -418,6 +418,8 @@ def with_limit_contact(message: str) -> str:
     added by hand later.
     """
     text = (message or "").rstrip()
+    if text.endswith(LIMIT_CONTACT):
+        return text
     if text and text[-1] not in ".!?":
         text += "."
     # NB: the one place in this module that must NOT route through the seam it
@@ -485,7 +487,8 @@ class QuotaExceededError(Exception):
                  limit: int | float | None = None,
                  estimate: int | None = None,
                  estimated: bool | None = None,
-                 code: str = QUOTA_REFUSAL_CODE) -> None:
+                 code: str = QUOTA_REFUSAL_CODE,
+                 extra: dict | None = None) -> None:
         super().__init__(message)
         self.resource = resource
         self.used = used
@@ -497,6 +500,9 @@ class QuotaExceededError(Exception):
         # not present an estimate as exact, and may not claim precision either.
         self.estimated = estimated
         self.code = code
+        # Structured payload fields a specialised refusal adds beyond the
+        # quota numbers (e.g. tier `feature`/`current_tier`, free-org `org_id`).
+        self.extra = dict(extra or {})
 
 
 class QuotaCheckError(Exception):
@@ -612,7 +618,44 @@ def quota_refusal_payload(exc: QuotaExceededError) -> dict:
         value = getattr(exc, key, None)
         if value is not None:
             payload[key] = value
+    for key, value in getattr(exc, "extra", {}).items():
+        payload[key] = value
     return payload
+
+
+def limit_refusal(message: str, *, code: str | None = None,
+                  resource: str | None = None,
+                  used: int | float | None = None,
+                  limit: int | float | None = None,
+                  estimate: int | None = None,
+                  estimated: bool | None = None,
+                  feature: str | None = None,
+                  current_tier: str | None = None,
+                  **extra: object) -> QuotaExceededError:
+    """The ONE constructor for an over-limit refusal (#7711).
+
+    The #5425 contact path is applied HERE, by construction: call sites pass the
+    plain customer sentence (plus any figures the gate compared), so an
+    over-limit refusal built through this factory cannot omit the human route.
+    Budgets, quotas, tier entitlements and member caps share this entry point —
+    call sites no longer call ``with_limit_contact`` themselves.
+
+    Returns a :class:`QuotaExceededError`; ``str(exc)`` is the routed prose and
+    ``quota_refusal_payload(exc)`` is the structured 402 detail. ``feature``
+    selects the ``tier_required`` category and carries the gated feature name.
+    """
+    if feature is not None:
+        code = code or TIER_REQUIRED_CODE
+        extra = {**extra, "feature": feature}
+        if current_tier is not None:
+            extra["current_tier"] = current_tier
+    return QuotaExceededError(
+        with_limit_contact(message),
+        resource=resource, used=used, limit=limit,
+        estimate=estimate, estimated=estimated,
+        code=code or QUOTA_REFUSAL_CODE,
+        extra=extra or None,
+    )
 
 
 #: The 402 ``code`` for a TIER-ENTITLEMENT refusal (#5208): the current plan
@@ -643,14 +686,8 @@ def tier_required_payload(message: str, *, feature: str,
     ``tier``: a field named ``tier`` beside a code named ``tier_required`` reads
     as the tier the caller must BUY, and the two are different facts.
     """
-    payload: dict = RefusalPayload({
-        "code": TIER_REQUIRED_CODE,
-        "message": message,
-        "feature": feature,
-    })
-    if current_tier is not None:
-        payload["current_tier"] = current_tier
-    return payload
+    return quota_refusal_payload(limit_refusal(
+        message, feature=feature, current_tier=current_tier))
 
 
 def member_limit_payload(message: str, *, used: int | None = None,
@@ -663,7 +700,7 @@ def member_limit_payload(message: str, *, used: int | None = None,
     the entitlement gate that sits beside it is the one that needs its own code
     (``tier_required``), because its remedy is the opposite one.
     """
-    return quota_refusal_payload(QuotaExceededError(
+    return quota_refusal_payload(limit_refusal(
         message, resource="users", used=used, limit=limit))
 
 
@@ -2143,10 +2180,9 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
                                     sdk, sdk_factory, org_id=org_id,
                                     resource="documents"))
         if count >= limit:
-            raise QuotaExceededError(
-                with_limit_contact(
-                    f"Team documents limit reached ({limit}). Upgrade your plan "
-                    f"to increase it."),
+            raise limit_refusal(
+                f"Team documents limit reached ({limit}). Upgrade your plan "
+                f"to increase it.",
                 resource="documents", used=count, limit=limit,
             )
         return _cache_denial
@@ -2163,10 +2199,9 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
     # the refusal's numbers must be the ones that produced it.
     used = count - slot_credit
     if used >= limit:
-        raise QuotaExceededError(
-            with_limit_contact(
-                f"Team {resource} limit reached ({limit}). Upgrade your plan "
-                f"to increase it."),
+        raise limit_refusal(
+            f"Team {resource} limit reached ({limit}). Upgrade your plan "
+            f"to increase it.",
             resource=resource, used=used, limit=limit,
         )
     return _cache_denial
