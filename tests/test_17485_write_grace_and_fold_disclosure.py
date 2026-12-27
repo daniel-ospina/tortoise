@@ -505,17 +505,18 @@ def test_the_rest_point_response_carries_the_disclosure():
 
 def test_the_point_door_discloses_a_denied_fold_without_polluting_the_node(
         embedded_sdk):
-    """`tortoise_create_point` returns the SDK point result; it must disclose
-    too — and the `node` inside `create_entity` must stay clean."""
+    """The container discloses a record-only point, and a tenant property that
+    happens to be named like a disclosure key stays on its node."""
     sdk = embedded_sdk
-    _publish_denial()
-    point = sdk._create_point("statement", "Denied fold point 17485")
-    assert point.get("cache_fold_denied") is True, point
-    assert point.get("residency") == "record-only"
+    with_prop = sdk.create_entity(
+        "point", "Point with a tenant residency prop 17485",
+        residency="tenant-value")["node"]
+    assert with_prop.get("residency") == "tenant-value"
 
     _publish_denial()
     reply = sdk.create_entity("point", "Denied fold point via container 17485")
     assert reply.get("cache_fold_denied") is True, reply
+    assert reply.get("residency") == "record-only"
     assert "cache_fold_denied" not in (reply.get("node") or {})
     assert "residency" not in (reply.get("node") or {})
 
@@ -606,3 +607,21 @@ def test_an_event_with_an_explicit_none_created_at_is_still_stamped(
     assert row and row[0][0], "the Event node must carry a usable createdAt"
     assert in_write_grace(row[0][0], datetime.now(UTC),
                           grace_s=DEFAULT_WRITE_GRACE_S)
+
+
+def test_discarding_an_unconsumed_verdict_keeps_an_earlier_skip_marker():
+    """A later bare dedup hit must not erase a composite write's own skip."""
+    from tortoise.allowance_gate import (
+        cache_fold_denial,
+        cache_fold_skipped_denial,
+        clear_cache_fold_skipped,
+        discard_published_cache_fold_denial,
+        note_cache_fold_skipped,
+    )
+
+    clear_cache_fold_skipped()
+    _publish_denial()
+    assert cache_fold_denial() is not None
+    note_cache_fold_skipped()
+    discard_published_cache_fold_denial()
+    assert cache_fold_skipped_denial() is not None

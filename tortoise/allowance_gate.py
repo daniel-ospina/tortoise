@@ -2184,7 +2184,6 @@ def discard_published_cache_fold_denial() -> None:
     """
     _CACHE_FOLD_DENIED.set(None)
     _LAST_DENIAL_CONSUMED.set(None)
-    _FOLD_SKIPPED_FOR_WRITE.set(None)
 
 
 def clear_cache_fold_denial() -> None:

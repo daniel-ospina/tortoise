@@ -20952,13 +20952,21 @@ class TortoiseSDK:
                 ) from exc
             return False, None, FALLBACK_RECORD_UNAVAILABLE
 
-    def _mark_cache_skipped_write(self) -> None:
-        """Durably mark that this journal holds writes skipped from FalkorDB (#16385)."""
+    def _mark_cache_skipped_write(self, *, skipped: bool = True) -> None:
+        """Durably mark that this journal holds writes skipped from FalkorDB (#16385).
+
+        ``skipped=False`` records the journal mark WITHOUT the #17485 disclosure —
+        for the one arm (`update_point`'s promote) whose record-first verdict is
+        consumed while its cache write deliberately rides through, so a caller is
+        not told `record-only` about a node that was written.
+        """
         log = self._get_event_log() if getattr(self, "_event_log_path", None) else None
         if log is not None:
             log.mark_cache_skipped()
         else:
             self._cache_skipped_writes = True
+        if not skipped:
+            return
         # #17485 — remember the verdict for THIS write so the door can disclose it.
         try:
             from .allowance_gate import note_cache_fold_skipped
@@ -27610,11 +27618,8 @@ class TortoiseSDK:
                 _extra["source_change_notices"] = _source_change_notices
             if _repaired_from_record:
                 _extra["folded_into"] = pid
-            _pt_disclosure = _cache_fold_disclosure_payload()
-            return _with_end_receipt(
-                {**_snapshot, **_extra, **_pt_disclosure}, _end_receipt)
-        return _with_end_receipt(
-            {**_snapshot, **_cache_fold_disclosure_payload()}, _end_receipt)
+            return _with_end_receipt({**_snapshot, **_extra}, _end_receipt)
+        return _with_end_receipt(_snapshot, _end_receipt)
     # ── Resolution helper (Issue #52) ──
 
     def _resolve_id(self, id_str: str) -> dict | None:
@@ -34401,7 +34406,8 @@ class TortoiseSDK:
         # does not bind for it.
         if _cache_fold_denial is not None:
             if _promote_arm:
-                self._mark_cache_skipped_write()
+                # No disclosure: the cache write rides through on this arm.
+                self._mark_cache_skipped_write(skipped=False)
                 _logger.warning(
                     "update_point: the DERIVED cache DECLINED %s (#13829) — %s. "
                     "The status arm is APPLY-FIRST (#8830), so its cache write "
@@ -84849,11 +84855,6 @@ class TortoiseSDK:
         node.pop("folded_into", None)
         node.pop("dedup_outcome", None)
         node.pop("dedup_match", None)
-        # #17485 — `_create_point` may have attached the fold-skip disclosure;
-        # it is transient, so it moves out of `node` to the container's top level.
-        _point_disclosure = {
-            _key: node.pop(_key) for _key in _CACHE_FOLD_DISCLOSURE_KEYS
-            if _key in node}
         _conn = self._connection_report({"written": text},
                                         exclude_ids=[node.get("id")])
         return {
@@ -84870,7 +84871,6 @@ class TortoiseSDK:
             "connections": _conn,
             "nudges": self._nudges_from(_conn),
             # #17485 — loud residency disclosure when the fold was skipped.
-            **_point_disclosure,
             **_cache_fold_disclosure_payload(),
             # #15700: `folded_into` is the AX contract the owner ruling names for
             # an authored fold — a caller must be able to read WHICH claim now
