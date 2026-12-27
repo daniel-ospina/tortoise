@@ -2166,18 +2166,8 @@ _ON_LOOP_DATA_PLANE_HELPER_RESIDUAL: frozenset[tuple[str, str]] = frozenset()
 
 def _on_loop_dataplane_helper_calls() -> set[tuple[str, str]]:
     offenders: set[tuple[str, str]] = set()
-    tree = ast.parse(HOSTED_API.read_text())
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.AsyncFunctionDef):
-            continue
-        nested_names = {
-            sub.name for sub in ast.walk(node)
-            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and sub is not node
-        }
-        on_loop_nested = _nested_defs_invoked_on_loop(
-            node, nested_names, _OFFLOAD_BOUNDARY_CALLEES)
 
+    def _scan_body(node: ast.AsyncFunctionDef, on_loop_nested: set[str]) -> None:
         def visit(current: ast.AST) -> None:
             if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef,
                                     ast.ClassDef)):
@@ -2198,6 +2188,19 @@ def _on_loop_dataplane_helper_calls() -> set[tuple[str, str]]:
 
         for stmt in getattr(node, "body", []):
             visit(stmt)
+
+    tree = ast.parse(HOSTED_API.read_text())
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.AsyncFunctionDef):
+            continue
+        nested_names = {
+            sub.name for sub in ast.walk(node)
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and sub is not node
+        }
+        on_loop_nested = _nested_defs_invoked_on_loop(
+            node, nested_names, _OFFLOAD_BOUNDARY_CALLEES)
+        _scan_body(node, on_loop_nested)
     return offenders
 
 
