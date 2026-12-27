@@ -745,3 +745,30 @@ def test_a_retouch_does_not_extend_the_admission_window(embedded_sdk):
     assert pe.recent_write_keys(DEFAULT_WRITE_GRACE_S) == set()
     pe.note_recent_write("Point", "recreated")
     assert ("point", "recreated") in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+
+
+def test_a_raw_cypher_mitigation_point_enters_the_admission_window(embedded_sdk):
+    """Raw-Cypher creation doors feed the window too."""
+    sdk = embedded_sdk
+    pe.reset_write_admission_for_tests()
+    a = sdk.create_entity("object", "Mitigate A 17485")["node"]["id"]
+    b = sdk.create_entity("object", "Mitigate B 17485")["node"]["id"]
+    op = sdk._create_operator("IMPL", a, [b])
+    pe.reset_write_admission_for_tests()
+    mit = sdk._mitigate_operator(op["id"], "because 17485")
+    mid = mit.get("id") if isinstance(mit, dict) else None
+    assert mid, mit
+    assert ("point", mid) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+
+
+def test_a_remembered_object_is_not_re_admitted_by_a_re_mention(embedded_sdk):
+    """`resolve_or_mint`'s resolved branch is a touch, not a creation."""
+    sdk = embedded_sdk
+    pe.reset_write_admission_for_tests()
+    oid = sdk.create_entity("object", "Remembered Object 17485")["node"]["id"]
+    assert ("object", oid) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S * 10)
+    assert pe.recent_write_keys(DEFAULT_WRITE_GRACE_S) == set()
+    again = sdk.create_entity("object", "Remembered Object 17485")
+    assert again["node"]["id"] == oid
+    assert ("object", oid) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)

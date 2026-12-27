@@ -627,8 +627,10 @@ def note_recent_write(label: Any, key: Any) -> None:
 _CREATION_EVENT_LABELS: Mapping[str, tuple[str, str]] = {
     "PointAdded": ("Point", "id"),
     "OperatorAdded": ("Point", "id"),
-    "ObjectRegistered": ("Object", "id"),
-    "SubjectAdded": ("Subject", "id"),
+    # ⛔ ObjectRegistered / SubjectAdded are NOT here: the SDK re-emits them on a
+    # re-mention of an existing entity, so admission for those labels is emitted
+    # by the write door only when `resolve_or_mint` actually MINTED (see
+    # `create_entity`), never on a touch.
     "EventRecorded": ("Event", "id"),
     "SourceCreated": ("Source", "id"),
     "DocumentCreated": ("Source", "id"),

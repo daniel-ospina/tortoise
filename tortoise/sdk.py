@@ -4402,6 +4402,8 @@ def _write_capture_turns(
             what="capture turn batch write",
         ).result_set
         stored = {r[0]: (r[1], r[2], r[3]) for r in (_rows or [])}
+        for _row in turn_rows:
+            _note_written("Point", _row.get("id"))  # #17485
         if on_turn_persisted is not None:
             _existing = existing_turn_ids or frozenset()
             for _i, _row in enumerate(turn_rows):
@@ -5015,6 +5017,8 @@ def _write_capture_turns(
             # graph-held lane emits, carrying the values the write LEFT.
             _left = {_r[0]: (_r[1], _r[2], _r[3])
                      for _r in (_fallback_rows or [])}
+            for _r in (_fallback_rows or []):
+                _note_written("Point", _r[0])  # #17485 — raw-Cypher mint
             if on_turn_persisted is not None:
                 _existing = existing_turn_ids or frozenset()
                 for _i in _unrecorded:
@@ -25281,6 +25285,7 @@ class TortoiseSDK:
             proj.g.query(statement, params=query_params)
         if not _notified and _on_committed is not None:
             _on_committed()
+        _note_written("Event", event_id)  # #17485 — raw-Cypher mint
         return True
 
     def _journal_event_raw_write(self, event_id: str, props: dict, *,
@@ -41705,6 +41710,7 @@ class TortoiseSDK:
                     ),
                     what="mitigate_operator CREATE(:Point)",
                 )
+                _note_written("Point", mid)  # #17485 — raw-Cypher mint
                 if _mit_has_kcid:
                     self._graph_write_with_retry(
                         lambda: proj._link_entity_kind_concept(
@@ -83871,6 +83877,11 @@ class TortoiseSDK:
             if _split_peer:
                 _layer_note = {**_layer_note, "split_peer_id": _split_peer}
         _written_id = node.get("id") or node.get("eventId")
+        # #17485 — admit a MINTED Object/Subject to the write-admission window;
+        # a re-mention (`resolved`) never extends it. The other labels are
+        # admitted from the projection write funnel.
+        if (_identity or {}).get("outcome") == "minted":
+            _note_written(_identity.get("node") or "", _identity.get("id"))
         # ONE scan, two views (#15144): `connections` is the structured S5
         # report (Job 2 = stored, Job 1 = batch), and `nudges` is the legacy key
         # INGEST_CONTRACT §2.2 pins — now derived from it rather than a second,
