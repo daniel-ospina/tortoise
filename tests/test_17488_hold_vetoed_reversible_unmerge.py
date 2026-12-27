@@ -1699,6 +1699,33 @@ def test_merge_provenance_props_are_server_managed(rest_env):
                 "object", "Evil Key New", objectKind="core:plan",
                 props={_EvilStr("merge_receipt"): json.dumps({"merge_id": "evil"})},
             )
+
+        class _RenderStr(str):
+            def __new__(cls, content, rendered):
+                obj = super().__new__(cls, content)
+                obj._rendered = rendered
+                return obj
+
+            def __str__(self):
+                return self._rendered
+
+        with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.update_knowledge(
+                entity,
+                props={_RenderStr("harmless", "merge_receipt"):
+                       json.dumps({"merge_id": "rendered"})},
+            )
+        with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.create_entity(
+                "object", "Rendered Key New", objectKind="core:plan",
+                props={_RenderStr("hello", "merge_history"): json.dumps([])},
+            )
+        with pytest.raises(ValueError, match="internal merge provenance"):
+            sdk.update_knowledge(
+                entity,
+                props={_RenderStr("harmless", "props"): {
+                    "merge_receipt": json.dumps({"merge_id": "nested-render"})}},
+            )
         with pytest.raises(ValueError, match="internal merge provenance"):
             sdk.create_entity(
                 "object", "Forged Provenance New", objectKind="core:plan",
