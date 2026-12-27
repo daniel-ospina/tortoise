@@ -917,18 +917,22 @@ def test_the_argument_is_advertised_on_a_graph_touching_tool():
     assert "graph" in props, "a connector cannot discover an unadvertised argument"
     assert props["graph"]["type"] == "string"
     description = props["graph"]["description"]
-    assert "default graph" in description
-    # The schema is transport-agnostic (one `mcp` instance serves stdio and
-    # HTTP), so the hosted-only constraint must be IN the description: on
-    # stdio/self-host the argument is always refused, and a description that
-    # promised a default-graph semantic there would be the advertised-but-
-    # refused trap this set exists to prevent.
-    assert "HOSTED" in description and "stdio" in description, description
-    # The discovery surface returns NAMESPACES, not ids: a description that told
-    # the caller to obtain an id from it would advertise an input nothing
+    assert "default" in description
+    assert "Never drop a non-default graph if a host refuses" in description
+    # The detailed transport/discovery rules moved once into server
+    # `initialize.instructions` (#17513); the per-tool string keeps only the
+    # compact, self-sufficient guard. The schema is transport-agnostic (one
+    # `mcp` instance serves stdio and HTTP), so the hosted-only constraint
+    # still has to be served: on stdio/self-host the argument is always refused,
+    # and a description that promised a default-graph semantic there would be
+    # the advertised-but-refused trap this set exists to prevent.
+    instructions = mcp_server._MCP_INSTRUCTIONS
+    assert "HOSTED" in instructions and "stdio" in instructions, instructions
+    # The discovery surface returns NAMESPACES, not ids: the rules must not tell
+    # the caller to obtain an id from it, which advertises an input nothing
     # returns.
-    assert "namespace" in description and "org_<workspace>_<graph_id>" in description, (
-        description)
+    assert "namespace" in instructions and "org_<workspace>_<graph_id>" in instructions, (
+        instructions)
 
 
 def test_the_excluded_tools_are_real_and_do_not_advertise_it():

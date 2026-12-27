@@ -60333,8 +60333,10 @@ async def _renew_oauth_org_and_connector(
         oauth_org_and_connector_renew as _sb_oauth_renew,
     )
 
-    credential_enc = encrypt_token(_json.dumps(
-        {"access_token": access_token, "token_type": "bearer"}))
+    credential_enc = encrypt_token(
+        _json.dumps({"access_token": access_token, "token_type": "bearer"}),
+        org_id=org_id, table="connectors", column="credential_enc",
+    )
     cp = get_control_plane()
 
     def _run() -> dict:
@@ -60446,8 +60448,11 @@ async def github_callback(code: str | None = None, state: str | None = None,
     # overwrites the previous encrypted token in place (see
     # store_github_credentials docstring).
     from tortoise.crypto import encrypt_token
-    encrypted = encrypt_token(access_token)
     org_id = st["org_id"]
+    encrypted = encrypt_token(
+        access_token, org_id=org_id, table="organizations",
+        column="github_token_enc",
+    )
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -60574,9 +60579,12 @@ async def github_disconnect(org: dict = Depends(get_current_org_session_ungated)
     revoked = False
     revoke_reason = "not_connected"
     if encrypted:
-        from tortoise.crypto import decrypt_token
+        from tortoise.crypto import decrypt_token_for
         try:
-            token = decrypt_token(encrypted)
+            token = decrypt_token_for(
+                encrypted, org_id=org_id, table="organizations",
+                column="github_token_enc",
+            )
         except ValueError:
             # A stored-but-undecryptable ciphertext gives us nothing to send
             # GitHub — the plaintext token may still be live there, so this
@@ -60613,9 +60621,12 @@ async def _heal_github_org(org_id: str, encrypted: str,
     """
     if org and org != org_id:
         return org
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         return org
     from tortoise.indexer.github_indexer import GitHubIndexer
@@ -61561,9 +61572,12 @@ async def github_status(org: dict = Depends(get_current_org_session_ungated)):  
     if not encrypted:
         return {"connected": False, "org": None, "repos_count": None,
                 "github_repo_graph_map": _repo_graph_map}
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=_org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         return {"connected": False, "org": None, "repos_count": None,
                 "github_repo_graph_map": _repo_graph_map}
@@ -61612,9 +61626,12 @@ async def github_repos(org: dict = Depends(get_current_org_session_ungated)):  #
     encrypted, gh_org = await _github_credentials_off_loop(_org_id)
     if not encrypted:
         return {"connected": False, "org": None, "repos": []}
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=_org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         # decrypt failure = the stored token is unusable — a resolve-class
         # failure, not evidence of an empty org (the dashboard gates
@@ -61671,9 +61688,12 @@ async def github_branches(repo: str,
     if not encrypted:
         return {"connected": False, "org": None, "repo": repo,
                 "branches": [], "default_branch": None}
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=_org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         return {"connected": False, "org": None, "repo": repo,
                 "branches": [], "default_branch": None}
@@ -62519,9 +62539,12 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     if not encrypted:
         _job(status="failed", error="GitHub not connected")
         return
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         _job(status="failed", error="Token undecryptable")
         return
@@ -63906,9 +63929,12 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
     if not encrypted:
         _job(status="failed", error="GitHub not connected")
         return
-    from tortoise.crypto import decrypt_token
+    from tortoise.crypto import decrypt_token_for
     try:
-        token = decrypt_token(encrypted)
+        token = decrypt_token_for(
+            encrypted, org_id=org_id, table="organizations",
+            column="github_token_enc",
+        )
     except ValueError:
         _job(status="failed", error="Token undecryptable")
         return

@@ -4166,6 +4166,13 @@ def snapshot_row_insert(cp, *, run_id: str, org_id: str, connector_id: str,
         "effective_at": effective_at,
         "normalized_payload_jsonb": normalized_payload_jsonb or {},
     }
+    from tortoise.column_crypto import encrypt_snapshot_payload
+
+    body["normalized_payload_jsonb"] = encrypt_snapshot_payload(
+        normalized_payload_jsonb,
+        org_id=org_id,
+        external_coordinate=external_coordinate,
+    )
     if expires_at is not None:
         body["expires_at"] = expires_at
     rows = _cp_rows(
@@ -4581,6 +4588,16 @@ def purge_org_control_plane(cp, org_id: str) -> None:
     cp.query("api_keys", method="DELETE", filters=[("org_id", "eq", org_id)])
     cp.query("org_memberships", method="DELETE", filters=[("org_id", "eq", org_id)])
     cp.query("invitations", method="DELETE", filters=[("org_id", "eq", org_id)])
+    # #17515 crypto-shredding: revoke the org's DEKs BEFORE the org row (and its
+    # cascading rows) is deleted, and evict this process's cached plaintext DEKs.
+    # Other processes observe the revoked row on their next decrypt lookup.
+    cp.rpc("destroy_org_encryption_keys", {"p_org_id": org_id})
+    try:
+        from .envelope_crypto import evict_org_deks
+
+        evict_org_deks(org_id)
+    except Exception:
+        pass
     cp.rpc("purge_org_record", {"p_org_id": org_id})
 
 

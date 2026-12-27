@@ -1036,8 +1036,8 @@ describe('MapView', () => {
       />,
     )
 
-    // Multi-goal graphs land directly on All Goals overview without fetching a single cascade
-    await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
+    // Multi-goal graphs land directly on Goal Mind Map overview without fetching a single cascade
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Goal Mind Map (2)' })).toBeTruthy())
     expect(screen.getByRole('article', { name: 'Reliability 2027' })).toBeTruthy()
     expect(screen.getByRole('article', { name: '5-minute onboarding goal' })).toBeTruthy()
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/goals/g-1'))).toBe(false)
@@ -1046,7 +1046,7 @@ describe('MapView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Zoom into Reliability 2027' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '← All goals (2)' })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: '← All goals (2)' }))
-    await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Goal Mind Map (2)' })).toBeTruthy())
 
     // Switch via Decisions (0) when only a 0-option logged note exists -> honest empty state, then opt-in reveals the logged note
     fireEvent.click(screen.getByRole('button', { name: 'Decisions (0)' }))
@@ -1094,7 +1094,7 @@ describe('MapView', () => {
       />,
     )
 
-    await waitFor(() => expect(screen.getByText('All Goals (2)')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Goal Mind Map (2)' })).toBeTruthy())
     const searchInput = screen.getByLabelText('Search map')
     fireEvent.focus(searchInput)
     await waitFor(() => expect(screen.getByRole('listbox', { name: 'Search map results' })).toBeTruthy())
@@ -1784,7 +1784,7 @@ describe('MapView', () => {
     expect(navigated.at(-1)).toBe('#/map/work')
 
     // Entering a Goal detail view hides the Focus Bar (it takes no focus params)
-    fireEvent.click(screen.getByRole('button', { name: /Strategy Map \(2\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Goal Mind Map \(2\)/i }))
     await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).not.toBeNull())
     fireEvent.click(await screen.findByRole('article', { name: 'Reliability 2027' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Zoom into Reliability 2027' }))
@@ -2063,20 +2063,20 @@ describe('MapView', () => {
       />,
     )
 
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Strategy Map \(2\)$/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Goal Mind Map \(2\)$/i })).toBeTruthy())
     await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).toBeTruthy())
 
     // Filtering down to 1 goal must stay on overview with Focus Bar & Clear filters visible,
     // and must not falsely classify a connected goal as unplaced when filtering hides its parent.
     fireEvent.change(screen.getByLabelText('Filter by product or area'), { target: { value: 'prod-core' } })
     expect(navigated.at(-1)).toBe('#/map?product=prod-core')
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Strategy Map \(1\)$/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Goal Mind Map \(1\)$/i })).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: 'Focal goal' })).toBeNull()
     expect(screen.queryByText(/Standalone \/ Unplaced Goals/i)).toBeNull()
 
-    // Clicking Strategy Map (1) while filtered stays on overview rather than trapping in detail view.
-    fireEvent.click(screen.getByRole('button', { name: /^Strategy Map \(1\)$/i }))
+    // Clicking Goal Mind Map (1) while filtered stays on overview rather than trapping in detail view.
+    fireEvent.click(screen.getByRole('button', { name: /^Goal Mind Map \(1\)$/i }))
     expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
 
     // Explicitly zooming into the goal hides irrelevant dropdowns, keeping Clear filters & All goals.
@@ -2089,7 +2089,7 @@ describe('MapView', () => {
 
     // Clear filters removes the query param and restores all goals.
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Strategy Map \(2\)$/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Goal Mind Map \(2\)$/i })).toBeTruthy())
     expect(navigated.at(-1)).not.toContain('product=prod-core')
   })
 
@@ -2479,7 +2479,7 @@ describe('MapView', () => {
       />,
     )
     await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
-    expect(screen.getByRole('button', { name: 'Strategy Map (0)' }).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Goal Mind Map (0)' }).disabled).toBe(false)
     expect(screen.getByText('No goals yet')).toBeTruthy()
     expect(screen.getByRole('button', { name: /\+ Add a goal here/i })).toBeTruthy()
     // No dead-end: the switcher and Search stay reachable on the empty Goals view.
@@ -2656,7 +2656,7 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
     expect(screen.getByText('No goals yet')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Goals & Work' }).className).toContain('active')
-    expect(screen.getByRole('button', { name: 'Strategy Map (0)' }).className).toContain('active')
+    expect(screen.getByRole('button', { name: 'Goal Mind Map (0)' }).className).toContain('active')
   })
 
   test('a direct #/map/goals deep link stays on the Goals empty state when structured decisions exist', async () => {
@@ -2907,13 +2907,14 @@ describe('MapView', () => {
       />,
     )
 
-    // Exactly 4 top-level Map view tabs + 3 Goals & Work sub-modes
+    // Exactly 5 top-level Map view tabs (incl. People & Roles) + 3 Goals & Work sub-modes
     await waitFor(() => expect(screen.getByText('Alice Lead')).toBeTruthy())
     const topTabs = Array.from(screen.getByRole('group', { name: 'Map view' }).querySelectorAll('button')).map((b) => b.textContent.trim())
-    expect(topTabs.length).toBe(4)
+    expect(topTabs.length).toBe(5)
     expect(topTabs[1]).toBe('Goals & Work')
+    expect(topTabs[2]).toBe('People & Roles')
     const subTabs = Array.from(screen.getByRole('group', { name: 'Goals and Work view' }).querySelectorAll('button')).map((b) => b.textContent.trim())
-    expect(subTabs).toEqual(['Strategy Map (1)', 'Cascade', 'Timeline'])
+    expect(subTabs).toEqual(['Goal Mind Map (1)', 'Cascade', 'Timeline'])
 
     // Group by Role / Owner active, lazy expand sends parent_layer=Subject
     expect(screen.getByRole('button', { name: 'Group by Role / Owner' }).getAttribute('aria-pressed')).toBe('true')

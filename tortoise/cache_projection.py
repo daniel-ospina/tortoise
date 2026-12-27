@@ -4696,16 +4696,21 @@ def _session_binding_pins(
         (org_id, graph_id),
     )
     seen_deliveries: set[tuple[Any, ...]] = set()
+    from tortoise.column_crypto import decrypt_journal_payload
+
     for row in history:
         if not isinstance(row, Mapping) or not row.get("payload"):
             continue
-        sid = (row["payload"] or {}).get("id")
+        payload = decrypt_journal_payload(
+            row["payload"], org_id=org_id, graph_id=graph_id
+        )
+        sid = (payload or {}).get("id")
         if not isinstance(sid, str) or not sid:
             continue
         seq = row.get("seq")
         delivery_key = (
             row.get("event_type"),
-            json.dumps(row.get("payload"), sort_keys=True, separators=(",", ":")),
+            json.dumps(payload, sort_keys=True, separators=(",", ":")),
             row.get("recorded_at"),
         )
         if seq is not None and int(seq) in refused_seqs:
@@ -4720,7 +4725,7 @@ def _session_binding_pins(
             # bindings are absent it must not inflate the restored watermark.
             continue
         seen_deliveries.add(delivery_key)
-        event = dict(row["payload"], type=row.get("event_type"))
+        event = dict(payload, type=row.get("event_type"))
         recorded_at = row.get("recorded_at")
         if recorded_at is not None:
             event.setdefault("ts", recorded_at.isoformat())
@@ -4828,6 +4833,7 @@ def _restore_source_history(
     cur: Any, org_id: str, graph_id: str, source_edits: dict[str, str | None],
 ) -> None:
     """Restore issued decisions and refuse unidentifiable pre-binding edits."""
+    from tortoise.column_crypto import decrypt_journal_payload
     from tortoise.source_identity import _is_source_delivery, source_edit_identity
 
     for row in _rows(
@@ -4841,7 +4847,10 @@ def _restore_source_history(
         (org_id, graph_id),
     ):
         registration = row["event_type"] in ("SourceCreated", "SourceVersioned")
-        event = dict(row["payload"], type=row["event_type"])
+        payload = decrypt_journal_payload(
+            row["payload"], org_id=org_id, graph_id=graph_id
+        )
+        event = dict(payload, type=row["event_type"])
         # SQL narrows the scan. The writer decides precedence and truthiness.
         if not _is_source_delivery(event):
             continue
