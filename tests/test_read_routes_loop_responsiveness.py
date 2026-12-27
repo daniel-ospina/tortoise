@@ -2995,8 +2995,10 @@ def test_a_read_lane_refusal_keeps_its_503_on_the_read_routes(
             # branch and refuse it before opening a PostgreSQL connection.
             monkeypatch.setattr(
                 ha, "_record_tenant_for_read", lambda org: (TEST_ORG_ID, "record-graph"))
+            submissions.clear()
             refuse_op = "get_session_detail.record_turns"
             response = await ac.get(f"/v1/sessions/{_SEEDED_SESSION}")
+            assert (refuse_op, "read") in submissions, submissions
             assert response.status_code == 503, response.text
             assert response.json()["detail"]["error_code"] == "record_unavailable"
             assert response.headers["Retry-After"] == str(
@@ -4100,14 +4102,41 @@ def test_bounded_rest_read_handlers_do_not_submit_to_the_default_executor():
                 if label in _READ_LANE_CASES}
     handlers.update({"_ingest_target_row", "_offload_graph_metadata",
                      "_apply_project_narrowing_to_org", "_graph_row_probe"})
-    bodies = {node.name: node for node in ast.parse(HOSTED_API.read_text()).body
-              if isinstance(node, ast.AsyncFunctionDef) and node.name in handlers}
-    assert bodies.keys() == handlers
+    pool_checked = handlers | {"_async_audit"}
+    module_nodes = ast.parse(HOSTED_API.read_text()).body
+    bodies = {node.name: node for node in module_nodes
+              if isinstance(node, ast.AsyncFunctionDef) and node.name in pool_checked}
+    assert bodies.keys() == pool_checked
     assert [
-        (name, call.lineno) for name, body in bodies.items()
-        for call in ast.walk(body) if isinstance(call, ast.Call)
+        (name, call.lineno) for name in handlers
+        for call in ast.walk(bodies[name]) if isinstance(call, ast.Call)
         and _callee_name(call.func) in {"to_thread", "run_in_executor"}
     ] == []
+    pool_mismatches = []
+    seen_ops = set()
+    for name in sorted(pool_checked):
+        for call in ast.walk(bodies[name]):
+            if not (isinstance(call, ast.Call)
+                    and _callee_name(call.func) == "_read_offload"):
+                continue
+            kw = {k.arg: k.value for k in call.keywords if k.arg is not None}
+            op_node = kw.get("op")
+            assert isinstance(op_node, ast.Constant) and isinstance(op_node.value, str), (
+                name, call.lineno)
+            op = op_node.value
+            seen_ops.add(op)
+            pool_node = kw.get("pool")
+            if pool_node is None:
+                actual_pool = "read"
+            else:
+                assert isinstance(pool_node, ast.Constant) and isinstance(pool_node.value, str), (
+                    name, call.lineno, op)
+                actual_pool = pool_node.value
+            expected_pool = _BULK_READ_OPERATIONS.get(op, "read")
+            if actual_pool != expected_pool:
+                pool_mismatches.append((name, call.lineno, op, actual_pool, expected_pool))
+    assert seen_ops >= set(_BULK_READ_OPERATIONS) | {"get_session_detail.record_turns"}
+    assert pool_mismatches == []
 
 
 @pytest.mark.parametrize("refuse", [False, True], ids=["occupied-default", "read-refusal"])
