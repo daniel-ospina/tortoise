@@ -853,21 +853,12 @@ def _resolve_reference(sdk, proj, token: str) -> tuple[str | None, bool]:
             if _currency(node)[0]:
                 holders.setdefault(node.id, node)
     if sdk is not None:
-        lookup_all = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
-        if callable(lookup_all):
-            try:
-                rec_hits = lookup_all(None, labels=tuple(EPISTEMIC_LABELS))
-            except Exception:  # noqa: BLE001, RUF100
-                rec_hits = {}
-            folded = value.lower()
-            for (label, node_id), props in (rec_hits or {}).items():
+        name_lookup = getattr(
+            sdk, "_lookup_epistemic_name_in_record", None)
+        if callable(name_lookup):
+            rec_hits = name_lookup(value, tuple(EPISTEMIC_LABELS))
+            for label, node_id, props in rec_hits or ():
                 if not isinstance(props, dict):
-                    continue
-                if not any(
-                    isinstance(props.get(field), str)
-                    and props.get(field).lower() == folded
-                    for field in ("name", "content", "subject")
-                ):
                     continue
                 canonical = str(
                     props.get("id")
@@ -1528,6 +1519,22 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
               source: str | None = None, members: list[str] | None = None,
               retire: list[str] | None = None,
               set_id: str | None = None) -> dict:
+    scope = getattr(sdk, "_truth_snapshot_scope", None)
+    if callable(scope):
+        with scope():
+            return _set_write_inner(
+                sdk, operation=operation, word=word, source=source,
+                members=members, retire=retire, set_id=set_id)
+    return _set_write_inner(
+        sdk, operation=operation, word=word, source=source,
+        members=members, retire=retire, set_id=set_id)
+
+
+def _set_write_inner(sdk, *, operation: str = "add", word: str | None = None,
+                    source: str | None = None,
+                    members: list[str] | None = None,
+                    retire: list[str] | None = None,
+                    set_id: str | None = None) -> dict:
     """The ``set`` verb (§6). One function, so the MCP layer can call it later.
 
     Returns ``{"ok": bool, "receipt": str}``. A refusal is a VALUE, not an

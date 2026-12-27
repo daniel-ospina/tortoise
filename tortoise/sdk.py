@@ -21569,6 +21569,71 @@ class TortoiseSDK:
             "properties": props,
         }]
 
+    def _lookup_epistemic_name_in_record(
+        self, value: str, labels: tuple[str, ...],
+    ) -> list[tuple[str, str, dict]]:
+        """Name/content/subject matches in the truth store for cold entities."""
+        if not isinstance(value, str) or not value.strip():
+            return []
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            from . import record_serve
+            from .cache_projection import NODE_TABLES
+
+            org_id, graph_id = pg_scope
+            out: list[tuple[str, str, dict]] = []
+            with self._scoped_pg_record(org_id) as (conn, cur):
+                for label in labels:
+                    table = NODE_TABLES.get(label)
+                    if not table:
+                        continue
+                    cur.execute(
+                        f"SELECT node_key FROM public.{table} t "
+                        "WHERE org_id = %s AND graph_id = %s AND ("
+                        " lower(coalesce(to_jsonb(t)->>'name', "
+                        "        to_jsonb(t)->'props'->>'name', '')) = lower(%s) "
+                        " OR lower(coalesce(to_jsonb(t)->>'content', "
+                        "        to_jsonb(t)->'props'->>'content', '')) = lower(%s) "
+                        " OR lower(coalesce(to_jsonb(t)->>'subject', "
+                        "        to_jsonb(t)->'props'->>'subject', '')) = lower(%s)"
+                        ")",
+                        (org_id, graph_id, value, value, value),
+                    )
+                    for (nkey,) in cur.fetchall() or ():
+                        if not isinstance(nkey, str) or not nkey:
+                            continue
+                        props = record_serve.read_node(
+                            conn, org_id=org_id, graph_id=graph_id,
+                            label=label, key=nkey)
+                        if isinstance(props, dict) and props:
+                            props = dict(props)
+                            props.setdefault("id", nkey)
+                            out.append((label, nkey, props))
+            return out
+        if not getattr(self, "_event_log_path", None):
+            return []
+        snapshot = self._journal_truth_snapshot()
+        folded = value.lower()
+        out = []
+        for key, label in (snapshot.get("labels") or {}).items():
+            if label not in labels:
+                continue
+            props = (snapshot.get("nodes") or {}).get(key) or {}
+            if not isinstance(props, dict):
+                continue
+            if not any(
+                isinstance(props.get(field), str)
+                and props.get(field).lower() == folded
+                for field in ("name", "content", "subject")
+            ):
+                continue
+            canonical = str(
+                props.get("id")
+                or (props.get("eventId") if label == "Event" else None)
+                or key)
+            out.append((label, canonical, dict(props)))
+        return out
+
     def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *,
                             force: bool = False) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385).
@@ -21671,10 +21736,7 @@ class TortoiseSDK:
         src_b = source_url.encode("utf-8", errors="ignore")
         from .source_identity import deterministic_source_id
         src_aliases = {source_url, deterministic_source_id(source_url)}
-        try:
-            _src_props = self._lookup_source_by_url_in_record(source_url)
-        except Exception:  # noqa: BLE001, RUF100
-            _src_props = None
+        _src_props = self._lookup_source_by_url_in_record(source_url)
         if isinstance(_src_props, dict):
             for _sk in (_src_props.get("id"), _src_props.get("url")):
                 if isinstance(_sk, str) and _sk:
@@ -21734,11 +21796,8 @@ class TortoiseSDK:
         """Cold :Event lifecycle fields from the truth store (#17511)."""
         if not isinstance(event_id, str) or not event_id:
             return None
-        try:
-            hits = self._lookup_nodes_by_label_in_record(
-                [event_id], labels=("Event",))
-        except Exception:  # noqa: BLE001, RUF100
-            return None
+        hits = self._lookup_nodes_by_label_in_record(
+            [event_id], labels=("Event",))
         for (_lbl, nid), props in (hits or {}).items():
             if not isinstance(props, dict):
                 continue
@@ -21757,11 +21816,8 @@ class TortoiseSDK:
                                         label: str | None = None) -> dict:
         """Record-backed :func:`_stored_goal_ending_view` for cold nodes (#17511)."""
         labels = (label,) if label else ("Point", "Object", "Subject")
-        try:
-            hits = self._lookup_nodes_by_label_in_record(id_val and [id_val],
-                                                         labels=labels)
-        except Exception:  # noqa: BLE001, RUF100
-            return {}
+        hits = self._lookup_nodes_by_label_in_record(
+            id_val and [id_val], labels=labels)
         rows: list[dict] = []
         for (lbl, nid), props in (hits or {}).items():
             if not isinstance(props, dict):
@@ -21803,31 +21859,28 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            try:
-                with self._scoped_pg_record(org_id) as (_conn, cur):
-                    cur.execute(
-                        "SELECT NULLIF(props->>'superseded_by', ''), "
-                        "       NULLIF(props->>'supersededBy', ''), "
-                        "       NULLIF(props->>'corrected_by', '') "
-                        "FROM public.point "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND (node_key = %s OR id = %s) LIMIT 1",
-                        (org_id, graph_id, predecessor_id, predecessor_id),
-                    )
-                    row = cur.fetchone()
-                    if row and any(row):
-                        return str(next(v for v in row if v))
-                    cur.execute(
-                        "SELECT src_key FROM public.relation "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND rel_type = 'CORRECTS' AND tgt_key = %s "
-                        "ORDER BY id LIMIT 1",
-                        (org_id, graph_id, predecessor_id),
-                    )
-                    row = cur.fetchone()
-                    return str(row[0]) if row and row[0] else None
-            except Exception:  # noqa: BLE001, RUF100
-                return None
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT NULLIF(props->>'superseded_by', ''), "
+                    "       NULLIF(props->>'supersededBy', ''), "
+                    "       NULLIF(props->>'corrected_by', '') "
+                    "FROM public.point "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND (node_key = %s OR id = %s) LIMIT 1",
+                    (org_id, graph_id, predecessor_id, predecessor_id),
+                )
+                row = cur.fetchone()
+                if row and any(row):
+                    return str(next(v for v in row if v))
+                cur.execute(
+                    "SELECT src_key FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type = 'CORRECTS' AND tgt_key = %s "
+                    "ORDER BY id LIMIT 1",
+                    (org_id, graph_id, predecessor_id),
+                )
+                row = cur.fetchone()
+                return str(row[0]) if row and row[0] else None
         if not getattr(self, "_event_log_path", None):
             return None
         import json as _json
@@ -78886,7 +78939,23 @@ class TortoiseSDK:
             # ``#3311`` Point-label precedence the ``status`` arm below applies:
             # the more generous bound preserves wording, and over-refusing it is
             # the loss this dispatch exists to stop.
-            if "Point" in _guard_labels and self._label_reachable_by(self._get_proj().g, "Point", id_val):
+            _point_alias_target = (
+                "Point" in _guard_labels
+                and self._label_reachable_by(
+                    self._get_proj().g, "Point", id_val))
+            if not _point_alias_target and "Point" in _guard_labels:
+                _rec_pt_alias = self._lookup_nodes_by_label_in_record(
+                    [id_val], labels=("Point",))
+                for (_al, _anid), _aprops in (_rec_pt_alias or {}).items():
+                    if not isinstance(_aprops, dict):
+                        continue
+                    if id_val in (
+                        _anid, _aprops.get("id"), _aprops.get("eventId"),
+                        _aprops.get("url"),
+                    ):
+                        _point_alias_target = True
+                        break
+            if _point_alias_target:
                 props["aliases"] = _normalize_point_aliases(props["aliases"])
             else:
                 props["aliases"] = _normalize_aliases(
@@ -93479,23 +93548,24 @@ class TortoiseSDK:
         )
         _cold_source_props = None
         if _has_truth:
-            _src_hit = (
-                self._lookup_nodes_in_record(
-                    [source_url], labels=("Source",)).get(source_url)
-                or ((None, self._lookup_source_by_url_in_record(source_url))
-                    if self._lookup_source_by_url_in_record(source_url)
-                    is not None else None)
-            )
-            _src_props = (
-                _src_hit[1] if isinstance(_src_hit, tuple) else _src_hit
-            )
             _src_resident = any(
                 h.get("label") == "Source"
                 for h in proj._resolve_entity(
                     source_url, by_id=True, by_eventId=True, by_url=True)
             )
-            if isinstance(_src_props, dict) and _src_props and not _src_resident:
-                _cold_source_props = _src_props
+            if not _src_resident:
+                _src_hit = (
+                    self._lookup_nodes_in_record(
+                        [source_url], labels=("Source",)).get(source_url)
+                    or ((None, self._lookup_source_by_url_in_record(source_url))
+                        if self._lookup_source_by_url_in_record(source_url)
+                        is not None else None)
+                )
+                _src_props = (
+                    _src_hit[1] if isinstance(_src_hit, tuple) else _src_hit
+                )
+                if isinstance(_src_props, dict) and _src_props:
+                    _cold_source_props = _src_props
         _created = proj.link_source_to_entity(
             source_url, entity_id, entity_label, source_kind)
         if _created and _cold_source_props is None:
@@ -93606,7 +93676,9 @@ class TortoiseSDK:
         )
         if _sprops is None:
             _sprops = self._lookup_source_by_url_in_record(source_url)
-        if isinstance(_sprops, dict) and _sprops:
+        _source_in_record = isinstance(_sprops, dict) and bool(_sprops)
+        _live_src_props: dict = {}
+        if _source_in_record:
             _sval = _sprops.get("id") or _sprops.get("url") or source_url
         else:
             _shits = [
@@ -93617,7 +93689,8 @@ class TortoiseSDK:
             if not _shits:
                 return
             _sh = _shits[0]
-            _sval = ((_sh.get("properties") or {}).get("id")
+            _live_src_props = dict(_sh.get("properties") or {})
+            _sval = (_live_src_props.get("id")
                      or _sh.get("value") or source_url)
         _thit = self._lookup_nodes_in_record(
             [entity_id], labels=(_lbl,)).get(entity_id)
@@ -93645,6 +93718,23 @@ class TortoiseSDK:
                      or _th.get("value") or entity_id)
         if not _sval or not _tval or str(_sval) == str(_tval):
             return
+        if not _source_in_record:
+            _src_created = self._emit_event(
+                "SourceCreated",
+                id=str(_sval),
+                url=source_url,
+                sourceKind=(_live_src_props.get("sourceKind")
+                            or "document"),
+                title=(_live_src_props.get("title") or source_url),
+                canonicalUrl=(_live_src_props.get("canonicalUrl")
+                              or source_url),
+                contentHash=(_live_src_props.get("contentHash") or ""),
+            )
+            if _src_created is not True:
+                from .live_write import raise_write_not_landed
+                raise_write_not_landed(
+                    str(_sval), getattr(proj, "graph_name", None), [],
+                    operation="link_source_to_entity_source")
         _ref_payload = {
             "edge_type": "references",
             "src": str(_sval),

@@ -404,10 +404,7 @@ def _recorded_readings(sdk, decision_id: str) -> dict[str, str]:
     ):
         lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
         if callable(lookup):
-            try:
-                hits = lookup(None, labels=("Event",))
-            except Exception:  # noqa: BLE001, RUF100 — record read is best-effort
-                hits = {}
+            hits = lookup(None, labels=("Event",))
             for (_lbl, rid), props in (hits or {}).items():
                 if not isinstance(props, dict):
                     continue
