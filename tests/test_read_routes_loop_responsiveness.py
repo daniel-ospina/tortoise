@@ -2878,6 +2878,7 @@ def bounded_read_surface(client, monkeypatch, force_sparse_tfidf):
     monkeypatch.setitem(ha.app.dependency_overrides, ha.get_current_user, owner)
     monkeypatch.setattr(ha, "_require_owner", authorized)
     monkeypatch.setattr(ha, "_require_owner_admin_session", authorized)
+    real_graph_row_probe = ha._graph_row_probe
     monkeypatch.setattr(ha, "_graph_row_probe", deleted_graph)
     monkeypatch.setenv("TORTOISE_BACKUP_STORAGE", "memory")
     storage = ha.MemoryStorage()
@@ -2886,6 +2887,7 @@ def bounded_read_surface(client, monkeypatch, force_sparse_tfidf):
         f"backups/{TEST_ORG_ID}/{_READ_LANE_TRASH_GRAPH}/run/manifest.json",
         b'{"backup_id":"run","node_count":1}',
     )
+    return real_graph_row_probe
 
 
 def _default_executor_width() -> int:
@@ -2927,6 +2929,23 @@ def _stall_the_default_executor(loop, width: int):
     return blockers, occupied, release
 
 
+_BULK_READ_OPERATIONS = {
+    "export_org.snapshot": "export-read",
+    "export_org.portable": "export-read",
+    "export_org.audit": "export-read",
+    "trash_graph_points.list": "artifact-read",
+    "trash_graph_points.legacy_index": "artifact-read",
+    "trash_graph_points.purge_ghosts": "artifact-read",
+    "trash_graph_points.manifest": "artifact-read",
+}
+_EXPECTED_BULK_SUBMISSIONS = {
+    "export-org": {"export_org.snapshot", "export_org.audit"},
+    "export-org-portable": {"export_org.portable", "export_org.audit"},
+    "trash-points": {op for op, pool in _BULK_READ_OPERATIONS.items()
+                     if pool == "artifact-read"},
+}
+
+
 def test_a_read_lane_refusal_keeps_its_503_on_the_read_routes(
     bounded_read_surface, monkeypatch,
 ):
@@ -2939,7 +2958,7 @@ def test_a_read_lane_refusal_keeps_its_503_on_the_read_routes(
 
     async def _call(fn, *, op, pool="auth", **kwargs):
         if pool in {"read", "artifact-read", "export-read"}:
-            submissions.add(op)
+            submissions.add((op, pool))
             if op == refuse_op:
                 raise ha.ControlPlaneOffloadError("test capacity refusal", refused=True)
         return await real_call(fn, op=op, pool=pool, **kwargs)
@@ -2959,7 +2978,10 @@ def test_a_read_lane_refusal_keeps_its_503_on_the_read_routes(
                 baseline = await ac.request(**request)
                 assert baseline.status_code == 200, (label, baseline.text)
                 assert submissions, label
-                for refuse_op in sorted(submissions):
+                expected_bulk = _EXPECTED_BULK_SUBMISSIONS.get(label, set())
+                assert {op for op, _ in submissions if op in _BULK_READ_OPERATIONS} == expected_bulk
+                for refuse_op, pool in sorted(submissions):
+                    assert pool == _BULK_READ_OPERATIONS.get(refuse_op, "read"), (refuse_op, pool)
                     response = await ac.request(**request)
                     assert response.status_code == 503, (
                         label, refuse_op, response.status_code, response.text)
@@ -3001,6 +3023,95 @@ def _occupy_workers(pool):
         for blocker in blockers:
             blocker.result(timeout=5)
         assert pool.drain(timeout=5)
+
+
+@pytest.mark.parametrize(("label", "op"), [
+    ("export-org", "export_org.snapshot"),
+    ("export-org-portable", "export_org.portable"),
+    ("trash-points", "trash_graph_points.list"),
+])
+def test_bulk_pool_refusal_keeps_interactive_reads_available(
+    bounded_read_surface, monkeypatch, label, op,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+
+    expected_pool = _BULK_READ_OPERATIONS[op]
+    calls = []
+    ran = threading.Event()
+    real_call = ha.run_control_plane_call
+
+    async def record(fn, *, op: str, pool="auth", **kwargs):
+        if op in _EXPECTED_BULK_SUBMISSIONS[label]:
+            calls.append((op, pool))
+            original = fn
+
+            def fn():
+                ran.set()
+                return original()
+        return await real_call(fn, op=op, pool=pool, **kwargs)
+
+    monkeypatch.setattr(ha, "run_control_plane_call", record)
+    request = next(make() for name, _, make in _BOUNDED_READ_CASES if name == label)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                     base_url="http://test") as ac:
+            response = await asyncio.wait_for(ac.request(**request), timeout=5)
+            assert calls == [(op, expected_pool)]
+            assert response.status_code == 503, response.text
+            assert response.headers["Retry-After"] == str(
+                ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+            interactive = await asyncio.wait_for(ac.get("/v1/points"), timeout=5)
+            assert interactive.status_code == 200, interactive.text
+
+    with _occupy_workers(monitoring.control_plane_worker(expected_pool)):
+        asyncio.run(exercise())
+    assert not ran.is_set()
+
+
+def test_supabase_trash_inspection_does_not_open_a_registry_sdk(
+    bounded_read_surface, monkeypatch,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+    from tortoise import supabase_control as sb
+
+    queried = threading.Event()
+
+    def query(table, *, select, filters):
+        assert table == "graphs"
+        assert ("id", "eq", _READ_LANE_TRASH_GRAPH) in filters
+        assert ("org_id", "eq", TEST_ORG_ID) in filters
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        queried.set()
+        return [{"name": "Trashed graph", "status": "deleted"}]
+
+    def unexpected_sdk(*args, **kwargs):
+        pytest.fail("Supabase trash inspection opened a registry SDK")
+
+    async def org_node(org_id):
+        return {"id": org_id}
+
+    monkeypatch.setattr(ha, "_graph_row_probe", bounded_read_surface)
+    monkeypatch.setattr(ha, "_org_node", org_node)
+    monkeypatch.setattr(ha, "_make_sdk", unexpected_sdk)
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sb, "get_control_plane", lambda: SimpleNamespace(query=query))
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ha.app),
+                                     base_url="http://test") as ac:
+            response = await asyncio.wait_for(ac.get(
+                f"/v1/graphs/trash/{_READ_LANE_TRASH_GRAPH}/points",
+                params={"org_id": TEST_ORG_ID}), timeout=5)
+        assert response.status_code == 200, response.text
+        assert response.json()["latest_backup"]["backup_id"] == "run"
+
+    with _occupy_workers(monitoring.control_plane_worker("graph")):
+        asyncio.run(exercise())
+    assert queried.is_set()
 
 
 @pytest.mark.parametrize(("url", "op"), [

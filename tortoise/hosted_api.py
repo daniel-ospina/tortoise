@@ -44648,7 +44648,6 @@ async def _graph_row_probe(org_id: str, graph_id: str) -> dict | None:
     """Fetch ONE graph row (any status) across the mode branch — the
     trash-restore decision probe. Returns {kind, status, name, namespace,
     deleted_at, purged_at} or None (unknown graph)."""
-    sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -44673,6 +44672,7 @@ async def _graph_row_probe(org_id: str, graph_id: str) -> dict | None:
                     "namespace": r.get("namespace"),
                     "deleted_at": r.get("deleted_at"),
                     "purged_at": r.get("purged_at")}
+        sdk = _make_sdk(namespace="registry")
         rows = sdk._get_registry().query(
             "MATCH (g:Graph {id:$gid, org_id:$tid}) "
             "RETURN g.kind, coalesce(g.status, 'active'), g.name, g.namespace, "

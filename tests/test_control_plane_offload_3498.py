@@ -1330,6 +1330,9 @@ _BEST_EFFORT_OPS = frozenset({
     # in being a best-effort READ rather than a never-raise helper, which is why
     # this set is named for the flag and not for the helper (#8839).
     "oauth_clients_count",
+    # An unavailable adoption signal or anonymous-team flag hides the affordance.
+    "adoption_signal",
+    "org_is_anon",
 })
 
 
