@@ -1793,3 +1793,20 @@ def test_ambiguous_alias_hold_merge_resolves_future_ingest(rest_env):
     )
     assert res["held"] == []
     assert res["records"][0]["resolves_to"] == alpha
+
+
+def test_folded_ambiguous_hold_merge_preference_resolves_future_ingest():
+    res = v2.resolve_entities(
+        [{"name": "the plan-doc", "kind": "core:plan"}],
+        {"entities": [
+            {"id": "a-folded", "name": "Plan Doc", "kind": "core:plan"},
+            {"id": "b-folded", "name": "plan_doc", "kind": "core:plan"},
+        ]},
+        model=None,
+        facts={
+            "a-folded": {"accepted_mention_kinds": ["plan doc|plan"]},
+            "b-folded": {"accepted_mention_kinds": []},
+        },
+    )
+    assert res["held"] == []
+    assert res["records"][0]["resolves_to"] == "a-folded"
