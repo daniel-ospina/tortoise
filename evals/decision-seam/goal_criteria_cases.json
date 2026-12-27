@@ -1,0 +1,83 @@
+{
+  "narrative": "Graph-first criteria discovery for tortoise-decide (#16784): active Goal Cascades and linked organizational criteria surface automatically, abstain cleanly on unrelated decisions, and honour an explicit soft opt-out for hypothetical scenarios.",
+  "seeds": {
+    "seeded_org": {
+      "entities": [
+        {"key": "parent_goal", "kind": "core:goal", "name": "Zero-downtime releases"},
+        {"key": "child_goal", "kind": "core:goal", "name": "Scale enterprise reliability"},
+        {"key": "unrelated_goal", "kind": "core:goal", "name": "Office plant watering roster"},
+        {"key": "rule", "kind": "core:rule", "name": "No downtime during rollout"},
+        {"key": "standard", "kind": "core:standard", "name": "Canary release standard"},
+        {"key": "strategy", "kind": "core:strategy", "name": "Canary rollout strategy for releases"},
+        {"key": "indicator", "kind": "core:indicator", "name": "Deployment failure rate"},
+        {"key": "priority", "kind": "core:priority", "name": "Release reliability priority"}
+      ],
+      "links": [
+        {"from": "parent_goal", "relation": "hasPart", "to": "child_goal"},
+        {"from": "child_goal", "relation": "measuredBy", "to": "indicator"},
+        {"from": "strategy", "relation": "addresses", "to": "child_goal"},
+        {"from": "rule", "relation": "addresses", "to": "child_goal"},
+        {"from": "standard", "relation": "addresses", "to": "child_goal"},
+        {"from": "priority", "relation": "addresses", "to": "child_goal"}
+      ]
+    },
+    "unrelated_org": {
+      "entities": [
+        {"key": "goal_a", "kind": "core:goal", "name": "Zero-downtime releases"},
+        {"key": "goal_b", "kind": "core:goal", "name": "Scale enterprise reliability"}
+      ],
+      "links": [
+        {"from": "goal_a", "relation": "hasPart", "to": "goal_b"}
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "goal_cascade_surface_and_wire",
+      "seed": "seeded_org",
+      "decision": {
+        "title": "Choose rollout strategy for zero-downtime releases",
+        "context": "release reliability rollout strategy"
+      },
+      "include_org_criteria": true,
+      "expect": {
+        "abstained": false,
+        "opted_out": false,
+        "must_include_goals": ["parent_goal", "child_goal"],
+        "must_exclude_goals": ["unrelated_goal"],
+        "require_ancestry_for": ["child_goal"],
+        "require_linked_buckets": ["indicators", "rules", "standards", "strategies", "priorities"]
+      }
+    },
+    {
+      "id": "negative_control_abstains",
+      "seed": "unrelated_org",
+      "decision": {
+        "title": "Pick lunch catering vendor for quarterly offsite",
+        "context": "catering menu and dietary options"
+      },
+      "include_org_criteria": true,
+      "expect": {
+        "abstained": true,
+        "opted_out": false,
+        "must_include_goals": [],
+        "must_exclude_goals": ["goal_a", "goal_b"]
+      }
+    },
+    {
+      "id": "opt_out_bypasses_org_criteria",
+      "seed": "seeded_org",
+      "decision": {
+        "title": "Choose rollout strategy for a hypothetical zero-downtime future",
+        "context": "hypothetical release reliability scenario"
+      },
+      "include_org_criteria": false,
+      "expect": {
+        "abstained": false,
+        "opted_out": true,
+        "must_include_goals": [],
+        "must_exclude_goals": ["parent_goal", "child_goal", "unrelated_goal"]
+      }
+    }
+  ]
+}

@@ -7,7 +7,7 @@ status: live
 tags: [tortoise, graph, decision, epistemology, ep-confidence]
 summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → read-only EP scenario ranking via tortoise_rank_options. Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
 created: 2026-08-23
-updated: 2026-12-22
+updated: 2026-12-27
 allowed-tools: read write bash grep
 ---
 
@@ -80,6 +80,48 @@ Follow these stages in order (the **Execution** section below breaks the operati
    (`tortoise/onboarding/SKILL.md` → "First-run context discovery") and is run
    there, once — never on every decide call.
 
+   ### Graph-First Criteria Discovery (#16784 — before inventing criteria)
+
+   **Before inventing fresh criteria, discover the active Goal Cascades and
+   organizational criteria already in the graph.** Do not build the criteria
+   list in isolation: run this discovery step first, then add only the
+   decision-specific criteria the graph does not already hold.
+
+   1. **Search the active graph** with existing tools (0 new MCP tools):
+      - `tortoise_search_knowledge(query=<decision title + context>,
+        entity_type="object")` — find candidate `core:goal` Objects and linked
+        rules/standards/strategies/indicators whose text matches the decision.
+      - `tortoise_graph_overview(section="structure")` or
+        `tortoise_search_knowledge(...)` filtered to goal kinds when you need the
+        active Goal population.
+      - `tortoise_get_entity(id=<goal_id>)` — for a Goal entity this returns the
+        Goal Cascade projection (root, descendants, indicators/targets, parent
+        context), so you can see applicable cascades and their ancestry.
+      - `tortoise_choices(...)` — inspect/group existing alternative or member
+        sets (e.g. competing priorities/menus) rather than minting a parallel set.
+   2. **Surface applicable Goal Cascades as criteria (D4 Option A, #16673):**
+      reuse the existing Goal/Rule/Standard/Strategy entity **by id** — never
+      mint a duplicate shadow `statement` Point. Attach applicable entities to
+      the **options** with `tortoise_link_entities(relation="IMPL" |
+      "NAND", from_id=<goal_or_rule_id>, target_ids=[<option_id>],
+      operator=True, semantics="supports" | "refutes")`.
+      Prefer `direction="->"` for a shared Goal/org criterion (it avoids
+      bidirectional echo corrupting the shared node across decisions — see
+      `tortoise-decide` / `#16673`). Add decision-specific criteria only for
+      gaps the graph does not already cover.
+   3. **Abstain cleanly — never attach irrelevant goals.** If no active Goal
+      Cascade, rule, standard, or strategy matches the decision's title/context,
+      record `discovered: []` and continue with decision-specific criteria.
+      Do not wire a Goal just because it exists; a negative control must attach
+      **zero** irrelevant goals.
+   4. **Soft opt-out for hypothetical scenarios.** When intentionally mapping a
+      hypothetical scenario, opt out explicitly and disclose it: pass
+      `include_org_criteria=False` (or `--no-org-criteria` on
+      `graph-scripts/decide.py` / `tortoise decide`), or state in the decision
+      record that org criteria discovery was bypassed. The output must say
+      org Goal Cascades were **not** consulted; no full scenario-mapping
+      machinery is added.
+
    **When the user hands you a NEW document or note** (a memo, a README, a
    strategy doc, a research dump) that is not in the graph yet, ingest it with
    `tortoise_ingest_knowledge(text=..., title=..., source_url=...,
@@ -92,7 +134,7 @@ Follow these stages in order (the **Execution** section below breaks the operati
    document by section. Then wire what landed to the options (steps 4-5); the
    extracted Points are ordinary claims and take the same `IMPL`/`NAND` edges as
    any other finding.
-3. **Check with the user** (for human-requested decisions; for autonomous or deep technical trade-offs, pause only when crossing multiple org priorities or when Tortoise has low coverage — see **Mode Selection** below): list the criteria (for value) + the options (for
+3. **Check with the user** (for human-requested decisions; for autonomous or deep technical trade-offs, pause only when crossing multiple org priorities or when Tortoise has low coverage — see **Mode Selection** below): list the criteria (for value, including the discovered Goal Cascade criteria) + the options (for
    completeness) — confirm before wiring edges.
 4. **Connect criteria → options.** For each criterion that supports or undermines
    an option, create an operator edge via `tortoise_link_entities(..., operator=True)`:
@@ -162,9 +204,12 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
 3. **Record the decision menu** — link each candidate option to the decision
    Event with `tortoise_link_entities(relation="consideredIn", from_id=<option_id>, to_id=<decision_id>)`
    (or group alternatives with `tortoise_choices`).
-4. **Create criteria and findings as `statement` Points** —
+4. **Create decision-specific criteria and findings as `statement` Points** —
    `tortoise_create_entity(type="point", name=<claim_text>, props={"pointKind": "statement", "credibility": "high|medium|low"})`,
-   deduped by content so a re-run converges.
+   deduped by content so a re-run converges. ⛔ **Do this only for gaps after
+   Graph-First Criteria Discovery (step 2 above):** an applicable existing Goal,
+   Rule, Standard, or Strategy is reused by id and wired directly (no shadow
+   `statement` Point).
    ⚠️ **A `statement` gets NO system default — pass `credibility`.** Omitting
    `credibility` leaves an unsourced claim with no baseline, which EP refuses
    fail-closed. When you have an external or session `:Source`, register it
@@ -259,6 +304,16 @@ modulations. A criterion that is
 with the full decision definition. Same input shape as the tool-based flow — an
 option is a description (minted as a `draft` entity) or `{"id": "<existing>"}`,
 and `--decision` carries the outcome. Hosted tenants use the MCP tools above.
+
+Both `graph-scripts/decide.py` and `tortoise decide` run **Graph-First Criteria
+Discovery** automatically through `tortoise/decide_wiring.py`
+(`discover_goal_criteria` + `wire_goal_criteria`): active Goal Cascades matching
+the decision's context/title are surfaced, added as entity criteria (no shadow
+Points), and wired to the options with idempotent `IMPL` operators
+(`direction="->"`). Re-running is idempotent (`#6671`/`#9631`). A graph with no
+matching goals abstains cleanly. For a hypothetical scenario, opt out with
+`--no-org-criteria` (CLI) or `"include_org_criteria": false` in the input file
+— the run then prints the explicit disclosure that org criteria were skipped.
 
 ## Anti-patterns (the corruption classes)
 

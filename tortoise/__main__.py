@@ -20950,7 +20950,7 @@ def _cmd_decide(args) -> int:
             data["edges"] = _json.loads(args.edges)
 
     options = data.get("options", {})
-    criteria = data.get("criteria", {})
+    criteria = dict(data.get("criteria") or {})
     findings = data.get("findings", {})
     edges = data.get("edges", [])
     truth_edges = data.get("truth_edges", [])
@@ -20986,6 +20986,49 @@ def _cmd_decide(args) -> int:
         # #9631 is why it is not a copy: this door kept its own per-run edge
         # cache long after the script was fixed, and a second copy of THIS would
         # drift the same way.
+        # #16784 — Graph-First Criteria Discovery (read-only; abstains cleanly;
+        # explicit soft opt-out for hypothetical scenarios).
+        from tortoise.decide_wiring import (
+            discover_goal_criteria,
+            wire_goal_criteria,
+        )
+        include_org_criteria = (
+            data.get("include_org_criteria", True) is not False
+            and not getattr(args, "no_org_criteria", False)
+        )
+        discovery = discover_goal_criteria(
+            sdk,
+            str(data.get("title") or data.get("context")
+                or getattr(args, "context", None) or ""),
+            context=str(data.get("context") or getattr(args, "context", None) or ""),
+            include_org_criteria=include_org_criteria,
+            graph=data.get("graph") or getattr(args, "graph", None),
+        )
+        discovered_goal_ids = [
+            str(c.get("id")) for c in discovery.get("candidates") or []
+            if isinstance(c, dict) and c.get("id")
+        ]
+        if discovery.get("opted_out"):
+            print(f"  ⚖ org criteria: {discovery.get('disclosure')}")
+        elif discovery.get("candidates"):
+            existing_criterion_ids = {
+                str(spec.get("id"))
+                for spec in criteria.values()
+                if isinstance(spec, dict) and spec.get("id")
+            }
+            for cand in discovery["candidates"]:
+                gid = str(cand["id"])
+                print(f"  ✓ org criterion {gid} ({cand.get('title') or gid}) — "
+                      f"{cand.get('rationale') or 'matched active Goal Cascade'}")
+                if gid not in existing_criterion_ids:
+                    key = f"goal:{gid}"
+                    while key in criteria:
+                        key += "_"
+                    criteria[key] = {"id": gid}
+                    existing_criterion_ids.add(gid)
+        elif discovery.get("abstained"):
+            print("  • org criteria: no active Goal Cascade matched (abstained)")
+
         from tortoise.decide_wiring import create_decision_nodes
         all_points, option_ids, _option_status = create_decision_nodes(
             sdk, options, criteria, findings, report=print)
@@ -21054,6 +21097,18 @@ def _cmd_decide(args) -> int:
 
         def _suffix(op_id: str, reused: bool) -> str:
             return f" (reused {op_id})" if reused else ""
+
+        # ── Discovered Goal Cascades attach as criteria (idempotent, #6671) ──
+        if discovered_goal_ids and option_ids:
+            def _record_goal_op(row: dict) -> None:
+                op_id = row.get("operator_id")
+                if op_id and op_id not in all_operator_ids:
+                    all_operator_ids.append(op_id)
+            wire_goal_criteria(
+                sdk, proj, discovered_goal_ids, list(option_ids.values()),
+                direction="->", cache=created_ops, report=print,
+                on_operator=_record_goal_op,
+            )
 
         # ── Create regular edges (IMPL/NAND) ──
         for edge in edges:
@@ -22929,6 +22984,10 @@ def main(argv: list[str] | None = None) -> int:
                          "Use the --direction=VALUE form for the arrow tokens.")
     dc.add_argument("--context-free", action="store_true",
                     help="Deprecated no-op — context-free (explicit factors) is the only mode since #49 Phase 2",)
+    dc.add_argument("--context", help="Decision title/context used for Graph-First Goal Cascade criteria discovery (#16784)")
+    dc.add_argument("--no-org-criteria", action="store_true",
+                    help="Soft opt-out (#16784): skip Graph-First discovery of active Goal Cascades/priorities/rules/standards/strategies for a hypothetical decision, with explicit disclosure")
+    dc.add_argument("--graph", help="Optional graph-name override for Goal Cascade criteria discovery")
     dc.add_argument("--db", help=(
         f"DB target override — URI ({uri_schemes_hint}) or absolute path "
         "(default: TORTOISE_DB_URI, else legacy FALKORDB_*, else embedded path)"))

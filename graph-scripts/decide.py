@@ -102,8 +102,15 @@ def _load_input(args) -> dict:
                 print("Error: PyYAML is required for YAML input. Run: pip install PyYAML",
                       file=sys.stderr)
                 sys.exit(1)
-            return yaml.safe_load(raw)
-        return json.loads(raw)
+            loaded = yaml.safe_load(raw)
+        else:
+            loaded = json.loads(raw)
+        if isinstance(loaded, dict):
+            if getattr(args, "no_org_criteria", False):
+                loaded["include_org_criteria"] = False
+            if getattr(args, "graph", None):
+                loaded["graph"] = args.graph
+        return loaded
 
     # Inline mode: read from CLI arguments
     options = json.loads(args.options) if args.options else {}
@@ -123,6 +130,8 @@ def _load_input(args) -> dict:
         "edges": edges,
         "truth_edges": truth_edges,
         "relevance_edges": relevance_edges,
+        **({"include_org_criteria": False} if getattr(args, "no_org_criteria", False) else {}),
+        **({"graph": args.graph} if getattr(args, "graph", None) else {}),
     }
 
 
@@ -146,10 +155,12 @@ if _REPO_ROOT not in sys.path:
 from tortoise.decide_wiring import (  # noqa: E402
     create_decision_nodes,
     damped_factor_ids,
+    discover_goal_criteria,
     participation_roles,
     resolve_or_create_operator,
     select_damp_targets,
     select_decision_option,
+    wire_goal_criteria,
 )
 
 
@@ -219,12 +230,48 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     """
     ctx = data.get("context", "decide")
     options = data.get("options", {})
-    criteria = data.get("criteria", {})
+    criteria = dict(data.get("criteria") or {})
     findings = data.get("findings", {})
     edges = data.get("edges", [])
     truth_edges = data.get("truth_edges", [])
     relevance_edges = data.get("relevance_edges", [])
     proj = sdk._get_proj()
+
+    # #16784 — Graph-First Criteria Discovery runs before fresh criteria are
+    # invented. Read-only; cleanly abstains when no active Goal Cascade matches,
+    # and honours the explicit soft opt-out for hypothetical scenarios.
+    include_org_criteria = data.get("include_org_criteria", True) is not False
+    discovery = discover_goal_criteria(
+        sdk,
+        str(data.get("title") or ctx or ""),
+        context=str(data.get("decision_context") or ctx or ""),
+        include_org_criteria=include_org_criteria,
+        graph=data.get("graph"),
+    )
+    discovered_goal_ids = [
+        str(c.get("id")) for c in discovery.get("candidates") or []
+        if isinstance(c, dict) and c.get("id")
+    ]
+    if discovery.get("opted_out"):
+        print(f"  ⚖ org criteria: {discovery.get('disclosure')}")
+    elif discovery.get("candidates"):
+        existing_criterion_ids = {
+            str(spec.get("id"))
+            for spec in criteria.values()
+            if isinstance(spec, dict) and spec.get("id")
+        }
+        for cand in discovery["candidates"]:
+            gid = str(cand["id"])
+            print(f"  ✓ org criterion {gid} ({cand.get('title') or gid}) — "
+                  f"{cand.get('rationale') or 'matched active Goal Cascade'}")
+            if gid not in existing_criterion_ids:
+                key = f"goal:{gid}"
+                while key in criteria:
+                    key += "_"
+                criteria[key] = {"id": gid}
+                existing_criterion_ids.add(gid)
+    elif discovery.get("abstained"):
+        print("  • org criteria: no active Goal Cascade matched (abstained)")
 
     def _entity_exists(eid: str) -> bool:
         try:
@@ -409,6 +456,40 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         if note:
             print(f"  ⚠ {src_key} --{op_type}--> {tgt_key}: {note}")
         return op_id
+
+    # ── Discovered Goal Cascades attach as criteria (idempotent, #6671) ──
+    if discovered_goal_ids:
+        if selected_tokens:
+            option_id_values = set(option_ids.values())
+            auto_targets: list[str] = []
+            for token in selected_tokens:
+                if token in option_ids:
+                    auto_targets.append(option_ids[token])
+                elif token in declared_option_id_by_key:
+                    auto_targets.append(declared_option_id_by_key[token])
+                elif token in option_id_values:
+                    auto_targets.append(token)
+            if not auto_targets:
+                auto_targets = list(option_ids.values())
+        else:
+            auto_targets = list(option_ids.values())
+        def _record_goal_op(row: dict) -> None:
+            op_id = row.get("operator_id")
+            if op_id and op_id not in all_operator_ids:
+                all_operator_ids.append(op_id)
+            operator_rows.append({
+                "source": row.get("goal_id"),
+                "op_type": "IMPL",
+                "target": row.get("option_id"),
+                "label": None,
+                "id": op_id,
+                "reused": bool(row.get("reused")),
+            })
+        wire_goal_criteria(
+            sdk, proj, discovered_goal_ids, auto_targets,
+            direction="->", cache=created_ops, report=print,
+            on_operator=_record_goal_op,
+        )
 
     # ── Regular edges (IMPL/NAND from criteria/findings → options) ──
     for edge in edges:
@@ -678,7 +759,8 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
 
     # ── Compute confidence per option ──
     result: dict = {"context": ctx, "operators": operator_rows,
-                    "confidences": {}, "iterations": 0, "converged": None}
+                    "confidences": {}, "iterations": 0, "converged": None,
+                    "criteria_discovery": discovery}
 
     def _option_confidences(ep: dict) -> dict[str, float]:
         # Ranking reads the OPTION ENTITIES (#15147 S5). EP propagates across
@@ -841,6 +923,12 @@ def main():
                    help="Override TORTOISE_DB_URI (docker:// URI)")
     p.add_argument("--context-free", action="store_true",
                    help="Compute confidence via explicit operator factors instead of context isolation")
+    p.add_argument("--no-org-criteria", action="store_true",
+                   help="Soft opt-out (#16784): skip Graph-First discovery of active "
+                        "Goal Cascades/priorities/rules/standards/strategies for a "
+                        "hypothetical decision, with explicit disclosure")
+    p.add_argument("--graph", type=str, default=None,
+                   help="Optional graph-name override for Goal Cascade discovery")
 
     args = p.parse_args()
 
