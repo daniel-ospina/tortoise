@@ -27788,7 +27788,14 @@ class TortoiseSDK:
             # FAIL-OPEN onto the wider vocabulary — not the fail-closed
             # direction taken here.)
             try:
-                gate = _installed_namespaces_for_gate(self)
+                if hasattr(self, "_proj"):
+                    from tortoise.pack_manifest_store import tenant_view
+                    _view = tenant_view(self)
+                    gate = _view["installed_namespaces"]
+                    _tenant_brief = _view["brief"]
+                else:
+                    gate = None
+                    _tenant_brief = None
             except Exception as e:  # noqa: BLE001, RUF100 — an outage must
                 # never raise out of a public method, and must never widen
                 # the gate to the catalog union (see above).
@@ -27796,7 +27803,9 @@ class TortoiseSDK:
                     f"Layer-1 gate resolution failed: {type(e).__name__}: {e}")
             else:
                 l1, _model = validate_payload_dict(
-                    payload, vocab=compile_vocab(installed_namespaces=gate))
+                    payload, vocab=compile_vocab(
+                        installed_namespaces=gate,
+                        tenant_brief=_tenant_brief))
                 if not l1.ok:
                     for field, reasons in l1.errors.items():
                         for r in reasons:
@@ -94329,13 +94338,13 @@ def _summary_to_payload(summary: dict, session_id: str,
     if stream and (stream.get("points") or stream.get("events")):
         return _stream_to_payload(summary, session_id, stream,
                                   object_kind_canon=object_kind_canon)
-    if object_kind_canon is None:
-        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
-        object_kind_canon = _object_kind_canonical(build_master_list())
     """Map the summary stream to the derived-commit payload (#1013 shape):
     decisions -> events[] (eventKind decision, about_entities = options);
     logic -> points[] (pointKind statement) + IMPL/NAND between logic points;
     state -> entities[]; issues -> events[] (occurrence)."""
+    if object_kind_canon is None:
+        from tortoise.extractor_v2 import _object_kind_canonical, build_master_list
+        object_kind_canon = _object_kind_canonical(build_master_list())
     from tortoise.ids import content_hash
 
     events = []
@@ -94399,7 +94408,8 @@ def _summary_to_payload(summary: dict, session_id: str,
         # DECLARED family fallback (`core:other`), which
         # `kind_fallbacks.writable_kind` drops at the door — the fold then
         # supplies `other` ON CREATE and touches nothing ON MATCH.
-        _ekind = st.get("objectKind") or "core:other"
+        _raw_kind = st.get("objectKind")
+        _ekind = _raw_kind if isinstance(_raw_kind, str) and _raw_kind else "core:other"
         _ekind = object_kind_canon.resolve(_ekind) or "core:other"
         key = (name, _ekind)
         if not name or key in seen:

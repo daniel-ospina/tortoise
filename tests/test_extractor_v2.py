@@ -4629,10 +4629,14 @@ class TestClassifyStage:
         """#5202 alignment: the extractor's declared spellings and the
         Layer-1 object-kind vocabulary are compiled from the same sources, so
         the producer can never emit a kind the door refuses (a narrower door
-        would 422 our own captures) — on the ungated union AND on graph-gated
-        vocabularies."""
+        would 422 our own captures) — on the ungated union, on graph-gated
+        vocabularies, and with a tenant-manifest overlay."""
         from tortoise.commit_schema import compile_vocab
         from tortoise.value_extractor import compile_value_brief
+        tenant_hr = (
+            "namespace: tenant-hr\nname: Tenant HR\nversion: 0.1.0\n"
+            "tier: free\nontology:\n  extends: core\n"
+            "  objectKinds:\n  - jobOpening\n")
         gates = (None, frozenset({"dev"}), frozenset({"finance"}))
         for gate in gates:
             if gate is None:
@@ -4646,6 +4650,19 @@ class TestClassifyStage:
                 v2._object_kind_canonical(master).exact.values())
             assert declared <= set(vocab.object_kinds), \
                 sorted(declared - set(vocab.object_kinds))[:10]
+        tenant_gate = frozenset({"tenant-hr"})
+        tenant_brief = compile_value_brief(
+            tenant_manifests={"tenant-hr": tenant_hr},
+            installed_namespaces=tenant_gate)
+        tenant_master = v2._build_master_from_brief(
+            tenant_brief, installed_namespaces=tenant_gate)
+        tenant_vocab = compile_vocab(
+            installed_namespaces=tenant_gate, tenant_brief=tenant_brief)
+        tenant_declared = set(
+            v2._object_kind_canonical(tenant_master).exact.values())
+        assert "tenant-hr:jobOpening" in tenant_declared
+        assert tenant_declared <= set(tenant_vocab.object_kinds), \
+            sorted(tenant_declared - set(tenant_vocab.object_kinds))[:10]
 
     def test_point_item_never_assigned_pack_point_kind(self, monkeypatch):
         """FIX A: a point item is never assigned a pack point kind — the

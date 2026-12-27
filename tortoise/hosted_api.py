@@ -37112,7 +37112,6 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         plan_commit,
         validate_payload_dict,
     )
-    from tortoise.pack_state import graph_installed_namespaces
 
     # [1] Layer-1 (400 class = missing required fields; 422 class = shape +
     # semantic violations with field reasons). The derived payload has NO
@@ -37157,8 +37156,11 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         with the SAME set Layer-1 used — a second ``graph_installed_namespaces``
         call would be a second whole-graph scan AND a second answer.
         """
-        installed = graph_installed_namespaces(sdk)
-        return installed, compile_vocab(installed_namespaces=installed)
+        from tortoise.pack_manifest_store import tenant_view
+        view = tenant_view(sdk)
+        installed = view["installed_namespaces"]
+        return installed, compile_vocab(
+            installed_namespaces=installed, tenant_brief=view["brief"])
 
     _gate_ns, _gate_vocab = await _graph_offload(
         _resolve_gate, op="commit_gate_vocab")

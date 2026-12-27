@@ -98,11 +98,12 @@ class TestSummaryToPayload:
         as an off-vocabulary spelling."""
         s = {"session": {"summary": "S"},
              "state": [{"name": "a", "objectKind": "core:workitem"},
-                       {"name": "b", "objectKind": "acme:team"}],
+                       {"name": "b", "objectKind": "acme:team"},
+                       {"name": "c", "objectKind": 123}],
              "decisions": [], "logic": [], "issues": []}
         p = _summary_to_payload(s, "s1")
         assert {e["name"]: e["kind"] for e in p["entities"]} == {
-            "a": "core:WorkItem", "b": "core:other"}
+            "a": "core:WorkItem", "b": "core:other", "c": "core:other"}
         stream = {"entities": [
             {"name": "c", "kind": "core:workitem"},
             {"name": "d", "kind": "acme:team"}]}

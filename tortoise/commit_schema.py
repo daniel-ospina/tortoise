@@ -39,7 +39,7 @@ import logging
 import math
 import re
 import threading
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -175,7 +175,8 @@ class Vocab:
 
 
 def compile_vocab(packs_dir: Path | str | None = None,
-                  installed_namespaces: Collection[str] | None = None) -> Vocab:
+                  installed_namespaces: Collection[str] | None = None, *,
+                  tenant_brief: Mapping[str, object] | None = None) -> Vocab:
     """Compile the closed vocab from PackRegistry at RUNTIME.
 
     Point kinds = core §5 point kinds (incl. ``humanApproval`` + ``event``)
@@ -199,6 +200,11 @@ def compile_vocab(packs_dir: Path | str | None = None,
     output of the same resolver (``pack_state.graph_installed_namespaces``),
     so the set the extractor is *offered* and the set it may *write* are
     derived from one decision.
+
+    ``tenant_brief`` is the optional already-compiled tenant value brief
+    (``pack_manifest_store.tenant_view()``'s ``brief``), whose declared kinds
+    join the ``entities[].kind`` vocabulary; the tenant's keys are part of
+    the memo key.
 
     ``get_vocab``/``refresh_vocab`` still compile the union (a process-global
     default), but the PRODUCTION callers now pass a graph-scoped vocab
@@ -270,22 +276,29 @@ def compile_vocab(packs_dir: Path | str | None = None,
     ``refresh_vocab`` (packs installed/updated at runtime).
     """
     if packs_dir is None:
-        key = (None if installed_namespaces is None
-               else frozenset(installed_namespaces))
+        gate_key = (None if installed_namespaces is None
+                    else frozenset(installed_namespaces))
+        tenant_key = (None if tenant_brief is None
+                      else frozenset(str(k) for k in tenant_brief))
+        key = (gate_key, tenant_key)
         cached = _vocab_gate_cache.get(key)
         if cached is not None:
             return cached
-        vocab = _compile_vocab_uncached(None, installed_namespaces)
+        vocab = _compile_vocab_uncached(None, installed_namespaces,
+                                        tenant_brief=tenant_brief)
         # Atomic evict-and-insert under the memo's own lock (#5339 review):
         # the first-cut `len`/`next(iter)`/`pop` was a check-then-act that a
         # concurrent capture worker could lose, raising KeyError out of the
         # write gate. `put_if_absent` also refreshes recency (LRU).
         return _vocab_gate_cache.put_if_absent(key, vocab)
-    return _compile_vocab_uncached(packs_dir, installed_namespaces)
+    return _compile_vocab_uncached(packs_dir, installed_namespaces,
+                                   tenant_brief=tenant_brief)
 
 
 def _compile_vocab_uncached(packs_dir: Path | str | None,
-                            installed_namespaces: Collection[str] | None) -> Vocab:
+                            installed_namespaces: Collection[str] | None,
+                            *, tenant_brief: Mapping[str, object] | None = None
+                            ) -> Vocab:
     """The raw compile — see ``compile_vocab`` for the contract."""
     if packs_dir is None:
         from tortoise.pack_registry import default_packs_dir
@@ -320,6 +333,17 @@ def _compile_vocab_uncached(packs_dir: Path | str | None,
         for k in declared:
             pack_objects.add(k)
             pack_objects.add(f"{ns}:{k}")
+    if tenant_brief is not None:
+        from .value_extractor import RESERVED_BRIEF_KEYS
+        for key in tenant_brief:
+            if key in RESERVED_BRIEF_KEYS:
+                continue
+            ns, _, kind = str(key).rpartition(":")
+            if _gate is not None and ns and ns != "core" and ns not in _gate:
+                continue
+            pack_objects.add(str(key))
+            if kind:
+                pack_objects.add(kind)
     # `dev:risk` is a RETIRED pack spelling kept as a read alias; admit it only
     # where the dev pack is installed (mirrors extractor_v2._object_kind_forms).
     if _gate is None or "dev" in _gate:

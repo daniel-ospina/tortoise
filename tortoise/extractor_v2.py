@@ -15697,9 +15697,9 @@ def _minted_kind_report(embed_list: dict, master: dict | None = None) -> list[st
     "points" section ONLY (FIX P — pack point kinds are never writable).
 
     #5202: the entity lane asks the same ``_object_kind_canonical`` resolve
-    the write gate uses, so a spelling the repair pass rewrites
-    (``core:workItem``) and one it falls back (``dev:tool``, an undeclared
-    namespace) are both reported — the report agrees with the write gate."""
+    the write gate uses, so a spelling the repair pass falls back
+    (``dev:tool``, an undeclared namespace) is reported — the report agrees
+    with the write gate (a case fix such as ``core:workItem`` is not minted)."""
     master = master or build_master_list()
     obj_canon = _object_kind_canonical(master)
     point_full = {k.lower() for k in master["points"]}
