@@ -270,23 +270,44 @@ def receipt_scope_ids(receipt: Mapping[str, Any]) -> list[str]:
     return []
 
 
+_RECEIPT_SCOPE_KEYS: tuple[str, ...] = (
+    "sourceScope", "source_scope", "scope_ids", "scopeIds", "sources",
+)
+
+
 def receipt_visible(
     receipt: Mapping[str, Any],
     visible_ids: Collection[str],
 ) -> bool:
-    """A merge receipt is visible only when every contributing scope is visible."""
-    scope = receipt_scope_ids(receipt)
-    if scope:
-        return sources_visible(scope, visible_ids)
-    # Legacy receipts predate sourceScope: fail closed under an active scope
-    # unless both endpoints are visible.
+    """A merge receipt is visible only when endpoints and every scope are visible.
+
+    Endpoint ids are checked unconditionally (a public candidate merged into a
+    hidden survivor must not leak the survivor id). ``sourceScope`` is required
+    under an active scope: absent/empty/unreadable provenance fails closed.
+    """
     merged = receipt.get("merged_id")
     survivor = receipt.get("survivor_id")
-    return bool(merged and survivor) and sources_visible([merged, survivor], visible_ids)
+    if not (
+        isinstance(merged, str) and merged
+        and isinstance(survivor, str) and survivor
+    ):
+        return False
+    if not sources_visible([merged, survivor], visible_ids):
+        return False
+    if not any(key in receipt for key in _RECEIPT_SCOPE_KEYS):
+        # Legacy receipts predate sourceScope: fail closed under an active scope.
+        return False
+    scope = receipt_scope_ids(receipt)
+    if not scope:
+        return False
+    return sources_visible(scope, visible_ids)
 
 
 def _filter_aliases(out: dict[str, Any], visible: frozenset[str]) -> None:
     if "aliases" not in out:
+        # A payload carrying only the derived mirror has no per-alias
+        # provenance to consult: fail closed and withhold the mirror (#17495).
+        out.pop("_aliasText", None)
         return
     raw_aliases = out.get("aliases")
     if isinstance(raw_aliases, str):

@@ -542,6 +542,13 @@ class HoldStore:
         """
         from .entity_visibility import filter_hold_record
 
+        if visible_ids is None:
+            try:
+                from .ep_visibility import resolve_visible_ids
+
+                visible_ids = resolve_visible_ids()
+            except Exception:
+                visible_ids = frozenset()
         with self._lock:
             return [
                 dict(r) for r in self._records.values()
@@ -566,6 +573,13 @@ class HoldStore:
             by_kind: dict[str, int] = {}
             from .entity_visibility import filter_hold_record
 
+            if visible_ids is None:
+                try:
+                    from .ep_visibility import resolve_visible_ids
+
+                    visible_ids = resolve_visible_ids()
+                except Exception:
+                    visible_ids = frozenset()
             visible_total = 0
             for rec in self._records.values():
                 if not filter_hold_record(rec, visible_ids=visible_ids):

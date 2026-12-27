@@ -5835,6 +5835,44 @@ def _candidate_covered(search: dict, entity_type: str, raw: str) -> bool:
     return isinstance(ran, list) and key in ran
 
 
+def _hold_scope_ids_for(embed_list: object, session_id: object,
+                       edus: object = None) -> list[str]:
+    """Source-scope identities anchoring a run's held/disambiguation records.
+
+    Every held identity came from this capture's session/source turns; tagging
+    it with those identities lets ``HoldStore.pending``/``summary`` hide private
+    holds from a restricted caller (#17495). Missing/unreadable provenance is
+    represented by an empty list, which fails closed under an active scope.
+    """
+    ids: set[str] = set()
+    for src in (
+        session_id,
+        embed_list.get("source_id") if isinstance(embed_list, dict) else None,
+        embed_list.get("sourceId") if isinstance(embed_list, dict) else None,
+        embed_list.get("source_url") if isinstance(embed_list, dict) else None,
+        embed_list.get("sourceUrl") if isinstance(embed_list, dict) else None,
+        embed_list.get("source") if isinstance(embed_list, dict) else None,
+        embed_list.get("session_ref") if isinstance(embed_list, dict) else None,
+    ):
+        clean = _clean_source_identity(src)
+        if clean:
+            ids.add(clean)
+    rows: list[object] = []
+    if isinstance(edus, (list, tuple)):
+        rows.extend(edus)
+    if isinstance(embed_list, dict):
+        for section in ("points", "events", "entities"):
+            seq = embed_list.get(section)
+            if isinstance(seq, (list, tuple)):
+                rows.extend(seq)
+    for item in rows:
+        if isinstance(item, Mapping):
+            src = _extract_source_identity(item)
+            if src:
+                ids.add(src)
+    return sorted(ids)
+
+
 def _hold_endpoint(hold_store: object | None, held: list[dict], *,
                    content: str, where: str, session_ref: str,
                    operator: dict | None, ref: str | None = None,
@@ -17867,6 +17905,10 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     _lookup = _failure_policy.lookup_state(search)
     held: list[dict] = []
     held_drained: list[dict] = []
+    from .ep_visibility import resolve_visible_ids as _resolve_embed_visible
+
+    _hold_visible_ids = _resolve_embed_visible()
+    _hold_scope_ids = _hold_scope_ids_for(embed_list, session_id, edus)
 
     # ── entities (dependency order 1) ─────────────────────────────────────
     payload_entities: list[dict] = []
@@ -17946,6 +17988,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "session_ref": session_id,
                 "reason": _entity_holds[_norm(name)],
                 "persisted": False,
+                "scope_ids": list(_hold_scope_ids),
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
             })
             continue
@@ -17972,6 +18015,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "session_ref": session_id,
                 "reason": _kh_reason,
                 "persisted": False,
+                "scope_ids": list(_hold_scope_ids),
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
             })
             continue
@@ -18031,6 +18075,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "session_ref": session_id,
                 "reason": _canon_hold_reason,
                 "persisted": False,
+                "scope_ids": list(_hold_scope_ids),
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
             })
             continue
@@ -19413,7 +19458,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # reported on every run (`held`) whether or not it could be persisted.
         if _lookup != _failure_policy.LOOKUP_RESOLVED:
             rec = _hold_endpoint(hold_store, held, content=content, where=where,
-                                 session_ref=session_id, operator=operator, ref=ref)
+                                 session_ref=session_id, operator=operator, ref=ref,
+                                 scope_ids=_hold_scope_ids)
             # ⛔ The store already RESOLVED this identity on an earlier run: the
             # ref is not ambiguous any more, it is KNOWN — wiring it to the id the
             # store recorded is the idempotent-consumer "return the recorded
@@ -19744,7 +19790,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                     "CLAIMED by a drain that never finished were returned to "
                     "pending and are drained by this run")
         try:
-            _drainable = hold_store.pending()
+            _drainable = (
+                hold_store.pending(visible_ids=_hold_visible_ids)
+                if _hold_visible_ids is not None
+                else hold_store.pending()
+            )
         except Exception as exc:  # a store read must not sink the whole run
             _drainable = []
             warnings.append(
@@ -20331,6 +20381,13 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # entity record there would re-mint a claim for a node), so counting them
         # as "persisted=False" compressions would report a store failure that
         # never happened.
+        if _hold_visible_ids is not None:
+            from .entity_visibility import filter_hold_record
+
+            held = [
+                r for r in held
+                if filter_hold_record(r, visible_ids=_hold_visible_ids)
+            ]
         _endpoint_holds = [r for r in held
                            if r.get("kind") != _HELD_ENTITY_KIND]
         _entity_held = [r for r in held if r.get("kind") == _HELD_ENTITY_KIND]
@@ -20395,8 +20452,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         "held": held,                  # #10997: HELD — never minted (I1), never dropped (I2)
         "held_drained": held_drained,  # DRAIN ATTEMPTS this run, each with its own "committed" flag (not a committed count)
         "hold": {"store_supplied": hold_store is not None,
-                 "store": (hold_store.summary()
-                           if hold_store is not None else None)},
+                 "store": (
+                     hold_store.summary(visible_ids=_hold_visible_ids)
+                     if _hold_visible_ids is not None
+                     else hold_store.summary()
+                 ) if hold_store is not None else None},
         "stats": {
             "entities": len(payload_entities), "events": len(payload_events),
             "points": len(payload_points), "operators": len(payload_operators),

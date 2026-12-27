@@ -125,6 +125,7 @@ from .entity_visibility import (
     collect_entity_scope_ids,
     encode_alias_sources,
     encode_external_id_sources,
+    external_id_source_map,
     filter_scoped_entity_payload,
     merge_alias_source_map,
     merge_external_id_source_map,
@@ -1762,12 +1763,8 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         raise ValueError("a merge needs two distinct entities")
     graph = sdk._get_proj().g
     _vis = _resolve_entity_visibility()
-    if _vis is not None and (
-        not _entity_visible(str(candidate_id), _vis)
-        or not _entity_visible(str(survivor_id), _vis)
-    ):
-        # Same refusal as a missing entity: never confirm a hidden entity exists.
-        raise ValueError(f"No entity {candidate_id!r}")
+    _orig_survivor_id = survivor_id
+    _orig_candidate_id = candidate_id
     # #12296 (M-4's positive half): a merge must not CREATE a chain. Detected by
     # hopping the survivor to its fixpoint BEFORE any write, so the redirect this
     # function records always points at an entity that is not itself retired.
@@ -1784,6 +1781,14 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         raise ValueError(
             f"a merge needs a LIVE candidate — {candidate_id!r} was already "
             f"retired and resolves onto {candidate_fixpoint!r}")
+    # #17495: the visibility guard checks the FINAL resolved endpoints too, so a
+    # visible carrier cannot redirect a merge onto a hidden survivor.
+    if _vis is not None and not all(
+        _entity_visible(str(x), _vis)
+        for x in (_orig_survivor_id, _orig_candidate_id,
+                  survivor_id, candidate_fixpoint)
+    ):
+        raise ValueError(f"No entity {candidate_id!r}")
     # LABEL-SCOPED probes, never `MATCH (n) WHERE n.id = $id` (this module's own
     # rule — an unlabelled id probe full-scans every label in the graph, and
     # `id` is a natural key on exactly two of them).
@@ -1926,19 +1931,29 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         graph, label=survivor_label, node_id=survivor_id)
     candidate_scope_ids = collect_entity_scope_ids(
         graph, label=candidate_label, node_id=candidate_id)
+    _existing_alias_sources = alias_source_map(survivor_alias_sources_raw)
+    _existing_ext_sources = external_id_source_map(survivor_external_sources_raw)
     alias_updates: dict[str, list[str]] = {}
+    # Preserve stored provenance for existing entries; only backfill ones with
+    # no recorded provenance (never broaden a public alias with a later hidden
+    # neighbour source).
     for alias in aliases:
-        if isinstance(alias, str) and alias:
+        if isinstance(alias, str) and alias and alias_key(alias) not in _existing_alias_sources:
             alias_updates.setdefault(alias, survivor_scope_ids)
     for alias in added_aliases:
-        alias_updates[alias] = candidate_scope_ids
+        if alias_key(alias) not in _existing_alias_sources:
+            alias_updates[alias] = candidate_scope_ids
     ext_updates: dict[tuple[str, str], list[str]] = {}
     for rec in survivor_ext_before:
         if rec.get("provider") and rec.get("id"):
-            ext_updates.setdefault(
-                (str(rec["provider"]), str(rec["id"])), survivor_scope_ids)
+            key = (str(rec["provider"]).strip().lower(), str(rec["id"]).strip())
+            if key not in _existing_ext_sources:
+                ext_updates.setdefault(
+                    (str(rec["provider"]), str(rec["id"])), survivor_scope_ids)
     for rec in added_external_ids:
-        ext_updates[(str(rec["provider"]), str(rec["id"]))] = candidate_scope_ids
+        key = (str(rec["provider"]).strip().lower(), str(rec["id"]).strip())
+        if key not in _existing_ext_sources:
+            ext_updates[(str(rec["provider"]), str(rec["id"]))] = candidate_scope_ids
     survivor_alias_sources = merge_alias_source_map(
         survivor_alias_sources_raw, alias_updates)
     survivor_external_sources = merge_external_id_source_map(
@@ -1973,7 +1988,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         "repointed_edges": repointed_edges,
         "prior_merged_status": prior_merged_status,
         "repointed_dependents": list(dependents),
-        "sourceScope": list(candidate_scope_ids),
+        "sourceScope": sorted(set(candidate_scope_ids) | set(survivor_scope_ids)),
         "reversed": False,
     }
     history = _decode_merge_history(survivor_merge_history_raw)
@@ -2133,6 +2148,13 @@ def reverse_entity_merge(
     rec_survivor_id = str(receipt["survivor_id"])
     rec_merged_id = str(receipt["merged_id"])
     rec_label = str(receipt.get("merged_label") or "")
+    if _vis is not None and (
+        not _entity_visible(rec_survivor_id, _vis)
+        or not _entity_visible(rec_merged_id, _vis)
+    ):
+        raise ValueError(
+            f"No recorded merge provenance receipt found for {merged_id!r} — "
+            "refusing to reverse merge without provenance")
 
     if receipt.get("reversed") is True:
         raise ValueError(

@@ -33,6 +33,7 @@ from tortoise.entity_resolver import (
     get_merge_receipt,
     normalize_entity_name,
     resolve_entity_name,
+    reverse_entity_merge,
 )
 from tortoise.ep_visibility import (
     bind_request_ep_visibility,
@@ -342,6 +343,22 @@ def test_scoped_entity_fields_rest_sdk_mcp_restore_isolation(mixed_env, monkeypa
         finally:
             mcp_server._transport_mode.reset(mode_tok)
 
+    # A later public merge must not broaden existing public alias provenance
+    # with the survivor's private neighbour source (over-hiding regression).
+    public_candidate = sdk.create_entity(
+        "object", "Acme Public Duplicate", objectKind="core:company",
+        aliases=["acme public"],
+    )["node"]
+    public_candidate_id = str(public_candidate["id"])
+    _link_source_to_entity(sdk, env["public_url"], public_candidate_id)
+    apply_entity_merge(
+        sdk, public_candidate_id, shared_id, method="exact", similarity=1.0,
+    )
+    with ep_visibility_scope(restricted):
+        after_later_merge = sdk.get_entity(shared_id)
+        assert env["public_alias"] in after_later_merge["aliases"]
+        assert env["private_alias"] not in after_later_merge["aliases"]
+
     # REST route bound through the process visibility resolver.
     prev = epv.get_ep_visibility_resolver()
 
@@ -471,6 +488,72 @@ def test_entity_resolver_and_merge_guard_scope_aliases_and_candidates(mixed_env)
     )
     assert any(h[0] == shared_id for h in owner_holders)
     assert get_merge_receipt(g, merged_id=env["private_entity_id"]) is not None
+
+    # Reverse orientation: visible candidate merged into hidden survivor must
+    # not expose the survivor id/receipt or allow reversal to a restricted caller.
+    hidden_survivor_id = "obj-private-survivor-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id: $id}) SET n.name = 'Hidden Survivor', "
+        "n.canonical_name = 'hidden survivor', n.objectKind = 'core:company', "
+        "n.status = 'live', n.createdAt = '2026-12-01T00:00:00+00:00'",
+        {"id": hidden_survivor_id},
+    )
+    _link_source_to_entity(sdk, env["private_url"], hidden_survivor_id)
+    visible_merge_candidate = sdk.create_entity(
+        "object", "Visible Merge Candidate", objectKind="core:company",
+        aliases=["visible merge alias"],
+    )["node"]
+    visible_merge_id = str(visible_merge_candidate["id"])
+    _link_source_to_entity(sdk, env["public_url"], visible_merge_id)
+    apply_entity_merge(
+        sdk, visible_merge_id, hidden_survivor_id,
+        method="exact", similarity=1.0,
+    )
+    with ep_visibility_scope(frozenset({visible_merge_id})):
+        visible_payload = sdk.get_entity(visible_merge_id)
+        assert "merge_receipt" not in visible_payload
+        assert "resolved_from" not in visible_payload
+        assert hidden_survivor_id not in json.dumps(visible_payload)
+        assert get_merge_receipt(g, merged_id=visible_merge_id) is None
+        with pytest.raises(ValueError):
+            reverse_entity_merge(sdk, visible_merge_id)
+
+    # Fixpoint guard: a visible retired carrier pointing at a hidden survivor
+    # cannot be used to merge onto that hidden survivor.
+    carrier_id = "obj-visible-carrier-17495"
+    other_id = "obj-visible-other-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id: $id}) SET n.name = 'Visible Carrier', "
+        "n.canonical_name = 'visible carrier', n.objectKind = 'core:company', "
+        "n.status = 'live', n.resolved_from = $target, "
+        "n.createdAt = '2026-12-01T00:00:00+00:00'",
+        {"id": carrier_id, "target": hidden_survivor_id},
+    )
+    _graph_query(
+        g,
+        "MERGE (n:Object {id: $id}) SET n.name = 'Visible Other', "
+        "n.canonical_name = 'visible other', n.objectKind = 'core:company', "
+        "n.status = 'live', n.createdAt = '2026-12-01T00:00:00+00:00'",
+        {"id": other_id},
+    )
+    with ep_visibility_scope(frozenset({carrier_id, other_id})), pytest.raises(ValueError):
+        apply_entity_merge(sdk, other_id, carrier_id,
+                           method="exact", similarity=1.0)
+
+    # _aliasText without aliases has no provenance: fail closed under a scope.
+    only_alias_text_id = "obj-only-ali-as-text-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id: $id}) SET n.name = 'Alias Text Only', "
+        "n.canonical_name = 'alias text only', n.objectKind = 'core:company', "
+        "n.status = 'live', n._aliasText = 'project nightingale', "
+        "n.createdAt = '2026-12-01T00:00:00+00:00'",
+        {"id": only_alias_text_id},
+    )
+    with ep_visibility_scope(frozenset({only_alias_text_id})):
+        assert "_aliasText" not in sdk.get_entity(only_alias_text_id)
 
 
 def test_private_drift_and_contradiction_side_channels_fail_closed(mixed_env, monkeypatch):
@@ -624,6 +707,25 @@ def test_hold_records_scoped_to_source_visibility(tmp_path):
     summary = store.summary(visible_ids=restricted)
     assert summary["total"] == 1
     assert summary["by_state"]["pending"] == 1
+    # Ambient visibility scope applies without an explicit argument.
+    with ep_visibility_scope(restricted):
+        assert [r["content"] for r in store.pending()] == ["Public ref"]
+        assert store.summary()["total"] == 1
+
+    # Extractor hold endpoint wiring carries scope ids into the store/report.
+    from tortoise.extractor_v2 import _hold_endpoint, _hold_scope_ids_for
+
+    wired = _hold_endpoint(
+        store, [], content="Wired public ref", where="extract",
+        session_ref="session-public", operator=None, scope_ids=["public-src"],
+    )
+    assert wired["scope_ids"] == ["public-src"]
+    assert "Wired public ref" in {
+        r["content"] for r in store.pending(visible_ids=restricted)
+    }
+    assert _hold_scope_ids_for(
+        {"source_url": "https://public.example"}, "session-public",
+    ) == ["https://public.example", "session-public"]
 
 
 def test_untrusted_source_prompt_containment_and_authority_guards():
