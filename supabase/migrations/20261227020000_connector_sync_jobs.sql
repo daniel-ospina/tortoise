@@ -1407,25 +1407,29 @@ SET search_path = public, pg_catalog
 AS $$
 DECLARE
     v_deleted INTEGER := 0;
+    v_count INTEGER := 0;
 BEGIN
     DELETE FROM public.connector_sync_jobs d
      WHERE d.status = 'dead_letter'
+       AND COALESCE(d.finished_at, d.updated_at) < p_before
        AND (p_org_id IS NULL OR d.org_id = p_org_id)
        AND EXISTS (
            SELECT 1
              FROM public.connector_sync_jobs w
             WHERE w.org_id = d.org_id
               AND w.connector_id = d.connector_id
-              AND w.config_generation = d.config_generation
+              AND w.config_generation >= d.config_generation
               AND w.status = 'done'
               AND COALESCE(w.finished_at, w.updated_at)
                   > COALESCE(d.finished_at, d.updated_at)
        );
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
     DELETE FROM public.connector_sync_jobs
      WHERE status IN ('done', 'cancelled')
        AND COALESCE(finished_at, updated_at) < p_before
        AND (p_org_id IS NULL OR org_id = p_org_id);
-    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    v_deleted := v_deleted + v_count;
     RETURN jsonb_build_object('deleted', v_deleted);
 END;
 $$;
