@@ -1130,12 +1130,13 @@ def test_the_cl100k_bpe_blob_is_seeded_into_the_session_cache():
     which is fresh every run; conftest seeds the vendored blob so the egress
     guard never turns this deterministic measurement into a blocked fetch."""
     import hashlib
-    import tempfile
 
     key = hashlib.sha1(
         b"https://openaipublic.blob.core.windows.net/encodings/"
         b"cl100k_base.tiktoken").hexdigest()
-    seeded = Path(tempfile.gettempdir()) / "data-gym-cache" / key
+    cache_dir = m._tiktoken_cache_dir()
+    assert cache_dir, "caching disabled would force a network fetch"
+    seeded = Path(cache_dir) / key
     assert seeded.is_file(), (
         f"tiktoken would fetch cl100k_base over the blocked network: {seeded}")
     assert m._encoding().name == "cl100k_base"

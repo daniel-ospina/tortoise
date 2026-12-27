@@ -396,7 +396,25 @@ def test_live_item_bypass_restores_offline_env_and_constants(hermetic_egress,
     assert conftest._HERMETIC_EGRESS.allow_live is False
     assert (os.environ.get("HF_HUB_OFFLINE"),
             os.environ.get("TRANSFORMERS_OFFLINE")) == before
-    assert imported.HF_HUB_OFFLINE is (before[0] == "1")
+    truthy = frozenset({"1", "ON", "YES", "TRUE"})
+    expected = ((before[0] or "") or (before[1] or "")).upper() in truthy
+    assert imported.HF_HUB_OFFLINE is expected
+    # An operator's truthy spelling (HF_HUB_OFFLINE=true) must survive the
+    # bypass restore; a literal `== "1"` parse would flip the latch to False.
+    monkeypatch.setenv("HF_HUB_OFFLINE", "true")
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    if "huggingface_hub.constants" in sys.modules:
+        monkeypatch.delitem(sys.modules, "huggingface_hub.constants")
+    imported_truthy = types.SimpleNamespace(HF_HUB_OFFLINE=False)
+    gen2 = conftest._hermetic_egress_live_bypass.__wrapped__(_Request())
+    next(gen2)
+    try:
+        monkeypatch.setitem(
+            sys.modules, "huggingface_hub.constants", imported_truthy)
+    finally:
+        gen2.close()
+    assert imported_truthy.HF_HUB_OFFLINE is True
+    assert os.environ["HF_HUB_OFFLINE"] == "true"
 
 
 def test_url_credentials_are_redacted_and_userinfo_is_invalid_url(hermetic_egress):
@@ -407,9 +425,12 @@ def test_url_credentials_are_redacted_and_userinfo_is_invalid_url(hermetic_egres
     assert "hunter2" not in str(ei.value), str(ei.value)
     assert [c.host for c in hermetic_egress.blocked
             if c.host == host] == [host]
-    with pytest.raises(http.client.InvalidURL):
-        urllib.request.urlopen(
-            "https://user:hunter2@api.premiselabs.co/v1/team", timeout=2)
+    for url in (
+            "https://user:hunter2@api.premiselabs.co/v1/team",
+            "https://user:hunter2@api.premiselabs.co:443/v1/team"):
+        with pytest.raises(http.client.InvalidURL) as ei:
+            urllib.request.urlopen(url, timeout=2)
+        assert "hunter2" not in str(ei.value), str(ei.value)
     assert "api.premiselabs.co" not in [
         c.host for c in hermetic_egress.blocked]
 

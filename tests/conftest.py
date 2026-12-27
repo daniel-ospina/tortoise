@@ -177,19 +177,32 @@ from tests._tmpdir_hygiene import (  # noqa: E402
 )
 
 install_session_tmpdir()
-# #4387: tiktoken caches its BPE ranks under tempfile.gettempdir()/data-gym-cache,
-# which the redirect above just moved to a fresh session root — so even a warm
-# host cache is cold inside the suite and tiktoken would fetch cl100k_base over
-# `requests`, which the egress guard blocks. Seed the vendored blob so the
-# deterministic cost-measurement tests stay offline.
+
+
+def _tiktoken_session_cache_dir():
+    """Resolve the tiktoken cache dir as `tiktoken.load` does (presence, then
+    temp dir; an empty value disables caching) so the seed lands where the
+    loader actually looks, including an operator-set cache override."""
+    if "TIKTOKEN_CACHE_DIR" in os.environ:
+        return os.environ["TIKTOKEN_CACHE_DIR"]
+    if "DATA_GYM_CACHE_DIR" in os.environ:
+        return os.environ["DATA_GYM_CACHE_DIR"]
+    return str(Path(tempfile.gettempdir()) / "data-gym-cache")
+
+
+# #4387: the tempdir redirect above makes tiktoken's cache cold every session,
+# so a cl100k_base load would fetch over `requests`, which the egress guard
+# blocks. Seed the vendored blob so deterministic tests stay offline.
 _TIKTOKEN_SEED_DIR = Path(__file__).resolve().parent / "fixtures" / "tiktoken"
 try:
-    _TIKTOKEN_SESSION_CACHE = Path(tempfile.gettempdir()) / "data-gym-cache"
-    _TIKTOKEN_SESSION_CACHE.mkdir(parents=True, exist_ok=True)
-    for _seed in _TIKTOKEN_SEED_DIR.iterdir():
-        _dst = _TIKTOKEN_SESSION_CACHE / _seed.name
-        if _seed.is_file() and not _dst.exists():
-            shutil.copyfile(_seed, _dst)
+    _tiktoken_cache = _tiktoken_session_cache_dir()
+    if _tiktoken_cache:
+        _TIKTOKEN_SESSION_CACHE = Path(_tiktoken_cache)
+        _TIKTOKEN_SESSION_CACHE.mkdir(parents=True, exist_ok=True)
+        for _seed in _TIKTOKEN_SEED_DIR.iterdir():
+            _dst = _TIKTOKEN_SESSION_CACHE / _seed.name
+            if _seed.is_file() and not _dst.exists():
+                shutil.copyfile(_seed, _dst)
 except OSError:
     pass
 # AFTER the redirect, deliberately: this scans HOST_TMPDIR (the module constant,
@@ -3078,6 +3091,16 @@ def _hermetic_redact_url(url):
         return "<redacted-url>"
 
 
+_HF_OFFLINE_TRUTHY = frozenset({"1", "ON", "YES", "TRUE"})
+
+
+def _hf_offline_env_is_true():
+    """huggingface_hub's own latch: HF_HUB_OFFLINE, else TRANSFORMERS_OFFLINE."""
+    raw = (os.environ.get("HF_HUB_OFFLINE")
+           or os.environ.get("TRANSFORMERS_OFFLINE") or "")
+    return raw.upper() in _HF_OFFLINE_TRUTHY
+
+
 def _hermetic_blocked_message(method, url, transport):
     return (
         "hermetic egress guard (#4387): blocked a real network request to "
@@ -3173,9 +3196,10 @@ def _hermetic_opener_open(self, fullurl, data=None,
         get_method = getattr(fullurl, "get_method", None)
         method = get_method() if callable(get_method) else "GET"
     parts = urlsplit(url)
-    # urllib rejects URL userinfo before touching the network; let that
-    # validation failure keep its HTTPException class (and stay out of the
-    # network-block path, whose message would otherwise echo the credentials).
+    # stdlib urllib does not handle URL userinfo safely: a port-less URL
+    # raises InvalidURL echoing the password, and a port-bearing one resolves
+    # the credential-laden host. Intercept before classification so no
+    # credential reaches DNS or a guard message.
     if parts.username is not None or parts.password is not None:
         raise http.client.InvalidURL(
             "urllib.request does not accept URL userinfo")
@@ -3304,15 +3328,17 @@ def _hermetic_egress_live_bypass(request):
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-        # Re-resolve the module: a live item can import huggingface_hub for the
-        # first time, latching HF_HUB_OFFLINE=False under the bypass env. Restore
-        # the pre-fixture latch when one existed, else the restored env posture.
-        hf_constants = sys.modules.get("huggingface_hub.constants")
-        if hf_constants is not None:
-            if hf_offline_prev is not None:
-                hf_constants.HF_HUB_OFFLINE = hf_offline_prev
-            else:
-                hf_constants.HF_HUB_OFFLINE = offline_prev[0] == "1"
+        if live_item:
+            # Re-resolve: a live item can import huggingface_hub for the first
+            # time, latching HF_HUB_OFFLINE=False under the bypass env. Restore
+            # the pre-fixture latch, or the library's own truthiness of the
+            # restored env pair when the module did not exist before.
+            hf_constants = sys.modules.get("huggingface_hub.constants")
+            if hf_constants is not None:
+                if hf_offline_prev is not None:
+                    hf_constants.HF_HUB_OFFLINE = hf_offline_prev
+                else:
+                    hf_constants.HF_HUB_OFFLINE = _hf_offline_env_is_true()
 
 
 @pytest.fixture
