@@ -62304,7 +62304,8 @@ class TortoiseSDK:
 
     def _claim_candidate_rows(self, point_kind: str | None, *,
                               exclude_id: str | None = None,
-                              limit: int | None = None) -> list[dict]:
+                              limit: int | None = None,
+                              content: str | None = None) -> list[dict]:
         """#15700 Rung 2 — the CLAIM candidates an authored write may fold onto.
 
         ⛔ A DEDICATED read with its own bounded budget: it takes no argument
@@ -62317,15 +62318,17 @@ class TortoiseSDK:
         operator node, and terminal rows are dropped here rather than at the
         decision, because a terminal claim is not a fold target at all (T4).
 
-        ⚠️ STATED RESIDUAL — the candidate WINDOW. Today it is the most recently
-        updated live points of that kind, capped at the policy budget's fan-out.
-        On a Postgres-backed deployment the claim text is full-text indexed
-        (``record_lexical``) and the FTS/vector leg should seed this window; on a
-        record-less embedded graph there is no such index, which is why the
-        bounded window is the portable answer and not a placeholder. A paraphrase
-        whose prior falls outside the window is NOT folded — it is minted, which
-        is the fail-safe direction (a wrong keep is noise; a wrong fold is
-        memory loss) — and the miss is visible as a duplicate, not as silence.
+        ⚠️ STATED RESIDUAL — the candidate WINDOW. The portable fallback window
+        is the most recently updated live points of that kind, capped at the
+        policy budget's fan-out. On a Postgres-backed deployment the claim text
+        is full-text indexed (``record_lexical``) and dense indexed
+        (``record_vector``); when ``content`` is supplied, ``#17490`` seeds this
+        window from those FTS + pgvector legs (RRF-fused, bounded, fail-open) so
+        an older cross-source paraphrase outside the recency window is still
+        found. On a record-less embedded graph there is no such index, which is
+        why the bounded window remains the portable answer: a paraphrase whose
+        prior falls outside it is NOT folded — it is minted, the fail-safe
+        direction — and the miss is visible as a duplicate, not as silence.
         """
         from tortoise.dedup_service import (
             _TERMINAL_STATUSES,
@@ -62359,7 +62362,61 @@ class TortoiseSDK:
             if alias_list:
                 row_dict["aliases"] = alias_list
             out.append(row_dict)
+        # #17490: on a record-backed deployment, seed the authored candidate
+        # window from Postgres FTS + pgvector so a prior outside the recency
+        # window is still reachable. Additive + fail-open: embedded/unarmed is
+        # the empty answer and the graph window above stands unchanged.
+        if content and out is not None:
+            seen_ids = {row["id"] for row in out}
+            try:
+                from tortoise.dedup_service import record_claim_seed_ids
+
+                seed_ids = record_claim_seed_ids(
+                    self,
+                    content=str(content),
+                    limit=cap,
+                    exclude_ids=(exclude_id,) if exclude_id else (),
+                )
+            except Exception:  # noqa: BLE001, RUF100 — seeding is additive
+                seed_ids = []
+            missing = [i for i in seed_ids if i and i not in seen_ids]
+            if missing:
+                for pid, c, content_hash, status, aliases, pkind in self._claim_rows_by_ids(missing):
+                    if not pid or not c or str(pid) in seen_ids:
+                        continue
+                    if point_kind and str(pkind or "statement") != point_kind:
+                        continue
+                    if exclude_id and str(pid) == str(exclude_id):
+                        continue
+                    if str(status or "").strip().lower() in _TERMINAL_STATUSES:
+                        continue
+                    alias_list = [str(a) for a in aliases if isinstance(a, str) and a.strip()] if isinstance(aliases, (list, tuple)) else []
+                    row_dict = {"id": str(pid), "content": str(c),
+                                "content_hash": str(content_hash or ""),
+                                "kind": "statement"}
+                    if alias_list:
+                        row_dict["aliases"] = alias_list
+                    out.append(row_dict)
+                    seen_ids.add(str(pid))
         return out
+
+    def _claim_rows_by_ids(self, ids: list[str]) -> list[tuple]:
+        """Read explicit Point rows by id for the #17490 record-seeded window.
+
+        Literal read-only query (no dynamic WHERE interpolation), so the static
+        live-door census resolves it as a read without a register entry.
+        """
+        wanted = [str(i) for i in ids if i]
+        if not wanted:
+            return []
+        return list(self._get_proj().g.ro_query(
+            "MATCH (n:Point) WHERE n.id IN $ids "
+            "AND (n.is_operator IS NULL OR n.is_operator = false) "
+            "AND (n.op_type IS NULL OR n.is_operator = false) "
+            "AND n.content IS NOT NULL "
+            "RETURN n.id, n.content, n.content_hash, n.status, n.aliases, n.pointKind",
+            params={"ids": wanted},
+        ).result_set)
 
     def _resolve_authored_paraphrase(self, content: str, point_kind: str, *,
                                      exclude_id: str | None = None):
@@ -62385,7 +62442,7 @@ class TortoiseSDK:
 
         try:
             rows = self._claim_candidate_rows(
-                point_kind, exclude_id=exclude_id)
+                point_kind, exclude_id=exclude_id, content=content)
             if not rows:
                 return None
             prior_aliases = {

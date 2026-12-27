@@ -110,6 +110,7 @@ __all__ = [
     "claim_write_lock",
     "compute_extraction_fingerprint",
     "entity_identity_key",
+    "record_claim_seed_ids",
     "record_document_fingerprint",
     "resolve_claim",
     "retrieve_claim_candidates",
@@ -397,6 +398,155 @@ def retrieve_claim_candidates(
 
     scored.sort(key=lambda item: (item[1], -item[0]))
     return [row for _score, _rank, row in scored[:max(0, int(budget))]]
+
+
+#: Bound on the record-side candidate seed read (#17490). The record leg is an
+#: additive retrieval accelerator on the authored write path: a slow/unavailable
+#: record must never stall or fail an authored write, so it is capped and every
+#: failure falls back to the bounded graph window.
+RECORD_CLAIM_SEED_TIMEOUT_MS = 500
+RECORD_CLAIM_SEED_LIMIT = 24
+
+
+def _record_claim_seed_target(sdk: Any) -> tuple[Any, str] | None:
+    """Resolve ``(scope, dsn)`` for the record-side claim seed, or ``None``.
+
+    ``None`` is the normal embedded/self-host answer (no record configured).
+    Never raises: a broken record config is the graph window's fallback.
+    """
+    try:
+        from .record_writer import record_dsn
+
+        dsn = record_dsn()
+    except Exception:  # noqa: BLE001, RUF100 — unarmed/broken config is embedded mode
+        return None
+    if not dsn:
+        return None
+    try:
+        from .record_vector import _resolve_scope
+
+        scope = _resolve_scope(getattr(sdk, "_record_tenant", None))
+    except Exception:  # noqa: BLE001, RUF100
+        return None
+    if scope is None:
+        return None
+    return scope, dsn
+
+
+def record_claim_seed_ids(
+    sdk: Any,
+    *,
+    content: str,
+    limit: int = RECORD_CLAIM_SEED_LIMIT,
+    embedding: Sequence[float] | None = None,
+    exclude_ids: Iterable[str] = (),
+) -> list[str]:
+    """Seed claim candidate IDs from Postgres FTS + pgvector (RRF fused).
+
+    This closes the ``docs/architecture/DEDUP-SERVICE.md`` authored-window
+    residual (#17490): on a record-backed deployment the candidate window is
+    no longer only the most-recently-updated graph rows, so an older paraphrase
+    is still found by its full-text and dense neighbours. On an embedded or
+    unarmed deployment this returns ``[]`` immediately and the caller keeps its
+    bounded graph window — never an error and never a required Postgres.
+
+    Rankings are fused with Reciprocal Rank Fusion (k=60), the same
+    sparse+dense hybrid shape used by the repo's retrieval legs. Both legs are
+    individually guarded: FTS and vector can each decline or fail without
+    losing the other, and an unavailable embedder simply skips the dense leg.
+    """
+    text = str(content or "").strip()
+    if not text or int(limit) <= 0:
+        return []
+    target = _record_claim_seed_target(sdk)
+    if target is None:
+        return []
+    scope, dsn = target
+    excluded = {str(i) for i in exclude_ids if i}
+    cap = max(int(limit) * 2, int(limit))
+
+    ranked: list[list[str]] = []
+    carried = getattr(sdk, "_record_tenant", None)
+    try:
+        from . import record_lexical
+
+        try:
+            fts_rows = record_lexical.text_search(
+                scope,
+                "point",
+                text,
+                cap,
+                record_dsn=dsn,
+                timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
+            )
+        except Exception:  # noqa: BLE001, RUF100 — try the searcher wrapper
+            reader = record_lexical.searcher(
+                record_dsn=dsn,
+                carried=carried,
+                timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
+            )
+            fts_rows = reader("point", text, cap) if reader is not None else []
+        ranked.append([
+            str(pid) for pid, _score in (fts_rows or [])
+            if pid and str(pid) not in excluded
+        ])
+    except Exception:  # noqa: BLE001, RUF100 — FTS leg is additive, never fatal
+        pass
+
+    vec = list(embedding) if embedding else None
+    if vec is None:
+        try:
+            from . import embeddings
+
+            # The dense leg is optional: a cold/unavailable embedder skips it
+            # rather than forcing a model load on an authored write.
+            vec = embeddings.compute_embedding(text)
+        except Exception:  # noqa: BLE001, RUF100
+            vec = None
+    if vec:
+        try:
+            from . import record_vector
+
+            try:
+                vec_rows = record_vector.vector_search(
+                    scope,
+                    "point",
+                    vec,
+                    cap,
+                    record_dsn=dsn,
+                    timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
+                )
+            except Exception:  # noqa: BLE001, RUF100 — try the searcher wrapper
+                vreader = record_vector.searcher(
+                    record_dsn=dsn,
+                    carried=carried,
+                    timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
+                )
+                vec_rows = vreader("point", vec, cap) if vreader is not None else []
+            ranked.append([
+                str(item[0]) for item in (vec_rows or [])
+                if item and item[0] and str(item[0]) not in excluded
+            ])
+        except Exception:  # noqa: BLE001, RUF100 — dense leg is additive, never fatal
+            pass
+
+    if not ranked:
+        return []
+    fused: dict[str, float] = {}
+    first_seen: dict[str, int] = {}
+    order = 0
+    for ranking in ranked:
+        seen_in_leg: set[str] = set()
+        for rank, pid in enumerate(ranking):
+            if pid in seen_in_leg:
+                continue
+            seen_in_leg.add(pid)
+            fused[pid] = fused.get(pid, 0.0) + 1.0 / (60.0 + rank + 1)
+            if pid not in first_seen:
+                first_seen[pid] = order
+                order += 1
+    ordered = sorted(fused, key=lambda pid: (-fused[pid], first_seen[pid], pid))
+    return ordered[:max(0, int(limit))]
 
 
 def _authored_band_fold_refused(
