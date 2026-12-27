@@ -24,9 +24,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 import tortoise.hosted_api as ha
+import tortoise.sense_making_routes as smr
 from tortoise import extractor_v2 as v2
 from tortoise.consistency import check_consistency
-from tortoise.entity_hold import write_never_merge_guard
+from tortoise.entity_hold import persist_entity_holds, write_never_merge_guard
+from tortoise.memory_consolidation import _is_clarify_item_visible
 from tortoise.entity_resolver import entity_candidates
 from tortoise.hosted_api import (
     TortoiseSDK,
@@ -414,3 +416,206 @@ def test_unmerge_rest_restores_entities_edges_guard_and_consistency(
         assert guard["guarded"] is True
     finally:
         sdk3.close()
+
+
+def test_hold_merge_and_keep_separate_authorize_before_mutation(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    c1 = sdk.create_entity("object", "Ledger Core A", objectKind="core:plan")["node"]["id"]
+    c2 = sdk.create_entity("object", "Ledger Core B", objectKind="core:plan")["node"]["id"]
+    c3 = sdk.create_entity("object", "Invoice Core", objectKind="core:plan")["node"]["id"]
+    amb = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Ledger Cores",
+            "kind": "core:plan",
+            "reason": "ambiguous",
+            "candidates": [
+                {"id": c1, "name": "Ledger Core A", "kind": "core:plan"},
+                {"id": c2, "name": "Ledger Core B", "kind": "core:plan"},
+            ],
+        }],
+        session_id="s-amb",
+    )["items"][0]["id"]
+    single = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Invoice Cores",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [{"id": c3, "name": "Invoice Core", "kind": "core:plan"}],
+        }],
+        session_id="s-single",
+    )["items"][0]["id"]
+    sdk.close()
+
+    # Ambiguous hold: no target_id refused BEFORE any mutation.
+    r = client.post(f"/v1/sense-making/entity-holds/{amb}/merge", json={})
+    assert r.status_code == 422, r.text
+    r_bad = client.post(
+        f"/v1/sense-making/entity-holds/{amb}/merge", json={"target_id": c3}
+    )
+    assert r_bad.status_code == 422, r_bad.text
+    sdk2 = seed_sdk()
+    try:
+        for cid in (c1, c2):
+            aliases = sdk2._get_proj().g.ro_query(
+                "MATCH (n:Object {id:$id}) RETURN n.aliases", params={"id": cid}
+            ).result_set[0][0]
+            assert "Ledger Cores" not in (aliases or [])
+    finally:
+        sdk2.close()
+    items = {it["id"] for it in _open_hold_items(client)}
+    assert amb in items and single in items
+
+    # Explicit target_id resolves the ambiguous hold onto that candidate only.
+    r_ok = client.post(
+        f"/v1/sense-making/entity-holds/{amb}/merge", json={"target_id": c2}
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["target_id"] == c2
+
+    # Promotion authority is enforced BEFORE mutation on merge and keep-separate.
+    class _DenyPolicy:
+        def can_promote(self, entity_id: str) -> bool:
+            return False
+
+    monkeypatch_policy = _DenyPolicy()
+    orig_promo = smr._resolve_promotion_authority
+    smr._resolve_promotion_authority = lambda _org: monkeypatch_policy
+    try:
+        r_denied = client.post(
+            f"/v1/sense-making/entity-holds/{single}/merge", json={}
+        )
+        assert r_denied.status_code == 403, r_denied.text
+        r_kept = client.post(
+            f"/v1/sense-making/entity-holds/{single}/keep-separate", json={}
+        )
+        assert r_kept.status_code == 403, r_kept.text
+    finally:
+        smr._resolve_promotion_authority = orig_promo
+    sdk3 = seed_sdk()
+    try:
+        g = sdk3._get_proj().g
+        aliases = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.aliases", params={"id": c3}
+        ).result_set[0][0]
+        assert "Invoice Cores" not in (aliases or [])
+        assert not g.ro_query(
+            "MATCH (n:Object) WHERE n.name = 'Invoice Cores' RETURN n.id"
+        ).result_set
+    finally:
+        sdk3.close()
+    assert single in {it["id"] for it in _open_hold_items(client)}
+
+
+def test_unmerge_requires_survivor_authority_and_preserves_blanket_reject(
+    rest_env, monkeypatch,
+):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    a_id = sdk.create_entity(
+        "object", "Acme Core", objectKind="core:plan"
+    )["node"]["id"]
+    b_id = sdk.create_entity(
+        "object", "Acme Cores", objectKind="core:plan"
+    )["node"]["id"]
+    merged = sdk.approve_merge(b_id, action="merge", target_id=a_id)
+    merge_id = merged["merge_id"]
+    sdk.close()
+
+    class _DenySurvivor:
+        def can_promote(self, entity_id: str) -> bool:
+            return entity_id == b_id
+
+    orig_promo = smr._resolve_promotion_authority
+    smr._resolve_promotion_authority = lambda _org: _DenySurvivor()
+    try:
+        r_denied = client.post(
+            f"/v1/sense-making/entities/{b_id}/unmerge",
+            json={"merge_id": merge_id},
+        )
+        assert r_denied.status_code == 403, r_denied.text
+    finally:
+        smr._resolve_promotion_authority = orig_promo
+    sdk2 = seed_sdk()
+    try:
+        b_props = sdk2._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.resolved_from, n.merge_receipt",
+            params={"id": b_id},
+        ).result_set[0]
+        assert b_props[0] == a_id
+        assert '"reversed":false' in str(b_props[1]) or '"reversed": false' in str(b_props[1])
+        # Blanket target-less reject keeps its blanket semantics after a guard.
+        z_id = sdk2.create_entity(
+            "object", "Blanket Reject Target", objectKind="core:plan"
+        )["node"]["id"]
+        y_id = sdk2.create_entity(
+            "object", "Blanket Reject Other", objectKind="core:plan"
+        )["node"]["id"]
+        sdk2.update_knowledge(
+            z_id, dedup_reviewed="reject", dedup_target_id=None,
+            dedup_rejected_targets=[], reviewed=True,
+        )
+        write_never_merge_guard(sdk2, z_id, y_id, reason="test")
+        z_props = sdk2._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.never_merge_with, "
+            "n.dedup_reviewed, n.dedup_target_id, n.dedup_rejected_targets",
+            params={"id": z_id},
+        ).result_set[0]
+        assert y_id in (z_props[0] or [])
+        assert z_props[1] == "reject"
+        assert z_props[2] is None
+        assert not (z_props[3] or [])
+    finally:
+        sdk2.close()
+
+
+def test_ref_less_hold_is_visible_under_visibility_policy(rest_env):
+    _client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    try:
+        cand = sdk.create_entity("object", "Hidden Cand", objectKind="core:plan")["node"]["id"]
+        ref_less = persist_entity_holds(
+            sdk,
+            [{
+                "name": "Ghost Entity",
+                "kind": "core:plan",
+                "reason": "disambiguation_undecided",
+                "candidates": [],
+            }],
+            session_id="s-ghost",
+        )["items"][0]["id"]
+        with_cand = persist_entity_holds(
+            sdk,
+            [{
+                "name": "Hidden Mention",
+                "kind": "core:plan",
+                "reason": "vetoed",
+                "candidates": [{"id": cand, "name": "Hidden Cand", "kind": "core:plan"}],
+            }],
+            session_id="s-hidden",
+        )["items"][0]["id"]
+        rows = {
+            row[0]: row[1]
+            for row in sdk._get_proj().g.ro_query(
+                "MATCH (c:ConsolidationClarify) WHERE c.id IN $ids "
+                "RETURN c.id, properties(c)",
+                params={"ids": [ref_less, with_cand]},
+            ).result_set
+        }
+        from tortoise.memory_consolidation import _hydrate_clarify_row
+
+        class _Policy:
+            allowed_ids = frozenset()
+
+            def allows_node(self, entity_id: str) -> bool:
+                return False
+
+        policy = _Policy()
+        item_ghost = _hydrate_clarify_row(rows[ref_less])
+        item_hidden = _hydrate_clarify_row(rows[with_cand])
+        assert _is_clarify_item_visible(item_ghost, visibility=policy) is True
+        assert _is_clarify_item_visible(item_hidden, visibility=policy) is False
+    finally:
+        sdk.close()

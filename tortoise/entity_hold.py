@@ -71,22 +71,26 @@ def locate_mention(
     needle = str(mention or "").strip()
     if not needle:
         return None, None
-    variants = {needle.casefold()}
+    variants: list[str] = [needle.casefold()]
     folded = _norm_mention(needle)
-    if folded:
-        variants.add(folded)
-    for idx, text in enumerate(source_turns or ()):
-        if not isinstance(text, str) or not text:
-            continue
+    if folded and folded.casefold() not in variants:
+        variants.append(folded.casefold())
+
+    def _find(text: str) -> tuple[int, int]:
         low = text.casefold()
-        pos = -1
         for v in variants:
             pos = low.find(v)
             if pos >= 0:
-                break
+                return pos, len(v)
+        return -1, 0
+
+    for idx, text in enumerate(source_turns or ()):
+        if not isinstance(text, str) or not text:
+            continue
+        pos, match_len = _find(text)
         if pos < 0:
             continue
-        end = pos + len(needle)
+        end = pos + match_len
         quote = text[max(0, pos - 60):min(len(text), end + 60)].strip()
         return quote, {
             "start": pos,
@@ -96,14 +100,9 @@ def locate_mention(
             "source": "session",
         }
     if isinstance(narrative, str) and narrative:
-        low = narrative.casefold()
-        pos = -1
-        for v in variants:
-            pos = low.find(v)
-            if pos >= 0:
-                break
+        pos, match_len = _find(narrative)
         if pos >= 0:
-            end = pos + len(needle)
+            end = pos + match_len
             quote = narrative[max(0, pos - 60):min(len(narrative), end + 60)].strip()
             return quote, {
                 "start": pos,
@@ -288,16 +287,26 @@ def write_never_merge_guard(
         guarded = _as_id_list(row.get(_NEVER_MERGE_PROP))
         if other_id not in guarded:
             guarded.append(other_id)
-        rejected = _as_id_list(row.get("dedup_rejected_targets"))
-        if other_id not in rejected:
-            rejected.append(other_id)
+        # Preserve a pre-existing target-less ("ambiguous set") reject: adding
+        # a single-element target list would narrow its blanket suppression to
+        # one pair and re-expose every third entity. The explicit never_merge
+        # list still guards this pair in both directions.
+        blanket_reject = (
+            str(row.get("dedup_reviewed") or "") == "reject"
+            and not _as_id_list(row.get("dedup_rejected_targets"))
+            and row.get("dedup_target_id") is None
+        )
         props: dict[str, Any] = {
             _NEVER_MERGE_PROP: guarded,
-            "dedup_rejected_targets": rejected,
             "dedup_reviewed": "reject",
-            "dedup_target_id": other_id,
             "reviewed": True,
         }
+        if not blanket_reject:
+            rejected = _as_id_list(row.get("dedup_rejected_targets"))
+            if other_id not in rejected:
+                rejected.append(other_id)
+            props["dedup_rejected_targets"] = rejected
+            props["dedup_target_id"] = other_id
         sdk.update_knowledge(this_id, **props)
     return {
         "guarded": True,
@@ -352,6 +361,14 @@ def _load_hold_item(sdk: Any, item_id: str, *, visibility: Any = None) -> dict[s
     if str(item.get("status") or "open") != "open":
         raise ValueError(
             f"Entity hold {item_id!r} is already {item.get('status')!r}")
+    if visibility is not None:
+        from .memory_consolidation import _is_id_admitted
+        from .sense_making import SenseMakingNotFoundError
+
+        for cand in _candidates_of(item.get("payload") or {}):
+            if not _is_id_admitted(cand["id"], visibility=visibility):
+                raise SenseMakingNotFoundError(
+                    f"Clarify item not found: {item_id!r}")
     return item
 
 
@@ -374,12 +391,16 @@ def resolve_entity_hold_merge(
         raise ValueError("entity hold carries no mention spelling")
     candidates = _candidates_of(payload)
     candidate_ids = [c["id"] for c in candidates]
-    chosen = str(target_id or (candidate_ids[0] if candidate_ids else "")).strip()
-    if not chosen:
+    if not candidate_ids:
         raise ValueError(
             "entity hold has no candidate entity to merge into; use Keep Separate")
-    if candidate_ids and chosen not in candidate_ids and target_id is None:
-        raise ValueError("no candidate target for merge")
+    if len(candidate_ids) > 1 and not target_id:
+        raise ValueError(
+            "entity hold has multiple candidate entities — choose target_id")
+    chosen = str(target_id or candidate_ids[0]).strip()
+    if chosen not in candidate_ids:
+        raise ValueError(
+            f"target_id {chosen!r} is not a candidate of this entity hold")
     row = _entity_row(sdk, chosen)
     if row is None:
         raise ValueError(f"No entity {chosen!r}")
@@ -484,7 +505,11 @@ def resolve_entity_hold_keep_separate(
 
 
 def never_merge_guarded_pair(sdk: Any, first_id: str, second_id: str) -> bool:
-    row = _entity_row(sdk, first_id)
-    if row is None:
+    first = _entity_row(sdk, first_id)
+    second = _entity_row(sdk, second_id)
+    if first is None or second is None:
         return False
-    return str(second_id) in _as_id_list(row.get(_NEVER_MERGE_PROP))
+    return (
+        str(second_id) in _as_id_list(first.get(_NEVER_MERGE_PROP))
+        and str(first_id) in _as_id_list(second.get(_NEVER_MERGE_PROP))
+    )

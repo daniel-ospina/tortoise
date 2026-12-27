@@ -3121,6 +3121,38 @@ describe('#17488 Entity hold resolution & reversible unmerge UI', () => {
     expect(onAcceptItem).not.toHaveBeenCalled()
   })
 
+  test('ClarifyDrawer requires an explicit candidate choice for a multi-candidate hold', () => {
+    const onResolveHoldMerge = vi.fn()
+    const hold = {
+      id: 'clarify__entity_hold__multi',
+      kind: 'entity_hold',
+      summary: 'Is "Ledger Cores" the same entity as one of the existing entities?',
+      confidence: 0.5,
+      entity_ids: ['cand-a', 'cand-b'],
+      payload: {
+        mention: 'Ledger Cores',
+        candidates: [
+          { id: 'cand-a', name: 'Ledger Core A' },
+          { id: 'cand-b', name: 'Ledger Core B' },
+        ],
+      },
+      status: 'open',
+      capabilities: { can_write: true, can_promote: true, can_writeback: false },
+    }
+    const { container } = render(
+      <ClarifyDrawer
+        items={[hold]}
+        totalOpen={1}
+        canWrite
+        onResolveHoldMerge={onResolveHoldMerge}
+      />,
+    )
+    const row = container.querySelector('[data-clarify-id="clarify__entity_hold__multi"]')
+    expect(within(row).queryByRole('button', { name: 'Merge', exact: true })).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: 'Merge into Ledger Core B' }))
+    expect(onResolveHoldMerge).toHaveBeenCalledWith(hold, 'cand-b')
+  })
+
   test('HistoryDrawer shows merge provenance receipt and requires confirmation before Unmerge', () => {
     const onUnmerge = vi.fn()
     const receipt = {

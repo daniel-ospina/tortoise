@@ -122,6 +122,10 @@ export function ClarifyDrawer({
                 ? item.entity_ids[0].trim()
                 : null
             const summaryText = sanitizeDisplayText(item.summary, kindLabel)
+            const holdCandidates =
+              item.kind === 'entity_hold' && Array.isArray(item?.payload?.candidates)
+                ? item.payload.candidates.filter((c) => c && typeof c.id === 'string' && c.id)
+                : []
 
             return (
               <li
@@ -138,14 +142,28 @@ export function ClarifyDrawer({
 
                 <div className="sm-pill-group sm-clarify-actions">
                   {item.kind === 'entity_hold' && itemCanWrite && typeof onResolveHoldMerge === 'function' && (
-                    <button
-                      type="button"
-                      className="sm-btn primary sm-btn-xs"
-                      disabled={actionBusy}
-                      onClick={() => onResolveHoldMerge(item)}
-                    >
-                      Merge
-                    </button>
+                    holdCandidates.length > 1 ? (
+                      holdCandidates.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          className="sm-btn primary sm-btn-xs"
+                          disabled={actionBusy}
+                          onClick={() => onResolveHoldMerge(item, cand.id)}
+                        >
+                          {`Merge into ${cand.name || cand.id}`}
+                        </button>
+                      ))
+                    ) : (
+                      <button
+                        type="button"
+                        className="sm-btn primary sm-btn-xs"
+                        disabled={actionBusy}
+                        onClick={() => onResolveHoldMerge(item)}
+                      >
+                        Merge
+                      </button>
+                    )
                   )}
                   {item.kind === 'entity_hold' && itemCanWrite && typeof onResolveHoldKeepSeparate === 'function' && (
                     <button

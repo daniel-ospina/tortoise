@@ -2350,13 +2350,15 @@ export function MapView({
   )
 
   const handleMergeHoldItem = useCallback(
-    async (item) => {
+    async (item, targetId = null) => {
       if (!item?.id) return
       setClarifyBusy(true)
       setClarifyError('')
       setClarifyNotice('')
       try {
-        await runWrite(() => api.resolveEntityHoldMerge(item.id, {}))
+        await runWrite(() =>
+          api.resolveEntityHoldMerge(item.id, targetId ? { target_id: targetId } : {}),
+        )
         setClarifyNotice('Merged the entity with the existing one.')
       } catch (err) {
         setClarifyError(err?.message || 'Could not merge the entity.')

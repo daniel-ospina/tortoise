@@ -4692,6 +4692,20 @@ class EntityHoldActionRequest(BaseModel):
     graph_id: str | None = None
 
 
+def _entity_hold_candidate_ids(item: Mapping[str, Any]) -> list[str]:
+    payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
+    ids: list[str] = []
+    for cand in payload.get("candidates") or ():
+        if isinstance(cand, Mapping):
+            cid = cand.get("id")
+            if isinstance(cid, str) and cid and cid not in ids:
+                ids.append(cid)
+    fallback = payload.get("candidate_id")
+    if isinstance(fallback, str) and fallback and fallback not in ids:
+        ids.append(fallback)
+    return ids
+
+
 @router.get("/sense-making/entity-holds")
 async def get_entity_holds(
     limit: int = Query(default=50, ge=0, le=100),
@@ -4724,6 +4738,9 @@ async def get_entity_holds(
                 eid for eid in (item.get("entity_ids") or ())
                 if isinstance(eid, str) and eid
             ]
+            for cid in _entity_hold_candidate_ids(item):
+                if cid not in gate_ids:
+                    gate_ids.append(cid)
             per_id_caps = [
                 resolve_item_capabilities(
                     gid,
@@ -4769,9 +4786,30 @@ async def post_entity_hold_merge(
     )
 
     def _do(sdk):
-        from .entity_hold import resolve_entity_hold_merge
+        from .entity_hold import HOLD_ITEM_KIND, resolve_entity_hold_merge
+        from .memory_consolidation import _load_visible_clarify_item
 
+        proj = sdk._get_proj()
+        item = _load_visible_clarify_item(proj, item_id, visibility=visibility)
+        if item.get("kind") != HOLD_ITEM_KIND:
+            raise ValueError(
+                f"Clarify item {item_id!r} is kind {item.get('kind')!r}, not "
+                f"{HOLD_ITEM_KIND!r}")
+        cand_ids = _entity_hold_candidate_ids(item)
+        if not cand_ids:
+            raise ValueError(
+                "entity hold has no candidate entity to merge into; use Keep Separate")
         target_id = req.target_id if req is not None else None
+        if len(cand_ids) > 1 and not target_id:
+            raise ValueError(
+                "entity hold has multiple candidate entities — choose target_id")
+        chosen = str(target_id or cand_ids[0]).strip()
+        if chosen not in cand_ids:
+            raise ValueError(
+                f"target_id {chosen!r} is not a candidate of this entity hold")
+        # Authorize BEFORE any mutation (the resolver adds the alias and marks
+        # the hold accepted in one pass).
+        _require_promote_capability(scoped_org, capabilities, chosen)
         res = resolve_entity_hold_merge(
             sdk,
             item_id,
@@ -4779,9 +4817,6 @@ async def post_entity_hold_merge(
             visibility=visibility,
             actor_id=scoped_org.get("actor_user_id"),
         )
-        chosen = res.get("target_id")
-        if chosen:
-            _require_promote_capability(scoped_org, capabilities, str(chosen))
         return (
             {**res, "capabilities": capabilities},
             1,
@@ -4812,8 +4847,19 @@ async def post_entity_hold_keep_separate(
     )
 
     def _do(sdk):
-        from .entity_hold import resolve_entity_hold_keep_separate
+        from .entity_hold import HOLD_ITEM_KIND, resolve_entity_hold_keep_separate
+        from .memory_consolidation import _load_visible_clarify_item
 
+        proj = sdk._get_proj()
+        item = _load_visible_clarify_item(proj, item_id, visibility=visibility)
+        if item.get("kind") != HOLD_ITEM_KIND:
+            raise ValueError(
+                f"Clarify item {item_id!r} is kind {item.get('kind')!r}, not "
+                f"{HOLD_ITEM_KIND!r}")
+        # Keep Separate writes the never-merge guard onto every candidate, so
+        # promotion authority is required on all of them BEFORE any mutation.
+        for cid in _entity_hold_candidate_ids(item):
+            _require_promote_capability(scoped_org, capabilities, cid)
         res = resolve_entity_hold_keep_separate(
             sdk,
             item_id,
@@ -4900,6 +4946,21 @@ async def post_unmerge_entity(
         )
         _require_promote_capability(scoped_org, capabilities, canonical)
         merge_id = req.merge_id if req is not None else None
+        # Unmerge rewrites the SURVIVOR's aliases/externalIds/merge_history and
+        # writes the guard on it too — admit and authorize the survivor BEFORE
+        # mutating anything.
+        pre_receipt = get_merge_receipt(
+            g, merged_id=canonical, merge_id=merge_id
+        )
+        if pre_receipt is not None:
+            survivor_pre = str(pre_receipt.get("survivor_id") or "")
+            if survivor_pre and not _admit_node(visibility, survivor_pre):
+                raise SenseMakingNotFoundError(
+                    f"Entity not found: {survivor_pre!r}")
+            if survivor_pre:
+                _require_promote_capability(
+                    scoped_org, capabilities, survivor_pre
+                )
         try:
             rev = sdk._reverse_entity_merge(
                 merged_id=canonical, merge_id=merge_id
