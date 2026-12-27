@@ -17579,22 +17579,6 @@ def _query_point_dedup_hit(
     return row[0] if row and isinstance(row[0], str) else None
 
 
-# MCP v2 (#17543): the SDK methods that left the public surface, mapped to the
-# private implementations internal callers and legacy fixtures still use.
-_V2_RETIRED_SDK_ALIASES: dict[str, str] = {
-    "check_confidence": "_check_confidence",
-    "write_question": "_write_question",
-    "record_decision": "_record_decision",
-    "list_knowledge": "_list_knowledge",
-    "review_link_candidates": "_review_link_candidates",
-    "refresh_confidence": "_refresh_confidence",
-    "approve_merge": "_approve_merge",
-    "index_sources_from_directory": "_index_sources_from_directory",
-    "mine_knowledge_from_directory": "_mine_knowledge_from_directory",
-    "adjust_relationship": "_adjust_relationship",
-}
-
-
 class TortoiseSDK:
     """Layer 1 facade for Tortoise epistemic graph interaction.
 
@@ -17629,9 +17613,6 @@ class TortoiseSDK:
         A name that was never public keeps the interpreter's own shape — only a name
         the owner actually retired gets the migration hint.
         """
-        target = _V2_RETIRED_SDK_ALIASES.get(name)
-        if target is not None:
-            return object.__getattribute__(self, target)
         hint = retirement_hint(name)
         if hint is not None:
             raise AttributeError(hint)

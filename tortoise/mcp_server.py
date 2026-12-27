@@ -15573,14 +15573,22 @@ if not getattr(mcp, "_mcp_v2_transform_registered", False):
 
 
 # ── Read-only tortoise:// MCP Resources (human @-mentions, AD-6g) ────────────
+def _read_resource_scoped(tool_name: str):
+    """Scope + read-meter a data-bearing resource like the equivalent tool read."""
+    _enforce_mcp_tool_scope(tool_name)
+    maybe_record_mcp_read(
+        tool_name, _current_org_id.get(), _current_org_limits.get())
+
+
 @mcp.resource("tortoise://overview", mime_type="application/json")
 def _tortoise_overview_resource() -> str:
     """Read-only workspace overview for human @-mentions."""
     import json as _json
     try:
+        _read_resource_scoped("tortoise_search")
         data = _mcp_v2.graph_overview(section="summary")
     except Exception as exc:
-        data = {"error": str(exc)}
+        data = {"error": _scrub_error(str(exc))}
     return _json.dumps(data, default=str, ensure_ascii=False)
 
 
@@ -15589,9 +15597,10 @@ def _tortoise_entity_resource(entity_id: str) -> str:
     """Read-only entity/claim view for human @-mentions."""
     import json as _json
     try:
+        _read_resource_scoped("tortoise_get")
         data = _mcp_v2.tortoise_get(entity_id)
     except Exception as exc:
-        data = {"error": str(exc)}
+        data = {"error": _scrub_error(str(exc))}
     return _json.dumps(data, default=str, ensure_ascii=False)
 
 

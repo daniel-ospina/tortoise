@@ -589,7 +589,7 @@ def seeded(tmp_path, monkeypatch):
     # there, and it is the seeded operator that assertion names). The numbers
     # this arm serves are asserted in `tests/test_15147_surface.py`, which owns a
     # seed carrying the evidence.
-    _ranked = sdk.write_question(
+    _ranked = sdk._write_question(
         ["Capstone option A", "Capstone option B"], [], 0)
     s["rank_decision"] = _ranked["decision_id"]
     s["rank_options"] = _ranked["option_ids"]

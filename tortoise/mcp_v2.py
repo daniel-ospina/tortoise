@@ -183,8 +183,8 @@ def _filter_clean_rows(rows: list, *, contested_only: bool = False,
         floor = min_confidence * 100
         cleaned = [r for r in cleaned
                    if isinstance(r, dict)
-                   and (r.get("confidence_percent") is None
-                        or float(r["confidence_percent"]) >= floor)]
+                   and r.get("confidence_percent") is not None
+                   and float(r["confidence_percent"]) >= floor]
     return cleaned
 
 
@@ -288,14 +288,15 @@ def tortoise_search(query: str | None = None,
                     after=after, before=before, title=title, body=body, repo=repo,
                 )
             rows, env = _rows_of(res)
+            raw_n = len(rows)
             if envelope is None and isinstance(env, dict):
                 envelope = env
             if population == "history":
                 rows = [r for r in rows if isinstance(r, dict) and _is_terminal_row(r)]
             all_rows.extend(rows)
-            if len(rows) < page_size or len(all_rows) >= 2000:
+            if raw_n < page_size or len(all_rows) >= 2000:
                 break
-            sdk_offset += len(rows)
+            sdk_offset += raw_n
         return all_rows, envelope
 
     def _scan_browse(fetch_page, envelope=None):
@@ -349,18 +350,28 @@ def tortoise_search(query: str | None = None,
                 if need_filter:
                     def _fetch_claims(klimit, koff):
                         return _call(
-                            sdk.list_knowledge, "claim", point_kind=kind,
+                            sdk._list_knowledge, "claim", point_kind=kind,
                             limit=klimit, offset=koff,
                             include_retracted=(include_retracted or scope == "all"),
                         )
                     rows, env = _scan_browse(_fetch_claims)
                     return _paged_reply(rows, env)
                 res = _call(
-                    sdk.list_knowledge, "claim", point_kind=kind,
+                    sdk._list_knowledge, "claim", point_kind=kind,
                     limit=limit, offset=offset,
                     include_retracted=(include_retracted or scope == "all"),
                 )
             else:
+                if need_filter:
+                    def _fetch_entities(klimit, koff):
+                        return _call(
+                            sdk.search_knowledge, None, mode="hybrid",
+                            entity_type=entity_type, kind=kind, scope=scope,
+                            limit=klimit, offset=koff,
+                            min_confidence=min_confidence, order_by=sort_val,
+                        )
+                    rows, env = _scan_browse(_fetch_entities)
+                    return _paged_reply(rows, env)
                 res = _call(
                     sdk.search_knowledge, None, mode="hybrid",
                     entity_type=entity_type, kind=kind, scope=scope,
@@ -373,21 +384,8 @@ def tortoise_search(query: str | None = None,
             rows, env = _scan_query("history" if scope == "history" else "current")
             return _paged_reply(rows, env)
         if scope == "history":
-            # A query over the ended population: search both, then keep ended rows.
-            fetch_n = min(200, max(limit * 4, 40))
-            res = _call(
-                sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
-                entity_type=entity_type, limit=fetch_n, offset=0,
-                include_retracted=True, scope="all",
-                min_confidence=min_confidence, order_by=sort_val,
-                threshold=threshold,
-                relationship_filter=relationship_filter,
-                traversal_path=traversal_path, agent=agent, topics=topics,
-                after=after, before=before, title=title, body=body, repo=repo,
-            )
-            rows, _env = _rows_of(res)
-            ended = [r for r in rows if isinstance(r, dict) and _is_terminal_row(r)]
-            return _paged_reply(ended, None, clean_now=False)
+            rows, env = _scan_query("history")
+            return _paged_reply(rows, env, clean_now=False)
         res = _call(
             sdk.search_knowledge, query, mode=mode, kind=kind, tag=tag,
             entity_type=entity_type, limit=limit, offset=offset,
@@ -749,13 +747,13 @@ def tortoise_ingest(text: str | None = None, url: str | None = None,
                     job.update(status="completed", result=_strip_payload(result["value"]),
                                finished_at=time.time())
                 else:
-                    job.update(status="failed", error=str(result.get("error")),
+                    job.update(status="failed", error=_safe_msg(result.get("error")),
                                finished_at=time.time())
         threading.Thread(target=_watch, name=f"tortoise-ingest-watch-{job_id}",
                          daemon=True).start()
         return {"job_id": job_id, "status": "running"}
     if "error" in result:
-        return _err(str(result["error"]))
+        return _exc_err(result["error"])
     return _strip_payload(result.get("value"))
 
 
@@ -1829,7 +1827,7 @@ def _dispatch_tier(tier: str, name: str, arguments: Any = None,
                     stack.enter_context(use_record_tenant(*tenant))
             return handler(**args)
     except TypeError as exc:
-        return _err(f"{tier}: invalid arguments for {tname!r}: {exc}", "invalid_arguments")
+        return _err(f"{tier}: invalid arguments for {tname!r}: {_safe_msg(exc)}", "invalid_arguments")
     except Exception as exc:
         return _exc_err(exc)
     finally:

@@ -46,7 +46,7 @@ pool filters itself. An option that **already exists** is simply that entity —
 do not mint a second one, and do not deprecate it because a decision rejected it.
 
 **How drafts are ranked (`tortoise_read_tool(name="rank_options")`).** Committed belief
-propagation (`the deferred toolset (via tortoise_discover_tools)(recompute=True)`) intentionally skips
+propagation (`tortoise_get(id_or_url, include_evidence=True)`) intentionally skips
 drafts so an uncommitted candidate never mutates committed graph belief. To rank
 a decision's options — including `draft` candidates — call
 `tortoise_read_tool(name="rank_options")(decision=<decision_id>)`. It runs a **read-only what-if
@@ -88,15 +88,14 @@ Follow these stages in order (the **Execution** section below breaks the operati
    ⛔ **Check the graph BEFORE asking the user for context, and do NOT re-run an
    onboarding interview here.** This skill is invoked repeatedly, and after the
    first few decisions the user's documents and sessions are already in
-   Tortoise: start from `the deferred toolset (via tortoise_discover_tools)`, not from a questionnaire.
+   Tortoise: start from `tortoise_search` / `tortoise_discover_tools`, not from a questionnaire.
    The six-category business-context interview belongs to `tortoise-onboarding`
    (`tortoise/onboarding/SKILL.md` → "First-run context discovery") and is run
    there, once — never on every decide call.
 
    **When the user hands you a NEW document or note** (a memo, a README, a
    strategy doc, a research dump) that is not in the graph yet, ingest it with
-   `the deferred toolset (via tortoise_discover_tools)(text=..., title=..., source_url=...,
-   source_kind=...)` instead of transcribing its claims one by one: the server
+   `tortoise_ingest(text=..., title=..., source_url=..., source_kind=...)` instead of transcribing its claims one by one: the server
    scrubs secrets, registers the `:Source` under a content hash (so a re-ingest
    of a COMPLETED document is skipped — `status: "skipped_already_processed"`;
    a `partial` one is NOT a duplicate-free retry, so read `status` and re-send
@@ -124,7 +123,7 @@ Follow these stages in order (the **Execution** section below breaks the operati
 6. **Optional: nested relevance modifiers & operator ratings.** A relevance
    modifier reason can itself carry an operator (nested relevance). When you
    can grade how sound a connection is, rate the operator with
-   `tortoise_write_tool(name="adjust_relevance")(id=<op_id>, bias=..., precision=..., consistency=..., directness=...)`.
+   `tortoise_write_tool(name="annotate_evidence", arguments={"id": <op_id>, "bias": ..., "precision": ..., "consistency": ..., "directness": ...})`.
 7. **Options can also couple among themselves** — mutual support (`IMPL`) or
    competition/mutual exclusivity (`tortoise_write_tool(name="manage_choices")` / `NAND`).
 8. **Rank and close the decision.** Call `tortoise_read_tool(name="rank_options")(decision=<decision_id>)`
@@ -143,7 +142,7 @@ Both modes use the exact same canonical graph model (`Event(eventKind="decision"
 | Mode | When to use | Scope |
 |---|---|---|
 | **Light** | Moderate trade-offs (complexity `2.5–<3.2`) | Single pass: 2–3 options, 3–5 criteria/findings (search Tortoise first), skip the multi-cycle `research-domain` gap loop and nested relevance modulations, and run one `tortoise_read_tool(name="rank_options")` call. |
-| **Full** | Complex, strategic, or high-stakes architecture trade-offs (complexity `>= 3.2`) | Pull existing org priorities/goals from Tortoise as criteria, run the `research-domain` UC2 gap loop (`the deferred toolset (via tortoise_discover_tools)(recall=True, mode="gaps", query=<decision label>)`, or pass `kind=<pointKind>` for a population scan), apply relevance modifiers/operator ratings, rank read-only with `tortoise_read_tool(name="rank_options")`, and surface open evidence gaps alongside the ranking. |
+| **Full** | Complex, strategic, or high-stakes architecture trade-offs (complexity `>= 3.2`) | Pull existing org priorities/goals from Tortoise as criteria, run the `research-domain` UC2 gap loop (`tortoise_read_tool(name="find_knowledge_gaps", arguments={"query": <decision label>})`, or pass `kind=<pointKind>` for a population scan), apply relevance modifiers/operator ratings, rank read-only with `tortoise_read_tool(name="rank_options")`, and surface open evidence gaps alongside the ranking. |
 
 For **deep technical / architecture trade-offs**, pair `tortoise-decide` with empirical validation (benchmarks, evals, invariants) rather than asking the human owner to pick low-level technical options. Pause for a brief **Criteria Check** (confirming the criteria before wiring edges) only when the decision crosses multiple org priorities or Tortoise has low coverage of the domain.
 
@@ -190,7 +189,7 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    write that creates the Point.
    ⛔ **One claim at a time is for claims you have already distilled.** When the
    evidence is a DOCUMENT the user handed you, do not transcribe it into Points
-   by hand — `the deferred toolset (via tortoise_discover_tools)(text=..., source_url=...)` files the
+   by hand — `tortoise_ingest(text=..., source_url=...)` files the
    Points AND their `extractedFrom` provenance in one call (step 2), and the
    result is ordinary claims this step then wires to the options.
 5. **Wire criteria & findings → options** —
@@ -211,7 +210,7 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
      - `charge="decrease"`: `slight` ×0.80 · `moderate` ×0.625 · `strong` ×0.50 · `decisive` ×0.10
      - `charge="increase"`: `slight` ×1.25 · `moderate` ×1.60 · `strong` ×2.00 (`decisive` is refused on `increase`)
    - **Operator rating (SUPPORT):**
-     `tortoise_write_tool(name="adjust_relevance")(id=<operator_id>, bias=..., precision=..., consistency=..., directness=...)`
+     `tortoise_write_tool(name="annotate_evidence", arguments={"id": <operator_id>, "bias": ..., "precision": ..., "consistency": ..., "directness": ...})`
      (all four required; bounded multiplier `0.5`–`2.0`, neutral `1.0`; `bias` is inverted).
 7. **Rank read-only** — `tortoise_read_tool(name="rank_options")(decision=<decision_id>)` →
    returns `{decision_id, selected, options, menu, basis, boundary, scope, non_participating, unresolved}`
@@ -247,7 +246,7 @@ research(broad) → mine → UC2 gaps → research(gaps) → mine → repeat
 ```
 
 The control signal is
-`the deferred toolset (via tortoise_discover_tools)(recall=True, mode="gaps", query=<decision label>)` —
+`tortoise_read_tool(name="find_knowledge_gaps", arguments={"query": <decision label>})` —
 the graph's UC2 query for claims that are **load-bearing but under-supported**
 (`load / (1 + support)`, where load is outgoing IMPL + NAND and support is
 incoming IMPL + `extractedFrom` Source edges). Each cycle sends the next research

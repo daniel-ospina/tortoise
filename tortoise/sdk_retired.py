@@ -1535,3 +1535,19 @@ def retirement_hint(name: str) -> str | None:
         f"instead. There is no alias layer: the old name does not resolve "
         f"(owner ruling #3836 (c))."
     )
+#: #17543 MCP v2 clean public SDK parity: these names left the public surface
+#: (their private bodies remain for internal callers) and now fail closed.
+REMOVED_SDK_METHODS = {
+    **REMOVED_SDK_METHODS,
+    "check_confidence": "#17543 MCP v2 SDK parity: removed; use the approved read methods (search_knowledge/find_knowledge_gaps/belief_timeline).",
+    "write_question": "#17543 MCP v2 SDK parity: removed; use create_entity(Event) and link_entities(selectedIn).",
+    "record_decision": "#17543 MCP v2 SDK parity: removed; use create_entity(Event) and link_entities(selectedIn).",
+    "list_knowledge": "#17543 MCP v2 SDK parity: removed; use search_knowledge or the private _list_knowledge.",
+    "review_link_candidates": "#17543 MCP v2 SDK parity: removed; use the private _review_link_candidates.",
+    "refresh_confidence": "#17543 MCP v2 SDK parity: removed; confidence refresh is internal.",
+    "approve_merge": "#17543 MCP v2 SDK parity: removed; review decisions use the approved graph methods.",
+    "index_sources_from_directory": "#17543 MCP v2 SDK parity: removed from the public surface; CLI-only indexing.",
+    "mine_knowledge_from_directory": "#17543 MCP v2 SDK parity: removed from the public surface; CLI-only mining.",
+    "adjust_relationship": "#17543 MCP v2 SDK parity: removed; use update_knowledge / manage_choices.",
+}
+

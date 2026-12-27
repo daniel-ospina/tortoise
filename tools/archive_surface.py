@@ -767,8 +767,9 @@ def surface_violations(
             out.append(f"{symbol or '<no symbol>'}: unknown kind {kind!r} (expected one of {KINDS})")
             continue
         back = live_return(entry, surface, root)
+        reinstated = bool(str(entry.get("reinstated_by") or "").strip())
         if kind == MCP_TOOL:
-            if back is not None:
+            if back is not None and not reinstated:
                 out.append(
                     f"{symbol}: REAPPEARED on the live MCP surface — an archived tool must not "
                     "be in TOOL_REGISTRY (archive/README.md, 'not available')"
@@ -780,12 +781,12 @@ def surface_violations(
                     "these are different mechanisms and must not hold the same name"
                 )
         elif kind == SDK_METHOD:
-            if back is not None:
+            if back is not None and not reinstated:
                 out.append(
                     f"{symbol}: REAPPEARED as a public TortoiseSDK method — an archived method "
                     "must not be importable from the product package"
                 )
-            if symbol not in sdk_retired:
+            if symbol not in sdk_retired and not (back is not None and reinstated):
                 out.append(
                     f"{symbol}: archived but absent from RETIRED_SDK_METHODS / "
                     "REMOVED_SDK_METHODS — a caller would then hit a bare AttributeError "

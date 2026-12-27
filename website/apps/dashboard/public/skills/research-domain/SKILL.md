@@ -34,10 +34,10 @@ decision's criteria/findings evidence-backed instead of asserted.
 - **Self-hosted:** your agent uses the same `tortoise_*` MCP tools against a
   local MCP server pointed at your own FalkorDB, or the Python SDK directly
   (`sdk.create_entity(...)`,
-  `sdk.check_confidence(recall=True, mode="state", ...)`,
-  `sdk.review_link_candidates(kind="connections", ...)`).
-  (Gaps recall is an MCP-tool read: `the deferred toolset (via tortoise_discover_tools)(recall=True,
-  mode="gaps", ...)`.)
+  `sdk.search_knowledge(...)`,
+  `sdk.find_knowledge_gaps(...)`).
+  (Gaps recall is an MCP-tool read: `tortoise_read_tool(name="find_knowledge_gaps",
+  arguments={"query": ...})`.)
 
 The steps below name the live MCP tools, which are the same for both audiences.
 
@@ -88,16 +88,15 @@ claim:
    `tortoise_write_tool(name="link_entities")(relation="IMPL"|"NAND"|"coherence", from_id=<src>, target_ids=[<targets>], operator=True)`.
 4. **Connect it to what the graph already holds:** this is the half that turns a
    filing pass into real memory. Call
-   `tortoise_discover_tools(kind="connections", mode="add", scope="<domain label>")`
-   to surface related-but-missing links (`from`, `to`, `suggested_relation`,
-   `reason`, `similarity`) against the existing graph. Review them and wire the
+   `tortoise_explore(node_id_or_query="<domain label>", include_content=True)`
+   to surface related-but-missing links against the existing graph. Review them and wire the
    ones that hold — suggestions are read-only nudges, never automatic writes.
 
 **Step 4 — UC2 (find the weak spots).** Ask the graph what it cannot yet
 support:
 
 ```text
-the deferred toolset (via tortoise_discover_tools)(recall=True, mode="gaps", query="<domain label>")
+tortoise_read_tool(name="find_knowledge_gaps", arguments={"query": "<domain label>"})
 ```
 
 Returns the claims that carry epistemic **load** (outgoing `IMPL` + `NAND` —
@@ -109,7 +108,7 @@ carries the `gaps_ranking` breakdown (`outgoing_impl`, `outgoing_nand`,
 overridable per call. Use `kind=` instead of `query=` for a population scan
 across a kind.
 
-Run `tortoise_read_tool(name="graph_overview")(section="audit")` alongside it: it reports
+Run `tortoise_read_tool(name="graph_overview", arguments={"section": "structure_check"})` alongside it: it reports
 wiring-quality defects the gaps score does not — missing source metadata,
 `IMPL`/`NAND` edges pointing at superseded points, and low-confidence operators.
 A gap that is a *defect* (missing provenance) is fixed by filing; a gap that is
@@ -162,7 +161,7 @@ Contradictions found: <n> (see analyse-for-contradictions)
   to a registered `Source` with its canonical `sourceKind` and credibility tier
   (`T0`–`T4`). A cycle that files unsourced claims has not mined.
 - **G2 — connection.** Every cycle runs
-  `tortoise_discover_tools(kind="connections", mode="add", ...)` and
+  `tortoise_explore(node_id_or_query="<domain label>", include_content=True)` and
   reports what it wired to the pre-existing graph. Zero connections to prior
   graph content is a red flag, not a clean round.
 - **G3 — control.** Every cycle after the first is driven by the previous
@@ -176,7 +175,7 @@ Contradictions found: <n> (see analyse-for-contradictions)
 
 - If a research call fails, report it and **do not** mine fabricated claims in
   its place — an empty round is a fine outcome, an invented source is not.
-- If `the deferred toolset (via tortoise_discover_tools)(recall=True, mode="gaps")` returns nothing on
+- If `tortoise_read_tool(name="find_knowledge_gaps", arguments={"query": ...})` returns nothing on
   the *first* cycle, the problem is usually upstream: nothing was wired with
   load. Check that the mined claims have outgoing `IMPL`/`NAND` edges before
   concluding the domain is well-supported.

@@ -3,6 +3,31 @@
   "entries": [
     {
       "kind": "mcp-tool",
+      "symbol": "tortoise_adjust_relationship",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_adjust_relationship.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_adjust_relationship",
+          "sha256": "6bf627ea2332deee2e3a482d685df69fc896edc0b536d9f41265a5b5418a5001"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_adjust_relationship",
+          "sha256": "e645d5c27ff333c0f33e18aad32a4676e8d358b38ca70e23cae6180260ed59c5"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
       "symbol": "tortoise_analyze",
       "batch": "b1-removed-no-destination",
       "reason": "no destination in the approved 27-tool surface; no replacement (owner ruling, #11609)",
@@ -23,6 +48,106 @@
           "path": "tortoise/mcp_server.py",
           "node": "FunctionDef:tortoise_analyze",
           "sha256": "277ebd5840b462b320cee081b1813b77e5c3526b3b1130baaed3923103ab16f4"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_annotate_operator",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_annotate_operator.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_annotate_operator",
+          "sha256": "42251e4e2299109bc34d2c00b790df74ec0b693884fe3590d248d4f8018f8d57"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_annotate_operator",
+          "sha256": "b88178db3b7a6117e54d07b6011f5a76a9e3aa64271eb0ba7154bac42e2b907e"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_approve_merge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_approve_merge.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_approve_merge",
+          "sha256": "e03419ee29331b608dd62756953c5f87213ce280263d2043d0b0f29b2837fbc5"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_approve_merge",
+          "sha256": "63920969103a094669211c1c0bf08069d4fb3fb80370a1db8fc24e6761f0d495"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_assess_source",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_assess_source.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_assess_source",
+          "sha256": "59eeb015b707c5f72e19feedb065dfde0fd6763d59b98e45b62f3f96d87ee496"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_assess_source",
+          "sha256": "8e7186726cfa4597270849876ad695d1d182b95baa2f0fb91dbc074c47b036f0"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_audit",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_audit.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_audit",
+          "sha256": "57691ea1436d5307c97a60c7efb3621a1411a39c08fe80d1dd32c90c7eae7d41"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_audit",
+          "sha256": "48505f8399a767f42dcbd4cf66b09d8bfc6060c440799725bc4537efcc6a6142"
         }
       ]
     },
@@ -53,6 +178,1268 @@
     },
     {
       "kind": "mcp-tool",
+      "symbol": "tortoise_belief_timeline",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_belief_timeline.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_belief_timeline",
+          "sha256": "848bd22c96da30de3853b92166d6c9eded83c6b034d734c7c80851220fa00830"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_belief_timeline",
+          "sha256": "9d8599ba7aebd625fd3c7c1c628dcfe591d39b2eec459f67b3e7b19233100eae"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_calibrate_summary",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_calibrate_summary.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_calibrate_summary",
+          "sha256": "318a9a6bfca66c768ae62d4967a0323936f48998575a9a2eeebfc1d41495ca00"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_calibrate_summary",
+          "sha256": "b2bec76145560161cedda04537a525360ec94aa479282a2fb11ef8258029faae"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_check_confidence",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_check_confidence.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_check_confidence",
+          "sha256": "32e3c3deb246fe210e15dd92d069e850e8f6f66e2a69d7022616ca85bbeaf577"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_check_confidence",
+          "sha256": "0e9769a5dd8a93cfaa7dadddc992d9961054b56e284b9b8a8bfd25de9fa70370"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_check_connection",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_check_connection.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_check_connection",
+          "sha256": "a40a8e4d4bef9030491103bc37f6a61bf53504f82a13d0a9d280066de880ef80"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_check_connection",
+          "sha256": "6fc7773e548de35618d7487f372f805e8492d4914da6d68ed08430f9936ab5fc"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_check_structure",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_check_structure.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_check_structure",
+          "sha256": "e0a7856b6a8fcef4af327a7a16df80cfcfcd9ba7bc6cacfdb315d02e553e53f9"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_check_structure",
+          "sha256": "67171c28f222ca5574527d195ea0ec403ab47bb1e7b71d3b107474318651a122"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_checkpoint",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_checkpoint.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_checkpoint",
+          "sha256": "0d983850c955cc54fb5fcae8f78346e1fb989d4c0fd573dcb7b40f02b8e4e96d"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_checkpoint",
+          "sha256": "33abff04872a98f25f3b41ab7a55852c10f8bee1b42fa33e22fca128f1adcd06"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_choices",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_choices.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_choices",
+          "sha256": "39ec92891c647db70a898633e4724a7a13f50c740f7d83f496fb57041cabe60a"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_choices",
+          "sha256": "73368875d440b1f9e0e1d29e29ee87b04cb1cc7f2965217afce25d8e71db6aee"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_compute_confidence",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_compute_confidence.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_compute_confidence",
+          "sha256": "6ae10488a7c2180d8f398ca37f560771f4c8a5c25860e26b28f3663ebb2fd303"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_compute_confidence",
+          "sha256": "f6186e36f527fbd2de6eaa6ad617d402b72d110f4f7fed8a95097327a7ab95d6"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_create_document",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_create_document.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_create_document",
+          "sha256": "985b4b590a2279d7539a52cbe5f5afce1cde2ca4d6fdf66872560ee1505e6b4b"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_create_document",
+          "sha256": "0daed8e44632aa9267a4d387077435c60fc0eb3748e968fa85d9b457f6f6618b"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_create_edge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_create_edge.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_create_edge",
+          "sha256": "393b7f7a64fe43c858a8c8193d3a25d083fdd30533c5cc0c64092fd466b0c2b5"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_create_edge",
+          "sha256": "8d599446475eb1e6cd250419144cbf215f8cd12e9a2113ef966909598e7942c9"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_create_entity",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_create_entity.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_create_entity",
+          "sha256": "7fbeb83410a44076fe5471dd2679ad732451858a90c317443f11efa18d33312e"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_create_entity",
+          "sha256": "af198f2d31f4c8c5f741b09af064dfc474af2ef790d9ca9200c17a0938987960"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_build_ui_enrichment_sync",
+          "sha256": "237604c707c52de48bf3a7461df1ba0a915e93b086e81f895cd17843f585bb17"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_create_event",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_create_event.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_create_event",
+          "sha256": "95cceac63868f7cd67a8acccc233cbbf62681f885a1e0f5145b74effb447a0b6"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_create_event",
+          "sha256": "28dd31efebd20a9ff64e626ece95f9b5544e7b28c79ea6177cc14c033ce61bab"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_create_object",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_create_object.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_create_object",
+          "sha256": "5d35394588c602dc45bfe6fe59114f29b0e566c2f9eef1c3ede57cbe73f446f1"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_create_object",
+          "sha256": "d29e44411a284235ce1b037071e7e9caedb3604dbc8623f0003ad57cd2418a4d"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_create_operator",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_create_operator.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_create_operator",
+          "sha256": "2432fec598dee34c9e2551d03760ecb12d5ebf971a83df70121f7ee611918b81"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_create_operator",
+          "sha256": "3f9a8cc7b650aeaaa1cbc94135844759e2a9f0ea66d3082ac9fb92e36224677a"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_create_point",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_create_point.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_create_point",
+          "sha256": "28f3729d8d4d5ba8f5068cd01a080267bead74a32ca61e08e872744088e6d48d"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_arguments_disable_convergence",
+          "sha256": "fb56f8ba14149365822853854e0b789154bfcad4722772acc42b1c886ff3c19d"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_create_point",
+          "sha256": "555d266bc0087f68cd84c70f3b8e4d2ac15d060a7c850619701e0d408e19c376"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_create_source",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_create_source.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_create_source",
+          "sha256": "510291d17ef3315b77190ebc9dd4a9bbff0b3a03fd83f48f3e49761f23d3b219"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_create_source",
+          "sha256": "dc1eb7c643709a9462680719d266cac5875db19ec8ec8f3b38d37849bb84bd2e"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_create_subject",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_create_subject.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_create_subject",
+          "sha256": "d640fc64914bc9e375e33b76df11833eb5c6c7e98e25340b94b800ede64f73b8"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_create_subject",
+          "sha256": "ce0c5fd367325c49a9370fb668666dfccf982ae9d9b7ce6a34e8e111d1010545"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_delete",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_delete.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_delete",
+          "sha256": "ef293a209c0f87cadb4d2832412a4b51d3fa49c863080f54268d2a9f627143c9"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_delete",
+          "sha256": "3aecff88ed7f3f41ead618d8bc881d4e522b105ced28755b7c4450d76b9bff0c"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_delete_entity",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_delete_entity.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_delete_entity",
+          "sha256": "8ab729639554355acda8ce8e9669b587f19d7f3a135ef7855eaf77f2d6ad4bf2"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_delete_entity",
+          "sha256": "a2877000e05070a39ad084bc3710d50eb08a2999930c8f3f4cd04684231d30ee"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_preview_delete_entity",
+          "sha256": "ab25c98467e025c11aea83bc875b2cb51a4408f4811a80ccf93bd29baaed0559"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_delete_knowledge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_delete_knowledge.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_delete_knowledge",
+          "sha256": "7f29e0c0eb87b9829f4329392de4b7d11bc4d2823d75c0ed5617ceb266f8f6df"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_delete_knowledge",
+          "sha256": "4513406c43289038c1bece5e5a2a6c351f9e9bc7d642744d1de08283f6d29a07"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_preview_delete",
+          "sha256": "a46c9a0f2f932c39e12bfdec5a739cb43b169ecf17539e9c5afdab44cfa670f4"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_delete_point",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_delete_point.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_delete_point",
+          "sha256": "f6d4d771cbd26413b78f0164cd51bbc80d3b446c87e47d74b7fd80ad6d82ee27"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_delete_point",
+          "sha256": "711c141691310f300b2289d33ad5ef238bf6374b1acff5a85c7179614b9b2c5b"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_preview_delete_point",
+          "sha256": "c8b6057de36c7bb683c5fab607459efe8355f4c826a33c5b2cd2a9ba768edc49"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_diary_read",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_diary_read.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_diary_read",
+          "sha256": "d52ab0ffeff04fc1e979d60dd15c7bae07cc90ed1ecfb429cd169b93f1a665fb"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_diary_read",
+          "sha256": "f3a61fa451be0f7ea56c625f604be7f498598c3eb91f95023bfb8145f325a2d3"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_diary_write",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_diary_write.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_diary_write",
+          "sha256": "78c70c9fed8102c7dc22f51a94f165acf044f238c8d5c6d2537282521f9302e2"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_diary_write",
+          "sha256": "a13b08bc70f9f9de9aa3a82a6eb856044f8f829c2fab138a2ec287c31401d235"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_dream",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_dream.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_dream",
+          "sha256": "cf6c0936e509ea878a1dd44ad5a106480fdf229eaa3008d2d19b7793f4ae4cb7"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_dream",
+          "sha256": "d71c14426b9d123e986edfe462d5f1650062c2f783961c0263631981d996e035"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_dream_health",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_dream_health.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_dream_health",
+          "sha256": "98b21f8d1b4ec94c99059ef7745844876123bb368f697f5cf6e595d592245dda"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_dream_health",
+          "sha256": "af8247770fa603276371bac3accec5cd897481a6a82fefb7f14f3bb50710168a"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_entity_profile",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_entity_profile.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_entity_profile",
+          "sha256": "9732c68bcb88d378578e1c8def557fa67f059c35740fd1a207882a6df3701b85"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_entity_profile",
+          "sha256": "dc2574d0bb0f60c99d4c2747f4fde575f8f28641e019aa68fe7f871c3d65e698"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_events_poll",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_events_poll.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_events_poll",
+          "sha256": "2160987be089e27befb8bad7eb36bea6946146378fa0646ca70fa533b2682c02"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_events_poll",
+          "sha256": "d521da355a3421390dbbdfba64e27fd0d2de203e0d79fb9966155f64233ea5cc"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_expand_relationships",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_expand_relationships.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_expand_relationships",
+          "sha256": "61d2c037b537c0e8dd59e5d623e6cc59483159b6a315e0f20ec67e4375fe03f5"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_expand_relationships",
+          "sha256": "a2ce091992a264dfd402b4548b5553d876f86fe816d97417dceedfec2a024b43"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_explore_connections",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_explore_connections.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_explore_connections",
+          "sha256": "99685bea70faa7d542833b6a28c7e13f80897c76cf2bbcb841936e46eaac973c"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_explore_connections",
+          "sha256": "0451455b0116bf9198cc6332e3f39cea5561c8ca83ad32ab4924b7c7d8680ec2"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_file_decision",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_file_decision.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_file_decision",
+          "sha256": "7bb1d190879db07ee948cd05f0b2019a21a0723df9e50b9f4fba08419840b0de"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_file_decision",
+          "sha256": "e23f7b25c8edc99884f797f86a1e2b282328d9e49a1453fdd2e60798d8e8df35"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_file_human_approval",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_file_human_approval.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_file_human_approval",
+          "sha256": "fb953f0cfb5adbd2ab023ce5405c3a52d336d6f49d6ef7ac972699e79b5b1fbd"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_file_human_approval",
+          "sha256": "e1b787faff928b3b5e16a908d5d03753a53cdbbc6427de63b15cce1f6fbf7d8c"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_find_cross_lens_candidates",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_find_cross_lens_candidates.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_find_cross_lens_candidates",
+          "sha256": "adb8e4f7bd831817d41525494d87e73fd5f008194803a1c7ebbbf18b13514e5b"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_find_cross_lens_candidates",
+          "sha256": "599c756eb7456d7f7cad7909899b9c90bf078041399cd539b43512f397eded34"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get",
+          "sha256": "3c1bd73437386e024b1f42f2e992d70cb2eb7c1ef5ba2cba06581d29e2a55e60"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get",
+          "sha256": "15522e0100d3fe00f6170f9c80bd8bf4d4ba252de151deb96d3fb518f535261c"
+        }
+      ],
+      "reinstated_by": "daniel-ospina/tortoise#17543 (owner-approved MCP v2 surface: AD-6/AD-6b/AD-6e/AD-6g/AD-6h)",
+      "reinstated_at": "71c15b5a278a7a350479325e228084bcd644c10f"
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get_confidence",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get_confidence.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get_confidence",
+          "sha256": "e5655143e094192d6872d85c04d439416240cedbf653630acc1258b79e5244d4"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get_confidence",
+          "sha256": "1a2e676400a8f8e94a7d269abde25fb5fe467f369435d770d54ebf0d37e912df"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get_entity",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get_entity.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get_entity",
+          "sha256": "79522040d898d0d638401eb1762be97b72e77d9b9dfbc991d99e54d7384b388b"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get_entity",
+          "sha256": "84b4f86b3b41df51747ccdf96b362f2154d1631f2c4768f7e4ecb5e35774b74a"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_build_ui_enrichment_sync",
+          "sha256": "237604c707c52de48bf3a7461df1ba0a915e93b086e81f895cd17843f585bb17"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_dispatch_with_ui_enrichment_inner",
+          "sha256": "c8e425003b3ddefe55834e51024f989116c03b59e4ddfa077547557dbdf641b5"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get_events",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get_events.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get_events",
+          "sha256": "3c5ced29cee6d38fbc4d460d0d224d62d2442ba4182f17cc629f270383fe218a"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get_events",
+          "sha256": "1bc737ed88fd6c015397bec34dc04d1ba7345556242ce4effcfa8b384de38f79"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get_governance",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get_governance.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get_governance",
+          "sha256": "ccd7076600de9b845ec7faa8b6dc8b1528787b21340eb69f7778391d09ea2590"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get_governance",
+          "sha256": "cc97a29f9c243c41e7bc5b1e9d20a8fe0e24e4cecf4ea57013237f8d70338fe2"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get_historical_knowledge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get_historical_knowledge.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get_historical_knowledge",
+          "sha256": "03fc5f91607777d9dac6b5376ab238dd323abb541aac3a99c155f301d8d1425c"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get_historical_knowledge",
+          "sha256": "9c5405f97933e5cbadab85fab1eb792ed69ee44d87041a389fd98cc43d1da647"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get_operator",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get_operator.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get_operator",
+          "sha256": "b57299c58bfbb6fe97c31a9403ebc5b0a65482368a18858b17596c778af13b44"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get_operator",
+          "sha256": "09395c45f10a6fe42d6807545d54918d439ab632baeff3cf99e3c58891464347"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get_point",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get_point.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get_point",
+          "sha256": "4bd71f1687709aad494cd313a7fa1fcbac468b7e4887b10dd714b95d7a8ef1a6"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get_point",
+          "sha256": "e6fed6d27dc44cdd1c5bd010480b1cd1eeebd0a960cd3a8e3b00626a277e95ed"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get_session",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get_session.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get_session",
+          "sha256": "e3ce1be1470e7dc2d8317651ad9fb5b53104a4e92e3114625e693c710d23c8a5"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get_session",
+          "sha256": "e0d68607fbc387780fcecdce676e943a01b070c6045cdda21511baefbd4c52aa"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_get_source_reliability",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_get_source_reliability.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_get_source_reliability",
+          "sha256": "a6522e550c5e71636f90cf9d4dd4c8d8ea4e75f18329a88b91e56ffd3ad0fd97"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_get_source_reliability",
+          "sha256": "967979bde04d86ae89e8bc232746e7b49641bf8d581e3a07b5813f05b99581de"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_graph_overview",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_graph_overview.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_graph_overview",
+          "sha256": "7c2f01b4ecbe3c35030796fcbc89f6b11b7fc5a8b5c34e7c2caa1def67fb4ac0"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_await_under_mcp_wait_bound",
+          "sha256": "54b32231c7f8bbc6096f4f72281f74b03115fa771288e046c8ebd96d760e454c"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_enforce_mcp_tool_scope",
+          "sha256": "596b07909b3a577a5b9245dac40462512f1c13f72a34cdc6ef07d85313c76a30"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_graph_overview",
+          "sha256": "e32054a7679a1453e2c43943ad574d510f27c86c3346ec2b0d77066423cbcdb2"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_build_ui_enrichment_sync",
+          "sha256": "237604c707c52de48bf3a7461df1ba0a915e93b086e81f895cd17843f585bb17"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_graph_set_recording",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_graph_set_recording.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_graph_set_recording",
+          "sha256": "56bf14e9b7bbe2a6125ea2b2aace114c127c8acee8013bd2807620d4fe2576f7"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_graph_set_recording",
+          "sha256": "2b747af478923f18fc0fbb5e532f68cfd49aef95d932006dcf414ca64f5d7e30"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_health",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_health.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_health",
+          "sha256": "649e381a731a1e8cc5fa42ca57b7b3a614e7d1cd80e4ab6f1fdf4149e5a08d23"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_health",
+          "sha256": "259de2aec14cc95e70c07964939f60bf55491622b3344ef99fa7e2d0eea72b3a"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_index_files",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_index_files.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_index_files",
+          "sha256": "f8df23f45c356646c41429272983f52476c328dd9d3812bde9b4f76d517facd9"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_index_files",
+          "sha256": "e60ad2589d80b82fa8b83e769189fb81c24f33d2b179ba11e24589d4b9c85fc6"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_index_sessions",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_index_sessions.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_index_sessions",
+          "sha256": "3a5b338c03f4d81c6fcc78b75c254d293d4681173891ad14020803ebf23ce4f7"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_index_sessions",
+          "sha256": "7ef3515b2c3cb825edde9c3f6448e0c013278bbe863889c599358e0548cc4f42"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_index_sources_from_directory",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_index_sources_from_directory.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_index_sources_from_directory",
+          "sha256": "6ac05e6254f049906a9985b5247ef3692d1fa26d1fed248e1996c49133d09829"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_index_sources_from_directory",
+          "sha256": "b6b814708ec103b2153382978892af6a7674ac809d1e07c5e227d39ae2f03de8"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
       "symbol": "tortoise_ingest",
       "batch": "b13-last-door",
       "reason": "the structured bundle's last caller now posts to POST /v1/graphs/{graph_id}/ingest (the destination #14919 names); the approved SDK spelling write_knowledge_batch still serves it, and this door was outside the approved 27 (#11609 2026-11-12 ruling removes, not forwards)",
@@ -73,6 +1460,632 @@
           "path": "tortoise/mcp_server.py",
           "node": "FunctionDef:tortoise_ingest",
           "sha256": "3000974338dc29403c0fa5f435d5d34f77ad5db4f62f69c0385ea64c2dbb5dd0"
+        }
+      ],
+      "reinstated_by": "daniel-ospina/tortoise#17543 (owner-approved MCP v2 surface: AD-6/AD-6b/AD-6e/AD-6g/AD-6h)",
+      "reinstated_at": "71c15b5a278a7a350479325e228084bcd644c10f"
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_ingest_corpus",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_ingest_corpus.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_ingest_corpus",
+          "sha256": "c57772fc535237812bd7c9e6bd222ac0735258463f65cde78ca6cb5b0d7a6f33"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_ingest_corpus",
+          "sha256": "fae37e08255a9d21b3a3986c16e72c9eea7953d3f09278359f5679836b4a7931"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_ingest_knowledge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_ingest_knowledge.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_ingest_knowledge",
+          "sha256": "a53ae3327f644e68edf531a0c3d5669116968248aec88e4e294631442954eb63"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_ingest_knowledge",
+          "sha256": "28400f1342f3a068d156e4b0564f09e98b8dbd90d7163606e96e92b2b2b3bae3"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_invalidate",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_invalidate.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_invalidate",
+          "sha256": "f22e045db06ee05dc340fcb0db481dd73e6370a2e3bfb0fa10ba5bc34ece5fb9"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_invalidate",
+          "sha256": "576dacb2641797f15f02715089f9eed17dda0c7041a09cead612235def5332e1"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_preview_invalidate",
+          "sha256": "d945053a475b01a3af217baa27e5c91be451b15c6d9b24db8b9ed1dcad6e60ee"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_issue_insight",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_issue_insight.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_issue_insight",
+          "sha256": "fc9d8c2951e055fb8d6c627059dbe3e4da931a2cbda8c2e9b15adc6be099295f"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_issue_insight",
+          "sha256": "999fff034e9e1966edce114bbf989d324e37ac6c3bd15160c9587ce9dd0af8d4"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_link_entities",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_link_entities.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_link_entities",
+          "sha256": "d75fddf70ddc25dc2c2c343e5487d2ecc35d565f6a7bd026e054ab36e0a593cb"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_wrapped_call_tool",
+          "sha256": "e56edecae973ba9672a18e61de8395fadf88dc220ed8b785191b724c7e5d370c"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_batch",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_batch.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_batch",
+          "sha256": "7a1900a30c0b825ac02bc22929af0c2f27c0ccde0e7b097a84f27e4e8c24bdbf"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_batch",
+          "sha256": "7dde3293233c77465ef10782a2d946ee08aabbd566c0e5c12d1e104e8ba623bb"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_batches",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_batches.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_batches",
+          "sha256": "66b41e657b5d056bffbdcc108b6914512037153e5c25918d3a5b38e4ea47994b"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_batches",
+          "sha256": "332648cc27383abd2e26af4039c6f8fd4eca27999db211cb5e1a96692593f465"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_dedup_candidates",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_dedup_candidates.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_dedup_candidates",
+          "sha256": "2351a8186fe59170db41e47a5fe263672ac0f6c98707bf4e3bd851bdf88e42cf"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_dedup_candidates",
+          "sha256": "7b8114189c172e7900ef648a9214d3254420ec6bc33b248c0ea447026c4bc814"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_graphs",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_graphs.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_graphs",
+          "sha256": "613296d42729da132bc2b0d3c4c766c82bc216e6277345c7a0e6d87ef1f5ef64"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_await_under_mcp_wait_bound",
+          "sha256": "54b32231c7f8bbc6096f4f72281f74b03115fa771288e046c8ebd96d760e454c"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_enforce_mcp_tool_scope",
+          "sha256": "596b07909b3a577a5b9245dac40462512f1c13f72a34cdc6ef07d85313c76a30"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_graphs",
+          "sha256": "e5736c7d52931c4b0b1469117cf2a29d0486958e1286077385a0e4cb36fab09f"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_knowledge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_knowledge.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_knowledge",
+          "sha256": "70c131ac643c9bde426af313a45f48163427d422e9d620f0f96a73e8edf15995"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_knowledge",
+          "sha256": "c330373f28560db73a796a6ef6ae1567d2a1f4ff816a649a24a3f3f88cc614d3"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_namespaces",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_namespaces.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_namespaces",
+          "sha256": "0bbc5b3e3eb276610a9f485501e368a2259d09954589e9e3dbd519a62aa2f731"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_namespaces",
+          "sha256": "9ba1a57f8e8d1c337ff16ae8129a4470a3acda59a31c1c5534535fc4ad5cb5cd"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_pointkinds",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_pointkinds.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_pointkinds",
+          "sha256": "294de3a884cd6f8e12539391a8b8c4f221ebcfe2f547bf9230dba3256feebd26"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_pointkinds",
+          "sha256": "440a576912e08ec962cb18e0ac2eedb1ca7254d33792c3ad49c2ffce7f08e9bf"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_sources",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_sources.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_sources",
+          "sha256": "925eb93ba4965097cb7ad32c0a0309b79fa1fe4b12ed5d5e87f1e7e26de52cb3"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_sources",
+          "sha256": "4d1c6879dda19d9bf4fa4beb7d283b47c9bde003fa01718c554df3bf30885e1d"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_tags",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_tags.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_tags",
+          "sha256": "11ab8583fec1199acc50c442887a9055a3dac6b2e4c55313f194b154d2a32a3b"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_tags",
+          "sha256": "489b8335af5ff3187ab0d35fb17c835f7934ad51d045cb3294bc13905fa09da7"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_list_topics",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_list_topics.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_list_topics",
+          "sha256": "c7047ccff0fcfe5e01ff25700f73bbee517277c87049b80923a7103eaff458ac"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_list_topics",
+          "sha256": "1cd8426cca329e704f3cf9bb5e95d6f708029b5cc9ed3d9be6c21709f618e1be"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_manage_source_trust",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_manage_source_trust.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_manage_source_trust",
+          "sha256": "7bcaeea6cb861a6a07d040113e0ffa21480448cc32666a479f7df885045ded56"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_manage_source_trust",
+          "sha256": "ea9e8a68eecae91b9dd4b27d5f046d5adf8776500c7f9546211a6a90c250a4d0"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_manage_sources",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_manage_sources.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_manage_sources",
+          "sha256": "417f49abe2194c926299509eb74b9bad687bdf8848322a91dcb2da9a252c24ce"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_excluded_writer_writes_the_default_graph",
+          "sha256": "c715446a956101964ee1b67d867e12e9e59e999debe76e701e4bf902d89584ae"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_manage_sources",
+          "sha256": "60a3ab93a5256f492ecc3e7af8d33e368cf5e4cb17eaff6132d378160a4ecce6"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_mine_conversations",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_mine_conversations.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_mine_conversations",
+          "sha256": "97dc4a4dc34fdfb1774fd8cf6be783b3e62f9c3867148b9e5ba20abd3fb7ddd4"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_mine_conversations",
+          "sha256": "596820575ced6d6b1a164862b689b0b9cede98b0284da88ca0fee41690299ee9"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_mine_knowledge_from_directory",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_mine_knowledge_from_directory.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_mine_knowledge_from_directory",
+          "sha256": "16cf081c0a62124253075b2dc412038574da0d1edc854e6f2d2010ff65c8a7b4"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_mine_knowledge_from_directory",
+          "sha256": "9ce89a71b7ae038003192c050f84c83c77fecc2241926f71c461b37325d4f339"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_mine_knowledge_from_session",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_mine_knowledge_from_session.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_mine_knowledge_from_session",
+          "sha256": "1b87dfb29bd1db08b85dff5cdf63463797f88cbf7b5152db53d0b13db01cccac"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_mine_knowledge_from_session",
+          "sha256": "e7b01e2aa86b0449a9e822401df0debcd78c189862bca3a4947eb22d50788176"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_mitigate_operator",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_mitigate_operator.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_mitigate_operator",
+          "sha256": "c592c94173a0e3cfe5e6c9cdf7b86b2b7d80e7470bf0a8580055593c82e5b7b9"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_mitigate_operator",
+          "sha256": "43fc398ef2bd25d62f719edb2f0111856055ee75659df0f0015fa933b03f410b"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_onboarding_github_index",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_onboarding_github_index.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_onboarding_github_index",
+          "sha256": "32808fcd2bd2080235ca426537d782b73825e97e22c5b84cebdef3ae0b904435"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_onboarding_github_index",
+          "sha256": "3865f55687cdad6c209787633c93832e6646074e7c3d29b3e2546f5a60c029db"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_onboarding_session_recording",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_onboarding_session_recording.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_onboarding_session_recording",
+          "sha256": "c2af4ff5e620feb23768f7868fd0c5030823b3f0756756d58318c6589165773c"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_onboarding_session_recording",
+          "sha256": "308b602f004936fbce8578b24a7182bfd6ec4a965e55f1ca7ef57a35ec44bda6"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_operator_action",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_operator_action.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_operator_action",
+          "sha256": "d21a3afaad673a31aa42a9ab16a178e2265113c029994a1368be58f4a34e2798"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_operator_action",
+          "sha256": "fd06a782bd127ccbe8905b92114dd9713640921e2c1abceb106603033e0c676a"
         }
       ]
     },
@@ -98,6 +2111,31 @@
           "path": "tortoise/mcp_server.py",
           "node": "FunctionDef:tortoise_org_create",
           "sha256": "137928a855f19f04581f330be9b4b19e440d4f4e122a4697b87184ce84b89680"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_overview",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_overview.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_overview",
+          "sha256": "57884138e6a46806976885ec5ceae9fd6ef0c9c25e3396674d2b854aeced0bc7"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_overview",
+          "sha256": "9b13f3bcd872de6012b4850d53bdc5a537e73f13c83cf759a83cc2e840cf8f43"
         }
       ]
     },
@@ -153,6 +2191,106 @@
     },
     {
       "kind": "mcp-tool",
+      "symbol": "tortoise_paginated_query",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_paginated_query.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_paginated_query",
+          "sha256": "83f516733f00751e207c92acb2dbd82eb85c5c443bb37d698701b109bd01063f"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_paginated_query",
+          "sha256": "a5b035a1058f1dfa92f854d9098a92bb04b50e4482b237a475147b0e555cac18"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_poll_events",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_poll_events.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_poll_events",
+          "sha256": "cb7c8006560d624be83d1a47c42ef787b0bb8e9a70fa89d78f2c5c177fb28df2"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_poll_events",
+          "sha256": "b725c0e74db6fabb64a04cdef853acf15e3464912b928fc2df4a982d21fa98bd"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_promote_point",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_promote_point.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_promote_point",
+          "sha256": "216ac6bb2bdf628bb6c214e4c18c0016413875bfb3dbb8c0a9c90c1dcec83e15"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_promote_point",
+          "sha256": "50b9d7dd94bc611d745c1995dc599bab4f8bcf53573b67b1eba8abae7c613295"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_provenance",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_provenance.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_provenance",
+          "sha256": "e4d67a8172cffd85e57f3e1543299b9676ae54d4d5adb63ec6431b3ab000d637"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_provenance",
+          "sha256": "39f5e687bac429f298a778eb96d76334a9a15994a5dbc82fbd9f9e6d521b6d47"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
       "symbol": "tortoise_query",
       "batch": "b12-last-three",
       "reason": "the paged destination of two already-retired pointers, both re-pointed at search_knowledge(mode=full_text|tag) which run the same _paginated_query/_query_points_by_tag accessors; canonical row 2 absorbs query into list_knowledge",
@@ -173,6 +2311,800 @@
           "path": "tortoise/mcp_server.py",
           "node": "FunctionDef:tortoise_query",
           "sha256": "af71ac8496505047cc61b4b3a44890bf0737c14c0049c3b35f69a070852b010c"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_query_points_by_tag",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_query_points_by_tag.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_query_points_by_tag",
+          "sha256": "c8b4f25cdcab09551e868bcc19f4caa9e018d08ed6586a516dedd31d76871e1a"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_query_points_by_tag",
+          "sha256": "246b3e14e570c524c2f41fc7a471628fe514d87fa098fe9184185f502919ceaa"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_rank_options",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_rank_options.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_rank_options",
+          "sha256": "1f9236ec49273fdbf2ec36fc3dd44592b3bdd6a878b2cae75d5c0ac3009392fb"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_rank_options",
+          "sha256": "4775016735e8dbbdc74ebe4671577e846d1694baecb54a5837c947f1df4b441f"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_build_ui_enrichment_sync",
+          "sha256": "237604c707c52de48bf3a7461df1ba0a915e93b086e81f895cd17843f585bb17"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_recall",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_recall.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_recall",
+          "sha256": "a967c14c32a57c34055d700680da836a898478dd15cdfc84cdc2d47cf33ab6b2"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_recall",
+          "sha256": "4ca0e0892ae62a4639becb465874498c948e129e3ce8892a7e1c418cc13c1b6e"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_record_decision",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_record_decision.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_record_decision",
+          "sha256": "20b103085e9f94bdc5d23288dea951911d955dd0f964c6884580a0319675ccd7"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_record_decision",
+          "sha256": "1f91d3f7184aa2a253a10c738605f2f402f54ceee0e3cd95e6b9965fcf8c1134"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_build_ui_enrichment_sync",
+          "sha256": "237604c707c52de48bf3a7461df1ba0a915e93b086e81f895cd17843f585bb17"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_refresh_confidence",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_refresh_confidence.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_refresh_confidence",
+          "sha256": "6ecf004c5473e3c5fac1f59eab9038e1c9af25021e343aea47c67c2802c7a62e"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_refresh_confidence",
+          "sha256": "f7b3108eb4d44b34d72bf8d57b6e68a8418093deeb18344d3a2bd90ed5a1ec2e"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_register_source",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_register_source.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_register_source",
+          "sha256": "ca0526f7f7c107147c580371196832f1bb19be0a47e0e7088b937ec2301fc9f8"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_register_source",
+          "sha256": "b999742d621adeb512f1f921f2eae4e50820de1140038366dfaed0c3c9493623"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_retract_point",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_retract_point.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_retract_point",
+          "sha256": "81d77a70bcceb8aa09f060a9daec910a88a7e6b5d657d6bdfcd04e6fa7b756d4"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_retract_point",
+          "sha256": "84b6301439ded7df9832ebe89156b06249725a720076c97b251a4eff684b768d"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_preview_retract_point",
+          "sha256": "d61b3e2ce40cab88898b2654e2dadad5f8034b374439eaed9b5f1a8bfe81fb25"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_review_connections",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_review_connections.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_review_connections",
+          "sha256": "035e6750c9fd0c7553f6dd08e6f126ba05a273c24a62703a71074c5fdcd7157a"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_review_connections",
+          "sha256": "395d94ad644af4ffa648d5e5d8ca525c81caeb1cdd60576a854ffadda1332827"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_review_link_candidates",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_review_link_candidates.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_review_link_candidates",
+          "sha256": "4db66de02a18ed062a0686085270eb474c039cfb64a5cd6f8e85eca4ebc6277b"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_review_link_candidates",
+          "sha256": "3803825cd64947b6b1283e52e2e0771186cdb2cc338dd1a4fbc85d6a8ccdc98b"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_search",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_search.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_search",
+          "sha256": "572f0800556bb36736fd5931f88ddb8cc0b84c49faf7c182340210003ecb01ec"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_search",
+          "sha256": "05cdff4661dad847bc286c1f353bae14c9079ef66f8560456130071ce24325cc"
+        }
+      ],
+      "reinstated_by": "daniel-ospina/tortoise#17543 (owner-approved MCP v2 surface: AD-6/AD-6b/AD-6e/AD-6g/AD-6h)",
+      "reinstated_at": "71c15b5a278a7a350479325e228084bcd644c10f"
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_search_knowledge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_search_knowledge.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_search_knowledge",
+          "sha256": "ad8ca6ff9119aee809bc18bcbd281f3b161843f584334c7ab82f389417c8f31d"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_search_knowledge",
+          "sha256": "14fe4b180f16ec6e911389918ac479cc7e1103b4e2227187f44d6d7d7c4bf5d0"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_build_ui_enrichment_sync",
+          "sha256": "237604c707c52de48bf3a7461df1ba0a915e93b086e81f895cd17843f585bb17"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_search_sessions",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_search_sessions.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_search_sessions",
+          "sha256": "12909a7f96ee78f2a935dba6da30263d6965a1cfe1bc63c2d3b04b51ddd76265"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_search_sessions",
+          "sha256": "3df620542da1a2849f998d672d78598d3589c2bd4c439e44b281e6d082aafd1b"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_session_capture",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_session_capture.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_session_capture",
+          "sha256": "01f421c7327bbf5e7a87f55ee096fe9ffc17d34f067a47db801d905ddabae021"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_session_capture",
+          "sha256": "2561bd240cf996de43ca17cd014c2cae4f385abb3665009392602fcf8cd8ef02"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_session_context",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_session_context.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_session_context",
+          "sha256": "0437c6b83627073e07b16f56a8760bc12567dfc41bcc975d0732a6cd11a76dd0"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_session_context",
+          "sha256": "96ae23e6b9850f9bd450328a8ca1fdefc827a0124b68282bcddddeefde456af1"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_set_point_baseline",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_set_point_baseline.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_set_point_baseline",
+          "sha256": "1298748a61df4303c835eb9ae7198f6f2cbe97f93e1987e00785487ab1c80351"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_set_point_baseline",
+          "sha256": "ab0f4fef2791c7fc75e36071d605a136ed3589a897d5ba8f18e3252887e82c31"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_set_source_tier",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_set_source_tier.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_set_source_tier",
+          "sha256": "28b62d0c948f0e7c06623de616ec396c32886a4250a192caafb97b1c7eb35318"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_set_source_tier",
+          "sha256": "1894d5b4e58efda8049a50c870c23ad398e0c148f00117af256e2d594c468ead"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_stale",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_stale.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_stale",
+          "sha256": "35cd9d42f9058cfc54cdf123faabcc85e551c1dd3a512e2c012be1c84ef52333"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_stale",
+          "sha256": "1893816107d852b68188b0be90e91782875973d2b78bf4103658d6eed956dc3f"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_status",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_status.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_status",
+          "sha256": "81d1dd7f1c3394d5d49bbff822b5666c7993a7b4c8abdcc2f38782057e9e39b0"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_status",
+          "sha256": "5a2abd1781ded32b2e704e3452ab9a982db78623a88601db5e31be1a305ee96f"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_suggest_entry_points",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_suggest_entry_points.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_suggest_entry_points",
+          "sha256": "488057125b3133aa68ed7ab131d999ecba32cd98811882799ebc621c63054edb"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_suggest_entry_points",
+          "sha256": "f662b9945f1f12c1a808f75be15d9ee7afd566e386f5dec99203401f7f7ff35a"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_summarize_structure",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_summarize_structure.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_summarize_structure",
+          "sha256": "8a0ee6efad8d105fdac9e65f26df61400ca947718e20eed1116c525cae9465e0"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_summarize_structure",
+          "sha256": "a7aecf822113a4078f03180c3c400702cfa0a3683a35d7a6ebc9a1bef7d170e7"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_supersede",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_supersede.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_supersede",
+          "sha256": "f9ba259889c7c9094dec3b7e9cba17b92f78743d3452169e4e62d6013bf67192"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_supersede",
+          "sha256": "8655ecc7db34eb40dca377be95f3938cf85972ed0d62c67fa7613f02be358f72"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_preview_family_supersede",
+          "sha256": "32a7e8cf8c74738af6d728454551a29c3afee81e81b3229363e0d36be1788f66"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_preview_supersede",
+          "sha256": "2b8b354c43c9083bea22b30a4e9905345a5d704577deabfc8e2fa797a8f13c3f"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_supersede_knowledge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_supersede_knowledge.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_supersede_knowledge",
+          "sha256": "94faacce741a69440a5f922e93f1311893feb28fb556f9eace8ab32ba12a28f8"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_supersede_knowledge",
+          "sha256": "93dff1faef495c3b31872864d9da1d67aa703e272610f4c7f80191c0d945147c"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_build_ui_enrichment_sync",
+          "sha256": "237604c707c52de48bf3a7461df1ba0a915e93b086e81f895cd17843f585bb17"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_taxonomy",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_taxonomy.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_taxonomy",
+          "sha256": "4280900f321a6df07e4b06c82e072b0e49fedadf181f102f959e94024c62d7c0"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_taxonomy",
+          "sha256": "87861796057dadafd9d9e9ab2a1cf4b72c7d7a954a0ff2ff6b6cc804a2467be9"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_traverse",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_traverse.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_traverse",
+          "sha256": "6036680b17f46d3a98a561df5dfac9dd4b4e73a863abf659157d54e473bd882d"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_traverse",
+          "sha256": "10b80e5d87c82c22617ec2e6017bf3e16f9cb7f892aaa4fa82b7ac97b10e07fd"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_update",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_update.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_update",
+          "sha256": "c459408e84bc22c8d926b2b12894de0fdb1c6a725c28408e8c350da99892675c"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_update",
+          "sha256": "b1298d657698306314ae1dd97deb2135a7808af2e186ec92bd959cd514685e7f"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_update_entity",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_update_entity.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_update_entity",
+          "sha256": "5565d4c5656972a7312a36e73d0451b37fd7c414387f4de2d603726b8cf81a0e"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_update_entity",
+          "sha256": "2b124e6c6c9c38731cee618418a4e699c64fe50fb1d180338ae82ecb11749fe4"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_update_knowledge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_update_knowledge.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_update_knowledge",
+          "sha256": "1ca15005e5d742983171b5cf5c166e00f9c07031bd221bb0c8049a499d2012f2"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_update_knowledge",
+          "sha256": "52fdaa423e7214f3087e761cbe39907c3c96cac6ea6e4c3581d7a4e9398cbd88"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_update_point",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_update_point.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_update_point",
+          "sha256": "54628ade20d90ccbc5825d69e3beaf3d5540305d5e89b39f7753804d74393ea6"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_update_point",
+          "sha256": "f42df788c6f6ed11f124ffcbd081e718bdfd566e1e04adabdd414ee6bc28e9a0"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_validate_domain",
+      "batch": "mcp-v2-hybrid",
+      "reason": "removed by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break with actionable replacement error, archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_validate_domain.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_validate_domain",
+          "sha256": "2f3b88772cad618299ebc1c1b021ba3e6b10804abd82a58a4965dc7d3e220b9e"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:tortoise_validate_domain",
+          "sha256": "26118bfd3666df9a0e8138766b094097f5702fe0ea3c8533c01676f737e9fed9"
+        }
+      ]
+    },
+    {
+      "kind": "mcp-tool",
+      "symbol": "tortoise_write_question",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/mcp-tools/mcp-v2-hybrid/tortoise_write_question.py",
+      "archived_from": "tortoise/tool_registry.py",
+      "archived_at": "385aa763e7e730313026041fc4dfc3ead9943d4e",
+      "sources": [
+        "tortoise/tool_registry.py",
+        "tortoise/mcp_server.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/tool_registry.py",
+          "node": "ToolDefinition:tortoise_write_question",
+          "sha256": "7ba52676e0c19d5116386dd5ed7d4b4da06b2f4080b4706231e134d271350b59"
+        },
+        {
+          "path": "tortoise/mcp_server.py",
+          "node": "FunctionDef:_wrapped_call_tool",
+          "sha256": "e56edecae973ba9672a18e61de8395fadf88dc220ed8b785191b724c7e5d370c"
         }
       ]
     },
@@ -230,6 +3162,25 @@
           "path": "tortoise/embed_compose.py",
           "node": null,
           "sha256": "b70586700cfce7869668197f55dfdee929a8038238cad417f0270aac6aa3ad30"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
+      "symbol": "adjust_relationship",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/adjust_relationship.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:adjust_relationship",
+          "sha256": "f3edc38477be1b809f78fa84b2af211ea108190d6101455d3425a7fec30e112b"
         }
       ]
     },
@@ -330,6 +3281,25 @@
     },
     {
       "kind": "sdk-method",
+      "symbol": "approve_merge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/approve_merge.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:approve_merge",
+          "sha256": "c6d6b077ee1f3d33e047918b33c3fa00b93c77092a85dda250d301ae93971085"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
       "symbol": "audit",
       "batch": "12901-sdk-final",
       "reason": "Body survives PRIVATE as `_audit__svc`; recorded destination `graph_overview` (#12901 final batch, #4282 Phase 2).",
@@ -383,7 +3353,9 @@
           "node": "FunctionDef:belief_timeline",
           "sha256": "56fe01449c2c79943480c81f6db64c636b99afa64d15127dab4a20991eb8e92c"
         }
-      ]
+      ],
+      "reinstated_by": "daniel-ospina/tortoise#17543 (owner-approved MCP v2 surface: AD-6/AD-6b/AD-6e/AD-6g/AD-6h)",
+      "reinstated_at": "71c15b5a278a7a350479325e228084bcd644c10f"
     },
     {
       "kind": "sdk-method",
@@ -420,6 +3392,25 @@
           "path": "tortoise/sdk.py",
           "node": "FunctionDef:calibration_passed",
           "sha256": "f846c7acffba43b64dcacf4dc96a64303a0cbb5b3b49929df34c829fe5f75fef"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
+      "symbol": "check_confidence",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/check_confidence.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:check_confidence",
+          "sha256": "d6b9e30dfbf1dfdee0c9ce67d6aaf920c61c119d3e121546a6f6dcd2f1a44bf7"
         }
       ]
     },
@@ -1109,6 +4100,25 @@
     },
     {
       "kind": "sdk-method",
+      "symbol": "index_sources_from_directory",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/index_sources_from_directory.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:index_sources_from_directory",
+          "sha256": "593871abaa494e4208ffeccca77ec04b36acdf4f3c4ee52c6c3b72313c3ee905"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
       "symbol": "ingest",
       "batch": "12901-sdk-final",
       "reason": "Body survives PRIVATE as `_ingest`; a departure with no replacement to name (#12901 final batch, #4282 Phase 2).",
@@ -1337,6 +4347,25 @@
     },
     {
       "kind": "sdk-method",
+      "symbol": "list_knowledge",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/list_knowledge.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:list_knowledge",
+          "sha256": "6a7004bd282e1714c2c3d0490bc2937706cdf465b689a529246c54bfc42009a5"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
       "symbol": "list_namespaces",
       "batch": "11609-a-read-containers",
       "reason": "retired into the reader container that absorbs its question (#11609 Phase 2, #4282 rows 3-10); the public name fails and names the container",
@@ -1503,6 +4532,25 @@
           "path": "tortoise/sdk.py",
           "node": "FunctionDef:mine_corpus",
           "sha256": "5e3af56db6e2f1cdb752c49376225b7c84eb0e1af4ba231eef2b7be6b6c9f106"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
+      "symbol": "mine_knowledge_from_directory",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/mine_knowledge_from_directory.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:mine_knowledge_from_directory",
+          "sha256": "301a68c80ce9134fd9482026ae8d1a7b7122fcc45fc2c8c7201204f67524f7a4"
         }
       ]
     },
@@ -1755,6 +4803,44 @@
     },
     {
       "kind": "sdk-method",
+      "symbol": "record_decision",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/record_decision.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:record_decision",
+          "sha256": "5f7452118db9a16274f2d551ca9ac2fc29b2296a52dffef321127598a5d1beaf"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
+      "symbol": "refresh_confidence",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/refresh_confidence.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:refresh_confidence",
+          "sha256": "3d216fa61aed7d6825450f5e64573a7604753b6fc0c55e547a06afd0a73d8334"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
       "symbol": "resolve_id",
       "batch": "12901-sdk-final",
       "reason": "Body survives PRIVATE as `_resolve_id`; a departure with no replacement to name (#12901 final batch, #4282 Phase 2).",
@@ -1807,6 +4893,25 @@
           "path": "tortoise/sdk.py",
           "node": "FunctionDef:review_connections",
           "sha256": "f28e54ff37120c9f91419e2a9862653a87c160dc4df9a115b33545fde0ce793e"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
+      "symbol": "review_link_candidates",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/review_link_candidates.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:review_link_candidates",
+          "sha256": "0965e0a48986524a7001b8bd00158d15859e84d1cc34e6b69df7cd15650fa635"
         }
       ]
     },
@@ -2244,6 +5349,25 @@
           "path": "tortoise/sdk.py",
           "node": "FunctionDef:volunteer_context",
           "sha256": "ddcc3f0d03dc0f7cd27fe78787f169b577f01f56bbaea7c958aba17453a41f1d"
+        }
+      ]
+    },
+    {
+      "kind": "sdk-method",
+      "symbol": "write_question",
+      "batch": "mcp-v2-hybrid",
+      "reason": "replaced by the MCP v2 hybrid 2-layer surface (#17543, AD-6/AD-6b/AD-6e/AD-6g/AD-6h); clean break archived for recoverability",
+      "file": "archive/sdk-methods/mcp-v2-hybrid/write_question.py",
+      "archived_from": "tortoise/sdk.py",
+      "archived_at": "047afff6939f648ed500c70b70a9d48ac376c075",
+      "sources": [
+        "tortoise/sdk.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/sdk.py",
+          "node": "FunctionDef:write_question",
+          "sha256": "998286892c8fcd13fdf8b3bc60b98bd94af3ca83988c9f823adfbd722edb8bb8"
         }
       ]
     }

@@ -64789,7 +64789,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                 break
             try:
                 ingest = await _docs_off_loop(
-                    org_sdk.index_sources_from_directory,
+                    org_sdk._index_sources_from_directory,
                     str(org_root), file_type="doc", extract_metadata=False,
                     corpus_name=f"{org}-docs")
             except Exception as e:
