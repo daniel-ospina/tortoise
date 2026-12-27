@@ -6,6 +6,7 @@ directly (no user-facing tier path in v1). Used by E2E-1/3/4/5/10/11/12/13.
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import logging
 import os
@@ -15,7 +16,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from contextlib import suppress
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import pytest
@@ -3056,13 +3057,34 @@ def _hermetic_blocked(request, transport, lib=httpx):
     return lib.ConnectError(message, request=request)
 
 
+def _hermetic_redact_url(url):
+    """Drop URL userinfo from a message before it reaches logs/tests."""
+    text = str(url)
+    try:
+        parts = urlsplit(text)
+        if parts.username is None and parts.password is None:
+            return text
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        host = parts.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = f"{host}:{port}" if port else host
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query,
+                           parts.fragment))
+    except ValueError:
+        return "<redacted-url>"
+
+
 def _hermetic_blocked_message(method, url, transport):
     return (
         "hermetic egress guard (#4387): blocked a real network request to "
-        f"{method} {url} from {transport} — the test suite allows only "
-        "loopback (the httpx seams also stub the analytics/JWKS endpoints). "
-        "Mark the test @pytest.mark.live (or @pytest.mark.integration) if it "
-        "genuinely needs the network."
+        f"{method} {_hermetic_redact_url(url)} from {transport} — the test "
+        "suite allows only loopback (the httpx seams also stub the "
+        "analytics/JWKS endpoints). Mark the test @pytest.mark.live (or "
+        "@pytest.mark.integration) if it genuinely needs the network."
     )
 
 
@@ -3151,6 +3173,12 @@ def _hermetic_opener_open(self, fullurl, data=None,
         get_method = getattr(fullurl, "get_method", None)
         method = get_method() if callable(get_method) else "GET"
     parts = urlsplit(url)
+    # urllib rejects URL userinfo before touching the network; let that
+    # validation failure keep its HTTPException class (and stay out of the
+    # network-block path, whose message would otherwise echo the credentials).
+    if parts.username is not None or parts.password is not None:
+        raise http.client.InvalidURL(
+            "urllib.request does not accept URL userinfo")
     # Only local, non-network schemes are outside this guard's surface; `ftp:`
     # is network egress (its handler opens a socket) and gets the policy below.
     if parts.scheme in ("file", "data"):

@@ -15,6 +15,7 @@ sites (``hosted_api._track_analytics_event``, ``session_auth._fetch_jwks``).
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import os
 import subprocess
@@ -396,6 +397,21 @@ def test_live_item_bypass_restores_offline_env_and_constants(hermetic_egress,
     assert (os.environ.get("HF_HUB_OFFLINE"),
             os.environ.get("TRANSFORMERS_OFFLINE")) == before
     assert imported.HF_HUB_OFFLINE is (before[0] == "1")
+
+
+def test_url_credentials_are_redacted_and_userinfo_is_invalid_url(hermetic_egress):
+    host = "creds-guard.invalid"
+    with pytest.raises(requests.exceptions.ConnectionError) as ei:
+        requests.get(f"https://user:hunter2@{host}/probe", timeout=2)
+    assert "#4387" in str(ei.value), str(ei.value)
+    assert "hunter2" not in str(ei.value), str(ei.value)
+    assert [c.host for c in hermetic_egress.blocked
+            if c.host == host] == [host]
+    with pytest.raises(http.client.InvalidURL):
+        urllib.request.urlopen(
+            "https://user:hunter2@api.premiselabs.co/v1/team", timeout=2)
+    assert "api.premiselabs.co" not in [
+        c.host for c in hermetic_egress.blocked]
 
 
 def test_production_e2e_suites_are_marked_live_by_design():
