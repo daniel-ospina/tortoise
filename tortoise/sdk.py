@@ -91788,8 +91788,10 @@ class TortoiseSDK:
         mode).
         """
         if cache_only:
-            from .ep_visibility import resolve_visible_ids
+            from .ep_visibility import is_internal_entity_read, resolve_visible_ids
 
+            if is_internal_entity_read():
+                return self._get_entity(id_val)
             _vis = resolve_visible_ids()
             if _vis is None:
                 return self._get_entity(id_val)

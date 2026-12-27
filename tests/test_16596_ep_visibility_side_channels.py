@@ -6078,6 +6078,14 @@ def test_16685_cache_only_entity_and_poll_events_operator_nested_stripping(
             _assert_no_ep_accumulator_keys(vis_read)
             # Mixed-endpoint operator fails closed even though its own id is visible.
             assert sdk.get_entity(op_mixed, cache_only=True) == {}
+            # Internal derived-state readers must still see the graph's true
+            # state under a caller-visibility scope (a hidden node is not gone).
+            from tortoise import derived_invalidation as di
+            from tortoise import goal_judgement as gj
+
+            assert di._Nodes(sdk).get(p_hid).get("content") == \
+                "CLASSIFIED_HIDDEN_16685"
+            assert gj._point_status(sdk, p_hid) is not gj._ABSENT
             # Nested operator map in poll_events payloads is sanitized too.
             evs = sdk.poll_events(limit=100)
             assert "CLASSIFIED_HIDDEN_16685" not in json.dumps(evs)

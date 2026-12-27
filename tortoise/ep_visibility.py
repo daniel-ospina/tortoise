@@ -875,6 +875,33 @@ def ep_visibility_scope(visible_ids: Collection[str] | None):
             )
 
 
+_INTERNAL_ENTITY_READ: ContextVar[bool] = ContextVar(
+    "tortoise_ep_internal_entity_read",
+    default=False,
+)
+
+
+@contextmanager
+def internal_entity_read_scope():
+    """Mark a cache-only entity read as internal graph maintenance (#16685).
+
+    Internal readers (`derived_invalidation`, `goal_judgement`) must see the
+    cache's true state while a caller-visibility scope is active: a hidden
+    node is not a deleted one, and a sweep that maps hidden to absent retires
+    live derived state. Caller-facing reads never enter this scope, so the
+    visibility gate still applies on the public door.
+    """
+    token = _INTERNAL_ENTITY_READ.set(True)
+    try:
+        yield
+    finally:
+        _INTERNAL_ENTITY_READ.reset(token)
+
+
+def is_internal_entity_read() -> bool:
+    return _INTERNAL_ENTITY_READ.get()
+
+
 def resolve_visible_ids(
     visible_ids: Collection[str] | None = None,
 ) -> frozenset[str] | None:

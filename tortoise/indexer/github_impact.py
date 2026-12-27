@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tortoise import github_map
+from tortoise.ep_visibility import internal_entity_read_scope
 from tortoise.ids import content_hash as _content_hash
 from tortoise.quota import QuotaCheckError, QuotaExceededError, enforce_org_limit
 from tortoise.security import redact_secrets
@@ -307,7 +308,8 @@ def _get_entity_props(sdk: Any, url: str) -> dict:
         return {}
     try:
         try:
-            ent = getter(url, cache_only=True)
+            with internal_entity_read_scope():
+                ent = getter(url, cache_only=True)
         except TypeError:
             ent = getter(url)
     except Exception:
