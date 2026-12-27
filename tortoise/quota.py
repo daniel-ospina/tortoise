@@ -615,6 +615,53 @@ def quota_refusal_payload(exc: QuotaExceededError) -> dict:
     return payload
 
 
+#: The 402 ``code`` for a TIER-ENTITLEMENT refusal (#5208): the current plan
+#: does not include the feature, and the relief is an upgrade. Deliberately not
+#: ``quota_exceeded`` — a quota refusal's relief is to free capacity (remove a
+#: member, revoke a key) and an entitlement's is to pay more, so a caller
+#: branching on ``detail.code`` must be able to tell them apart without
+#: matching prose. ONE code for the whole class, never one per feature: a
+#: client answers "is this an upgrade prompt?" from the code and reads
+#: ``feature`` for WHAT is gated, while a code per feature would force every
+#: client to carry a growing allowlist that fails open the day a gate is added.
+TIER_REQUIRED_CODE = "tier_required"
+
+
+def tier_required_payload(message: str, *, feature: str,
+                          tier: str | None = None) -> RefusalPayload:
+    """The structured 402 ``detail`` for a tier-entitlement refusal (#5208).
+
+    House shape, as #4614 / #2789: ``code`` drives client branching, ``message``
+    is the human sentence the door emitted before. ``feature`` names WHAT is
+    gated (a stable snake_case token — ``invites``, ``hourly_backups``, …), so
+    a UI can render the right copy without parsing the sentence. ``tier`` is
+    the tier the refusal was decided on and is omitted when the raise site did
+    not know it — a fabricated tier would be worse than an absent one.
+    """
+    payload: dict = RefusalPayload({
+        "code": TIER_REQUIRED_CODE,
+        "message": message,
+        "feature": feature,
+    })
+    if tier is not None:
+        payload["tier"] = tier
+    return payload
+
+
+def member_limit_payload(message: str, *, used: int | None = None,
+                         limit: int | None = None) -> dict:
+    """The structured 402 ``detail`` for a MEMBER-CAP refusal (#5208).
+
+    The member cap IS the ``users`` quota (``enforce_org_limit(..., "users")``
+    already answers this shape), so it reuses ``quota_exceeded`` with
+    ``resource="users"`` rather than minting a second code for one resource —
+    the entitlement gate that sits beside it is the one that needs its own code
+    (``tier_required``), because its remedy is the opposite one.
+    """
+    return quota_refusal_payload(QuotaExceededError(
+        message, resource="users", used=used, limit=limit))
+
+
 def encode_plan_block(limits: dict | None, resource: str = "points",
                       used: int | None = None) -> dict:
     """One resource's headroom for an account READ — the #10015 reply block.

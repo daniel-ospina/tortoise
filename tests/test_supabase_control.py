@@ -1561,6 +1561,13 @@ class TestInvitationSeam:
         with pytest.raises(InvitationError) as ei:
             invitation_accept(fake, inv["token"], _U2)
         assert ei.value.status == 402
+        # #5208: the supabase lane answers the SAME structured payload the
+        # registry lane does (the hosted layer forwards `e.detail`)
+        detail = ei.value.detail
+        assert detail["code"] == "quota_exceeded"
+        assert detail["resource"] == "users"
+        assert (detail["used"], detail["limit"]) == (1, 1)
+        assert "Member limit reached" in detail["message"]
         # invite still pending — the gate fires BEFORE consumption
         assert fake.tables["invitations"][0]["status"] == "pending"
 
