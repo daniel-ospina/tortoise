@@ -56,7 +56,7 @@ jobs:
               printf "%s\n" "#!/usr/bin/env bash"
               printf "%s\n" "set -euo pipefail"
               printf "%s\n" "# Forward PG* via bare -e NAME so credentials never appear in docker argv."
-              printf "exec docker run --rm -i --network host -v /tmp:/tmp -v %q:%q -v \"\$PWD:\$PWD\" -w \"\$PWD\" %s\n" "$RUNNER_TEMP" "$RUNNER_TEMP" "\\"
+              printf "exec docker run --rm -i --network host -v %q:%q -v \"\$PWD:\$PWD\" -w \"\$PWD\" %s\n" "$RUNNER_TEMP" "$RUNNER_TEMP" "\\"
               printf "%s\n" "  -e PGHOST -e PGHOSTADDR -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE \\"
               printf "%s\n" "  -e PGSSLMODE -e PGSSLCERT -e PGSSLKEY -e PGSSLROOTCERT -e PGSSLCRL \\"
               printf "%s\n" "  -e PGCONNECT_TIMEOUT -e PGOPTIONS \\"
@@ -165,7 +165,10 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           set -euo pipefail
-          python -m tortoise record-backup
+          # Workdir under RUNNER_TEMP so the container can see the dump even when
+          # the self-hosted runner has a private /tmp (PrivateTmp=yes, #15267).
+          mkdir -p "$RUNNER_TEMP/record-backup-work"
+          python -m tortoise record-backup --workdir "$RUNNER_TEMP/record-backup-work"
 
       - name: Run record-backup with disposable PostgreSQL 17 restore drill
         if: inputs.mode == 'backup-and-drill'
@@ -248,4 +251,5 @@ jobs:
                   sys.exit(1)
           PY
 
-          python -m tortoise record-backup --reset-scratch
+          mkdir -p "$RUNNER_TEMP/record-backup-work"
+          python -m tortoise record-backup --reset-scratch --workdir "$RUNNER_TEMP/record-backup-work"

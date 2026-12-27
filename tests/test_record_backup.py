@@ -3214,3 +3214,18 @@ def test_record_backup_workflow_uses_ipv6_capable_self_hosted_runner():
         if "disposable PostgreSQL 17 restore drill" in st.get("name", "")
     )
     assert "pg_isready -h 127.0.0.1 -p 5432" in drill["run"], drill["run"]
+
+
+def test_record_backup_workflow_does_not_require_sudo():
+    """Self-hosted runners are sandboxed with NoNewPrivileges (#15267)."""
+    import yaml
+
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "record-backup.yml"
+    data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    for step in data["jobs"]["record-backup"]["steps"]:
+        script = "\n".join(
+            line
+            for line in (step.get("run") or "").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        assert "sudo" not in script, step.get("name")
