@@ -1990,26 +1990,21 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     _candidate_alias_sources = alias_source_map(candidate_alias_sources_raw)
     _candidate_ext_sources = external_id_source_map(candidate_external_sources_raw)
     alias_updates: dict[str, list[str]] = {}
-    # Preserve stored provenance for existing entries (survivor AND candidate);
-    # only backfill ones with no recorded provenance.
-    for alias in aliases:
-        if isinstance(alias, str) and alias and alias_key(alias) not in _existing_alias_sources:
-            alias_updates.setdefault(alias, survivor_scope_ids)
+    # Only genuinely NEW merge contributions get the contributing scope. Entries
+    # that already existed on either side without provenance must keep that
+    # absence (fail-closed withholding), never inherit a visible scope (#17495).
+    _candidate_alias_keys = {
+        alias_key(a) for a in candidate_aliases
+        if isinstance(a, str) and a
+    }
     for alias in added_aliases:
         _ak = alias_key(alias)
-        if _ak not in _existing_alias_sources and _ak not in _candidate_alias_sources:
-            alias_updates[alias] = candidate_scope_ids
+        if _ak in _existing_alias_sources or _ak in _candidate_alias_sources:
+            continue
+        if _ak in _candidate_alias_keys:
+            continue
+        alias_updates[alias] = candidate_scope_ids
     ext_updates: dict[tuple[str, str], list[str]] = {}
-    for rec in survivor_ext_before:
-        if rec.get("provider") and rec.get("id"):
-            key = (str(rec["provider"]).strip().lower(), str(rec["id"]).strip())
-            if key not in _existing_ext_sources:
-                ext_updates.setdefault(
-                    (str(rec["provider"]), str(rec["id"])), survivor_scope_ids)
-    for rec in added_external_ids:
-        key = (str(rec["provider"]).strip().lower(), str(rec["id"]).strip())
-        if key not in _existing_ext_sources and key not in _candidate_ext_sources:
-            ext_updates[(str(rec["provider"]), str(rec["id"]))] = candidate_scope_ids
     survivor_alias_sources = merge_alias_source_map(
         survivor_alias_sources_raw, alias_updates)
     # Carry candidate-entry provenance for entries the candidate contributes.

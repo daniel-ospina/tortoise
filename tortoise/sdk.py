@@ -40194,6 +40194,12 @@ class TortoiseSDK:
             # pending queue — the same contract as the content branch, without a
             # second filter that would silently disagree with the first.
             return entity_candidates(proj.g, limit=limit)
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        try:
+            _vis = resolve_visible_ids()
+        except Exception:
+            return []
         if candidate_type == "content":
             rows = proj.g.query(
                 "MATCH (n:Point) "
@@ -40205,14 +40211,21 @@ class TortoiseSDK:
             ).result_set
             out = []
             for (props,) in rows:
+                _cid = props.get("id")
+                _tid = props.get("dedup_target_id")
+                if _vis is not None and not (
+                    is_id_visible(_cid, _vis)
+                    and is_id_visible(_tid, _vis)
+                ):
+                    continue
                 out.append({
-                    "id": props.get("id"),
+                    "id": _cid,
                     "content": props.get("content"),
                     "pointKind": props.get("pointKind"),
                     "method": props.get("dedup_method"),
                     "similarity": props.get("dedup_similarity"),
-                    "target_id": props.get("dedup_target_id"),
-                    "existing_id": props.get("dedup_target_id"),  # §6.1 alias
+                    "target_id": _tid,
+                    "existing_id": _tid,  # §6.1 alias
                     "candidate_type": "content",
                     "status": props.get("dedup_reviewed") or "pending",
                     "batch_id": props.get("batch_id"),
@@ -40230,12 +40243,19 @@ class TortoiseSDK:
         ).result_set
         out = []
         for (props,) in rows:
+            _cid = props.get("id")
+            _tid = props.get("temporal_target_id")
+            if _vis is not None and not (
+                is_id_visible(_cid, _vis)
+                and is_id_visible(_tid, _vis)
+            ):
+                continue
             out.append({
-                "id": props.get("id"),
+                "id": _cid,
                 "content": props.get("content"),
                 "pointKind": props.get("pointKind"),
-                "target_id": props.get("temporal_target_id"),
-                "existing_id": props.get("temporal_target_id"),
+                "target_id": _tid,
+                "existing_id": _tid,
                 "replacement": bool(props.get("temporal_replacement")),
                 "candidate_type": "temporal",
                 "status": props.get("temporal_reviewed") or "pending",
@@ -79861,7 +79881,17 @@ class TortoiseSDK:
             else:
                 _stamp_label = None
             if _stamp_label is not None:
-                _existing_props = self._get_entity(id_val) or {}
+                _existing_props = {}
+                try:
+                    _stamp_existing_rows = _stamp_g.ro_query(
+                        f"MATCH (n:{_stamp_label} {{id:$id}}) RETURN properties(n)",
+                        params={"id": id_val},
+                    ).result_set
+                    if (_stamp_existing_rows and _stamp_existing_rows[0]
+                            and _stamp_existing_rows[0][0]):
+                        _existing_props = dict(_stamp_existing_rows[0][0])
+                except Exception:
+                    _existing_props = {}
                 props = stamp_entity_provenance_props(
                     _stamp_g, label=_stamp_label, node_id=id_val,
                     props=props, existing_props=_existing_props,

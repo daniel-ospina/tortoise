@@ -457,6 +457,27 @@ def stamp_entity_provenance_props(
     existing = dict(existing_props or {})
     existing_alias_map = alias_source_map(existing.get(ALIAS_SOURCE_PROP))
     existing_ext_map = external_id_source_map(existing.get(EXTERNAL_ID_SOURCE_PROP))
+    # Preserve absence of provenance: an entry that already exists without a
+    # recorded source must stay withheld under an active scope rather than be
+    # backfilled with the entity's current (possibly public) neighbours (#17495).
+    _raw_existing_aliases = existing.get("aliases")
+    if isinstance(_raw_existing_aliases, str):
+        _raw_existing_aliases = [_raw_existing_aliases]
+    existing_alias_keys = {
+        alias_key(a) for a in (_raw_existing_aliases or [])
+        if isinstance(a, str) and a
+    } if isinstance(_raw_existing_aliases, (list, tuple, set, frozenset)) else set()
+    _raw_existing_ext = (
+        _load_json(existing.get("externalIds"))
+        if isinstance(existing.get("externalIds"), str)
+        else existing.get("externalIds")
+    )
+    existing_ext_keys = {
+        _external_id_key(r.get("provider"), r.get("id"))
+        for r in (_raw_existing_ext or [])
+        if isinstance(r, Mapping)
+        and isinstance(r.get("provider"), str) and isinstance(r.get("id"), str)
+    } if isinstance(_raw_existing_ext, (list, tuple)) else set()
     scope_ids = write_scope_ids_for_entity(
         graph, label=label, node_id=node_id, source_url=source_url,
     )
@@ -470,7 +491,8 @@ def stamp_entity_provenance_props(
             aliases = []
         updates: dict[str, list[str]] = {}
         for alias in aliases:
-            if alias_key(alias) not in existing_alias_map:
+            _ak = alias_key(alias)
+            if _ak not in existing_alias_map and _ak not in existing_alias_keys:
                 updates.setdefault(alias, scope_ids)
         merged = merge_alias_source_map(existing.get(ALIAS_SOURCE_PROP), updates)
         keep = {alias_key(a) for a in aliases}
@@ -492,7 +514,7 @@ def stamp_entity_provenance_props(
             if not isinstance(provider, str) or not isinstance(external_id, str):
                 continue
             key = _external_id_key(provider, external_id)
-            if key not in existing_ext_map:
+            if key not in existing_ext_map and key not in existing_ext_keys:
                 updates_ext.setdefault((provider, external_id), scope_ids)
         merged_ext = merge_external_id_source_map(
             existing.get(EXTERNAL_ID_SOURCE_PROP), updates_ext)

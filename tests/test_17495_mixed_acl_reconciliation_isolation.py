@@ -1479,3 +1479,125 @@ def test_17495_round5_source_attribution_and_restamp(mixed_env):
         assert "source attr secret alias" not in ent_after["aliases"]
         assert "source attr chained secret" not in ent_after["aliases"]
 
+
+def test_17495_round6_absent_provenance_and_inbox_visibility(mixed_env):
+    """Round-6: absent provenance stays withheld; dedup inbox is scope-gated."""
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    pub_url = "https://public.example.test/round6-17495"
+    sdk.register_source(
+        pub_url, "document", title="Public round6 source",
+        tier="T2", sourceDate=_days_ago(2),
+    )
+    pub_ids = _source_identities(sdk, pub_url)
+    legacy_id = "obj-legacy-unprov-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name='Legacy Shared 17495', "
+        "n.canonical_name='legacy shared 17495', "
+        "n.objectKind='core:company', n.status='live', "
+        "n.aliases=['Acme Legacy Share','Project Hidden Legacy'], "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": legacy_id},
+    )
+    _link_source_to_entity(sdk, pub_url, legacy_id)
+    duplicate = sdk.create_entity(
+        "object", "Visible Duplicate 17495", objectKind="core:company",
+        aliases=["visible duplicate alias"],
+    )["node"]
+    duplicate_id = str(duplicate["id"])
+    _link_source_to_entity(sdk, pub_url, duplicate_id)
+    restricted = frozenset({legacy_id, duplicate_id} | pub_ids)
+    with ep_visibility_scope(restricted):
+        assert sdk.get_entity(legacy_id).get("aliases", []) == []
+
+    with ep_visibility_scope(restricted):
+        merge_out = apply_entity_merge(
+            sdk, duplicate_id, legacy_id, method="exact", similarity=1.0,
+        )
+        merged_ent = sdk.get_entity(legacy_id)
+        assert "Acme Legacy Share" not in merged_ent.get("aliases", [])
+        assert "Project Hidden Legacy" not in merged_ent.get("aliases", [])
+        assert "visible duplicate alias" in merged_ent.get("aliases", [])
+        assert "Acme Legacy Share" not in json.dumps(merge_out, default=str)
+        assert "Project Hidden Legacy" not in json.dumps(merge_out, default=str)
+        # Re-sending unprovenanced aliases through update must not backfill them.
+        sdk.update_knowledge(
+            legacy_id,
+            aliases=["Acme Legacy Share", "Project Hidden Legacy",
+                     "visible duplicate alias"],
+            _provenance_source_url=pub_url,
+        )
+        updated_ent = sdk.get_entity(legacy_id)
+        assert "Acme Legacy Share" not in updated_ent.get("aliases", [])
+        assert "Project Hidden Legacy" not in updated_ent.get("aliases", [])
+        assert "visible duplicate alias" in updated_ent.get("aliases", [])
+
+    # Content / temporal reconciliation inbox rows are visibility-filtered.
+    visible_cand = "pt-r6-visible-cand-17495"
+    visible_target = "pt-r6-visible-target-17495"
+    hidden_cand = "pt-r6-hidden-cand-17495"
+    hidden_target = "pt-r6-hidden-target-17495"
+    hidden_cand_vis = "pt-r6-hidden-cand-vis-17495"
+    visible_target_t = "pt-r6-visible-target-t-17495"
+    hidden_target_t = "pt-r6-hidden-target-t-17495"
+    for pid, content in (
+        (visible_cand, "Visible candidate claim 17495"),
+        (visible_target, "Visible target claim 17495"),
+        (hidden_cand, "Hidden candidate claim 17495"),
+        (hidden_target, "Hidden target claim 17495"),
+        (hidden_cand_vis, "Visible candidate hidden target 17495"),
+    ):
+        _graph_query(
+            g,
+            "MERGE (p:Point {id:$id}) SET p.content=$c, "
+            "p.pointKind='decision', p.status='draft', "
+            "p.is_operator=false, "
+            "p.dedup_candidate=true, p.dedup_method='hash', "
+            "p.dedup_similarity=1.0, "
+            "p.dedup_target_id=$tid, "
+            "p.createdAt='2026-12-01T00:00:00+00:00'",
+            {"id": pid, "c": content, "tid": (
+                hidden_target
+                if pid in (hidden_cand, hidden_target)
+                else hidden_target if pid == hidden_cand_vis else visible_target
+            )},
+        )
+    _graph_query(
+        g,
+        "MERGE (p:Point {id:$id}) SET p.content='Visible temporal candidate 17495', "
+        "p.pointKind='decision', p.status='draft', p.is_operator=false, "
+        "p.temporal_candidate=true, p.temporal_target_id=$tid, "
+        "p.temporal_replacement=true, "
+        "p.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": "pt-r6-visible-temporal-17495", "tid": visible_target_t},
+    )
+    _graph_query(
+        g,
+        "MERGE (p:Point {id:$id}) SET p.content='Hidden temporal candidate 17495', "
+        "p.pointKind='decision', p.status='draft', p.is_operator=false, "
+        "p.temporal_candidate=true, p.temporal_target_id=$tid, "
+        "p.temporal_replacement=true, "
+        "p.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": "pt-r6-hidden-temporal-17495", "tid": hidden_target_t},
+    )
+    vis_inbox = frozenset({
+        visible_cand, visible_target,
+        hidden_cand_vis,
+        "pt-r6-visible-temporal-17495", visible_target_t,
+    })
+    with ep_visibility_scope(vis_inbox):
+        content_rows = sdk._list_dedup_candidates("content", limit=100)
+        content_ids = {r["id"] for r in content_rows}
+        assert visible_cand in content_ids
+        assert hidden_cand not in content_ids
+        assert hidden_cand_vis not in content_ids
+        assert hidden_target not in json.dumps(content_rows, default=str)
+        temporal_rows = sdk._list_dedup_candidates("temporal", limit=100)
+        temporal_ids = {r["id"] for r in temporal_rows}
+        assert "pt-r6-visible-temporal-17495" in temporal_ids
+        assert "pt-r6-hidden-temporal-17495" not in temporal_ids
+        assert hidden_target_t not in json.dumps(temporal_rows, default=str)
+
