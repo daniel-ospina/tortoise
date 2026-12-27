@@ -1069,16 +1069,11 @@ class ConnectorSyncWorker:
             report = sdk.write_knowledge_batch(
                 bundle, granularity="granular", promotion_policy="gated")
         except Exception:
-            for entry in pre_entries:
-                try:
-                    sc.connector_sync_delete_admitted_point(
-                        self.cp, org_id=org_id, connector_id=connector_id,
-                        coordinate=entry["coordinate"],
-                        point_id=entry["point_id"])
-                except Exception:
-                    _logger.warning(
-                        "admission ledger rollback failed job=%s", job.job_id,
-                        exc_info=True)
+            # KEEP the pre-recorded ledger rows: the write is non-transactional
+            # and may have created some pre-minted ids before raising. A never-
+            # created id is harmless (delete_knowledge returns False and the row
+            # is removed), while dropping the row would lose the only record of
+            # a created point.
             raise
         if not isinstance(report, Mapping) or not isinstance(report.get("created"), Mapping):
             raise SyncPermanentError("admission_door_invalid_result")
@@ -1138,25 +1133,24 @@ class ConnectorSyncWorker:
                 logical_key=logical_key,
             )
         ]
-        compensated = 0
         if tombstoned_after:
             created_coords = {
                 bundle_coord_by_ref[ref] for ref in created_by_ref
             }
+            created_tombstoned = 0
             for item in tombstoned_after:
                 coordinate = (item.external_coordinate or "").strip()
-                compensated_here = self._cleanup_admitted_points(
+                self._cleanup_admitted_points(
                     sdk, job=job, org_id=org_id, connector_id=connector_id,
                     coordinate=coordinate)
                 if coordinate in created_coords:
-                    compensated += 1
-                else:
-                    compensated += compensated_here
+                    created_tombstoned += 1
             withheld += len(tombstoned_after)
-            created_count = max(0, created_count - min(compensated, created_count))
+            created_count = max(0, created_count - created_tombstoned)
 
+        submitted_count = max(0, len(bundle["points"]) - len(tombstoned_after))
         return AdmissionReport(
-            submitted=len(bundle["points"]),
+            submitted=submitted_count,
             created=created_count,
             deduped=(int(deduped.get("points") or 0)
                      if isinstance(deduped, Mapping) else 0),

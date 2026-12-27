@@ -1182,6 +1182,7 @@ def test_tombstone_landing_during_write_is_compensated() -> None:
     outcome = worker.run_one(T0)
     assert outcome is not None and outcome.status == "done"
     assert outcome.items_withheld == 1
+    assert outcome.items_admitted == 1
     assert outcome.items_created == 1
     assert len(sdk.points) == 1
     survivor = next(iter(sdk.points.values()))
