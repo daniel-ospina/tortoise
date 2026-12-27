@@ -1311,12 +1311,16 @@ def test_halfvec_contract_drops_legacy_hnsw_and_fails_closed_without_valid_repla
             ),
         ),
         (
-            "ivfflat_am",
+            "ivfflat_am_with_foreign_hnsw_decoy",
             (
                 "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
                 "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING ivfflat "
                 "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
                 "public.halfvec_cosine_ops)",
+                "CREATE SCHEMA decoy_m62_17475",
+                "CREATE TABLE decoy_m62_17475.t (v public.vector(384))",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw "
+                "ON decoy_m62_17475.t USING hnsw (v public.vector_cosine_ops)",
             ),
         ),
         (
@@ -1408,15 +1412,37 @@ def test_halfvec_contract_drops_legacy_hnsw_and_fails_closed_without_valid_repla
             finally:
                 tx_conn.rollback()
 
-    # 6. Fail-closed guard: unexpected existing relation carrying a legacy drop-target
-    #    name is refused (unrelated table/btree, wrong parent table, partial, ivfflat,
-    #    wrong opclass schema, L2 opclass, wrong column, or expression index).
+    # 6. Fail-closed guard: unexpected existing relation carrying ANY of the five
+    #    legacy drop-target names is refused (unrelated btree under every drop name,
+    #    plus conflicting catalog metadata for parent table, column attnum, indexrelid,
+    #    partial predicate, ivfflat, wrong opclass schema, L2 opclass, and expression).
+    for target_table in tables:
+        target_idx = f"idx_{target_table}_embedding_vec_hnsw"
+        with closing(_open_tx()) as tx_conn:
+            try:
+                with tx_conn.cursor() as cur:
+                    cur.execute("CREATE TABLE public.unrelated_17475 (k int)")
+                    cur.execute(
+                        f"CREATE INDEX {target_idx} ON public.unrelated_17475 (k)"
+                    )
+                    with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                        cur.execute(contract_sql)
+                    assert target_idx in str(exc_info.value), (
+                        target_table,
+                        str(exc_info.value),
+                    )
+            finally:
+                tx_conn.rollback()
+
     target_bad_cases = (
         (
-            "unrelated_btree",
+            "unrelated_hnsw_with_decoy_table",
             (
-                "CREATE TABLE public.unrelated_17475 (k int)",
-                "CREATE INDEX idx_point_embedding_vec_hnsw ON public.unrelated_17475 (k)",
+                "CREATE TABLE public.unrelated_m109_17475 (v public.vector(384))",
+                "CREATE INDEX idx_point_embedding_vec_hnsw "
+                "ON public.unrelated_m109_17475 USING hnsw (v public.vector_cosine_ops)",
+                "CREATE SCHEMA decoy_m109_17475",
+                "CREATE TABLE decoy_m109_17475.point (embedding_vec public.vector(384))",
             ),
         ),
         (
@@ -1462,11 +1488,13 @@ def test_halfvec_contract_drops_legacy_hnsw_and_fails_closed_without_valid_repla
             ),
         ),
         (
-            "wrong_column",
+            "wrong_column_with_sibling_valid_index",
             (
                 "ALTER TABLE public.point ADD COLUMN other_vec public.vector(384)",
                 "CREATE INDEX idx_point_embedding_vec_hnsw "
                 "ON public.point USING hnsw (other_vec public.vector_cosine_ops)",
+                "CREATE INDEX idx_point_decoy_valid_hnsw "
+                "ON public.point USING hnsw (embedding_vec public.vector_cosine_ops)",
             ),
         ),
         (
@@ -1492,6 +1520,39 @@ def test_halfvec_contract_drops_legacy_hnsw_and_fails_closed_without_valid_repla
                     )
             finally:
                 tx_conn.rollback()
+
+    # Wrong column with a decoy table whose `embedding_vec` has the exact same
+    # pg_attribute.attnum as `public.point.other_vec` (pins `a.attrelid = t.oid`).
+    with closing(_open_tx()) as tx_conn:
+        try:
+            with tx_conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.point ADD COLUMN other_vec public.vector(384)")
+                cur.execute(
+                    "SELECT attnum FROM pg_catalog.pg_attribute "
+                    "WHERE attrelid = 'public.point'::regclass AND attname = 'other_vec'"
+                )
+                other_attnum = cur.fetchone()[0]
+                filler_cols = ", ".join(f"c{i} int" for i in range(1, other_attnum))
+                cur.execute("CREATE SCHEMA decoy_m111_17475")
+                cur.execute(
+                    f"CREATE TABLE decoy_m111_17475.same_attnum "
+                    f"({filler_cols}, embedding_vec public.vector(384))"
+                )
+                cur.execute(
+                    "SELECT attnum FROM pg_catalog.pg_attribute "
+                    "WHERE attrelid = 'decoy_m111_17475.same_attnum'::regclass "
+                    "  AND attname = 'embedding_vec'"
+                )
+                assert cur.fetchone() == (other_attnum,)
+                cur.execute(
+                    "CREATE INDEX idx_point_embedding_vec_hnsw "
+                    "ON public.point USING hnsw (other_vec public.vector_cosine_ops)"
+                )
+                with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                    cur.execute(contract_sql)
+                assert "idx_point_embedding_vec_hnsw" in str(exc_info.value)
+        finally:
+            tx_conn.rollback()
 
     # 7. Fail-closed guard: missing record_embedding_halfvec helper refuses explicitly.
     with closing(_open_tx()) as tx_conn:
