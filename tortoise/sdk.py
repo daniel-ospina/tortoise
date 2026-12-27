@@ -15259,6 +15259,20 @@ def _published_cache_fold_denial():
     return cache_fold_denial()
 
 
+def _clear_cache_fold_skipped() -> None:
+    """Drop any unconsumed fold-skip marker at a door's entry (#17485).
+
+    Called by every door that DISCLOSES, so a skip recorded by a different door
+    (or a raise before that door built its reply) cannot be reported as if THIS
+    write had been denied.
+    """
+    try:
+        from .allowance_gate import clear_cache_fold_skipped
+    except Exception:  # noqa: BLE001, RUF100 — a gate import must never fail a write
+        return
+    clear_cache_fold_skipped()
+
+
 def _cache_fold_disclosure_payload() -> dict:
     """#17485 — LOUD residency disclosure for a write whose cache fold was SKIPPED.
 
@@ -25284,6 +25298,7 @@ class TortoiseSDK:
         create — and the caller's idempotent MERGE. A distributed lock is not
         claimed.
         """
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         from .dedup_service import claim_write_lock
 
         _folds = bool(props.get("dedup", True)) and kind not in _JOURNAL_KINDS
@@ -32438,6 +32453,7 @@ class TortoiseSDK:
                 "link_entities: from_id and to_id are required — the two nodes "
                 "to connect, by their graph ids (the id a write returned). "
                 "Resubmit with both.")
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         with _cache_fold_denial_scope() as _link_denial:
             _out = self._link_entities_body(
                 relation, from_id, to_id,
@@ -40093,6 +40109,7 @@ class TortoiseSDK:
         the existence probe below for why this door does not copy
         ``create_direct_edge``'s refusal.
         """
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         # #4937 (F1 ruling on #2552, 2026-09-23): MITIGATES is NOT an operator
         # kind — a mitigation modulates the operator bridge it attacks
         # ((op:Point {is_operator:true})-[:mitigated_by]->(m:Point),
@@ -82407,6 +82424,7 @@ class TortoiseSDK:
         resolvable here ABSTAINS — the write is unchanged and
         ``kind_redirect_skipped`` says why; nothing is ever refused (#1934).
         """
+        _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _scope_denial = _published_cache_fold_denial()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         if "enforcement" in props and props["enforcement"] is not None:

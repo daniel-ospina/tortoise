@@ -440,3 +440,49 @@ def test_an_event_created_without_started_at_still_gets_the_window(embedded_sdk)
     assert row and row[0][0], "the Event node must carry createdAt"
     assert in_write_grace(row[0][0], datetime.now(UTC),
                           grace_s=DEFAULT_WRITE_GRACE_S)
+
+
+def test_a_skip_from_another_door_never_leaks_onto_the_next_write(embedded_sdk):
+    """A write whose door does not disclose must not mark the NEXT write."""
+    sdk = embedded_sdk
+    pid = sdk._create_point("statement", "Seed point for the update door")["id"]
+    _publish_denial()
+    sdk.update_knowledge(pid, props={"content": "Seed point updated under denial"})
+    clean = sdk.create_entity("object", "Folded Object After Update 17485")
+    assert "cache_fold_denied" not in clean, clean
+    assert "residency" not in clean, clean
+
+
+def test_the_rest_point_response_carries_the_disclosure():
+    """`POST /v1/points` projects the SDK result through `_point_response_payload`.
+
+    The projection is the REST door's disclosure seam: a record-only point must
+    come out with `cache_fold_denied` / `residency` / `used_mb` / `limit_mb`, and
+    a folded point must stay the four narrow fields.
+    """
+    import os as _os
+
+    _os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+    from tortoise.hosted_api import PointResponse, _point_response_payload
+
+    denied = _point_response_payload({
+        "id": "pt-1", "content": "c", "pointKind": "statement",
+        "createdAt": "2026-12-26T00:00:00+00:00",
+        "residency": "record-only", "cache_fold_denied": True,
+        "used_mb": 122, "limit_mb": 115.5,
+        "cache_fold": {"dimension": "graph_storage", "used": 122.0,
+                       "limit": 115.5},
+    })
+    assert denied["cache_fold_denied"] is True
+    assert denied["residency"] == "record-only"
+    assert denied["used_mb"] == 122
+    assert denied["limit_mb"] == 115.5
+    model = PointResponse(**denied)
+    assert model.cache_fold_denied is True
+    assert model.residency == "record-only"
+
+    folded = _point_response_payload({
+        "id": "pt-2", "content": "c", "pointKind": "statement",
+        "createdAt": "2026-12-26T00:00:00+00:00",
+    })
+    assert set(folded) == {"id", "content", "kind", "created_at"}

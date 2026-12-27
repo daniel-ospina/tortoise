@@ -18606,6 +18606,14 @@ class PointResponse(BaseModel):
     content: str
     kind: str
     created_at: str | None = None
+    # #17485 — loud residency disclosure for a write whose fold a
+    # CacheFoldDenial skipped; omitted (response_model_exclude_none) on a normal
+    # folded write, so the narrow response shape is unchanged there.
+    residency: str | None = None
+    cache_fold_denied: bool | None = None
+    used_mb: float | None = None
+    limit_mb: float | None = None
+    cache_fold: dict | None = None
 
 
 class OrgInfoResponse(BaseModel):
@@ -21275,12 +21283,18 @@ def _point_response_payload(result: dict) -> dict:
     Shared by the fresh-write and idempotent-replay arms so a replay returns
     the same response fields without re-running quota/metering/audit side effects.
     """
-    return {
+    payload = {
         "id": result["id"],
         "content": result["content"],
         "kind": result.get("pointKind", result.get("kind", "")),
         "created_at": result.get("createdAt", result.get("created_at", "")),
     }
+    # #17485 — carry the record-only disclosure through the response projection.
+    for _key in ("residency", "cache_fold_denied", "used_mb", "limit_mb",
+                 "cache_fold"):
+        if _key in result:
+            payload[_key] = result[_key]
+    return payload
 
 
 def _idempotent_point_result(result: dict) -> dict:
@@ -21298,7 +21312,7 @@ def _idempotent_point_result(result: dict) -> dict:
     }
 
 
-@app.post("/v1/points", response_model=PointResponse)
+@app.post("/v1/points", response_model=PointResponse, response_model_exclude_none=True)
 async def create_point(body: CreatePointRequest, request: Request, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Create a Point in the org's graph."""
     _require_scope(org, "graphs:write", "create_point")
