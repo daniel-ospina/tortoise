@@ -754,24 +754,31 @@ def live_holder_kinds(g, label: str, name: str) -> list[dict]:
         final_ids: list[str] = []
         for rid in by_id:
             try:
-                final_ids.append(follow_resolved_from(g, label, rid) or rid)
+                fid = follow_resolved_from(g, label, rid) or rid
             except Exception:  # noqa: BLE001, RUF100 — a corrupt chain keeps the raw holder
-                final_ids.append(rid)
-        missing = sorted({fid for fid in final_ids if fid and fid not in by_id})
-        if missing:
-            kind_rows = g.query(
-                f"MATCH (n:{label}) WHERE n.id IN $ids "
-                f"RETURN n.id, n.name, n.{kind_prop}",
-                params={"ids": missing},
-            ).result_set
-            for row in kind_rows:
-                if row and row[0] is not None:
-                    by_id[str(row[0])] = {
-                        "id": str(row[0]),
-                        "name": "" if row[1] is None else str(row[1]),
-                        "kind": "" if row[2] is None else str(row[2]),
-                    }
-        holders = [by_id[fid] for fid in dict.fromkeys(final_ids) if fid in by_id]
+                fid = rid
+            if fid not in final_ids:
+                final_ids.append(fid)
+        # The hop's survivor must pass the SAME live predicate as the initial
+        # carriers: `resolve_or_mint` drops a survivor it finds terminal, so a
+        # terminal survivor is NOT a live holder (retaining it here yielded a
+        # false hold AND a false `matching` holder that let a real conflicting
+        # holder through).
+        live_rows = g.query(
+            f"MATCH (n:{label}) WHERE n.id IN $ids "
+            f"AND {_terminal_excluded('n.status')} "
+            f"RETURN n.id, n.name, n.{kind_prop}",
+            params={"ids": [fid for fid in final_ids if fid]},
+        ).result_set
+        live_by_id: dict[str, dict] = {}
+        for row in live_rows:
+            if row and row[0] is not None:
+                live_by_id[str(row[0])] = {
+                    "id": str(row[0]),
+                    "name": "" if row[1] is None else str(row[1]),
+                    "kind": "" if row[2] is None else str(row[2]),
+                }
+        holders = [live_by_id[fid] for fid in final_ids if fid in live_by_id]
     holders.extend(idless)
     return holders
 

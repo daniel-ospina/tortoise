@@ -236,6 +236,9 @@ def test_capture_does_not_reclassify_existing_node_on_a_new_person(
     assert hold["session_ref"] == sid
     assert any("HELD" in str(w) and "conflict" in str(w)
                for w in meta["warnings"])
+    assert meta["stats"]["held_entities"] >= 1
+    assert meta["stats"]["held_reasons"].get("vetoed", 0) >= 1
+    assert meta["error_census"].get("entity_identity_held", 0) >= 1
     assert extracted and extracted[0]["text"] == content
 
 
@@ -328,6 +331,9 @@ def test_hosted_commit_holds_kind_conflict_without_reclassifying():
             assert any(
                 isinstance(w, dict) and w.get("code") == "entity_kind_conflict_held"
                 for w in body.get("warnings", [])), body.get("warnings")
+            # The held entity is never written, so it must not be counted as a
+            # created node (only the one point was created).
+            assert body["nodes_created"] == 1, body
             rows = sdk._get_proj().g.query(
                 "MATCH (s:Subject {name:$n}) RETURN s.id, s.subjectKind",
                 params={"n": name}).result_set

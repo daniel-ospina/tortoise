@@ -30447,7 +30447,7 @@ class TortoiseSDK:
                     "reason": _HOLD_VETOED,
                     "vetoes": ["kind_conflict"],
                     "persisted": False,
-                    "key": f"entity\0{name}",
+                    "key": f"entity\0{name}\0{_kind_conflict.get('kind')}",
                     "conflict": _kind_conflict,
                 }
                 entity_kind_holds.append(_hold_rec)
@@ -31757,6 +31757,25 @@ class TortoiseSDK:
         # never a silent extracted: 0.
         if not errors and not extracted:
             warnings.append("LLM extraction produced no points")
+        _stats_out = _capture_stats_with_step_witness(out, len(extracted))
+        _error_census_out = dict(out.get("error_census") or {})
+        if entity_kind_holds:
+            # #11713: the write-door holds are part of the run's hold census —
+            # the same fields execute_embed publishes, not a second vocabulary.
+            _stats_out["held_entities"] = (
+                int(_stats_out.get("held_entities") or 0)
+                + sum(1 for _h in entity_kind_holds
+                      if _h.get("kind") == "entity"))
+            _stats_out["held"] = (
+                int(_stats_out.get("held") or 0)
+                + len({_h.get("key") for _h in entity_kind_holds}))
+            _held_reasons = dict(_stats_out.get("held_reasons") or {})
+            for _h in entity_kind_holds:
+                _why = str(_h.get("reason") or "vetoed")
+                _held_reasons[_why] = int(_held_reasons.get(_why, 0)) + 1
+            _stats_out["held_reasons"] = _held_reasons
+            _error_census_out["entity_identity_held"] = max(
+                int(_error_census_out.get("entity_identity_held") or 0), 1)
         meta = {
             # #1530 D8: the routing surface — which adapter ran, whether
             # failover was used, and the v2 pipeline's errors/warnings for
@@ -31790,11 +31809,11 @@ class TortoiseSDK:
             # eval lane already surfaces it via ingest_v2; the product
             # lane dropped it here. error_census is a TOP-LEVEL out key
             # (sibling of stats) — folded separately when needed.
-            "stats": _capture_stats_with_step_witness(out, len(extracted)),
+            "stats": _stats_out,
             # #2335 WI-1a: error_census is a TOP-LEVEL extractor key
             # (sibling of stats) — folded alongside so the observation leg
             # and diagnostics can read it from the meta contract.
-            "error_census": out.get("error_census") or {},
+            "error_census": _error_census_out,
             # #5516: this capture's write-time source-change notices — the
             # capture RECEIPT is the write result its caller sees.
             "source_change_notices": source_change_notices,

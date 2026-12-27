@@ -35865,6 +35865,50 @@ def _execute_commit_writes(
         if is_subject_kind(er.entity.kind)
     }
     subject_entity_names_folded = {_fold(n) for n in subject_entity_names}
+    # #11713: a supplied classification must never overwrite a stored kind of
+    # another kind on the same name, and two same-name classifications of
+    # different kinds must not collapse onto one id by payload order. Plan the
+    # holds BEFORE the session counters and metering, and remove the held
+    # entities from `reconcile.entities` — so an entity that is never written is
+    # also not counted as created/merged or budgeted (the shared predicate as
+    # the SDK capture seat).
+    from tortoise.entity_identity import kind_conflict_holds as _kind_conflict_holds
+    from tortoise.kind_fallbacks import writable_kind as _writable_kind
+
+    _reconcile_entities_all = list(reconcile.entities)
+    _kind_refs = []
+    for er in _reconcile_entities_all:
+        _rk = _writable_kind(er.entity.kind) or ""
+        _kind_refs.append({
+            "name": str(er.entity.name).strip(),
+            "kind": _rk,
+            "label": "Subject" if is_subject_kind(_rk) else "Object",
+        })
+    _kind_holds_by_index = _kind_conflict_holds(proj.g, _kind_refs)
+    if _kind_holds_by_index:
+        _kept_entities = []
+        for _ent_i, er in enumerate(_reconcile_entities_all):
+            _kind_conflict = _kind_holds_by_index.get(_ent_i)
+            if _kind_conflict is None:
+                _kept_entities.append(er)
+                continue
+            _exc = (_kind_conflict.get("existing") or [{}])[0]
+            _write_advisories.append({
+                "code": "entity_kind_conflict_held",
+                "name": str(er.entity.name),
+                "kind": _kind_conflict.get("kind"),
+                "existing_id": _exc.get("id"),
+                "existing_kind": _exc.get("kind"),
+                "sibling_kinds": list(_kind_conflict.get("sibling_kinds") or ()),
+                "message": (
+                    f"entity '{er.entity.name}' was emitted as "
+                    f"{_kind_conflict.get('kind')!r} but a same-name entity of "
+                    f"another kind exists ({(_exc.get('kind') or ', '.join(_kind_conflict.get('sibling_kinds') or ())) or 'different kind'!r}) "
+                    "— HELD, not reclassified or split (#11713)"
+                ),
+                "advisory": True,
+            })
+        reconcile.entities = _kept_entities
     event_id = content_hash(f"{session_id}:{payload.captured_at}")
     doc_id = f"doc_{content_hash(f'{session_id}:{payload.captured_at}')}"
     document_basename = _document_source_basename(payload)
@@ -36658,23 +36702,7 @@ def _execute_commit_writes(
     # (passes_frequency_gate written WITH flag, amendment §4.3 #12). aboutObject
     # edges are the canonical predicate (aboutEntity does NOT exist, §4.2); the
     # gated binder is the only aboutSubject producer. ──
-    # #11713: a supplied classification must never overwrite a stored kind of
-    # another kind on the same name, and two same-name classifications of
-    # different kinds must not collapse onto one id by payload order. Plan the
-    # holds once (the same shared predicate as the SDK capture seat).
-    from tortoise.entity_identity import kind_conflict_holds as _kind_conflict_holds
-    from tortoise.kind_fallbacks import writable_kind
-    _reconcile_entities = list(reconcile.entities)
-    _kind_refs = []
-    for er in _reconcile_entities:
-        _rk = writable_kind(er.entity.kind) or ""
-        _kind_refs.append({
-            "name": str(er.entity.name).strip(),
-            "kind": _rk,
-            "label": "Subject" if is_subject_kind(_rk) else "Object",
-        })
-    _kind_holds_by_index = _kind_conflict_holds(proj.g, _kind_refs)
-    for _ent_i, er in enumerate(_reconcile_entities):
+    for er in reconcile.entities:
         # #9572: the payload's `kind` is a CLASSIFICATION and `extractor_v2`
         # repairs an unclassifiable entity to `core:other`. Writing that repair
         # as the discriminator reached the fold's
@@ -36684,26 +36712,7 @@ def _execute_commit_writes(
         # predicate, shared with `sdk._payload_entity_kind`
         # (`tortoise.kind_fallbacks`): a repair is not a discriminator, so it is
         # omitted and the fold's `ON CREATE` arm supplies `other`.
-        _kind_conflict = _kind_holds_by_index.get(_ent_i)
-        if _kind_conflict is not None:
-            _exc = (_kind_conflict.get("existing") or [{}])[0]
-            _write_advisories.append({
-                "code": "entity_kind_conflict_held",
-                "name": str(er.entity.name),
-                "kind": _kind_conflict.get("kind"),
-                "existing_id": _exc.get("id"),
-                "existing_kind": _exc.get("kind"),
-                "sibling_kinds": list(_kind_conflict.get("sibling_kinds") or ()),
-                "message": (
-                    f"entity '{er.entity.name}' was emitted as "
-                    f"{_kind_conflict.get('kind')!r} but a same-name entity of "
-                    f"another kind exists ({(_exc.get('kind') or ', '.join(_kind_conflict.get('sibling_kinds') or ())) or 'different kind'!r}) "
-                    "— HELD, not reclassified or split (#11713)"
-                ),
-                "advisory": True,
-            })
-            continue
-        _ekind = writable_kind(er.entity.kind)
+        _ekind = _writable_kind(er.entity.kind)
         _kind_kw = {}
         if _ekind is not None:
             _kind_kw = ({"subjectKind": _ekind} if is_subject_kind(_ekind)
