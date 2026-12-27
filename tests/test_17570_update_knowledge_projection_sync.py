@@ -1418,12 +1418,11 @@ def test_prefer_record_watermark_read_timeout_fails_closed(
         cursor = poll_talking_points(sdk)["cursor"]
         assert cursor == "2099-01-01T00:00:00Z"
 
-        with cache_fold_denial_scope(_denial()):
-            with pytest.raises(
-                record_serve.RecordUnavailable,
-                match="record max read failed",
-            ):
-                sdk.update_knowledge(pid, talkingPointStatus="invalidated")
+        with cache_fold_denial_scope(_denial()), pytest.raises(
+            record_serve.RecordUnavailable,
+            match="record max read failed",
+        ):
+            sdk.update_knowledge(pid, talkingPointStatus="invalidated")
         assert not applied
         row = next(r for r in store.points if r["node_key"] == pid)
         assert row.get("talking_point_status") != "invalidated"
