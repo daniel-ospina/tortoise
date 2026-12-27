@@ -487,7 +487,12 @@ class JournalFoldState:
         self.ever_deleted_ids.add(nid)
         for _lbl, _dk in drop_typed:
             self.ever_deleted_ids.add(_dk)
-        if cur_seq >= 0:
+        _alias_noop = (
+            not drop_typed
+            and pinned_label is not None
+            and bool(self.by_label_alias.get((pinned_label, nid)))
+        )
+        if cur_seq >= 0 and not _alias_noop:
             for tkey in drop_typed:
                 self.last_deleted_typed[tkey] = cur_seq
             if pinned_label is not None:
@@ -725,12 +730,9 @@ class JournalFoldState:
         lbl_hint: str | None, *, allow_raw: bool,
     ) -> bool:
         id_val, _al = self.indexed_tokens.get(tkey, (None, None))
-        _tokens = {raw_id}
-        if isinstance(id_val, str) and id_val:
-            _tokens.add(id_val)
-        for _tok in _tokens:
-            if ev_seq < self.last_deleted_label_ids.get((tkey[0], _tok), -1):
-                return True
+        _tok = id_val if isinstance(id_val, str) and id_val else raw_id
+        if ev_seq < self.last_deleted_label_ids.get((tkey[0], _tok), -1):
+            return True
         return (
             ev_seq < self.last_deleted_typed.get(tkey, -1)
             or self._absent_between_incarnations(ev_seq, tkey)
@@ -930,8 +932,7 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
             etype in ("PointAdded", "OperatorAdded") and not _evidence_fold
         )
         _birth = seq if (
-            _is_new_incarnation
-            or (not _evidence_fold and ("Point", pid) not in state.typed_nodes)
+            not _evidence_fold and ("Point", pid) not in state.typed_nodes
         ) else None
         if etype == "PointPromoted":
             # #6239: a Point promotion is a same-node draft->live snapshot; over

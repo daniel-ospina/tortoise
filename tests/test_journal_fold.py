@@ -35,14 +35,15 @@ def test_fold_is_pure_and_incarnation_keyed():
     assert [op.kind for op in first.direct_edge_ops] == [
         op.kind for op in second.direct_edge_ops
     ]
-    # Delete+recreate (here same-id PointAdded) resets terminal state and the
-    # supersede map, so the old incarnation's supersede cannot move the edge.
+    # Same-id PointAdded resets terminal state and the supersede map, so the
+    # old incarnation's supersede cannot move the edge, while the incarnation
+    # birth stays at the original creation (no delete boundary).
     assert first.typed_nodes[("Point", "a")]["content"] == "reborn"
     assert first.typed_nodes[("Point", "a")].get("status") == "live"
     assert "a" not in first.supersede_last
     # SET += attribute merge preserves weight across the attr-less repoint.
     assert first.edges[("IMPL", "a", "b", "Point", "Point", 0)]["weight"] == 0.7
-    assert first.incarnation_of("Point", "a")[2] == 4
+    assert first.incarnation_of("Point", "a")[2] == 1
 
 
 def test_cross_label_collision_and_alias_at_seq_stay_isolated():
@@ -578,3 +579,52 @@ def test_event_hard_delete_tombstone_suppresses_pre_delete_edge_after_recreate()
     assert ("IMPL", "newkey", "b") in edges
     assert all(not (op.kind == "create" and op.payload["rel"] == "ownedBy")
                for op in state.direct_edge_ops)
+
+
+def test_noop_alias_delete_does_not_tombstone_surviving_entity_edges():
+    state = fold_events([
+        _pt("b"),
+        {"type": "SourceCreated", "id": "src_1", "url": "https://doc",
+         "title": "D", "documentKind": "report"},
+        {"type": "DirectEdgeCreated", "src": "https://doc", "tgt": "b",
+         "source_label": "Source", "target_label": "Point",
+         "edge_type": "related"},
+        {"type": "EntityMutated", "op": "delete", "label": "Source",
+         "id": "https://doc"},
+    ])
+    assert ("Source", "src_1") in state.typed_nodes
+    assert any(e["rel"] == "related" for e in state.edges.values())
+
+
+def test_event_delete_by_alias_token_does_not_suppress_survivor_edge():
+    state = fold_events([
+        _pt("b"),
+        {"type": "EventRecorded", "event": {
+            "id": "e1", "eventId": "shared", "eventKind": "decision",
+            "summary": "A"}},
+        {"type": "DirectEdgeCreated", "src": "shared", "tgt": "b",
+         "source_label": "Event", "target_label": "Point",
+         "edge_type": "ownedBy"},
+        {"type": "EventRecorded", "event": {
+            "id": "shared", "eventId": "second", "eventKind": "decision",
+            "summary": "B"}},
+        {"type": "EntityMutated", "op": "delete", "label": "Event",
+         "id": "shared"},
+    ])
+    assert ("Event", "shared") in state.typed_nodes
+    assert ("Event", "second") not in state.typed_nodes
+    assert any(e["rel"] == "ownedBy" for e in state.edges.values())
+
+
+def test_live_point_reregistration_does_not_advance_birth_window():
+    state = fold_events([
+        _pt("p"), _pt("b"),
+        {"type": "EntityMutated", "op": "delete", "label": "Point", "id": "p"},
+        _pt("p"),
+        {"type": "DirectEdgeCreated", "src": "p", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "IMPL"},
+        _pt("p"),
+    ])
+    assert state.birth_seq[("Point", "p")] == 3
+    assert any(e["rel"] == "IMPL" for e in state.edges.values())
