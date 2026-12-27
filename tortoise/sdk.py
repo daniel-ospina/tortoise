@@ -21537,6 +21537,11 @@ class TortoiseSDK:
                     and ev.get("src") == src_id
                     and ev.get("tgt") == tgt_id):
                 exists = True
+            elif (etype == "DirectEdgeDeleted"
+                    and (ev.get("edge_type") or ev.get("rel_type")) == edge_type
+                    and ev.get("src") == src_id
+                    and ev.get("tgt") == tgt_id):
+                exists = False
             elif etype == "DirectEdgeRepoint" and ev.get("edge_type") == edge_type:
                 if ev.get("delete_only"):
                     if (ev.get("src") == src_id and ev.get("tgt") == tgt_id) or (
@@ -21859,9 +21864,17 @@ class TortoiseSDK:
                     cur["outdated"] = True
                     nodes[ck] = cur
             elif etype == "PointsMerged":
-                for mid in ev.get("merge_ids") or ():
-                    if isinstance(mid, str):
-                        _drop_node(mid)
+                raw_merge_ids = None
+                if isinstance(ev.get("point"), dict):
+                    raw_merge_ids = ev["point"].get("merge_ids")
+                if raw_merge_ids is None:
+                    raw_merge_ids = ev.get("merge_ids")
+                if isinstance(raw_merge_ids, str):
+                    raw_merge_ids = [raw_merge_ids]
+                if isinstance(raw_merge_ids, (list, tuple, set)):
+                    for mid in raw_merge_ids:
+                        if isinstance(mid, str):
+                            _drop_node(mid)
             elif etype == "ObjectRegistered":
                 oid = ev.get("id")
                 if isinstance(oid, str) and oid:
@@ -21929,6 +21942,16 @@ class TortoiseSDK:
                         "label": ev.get("label"),
                         "confidence": ev.get("confidence"),
                     }
+            elif etype == "DirectEdgeDeleted":
+                rel = ev.get("edge_type") or ev.get("rel_type")
+                src = ev.get("src")
+                tgt = ev.get("tgt")
+                if rel and isinstance(src, str) and isinstance(tgt, str):
+                    for ek, ed in list(edges.items()):
+                        if (ed.get("rel") == rel
+                                and ed.get("src") == src
+                                and ed.get("tgt") == tgt):
+                            edges.pop(ek, None)
             elif etype == "DirectEdgeRepoint":
                 rel = ev.get("edge_type")
                 if not rel:

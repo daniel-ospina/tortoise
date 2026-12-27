@@ -793,6 +793,13 @@ def test_partial_member_edges_roll_back_before_journal(
         and e.get("src") == decision and e.get("tgt") == opt_a
         for e in new_events
     ), new_events
+    assert not sdk._has_edge_in_record(decision, opt_a, "hasMember")
+    snapshot = sdk._journal_truth_snapshot()
+    assert not any(
+        e.get("rel") == "hasMember" and e.get("src") == decision
+        and e.get("tgt") == opt_a
+        for e in snapshot["edges"]
+    ), snapshot["edges"]
 
 
 # ── Real Postgres record integration leg ───────────────────────────────────
