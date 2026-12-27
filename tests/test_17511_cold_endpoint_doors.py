@@ -812,6 +812,77 @@ def test_partial_member_edges_roll_back_before_journal(
     ), snapshot["edges"]
 
 
+def test_member_journal_failure_keeps_committed_carrier_and_retry_succeeds(
+    journal_sdk, monkeypatch,
+):
+    """A mid-loop MemberAdded failure rolls back only uncommitted carriers."""
+    sdk = journal_sdk
+    decision = sdk._create_event("journal failure decision", "decision")["id"]
+    opt_a = sdk.create_entity(
+        "object", "Journal A", objectKind="core:concept", status="draft",
+    )["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", "Journal B", objectKind="core:concept", status="draft",
+    )["node"]["id"]
+
+    real_emit = choice_sets._emit_journal
+    member_added = 0
+
+    def _flaky_emit(inner_sdk, kind, set_id, **fields):
+        nonlocal member_added
+        if kind == choice_sets.MEMBER_ADDED:
+            member_added += 1
+            if member_added == 2:
+                raise RuntimeError("second MemberAdded failed")
+        return real_emit(inner_sdk, kind, set_id, **fields)
+
+    monkeypatch.setattr(choice_sets, "_emit_journal", _flaky_emit)
+    before = len(_journal_events(sdk))
+    with pytest.raises(RuntimeError, match="second MemberAdded failed"):
+        sdk._choice_set_write(
+            operation="add", word="mutuallyExclusive",
+            source=decision, members=[opt_a, opt_b],
+        )
+    new_events = _journal_events(sdk)[before:]
+    added_members = [
+        e.get("member") for e in new_events if e.get("type") == "MemberAdded"
+    ]
+    assert added_members == [opt_a], new_events
+    assert not any(
+        e.get("type") == "DirectEdgeDeleted" and e.get("tgt") == opt_a
+        for e in new_events
+    ), new_events
+    assert any(
+        e.get("type") == "DirectEdgeDeleted" and e.get("tgt") == opt_b
+        for e in new_events
+    ), new_events
+
+    proj = sdk._get_proj()
+
+    def _has_member_edge(member: str) -> bool:
+        rows = proj.g.ro_query(
+            "MATCH (s)-[:hasMember]->(m) "
+            "WHERE coalesce(s.id, s.eventId) = $s "
+            "AND coalesce(m.id, m.eventId) = $m "
+            "RETURN count(*) > 0",
+            params={"s": decision, "m": member},
+        ).result_set
+        return bool(rows and rows[0] and rows[0][0])
+
+    assert _has_member_edge(opt_a)
+    assert not _has_member_edge(opt_b)
+
+    monkeypatch.setattr(choice_sets, "_emit_journal", real_emit)
+    retried = sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive",
+        source=decision, members=[opt_a, opt_b],
+    )
+    assert retried["ok"] is True, retried
+    assert "set reused" in retried["receipt"], retried
+    assert _has_member_edge(opt_a)
+    assert _has_member_edge(opt_b)
+
+
 # ── Real Postgres record integration leg ───────────────────────────────────
 
 

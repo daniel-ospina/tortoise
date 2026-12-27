@@ -1774,6 +1774,7 @@ def _write_membership(sdk, proj, state: SetState, members: list[str], *,
                       initial_snapshots: Mapping[str, list[str]] | None = None,
                       readd: set[str] | frozenset[str] = frozenset(),
                       edges_written: bool = False,
+                      committed_members: list[str] | None = None,
                       ) -> tuple[int, int, list[str]]:
     """Write the edges + journal rows for these members.
 
@@ -1796,6 +1797,8 @@ def _write_membership(sdk, proj, state: SetState, members: list[str], *,
             ids = list(state.live.get(member, ()) or ())
         _emit_journal(sdk, MEMBER_ADDED, state.set_id, member=member,
                       operator_ids=ids)
+        if committed_members is not None:
+            committed_members.append(member)
         state.live[member] = ids
         state.retired.discard(member)
         added.append(member)
@@ -2222,6 +2225,7 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
         couplings, created_ops = _mint_missing_pairs(
             sdk, charge, word, missing_pairs)
         _new_edges: list[str] = []
+        _committed_members: list[str] = []
         _membership_committed = False
         try:
             # Compute snapshots read-only BEFORE any journal write so every
@@ -2237,7 +2241,7 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
                 sets[state.set_id] = state
             added, already, _new = _write_membership(
                 sdk, proj, state, resolved, initial_snapshots=snapshots,
-                edges_written=True)
+                edges_written=True, committed_members=_committed_members)
             _membership_committed = True
             # ⛔ EVERY live member re-records, not only the ones this call named: a
             # newly added member's `member↔member` pairs are incident to members that
@@ -2246,7 +2250,10 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             _record_snapshots(sdk, proj, state, extra_ops=created_ops)
         except BaseException:
             if not _membership_committed and _new_edges:
-                _rollback_member_edges(sdk, proj, state.source, _new_edges)
+                committed = set(_committed_members)
+                rollback = [m for m in _new_edges if m not in committed]
+                if rollback:
+                    _rollback_member_edges(sdk, proj, state.source, rollback)
             # Roll back only newly minted operators not already referenced by a
             # committed member snapshot, so a late failure never leaves live
             # membership with zero operators across `rebuild_all`.
@@ -2383,6 +2390,7 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
         couplings, created_ops = _mint_missing_pairs(
             sdk, charge, word, missing_pairs)
         _new_edges: list[str] = []
+        _committed_members: list[str] = []
         _membership_committed = False
         try:
             retire_plan = [
@@ -2413,7 +2421,7 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
             added, already, _new = _write_membership(
                 sdk, proj, state, resolved,
                 initial_snapshots=snapshots, readd=readded,
-                edges_written=True)
+                edges_written=True, committed_members=_committed_members)
             _membership_committed = True
             for member in retire_targets:
                 if member in readded:
@@ -2430,7 +2438,10 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
                 removed += n
         except BaseException:
             if not _membership_committed and _new_edges:
-                _rollback_member_edges(sdk, proj, state.source, _new_edges)
+                committed = set(_committed_members)
+                rollback = [m for m in _new_edges if m not in committed]
+                if rollback:
+                    _rollback_member_edges(sdk, proj, state.source, rollback)
             referenced = {
                 oid for ids in state.live.values() for oid in (ids or ())
             }
