@@ -68,6 +68,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .model_adapters import _PROVIDER_KEY_ENV, build_reader_model, plain_text_response
+from .untrusted_framing import frame_untrusted
 
 #: The env var that overrides the escalate rung's model WITHOUT touching the
 #: extraction lane's own choice. Unset → :func:`model_id` returns ``None`` and
@@ -851,7 +852,8 @@ def _confirm_user(text: str, labels: Sequence[str], proposed: str) -> str:
     scratch against the offered set, so the proposal cannot become the answer by default
     — a confirmation that says something else, or nothing, replaces or voids it.
     """
-    return ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
+    untrusted = frame_untrusted("STATEMENTS", str(text))
+    return ("Labels: " + ", ".join(labels) + "\n\n" + untrusted
             + f"\n\nThe fast pass proposed `{proposed}`. Confirm or correct it.\n"
             "Answer in exactly four lines:\n"
             "REASON: <one short sentence>\n"
@@ -1295,7 +1297,8 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     if len(labels) < 2:
         # A one-element choice is not a choice; the caller already has the answer.
         return None
-    user = ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
+    untrusted = frame_untrusted("STATEMENTS", str(text))
+    user = ("Labels: " + ", ".join(labels) + "\n\n" + untrusted
             + "\n\nAnswer with exactly one label from the list, and nothing else.")
     nli = is_nli_choice(labels)
     shape = str(item_id or "").split(":", 1)[0]

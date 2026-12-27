@@ -1014,10 +1014,18 @@ def _admit_node(visibility: ReadVisibilityPolicy | None, entity_id: object) -> b
         return False
     if visibility is None:
         return True
-    allowed_ids = getattr(visibility, "allowed_ids", None)
-    if allowed_ids is not None and entity_id not in allowed_ids:
+    try:
+        allowed_ids = getattr(visibility, "allowed_ids", None)
+        if allowed_ids is not None and entity_id not in allowed_ids:
+            return False
+        allows = getattr(visibility, "allows_node", None)
+        if callable(allows):
+            return bool(allows(entity_id))
+        # Fail closed: a policy object with no usable admission predicate
+        # cannot prove visibility.
+        return allowed_ids is not None and entity_id in allowed_ids
+    except Exception:
         return False
-    return bool(visibility.allows_node(entity_id))
 
 
 def _visibility_admitter_reader(

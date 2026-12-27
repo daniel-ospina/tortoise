@@ -102,6 +102,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -370,7 +371,8 @@ class HoldStore:
     # ── the four transitions ───────────────────────────────────────────────
     def hold(self, kind: str, content: str, *, where: str = "",
              session_ref: str = "", operator: dict | None = None,
-             ref: str | None = None) -> dict[str, Any]:
+             ref: str | None = None,
+             scope_ids: Sequence[str] | None = None) -> dict[str, Any]:
         """Record an unresolved candidate as HELD. Idempotent, and never reopens.
 
         ``reopened`` is ``False`` for a key this store has already RESOLVED,
@@ -401,6 +403,12 @@ class HoldStore:
                         _ops.append(dict(operator))
                     updated["operators"] = _ops
                     updated.setdefault("operator", _ops[0])
+                if scope_ids is not None:
+                    _merged = list(existing.get("scope_ids") or [])
+                    for src in scope_ids:
+                        if isinstance(src, str) and src and src not in _merged:
+                            _merged.append(src)
+                    updated["scope_ids"] = _merged
                 return {**self._transition(updated), "reopened": True}
             rec = {
                 "key": key,
@@ -416,6 +424,10 @@ class HoldStore:
                 "minted_id": None,
                 "runs_held": 1,
             }
+            if scope_ids is not None:
+                rec["scope_ids"] = sorted({
+                    s for s in scope_ids if isinstance(s, str) and s
+                })
             return {**self._transition(rec), "reopened": True}
 
     def claim(self, key: str) -> bool:
@@ -519,13 +531,27 @@ class HoldStore:
             rec = self._records.get(key)
             return dict(rec) if rec else None
 
-    def pending(self) -> list[dict[str, Any]]:
-        """The drainable population, in the order they were first held."""
-        with self._lock:
-            return [dict(r) for r in self._records.values()
-                    if r.get("state") == HOLD_PENDING]
+    def pending(
+        self, *, visible_ids: Collection[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The drainable population, in the order they were first held.
 
-    def summary(self) -> dict[str, Any]:
+        Under an active caller-visibility scope (``visible_ids``), held records
+        are filtered by their source scopes; a record with no recorded scope
+        fails closed and is withheld (#17495).
+        """
+        from .entity_visibility import filter_hold_record
+
+        with self._lock:
+            return [
+                dict(r) for r in self._records.values()
+                if r.get("state") == HOLD_PENDING
+                and filter_hold_record(r, visible_ids=visible_ids)
+            ]
+
+    def summary(
+        self, *, visible_ids: Collection[str] | None = None,
+    ) -> dict[str, Any]:
         """Counts by state and kind — the census the run reports, never silence.
 
         ⛔ Read through `.get()` (#10997 review round 2, P2): `_load` accepts any
@@ -538,10 +564,16 @@ class HoldStore:
         with self._lock:
             by_state: dict[str, int] = {state: 0 for state in HOLD_STATES}
             by_kind: dict[str, int] = {}
+            from .entity_visibility import filter_hold_record
+
+            visible_total = 0
             for rec in self._records.values():
+                if not filter_hold_record(rec, visible_ids=visible_ids):
+                    continue
+                visible_total += 1
                 state = str(rec.get("state") or HOLD_UNKNOWN)
                 kind = str(rec.get("kind") or HOLD_UNKNOWN)
                 by_state[state] = by_state.get(state, 0) + 1
                 by_kind[kind] = by_kind.get(kind, 0) + 1
-            return {"path": str(self.path), "total": len(self._records),
+            return {"path": str(self.path), "total": visible_total,
                     "by_state": by_state, "by_kind": by_kind}

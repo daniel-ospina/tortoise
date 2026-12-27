@@ -1,0 +1,518 @@
+"""Field-level source-visibility scoping for cross-source entity reconciliation (#17495).
+
+Entity nodes store ``aliases``, ``externalIds`` and merge receipts as flat
+properties.  When a private source contributes an alias, an external handle or
+a merge receipt to a shared canonical entity, the flat property map would leak
+that contribution to a restricted caller who can see the shared entity but not
+the private source.
+
+Provenance metadata (``aliasSources`` / ``externalIdSources`` and the
+``sourceScope`` on merge receipts) records the source identities that
+contributed each entry.  Policy stays in the caller-visibility seam
+(``ep_visibility.resolve_visible_ids`` -> visible node IDs); this module only
+propagates that provenance and filters read payloads against it, failing closed
+when an active scope meets an entry whose provenance is absent or unreadable.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Collection, Mapping, Sequence
+from typing import Any
+
+ALIAS_SOURCE_PROP = "aliasSources"
+EXTERNAL_ID_SOURCE_PROP = "externalIdSources"
+ENTITY_PROVENANCE_PROPS: frozenset[str] = frozenset({
+    ALIAS_SOURCE_PROP,
+    EXTERNAL_ID_SOURCE_PROP,
+})
+_MERGE_HISTORY_PROPS: tuple[str, ...] = ("merge_history", "_mergeHistory")
+_MERGE_RECEIPT_PROPS: tuple[str, ...] = ("merge_receipt", "_mergeReceipt")
+_SCOPE_ID_PROP_KEYS: tuple[str, ...] = (
+    "sourceId",
+    "sourceIds",
+    "source_ids",
+    "scopeId",
+    "scopeIds",
+    "scope_ids",
+)
+
+#: Relation types that anchor an entity's identity provenance (not every
+#: belief about it — a private claim *about* a public entity does not make the
+#: entity's own public aliases private).
+_PROVENANCE_REL_TYPES: tuple[str, ...] = (
+    "extractedFrom",
+    "wasDerivedFrom",
+    "sourcedFrom",
+)
+
+
+def _as_str_list(value: object) -> list[str]:
+    if isinstance(value, str):
+        stripped = value.strip()
+        return [stripped] if stripped else []
+    if isinstance(value, (list, tuple, set, frozenset)):
+        out: list[str] = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                out.append(item.strip())
+        return out
+    return []
+
+
+def _load_json(raw: object) -> object:
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except Exception:
+            return None
+    return raw
+
+
+def _json_scalar(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
+
+
+def alias_key(alias: object) -> str:
+    """The entity-alias comparison key (same fold as the merge/alias policy)."""
+    try:
+        from .alias_policy import entity_alias_key
+
+        return entity_alias_key(alias)
+    except Exception:
+        return " ".join(str(alias or "").split()).strip().lower()
+
+
+def _alias_key(alias: object) -> str:
+    return alias_key(alias)
+
+
+def _external_id_key(provider: object, external_id: object) -> tuple[str, str]:
+    return (str(provider or "").strip().lower(), str(external_id or "").strip())
+
+
+def parse_alias_sources(raw: object) -> list[dict[str, Any]]:
+    """Decode ``aliasSources`` (JSON list of ``{alias, sources}`` records)."""
+    parsed = _load_json(raw)
+    records: list[dict[str, Any]] = []
+    if isinstance(parsed, Mapping):
+        # Legacy/tolerant map spelling: {alias: [sources]}
+        for alias, sources in parsed.items():
+            records.append({"alias": str(alias), "sources": _as_str_list(sources)})
+    elif isinstance(parsed, list):
+        for item in parsed:
+            if not isinstance(item, Mapping):
+                continue
+            alias = item.get("alias") if isinstance(item.get("alias"), str) else None
+            if not alias:
+                continue
+            records.append({
+                "alias": alias,
+                "sources": _as_str_list(item.get("sources") or item.get("scope_ids")),
+            })
+    return records
+
+
+def parse_external_id_sources(raw: object) -> list[dict[str, Any]]:
+    """Decode ``externalIdSources`` (JSON list of ``{provider, id, sources}``)."""
+    parsed = _load_json(raw)
+    records: list[dict[str, Any]] = []
+    if isinstance(parsed, Mapping):
+        for key, sources in parsed.items():
+            if isinstance(key, str) and "|" in key:
+                provider, external_id = key.split("|", 1)
+            else:
+                continue
+            records.append({
+                "provider": provider,
+                "id": external_id,
+                "sources": _as_str_list(sources),
+            })
+    elif isinstance(parsed, list):
+        for item in parsed:
+            if not isinstance(item, Mapping):
+                continue
+            provider = item.get("provider")
+            external_id = item.get("id")
+            if not isinstance(provider, str) or not isinstance(external_id, str):
+                continue
+            records.append({
+                "provider": provider,
+                "id": external_id,
+                "sources": _as_str_list(item.get("sources") or item.get("scope_ids")),
+            })
+    return records
+
+
+def alias_source_map(raw: object) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for rec in parse_alias_sources(raw):
+        key = _alias_key(rec["alias"])
+        if key:
+            out[key] = list(rec.get("sources") or [])
+    return out
+
+
+def external_id_source_map(raw: object) -> dict[tuple[str, str], list[str]]:
+    out: dict[tuple[str, str], list[str]] = {}
+    for rec in parse_external_id_sources(raw):
+        key = _external_id_key(rec["provider"], rec["id"])
+        out[key] = list(rec.get("sources") or [])
+    return out
+
+
+def merge_alias_source_map(
+    raw: object,
+    updates: Mapping[str, Sequence[str]],
+) -> list[dict[str, Any]]:
+    """Merge ``{alias: sources}`` updates into the stored record list."""
+    by_key: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for rec in parse_alias_sources(raw):
+        key = _alias_key(rec["alias"])
+        if not key:
+            continue
+        sources = [s for s in rec.get("sources") or [] if s]
+        if key not in by_key:
+            order.append(key)
+        by_key[key] = {"alias": rec["alias"], "sources": sources}
+    for alias, sources in updates.items():
+        key = _alias_key(alias)
+        if not key:
+            continue
+        clean = [str(s) for s in sources if str(s)]
+        if key not in by_key:
+            order.append(key)
+            by_key[key] = {"alias": str(alias), "sources": clean}
+        elif clean:
+            existing = by_key[key].setdefault("sources", [])
+            for src in clean:
+                if src not in existing:
+                    existing.append(src)
+    return [by_key[k] for k in order if k in by_key]
+
+
+def merge_external_id_source_map(
+    raw: object,
+    updates: Mapping[tuple[str, str], Sequence[str]],
+) -> list[dict[str, Any]]:
+    """Merge ``{(provider, id): sources}`` updates into the stored record list."""
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+    for rec in parse_external_id_sources(raw):
+        key = _external_id_key(rec["provider"], rec["id"])
+        if key[0] == "" or key[1] == "":
+            continue
+        sources = [s for s in rec.get("sources") or [] if s]
+        if key not in by_key:
+            order.append(key)
+        by_key[key] = {
+            "provider": rec["provider"],
+            "id": rec["id"],
+            "sources": sources,
+        }
+    for (provider, external_id), sources in updates.items():
+        key = _external_id_key(provider, external_id)
+        if not key[0] or not key[1]:
+            continue
+        clean = [str(s) for s in sources if str(s)]
+        if key not in by_key:
+            order.append(key)
+            by_key[key] = {
+                "provider": str(provider),
+                "id": str(external_id),
+                "sources": clean,
+            }
+        elif clean:
+            existing = by_key[key].setdefault("sources", [])
+            for src in clean:
+                if src not in existing:
+                    existing.append(src)
+    return [by_key[k] for k in order if k in by_key]
+
+
+def encode_alias_sources(records: Sequence[Mapping[str, Any]]) -> str:
+    return _json_scalar([
+        {"alias": rec.get("alias"), "sources": list(rec.get("sources") or [])}
+        for rec in records
+    ])
+
+
+def encode_external_id_sources(records: Sequence[Mapping[str, Any]]) -> str:
+    return _json_scalar([
+        {
+            "provider": rec.get("provider"),
+            "id": rec.get("id"),
+            "sources": list(rec.get("sources") or []),
+        }
+        for rec in records
+    ])
+
+
+def sources_visible(sources: object, visible_ids: frozenset[str] | Collection[str]) -> bool:
+    """Every provenance identity must be caller-visible; absent provenance fails closed."""
+    items = _as_str_list(sources)
+    if not items:
+        return False
+    visible = visible_ids if isinstance(visible_ids, frozenset) else frozenset(visible_ids)
+    return all(src in visible for src in items)
+
+
+def receipt_scope_ids(receipt: Mapping[str, Any]) -> list[str]:
+    for key in ("sourceScope", "source_scope", "scope_ids", "scopeIds", "sources"):
+        if key in receipt:
+            raw = receipt.get(key)
+            parsed = _load_json(raw) if isinstance(raw, str) else raw
+            return _as_str_list(parsed)
+    return []
+
+
+def receipt_visible(
+    receipt: Mapping[str, Any],
+    visible_ids: Collection[str],
+) -> bool:
+    """A merge receipt is visible only when every contributing scope is visible."""
+    scope = receipt_scope_ids(receipt)
+    if scope:
+        return sources_visible(scope, visible_ids)
+    # Legacy receipts predate sourceScope: fail closed under an active scope
+    # unless both endpoints are visible.
+    merged = receipt.get("merged_id")
+    survivor = receipt.get("survivor_id")
+    return bool(merged and survivor) and sources_visible([merged, survivor], visible_ids)
+
+
+def _filter_aliases(out: dict[str, Any], visible: frozenset[str]) -> None:
+    if "aliases" not in out:
+        return
+    raw_aliases = out.get("aliases")
+    if isinstance(raw_aliases, str):
+        aliases = [raw_aliases] if raw_aliases else []
+    elif isinstance(raw_aliases, (list, tuple, set, frozenset)):
+        aliases = [a for a in raw_aliases if isinstance(a, str) and a]
+    else:
+        aliases = []
+    source_map = alias_source_map(out.get(ALIAS_SOURCE_PROP))
+    kept: list[str] = []
+    for alias in aliases:
+        prov = source_map.get(_alias_key(alias))
+        if prov and sources_visible(prov, visible):
+            kept.append(alias)
+    out["aliases"] = kept
+    if "_aliasText" in out:
+        if kept:
+            out["_aliasText"] = " ".join(kept)
+        else:
+            out.pop("_aliasText", None)
+
+
+def _filter_external_ids(out: dict[str, Any], visible: frozenset[str]) -> None:
+    if "externalIds" not in out:
+        return
+    raw = out.get("externalIds")
+    parsed = _load_json(raw) if isinstance(raw, str) else raw
+    if not isinstance(parsed, list):
+        out.pop("externalIds", None)
+        return
+    source_map = external_id_source_map(out.get(EXTERNAL_ID_SOURCE_PROP))
+    kept: list[Any] = []
+    for item in parsed:
+        if not isinstance(item, Mapping):
+            continue
+        provider = item.get("provider")
+        external_id = item.get("id")
+        if not isinstance(provider, str) or not isinstance(external_id, str):
+            continue
+        prov = source_map.get(_external_id_key(provider, external_id))
+        if prov and sources_visible(prov, visible):
+            kept.append(dict(item))
+    if kept:
+        out["externalIds"] = kept
+    else:
+        out.pop("externalIds", None)
+
+
+def _filter_merge_records(out: dict[str, Any], visible: frozenset[str]) -> None:
+    for key in _MERGE_HISTORY_PROPS:
+        if key not in out:
+            continue
+        parsed = _load_json(out.get(key))
+        if not isinstance(parsed, list):
+            out.pop(key, None)
+            continue
+        kept = [
+            rec for rec in parsed
+            if isinstance(rec, Mapping) and receipt_visible(rec, visible)
+        ]
+        if kept:
+            out[key] = _json_scalar(kept)
+        else:
+            out.pop(key, None)
+    for key in _MERGE_RECEIPT_PROPS:
+        if key not in out:
+            continue
+        parsed = _load_json(out.get(key))
+        if isinstance(parsed, Mapping) and receipt_visible(parsed, visible):
+            out[key] = _json_scalar(dict(parsed))
+        else:
+            out.pop(key, None)
+
+
+def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
+    def _visible_id(value: object) -> bool:
+        return isinstance(value, str) and value in visible
+
+    for key in ("resolved_from", "mergedInto", "supersededBy"):
+        if key in out and out.get(key) is not None and not _visible_id(out.get(key)):
+            out.pop(key, None)
+    if ("dedup_target_id" in out and out.get("dedup_target_id") is not None
+            and not _visible_id(out.get("dedup_target_id"))):
+        out.pop("dedup_target_id", None)
+    if "dedup_rejected_targets" in out:
+        raw = out.get("dedup_rejected_targets")
+        if isinstance(raw, (list, tuple, set, frozenset)):
+            kept = [t for t in raw if _visible_id(t)]
+            if kept:
+                out["dedup_rejected_targets"] = kept
+            else:
+                out.pop("dedup_rejected_targets", None)
+        else:
+            out.pop("dedup_rejected_targets", None)
+
+
+_ENTITY_SHAPE_KEYS = (
+    "aliasSources", "externalIdSources", "merge_history", "_mergeHistory",
+    "merge_receipt", "_mergeReceipt", "canonical_name", "objectKind",
+    "subjectKind", "resolved_from", "dedup_reviewed",
+)
+_NON_ENTITY_SHAPE_KEYS = (
+    "pointKind", "eventKind", "sourceKind", "documentKind", "op_type",
+    "is_operator", "session_id", "sessionId", "content",
+)
+
+
+def looks_like_entity_payload(row: Mapping[str, Any]) -> bool:
+    if any(k in row for k in _ENTITY_SHAPE_KEYS):
+        return True
+    if any(k in row for k in _NON_ENTITY_SHAPE_KEYS):
+        return False
+    return "name" in row and "id" in row
+
+
+def filter_scoped_entity_payload(
+    row: dict[str, Any],
+    *,
+    visible_ids: Collection[str] | None = None,
+    entity: bool | None = None,
+) -> dict[str, Any]:
+    """Strip provenance metadata and, when scoped, withhold private source entries.
+
+    With no active visibility scope the payload is unchanged apart from the
+    internal provenance bookkeeping properties (which never belong on a read
+    surface).  Under an active scope, every alias / external id / merge receipt
+    whose provenance is absent or names a non-visible source is withheld
+    (fail closed).  ``entity`` overrides the payload-shape check where the
+    caller already knows the row is an entity.
+    """
+    if not isinstance(row, dict):
+        return row
+    out = dict(row)
+    if entity is False:
+        for key in ENTITY_PROVENANCE_PROPS:
+            out.pop(key, None)
+        return out
+    is_entity = bool(entity) if entity is not None else looks_like_entity_payload(out)
+    if not is_entity:
+        for key in ENTITY_PROVENANCE_PROPS:
+            out.pop(key, None)
+        return out
+    if not any(
+        key in out
+        for key in (
+            "aliases", "externalIds", "_aliasText",
+            *_MERGE_HISTORY_PROPS, *_MERGE_RECEIPT_PROPS,
+            "resolved_from", "mergedInto", "supersededBy",
+            "dedup_target_id", "dedup_rejected_targets",
+            *ENTITY_PROVENANCE_PROPS,
+        )
+    ):
+        return out
+    try:
+        from .ep_visibility import resolve_visible_ids
+        visible = resolve_visible_ids(
+            frozenset(visible_ids) if visible_ids is not None else None
+        )
+    except Exception:
+        visible = frozenset()
+    if visible is not None:
+        if not isinstance(visible, frozenset):
+            visible = frozenset(visible)
+        _filter_aliases(out, visible)
+        _filter_external_ids(out, visible)
+        _filter_merge_records(out, visible)
+        _filter_identity_refs(out, visible)
+    for key in ENTITY_PROVENANCE_PROPS:
+        out.pop(key, None)
+    return out
+
+
+def collect_entity_scope_ids(
+    graph: Any,
+    *,
+    label: str | None,
+    node_id: str | None,
+    extra_props: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Collect the source identities that anchor an entity's identity provenance.
+
+    Returns an empty list when the provenance cannot be read — fail closed: a
+    caller-visibility scope will then withhold every contributed entry rather
+    than expose one whose origin is unknown.
+    """
+    ids: set[str] = set()
+    props = extra_props or {}
+    for key in _SCOPE_ID_PROP_KEYS:
+        if key in props:
+            for src in _as_str_list(props.get(key)):
+                ids.add(src)
+    if not node_id:
+        return sorted(ids)
+    if not label:
+        return sorted(ids)
+    rel_list = ", ".join(f"'{r}'" for r in _PROVENANCE_REL_TYPES)
+    try:
+        rows = graph.ro_query(
+            f"MATCH (n:{label} {{id: $nid}})-[r]-(m) "
+            f"WHERE m:Source OR m:Document OR m:Session OR type(r) IN [{rel_list}] "
+            "RETURN DISTINCT coalesce(m.id, m.eventId, m.url)",
+            params={"nid": node_id},
+        ).result_set
+    except Exception:
+        return []
+    for row in rows or ():
+        if row and isinstance(row[0], str) and row[0]:
+            ids.add(row[0])
+    # The entity itself is part of its own provenance: a hidden candidate can
+    # never contribute visible identity entries to a shared survivor.
+    ids.add(str(node_id))
+    return sorted(ids)
+
+
+def filter_hold_record(
+    record: Mapping[str, Any],
+    *,
+    visible_ids: Collection[str] | None = None,
+) -> bool:
+    """Whether a held/disambiguation record is visible under an active scope."""
+    if visible_ids is None:
+        return True
+    visible = visible_ids if isinstance(visible_ids, frozenset) else frozenset(visible_ids)
+    scope = record.get("scope_ids")
+    if scope is None:
+        scope = record.get("scopeIds")
+    if scope is None:
+        scope = record.get("sources")
+    return sources_visible(scope, visible)

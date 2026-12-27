@@ -228,11 +228,18 @@ def _is_visible_to_caller(
     if not node_id:
         return False
     if visibility is not None:
-        allowed_ids = getattr(visibility, "allowed_ids", None)
-        if allowed_ids is not None and node_id not in allowed_ids:
-            return False
-        allows = getattr(visibility, "allows_node", None)
-        if callable(allows) and not bool(allows(node_id)):
+        try:
+            allowed_ids = getattr(visibility, "allowed_ids", None)
+            if allowed_ids is not None and node_id not in allowed_ids:
+                return False
+            allows = getattr(visibility, "allows_node", None)
+            if callable(allows):
+                if not bool(allows(node_id)):
+                    return False
+            elif allowed_ids is None:
+                # Fail closed when the policy carries no usable metadata.
+                return False
+        except Exception:
             return False
     return not (vis_set is not None and not is_id_visible(node_id, vis_set))
 
@@ -241,11 +248,14 @@ def _resolve_visibility_scope(
     visibility: Any = None,
     visible_ids: Sequence[str] | None = None,
 ) -> tuple[Any, frozenset[str] | None]:
-    vis_set = resolve_visible_ids(
-        frozenset(visible_ids) if visible_ids is not None else None
-    )
-    if vis_set is None:
-        vis_set = current_ep_visibility_scope()
+    try:
+        vis_set = resolve_visible_ids(
+            frozenset(visible_ids) if visible_ids is not None else None
+        )
+        if vis_set is None:
+            vis_set = current_ep_visibility_scope()
+    except Exception:
+        vis_set = frozenset()
     return visibility, vis_set
 
 
@@ -1998,11 +2008,16 @@ def read_visible_drift_state(
     visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
     if entity_id and not _is_visible_to_caller(entity_id, visibility=visibility, vis_set=vis_set):
         return None
-    signals = (
-        fetch_entity_signals(proj, entity_id, visibility=visibility, visible_ids=visible_ids)
-        if entity_id
-        else []
-    )
+    signals: list[dict[str, Any]] = []
+    if entity_id:
+        try:
+            signals = fetch_entity_signals(
+                proj, entity_id, visibility=visibility, visible_ids=visible_ids
+            )
+        except Exception:
+            # Fail closed: an unverifiable signal set must not present hidden
+            # contradictions as visible drift (or lower visible confidence).
+            return None
     importance = (
         _entity_importance(
             proj, entity_id, list(labels or ()), node_props,
@@ -2115,9 +2130,12 @@ def list_drift_queue(
                 if isinstance(card, Mapping):
                     health_cards.append(dict(card))
         labels_list = list(labels or [])
-        signals = fetch_entity_signals(
-            proj, eid_str, visibility=visibility, visible_ids=visible_ids
-        )
+        try:
+            signals = fetch_entity_signals(
+                proj, eid_str, visibility=visibility, visible_ids=visible_ids
+            )
+        except Exception:
+            continue
         importance = _entity_importance(
             proj, eid_str, labels_list, props,
             visibility=visibility, vis_set=vis_set, now=now,

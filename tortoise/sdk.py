@@ -16751,6 +16751,76 @@ _ROW_VECTOR_PROPS = (
 )
 
 
+def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
+    """Drop entity hits whose only match was a hidden-source alias (#17495).
+
+    Entity FTS indexes ``name`` + ``_aliasText``. Under an active caller scope a
+    query that matches only a private alias must not surface the shared entity
+    (an existence side-channel). Keep a hit when any query token matches the
+    caller-visible name/canonical/aliases, or when the query did not match the
+    alias mirror at all (e.g. a vector/structural leg). Fail closed when the
+    entity's props cannot be read.
+    """
+    import re as _re
+
+    from .entity_visibility import filter_scoped_entity_payload
+    from .ep_visibility import is_id_visible
+
+    tokens = [t for t in _re.findall(r"[a-z0-9_]+", str(query or "").casefold()) if t]
+    visible = visible_ids if isinstance(visible_ids, frozenset) else frozenset(visible_ids)
+    clean_ids = [str(i) for i in ids if isinstance(i, str) and i and i in visible]
+    if not clean_ids:
+        return []
+    try:
+        rows = graph.ro_query(
+            f"MATCH (n:{label}) WHERE n.id IN $ids RETURN n.id, properties(n)",
+            params={"ids": clean_ids},
+        ).result_set
+    except Exception:
+        return []
+    by_id: dict[str, dict] = {}
+    for row in rows or ():
+        if len(row) >= 2 and isinstance(row[0], str) and isinstance(row[1], dict):
+            by_id[row[0]] = dict(row[1])
+    out: list[str] = []
+    for eid in clean_ids:
+        props = by_id.get(eid)
+        if props is None or not is_id_visible(eid, visible):
+            continue
+        if not tokens:
+            out.append(eid)
+            continue
+        filtered = filter_scoped_entity_payload(
+            props, visible_ids=visible, entity=True)
+        aliases = filtered.get("aliases")
+        visible_text = " ".join(str(x) for x in (
+            props.get("name") or "",
+            props.get("canonical_name") or "",
+            *(aliases if isinstance(aliases, list) else []),
+        )).casefold()
+        raw_aliases = props.get("aliases")
+        full_alias_text = " ".join(
+            str(x) for x in (
+                props.get("_aliasText") or "",
+                raw_aliases if isinstance(raw_aliases, list) else (raw_aliases or ""),
+            )
+        ).casefold()
+        hidden_match = any(t in full_alias_text for t in tokens)
+        if hidden_match and not any(t in visible_text for t in tokens):
+            continue
+        out.append(eid)
+    return out
+
+
+def _publish_entity_payload(payload):
+    """Final read-boundary filter for an entity echo (EP + scoped identity fields)."""
+    if not isinstance(payload, dict):
+        return payload
+    from .ep_visibility import resolve_visible_ids, strip_internal_ep_props
+
+    return strip_internal_ep_props(payload, visible_ids=resolve_visible_ids())
+
+
 def _drop_vector_props(
     row: dict,
     *,
@@ -40121,6 +40191,19 @@ class TortoiseSDK:
             if ent_rows:
                 break
         if ent_rows:
+            from .ep_visibility import is_id_visible, resolve_visible_ids
+
+            _vis = resolve_visible_ids()
+            if _vis is not None:
+                _eprops = ent_rows[0][1] or {}
+                _eids = [
+                    v for v in (
+                        _eprops.get("id"), _eprops.get("eventId"),
+                        _eprops.get("url"), candidate_id,
+                    ) if isinstance(v, str) and v
+                ]
+                if _eids and not any(is_id_visible(v, _vis) for v in _eids):
+                    raise ValueError(f"No point {candidate_id!r}")
             _entity_verdict = self._approve_entity_merge(
                 candidate_id, action, ent_rows[0], target_id=target_id)
             # `None` = "this id is an entity, but there is no entity verdict and it
@@ -40266,13 +40349,15 @@ class TortoiseSDK:
                 **({"aliases": preserved} if preserved else {})}
 
     @staticmethod
-    def _aliases_decoration(row) -> dict:
+    def _aliases_decoration(row, *, alias_sources=None) -> dict:
         """``{"aliases": [...]}`` for an entity hit row whose last column is it.
 
         ``(#15708)`` Additive and absent-when-empty, the same rule the capture
         receipt uses. Never char-splits a bare-string array: a pre-#15708 graph
         may hold one (``aliases`` is undeclared-but-writable), and iterating it
-        would return ``["T", "h", "e", …]`` to a caller.
+        would return ``["T", "h", "e", …]`` to a caller. Under an active
+        caller-visibility scope, aliases contributed by hidden sources are
+        withheld through the shared entity field filter (#17495).
         """
         if len(row) <= 5 or not row[5]:
             return {}
@@ -40280,7 +40365,16 @@ class TortoiseSDK:
         if isinstance(stored, str):
             stored = [stored]
         aliases = [a for a in stored if isinstance(a, str) and a]
-        return {"aliases": aliases} if aliases else {}
+        if not aliases:
+            return {}
+        from .entity_visibility import filter_scoped_entity_payload
+
+        filtered = filter_scoped_entity_payload(
+            {"aliases": aliases, "aliasSources": alias_sources},
+            entity=True,
+        )
+        kept = filtered.get("aliases") or []
+        return {"aliases": kept} if kept else {}
 
     def _preserve_point_merge_alias(self, survivor_id: str,
                                     candidate_props: dict) -> list[str]:
@@ -40368,7 +40462,14 @@ class TortoiseSDK:
             entity_pair_for,
         )
 
-        _labels, props = row
+        _labels, raw_props = row
+        from .entity_visibility import filter_scoped_entity_payload
+        from .ep_visibility import resolve_visible_ids
+
+        _vis = resolve_visible_ids()
+        props = filter_scoped_entity_payload(
+            dict(raw_props or {}), visible_ids=_vis, entity=True,
+        )
         reviewed = str(props.get("dedup_reviewed") or "")
         # ⛔ #12047 review F1: a REJECT verdict is PAIR-scoped, so "the candidate
         # is already rejected" is NOT the same question as "THIS pair is already
@@ -40507,6 +40608,18 @@ class TortoiseSDK:
                     params={"id": str(target_id)},
                 ).result_set
                 _tlabel = "Subject" if _trow else None
+            if _trow and _vis is not None:
+                from .ep_visibility import is_id_visible as _is_visible_id
+
+                _tp = _trow[0][1] or {}
+                _tcand = [
+                    v for v in (
+                        _tp.get("id"), _tp.get("eventId"), _tp.get("url"),
+                        str(target_id),
+                    ) if isinstance(v, str) and v
+                ]
+                if _tcand and not any(_is_visible_id(v, _vis) for v in _tcand):
+                    _trow = None
             if not _trow:
                 raise ValueError(
                     f"No entity {target_id!r} to merge {candidate_id!r} into "
@@ -68773,19 +68886,21 @@ class TortoiseSDK:
                 kcid_col = f", n.{kcid_field}" if _filter_kcids else ""
                 rows = hit_rows(graph.query(
                     f"MATCH (n:{label}) WHERE n.id IN $ids RETURN collect([n.id, n.name, "
-                    f"n.{kind_field}, n.status, n.supersededBy, n.aliases, n.isClosed, n.pipelineSlot, n.outdated{kcid_col}])",
+                    f"n.{kind_field}, n.status, n.supersededBy, n.aliases, n.isClosed, n.pipelineSlot, n.outdated, n.aliasSources{kcid_col}])",
                     params={"ids": ids}, timeout=timeout_ms,
                 ).result_set)
                 observed: dict[str, dict | None] = {}
                 for row in rows:
                     key, name, value, status, successor, _, closed, slot, outdated = row[:9]
-                    kcid = row[9] if len(row) > 9 else None
+                    alias_sources = row[9] if len(row) > 9 else None
+                    kcid = row[10] if (_filter_kcids and len(row) > 10) else None
                     observed.setdefault(key, None)
                     if eligible_entity(value, status, closed, slot, kcid):
                         observed[key] = {
                             "content": name or "",
                             "kind": value or "",
-                            **self._aliases_decoration(row[:6]),
+                            **self._aliases_decoration(
+                                row[:6], alias_sources=alias_sources),
                             "status": status_as_reported(status),
                             "superseded_by": successor or "",
                             "_is_closed": closed,
@@ -69726,6 +69841,15 @@ class TortoiseSDK:
                                 ]
                     except Exception:
                         result_ids = []
+            elif entity_type in ("object", "subject"):
+                result_ids = [
+                    cid for cid in result_ids
+                    if _is_id_visible(cid, _vis_ids)
+                ]
+                if result_ids and query:
+                    result_ids = _filter_scoped_entity_search_ids(
+                        graph, graph_label, result_ids, query, _vis_ids,
+                    )
             else:
                 result_ids = [
                     cid for cid in result_ids
@@ -72485,6 +72609,19 @@ class TortoiseSDK:
             return None
         if not anchor_rows:
             return None
+        from .ep_visibility import resolve_visible_ids as _resolve_vis_ids
+        _harvest_vis = _resolve_vis_ids()
+        if _harvest_vis is not None:
+            _allowed_anchors = set(_filter_scoped_entity_search_ids(
+                proj.g, "Object", [pid for pid, _s in anchor_rows], query,
+                _harvest_vis,
+            ))
+            anchor_rows = [
+                (pid, score) for pid, score in anchor_rows
+                if pid in _allowed_anchors
+            ]
+            if not anchor_rows:
+                return None
         # stable deterministic order: (score desc, id asc) normalizes the
         # engine's row order before the harvest (no cross-run drift).
         anchors = sorted(
@@ -72495,18 +72632,29 @@ class TortoiseSDK:
         # same-subject point from a session the one-shot top-k starves match
         # the expanded OR union via its own alias keys).
         try:
-            rows = proj.g.query(
-                "MATCH (o:Object) WHERE o.id IN $ids "
-                "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
-                # #15708: the anchor's OWN recorded spellings ride the harvest.
-                # They are the highest-precision expansion terms there are — the
-                # graph has already decided these names denote this node — and
-                # leaving them out meant a query spelled `Acme Corp` expanded from
-                # an anchor named `Acme` without ever trying `Acme Corp` itself.
-                "RETURN o.id, o.name, collect(coalesce(p.search_keys, '')), "
-                "o.aliases",
-                params={"ids": anchor_ids},
-            ).result_set
+            if _harvest_vis is None:
+                rows = proj.g.query(
+                    "MATCH (o:Object) WHERE o.id IN $ids "
+                    "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
+                    # #15708: the anchor's OWN recorded spellings ride the harvest.
+                    # They are the highest-precision expansion terms there are — the
+                    # graph has already decided these names denote this node — and
+                    # leaving them out meant a query spelled `Acme Corp` expanded from
+                    # an anchor named `Acme` without ever trying `Acme Corp` itself.
+                    "RETURN o.id, o.name, collect(coalesce(p.search_keys, '')), "
+                    "o.aliases, o.aliasSources",
+                    params={"ids": anchor_ids},
+                ).result_set
+            else:
+                rows = proj.g.query(
+                    "MATCH (o:Object) WHERE o.id IN $ids "
+                    "OPTIONAL MATCH (o)<-[:aboutObject]-(p:Point) "
+                    "WHERE p.id IN $vis_ids "
+                    "RETURN o.id, o.name, collect(coalesce(p.search_keys, '')), "
+                    "o.aliases, o.aliasSources",
+                    params={"ids": anchor_ids,
+                            "vis_ids": sorted(_harvest_vis)},
+                ).result_set
         except Exception:
             _logger.warning(
                 # The harvest feeds BOTH halves (sparse AND dense), so the
@@ -72527,6 +72675,14 @@ class TortoiseSDK:
             # reachable — `entity_resolver`'s own reader guards this). Iterating
             # it would feed `T`, `h`, `e`, … into the expansion query as aliases.
             _stored_aliases = row[3] if len(row) > 3 else None
+            _alias_sources = row[4] if len(row) > 4 else None
+            if _harvest_vis is not None:
+                from .entity_visibility import filter_scoped_entity_payload
+
+                _stored_aliases = filter_scoped_entity_payload(
+                    {"aliases": _stored_aliases, "aliasSources": _alias_sources},
+                    visible_ids=_harvest_vis, entity=True,
+                ).get("aliases")
             if isinstance(_stored_aliases, str):
                 _stored_aliases = [_stored_aliases]
             for stored in (_stored_aliases or ()):
@@ -77547,8 +77703,8 @@ class TortoiseSDK:
                 if label == "Event":
                     entity.setdefault("eventId", id_val)
                 if _return_apply_result:
-                    return entity, None
-                return entity
+                    return _publish_entity_payload(entity), None
+                return _publish_entity_payload(entity)
             # Apply through projection (writes to FalkorDB), OR emit durably
             # FIRST under `_strict_durable` so a durable refusal never leaves
             # partial FalkorDB visibility (#16575).
@@ -77680,8 +77836,8 @@ class TortoiseSDK:
                 if _ev_apply_rejected:
                     entity = self._get_entity(canonical_id)
                     if _return_apply_result:
-                        return entity, apply_result
-                    return entity
+                        return _publish_entity_payload(entity), apply_result
+                    return _publish_entity_payload(entity)
                 if props.get("authoredBy"):
                     proj.create_authored_by(canonical_id, props["authoredBy"])
                 if props.get("ownedBy"):
@@ -77703,8 +77859,8 @@ class TortoiseSDK:
                     )
                 entity = self._get_entity(canonical_id, _echo_written=dict(props))
                 if _return_apply_result:
-                    return entity, apply_result
-                return entity
+                    return _publish_entity_payload(entity), apply_result
+                return _publish_entity_payload(entity)
 
             if _defer_cache_apply:
                 _skip_keys = {"type", "ts", "object_kind", "subject_kind",
@@ -77836,7 +77992,7 @@ class TortoiseSDK:
                for lab in (_labs or [resolved[0].get("label") or ""])):
             _props = _decode_entity_json_record_props(_props)
         from .ep_visibility import strip_internal_ep_props
-        return strip_internal_ep_props(_props)
+        return strip_internal_ep_props(_props, entity_fields=False)
 
     def _stored_source_document_kinds(self, g, id_val: str):
         """EVERY `documentKind` the write below could overwrite (a list).
@@ -81863,9 +82019,8 @@ class TortoiseSDK:
                                 _merged_e.pop(_ak, None)
                         if _ue_result is None:
                             _ue_result = _merged_e
-                from .ep_visibility import strip_internal_ep_props
                 if _ue_result is not None:
-                    return strip_internal_ep_props(_ue_result)
+                    return _publish_entity_payload(_ue_result)
                 if _ue_point_status_updated is not None:
                     _rec_pt_only = self._lookup_nodes_in_record(
                         [id_val], labels=("Point",),
@@ -81873,7 +82028,7 @@ class TortoiseSDK:
                     _out_pt = dict(_rec_pt_only[1]) if _rec_pt_only is not None else {"id": id_val}
                     _out_pt.setdefault("id", id_val)
                     _out_pt["status"] = _ue_point_status_updated
-                    return strip_internal_ep_props(_out_pt)
+                    return _publish_entity_payload(_out_pt)
                 return {}
             _matched_labels: set[str] = set()
             for label, _prop in _CANONICAL_ENTITY_ID_PROPS:
@@ -82960,7 +83115,7 @@ class TortoiseSDK:
                     _preview_merged.pop(_pk, None)
                 else:
                     _preview_merged[_pk] = _pv
-            return _preview_merged
+            return _publish_entity_payload(_preview_merged)
         elif _evicted_updated or _ue_point_status_updated is not None:
             if (_evited_landed
                     and _deferred_graph_cache_applies.get() is None):
@@ -82970,10 +83125,7 @@ class TortoiseSDK:
                     # Cold Point records have no hot :Point node to persist
                     # ep_dirty on; advance the epoch without a dirty-root zombie.
                     self._advance_ep_version()
-            from .ep_visibility import strip_internal_ep_props
-            _out_ue = (strip_internal_ep_props(_evicted_result)
-                       if _evicted_result else
-                       (self._get_entity(post_write_id) or {}))
+            _out_ue = _evicted_result or self._get_entity(post_write_id) or {}
             if _ue_point_status_updated is not None:
                 if not _out_ue:
                     _rec_pt_only = self._lookup_nodes_in_record(
@@ -82984,12 +83136,12 @@ class TortoiseSDK:
                     _out_ue.setdefault("id", id_val)
                 _out_ue["status"] = _ue_point_status_updated
             if _out_ue:
-                return _out_ue
+                return _publish_entity_payload(_out_ue)
         elif _props_base or (_has_tags_prop and not tag_target_found):
             # A read by URL can find an unrelated Source even though the
             # guarded write found no target. Never acknowledge that as a hit.
             return {}
-        return self._get_entity(post_write_id)
+        return _publish_entity_payload(self._get_entity(post_write_id))
 
     @_declares_apply_first_write_lane("_delete_entity")
     def _delete_entity(self, id_val: str) -> bool:
@@ -93151,7 +93303,8 @@ class TortoiseSDK:
                 return out
             if not self._entity_visible_to_scope(id_val, out, _vis):
                 return {}
-            return out
+            from .ep_visibility import strip_internal_ep_props
+            return strip_internal_ep_props(out, visible_ids=_vis)
         return self._get_entity_served(id_val)
 
     def _entity_visible_to_scope(

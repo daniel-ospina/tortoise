@@ -5837,7 +5837,8 @@ def _candidate_covered(search: dict, entity_type: str, raw: str) -> bool:
 
 def _hold_endpoint(hold_store: object | None, held: list[dict], *,
                    content: str, where: str, session_ref: str,
-                   operator: dict | None, ref: str | None = None) -> dict:
+                   operator: dict | None, ref: str | None = None,
+                   scope_ids: Sequence[str] | None = None) -> dict:
     """Record ONE unresolved operator endpoint as HELD — with its edge (#10997).
 
     The record keeps the OPERATOR, not just the endpoint, because `#2552` says the
@@ -5870,6 +5871,10 @@ def _hold_endpoint(hold_store: object | None, held: list[dict], *,
         "operators": [dict(operator)] if operator else [],
         "persisted": False,
     }
+    if scope_ids is not None:
+        rec["scope_ids"] = sorted({
+            str(src) for src in scope_ids if isinstance(src, str) and src
+        })
     # ⛔ The run's `held` list is an IDENTITY report, and `stats.held` is read off
     # it — so every record carries the content-addressed key even when no store
     # is supplied (#10997 review round 2, P2). Keyed on `where` instead, two
@@ -5884,7 +5889,8 @@ def _hold_endpoint(hold_store: object | None, held: list[dict], *,
     try:
         stored = hold_store.hold(
             _identity_hold.HOLD_ENDPOINT, content, where=where,
-            session_ref=session_ref, operator=rec["operator"], ref=rec["ref"])
+            session_ref=session_ref, operator=rec["operator"], ref=rec["ref"],
+            scope_ids=scope_ids)
         rec["persisted"] = True
         rec["reopened"] = bool(stored.get("reopened"))
         # ⛔ AN ALREADY-RESOLVED KEY IS NOT A HOLD (#10997 review round 4, P2).
