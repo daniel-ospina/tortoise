@@ -1287,3 +1287,124 @@ def test_stale_resolving_claim_is_reclaimed(rest_env, monkeypatch):
     r = client.post(f"/v1/sense-making/entity-holds/{item_id}/merge", json={})
     assert r.status_code == 200, r.text
     assert _open_hold_items(client) == []
+
+
+def test_hold_resolution_hops_retired_candidate_to_live_survivor(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    surv = sdk.create_entity(
+        "object", "Live Acme", objectKind="core:plan"
+    )["node"]["id"]
+    cand = sdk.create_entity(
+        "object", "Old Acme", objectKind="core:plan"
+    )["node"]["id"]
+    merged = sdk.approve_merge(cand, action="merge", target_id=surv)
+    assert merged["merge_id"]
+    hold_merge = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Acme Variant",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [{"id": cand, "name": "Old Acme", "kind": "core:plan"}],
+        }],
+        session_id="s-hop-1",
+    )["items"][0]["id"]
+    hold_keep = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Other Variant",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [{"id": cand, "name": "Old Acme", "kind": "core:plan"}],
+        }],
+        session_id="s-hop-2",
+    )["items"][0]["id"]
+    sdk.close()
+
+    r = client.post(
+        f"/v1/sense-making/entity-holds/{hold_merge}/merge", json={}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["target_id"] == surv
+    r2 = client.post(
+        f"/v1/sense-making/entity-holds/{hold_keep}/keep-separate", json={}
+    )
+    assert r2.status_code == 200, r2.text
+    kept = r2.json()
+    assert kept["never_merge_with"] == [surv]
+    assert kept["guarded_pairs"] == [[kept["entity_id"], surv]]
+
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        surv_aliases = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.aliases", params={"id": surv}
+        ).result_set[0][0]
+        assert "Acme Variant" in (surv_aliases or [])
+        cand_aliases = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.aliases", params={"id": cand}
+        ).result_set[0][0]
+        assert "Acme Variant" not in (cand_aliases or [])
+        assert surv in (
+            g.ro_query(
+                "MATCH (n:Object {id:$id}) RETURN n.never_merge_with",
+                params={"id": kept["entity_id"]},
+            ).result_set[0][0] or []
+        )
+        assert kept["entity_id"] not in (
+            g.ro_query(
+                "MATCH (n:Object {id:$id}) RETURN n.never_merge_with",
+                params={"id": cand},
+            ).result_set[0][0] or []
+        )
+    finally:
+        sdk2.close()
+
+
+def test_merge_rollback_restores_kind_acceptance_on_failure(
+    rest_env, monkeypatch,
+):
+    import tortoise.entity_hold as eh
+
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    cand = sdk.create_entity(
+        "object", "Rollback Merge Acme", objectKind="core:plan"
+    )["node"]["id"]
+    item_id = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Rollback Merge Acme",
+            "kind": "core:project",
+            "reason": "vetoed",
+            "candidates": [
+                {"id": cand, "name": "Rollback Merge Acme", "kind": "core:plan"}],
+        }],
+        session_id="s-rollback-merge",
+    )["items"][0]["id"]
+    sdk.close()
+
+    def _boom(*_a, **_kw):
+        raise RuntimeError("simulated mark failure")
+
+    monkeypatch.setattr(eh, "_mark_hold_resolved", _boom)
+    r = client.post(f"/v1/sense-making/entity-holds/{item_id}/merge", json={})
+    assert r.status_code >= 400, r.text
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        row = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.aliases, n.acceptedMentionKinds",
+            params={"id": cand},
+        ).result_set[0]
+        assert "Rollback Merge Acme" not in (row[0] or [])
+        assert not (row[1] or [])
+        status = g.ro_query(
+            "MATCH (c:ConsolidationClarify {id:$id}) RETURN c.status",
+            params={"id": item_id},
+        ).result_set[0][0]
+        assert status == "open"
+    finally:
+        sdk2.close()
+    assert item_id in {it["id"] for it in _open_hold_items(client)}

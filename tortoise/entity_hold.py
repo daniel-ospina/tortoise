@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
@@ -272,6 +272,50 @@ def _entity_row(sdk: Any, entity_id: str) -> dict[str, Any] | None:
     return None
 
 
+def _live_entity_target(
+    sdk: Any, entity_id: str, *, visibility: Any = None,
+) -> tuple[str, dict[str, Any]]:
+    """Resolve an entity id to its LIVE fixpoint, refusing terminal carriers.
+
+    A hold's candidate can be merged away after the hold is queued — a
+    ``resolved_from`` pointer must be followed to the survivor so resolution
+    never writes aliases/guards onto a retired node. A genuinely ended carrier
+    (terminal status/outdated/closed) is refused before any mutation.
+    """
+    from .live import is_terminal_status
+    from .memory_consolidation import _is_id_admitted
+
+    current = str(entity_id)
+    seen: set[str] = set()
+    while True:
+        if current in seen:
+            raise ValueError(f"resolved_from cycle at {current!r}")
+        seen.add(current)
+        row = _entity_row(sdk, current)
+        if row is None:
+            raise ValueError(f"No entity {current!r}")
+        if visibility is not None and not _is_id_admitted(
+            current, visibility=visibility
+        ):
+            from .sense_making import SenseMakingNotFoundError
+
+            raise SenseMakingNotFoundError(
+                f"Clarify item not found: {current!r}")
+        nxt = row.get("resolved_from")
+        if isinstance(nxt, str) and nxt and nxt != current:
+            current = nxt
+            continue
+        if is_terminal_status(
+            row.get("status"),
+            bool(row.get("outdated")),
+            is_closed=row.get("isClosed"),
+        ):
+            raise ValueError(
+                f"Entity {current!r} is terminal — refusing to resolve a hold "
+                "onto an ended carrier")
+        return current, row
+
+
 def write_never_merge_guard(
     sdk: Any,
     first_id: str,
@@ -446,6 +490,7 @@ def resolve_entity_hold_merge(
     target_id: str | None = None,
     visibility: Any = None,
     actor_id: str | None = None,
+    authorize: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Resolve a held mention as the SAME entity as one of its candidates."""
     from .alias_policy import entity_alias_key, union_entity_aliases
@@ -465,13 +510,16 @@ def resolve_entity_hold_merge(
     if len(candidate_ids) > 1 and not target_id:
         raise ValueError(
             "entity hold has multiple candidate entities — choose target_id")
-    chosen = str(target_id or candidate_ids[0]).strip()
-    if chosen not in candidate_ids:
+    requested = str(target_id or candidate_ids[0]).strip()
+    if requested not in candidate_ids:
         raise ValueError(
-            f"target_id {chosen!r} is not a candidate of this entity hold")
-    row = _entity_row(sdk, chosen)
-    if row is None:
-        raise ValueError(f"No entity {chosen!r}")
+            f"target_id {requested!r} is not a candidate of this entity hold")
+    # Follow a retired candidate to its live survivor (and refuse a terminal
+    # carrier) BEFORE authorizing or mutating anything.
+    chosen, row = _live_entity_target(
+        sdk, requested, visibility=visibility)
+    if authorize is not None:
+        authorize(chosen)
     existing_aliases = row.get("aliases")
     if isinstance(existing_aliases, str):
         existing_aliases = [existing_aliases]
@@ -510,14 +558,29 @@ def resolve_entity_hold_merge(
             "cannot record this mention on the candidate entity — it is not a "
             "storable alias (alias cap or length bounds) and no kind acceptance "
             "applies; the hold stays open")
+    # Snapshot the fields this resolution may write so a failure after the
+    # claim (e.g. the hold was concurrently dismissed) restores the candidate.
+    prior_aliases = row.get("aliases")
+    if isinstance(prior_aliases, (list, tuple)):
+        prior_aliases = list(prior_aliases)
+    prior_accepted_raw = row.get("acceptedMentionKinds")
+    prior_accepted = (
+        list(prior_accepted_raw)
+        if isinstance(prior_accepted_raw, (list, tuple))
+        else prior_accepted_raw
+    )
     # Claim the hold atomically BEFORE any mutation so two concurrent merges (or
     # a merge racing a Keep Separate) cannot both apply.
     _claim_hold(proj, item_id)
+    wrote_aliases = False
+    wrote_accepted = False
     try:
         if added:
             sdk.update_knowledge(chosen, aliases=alias_list)
+            wrote_aliases = True
         if accepted_to_write is not None:
             sdk.update_knowledge(chosen, acceptedMentionKinds=accepted_to_write)
+            wrote_accepted = True
         now_iso = _now_iso()
         _mark_hold_resolved(
             proj,
@@ -528,6 +591,14 @@ def resolve_entity_hold_merge(
             now_iso=now_iso,
         )
     except Exception:
+        if wrote_aliases or wrote_accepted:
+            restore: dict[str, Any] = {}
+            if wrote_aliases:
+                restore["aliases"] = prior_aliases
+            if wrote_accepted:
+                restore["acceptedMentionKinds"] = prior_accepted
+            with contextlib.suppress(Exception):
+                sdk.update_knowledge(chosen, **restore)
         with contextlib.suppress(Exception):
             proj.g.query(
                 "MATCH (c:ConsolidationClarify {id: $cid}) "
@@ -554,6 +625,7 @@ def resolve_entity_hold_keep_separate(
     *,
     visibility: Any = None,
     actor_id: str | None = None,
+    authorize: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Resolve a held mention as a DISTINCT entity and guard the pair."""
     from .subject_binding import is_subject_kind
@@ -576,15 +648,21 @@ def resolve_entity_hold_keep_separate(
         "dedup_reviewed", "reviewed",
     )
     guard_snapshots: dict[str, dict[str, Any]] = {}
+    live_candidate_ids: list[str] = []
     for cid in candidate_ids:
-        row = _entity_row(sdk, cid)
-        if row is None:
-            raise ValueError(f"No entity {cid!r}")
+        live_id, row = _live_entity_target(
+            sdk, cid, visibility=visibility)
+        if live_id not in live_candidate_ids:
+            live_candidate_ids.append(live_id)
+        if live_id in guard_snapshots:
+            continue
+        if authorize is not None:
+            authorize(live_id)
         snap: dict[str, Any] = {}
         for field in _guard_fields:
             val = row.get(field)
             snap[field] = list(val) if isinstance(val, (list, tuple)) else val
-        guard_snapshots[cid] = snap
+        guard_snapshots[live_id] = snap
     is_subject = is_subject_kind(mention_kind)
     props: dict[str, Any] = {}
     if mention_kind:
@@ -613,11 +691,11 @@ def resolve_entity_hold_keep_separate(
         entity_id = str(node.get("id") or "")
         if not entity_id:
             raise ValueError(f"could not create distinct entity for {mention!r}")
-        if entity_id in candidate_ids:
+        if entity_id in live_candidate_ids:
             raise ValueError(
                 f"created entity {entity_id!r} is one of the hold's candidates — "
                 "refusing a self-guard")
-        for cid in candidate_ids:
+        for cid in live_candidate_ids:
             guards.append(write_never_merge_guard(
                 sdk, entity_id, cid, reason="keep_separate", actor_id=actor_id))
         now_iso = _now_iso()
@@ -628,7 +706,7 @@ def resolve_entity_hold_keep_separate(
             resolved_entity_id=entity_id,
             actor_id=actor_id,
             now_iso=now_iso,
-            guard={"never_merge_with": candidate_ids},
+            guard={"never_merge_with": live_candidate_ids},
         )
     except Exception:
         # Roll back every mutation this call made: candidate guard writes, the
@@ -654,7 +732,7 @@ def resolve_entity_hold_keep_separate(
         "mention": mention,
         "mention_kind": mention_kind,
         "guarded_pairs": [g["pair"] for g in guards],
-        "never_merge_with": candidate_ids,
+        "never_merge_with": live_candidate_ids,
         "resolved_at": now_iso,
     }
 

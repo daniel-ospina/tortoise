@@ -4807,22 +4807,24 @@ async def post_entity_hold_merge(
         if chosen not in cand_ids:
             raise ValueError(
                 f"target_id {chosen!r} is not a candidate of this entity hold")
-        # Authorize BEFORE any mutation (the resolver adds the alias and marks
-        # the hold accepted in one pass).
-        _require_promote_capability(scoped_org, capabilities, chosen)
+        # Authorize the LIVE resolved target BEFORE any mutation (the resolver
+        # hops a retired candidate to its survivor and then adds the alias +
+        # marks the hold accepted in one pass).
         res = resolve_entity_hold_merge(
             sdk,
             item_id,
             target_id=target_id,
             visibility=visibility,
             actor_id=scoped_org.get("actor_user_id"),
+            authorize=lambda eid: _require_promote_capability(
+                scoped_org, capabilities, eid),
         )
         return (
             {**res, "capabilities": capabilities},
             1,
             "entity_hold",
             item_id,
-            {"action": "merge", "target_id": chosen},
+            {"action": "merge", "target_id": res.get("target_id")},
         )
 
     return await _run_write(
@@ -4856,10 +4858,6 @@ async def post_entity_hold_keep_separate(
             raise ValueError(
                 f"Clarify item {item_id!r} is kind {item.get('kind')!r}, not "
                 f"{HOLD_ITEM_KIND!r}")
-        # Keep Separate writes the never-merge guard onto every candidate, so
-        # promotion authority is required on all of them BEFORE any mutation.
-        for cid in _entity_hold_candidate_ids(item):
-            _require_promote_capability(scoped_org, capabilities, cid)
         # Keep Separate materializes the hold's mention kind as a new entity
         # kind, so it must pass the graph's pack-namespace gate (#5475).
         payload = item.get("payload")
@@ -4893,6 +4891,8 @@ async def post_entity_hold_keep_separate(
             item_id,
             visibility=visibility,
             actor_id=scoped_org.get("actor_user_id"),
+            authorize=lambda eid: _require_promote_capability(
+                scoped_org, capabilities, eid),
         )
         return (
             {**res, "capabilities": capabilities},
