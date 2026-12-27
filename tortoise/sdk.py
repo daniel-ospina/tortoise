@@ -12931,6 +12931,20 @@ def _wire_about_value(proj, source_id: str, value, rel: str) -> bool:
     return True
 
 
+def _points_merged_ids(ev: dict) -> list[str]:
+    """The merge targets of a PointsMerged record (flat/nested, list/string)."""
+    raw = None
+    if isinstance(ev.get("point"), dict):
+        raw = ev["point"].get("merge_ids")
+    if raw is None:
+        raw = ev.get("merge_ids")
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, (list, tuple, set)):
+        return [mid for mid in raw if isinstance(mid, str)]
+    return []
+
+
 def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -23059,7 +23073,7 @@ class TortoiseSDK:
                 if isinstance(pid, str) and pid in pt_states:
                     pt_states[pid]["outdated"] = True
             elif etype == "PointsMerged":
-                for mid in ev.get("merge_ids") or ():
+                for mid in _points_merged_ids(ev):
                     pt_states.pop(mid, None)
             elif etype == "EntityMutated":
                 nid = ev.get("id")
@@ -23275,10 +23289,9 @@ class TortoiseSDK:
                 if isinstance(pid, str) and pid in op_nodes:
                     op_nodes[pid]["outdated"] = True
             elif etype == "PointsMerged":
-                for mid in ev.get("merge_ids") or ():
-                    if isinstance(mid, str):
-                        deleted_nodes.add(mid)
-                        op_nodes.pop(mid, None)
+                for mid in _points_merged_ids(ev):
+                    deleted_nodes.add(mid)
+                    op_nodes.pop(mid, None)
             elif etype == "EntityMutated":
                 nid = ev.get("id")
                 if isinstance(nid, str):
@@ -82282,13 +82295,11 @@ class TortoiseSDK:
             if (_evited_landed
                     and _deferred_graph_cache_applies.get() is None):
                 _ev_dirty_ids = self._belief_point_ids(_evited_landed)
-                for _ev_lbl, _ev_jid in (
-                        (_lbl, _jid)
-                        for _lbl, _prop, _jid in _evited_landed
-                        if _lbl == "Point"):
-                    if _ev_jid not in _ev_dirty_ids:
-                        _ev_dirty_ids.append(_ev_jid)
                 self._mark_dirty(_ev_dirty_ids)
+                if not _ev_dirty_ids:
+                    # Cold Point records have no hot :Point node to persist
+                    # ep_dirty on; advance the epoch without a dirty-root zombie.
+                    self._advance_ep_version()
             from .ep_visibility import strip_internal_ep_props
             return self._get_entity(post_write_id) or (
                 strip_internal_ep_props(_evicted_result) if _evicted_result else {}
