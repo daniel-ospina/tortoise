@@ -54805,7 +54805,8 @@ class TortoiseSDK:
             "confidence_delta": deltas,
         }
 
-    def _rank_options(self, decision: str, *, visibility=None) -> dict:
+    def _rank_options(self, decision: str, *, visibility=None,
+                      _force_record: bool = False) -> dict:
         """Rank ONE decision's options — a read-only what-if (#15147 S9).
 
         ⛔ PRIVATE ON PURPOSE: the owner's approval (#15147, 2026-12-04) covers the
@@ -54946,7 +54947,8 @@ class TortoiseSDK:
 
             # The menu and the derived roles, from the S4 reader — the ONE place the
             # role words exist (they are never stored on an edge).
-            roles_result = participation_roles(self, decision_id)
+            roles_result = participation_roles(
+                self, decision_id, force_record=_force_record)
             menu = [oid for oid in roles_result["roles"] if _admitted(oid)]
 
             # The INTERIOR: the menu, plus every claim wired to a menu member by an

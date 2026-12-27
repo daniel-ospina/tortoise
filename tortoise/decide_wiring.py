@@ -246,7 +246,8 @@ SELECTED = "selected"
 PASSED_OVER = "rejected"
 
 
-def participation_roles(sdk, decision_id: str) -> dict:
+def participation_roles(sdk, decision_id: str, *,
+                        force_record: bool = False) -> dict:
     """Each option's role IN THIS DECISION — **derived, never stored** (#15147 S4).
 
     ``{"roles": {entity_id: "considered" | "selected" | "rejected"},
@@ -353,7 +354,7 @@ def participation_roles(sdk, decision_id: str) -> dict:
     _truth_reader = getattr(sdk, "_truth_store_participation", None)
     if callable(_truth_reader):
         _record_facts = _truth_reader(
-            decision_id, force=(not rows and not sel_rows))
+            decision_id, force=(force_record or (not rows and not sel_rows)))
     if isinstance(_record_facts, dict):
         for _member in _record_facts.get("members") or ():
             if (isinstance(_member, str) and _member

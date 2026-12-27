@@ -338,10 +338,26 @@ def _reading_name(decision_id: str, option_id: str) -> str:
 def _recorded_readings_need_journal(sdk, decision_id: str,
                                      out: dict[str, str]) -> bool:
     """True when the hot graph misses an option the decision weighed."""
-    try:
-        expected = set(_menu_option_ids(sdk, decision_id))
-    except Exception:  # noqa: BLE001, RUF100
-        return True
+    expected: set[str] | None = None
+    truth_reader = getattr(sdk, "_truth_store_participation", None)
+    if callable(truth_reader):
+        try:
+            part = truth_reader(decision_id, force=True)
+        except Exception:  # noqa: BLE001, RUF100
+            part = None
+        if isinstance(part, dict):
+            expected = {
+                m for m in (part.get("members") or [])
+                if isinstance(m, str) and m
+            } | {
+                m for m in (part.get("selected") or [])
+                if isinstance(m, str) and m
+            }
+    if expected is None:
+        try:
+            expected = set(_menu_option_ids(sdk, decision_id))
+        except Exception:  # noqa: BLE001, RUF100
+            return True
     return bool(expected - set(out))
 
 
@@ -424,7 +440,8 @@ def _menu_option_ids(sdk, decision_id: str) -> list[str]:
     """
     from .decide_wiring import participation_roles
 
-    return sorted(participation_roles(sdk, decision_id)["roles"])
+    return sorted(participation_roles(
+        sdk, decision_id, force_record=True)["roles"])
 
 
 def _provenance_linked_many(sdk, reading_ids: list[str],
@@ -454,13 +471,19 @@ def _provenance_linked_many(sdk, reading_ids: list[str],
     missing = [rid for rid in ids if rid not in found]
     if missing:
         proj = sdk._get_proj()
+        _source_resident = any(
+            h.get("label") == "Source"
+            for h in proj._resolve_entity(
+                source_url, by_id=True, by_eventId=True, by_url=True)
+        )
         cold_missing = [
             rid for rid in missing
-            if not any(
-                h.get("label") in _EPISTEMIC_LABELS
-                for h in proj._resolve_entity(
-                    rid, by_id=True, by_eventId=True, by_url=True)
-            )
+            if (not _source_resident
+                or not any(
+                    h.get("label") in _EPISTEMIC_LABELS
+                    for h in proj._resolve_entity(
+                        rid, by_id=True, by_eventId=True, by_url=True)
+                ))
         ]
         if cold_missing:
             has_source_edge = getattr(sdk, "_has_event_source_edge_in_record", None)
@@ -714,6 +737,18 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
         # ⛔ COVERAGE, not cardinality: every option the decision WEIGHED must
         # have a reading. Equal counts are not that answer.
         menu_ids = _menu_option_ids(sdk, resolved)
+        truth_reader = getattr(sdk, "_truth_store_participation", None)
+        if callable(truth_reader):
+            try:
+                truth_part = truth_reader(resolved, force=True)
+            except Exception:  # noqa: BLE001, RUF100
+                truth_part = None
+            if isinstance(truth_part, dict):
+                for _mid in [*(truth_part.get("members") or []),
+                             *(truth_part.get("selected") or [])]:
+                    if (isinstance(_mid, str) and _mid
+                            and _mid not in menu_ids):
+                        menu_ids.append(_mid)
         if visibility is not None:
             menu_ids = [oid for oid in menu_ids if _admitted_option(oid)]
         if menu_ids and set(menu_ids) <= set(recorded):
@@ -730,7 +765,8 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
     # number is the number that was on screen rather than a second calculation
     # that could drift from it. A ranking writes NOTHING (design §5 invariant 1),
     # which is what makes it safe to call here.
-    ranking = sdk._rank_options(resolved, visibility=visibility)
+    ranking = sdk._rank_options(
+        resolved, visibility=visibility, _force_record=True)
     if not ranking.get("selected"):
         # Ended without choosing (called off / replaced before concluding). ⚠️ The
         # gaps are still reported: rows can exist here only if the decision was
