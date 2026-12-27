@@ -156,8 +156,19 @@ BEGIN
   PERFORM tests.assert(
     (SELECT count(*) FROM pg_indexes
      WHERE schemaname = 'public'
-       AND indexname IN ('idx_object_embedding_vec_hnsw','idx_subject_embedding_vec_hnsw')) = 2,
-    '13220: both labels carry their HNSW index — an unindexed column is the §14.3 V3 defect again');
+       AND indexname IN ('idx_object_embedding_vec_halfvec_hnsw','idx_subject_embedding_vec_halfvec_hnsw')) = 2,
+    '13220/#17475: both labels carry their halfvec HNSW index — an unindexed column is the §14.3 V3 defect again');
+
+  PERFORM tests.assert(
+    (SELECT count(*) FROM pg_indexes
+     WHERE schemaname = 'public'
+       AND indexname IN (
+         'idx_point_embedding_vec_hnsw',
+         'idx_event_embedding_vec_hnsw',
+         'idx_object_embedding_vec_hnsw',
+         'idx_source_embedding_vec_hnsw',
+         'idx_subject_embedding_vec_hnsw')) = 0,
+    '17475: all five legacy float32 HNSW indexes are retired after contract');
 END $$;
 
 -- ⛔ The `props` refusal is NOT relaxed by the column: the fingerprint's home is
