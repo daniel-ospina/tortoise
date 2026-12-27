@@ -695,11 +695,38 @@ def test_prose_vs_official_contradictions_and_normalization_no_false_alarm(live_
             "The account is not paused",
             "This is not a churned customer",
             "Renewal is not 2027-01-15",
+            "The customer is close to renewing in Q1 2026",
+            "The deal is close to a Q1 2026 renewal",
+            "The customer is close to signing in Q1 2026",
+            "Renewal date is unchanged, the invoice is due 2027-01-15.",
         ):
             negated = classify_signal_against_official(
                 {"content": phrase}, official, binding, deal_id
             )
             assert negated["verdict"] != "contradicts", (phrase, negated)
+
+        # Negation in a prior clause must not mask a later real claim.
+        for phrase in (
+            "The customer has not signed the contract yet, but the account is paused.",
+            "There is no renewal date and the deal is closed lost.",
+            "We have not lost the deal, however the account is paused.",
+            "The customer said no to the discount and the account is paused.",
+        ):
+            asserted = classify_signal_against_official(
+                {"content": phrase}, official, binding, deal_id
+            )
+            assert asserted["verdict"] == "contradicts", (phrase, asserted)
+
+        # A corrected/asserted renewal date still contradicts a stale official.
+        for phrase in (
+            "Renewal is not 2026-09-30 but 2027-01-15",
+            "Renewal date is not unchanged, it is 2027-01-15",
+            "Renewal date has no change and is 2027-01-15",
+        ):
+            corrected = classify_signal_against_official(
+                {"content": phrase}, official, binding, deal_id
+            )
+            assert corrected["verdict"] == "contradicts", (phrase, corrected)
 
         # ISO timestamps keep day granularity (not truncated to YYYY-MM).
         ts_wrong = classify_signal_against_official(

@@ -572,7 +572,8 @@ def _match_stage_mention(remainder: str, stage_values: list[str]) -> str | None:
     return None
 _RENEWAL_CUE_RE = re.compile(
     r"\b(?:renewal(?:\s+date)?|renews?|contract\s+(?:end|expires?|expiration)|"
-    r"expires?|expected\s+close|close(?:\s+date)?|closes|closing)\b",
+    r"expires?|expected\s+close(?:\s+date)?|close\s+date|closes|closing|"
+    r"close\s+(?:on|by|in))\b",
     re.IGNORECASE,
 )
 _DATE_LIKE_STAGE_RE = re.compile(
@@ -743,17 +744,24 @@ def _is_renewal_date_postponement(text: str, match: Any) -> bool:
 
 
 _NEGATION_RE = re.compile(
-    r"\b(?:not|never|isn't|isnt|aren't|arent|wasn't|wasnt|weren't|werent|"
-    r"hasn't|hasnt|haven't|havent|hadn't|hadnt|won't|wont|cannot|can't|cant|"
-    r"no)\b|n't\b",
+    r"\b(?:not|never|no\s+longer|isn't|isnt|aren't|arent|wasn't|wasnt|"
+    r"weren't|werent|hasn't|hasnt|haven't|havent|hadn't|hadnt|won't|wont|"
+    r"cannot|can't|cant)\b|n't\b",
     re.IGNORECASE,
 )
-_CLAUSE_BREAK_RE = re.compile(r"[.;\n]")
-_DATE_TOKEN_START_RE = re.compile(
-    r"\d|\b(?:q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
-    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
-    r"nov(?:ember)?|dec(?:ember)?)\b",
+_CLAUSE_BREAK_RE = re.compile(
+    r"[.,;\n]|\b(?:but|however|and|then|so|yet)\b", re.IGNORECASE,
+)
+_DATE_CANDIDATE_RE = re.compile(
+    r"\b20\d{2}-\d{2}(?:-\d{2})?\b"
+    r"|\b20\d{2}\s*[-/ ]?\s*[Qq][1-4]\b"
+    r"|\b[Qq][1-4]\s*(?:of\s+)?(?:FY\s*)?20\d{2}\b"
+    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+    r"\s+20\d{2}\b",
     re.IGNORECASE,
+)
+_DATE_CLAUSE_SUBJECT_RE = re.compile(
+    r"(?:the|a|an|its|our|their|my|your|this|that)\b", re.IGNORECASE,
 )
 
 
@@ -771,6 +779,50 @@ def _first_unnegated_match(
         if not _match_is_negated(text, match.start()):
             return match
     return None
+
+
+def _clip_date_window(window: str) -> str:
+    """Clip a date-cue window at a clause boundary (not other cue words)."""
+    cut = re.search(r"(?:[;\n]|\.\s)", window)
+    if cut is not None:
+        window = window[: cut.start()]
+    # A comma starts a new clause unless a date token follows it.
+    for comma in re.finditer(r",", window):
+        rest = window[comma.end():].lstrip()
+        if not rest:
+            return window[: comma.start()]
+        if re.match(
+            r"(?:it|they)\s+(?:is|are|was|were)\b", rest, re.IGNORECASE,
+        ):
+            continue
+        if _DATE_CLAUSE_SUBJECT_RE.match(rest) or (not rest[0].isdigit() and
+                not re.match(
+                    r"(?:q[1-4]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)",
+                    rest, re.IGNORECASE,
+                )):
+            return window[: comma.start()]
+    return window
+
+
+def _date_claim_hints(window: str) -> list[str]:
+    """Return normalized date hints in a clipped window, skipping negated ones."""
+    out: list[str] = []
+    for match in _DATE_CANDIDATE_RE.finditer(window):
+        prefix = window[max(0, match.start() - 40): match.start()]
+        prefix = re.split(r"[.;\n]", prefix)[-1]
+        neg = None
+        for neg_match in _NEGATION_RE.finditer(prefix):
+            neg = neg_match
+        if neg is not None:
+            gap = prefix[neg.end():]
+            if re.fullmatch(
+                r"\s*(?:(?:until|before)\s+)?", gap, re.IGNORECASE,
+            ):
+                continue
+        hint = normalize_period_hint(match.group(0))
+        if hint and hint not in out:
+            out.append(hint)
+    return out
 def _prose_text(sig_props: Mapping[str, Any]) -> str:
     parts: list[str] = []
     seen: set[str] = set()
@@ -1200,19 +1252,9 @@ def classify_signal_against_official(
                     if idx + 1 < len(date_cues) else len(text)
                 )
                 window = text[match.end(): min(match.end() + 70, next_start)]
-                # Stop at a clause boundary so a later clause's date is not
-                # attributed to this cue.
-                window = re.split(
-                    r"(?:[;\n]|\.\s|\bbut\b|\bhowever\b)", window, maxsplit=1
-                )[0]
-                neg = _NEGATION_RE.search(window)
-                date_token = _DATE_TOKEN_START_RE.search(window)
-                if neg is not None and (
-                    date_token is None or neg.start() < date_token.start()
-                ):
-                    continue
-                hint = normalize_period_hint(window)
-                if hint:
+                window = _clip_date_window(window)
+                hints = _date_claim_hints(window)
+                for hint in hints[:1]:
                     cue_hints.append((cue_kind, hint))
             prose_hints: list[str] = []
             for _cue_kind, hint in cue_hints:
