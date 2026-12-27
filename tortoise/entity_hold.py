@@ -496,6 +496,12 @@ def resolve_entity_hold_keep_separate(
     mention_kind = str(payload.get("mention_kind") or "").strip()
     candidates = _candidates_of(payload)
     candidate_ids = [c["id"] for c in candidates]
+    # Validate every candidate row exists BEFORE creating the distinct entity
+    # or writing any guard, so a stale/missing candidate cannot leave an orphan
+    # entity or a partial guard behind on a failed request.
+    for cid in candidate_ids:
+        if _entity_row(sdk, cid) is None:
+            raise ValueError(f"No entity {cid!r}")
     is_subject = is_subject_kind(mention_kind)
     props: dict[str, Any] = {}
     if mention_kind:

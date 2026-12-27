@@ -9527,7 +9527,11 @@ def _find_existing_entity(
         return aliased_any[0], "alias"
     if len(aliased_any) > 1:
         return None, "ambiguous"
-    folded = _find_by_folded_key(entities, name, kind_folded, bare)
+    _accepted_ids = {
+        str(e.get("id") or "") for e in entities if _kind_accepted(e)
+    }
+    folded = _find_by_folded_key(
+        entities, name, kind_folded, bare, accepted_ids=_accepted_ids)
     if folded[0] is not None or folded[1] != "none":
         # A folded hit OR an ambiguity is the fold's answer — return it. Only a
         # clean "none" falls through to the value-anchored goal rung.
@@ -9538,7 +9542,8 @@ def _find_existing_entity(
 
 
 def _find_by_folded_key(entities: list[dict], name: str, kind_folded: str,
-                        bare: str) -> tuple[dict | None, str]:
+                        bare: str, *, accepted_ids: set[str] | None = None,
+                        ) -> tuple[dict | None, str]:
     """#12295: the comparison-side fold, tried only after the exact arms miss.
 
     Two arms, mirroring the two above (kind-preserved, then bare-kind):
@@ -9564,13 +9569,21 @@ def _find_by_folded_key(entities: list[dict], name: str, kind_folded: str,
         return None, "none"
     by_id = {str(e.get("id") or ""): e for e in entities}
     hits = [by_id[m["id"]] for m in ranked if m["id"] in by_id]
-    same_kind = [e for e in hits
-                 if str(e.get("kind", "")).strip().lower() == kind_folded]
+    accepted_ids = accepted_ids or set()
+    same_kind = [
+        e for e in hits
+        if str(e.get("kind", "")).strip().lower() == kind_folded
+        or str(e.get("id") or "") in accepted_ids
+    ]
     if len(same_kind) == 1:
         return same_kind[0], "folded"
     if len(same_kind) > 1:
         return None, "ambiguous"
-    same_bare = [e for e in hits if _norm_kind(e.get("kind", "")) == bare]
+    same_bare = [
+        e for e in hits
+        if _norm_kind(e.get("kind", "")) == bare
+        or str(e.get("id") or "") in accepted_ids
+    ]
     if len(same_bare) == 1:
         return same_bare[0], "folded_bare"
     if len(same_bare) > 1:

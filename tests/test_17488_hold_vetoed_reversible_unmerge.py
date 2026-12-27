@@ -923,3 +923,80 @@ def test_never_merge_guard_blocks_merge_execution_and_clarify_proposal(rest_env)
             sdk.approve_merge(dup, action="merge", target_id=primary)
     finally:
         sdk.close()
+
+
+def test_folded_variant_same_spelling_merge_resolves_reingest(
+    rest_env, monkeypatch,
+):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    cand = sdk.create_entity(
+        "object", "Acme", objectKind="core:plan"
+    )["node"]["id"]
+    item_id = persist_entity_holds(
+        sdk,
+        [{
+            "name": "The Acme",
+            "kind": "core:project",
+            "reason": "vetoed",
+            "candidates": [{"id": cand, "name": "Acme", "kind": "core:plan"}],
+        }],
+        session_id="s-folded",
+    )["items"][0]["id"]
+    sdk.close()
+    r = client.post(f"/v1/sense-making/entity-holds/{item_id}/merge", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["accepted_kind"] == "acme|project"
+    sdk2 = seed_sdk()
+    try:
+        out = _run_hold_extraction(
+            sdk2, monkeypatch,
+            mention="The Acme", kind="core:project",
+            search_entities=[{"id": cand, "name": "Acme", "kind": "core:plan"}],
+            session_id="s-folded-2",
+            turns=[{"role": "user", "content": "The Acme project shipped."}],
+        )
+        assert out.get("resolution_held") in (None, [])
+        assert out["resolution"][0]["resolves_to"] == cand
+    finally:
+        sdk2.close()
+
+
+def test_keep_separate_validates_candidates_before_mutating(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    cand = sdk.create_entity(
+        "object", "Stale Candidate", objectKind="core:plan"
+    )["node"]["id"]
+    item_id = persist_entity_holds(
+        sdk,
+        [{
+            "name": "Fresh Keep Entity",
+            "kind": "core:plan",
+            "reason": "vetoed",
+            "candidates": [
+                {"id": cand, "name": "Stale Candidate", "kind": "core:plan"},
+                {"id": "missing-cand-17488", "name": "Gone", "kind": "core:plan"},
+            ],
+        }],
+        session_id="s-stale",
+    )["items"][0]["id"]
+    sdk.close()
+    r = client.post(
+        f"/v1/sense-making/entity-holds/{item_id}/keep-separate", json={}
+    )
+    assert r.status_code == 422, r.text
+    sdk2 = seed_sdk()
+    try:
+        g = sdk2._get_proj().g
+        assert not g.ro_query(
+            "MATCH (n:Object) WHERE n.name = 'Fresh Keep Entity' RETURN n.id"
+        ).result_set
+        cand_guard = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.never_merge_with",
+            params={"id": cand},
+        ).result_set[0][0]
+        assert not (cand_guard or [])
+    finally:
+        sdk2.close()
+    assert item_id in {it["id"] for it in _open_hold_items(client)}
