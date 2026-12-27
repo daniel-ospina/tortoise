@@ -4946,6 +4946,7 @@ surfaces:
   # selected on a `tools/bridge_table.py`-only diff.
   - test_11609_structural_blockers.py
   - test_12296_entity_verdict.py
+  - test_17488_hold_vetoed_reversible_unmerge.py  # #17488 durable HOLD_VETOED holds + reversible unmerge
   # #11892 option (3): the `health.quota` boundary report — see the `api` row for
   # the dual registration and WHY both are load-bearing (a `core`-only row was
   # measured NOT to reach a `tortoise/quota.py`-only diff). `core` covers the
@@ -18492,9 +18493,7 @@ durations:
   test_memory_injection_feedback_17224.py: 2.0  # new in #17266, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17488_hold_vetoed_reversible_unmerge.py: 2.0  # new in #17488, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_10354_pack_catalog_compile.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
-  test_11237_mitigates_event_reason.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
   test_11656_endpoint_kind_binding_gate.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
-  test_11713_phase2_kind_check.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
   test_12211_entity_mutation_label_str_subclass.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
