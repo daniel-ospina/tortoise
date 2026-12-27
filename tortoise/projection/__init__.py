@@ -14921,10 +14921,11 @@ class FalkorProjection(
             note_live_write_target(self)
             # #17485 — the cache's own ADMISSION WINDOW: a folded creation
             # enters it (server-owned; never a node property a caller can edit).
-            with contextlib.suppress(Exception):
-                from ..projection_eviction import note_event_write
+            if not replay_window_open():
+                with contextlib.suppress(Exception):
+                    from ..projection_eviction import note_event_write
 
-                note_event_write(event)
+                    note_event_write(event)
         else:
             from tortoise.projection.entities import _live_write_note_fold_skipped
 

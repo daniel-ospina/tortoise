@@ -721,3 +721,19 @@ def test_the_capture_receipts_disclose_a_denied_fold():
     assert out["used_mb"] == 122
     assert out["limit_mb"] == pytest.approx(115.5)
     assert out["cache_fold"]["dimension"] == "graph_storage"
+
+
+def test_a_retouch_does_not_extend_the_admission_window(embedded_sdk):
+    """Re-mentioning / re-registering an existing key must not refresh its clock."""
+    sdk = embedded_sdk
+    pe.reset_write_admission_for_tests()
+    obj = sdk.create_entity("object", "Retouch Object 17485")["node"]["id"]
+    src = sdk.register_source("https://example.invalid/retouch-17485", "web")["id"]
+    assert ("object", obj) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    assert ("source", src) in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    # Age the admission entries past the window, then touch the same nodes again.
+    pe.backdate_write_admission_for_tests(DEFAULT_WRITE_GRACE_S * 10)
+    sdk.create_entity("object", "Retouch Object 17485")
+    sdk.register_source("https://example.invalid/retouch-17485", "web")
+    assert ("object", obj) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)
+    assert ("source", src) not in pe.recent_write_keys(DEFAULT_WRITE_GRACE_S)

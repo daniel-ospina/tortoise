@@ -588,7 +588,12 @@ ADMISSION_MAX_KEYS = 50_000
 
 
 def note_recent_write(label: Any, key: Any) -> None:
-    """Record that *key* of *label* was just written (the admission window)."""
+    """Admit *key* of *label* to the write-admission window (first write only).
+
+    A re-touch of a key already known does NOT extend its admission clock: the
+    window is the CREATION probation (#17485), so re-mentioning an aged node
+    (a capture, an indexer, a re-registration) cannot keep it un-evictable.
+    """
     if not isinstance(key, str) or not key:
         return
     family = _family(label)
@@ -596,6 +601,8 @@ def note_recent_write(label: Any, key: Any) -> None:
         return
     now = time.monotonic()
     with _ADMISSION_LOCK:
+        if (family, key) in _ADMISSION_RECENT:
+            return
         if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
             cutoff = now - max(DEFAULT_WRITE_GRACE_S, 60.0) * 2
             for stale in [k for k, t in _ADMISSION_RECENT.items() if t < cutoff]:
@@ -657,6 +664,13 @@ def reset_write_admission_for_tests() -> None:
     """Clear the admission window (tests only)."""
     with _ADMISSION_LOCK:
         _ADMISSION_RECENT.clear()
+
+
+def backdate_write_admission_for_tests(seconds: float) -> None:
+    """Age every admission entry by *seconds* (tests only)."""
+    with _ADMISSION_LOCK:
+        for _key in _ADMISSION_RECENT:
+            _ADMISSION_RECENT[_key] -= float(seconds)
 
 
 def rank(folded: LedgerFold, *, now: datetime | None = None,
