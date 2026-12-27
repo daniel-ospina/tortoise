@@ -346,3 +346,41 @@ def test_mitigation_edges_match_graph_identity_strength_and_multi_input():
             **good_pt, "mitigation_strength": 5.0}}])
     assert not any(e["rel"] == "mitigated_by"
                    for e in bad_strength.edges.values())
+
+
+def test_evidence_fold_does_not_reset_supersede_or_incarnation_boundary():
+    events = [
+        _pt("a"), _pt("b"), _pt("c"),
+        {"type": "DirectEdgeCreated", "src": "a", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "IMPL", "weight": 0.9},
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+        {"type": "DirectEdgeRepoint", "src": "c", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "IMPL"},
+        {"type": "PointAdded", "point": {
+            "id": "a", "content": "a", "pointKind": "statement",
+            "status": "superseded", "evidence_fold": True}},
+    ]
+    state = fold_events(events)
+    assert state.point_succ == {"a": "c"}
+    assert state.typed_nodes[("Point", "a")]["status"] == "superseded"
+    edges = {(e["rel"], e["src"], e["tgt"]) for e in state.edges.values()}
+    assert ("IMPL", "c", "b") in edges
+    assert ("IMPL", "a", "b") not in edges
+
+
+def test_structural_repoint_snapshot_carries_batch_id_attr():
+    state = fold_events([
+        _pt("a"), _pt("b"), _pt("c"),
+        {"type": "DirectEdgeCreated", "src": "a", "tgt": "b",
+         "source_label": "Point", "target_label": "Point",
+         "edge_type": "aboutAction", "batch_id": "B1"},
+        {"type": "PointSuperseded", "id": "a", "new_id": "c"},
+        {"type": "DirectEdgeRepoint", "src": "a", "tgt": "b",
+         "target_label": "Point", "edge_type": "aboutAction",
+         "batch_id": "B2"},
+    ])
+    edge = next(e for e in state.edges.values()
+                if e["rel"] == "aboutAction" and e["src"] == "c")
+    assert edge.get("batch_id") == "B2"

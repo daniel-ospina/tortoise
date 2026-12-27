@@ -882,9 +882,17 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
         if not isinstance(pid, str) or not pid:
             return state
         base = {k: v for k, v in pt.items() if k != "operator"}
-        _is_new_incarnation = etype in ("PointAdded", "OperatorAdded")
+        _evidence_fold = False
+        if etype in ("PointAdded", "OperatorAdded"):
+            from .projection import record_is_evidence_fold
+
+            _evidence_fold = record_is_evidence_fold(raw_event)
+        _is_new_incarnation = (
+            etype in ("PointAdded", "OperatorAdded") and not _evidence_fold
+        )
         _birth = seq if (
-            _is_new_incarnation or ("Point", pid) not in state.typed_nodes
+            _is_new_incarnation
+            or (not _evidence_fold and ("Point", pid) not in state.typed_nodes)
         ) else None
         if etype == "PointPromoted":
             # #6239: a Point promotion is a same-node draft->live snapshot; over
@@ -1113,7 +1121,9 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
             for _ak in ("direction", "weight", "label", "confidence"):
                 cur.setdefault(_ak, None)
             state.edges[key] = cur
-        for _ak in ("direction", "confidence", "weight", "label", "batch_id"):
+        from .projection.edges import DIRECT_EDGE_ATTR_KEYS
+
+        for _ak in DIRECT_EDGE_ATTR_KEYS:
             if _ak in ev:
                 cur[_ak] = ev[_ak]
 
@@ -1524,7 +1534,7 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                             idx = 0
                         move_key = (norm_rel, dest, tgt_hit[1], "Point", tgt_hit[0], idx)
                         if move_key not in state.edges:
-                            state.edges[move_key] = {
+                            _move_edge = {
                                 "rel": rel_str, "src": dest, "tgt": tgt_hit[1],
                                 "src_label": "Point", "tgt_label": tgt_hit[0],
                                 "idx": idx,
@@ -1533,6 +1543,9 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                                 "label": ev.get("label"),
                                 "confidence": ev.get("confidence"),
                             }
+                            for _ak, _av in attrs.items():
+                                _move_edge[_ak] = _av
+                            state.edges[move_key] = _move_edge
                 state._emit("repoint_structural", ev_seq, ev, {
                     "rel": rel_str,
                     "norm_rel": norm_rel,
