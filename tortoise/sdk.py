@@ -23778,6 +23778,158 @@ class TortoiseSDK:
             target_label=descriptor.get("tgt_label"),
         )
 
+    def _delete_structural_edge(
+        self,
+        src_id: str,
+        tgt_id: str,
+        rel_type: str,
+        *,
+        src_label: str | None = None,
+        tgt_label: str | None = None,
+        src_gid: int | None = None,
+        tgt_gid: int | None = None,
+    ) -> int:
+        """Durably remove a plain structural edge (record-first, #17152).
+
+        Emits ``DirectEdgeDeleted`` before deleting the FalkorDB relationship so
+        both journal ``rebuild_all`` and Postgres ``record_projection`` remove
+        the same concrete edge. Resolves canonical ``id`` before any alias
+        (refusing ambiguous matches), anchors checks and deletes on scalar
+        ``ID(a) = $aid AND ID(b) = $bid`` (``NodeByIdSeek``, zero scans),
+        and fails closed when a durable store is configured without affirmative
+        emission. Private (``_``-prefixed) so the public SDK surface manifest
+        stays unchanged.
+        """
+        from .projection import _cache_write_authorized, _writable_id
+        from .projection.edges import STRUCTURAL_WRITE_PREDICATES
+        from .security import validate_rel_type
+
+        allowed_labels = ("Object", "Point", "Subject", "Event", "Source")
+        alias_props = (
+            ("Event", "eventId"),
+            ("Subject", "url"),
+            ("Source", "url"),
+        )
+        if not isinstance(rel_type, str):
+            raise ValueError(f"Unsupported structural edge type: {rel_type!r}")
+        rel = str.__str__(rel_type).strip()
+        if rel == "uses":
+            rel = "access"
+        if rel not in STRUCTURAL_WRITE_PREDICATES:
+            raise ValueError(f"Unsupported structural edge type: {rel!r}")
+        validate_rel_type(rel)
+        if not _writable_id(src_id) or not _writable_id(tgt_id):
+            raise ValueError(f"Invalid endpoint ids for unlink: {src_id!r}, {tgt_id!r}")
+        if src_label is not None and src_label not in allowed_labels:
+            raise ValueError(f"Invalid source label: {src_label!r}")
+        if tgt_label is not None and tgt_label not in allowed_labels:
+            raise ValueError(f"Invalid target label: {tgt_label!r}")
+
+        g = self._get_proj().g
+
+        def _resolve_single_pin(
+            val: str,
+            pinned_lbl: str | None,
+            explicit_gid: int | None,
+        ) -> tuple[int, str, str] | None:
+            lbls = (pinned_lbl,) if pinned_lbl else allowed_labels
+
+            def _canon_of(n_id: Any, n_ev: Any, n_url: Any) -> str:
+                for cand in (n_id, n_ev, n_url):
+                    if isinstance(cand, str) and cand.strip():
+                        return cand.strip()
+                return val
+
+            # Tier 1: canonical `id` across candidate labels BEFORE any alias.
+            id_hits: dict[int, tuple[str, str]] = {}
+            for lbl in lbls:
+                rows = g.ro_query(
+                    f"MATCH (n:{lbl} {{id:$val}}) RETURN ID(n), n.id, n.eventId, n.url LIMIT 2",
+                    params={"val": val},
+                ).result_set
+                for row in rows or ():
+                    if row and row[0] is not None:
+                        id_hits.setdefault(int(row[0]), (lbl, _canon_of(row[1], row[2], row[3])))
+            if len(id_hits) > 1:
+                raise ValueError(f"Ambiguous endpoint {val!r} for structural unlink")
+            if len(id_hits) == 1:
+                resolved_gid, (resolved_lbl, canon_id) = next(iter(id_hits.items()))
+                if explicit_gid is not None and int(explicit_gid) != resolved_gid:
+                    return None
+                return resolved_gid, resolved_lbl, canon_id
+
+            # Tier 2: aliases ONLY when no canonical `id` matches.
+            alias_hits: dict[int, tuple[str, str]] = {}
+            for lbl, prop in alias_props:
+                if lbl not in lbls:
+                    continue
+                rows = g.ro_query(
+                    f"MATCH (n:{lbl} {{{prop}:$val}}) RETURN ID(n), n.id, n.eventId, n.url LIMIT 2",
+                    params={"val": val},
+                ).result_set
+                for row in rows or ():
+                    if row and row[0] is not None:
+                        alias_hits.setdefault(int(row[0]), (lbl, _canon_of(row[1], row[2], row[3])))
+            if len(alias_hits) > 1:
+                raise ValueError(f"Ambiguous alias endpoint {val!r} for structural unlink")
+            if len(alias_hits) == 1:
+                resolved_gid, (resolved_lbl, canon_id) = next(iter(alias_hits.items()))
+                if explicit_gid is not None and int(explicit_gid) != resolved_gid:
+                    return None
+                return resolved_gid, resolved_lbl, canon_id
+            return None
+
+        src_pin = _resolve_single_pin(src_id, src_label, src_gid)
+        tgt_pin = _resolve_single_pin(tgt_id, tgt_label, tgt_gid)
+        if src_pin is None or tgt_pin is None:
+            return 0
+        aid, a_canon, src_canon_id = src_pin
+        bid, b_canon, tgt_canon_id = tgt_pin
+
+        exists_rows = g.ro_query(
+            f"MATCH (a)-[r:{rel}]->(b) "
+            "WHERE ID(a) = $aid AND ID(b) = $bid "
+            "RETURN count(r)",
+            params={"aid": aid, "bid": bid},
+        ).result_set
+        if not exists_rows or int(exists_rows[0][0] or 0) == 0:
+            return 0
+
+        durable_configured = bool(
+            getattr(self, "_event_log_path", None)
+            or getattr(self, "_event_log", None) is not None
+            or self._pg_record_scope() is not None
+        )
+
+        # #16385 record-first: journal DirectEdgeDeleted BEFORE live DELETE so
+        # a crash between the two cannot silently resurrect a removed edge.
+        emitted = self._emit_event(
+            "DirectEdgeDeleted",
+            id=f"{src_canon_id}->{tgt_canon_id}:{rel}",
+            src=src_canon_id,
+            tgt=tgt_canon_id,
+            edge_type=rel,
+            source_label=a_canon,
+            target_label=b_canon,
+            write_sink=[],
+        )
+        if emitted is False or (durable_configured and emitted is not True):
+            raise RuntimeError(
+                f"Failed to record DirectEdgeDeleted for {src_canon_id!r} -[:{rel}]-> {tgt_canon_id!r}"
+            )
+
+        removed = 0
+        with _cache_write_authorized("sense-making.unlink"):
+            res = g.query(
+                f"MATCH (a)-[e:{rel}]->(b) "
+                "WHERE ID(a) = $aid AND ID(b) = $bid "
+                "DELETE e RETURN count(e)",
+                params={"aid": aid, "bid": bid},
+            )
+            if res.result_set and res.result_set[0]:
+                removed += int(res.result_set[0][0] or 0)
+        return removed
+
     def _emit_event(self, type_: str, payload: dict | None = None, *,
                     point: dict | None = None,
                     id: str | None = None,
