@@ -557,7 +557,7 @@ class TestReviewRegressions:
         assert evidence["derivative_disclosures"], (
             "the claim quote (not the generic source summary) must drive overlap")
 
-    def test_visibility_scoped_source_reliability_omits_copy_extras(self, sdk):
+    def test_visibility_scoped_source_reliability_and_provenance_omit_extras(self, sdk):
         from tortoise.ep_visibility import ep_visibility_scope
 
         _source(sdk, "https://visible.example", tier="T2")
@@ -566,8 +566,56 @@ class TestReviewRegressions:
             "statement", "Visible claim", status="live",
             extractedFrom="https://visible.example")["id"]
         sdk._get_proj()._link_source(p, "https://hidden.example")
-        with ep_visibility_scope({"https://visible.example"}):
+        with ep_visibility_scope({p, "https://visible.example"}):
             rel = sdk._get_source_reliability("https://visible.example")
+            prov = sdk._provenance(p)
         assert "source_dissent" not in rel
         assert "derivative_disclosure" not in rel
-        assert "hidden.example" not in repr(rel)
+        assert "evidence_sources" not in prov
+        assert "hidden.example" not in repr((rel, prov))
+
+
+class TestReviewCycle2Regressions:
+    def test_session_references_two_independent_docs_does_not_collapse(self, sdk):
+        """Review P1: Source→Source `references` is delivery lineage, not copy identity."""
+        _source(sdk, "https://doc-a.example", tier="T1")
+        _source(sdk, "https://doc-b.example", tier="T1")
+        sdk.register_source("session:carrier", "agentSession")
+        sdk._get_proj().g.query(
+            "MATCH (sess:Source {url:'session:carrier'}), "
+            "(a:Source {url:'https://doc-a.example'}), "
+            "(b:Source {url:'https://doc-b.example'}) "
+            "CREATE (sess)-[:references]->(a) CREATE (sess)-[:references]->(b)",
+        )
+        p = sdk._create_point(
+            "statement", "Two independent docs", status="live",
+            extractedFrom="https://doc-a.example")["id"]
+        sdk._get_proj()._link_source(p, "https://doc-b.example")
+        sdk._get_proj()._link_source(p, "session:carrier")
+        _inherit(sdk)
+        expected = aggregate_prior(
+            [("T1", FRESH, None, 1.0), ("T1", FRESH, None, 1.0)], recency_decay=1.0)
+        assert _alpha(sdk, p) == pytest.approx(expected[0])
+        evidence = sdk._provenance(p)["evidence_sources"]
+        assert evidence["effective_independent_count"] == 2
+
+    def test_unattached_derivation_origin_bridges_copies(self, sdk):
+        """Review P2: copies linked through an uncited derivation origin collapse."""
+        _source(sdk, "https://unattached-origin.example", tier=None)
+        _source(sdk, "https://copy-a.example", tier="T4")
+        _source(sdk, "https://copy-b.example", tier="T4")
+        sdk._get_proj().g.query(
+            "MATCH (o:Source {url:$o}), (a:Source {url:$a}), (b:Source {url:$b}) "
+            "CREATE (a)-[:wasDerivedFrom]->(o) CREATE (b)-[:wasDerivedFrom]->(o)",
+            params={"o": "https://unattached-origin.example",
+                    "a": "https://copy-a.example",
+                    "b": "https://copy-b.example"},
+        )
+        p = sdk._create_point(
+            "statement", "Copies via uncited origin", status="live",
+            extractedFrom="https://copy-a.example")["id"]
+        sdk._get_proj()._link_source(p, "https://copy-b.example")
+        _inherit(sdk)
+        assert _alpha(sdk, p) == pytest.approx(TIER_PRIORS["T4"][0])
+        evidence = sdk._provenance(p)["evidence_sources"]
+        assert evidence["effective_independent_count"] == 1

@@ -60713,9 +60713,9 @@ class TortoiseSDK:
           - Independence model (#5543 + #17492 AD-3): the per-point source set
             is COLLAPSED BY S0a IDENTITY (`:Source.canonicalUrl`, falling back
             to `normalize_source_url(url)`) AND by EXPLICIT structural copy
-            provenance — `originEventId`, `originSourceUrl`, email
-            Message-ID/In-Reply-To/References, exact verbatim span hash
-            (#2684), and Source→Source `references`/`wasDerivedFrom` edges —
+            provenance — `originEventId`, `originSourceUrl`, an email
+            Message-ID preserved by a forwarded copy, exact verbatim span hash
+            (#2684), and directed Source→Source `wasDerivedFrom` edges —
             through `build_evidence_clusters`. Every citation stays attached;
             one quoted evidence body contributes ONE effective cluster
             (no probabilistic copy weights: §6.1). A source with no identity at
@@ -91065,8 +91065,10 @@ class TortoiseSDK:
             hashes (#2684), attributed ONLY when the span-bearing Point is
             extracted from exactly one Source (a shared Point cannot say whose
             span address it is).
-          - ``links``: explicit Source→Source structural edges among ``urls``
-            (`references` / `wasDerivedFrom`), each ``(a_url, b_url, type)``.
+          - ``links``: explicit copy identity edges — directed
+            `wasDerivedFrom` between cited sources, plus synthetic
+            `shared_derivation_origin` links for copies bridged through one
+            non-attached derivation origin — each ``(a_url, b_url, type)``.
         """
         if not urls:
             return {}, []
@@ -91090,21 +91092,57 @@ class TortoiseSDK:
             h = verbatim_span_hash(pquote, pspan_s, pspan_e)
             if h:
                 span_hash_by_source.setdefault(srcs[0], set()).add(h)
-        links: list[tuple[str, str, str]] = []
-        linked: set[tuple[str, str]] = set()
+        # Structural copy identity edge: `wasDerivedFrom` only. Source→Source
+        # `references` is delivery lineage (a session referencing two
+        # independent documents must NOT merge them) and email In-Reply-To /
+        # References are thread lineage — neither asserts copy identity.
         url_set = set(urls)
-        link_rows = g.ro_query(
-            "MATCH (a:Source)-[r:references|wasDerivedFrom]->(b:Source) "
-            "WHERE a.url IN $urls AND b.url IN $urls "
-            "RETURN a.url, type(r), b.url",
-            params={"urls": list(urls)},
+        links: list[tuple[str, str, str]] = []
+        seen_links: set[tuple[str, str, str]] = set()
+        edge_rows = g.ro_query(
+            "MATCH (a:Source)-[:wasDerivedFrom]->(b:Source) "
+            "RETURN a.url, b.url",
+            params={},
         ).result_set
-        for a_url, rel_type, b_url in link_rows:
-            if a_url in url_set and b_url in url_set and a_url != b_url:
-                key = (a_url, b_url)
-                if key not in linked:
-                    linked.add(key)
-                    links.append((a_url, b_url, str(rel_type or "structural_link")))
+        directed_edges: list[tuple[str, str]] = []
+        adjacency: dict[str, set[str]] = {}
+        for a_url, b_url in edge_rows:
+            if not a_url or not b_url or a_url == b_url:
+                continue
+            directed_edges.append((a_url, b_url))
+            adjacency.setdefault(a_url, set()).add(b_url)
+            adjacency.setdefault(b_url, set()).add(a_url)
+            if a_url in url_set and b_url in url_set:
+                key = (a_url, b_url, "wasDerivedFrom")
+                if key not in seen_links:
+                    seen_links.add(key)
+                    links.append(key)
+        # Bridge copies through an origin that is NOT itself attached to the
+        # point (copy1 -> origin <- copy2): connected components in the
+        # derivation graph, emitting only a synthetic cluster link between
+        # cited members (non-attached intermediates are never citations and
+        # their direction is not labelled).
+        visited: set[str] = set()
+        for start in sorted(url_set):
+            if start in visited or start not in adjacency:
+                continue
+            component: list[str] = []
+            stack = [start]
+            visited.add(start)
+            while stack:
+                cur = stack.pop()
+                component.append(cur)
+                for nb in adjacency.get(cur, ()):
+                    if nb not in visited:
+                        visited.add(nb)
+                        stack.append(nb)
+            attached_members = sorted(u for u in component if u in url_set)
+            for i in range(len(attached_members) - 1):
+                u, v = attached_members[i], attached_members[i + 1]
+                key = (u, v, "shared_derivation_origin")
+                if key not in seen_links:
+                    seen_links.add(key)
+                    links.append(key)
         return span_hash_by_source, links
 
     def _point_source_dependence_report(self, point_id: str) -> dict:
@@ -91212,8 +91250,9 @@ class TortoiseSDK:
                     owner = mid_map.get(rep)
                     if owner and owner != u:
                         parents.add(owner)
-                for (a_url, b_url, _why) in links:
-                    if a_url == u and b_url in members and b_url != u:
+                for (a_url, b_url, why) in links:
+                    if (why == "wasDerivedFrom" and a_url == u
+                            and b_url in members and b_url != u):
                         parents.add(b_url)
                 if parents:
                     parent_of[u] = sorted(parents)[0]

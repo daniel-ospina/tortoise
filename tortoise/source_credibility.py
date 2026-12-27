@@ -523,9 +523,12 @@ def derive_reliability(
 #
 #   * build_evidence_clusters collapses sources linked by an EXPLICIT structural
 #     provenance signal (same S0a identity, originEventId, originSourceUrl,
-#     email Message-ID / In-Reply-To / References, exact verbatim span hash,
-#     or a Source->Source references / wasDerivedFrom edge) into ONE effective
-#     evidence cluster. Every citation remains attached and visible.
+#     an email Message-ID preserved by a forwarded copy, exact verbatim span
+#     hash, or a Source->Source wasDerivedFrom edge) into ONE effective evidence
+#     cluster. Every citation remains attached and visible. Email In-Reply-To /
+#     References headers and Source->Source `references` delivery edges are
+#     lineage metadata, NOT copy identity on their own (§6.1 keeps independent
+#     replies/documents separate).
 #   * suspected_derivative_overlaps DISCLOSES unproven candidates (same speaker
 #     + narrow time window + high text overlap, no structural link) with an
 #     explicit badge. It never collapses or re-weights them — §6.1's "disclose
@@ -609,14 +612,16 @@ def build_evidence_clusters(
     weights): same S0a identity; same ``origin_event_id``; same
     ``origin_source_url`` (and a copy's origin URL equals the origin source's
     own URL); the same email Message-ID (a forwarded copy preserving the
-    original Message-ID); a shared exact verbatim span hash (#2684); a graph
-    ``references``/``wasDerivedFrom`` link. Email ``In-Reply-To`` and
-    ``References`` headers are retained as provenance/direction metadata but
-    do NOT assert copy identity by themselves: two independent replies to (or
-    referencing) one root are separate testimony (§6.1) — they collapse only
-    when an explicit copy signal (same Message-ID, span hash, origin, or
-    Source→Source edge) joins them. A source with no identity receives a unique
-    per-row key so unknown-identity sources stay distinct.
+    original Message-ID); a shared exact verbatim span hash (#2684); a directed
+    Source→Source ``wasDerivedFrom`` link (the caller resolves bridge nodes one
+    hop beyond the cited set). Email ``In-Reply-To`` / ``References`` headers
+    and Source→Source ``references`` delivery edges are retained as lineage
+    metadata but do NOT assert copy identity by themselves: two independent
+    replies to (or referencing) one root, or two documents cited by one shared
+    session, are separate testimony (§6.1) — they collapse only when an
+    explicit copy signal (same Message-ID, span hash, origin, or derivation
+    edge) joins them. A source with no identity receives a unique per-row key
+    so unknown-identity sources stay distinct.
 
     Each returned cluster keeps the STRONGEST member (strongest tier, highest
     factor, newest effective clock) and preserves EVERY member citation in
