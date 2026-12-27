@@ -85,11 +85,13 @@ test('layoutPeopleGoalsGraph arranges 3 L->R lanes, anchors Unowned gap node, si
       people: [
         { id: 'p0', title: 'Aaron' },
         { id: 'p1', title: 'Zoe' },
+        { id: 'p2', title: 'Zora' },
       ],
       goals: goalList,
       ownershipEdges: [
         { id: 'oe0', from_id: 'p0', to_id: 'd0', predicate: 'ownedBy' },
         { id: 'oe1', from_id: 'p1', to_id: 'd1', predicate: 'ownedBy' },
+        { id: 'oe2', from_id: 'p2', to_id: 'd2', predicate: 'ownedBy' },
       ],
       goalEdges: [
         { id: 'de0', from_id: 'd0', to_id: 'd3', predicate: 'hasPart' },
