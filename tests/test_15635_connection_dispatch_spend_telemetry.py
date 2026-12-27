@@ -331,3 +331,46 @@ def test_contradictory_cache_hit_is_clamped_per_call_not_per_rung():
     ])
     assert d_stats["input_tokens"] == 1_100
     assert d_stats["prompt_cache_hit_tokens"] == 800
+
+
+def test_provider_cache_spelling_and_malformed_hits():
+    """The alternate provider spelling is read, and a negative/non-numeric hit
+    count is an absence rather than a shaped number, in both producers."""
+    def transport(payload: dict) -> dict:
+        return {"model": "jev-1.14.0", "answers": _answers(payload),
+                "usage": {"input_tokens": 1_000, "output_tokens": 10,
+                          "prompt_tokens_details": {"cached_tokens": 700}}}
+
+    items = [
+        ("nli:1", "Tortoise ships Mondays. Tortoise never ships Mondays.",
+         ["contradiction", "replacement", "entailment", "neutral"]),
+        ("part_of:1", "Quickstart is part of Harbor.", ["Harbor", "none"]),
+    ]
+    decider = seam.dispatch_decider(provider="typesafe", transport=transport)
+    _assignments, stats = decider(items)
+    assert stats["input_tokens"] == 2_000
+    assert stats["prompt_cache_hit_tokens"] == 1_400
+
+    bad = iter([
+        {"input_tokens": 500, "output_tokens": 1,
+         "prompt_cache_hit_tokens": -50},
+        {"input_tokens": 500, "output_tokens": 1,
+         "prompt_tokens_details": {"cached_tokens": "junk"}},
+    ])
+    decider2 = seam.dispatch_decider(
+        provider="typesafe",
+        transport=lambda payload: {"model": "jev-1.14.0",
+                                   "answers": _answers(payload),
+                                   "usage": next(bad)})
+    _assignments2, bad_stats = decider2(items)
+    assert bad_stats["input_tokens"] == 1_000
+    assert bad_stats.get("prompt_cache_hit_tokens", 0) == 0
+
+    class _OddModel(_CacheModel):
+        last_cache_hit_tokens = True
+
+    esc_stats: dict = {}
+    llm_choice.as_escalate(model=_OddModel(), stats=esc_stats)(
+        "a", "the claim", ["neutral", "none"])
+    assert esc_stats["input_tokens"] == 10_000
+    assert esc_stats.get("prompt_cache_hit_tokens", 0) == 0
