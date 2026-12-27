@@ -1076,6 +1076,7 @@ def test_hosted_export_requires_fresh_step_up_and_ignores_client_flags(
     assert {e["operation"] for e in refused} == {"team_export", "graph_export"}
     assert all(e["actor_user_id"] == OWNER_UID for e in refused)
     assert all(e["detail"]["reason"] == "reauth_required" for e in refused)
+    assert all(e["detail"]["reauth_at"] == stale for e in refused)
     assert any(e["detail"]["graph_id"] == "g-custom-2" for e in refused)
 
     # Missing server-verified timestamp also fails closed.
@@ -1089,20 +1090,25 @@ def test_hosted_export_step_up_window(hosted_export_client, monkeypatch):
     """#17584: inside the 15-minute step-up window succeeds; outside refuses."""
     from datetime import UTC, datetime, timedelta
 
-    tc, _fake, _db_path, _audit = hosted_export_client
+    tc, _fake, _db_path, audit_events = hosted_export_client
     app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
 
     def _admin_at(seconds_ago):
         ts = (datetime.now(UTC) - timedelta(seconds=seconds_ago)).isoformat()
-        return lambda uid: {"id": uid, "last_sign_in_at": ts}
+        return lambda uid: {"id": uid, "last_sign_in_at": ts}, ts
 
-    monkeypatch.setattr(ha_mod, "_identity_admin_user", _admin_at(850))
+    fresh_admin, fresh_ts = _admin_at(850)
+    monkeypatch.setattr(ha_mod, "_identity_admin_user", fresh_admin)
     r = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
     assert r.status_code == 200, r.text
     r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
     assert r.status_code == 200, r.text
+    allowed = [e for e in audit_events if e["detail"].get("status") == "allowed"]
+    assert len(allowed) == 2
+    assert all(e["detail"]["reauth_at"] == fresh_ts for e in allowed)
 
-    monkeypatch.setattr(ha_mod, "_identity_admin_user", _admin_at(950))
+    stale_admin, _ = _admin_at(950)
+    monkeypatch.setattr(ha_mod, "_identity_admin_user", stale_admin)
     r = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
     assert r.status_code == 403
     assert r.json()["code"] == "REAUTH_REQUIRED"

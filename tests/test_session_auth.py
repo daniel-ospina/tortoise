@@ -1555,3 +1555,6 @@ def test_export_reauth_fresh_fails_closed_and_honours_window():
     assert sa.reauth_fresh((now + timedelta(seconds=120)).isoformat(), now=now) is False
     assert sa.reauth_fresh((now - timedelta(seconds=10)).isoformat(),
                            max_age_seconds=0, now=now) is False
+    assert sa.reauth_fresh(True, now=now) is False
+    naive = (now - timedelta(seconds=10)).replace(tzinfo=None)
+    assert sa.reauth_fresh(naive, now=now) is True
