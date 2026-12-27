@@ -1987,10 +1987,11 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     for entry in guard_partner_prior:
         gid = str(entry["id"])
         prior_guard = list(entry["prior_never_merge_with"])
-        new_guard = [
-            str(survivor_id) if g == str(candidate_id) else g
-            for g in prior_guard
-        ]
+        new_guard: list[str] = []
+        for g in prior_guard:
+            mapped = str(survivor_id) if g == str(candidate_id) else g
+            if mapped not in new_guard:
+                new_guard.append(mapped)
         if str(survivor_id) not in new_guard:
             new_guard.append(str(survivor_id))
         if new_guard != prior_guard:
@@ -2272,19 +2273,11 @@ def reverse_entity_merge(
         if grow is None:
             continue
         cur_guard = _never_merge_ids(grow[0] if grow else None)
-        restored_guard = []
+        restored_guard = list(dict.fromkeys(prior_guard))
         for g in cur_guard:
-            if g == str(rec_survivor_id):
-                if str(rec_merged_id) in prior_guard:
-                    restored_guard.append(str(rec_merged_id))
-                elif str(rec_survivor_id) in prior_guard:
-                    restored_guard.append(g)
+            if g in restored_guard or g == str(rec_survivor_id):
                 continue
-            if g not in restored_guard:
-                restored_guard.append(g)
-        if (str(rec_merged_id) in prior_guard
-                and str(rec_merged_id) not in restored_guard):
-            restored_guard.append(str(rec_merged_id))
+            restored_guard.append(g)
         if restored_guard != cur_guard:
             sdk.update_knowledge(
                 gid, never_merge_with=restored_guard or None)

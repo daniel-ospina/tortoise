@@ -5412,6 +5412,21 @@ def entity_history_and_sources(
         for dep_id in rec.get("repointed_dependents") or ():
             if not _is_id_admitted(str(dep_id or ""), visibility=visibility):
                 return False
+        for gid in rec.get("prior_survivor_never_merge") or ():
+            if not _is_id_admitted(str(gid or ""), visibility=visibility):
+                return False
+        for gid in rec.get("propagated_guard_ids") or ():
+            if not _is_id_admitted(str(gid or ""), visibility=visibility):
+                return False
+        for entry in rec.get("guard_partner_prior") or ():
+            if not isinstance(entry, Mapping):
+                return False
+            gid = str(entry.get("id") or "")
+            if not gid or not _is_id_admitted(gid, visibility=visibility):
+                return False
+            for prev in entry.get("prior_never_merge_with") or ():
+                if not _is_id_admitted(str(prev or ""), visibility=visibility):
+                    return False
         return True
 
     merge_receipts: list[dict[str, Any]] = []
