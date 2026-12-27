@@ -272,13 +272,13 @@ import { LINK_UID_KEY, linkReturnPlan } from './linkReturn.js'
 
 // #3501: the dashboard talks to its OWN origin. `functions/api/v1/[[path]].ts`
 // resolves the `__Host-session` cookie server-side and attaches the Bearer to
-// the upstream `api.premiselabs.co` call; the browser never builds an
-// Authorization header and never holds a token.
+// the upstream `api.premiselabs.co` call; for the BFF session the browser never
+// builds an Authorization header and holds no token.
 const API_BASE = '/api'
-// #3501: `sessionTokenRef` is a PRESENCE SENTINEL, not a credential. The browser
-// holds exactly one credential — an HttpOnly `__Host-session` cookie it cannot
-// read — and that cookie rides every same-origin request automatically. The
-// value is deliberately a stable constant (not a token) because several
+// #3501: `sessionTokenRef` is a PRESENCE SENTINEL, not a credential. For the BFF
+// session the browser holds exactly one credential — an HttpOnly `__Host-session`
+// cookie it cannot read — and it rides every same-origin request automatically.
+// The value is deliberately a stable constant (not a token) because several
 // in-flight response staleness guards compare `sessionTokenRef.current` against
 // a value captured before an await.
 const SESSION_PRESENT = 'session'
@@ -1412,11 +1412,12 @@ function oauthErrorHash() {
   return /[?&#](?:error|error_code|error_description)=/.test(landingHash) ? landingHash : ''
 }
 
-// #3501/#4054: there is NO client-side supabase-js client any more. The
-// browser cannot hold a session, so `window.supabase` is never consulted: every
-// session read is `/api/session` and every auth ACTION is a same-origin BFF
-// route (`/auth/*`). A CDN/vendor load failure can therefore no longer gate the
-// dashboard, and there is no client storage adapter to drift out of sync.
+// #3501/#4054: there is NO client-side supabase-js client any more. For the BFF
+// session the browser holds no client session, so `window.supabase` is never
+// consulted: every session read is `/api/session` and every auth ACTION is a
+// same-origin BFF route (`/auth/*`). A CDN/vendor load failure can therefore no
+// longer gate the dashboard, and there is no client storage adapter to drift out
+// of sync.
 
 // #1719 (Task 6): humanize an API error detail body. Server failures carry
 // dict details ({"error_code": ..., "message": ...}) — render the message,
@@ -4205,9 +4206,10 @@ function claimIntentInFlight() {
     setReauthBusy(true); setReauthError('')
     try {
       // #4054: server-side password grant (`POST /auth/password`). It mints a
-      // NEW `__Host-session` cookie; the browser still holds nothing. A 401
-      // here is GoTrue rejecting the CREDENTIALS — it is NOT "your session
-      // ended", so it surfaces in the dialog and never bounces to /auth
+      // NEW `__Host-session` cookie; for the BFF session the browser still
+      // holds no token. A 401 here is GoTrue rejecting the CREDENTIALS — it is
+      // NOT "your session ended", so it surfaces in the dialog and never
+      // bounces to /auth
       // (#3485).
       await authAction('/auth/password', {
         email: (identityInv && identityInv.email) || '', password,
@@ -5799,9 +5801,10 @@ function claimIntentInFlight() {
   // #3501/#4054: the call rides the same-origin BFF (`POST /api/provision`).
   // The route resolves the `__Host-session` cookie, mints the access token
   // SERVER-side, and attaches it to the `tenant-provision` Edge Function call —
-  // the browser never holds, reads, or sends a token. The Edge Function's 201
-  // body carries the fresh org + its one-time plaintext key, revealed here once
-  // and shown in the welcome card (#1082: the key never leaves the app origin).
+  // for the BFF session the browser holds, reads, and sends no token. The Edge
+  // Function's 201 body carries the fresh org + its one-time plaintext key,
+  // revealed here once and shown in the welcome card (#1082: the key never
+  // leaves the app origin).
   async function provisionInApp(session, orgName = '') {
     setWelcomeProvisioning(true)
     setWelcomeProvisionError('')
@@ -6282,9 +6285,9 @@ function claimIntentInFlight() {
     })()
   }, [])
 
-  // #3501/#4054: replaced the supabase `onAuthStateChange` subscription. Under
-  // the BFF the browser cannot observe a client session — there is none — so
-  // the only remaining signal that the session may have changed underneath this
+  // #3501/#4054: replaced the supabase `onAuthStateChange` subscription. For the
+  // BFF session the browser holds no client session to observe — there is none —
+  // so the only remaining signal that the session may have changed underneath this
   // tab (a sign-out in another tab, an expired/revoked session) is window
   // focus. Re-read `/api/session` then, and mirror the outcome:
   //   signed-in      → start fresh only if the account changed in another tab

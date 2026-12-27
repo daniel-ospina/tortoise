@@ -15,10 +15,11 @@ WHY THIS TEST EXISTS
 --------------------
 W1's suite passes 20/20 while `welcome.html` and the blog-admin data layer are still wired to
 the legacy session path (the JS-readable `sb-tortoise-auth-token` cookie, which no surface
-issues or accepts any more — #3524 §9 step 4 deleted its last writer, #4178 removed its last
-consumers). Unit tests exercise the layer being edited; they cannot see that a *consumer*
-was left pointing at a credential path that no longer exists. Three user-facing surfaces
-were broken under a fully green suite.
+issues or accepts any more — #3524 §9 step 4 deleted its last writer and its last acceptor,
+the MCP consent page, while #4178 had already migrated the two other consumers). Unit tests
+exercise the layer being edited; they cannot see that a *consumer* was left pointing at a
+credential path that no longer exists. Three user-facing surfaces were broken under a fully
+green suite.
 
 This is a STATIC gate. It is deliberately blunt: it asserts absence, repo-wide, so that a
 surface cannot be silently left behind. Absence-by-pointer cannot be gamed by paraphrasing,
@@ -297,9 +298,9 @@ def test_no_browser_surface_touches_a_legacy_session_storage_key(sources):
         "a browser surface touches a legacy Supabase session storage key:\n"
         + "\n".join(offenders)
         + "\n\nThat key is origin-scoped, so a surface that honours it can forward a visitor "
-        "the destination origin cannot see — the #3748 loop. Under the BFF the only "
+        "the destination origin cannot see — the #3748 loop. For the BFF session the only "
         "credential is the host-only HttpOnly `__Host-session`; nothing in the browser may "
-        "read or mirror a session."
+        "read or mirror that session."
     )
 
 

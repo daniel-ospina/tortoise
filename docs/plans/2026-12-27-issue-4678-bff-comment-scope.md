@@ -50,10 +50,10 @@ deployment or ontology change.
 
 | Surface | What changes | Test layer |
 |---|---|---|
-| Dashboard BFF Functions (`website/apps/dashboard/functions/**`) | Block/line comments in `token.ts`, `profile.ts`, `provision.ts`, `api/sb`, `api/v1`, `auth/*`, `_shared/auth/*` | Static only — `tests/test_no_legacy_token_path.py` |
-| Dashboard pages (`index.html`, `public/signup.html`, `public/welcome.html`, `src/main.jsx`) | HTML/JS comments | `tests/test_no_legacy_token_path.py`, `tests/test_website_static.py`, `tests/test_signup_form_safety.py` |
-| Blog-admin README | One sentence | docs lint |
-| Guard module + its docstrings (`tests/test_no_legacy_token_path.py`) | Module docstring, two test docstrings, one assertion message | `pytest tests/test_no_legacy_token_path.py` |
+| Dashboard BFF Functions (`website/apps/dashboard/functions/**`) | Block/line comments in `token.ts`, `profile.ts`, `provision.ts`, `api/sb`, `api/v1`, `auth/*`, `_shared/auth/*`, `admin/[[path]].ts` | Static only — `tests/test_no_legacy_token_path.py` |
+| Dashboard pages (`index.html`, `public/signup.html`, `public/welcome.html`, `src/main.jsx`, `src/sessionGate.test.js`) | HTML/JS comments and one assertion message | `tests/test_no_legacy_token_path.py`, `tests/test_website_static.py`, `tests/test_signup_form_safety.py` |
+| Blog-admin (`README.md`, `src/lib/backend.ts`, `src/lib/blog-api.ts`) | Prose/docstrings | docs lint, `tests/test_no_legacy_token_path.py` |
+| Guard module + its docstrings (`tests/test_no_legacy_token_path.py`) | Module docstring, three test docstrings, two assertion messages | `pytest tests/test_no_legacy_token_path.py` |
 
 ### Wiring
 
@@ -70,10 +70,11 @@ deployment or ontology change.
 BFF session) rather than an absolute about the browser.
 **Acceptance** · `R1`–`R3` below have their named evidence; `pytest tests/test_no_legacy_token_path.py`
 is green and no source line changes.
-**Files** · Modify the 11 files listed in #4678 plus five same-class siblings in the same Functions
-tree (`api/sb`, `api/v1`, `_shared/auth/supabase.ts`, `auth/update-password.ts`,
-`blog-admin/README.md`), `public/welcome.html`, and `tests/test_no_legacy_token_path.py`. Add this
-plan doc.
+**Files** · Modify the 11 files listed in #4678 plus same-class siblings in the dashboard
+Functions tree (`api/sb`, `api/v1`, `_shared/auth/supabase.ts`, `auth/update-password.ts`,
+`auth/api-key.ts`, `admin/[[path]].ts`, `_shared/auth/consent-flow.ts`), the blog-admin tree
+(`README.md`, `src/lib/backend.ts`, `src/lib/blog-api.ts`), `public/welcome.html`,
+`src/sessionGate.test.js`, and `tests/test_no_legacy_token_path.py`. Add this plan doc.
 
 1. Replace "the browser holds only/NO …" absolutes with "for the BFF session the browser holds /
    receives only …" and name the mechanism ("no JS-readable token is issued", "the access token
@@ -81,8 +82,8 @@ plan doc.
 2. Fix the inverted stale line in `public/welcome.html` ("The legacy cookie is still live on other
    surfaces") to record what `docs/auth-architecture.md` §2.1 now says: issued by nobody, accepted
    by nobody since #3524 §9 step 4.
-3. Update the guard module's own docstring and two test docstrings plus one assertion message that
-   still describe the legacy token as "deleted" or "still accepted/written".
+3. Update the guard module's own docstring and three test docstrings plus two assertion messages
+   that still describe the legacy token as "deleted" or "still accepted/written".
 
 ### Review Scope Contract
 

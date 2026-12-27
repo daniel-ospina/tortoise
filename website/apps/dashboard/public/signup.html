@@ -1924,7 +1924,8 @@
 
     // #1287/#3501: email+password LOGIN (combined-card login mode) — POST
     // /auth/password. The BFF verifies the credential server-side and sets the
-    // HttpOnly `__Host-session` cookie; the browser never receives a token.
+    // HttpOnly `__Host-session` cookie; for the BFF session the browser
+    // receives no token.
     async function signInWithEmailPassword() {
       if (signupInFlight) return;
       signupInFlight = true;
