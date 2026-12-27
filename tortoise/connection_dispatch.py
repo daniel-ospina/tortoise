@@ -1451,6 +1451,7 @@ def _ask_many(
     results: list[tuple[str | None, str, dict] | None] = [None] * n
     pending_escalate: list[tuple[int, Mapping, dict]] = []
     pending_confirm: list[tuple[int, Mapping, str, dict, Any]] = []
+    budget_stopped = False
 
     for idx, q in enumerate(questions):
         offered = list(q.get("offered") or ())
@@ -1545,12 +1546,36 @@ def _ask_many(
                         confirmed, meta = got, {}
                     _store_confirm_result(results, idx, base_stats, proposed,
                                           confirmed, meta, offered)
+                    if results[idx][2].get("budget_exhausted"):
+                        budget_stopped = True
             else:
                 for idx, q, proposed, base_stats, _fn in pending_confirm:
+                    if budget_stopped:
+                        results[idx] = (None, "held", {
+                            **(base_stats or {}),
+                            "budget_exhausted": True,
+                            "stage2_confirmed": False,
+                            "stage1_proposed": proposed,
+                            "confirm_held": True,
+                        })
+                        continue
                     _single_confirm(idx, q, proposed, base_stats, _fn)
+                    if results[idx][2].get("budget_exhausted"):
+                        budget_stopped = True
         else:
             for idx, q, proposed, base_stats, _fn in pending_confirm:
+                if budget_stopped:
+                    results[idx] = (None, "held", {
+                        **(base_stats or {}),
+                        "budget_exhausted": True,
+                        "stage2_confirmed": False,
+                        "stage1_proposed": proposed,
+                        "confirm_held": True,
+                    })
+                    continue
                 _single_confirm(idx, q, proposed, base_stats, _fn)
+                if results[idx][2].get("budget_exhausted"):
+                    budget_stopped = True
 
     def _single_escalate(idx: int, q: Mapping, base_stats: Mapping) -> None:
         offered = list(q.get("offered") or ())
@@ -1577,6 +1602,10 @@ def _ask_many(
         if escalate is None:
             for idx, _q, base_stats in pending_escalate:
                 results[idx] = (None, "held", dict(base_stats or {}))
+        elif budget_stopped:
+            for idx, _q, base_stats in pending_escalate:
+                results[idx] = (None, "held", {
+                    **(base_stats or {}), "budget_exhausted": True})
         else:
             batch_fn = getattr(escalate, "ask_batch", None)
             if (callable(batch_fn) and len(pending_escalate) >= BATCH_VERIFY_MIN):
@@ -1598,10 +1627,23 @@ def _ask_many(
                                                answer, meta, escalate)
                 else:
                     for idx, q, base_stats in pending_escalate:
+                        if budget_stopped:
+                            results[idx] = (None, "held", {
+                                **(base_stats or {}),
+                                "budget_exhausted": True})
+                            continue
                         _single_escalate(idx, q, base_stats)
+                        if results[idx][2].get("budget_exhausted"):
+                            budget_stopped = True
             else:
                 for idx, q, base_stats in pending_escalate:
+                    if budget_stopped:
+                        results[idx] = (None, "held", {
+                            **(base_stats or {}), "budget_exhausted": True})
+                        continue
                     _single_escalate(idx, q, base_stats)
+                    if results[idx][2].get("budget_exhausted"):
+                        budget_stopped = True
 
     return [r if r is not None else (None, "held", {}) for r in results]
 

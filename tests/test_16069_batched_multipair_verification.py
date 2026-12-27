@@ -215,13 +215,52 @@ class TestBatchedMultiPairVerification:
         assert len(assessed) == 10, len(assessed)
 
         budget = DocumentBudget(_BatchModel(), token_budget=1)
+        budget_assessed: set = set()
         wrapped_budget = _record_escalate_assessed(
-            llm_choice.as_escalate(model=budget), set())
+            llm_choice.as_escalate(model=budget), budget_assessed)
         out_budget = dispatch_connections(_batch(2), escalate=wrapped_budget)
         verdict = out_budget["nand"][0]
         assert verdict["verdict"] == "held"
         assert verdict["choice"].get("budget_exhausted") is True
         assert out_budget["stats"]["escalate_budget_exhausted"] is True
+        # A budget-stop pair never reached a model answer, so it is NOT an
+        # abstention for the cross-arm veto (#15701).
+        assert budget_assessed == set(), budget_assessed
+
+    def test_small_batch_confirm_timeout_suppresses_further_single_calls(
+            self) -> None:
+        """< BATCH_VERIFY_MIN confirm loop stops after the first timeout."""
+
+        class _MixedStage1TimeoutConfirm(_BatchModel):
+            def complete(self, *, system: str, user: str,
+                         max_tokens: int) -> str:
+                self.calls.append({"system": system, "user": user,
+                                   "max_tokens": max_tokens})
+                if "checking a proposed graph write" in system:
+                    raise TimeoutError("confirm timed out")
+                if "BATCH" in system:
+                    ids = _sheet_ids(system, user)
+                    entries = ", ".join(
+                        f'{{"id": "P{i}", "label": "'
+                        f'{"contradiction" if i in ("1", "2") else "neutral"}"}}'
+                        for i in ids)
+                    return '{"results": [' + entries + "]}"
+                return self.single_reply
+
+        model = _MixedStage1TimeoutConfirm()
+        out = dispatch_connections(
+            _batch(5), escalate=llm_choice.as_escalate(model=model))
+        verdicts = out["nand"]
+        assert len(verdicts) == 10
+        held = [v for v in verdicts if v["verdict"] == "held"]
+        neutral = [v for v in verdicts if v["verdict"] == NLI_NEUTRAL]
+        assert len(held) == 2, held
+        assert all(v.get("budget_exhausted") is True for v in held)
+        assert len(neutral) == 8, neutral
+        # 1 Stage-1 batch + only the FIRST confirm attempt; the second is
+        # suppressed after the timeout stop.
+        assert len(model.calls) == 2, len(model.calls)
+        assert out["stats"]["escalate_budget_exhausted"] is True
 
     def test_budget_stop_in_later_stage1_chunk_does_not_spend_stage2(self) -> None:
         """After a timeout in chunk 2, no fresh Stage-2 call may be made."""

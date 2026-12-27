@@ -22724,8 +22724,16 @@ def _record_escalate_assessed(slot, assessed: set[frozenset[str]]):
                 assessed.add(key)
 
     def _wrapped(item_id, text, offered):
+        result = slot(item_id, text, offered)
         _note(item_id, text)
-        return slot(item_id, text, offered)
+        return result
+
+    def _note_if_seen(item_id, text, meta) -> None:
+        # A budget/timeout stop never reached a model answer — it is NOT an
+        # abstention on the pair, so it must not enter the cross-arm veto set.
+        if isinstance(meta, Mapping) and meta.get("budget_exhausted"):
+            return
+        _note(item_id, text)
 
     for attr in ("confirm_write", "confirms_on_write", "nli_single_round"):
         if hasattr(slot, attr):
@@ -22733,16 +22741,24 @@ def _record_escalate_assessed(slot, assessed: set[frozenset[str]]):
     ask_one = getattr(slot, "ask_one", None)
     if callable(ask_one):
         def _ask_one(item_id, text, offered, _one=ask_one):
-            _note(item_id, text)
-            return _one(item_id, text, offered)
+            result = _one(item_id, text, offered)
+            meta = result[1] if (isinstance(result, tuple)
+                                 and len(result) == 2) else None
+            _note_if_seen(item_id, text, meta)
+            return result
 
         _wrapped.ask_one = _ask_one  # type: ignore[attr-defined]
     ask_batch = getattr(slot, "ask_batch", None)
     if callable(ask_batch):
         def _ask_batch(items, _batch=ask_batch):
-            for item_id, text, _offered in items:
-                _note(item_id, text)
-            return _batch(items)
+            results = _batch(items)
+            if isinstance(results, Mapping):
+                for item_id, text, _offered in items:
+                    got = results.get(str(item_id))
+                    meta = (got[1] if isinstance(got, (tuple, list))
+                            and len(got) == 2 else None)
+                    _note_if_seen(item_id, text, meta)
+            return results
 
         _wrapped.ask_batch = _ask_batch  # type: ignore[attr-defined]
     return _wrapped
