@@ -1479,3 +1479,59 @@ def test_undated_successor_unparseable_created_at_uses_writer_clock(sdk):
         history = sdk.get_historical_knowledge(n, "2027-01-01")
         assert history["status"] == "found", arrival
         assert history["valid_point"]["id"] == n, arrival
+
+
+def test_dated_backfill_into_undated_historical_member_merges_chronologically(sdk):
+    """A dated claim superseding an undated historical member must merge by
+    evidence time, not push its whole component over a newer dated claim."""
+    u = sdk._create_point(
+        "statement", "Undated historical member", id="pt_undated_hist_u",
+        dedup=False,
+    )["id"]
+    n = sdk._create_point(
+        "statement", "Dated June winner", id="pt_undated_hist_n",
+        validFrom="2026-06-01", dedup=False,
+    )["id"]
+    x = sdk._create_point(
+        "statement", "Dated March backfill", id="pt_undated_hist_x",
+        validFrom="2026-03-01", dedup=False,
+    )["id"]
+    _fold(sdk, (u, n))
+    _fold(sdk, (u, x))
+    assert _props(sdk, n)["status"] == "live"
+    assert _props(sdk, x)["status"] == "superseded"
+    assert _props(sdk, u)["status"] == "superseded"
+    assert _corrects_edges(sdk, [u, x, n]) == {(n, x), (x, u)}
+    assert _props(sdk, x)["validTo"] == "2026-06-01"
+
+
+def test_dated_backfill_into_chain_with_undated_member_keeps_recorded_order(sdk):
+    """An interior undated member keeps its recorded direction when a dated
+    claim arrives at a dated boundary."""
+    d = sdk._create_point(
+        "statement", "Dated February base", id="pt_undated_mid_d",
+        validFrom="2026-02-01", dedup=False,
+    )["id"]
+    u = sdk._create_point(
+        "statement", "Undated middle", id="pt_undated_mid_u",
+        dedup=False,
+    )["id"]
+    n = sdk._create_point(
+        "statement", "Dated June top", id="pt_undated_mid_n",
+        validFrom="2026-06-01", dedup=False,
+    )["id"]
+    x = sdk._create_point(
+        "statement", "Dated March insert", id="pt_undated_mid_x",
+        validFrom="2026-03-01", dedup=False,
+    )["id"]
+    _fold(sdk, (d, u))
+    _fold(sdk, (u, n))
+    _fold(sdk, (d, x))
+    assert _props(sdk, n)["status"] == "live"
+    assert _props(sdk, u)["status"] == "superseded"
+    assert _props(sdk, d)["status"] == "superseded"
+    # Recorded direction u -> d is preserved; dated x (Mar) inserts before n (Jun).
+    assert _corrects_edges(sdk, [d, u, n, x]) == {(n, x), (x, u), (u, d)}
+    assert _props(sdk, u)["validTo"] == "2026-03-01"
+    assert _props(sdk, x)["validTo"] == "2026-06-01"
+

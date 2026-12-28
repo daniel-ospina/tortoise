@@ -513,8 +513,6 @@ def reconcile_point_supersession(
         ev = times[pid]
         return ev["epoch"] if ev else float("-inf")
 
-    boundary_undated = times[old_id] is None or times[new_id] is None
-
     def has_undated(members) -> bool:
         return any(times[pid] is None for pid in members)
 
@@ -535,26 +533,33 @@ def reconcile_point_supersession(
             sorted(old_comp), {e for e in edges if e[0] in old_comp and e[1] in old_comp})
         new_order = _existing_chain_order(
             sorted(new_comp), {e for e in edges if e[0] in new_comp and e[1] in new_comp})
-        if boundary_undated:
-            # Undated claims carry no timestamp to sort by; keep each recorded
-            # component's own direction and put the explicit predecessor first.
-            order = [*old_order, *new_order]
-        else:
-            if not has_undated(old_comp):
-                old_order.sort(key=instant)
-            if not has_undated(new_comp):
-                new_order.sort(key=instant)
-            order = []
-            i = j = 0
-            while i < len(old_order) and j < len(new_order):
-                if instant(old_order[i]) <= instant(new_order[j]):
-                    order.append(old_order[i])
-                    i += 1
-                else:
-                    order.append(new_order[j])
-                    j += 1
-            order.extend(old_order[i:])
-            order.extend(new_order[j:])
+        if not has_undated(old_comp):
+            old_order.sort(key=instant)
+        if not has_undated(new_comp):
+            new_order.sort(key=instant)
+
+        def merge_key(pid) -> float:
+            ev = times[pid]
+            if ev is not None:
+                return ev["epoch"]
+            if pid == new_id:
+                # Explicit successor boundary: an undated new claim follows its
+                # dated predecessor instead of jumping to the front.
+                anchor = times[old_id]
+                return anchor["epoch"] if anchor is not None else float("-inf")
+            return float("-inf")
+
+        order = []
+        i = j = 0
+        while i < len(old_order) and j < len(new_order):
+            if merge_key(old_order[i]) <= merge_key(new_order[j]):
+                order.append(old_order[i])
+                i += 1
+            else:
+                order.append(new_order[j])
+                j += 1
+        order.extend(old_order[i:])
+        order.extend(new_order[j:])
     top = order[-1]
     if _is_terminal(props[top]):
         raise ValueError("no live winner in correction history")
