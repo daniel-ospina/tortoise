@@ -936,13 +936,13 @@ belongs to). It drives the script as a subprocess in a hermetic env — a temp b
 3. **`ubuntu-latest` remains ambiguous by design.** Any job asking for it can land on
    GitHub-hosted, an ARM64 runner, or one of these — that ambiguity is what the fallback is
    for, and why the legs that need a specific class are version-pinned.
-4. **The OPT-IN split (`CI_SHARD_ROUTING=pool-split`) makes the pool a PIN on 7 of 16 required legs,
+4. **The OPT-IN split (`CI_SHARD_ROUTING=pool-split`) makes the pool a PIN on 9 of 19 required legs,
    and that exposure is deliberate but uncomfortable.** It is off as a DEFAULT and it is recorded in
    its own section, with an `OVERRIDES:` line (`→ The fast-matrix split is OPT-IN`). In one line:
-   under `pool-split`, `test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)` and `(n)` name `[self-hosted, self-hosted-x64]`,
+   under `pool-split`, `test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`, `(p)` and `(r)` name `[self-hosted, self-hosted-x64]`,
    so a pool outage or a contended box holds those required checks **pending** rather than answering
    them from GitHub-hosted — the exact trade the "any POOL-ONLY label" rule refuses, taken
-   deliberately for those seven rows and nowhere else. ⛔ Restored to hosted-only 2026-12-20: see the EOF record.
+   deliberately for those nine rows and nowhere else. ⛔ Restored to hosted-only 2026-12-20: see the EOF record.
 5. **Two housekeeping jobs are POOL-ONLY pins too (#13596).** `closes-coherence` and `redis-guard`
    now name `[self-hosted, self-hosted-x64]` — neither is a required context, and both carry their
    own `OVERRIDES:` record with the three failure modes and the idling measurement (`→ Residual: the
@@ -1040,10 +1040,10 @@ head `3eaf43fda`, the job-scope form red
 a REQUIRED fast shard (run `41002293616`, `test (e)`). `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
 now forbids the job-scope form, so "put it back on the job" is a red check, not a simplification.
 
-### Residual: under `pool-split` the pool is a PIN on 7 of 16 required legs
+### Residual: under `pool-split` the pool is a PIN on 9 of 19 required legs
 
 **OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `pool-split` names
-`[self-hosted, self-hosted-x64]` on the odd rows (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`), because a mode
+`[self-hosted, self-hosted-x64]` on the odd rows (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`, `(p)`, `(r)`), because a mode
 whose odd rows still raced for a hosted label would not route at all; the departure is OPT-IN, off as a
 DEFAULT — ⛔ engaged 2026-11-18..2026-12-20 (restored to hosted-only; when engaged its cost is LIVE); EOF record.
 
@@ -1051,9 +1051,9 @@ Label matching is cumulative — a runner must carry EVERY label named in `runs-
 `[self-hosted, self-hosted-x64]` matches only these x64 runners, which carry both; a bare
 `self-hosted-x64` would select them too. What that costs is exactly the trade the rule refuses:
 
-- **No hosted half on those seven legs.** With the gate in `fallback_off` (the normal state on a
+- **No hosted half on those nine legs.** With the gate in `fallback_off` (the normal state on a
   healthy day), or the box simply down, a `self-hosted` pin does not degrade to anything — it
-  WAITS. `test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)` sit `queued`/`pending` with no hosted runner able to
+  WAITS. `test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`, `(p)`, `(r)` sit `queued`/`pending` with no hosted runner able to
   answer them, so `python-ci-gate` stays pending and the PR does not merge until the pool is back.
   This is what turns "the pool is slower" (residual 2 above) into "the gate is blocked": measured
   2026-10-27..30, three pool legs were killed at their own watchdogs while hosted legs finished in
@@ -1127,7 +1127,7 @@ costs a re-run before that head can land — `repo-harnesses` here, and the two 
 pins recorded in *Residual: the two #13596 housekeeping pins* below. A required leg's red also
 reddens the aggregate, which is why
 no required leg is pinned **by default**: the one exception is `pool-split`, which is OPT-IN, pins
-the ODD rows of a REQUIRED shard (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`), and records its own cost
+the ODD rows of a REQUIRED shard (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`, `(p)`, `(r)`), and records its own cost
 under its `OVERRIDES:` block above (`:1043-1068`). It bypasses the label attachment
 `scripts/ci_runner_gate.sh` performs, so it has no hosted fallback at all — see the EOF record.
 
@@ -1793,5 +1793,5 @@ self-hosted-x64]`, a class with no GitHub-hosted half. Two defects, both fixed:
   does not reopen `#6897`'s decision.
 
 Correction to the dated 2026-11-27 record above: its sentence "which is why '4 of 9'
-above reads '5 of 12'" is superseded by this record — the page now reads 7 of 16
-(7 pool rows of 16 required legs).
+above reads '5 of 12'" is superseded by this record — the page now reads 9 of 19
+(9 pool rows of 19 required legs).
