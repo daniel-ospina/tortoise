@@ -213,6 +213,11 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("oauth_refresh_tokens", "created_at"),
     ("oauth_refresh_tokens", "expires_at"),
     ("oauth_refresh_tokens", "revoked_at"),
+    ("org_attribution", "answered_at"),
+    ("org_attribution", "created_at"),
+    ("org_attribution", "skipped_at"),
+    ("org_attribution", "updated_at"),
+    ("org_attribution_shown", "created_at"),
     ("org_memberships", "created_at"),
     ("org_memberships", "updated_at"),
     # #13277's per-org residency gauge (`20261117000002_postgres_residency_gauge`).
@@ -2913,7 +2918,9 @@ class FakeControlPlane:
               filters: list[tuple[str, str, object]] | None = None,
               method: str = "GET", json_body: dict | None = None,
               order: str | None = None, limit: int | None = None,
-              timeout: object | None = None) -> list[dict]:
+              timeout: object | None = None,
+              on_conflict: str | None = None,
+              resolution: str | None = None) -> list[dict]:
         # ``timeout`` mirrors the real SupabaseControlPlane per-request
         # override (#2850/#2988): the health probe passes a composed
         # httpx.Timeout here. The fake performs no I/O, so it is accepted and
@@ -2924,7 +2931,8 @@ class FakeControlPlane:
         if fault is not None and not fault["after_mutation"]:
             raise fault["exc"]
         result = self._query_impl(table, select=select, filters=filters, method=method,
-                                  json_body=json_body, order=order, limit=limit)
+                                  json_body=json_body, order=order, limit=limit,
+                                  on_conflict=on_conflict, resolution=resolution)
         if fault is not None:
             raise fault["exc"]
         return result
@@ -2934,7 +2942,9 @@ class FakeControlPlane:
                          method: str = "GET", json_body: dict | None = None,
                          order: str | None = None, limit: int | None = None,
                          timeout: object | None = None,
-                         count_exact: bool = False) -> tuple[list[dict], int | None]:
+                         count_exact: bool = False,
+                         on_conflict: str | None = None,
+                         resolution: str | None = None) -> tuple[list[dict], int | None]:
         """#5388: the total-aware shape of :meth:`query`.
 
         The fake has no PostgREST ``Content-Range`` header, so it reports
@@ -2961,7 +2971,8 @@ class FakeControlPlane:
                 rest.append(f)
         rows_all = self.query(table, select=select, filters=rest or None,
                               method=method, json_body=json_body, order=order,
-                              limit=None, timeout=timeout)
+                              limit=None, timeout=timeout,
+                              on_conflict=on_conflict, resolution=resolution)
         if last is not None:
             rows_all = [r for r in rows_all if r.get("id") and r["id"] > last]
         page = rows_all[:limit] if limit is not None else rows_all
@@ -3082,7 +3093,9 @@ class FakeControlPlane:
     def _query_impl(self, table: str, *, select: list[str] | None = None,
                     filters: list[tuple[str, str, object]] | None = None,
                     method: str = "GET", json_body: dict | None = None,
-                    order: str | None = None, limit: int | None = None) -> list[dict]:
+                    order: str | None = None, limit: int | None = None,
+                    on_conflict: str | None = None,
+                    resolution: str | None = None) -> list[dict]:
         self.query_count += 1
         # #1719 (Task 3): fidelity check BEFORE method dispatch — GET builds
         # filters in the loop below, but PATCH/DELETE flow through _matches;
@@ -3136,6 +3149,48 @@ class FakeControlPlane:
             return updated if select is not None else []
         if method == "POST":
             row = dict(json_body or {})
+            if table in ("org_attribution", "org_attribution_shown"):
+                # #17566: PostgREST upsert parity, serialized atomically (the
+                # check+insert is ONE statement in Postgres). `resolution=
+                # ignore-duplicates` + `on_conflict=cols` models `INSERT ... ON
+                # CONFLICT (cols) DO NOTHING RETURNING ...`: conflicted inserts
+                # return [] and never update the stored row.
+                with self._patch_lock:
+                    if table == "org_attribution":
+                        row.setdefault("created_at", _utcnow().isoformat())
+                        row.setdefault("updated_at", _utcnow().isoformat())
+                        row.setdefault("attribution_source", "unknown")
+                        row.setdefault("question_version", "d8_v1")
+                        row.setdefault("attribution_detail", None)
+                        row.setdefault("attribution_free_text", None)
+                        row.setdefault("answered_at", None)
+                        row.setdefault("skipped_at", None)
+                        conflict_cols = [
+                            c.strip() for c in (on_conflict or "org_id,question_version").split(",")
+                            if c.strip()
+                        ]
+                    else:
+                        row.setdefault("created_at", _utcnow().isoformat())
+                        row.setdefault("question_version", "d8_v1")
+                        conflict_cols = [
+                            c.strip()
+                            for c in (on_conflict
+                                      or "org_id,question_version,session_hash").split(",")
+                            if c.strip()
+                        ]
+                    existing_conflict = any(
+                        all(r.get(c) == row.get(c) for c in conflict_cols)
+                        for r in self.tables.get(table, [])
+                    )
+                    if existing_conflict:
+                        if resolution == "ignore-duplicates":
+                            return []
+                        raise RuntimeError(
+                            f"Supabase control-plane query failed ({table}): HTTP 409")
+                    self.tables.setdefault(table, []).append(row)
+                    if select is not None:
+                        return [{k: row.get(k) for k in select}]
+                    return [row]
             if table == "account_deletions":
                 # #4029: user_id is the PRIMARY KEY. A second INSERT (a
                 # concurrent schedule racing the first) is a unique violation

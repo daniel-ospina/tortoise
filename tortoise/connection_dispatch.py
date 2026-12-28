@@ -427,7 +427,33 @@ _STOPWORDS: frozenset[str] = frozenset({
     "you", "your", "i", "my", "me", "us", "same", "both", "also", "very",
 })
 
-_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]+")
+_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]*")
+
+#: Group separators inside a number are REMOVED before tokenisation so ``2,000``
+#: and ``2000`` yield the same token, and a grouped number is not split into two
+#: tokens (#15656). A comma is a separator only when 3 digits follow it.
+_THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+
+#: Multi-letter dotted abbreviations (``e.g.``, ``i.e.``, ``U.S.``) contribute no
+#: tokens: with one-character tokens retained (#15656), their stray letters would
+#: otherwise enter the raw sequence and read as words between a subject and its
+#: cue. One longest-match, boundary-aware pattern is shared by token
+#: normalisation and sentence splitting: punctuated forms first (``U.S.``,
+#: ``U.S.A.``), then unpunctuated forms with a final letter (``U.S``,
+#: ``U.S.A``), each with an optional possessive. A single-character value
+#: followed by a sentence period (``Option A.``) is NOT an initialism and
+#: stays a token.
+_INITIALISM_PATTERN = (
+    r"\b(?:[A-Za-z]\.){2,}(?:['\u2019\u2018\u02bc][sS])?(?![A-Za-z0-9])"
+    r"|\b(?:[A-Za-z]\.)+[A-Za-z](?:['\u2019\u2018\u02bc][sS])?\b"
+)
+_DOTTED_INITIALISM_RE = re.compile(_INITIALISM_PATTERN)
+
+
+def _normalise_token_text(text: str) -> str:
+    """Shared normalisation for token views (never for split boundaries)."""
+    s = _THOUSANDS_GROUP_RE.sub("", text)
+    return _DOTTED_INITIALISM_RE.sub(" ", s)
 
 #: Contracted forms expanded at TOKENISATION — before ANY cue reader sees the tokens
 #: (#15645 class (vi), the reported harm). *"…hasn't changed in substance but now covers
@@ -735,9 +761,10 @@ def _tokenise(text: object) -> list[str]:
     :func:`_raw_token_seq` keeps it whole for the declared cue sets and for the
     clause reads below.
     """
-    s = str(text or "").casefold()
+    s = _normalise_token_text(str(text or ""))
     if not s.isascii() and _APOSTROPHE_RE.search(s):
         s = s.translate(_APOSTROPHES)
+    s = s.casefold()
     out: list[str] = []
     for token in _TOKEN_RE.findall(s):
         out.extend(_expand_contraction(token))
@@ -776,7 +803,37 @@ def _fold_apostrophes(raw: str) -> str:
 
 def _cased_tokens(text: object) -> list[str]:
     """Punctuation-dropping, function-word-keeping, CASE-KEEPING tokens."""
-    return [token for token, _s, _e in _cased_token_spans(text)]
+    s = _normalise_token_text(str(text or ""))
+    if not s.isascii() and _APOSTROPHE_RE.search(s):
+        s = s.translate(_APOSTROPHES)
+    return _CASED_TOKEN_RE.findall(s)
+
+
+def _sentence_tokens(text: object) -> list[list[str]]:
+    """The text's tokens, ONE LIST PER SENTENCE — the unit a capital proves anything in."""
+    out: list[list[str]] = []
+    for chunk, _delim in _split_sentences(
+            text, initialism_boundaries=True,
+            final_abbreviation_boundaries=True):
+        tokens = _cased_tokens(chunk)
+        if tokens:
+            out.append(tokens)
+    return out
+
+
+def _mentions_name(tokens: Sequence[str],
+                   name_tokens: Sequence[str]) -> bool:
+    """Does ONE item's token list NAME this entity? — the cross-document mention test."""
+    span = len(name_tokens)
+    if not span or len(tokens) < span:
+        return False
+    wanted = list(name_tokens)
+    for start in range(len(tokens) - span + 1):
+        if list(tokens[start:start + span]) != wanted:
+            continue
+        if span > 1 or start > 0:
+            return True
+    return False
 
 
 def _terminators_between(text: str, left: int, right: int) -> frozenset[str]:
@@ -819,11 +876,11 @@ def _mentions_name_in_text(text: object, name: object) -> bool:
     """
     raw = str(text or "")
     name_text = str(name or "")
-    name_tokens = _cased_tokens(name_text)
+    name_toks = _cased_token_spans(name_text)
+    name_tokens = [token for token, _s, _e in name_toks]
     span = len(name_tokens)
     if not span:
         return False
-    name_toks = _cased_token_spans(name_text)
     item_toks = _cased_token_spans(raw)
     if len(item_toks) < span:
         return False
@@ -1017,7 +1074,7 @@ def _positive_item_text(
             return collapsed
         sent_keys = [
             key + ("?" if _is_question_text(delim) else "")
-            for chunk, delim in _split_sentences(collapsed)
+            for chunk, delim in _split_sentences(collapsed, initialism_boundaries=True)
             if (key := _normalize_sentence_key(chunk))
         ]
         if not sent_keys or not all(k in sent_index for k in sent_keys):
@@ -2521,7 +2578,7 @@ def _possessive_clause_is_contested(
 def _text_is_contested(text: str) -> bool:
     return any(
         _sentence_is_contested(sc, sd)
-        for sc, sd in _split_sentences(text)
+        for sc, sd in _split_sentences(text, initialism_boundaries=True)
         if sc.strip()
     )
 
@@ -2577,9 +2634,21 @@ _TRANSITIVE_CONTEST_VERBS: frozenset[str] = frozenset({
 })
 
 
+def _split_clauses_with_tokens(
+    chunk: str,
+    anchors: frozenset[str] = frozenset(),
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Return ``(clause_text, raw_tokens)`` pairs; grouped numbers stay one token."""
+    return tuple(
+        (clause, tuple(_raw_token_seq(clause)))
+        for clause in _split_clauses(chunk)
+    )
+
+
 def _split_clauses(text: str) -> list[str]:
     """Split a sentence into independent clauses across commas, parens, colons, dashes, semicolons, and coordinators."""
-    return [c.strip() for c in _CLAUSE_SPLIT_RE.split(str(text or "")) if c and c.strip()]
+    normalised = _THOUSANDS_GROUP_RE.sub("", str(text or ""))
+    return [c.strip() for c in _CLAUSE_SPLIT_RE.split(normalised) if c and c.strip()]
 
 
 def _clause_has_contest_signal(
@@ -2724,7 +2793,7 @@ def _followup_vetoes_fast_path(
         if not rest:
             return False
         for seg in (s.strip() for s in re.split(r"[:\uff1a]", rest) if s.strip()):
-            for sc, sd in _split_sentences(seg):
+            for sc, sd in _split_sentences(seg, initialism_boundaries=True):
                 sc_clean = sc.strip()
                 if not sc_clean:
                     continue
@@ -2757,7 +2826,7 @@ def _followup_vetoes_fast_path(
                     ):
                         return True
         return False
-    for chunk, delim in _split_sentences(raw):
+    for chunk, delim in _split_sentences(raw, initialism_boundaries=True):
         sc_clean = chunk.strip()
         if not sc_clean:
             continue
@@ -2801,6 +2870,16 @@ _SLOW_SENT_KEY_RE = re.compile(
 _EMPTY_INT_SET: frozenset[int] = frozenset()
 
 
+def _normalize_width(text: object) -> str:
+    """Map only ``<wide>``/``<narrow>`` forms and compose NFC, preserving case."""
+    s = str(text or "")
+    if s.isascii():
+        return s
+    if _WIDTH_CHAR_RE.search(s):
+        s = s.translate(_WIDTH_TRANSLATE_TABLE)
+    return unicodedata.normalize("NFC", s)
+
+
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
 
@@ -2808,12 +2887,7 @@ def _normalize_width_and_fold(text: object) -> str:
     half-width kana (``ｶﾞ`` -> ``ガ``) without collapsing symbols such as
     circled letters (``ⒶⒾ``) or superscripts (``²``).
     """
-    s = str(text or "")
-    if s.isascii():
-        return s.casefold()
-    if _WIDTH_CHAR_RE.search(s):
-        s = s.translate(_WIDTH_TRANSLATE_TABLE)
-    return unicodedata.normalize("NFC", s).casefold()
+    return _normalize_width(text).casefold()
 
 
 def _norm_ws_fold(text: object) -> str:
@@ -2885,7 +2959,7 @@ def _prepare_source_turns(
         sents: list[tuple[str, str, str, frozenset[str]]] = []
         contested = False
         has_anaph = False
-        for chunk, delim in _split_sentences(collapsed):
+        for chunk, delim in _split_sentences(collapsed, initialism_boundaries=True):
             if not chunk.strip():
                 continue
             cache_key = (chunk, delim)
@@ -3154,14 +3228,11 @@ def _choice_passage(
 
 _SENT_PROTECT_RE = re.compile(
     r"(?<=\d)\.(?=\d)"
-    r"|\b(?:Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)\."
+    r"|\b(?:Dr|Mr|Mrs|Ms|St|vs)\."
     r"|\b[ei]\.g\."
     r"|\b[ei]\.e\."
-    # Two or more single-letter initials (`H.B. Fuller`) — the dot is not a sentence
-    # end. ONE initial is deliberately NOT protected: it is indistinguishable from a
-    # one-letter sentence-final word, and protecting it would make the next sentence's
-    # opening capital read as a proper noun again (`#15701`).
-    r"|\b(?:[A-Za-z]\.){2,}",
+    r"|(?P<final>\b(?:Inc|Ltd|Co|Corp|etc)\.)"
+    r"|(?P<initialism>" + _INITIALISM_PATTERN + r")",
     re.IGNORECASE,
 )
 _SENT_SPLIT_RE = re.compile(
@@ -3180,15 +3251,61 @@ _SENTENCE_TERMINATORS: frozenset[str] = frozenset(
 )
 
 
+#: An uppercase sentence opener after an initialism/abbreviation's trailing
+#: period: closing quotes/brackets, an optional comma/dash separator, then an
+#: opening quote/bracket and a capital. NBSP counts as whitespace.
+_INITIALISM_OPENER_RE = re.compile(
+    r"[ \t\u00a0,]*[\"'\u201c\u201d\u2018\u2019)\]]*[ \t\u00a0,\u2014\u2013]*"
+    r"[\"'\u201c\u2018\(\[]?[A-Z]")
+
+
 def _replace_protected_dot(match: re.Match[str]) -> str:
     return match.group(0).replace(".", "\u2024")
 
 
-def _split_sentences(text: object) -> list[tuple[str, str]]:
-    """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations."""
+def _replace_protected_dot_with_boundaries(match: re.Match[str]) -> str:
+    """Protect dots except a trailing initialism period before an uppercase opener."""
+    text = match.group(0)
+    if (match.group("initialism") and text.endswith(".")
+            and _INITIALISM_OPENER_RE.match(match.string[match.end():])):
+        return text[:-1].replace(".", "\u2024") + "."
+    return text.replace(".", "\u2024")
+
+
+def _replace_protected_dot_with_all_boundaries(match: re.Match[str]) -> str:
+    """Like :func:`_replace_protected_dot_with_boundaries` but also splits
+    sentence-final abbreviations (``Inc.``, ``Ltd.``, ``Co.``, ``Corp.``, ``etc.``)."""
+    text = match.group(0)
+    if ((match.group("initialism") or match.group("final"))
+            and text.endswith(".")
+            and _INITIALISM_OPENER_RE.match(match.string[match.end():])):
+        return text[:-1].replace(".", "\u2024") + "."
+    return text.replace(".", "\u2024")
+
+
+def _split_sentences(
+    text: object, *, initialism_boundaries: bool = False,
+    final_abbreviation_boundaries: bool = False,
+) -> list[tuple[str, str]]:
+    """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations.
+
+    By default every dot inside a dotted initialism is protected, so a modifier
+    phrase (``The U.S. Treasury``) stays in one sentence. Callers that need
+    sentence-start evidence or source sentence keys pass
+    ``initialism_boundaries=True``; mention evidence also passes
+    ``final_abbreviation_boundaries=True`` for ``Inc.``/``Ltd.``/``Co.``/``Corp.``/
+    ``etc.``, while containment keeps those protected so a leading guard is not
+    split away from its cue.
+    """
     _text = str(text or "")
     if "." in _text:
-        _text = _SENT_PROTECT_RE.sub(_replace_protected_dot, _text)
+        if initialism_boundaries and final_abbreviation_boundaries:
+            replace = _replace_protected_dot_with_all_boundaries
+        elif initialism_boundaries:
+            replace = _replace_protected_dot_with_boundaries
+        else:
+            replace = _replace_protected_dot
+        _text = _SENT_PROTECT_RE.sub(replace, _text)
     pieces = _SENT_SPLIT_RE.split(_text)
     return [
         (pieces[i].replace("\u2024", "."),
@@ -3326,7 +3443,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         if not text:
             continue
         own_item = item_index in part_items
-        sentences = _split_sentences(text)
+        sentences = _split_sentences(text, initialism_boundaries=True)
         # Multi-sentence items mentioning both endpoints more than once may
         # contradict themselves internally ("Basic includes SSO. Basic prohibits SSO.");
         # abstain from the fast path so the 2-stage semantic model reads both.
@@ -4016,7 +4133,8 @@ def _assess_containment_pair(
         follow = index.follows(text, cues)
         if possessive and has_p:
             signal = any(_possessive_clause_is_contested(sc, sd, part, container)
-                         for sc, sd in _split_sentences(text) if sc.strip())
+                         for sc, sd in _split_sentences(text, initialism_boundaries=True)
+                         if sc.strip())
             return True, signal or zero or subordinate, bool(others - parent_names)
         # A tagged denial has precedence even when its header names the parent.
         signal = (_text_is_contested(text) or _has_entitlement_restriction(tokens, text))
@@ -4026,14 +4144,14 @@ def _assess_containment_pair(
                 and not (tagged and correction and any(
                     _contains_anchor(sc, c) and (_sentence_is_contested(sc, sd)
                                                  or _has_entitlement_restriction(_raw_tokens(sc), sc))
-                    for sc, sd in _split_sentences(text)))):
+                    for sc, sd in _split_sentences(text, initialism_boundaries=True)))):
             # Limit parent-only context to references to this assertion. A
             # description of the parent alone cannot negate a later part.
             correction = any(
                 _starts_with_opener(_norm_ws_fold(sc), _ELLIPTICAL_CONTINUATION_OPENERS)
                 or (_cand_sentence_relates_to_part(sc, sd, _raw_tokens(sc))
                     and (_contains_anchor(sc, c) or bool(_raw_tokens(sc) & _FOLLOWUP_CONTEST_CUES)))
-                for sc, sd in _split_sentences(text))
+                for sc, sd in _split_sentences(text, initialism_boundaries=True))
         if others and not (has_p or has_c or tagged) and not anaphoric:
             return False, False, False
         if (others and not correction and not (has_p and has_c)
@@ -4223,7 +4341,7 @@ def _disjoint_reuse_containers(
                 sval = str(sib_it.get(fn) or "")
                 if not sval:
                     continue
-                for lsc, lsd in _split_sentences(sval):
+                for lsc, lsd in _split_sentences(sval, initialism_boundaries=True):
                     if not lsc.strip():
                         continue
                     lsc_norm = _norm_ws_fold(lsc)
@@ -4246,7 +4364,7 @@ def _disjoint_reuse_containers(
             continue
         item_sents = [
             (sc, sd, _raw_token_seq(sc))
-            for sc, sd in _split_sentences(text_val)
+            for sc, sd in _split_sentences(text_val, initialism_boundaries=True)
             if sc.strip()
         ]
         reuse_ep_norms = [part_norm, *cand_norms_reuse]
@@ -4826,7 +4944,8 @@ def _dispatch_declared(
             val = _positive_item_text(item_obj, source_turns, source_sentences=source_sent_keys)
             if not val or _has_framed_quote(val) or _is_question_text(val):
                 continue
-            non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(val) if sc.strip()]
+            non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(
+                val, initialism_boundaries=True) if sc.strip()]
             decl_norms = [a for a in (_norm_anchor_key(src_name), _norm_anchor_key(dst_name)) if a]
             dst_norms_list = [a for a in (_norm_anchor_key(dst_name),) if a]
             for s_idx, (chunk, delim) in enumerate(non_empty_sents):

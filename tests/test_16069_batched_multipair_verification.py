@@ -27,11 +27,17 @@ from tortoise.document_budget import DocumentBudget
 
 
 def _batch(points: int, *, entity: str = "metric") -> dict:
-    """A same-source batch whose assertions produce ``C(points, 2)`` NLI pairs."""
+    """A same-source batch whose assertions produce ``C(points, 2)`` NLI pairs.
+
+    The per-point tail keeps token cosine below ``IMPL_MIN_SIMILARITY`` so this
+    fixture exercises the NLI family only (single-digit values are now retained
+    by the tokeniser, so a bare ``is {i}`` also forms IMPL candidates).
+    """
     return {
         "points": [
-            {"content": f"The {entity} is {i}.", "about_entities": [entity],
-             "source_ref": "doc-a"}
+            {"content": (
+                f"The {entity} is {i} unique{i} region{i} cohort{i}."),
+             "about_entities": [entity], "source_ref": "doc-a"}
             for i in range(points)
         ],
         "events": [],

@@ -11,6 +11,10 @@ import {
   durableKeyName,
   forkAnswerChangeable,
   wizardStageLabel, wizardStepSub, wizardStepAnnouncement,
+  WIZARD_ATTRIBUTION_QUESTION, WIZARD_ATTRIBUTION_HELPER,
+  WIZARD_ATTRIBUTION_OTHER_LABEL, WIZARD_ATTRIBUTION_QUESTION_VERSION,
+  WIZARD_ATTRIBUTION_OPTIONS, WIZARD_ATTRIBUTION_FREE_TEXT_MAX,
+  attributionEligible, attributionAwaitingStatus, attributionOrgCompleted,
 } from './wizardFlow.js'
 
 test('#3513: FIVE human steps — data-sources at index 3, done at index 4', () => {
@@ -429,6 +433,106 @@ test('#3725: the build-fork suppression does not leave the step-3 lede empty wit
 // paused ARM — the file contradicted itself twenty lines apart. The prose is
 // fixed; this is the mechanical half, so a reintroduced arm cannot leave the
 // docs quietly wrong again.
+// ── #17566 D8: post-signup attribution options + pure eligibility ───────────
+test('#17566 D8: the 13 exact §3 options, in order, with the §3 helper and question', () => {
+  assert.equal(WIZARD_ATTRIBUTION_QUESTION, 'How did you first hear about us?')
+  assert.equal(WIZARD_ATTRIBUTION_HELPER,
+    'This helps us understand where people find Tortoise. One tap — you can skip.')
+  assert.equal(WIZARD_ATTRIBUTION_QUESTION_VERSION, 'd8_v1')
+  assert.equal(WIZARD_ATTRIBUTION_FREE_TEXT_MAX, 200)
+  assert.equal(WIZARD_ATTRIBUTION_OTHER_LABEL,
+    'Where? (optional — no personal information, please)')
+  assert.deepEqual(WIZARD_ATTRIBUTION_OPTIONS.map((o) => o.label), [
+    'X / Twitter',
+    'LinkedIn',
+    'Friend or colleague',
+    'Google or other search',
+    'GitHub',
+    'Blog or docs',
+    'Newsletter or email',
+    'Community (Discord, Slack, forum, Reddit, Hacker News, Product Hunt)',
+    'Event or conference',
+    'AI assistant / chatbot answer',
+    'Podcast or video',
+    'Other',
+    'Prefer not to say',
+  ])
+  assert.deepEqual(WIZARD_ATTRIBUTION_OPTIONS.map((o) => o.id), [
+    'x', 'linkedin', 'word_of_mouth', 'search', 'github', 'blog_docs',
+    'newsletter', 'community', 'event', 'ai_assistant', 'podcast_video',
+    'other', 'prefer_not_to_say',
+  ])
+  assert.ok(!WIZARD_ATTRIBUTION_OPTIONS.some((o) => o.id === 'unknown'),
+    'unknown is a skip sentinel, never a selectable answer')
+})
+
+test('#17566 D8: attributionEligible is true only at the pre-fork point of a pending selected org', () => {
+  const base = {
+    hasOrg: true, orgId: 'org-1', statusOrgId: 'org-1', status: 'pending',
+    step: 1, completed: false, oauthReturn: false,
+  }
+  assert.equal(attributionEligible(base), true)
+  assert.equal(attributionEligible({ ...base, step: 0 }), true)
+  // never interrupt later steps, completed setups, OAuth returns, or org-create
+  for (const step of [2, 3, 4]) assert.equal(attributionEligible({ ...base, step }), false)
+  assert.equal(attributionEligible({ ...base, hasOrg: false }), false)
+  assert.equal(attributionEligible({ ...base, orgId: '' }), false)
+  assert.equal(attributionEligible({ ...base, completed: true }), false)
+  assert.equal(attributionEligible({ ...base, oauthReturn: true }), false)
+  // only a server-confirmed pending status shows the screen
+  for (const status of ['', 'loading', 'answered', 'skipped', 'unavailable']) {
+    assert.equal(attributionEligible({ ...base, status }), false, `status=${JSON.stringify(status)}`)
+  }
+  // a response for a different org is discarded
+  assert.equal(attributionEligible({ ...base, statusOrgId: 'org-2' }), false)
+})
+
+test('#17566 D8: completed org A does not suppress D8 for a switched-to pending org B', () => {
+  const a = {
+    onboarding: { status: 'active', onboarding_complete: true },
+    onboardingOrgId: 'org-a', currentOrgId: 'org-a',
+  }
+  assert.equal(attributionOrgCompleted(a), true)
+  // switch without reload: the live projection still belongs to A -> not completed for B
+  assert.equal(attributionOrgCompleted({ ...a, currentOrgId: 'org-b' }), false)
+  // B's pending projection lands (onboarding_complete false, no fork)
+  const b = {
+    onboarding: { status: 'active', onboarding_complete: false },
+    onboardingOrgId: 'org-b', currentOrgId: 'org-b',
+  }
+  assert.equal(attributionOrgCompleted(b), false)
+  const gate = { hasOrg: true, orgId: 'org-b', step: 1, completed: attributionOrgCompleted(b), oauthReturn: false }
+  // waiting state blocks the fork flash, then the pending GET renders D8 for B
+  assert.equal(attributionAwaitingStatus({ ...gate, statusOrgId: '', status: '' }), true)
+  assert.equal(attributionEligible({ ...gate, statusOrgId: 'org-b', status: 'pending' }), true)
+  // the graph-down sentinel never reads as complete
+  assert.equal(attributionOrgCompleted({
+    ...b, onboarding: { ...b.onboarding, onboarding_complete: 'unavailable' },
+  }), false)
+})
+
+test('#17566 D8: attributionAwaitingStatus holds the pre-fork area only while status loads', () => {
+  const base = {
+    hasOrg: true, orgId: 'org-1', statusOrgId: 'org-1', status: 'loading',
+    step: 1, completed: false, oauthReturn: false,
+  }
+  assert.equal(attributionAwaitingStatus(base), true)
+  assert.equal(attributionAwaitingStatus({ ...base, status: '' }), true)
+  assert.equal(attributionAwaitingStatus({ ...base, status: null }), true)
+  // an org switch makes the old org's status unusable -> the new org waits
+  assert.equal(attributionAwaitingStatus({ ...base, status: 'pending', statusOrgId: 'org-old' }), true)
+  // resolved statuses do not hold the wizard
+  for (const status of ['pending', 'answered', 'skipped', 'unavailable']) {
+    assert.equal(attributionAwaitingStatus({ ...base, status }), false, `status=${JSON.stringify(status)}`)
+  }
+  // later steps / completed / OAuth returns are never held
+  for (const step of [2, 3, 4]) assert.equal(attributionAwaitingStatus({ ...base, step }), false)
+  assert.equal(attributionAwaitingStatus({ ...base, completed: true }), false)
+  assert.equal(attributionAwaitingStatus({ ...base, oauthReturn: true }), false)
+  assert.equal(attributionAwaitingStatus({ ...base, hasOrg: false }), false)
+  assert.equal(attributionAwaitingStatus({ ...base, orgId: '' }), false)
+})
+
 test('#14907/#14918: wizardStageLabel SELECTS nothing on `paused` — the option is call shape only', () => {
   const here = dirname(fileURLToPath(import.meta.url))
   const source = readFileSync(join(here, 'wizardFlow.js'), 'utf8')

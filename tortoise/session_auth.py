@@ -674,9 +674,18 @@ async def verify_session_jwt(request: Request) -> dict:
     if email is not None and not isinstance(email, str):
         # Consumers do string ops on user["email"].
         raise HTTPException(status_code=401, detail="Invalid session token")
+    # #17566: opaque auth-session identifier for server-side receipt dedupe
+    # (D8 shown-event recording). Supabase access tokens carry `session_id`;
+    # absent/blank is None so callers fall back to the user id.
+    session_id = claims.get("session_id")
+    if session_id is not None and not isinstance(session_id, str):
+        raise HTTPException(status_code=401, detail="Invalid session token")
+    if isinstance(session_id, str) and not session_id.strip():
+        session_id = None
     return {
         "user_id": user_id,
         "email": email,
+        "session_id": session_id,
         # #1082 (claim path): app_metadata is user-level, always present,
         # survives token refresh — unlike `amr` which is optional and
         # refresh-mutated to `token_refresh`. The claim endpoint asserts
