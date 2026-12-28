@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -1410,24 +1411,10 @@ def test_17488_hold_merge_and_reversible_unmerge_live_ui(
     )
     hold2_id = hold2["items"][0]["id"]
 
-    a_id = sdk.create_entity(
-        "object", "Billing Engine Core",
-        objectKind="core:plan", aliases=["billing core"],
-    )["node"]["id"]
-    b_id = sdk.create_entity(
-        "object", "Billing Engine Cores",
-        objectKind="core:plan", aliases=["billing cores"],
-    )["node"]["id"]
     before_point = sdk.create_entity(
-        "point", "Invoice claim attached before merge", pointKind="statement"
+        "point", "Ledger claim attached before merge", pointKind="statement"
     )["node"]["id"]
-    sdk.link_entities("aboutObject", before_point, b_id)
-    merged = sdk.approve_merge(b_id, action="merge", target_id=a_id)
-    merge_id = merged["merge_id"]
-    after_point = sdk.create_entity(
-        "point", "Refund claim after the merge", pointKind="statement"
-    )["node"]["id"]
-    sdk.link_entities("aboutObject", after_point, a_id)
+    sdk.link_entities("aboutObject", before_point, cand)
 
     context = browser.new_context(viewport={"width": 1440, "height": 900})
     page = context.new_page()
@@ -1446,7 +1433,18 @@ def test_17488_hold_merge_and_reversible_unmerge_live_ui(
         expect(row).to_be_visible(timeout=15_000)
         expect(row).to_contain_text("Possible entity match")
         expect(row).to_contain_text("Ledger Services")
-        row.get_by_role("button", name="Merge", exact=True).click()
+        with page.expect_response(
+            lambda r: f"/entity-holds/{hold_id}/merge" in r.url and r.request.method == "POST"
+        ) as merge_response:
+            row.get_by_role("button", name="Merge", exact=True).click()
+        merged = merge_response.value.json()
+        assert merged["target_id"] == cand
+        a_id, b_id = cand, merged["merged_id"]
+        merge_id = merged["merge_id"]
+        after_point = sdk.create_entity(
+            "point", "Ledger claim after the merge", pointKind="statement"
+        )["node"]["id"]
+        sdk.link_entities("aboutObject", after_point, cand)
         expect(drawer).to_contain_text(
             "Merged the entity with the existing one.", timeout=10_000
         )
@@ -1501,7 +1499,7 @@ def test_17488_hold_merge_and_reversible_unmerge_live_ui(
             "MATCH (n:Object {id:$id}) RETURN n.aliases, n.never_merge_with",
             params={"id": a_id},
         ).result_set[0]
-        assert "billing cores" not in (a_aliases[0] or [])
+        assert "Ledger Services" not in (a_aliases[0] or [])
         assert b_id in (a_aliases[1] or [])
         b_edges = [
             r[0] for r in g.ro_query(
@@ -1509,15 +1507,20 @@ def test_17488_hold_merge_and_reversible_unmerge_live_ui(
                 params={"id": b_id},
             ).result_set
         ]
-        assert b_edges == [before_point]
+        assert b_edges == []
         a_edges = [
             r[0] for r in g.ro_query(
                 "MATCH (p:Point)-[:aboutObject]->(n:Object {id:$id}) RETURN p.id",
                 params={"id": a_id},
             ).result_set
         ]
-        assert a_edges == [after_point]
+        assert set(a_edges) == {before_point, after_point}
         assert errors == [], f"Unexpected console/page errors: {errors}"
-        assert merge_id
+        receipt = g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.name, n.merge_receipt",
+            params={"id": b_id},
+        ).result_set[0]
+        assert receipt[0] == "Ledger Services"
+        assert json.loads(receipt[1])["merge_id"] == merge_id
     finally:
         context.close()

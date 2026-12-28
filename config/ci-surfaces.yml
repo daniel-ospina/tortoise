@@ -4487,6 +4487,15 @@ surfaces:
   # per-test embedded stores (a file legitimately sits in both).
   - test_16682_canonical_drift.py
   - test_17483_decision_event_no_status.py
+  - test_17319_github_repo_graph_routing.py
+  - test_17320_capture_routing.py
+  - test_17402_volunteer_latency_and_lexical_bounds.py
+  - test_17428_executor_pool_telemetry.py
+  - test_17439_workitem_dependson_pair.py
+  - test_17449_marketing_talking_point.py
+  - test_17480_partial_resident_overlay_and_edges.py
+  - test_17483_decision_event_no_status.py
+  - test_17485_write_grace_and_fold_disclosure.py
   # #17489: live canonical drift writers + normalization/schema contracts;
   # also in `carve_out:` because it builds per-test embedded stores.
   - test_17489_canonical_drift_live.py
@@ -4519,6 +4528,10 @@ surfaces:
   - test_17492_copy_aware_dependence.py
   - test_17507_cold_structural_edges.py
   - test_17511_cold_endpoint_doors.py
+  - test_17582_permission_w2_enforcement.py
+  - test_17490_reconciliation.py
+  - test_17491_stage1_nli_triage_funnel.py
+  - test_17492_copy_aware_dependence.py
   - test_17582_permission_w2_enforcement.py
   - test_1843_github_issue_extraction.py
   - test_2124_devin_capture_seam.py

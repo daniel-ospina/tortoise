@@ -117,10 +117,11 @@ def _run_hold_extraction(
     search_entities: list[dict],
     session_id: str,
     turns: list[dict],
+    extra_entities: list[dict] | None = None,
 ) -> dict:
     """Run extract_session_v2 with a fake model until a mention is held."""
     embed = {
-        "entities": [{"name": mention, "kind": kind}],
+        "entities": [{"name": mention, "kind": kind}, *(extra_entities or [])],
         "events": [], "points": [], "operators": [],
         "chain_notes": [], "link_before_create": [],
     }
@@ -2235,3 +2236,189 @@ def test_unmerge_respects_ambient_ep_visibility_of_addressed_entity(rest_env):
         assert row[0] == b_id
     finally:
         sdk2.close()
+
+
+def _guard_ids(sdk, eid):
+    return set(sdk._get_proj().g.ro_query(
+        "MATCH (n:Object {id:$id}) RETURN n.never_merge_with",
+        params={"id": eid},
+    ).result_set[0][0] or [])
+
+
+def test_clarify_merge_history_undo_restores_exact_mention(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    target, other = [
+        sdk.create_entity("object", name, objectKind="core:plan",
+                          aliases=["existing alias"])["node"]["id"]
+        for name in ("Ledger Service", "Other Service")
+    ]
+    point = sdk.create_entity("point", "Existing ledger claim",
+                              pointKind="statement")["node"]["id"]
+    sdk.link_entities("aboutObject", point, target)
+    hold = persist_entity_holds(sdk, [{
+        "name": "Ledger Services", "kind": "core:project",
+        "candidates": [{"id": target}, {"id": other}],
+    }], session_id="ledger-session")["items"][0]["id"]
+    sdk.close()
+
+    response = client.post(f"/v1/sense-making/entity-holds/{hold}/merge",
+                           json={"target_id": target})
+    assert response.status_code == 200, response.text
+    merged = response.json()
+    history = client.get(f"/v1/sense-making/entities/{target}/history").json()["merge"]
+    assert history["can_unmerge"]
+    receipt, = history["receipts"]
+    assert receipt["merge_id"] == merged["merge_id"]
+    assert receipt["hold_item_id"] == hold
+    assert receipt["added_aliases"] == ["Ledger Services"]
+    assert receipt["added_accepted_mentions"] == [merged["accepted_kind"]]
+    restored = receipt["merged_id"]
+    result = client.post(f"/v1/sense-making/entities/{target}/unmerge",
+                         json={"merge_id": receipt["merge_id"]})
+    assert result.status_code == 200, result.text
+    assert result.json()["merged_id"] == restored
+    sdk = seed_sdk()
+    try:
+        g = sdk._get_proj().g
+        assert g.ro_query(
+            "MATCH (n:Object {id:$id}) RETURN n.name, n.objectKind, n.resolved_from",
+            params={"id": restored},
+        ).result_set[0] == ["Ledger Services", "core:project", None]
+        row = g.ro_query(
+            "MATCH (p:Point)-[:aboutObject]->(n:Object {id:$id}) "
+            "RETURN p.id, n.aliases, n.acceptedMentionKinds", params={"id": target},
+        ).result_set[0]
+        assert row[:2] == [point, ["existing alias"]]
+        assert not row[2]
+        assert _guard_ids(sdk, target) == {restored}
+        assert _guard_ids(sdk, restored) == {target}
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_shared_guard_survives_until_last_unmerge(rest_env, first):
+    _, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    try:
+        a, b, c, d = [
+            sdk.create_entity("object", f"Guard owner {x}", objectKind="core:plan")["node"]["id"]
+            for x in "ABCD"
+        ]
+        sources = [a, d]
+        for source in sources:
+            write_never_merge_guard(sdk, source, b)
+        for source in sources:
+            sdk.approve_merge(source, action="merge", target_id=c)
+        sdk._reverse_entity_merge(sources[first])
+        with pytest.raises(ValueError, match="never-merge"):
+            sdk.approve_merge(b, action="merge", target_id=c)
+        assert b in _guard_ids(sdk, c)
+        assert _guard_ids(sdk, b) == {c, sources[first]}
+        sdk._reverse_entity_merge(sources[1 - first])
+        assert b not in _guard_ids(sdk, c)
+        assert _guard_ids(sdk, b) == {a, d}
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_unmerge_retries_each_guard_write(rest_env, monkeypatch, fail_at):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    a, b = [
+        sdk.create_entity("object", name, objectKind="core:plan")["node"]["id"]
+        for name in ("Retry candidate", "Retry survivor")
+    ]
+    mid = sdk.approve_merge(a, action="merge", target_id=b)["merge_id"]
+    sdk.close()
+    original = TortoiseSDK.update_knowledge
+    writes = []
+
+    def inject(self, eid, *args, **kwargs):
+        if "never_merge_with" in kwargs:
+            writes.append(eid)
+            if len(writes) == fail_at:
+                raise RuntimeError("guard write unavailable")
+        return original(self, eid, *args, **kwargs)
+
+    url = f"/v1/sense-making/entities/{b}/unmerge"
+    with monkeypatch.context() as patch:
+        patch.setattr(TortoiseSDK, "update_knowledge", inject)
+        failed = client.post(url, json={"merge_id": mid})
+        assert failed.status_code >= 400
+        assert writes == [b, a][:fail_at]
+    retry = client.post(url, json={"merge_id": mid})
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["merge_receipt"]["reversed"] is True
+    assert client.post(url, json={"merge_id": mid}).status_code == 409
+    sdk = seed_sdk()
+    try:
+        assert _guard_ids(sdk, a) == {b}
+        assert _guard_ids(sdk, b) == {a}
+    finally:
+        sdk.close()
+
+
+def test_grouped_hold_keeps_distinct_session_provenance(rest_env):
+    client, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    for session in ("first", "second", "second"):
+        sdk._get_proj().g.query("MERGE (p:Point {id:$id})", params={"id": session + "_t0"})
+        persist_entity_holds(sdk, [{"name": "Ledger", "kind": "core:plan"}],
+                             session_id=session, source_turns=[f"{session} Ledger"])
+    sdk.close()
+    item, = _open_hold_items(client)
+    assert set(item["source_ids"]) == {"first_t0", "second_t0"}
+    occurrences = item["payload"]["occurrences"]
+    assert [(o["session_id"], o["source_ids"], o["source_quote"],
+             o["source_span"]["start"]) for o in occurrences] == [
+        ("first", ["first_t0"], "first Ledger", 6),
+        ("second", ["second_t0"], "second Ledger", 7),
+    ]
+
+
+def test_same_name_hold_persistence_is_per_kind_and_candidates(rest_env, monkeypatch):
+    import tortoise.memory_consolidation as consolidation
+
+    _, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    candidates = [
+        sdk.create_entity("object", f"Target {x}", objectKind="core:plan")["node"]["id"]
+        for x in "AB"
+    ]
+    holds = [
+        {"name": "Ledger", "kind": kind, "reason": v2.HOLD_VETOED,
+         "candidates": [{"id": cid}]}
+        for cid, kind in zip(candidates, ("core:plan", "core:project"), strict=True)
+    ]
+    monkeypatch.setattr(v2, "resolve_entities", lambda *a, **kw: {"held": holds})
+    original = consolidation._upsert_clarify_item
+
+    def fail_one(*args, **kwargs):
+        if kwargs["entity_ids"] == [candidates[1]]:
+            raise RuntimeError("unavailable")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(consolidation, "_upsert_clarify_item", fail_one)
+    try:
+        out = _run_hold_extraction(
+            sdk, monkeypatch, mention="Ledger", kind="core:plan",
+            extra_entities=[{"name": "Ledger", "kind": "core:project"}],
+            search_entities=[{"id": candidates[0], "name": "Target A", "kind": "core:plan"}],
+            session_id="homonyms", turns=[{"role": "user", "content": "Ledger"}],
+        )
+        assert out["stats"]["held_persisted"] == 1
+        success, failure = out["held_persistence"]["items"]
+        assert "error" in failure
+        held = [r for r in out["held"] if r["kind"] == "entity"]
+        assert len(held) == 2
+        assert sum(r["persisted"] for r in held) == 1
+        by_kind = {r["mention_kind"]: r for r in held}
+        assert by_kind["core:plan"]["hold_item_id"] == success["id"]
+        assert by_kind["core:plan"]["candidate_ids"] == [candidates[0]]
+        assert by_kind["core:project"]["candidate_ids"] == [candidates[1]]
+        assert not by_kind["core:project"].get("hold_item_id")
+    finally:
+        sdk.close()
