@@ -3379,7 +3379,9 @@ def _cascade_children_step(
         params=parent_params,
     ).result_set
     for cid, clbls, cprops, op_id, mech, pred, direction, c_gid in op_rows:
-        if not cid or cid == parent_id or not _admit_edge(visibility, cid, parent_id, operator_id=op_id):
+        if not cid or cid == parent_id or not _admit_edge(
+            visibility, cid, parent_id, operator_id=op_id, require_operator_id=visibility is not None,
+        ):
             continue
         if is_operator_node(dict(cprops or {})):
             continue
@@ -3423,7 +3425,9 @@ def _cascade_children_step(
         params=parent_params,
     ).result_set
     for cid, clbls, cprops, op_id, mech, pred, direction, c_gid in op_out_rows:
-        if not cid or cid == parent_id or not _admit_edge(visibility, parent_id, cid, operator_id=op_id):
+        if not cid or cid == parent_id or not _admit_edge(
+            visibility, parent_id, cid, operator_id=op_id, require_operator_id=visibility is not None,
+        ):
             continue
         if is_operator_node(dict(cprops or {})):
             continue
@@ -3615,7 +3619,9 @@ def _fetch_parent_contexts(
                     continue
                 if pred not in structural_in and pred != "coherence":
                     continue
-                if not _admit_edge(visibility, nid, pid, operator_id=op_id):
+                if not _admit_edge(
+                    visibility, nid, pid, operator_id=op_id, require_operator_id=visibility is not None,
+                ):
                     continue
                 candidates.append((pid, plbls, pprops, p_gid))
             # 1b. Mirror step 1b upward: parent -[:INPUT {idx:0}]-> op -> nid (structural_out).
@@ -3646,7 +3652,9 @@ def _fetch_parent_contexts(
                     continue
                 if pred not in structural_out:
                     continue
-                if not _admit_edge(visibility, pid, nid, operator_id=op_id):
+                if not _admit_edge(
+                    visibility, pid, nid, operator_id=op_id, require_operator_id=visibility is not None,
+                ):
                     continue
                 candidates.append((pid, plbls, pprops, p_gid))
             # 2. Mirror step 2: direct/IMPL incoming child->parent (structural_in).
