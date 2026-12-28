@@ -239,6 +239,89 @@ def _event_node(proj: Any, event_id: str) -> dict[str, Any] | None:
     }
 
 
+_EVENT_NON_STORED = frozenset({
+    "type", "id", "eventId", "event", "embedding", "labels", "assignees",
+    "itemState", "textDigest", "aboutLinks", "sourceObjectId",
+    "targetObjectId", "_skos_inferred",
+})
+_OBJECT_KEY_ALIASES = {"object_kind": "objectKind"}
+_SUBJECT_KEY_ALIASES = {"subject_kind": "subjectKind"}
+
+
+def _node_props(proj: Any, label: str, key: str) -> dict[str, Any] | None:
+    if label == "Event":
+        rows = proj.g.query(
+            "MATCH (n:Event) WHERE n.id = $id OR n.eventId = $id "
+            "RETURN properties(n) LIMIT 1", params={"id": key}).result_set
+    elif label == "Object":
+        rows = proj.g.query(
+            "MATCH (n:Object {id:$id}) RETURN properties(n) LIMIT 1",
+            params={"id": key}).result_set
+    elif label == "Subject":
+        rows = proj.g.query(
+            "MATCH (n:Subject {id:$id}) RETURN properties(n) LIMIT 1",
+            params={"id": key}).result_set
+    else:
+        rows = []
+    if not rows or not isinstance(rows[0][0], Mapping):
+        return None
+    return dict(rows[0][0])
+
+
+def _record_changed(
+    proj: Any,
+    record: Mapping[str, Any],
+    label: str,
+    identity: str,
+) -> bool:
+    """True when re-folding ``record`` would change an existing live node.
+
+    A changed record must be JOURNALED (not merely re-folded with
+    ``journal=False``), or a replay/rebuild reverts the live graph to the
+    previous state. Unchanged records stay journal-quiet.
+    """
+    existing = _node_props(proj, label, identity)
+    if existing is None:
+        return False
+    if label == "Event":
+        expected = {
+            k: v for k, v in record.items()
+            if k not in _EVENT_NON_STORED
+        }
+    elif label == "Object":
+        expected = {
+            _OBJECT_KEY_ALIASES.get(k, k): v
+            for k, v in record.items()
+            if k not in ("type", "id")
+        }
+    elif label == "Subject":
+        expected = {
+            _SUBJECT_KEY_ALIASES.get(k, k): v
+            for k, v in record.items()
+            if k not in ("type", "id")
+        }
+    else:
+        return True
+    return any(existing.get(key) != value
+               for key, value in expected.items())
+
+
+def _source_exists(proj: Any, url: str) -> bool:
+    rows = proj.g.query(
+        "MATCH (s:Source) WHERE s.url = $url OR s.id = $url "
+        "RETURN count(s) AS n", params={"url": url}).result_set
+    return bool(rows and rows[0][0])
+
+
+def _source_id(proj: Any, url: str) -> str | None:
+    rows = proj.g.query(
+        "MATCH (s:Source) WHERE s.url = $url OR s.id = $url "
+        "RETURN s.id LIMIT 1", params={"url": url}).result_set
+    if rows and rows[0][0]:
+        return str(rows[0][0])
+    return None
+
+
 def _same_occurrence(
     existing: Mapping[str, Any],
     record: Mapping[str, Any],
@@ -292,12 +375,20 @@ def _resolve_event_record(
             "github.issue.open", "github.issue.closed"):
         existing_kind = str(existing.get("eventKind") or "")
         if existing_kind == event_kind:
-            # A creation record is frozen at first observation (#1792 P1-2).
-            return rec, True
-        # The cursor lost this issue's previous state (eviction/overflow), so
-        # the adapter emitted a creation record for a state that already
-        # differs from the frozen creation event. Convert it to the matching
-        # transition event instead of overwriting history.
+            base = eid[:-len("-created")]
+            transition_rows = proj.g.query(
+                "MATCH (e:Event) WHERE e.eventId STARTS WITH $prefix "
+                "AND e.eventId <> $created RETURN count(e) AS n",
+                params={"prefix": base + "-", "created": eid},
+            ).result_set
+            has_transitions = bool(transition_rows and transition_rows[0][0])
+            if not has_transitions:
+                # No later transition exists: this is the frozen creation
+                # record (#1792 P1-2), so a replay is a true no-op.
+                return rec, True
+        # The cursor lost this issue's previous state (eviction/overflow) and
+        # a later transition exists (or the kind differs). Convert the record
+        # to the matching transition instead of overwriting history.
         base = eid[:-len("-created")]
         suffix = ("-closed" if event_kind == "github.issue.closed"
                   else "-reopened")
@@ -374,6 +465,13 @@ def admit_connector_events(
         event_created_ids: list[str] = []
         coordinate = (event.world_coordinate or event.subject
                       or event.event_id or "").strip()
+        pre_source_urls: list[str] = []
+        for raw_record in event.records:
+            url = raw_record.get("sourceUrl")
+            if (isinstance(url, str) and url.strip()
+                    and url.strip() not in pre_source_urls
+                    and not _source_exists(proj, url.strip())):
+                pre_source_urls.append(url.strip())
         for raw_record in event.records:
             record, existed = _resolve_event_record(proj, raw_record, event)
             record = dict(record)
@@ -387,12 +485,13 @@ def admit_connector_events(
             if label == "Event":
                 event_was_created = event_was_created or not existed
                 event_was_existing = event_was_existing or existed
+            changed = _record_changed(proj, record, label, identity) if existed else True
             # A frozen creation record is never re-folded over an existing
-            # node (the #1792 P1-2 freeze); other existing nodes refresh with
-            # journal=False so replay never grows the journal.
+            # node (the #1792 P1-2 freeze); other existing nodes re-fold with
+            # journal=True only when their content actually changed.
             if not (label == "Event" and existed
                     and str(record.get("eventId") or "").endswith("-created")):
-                apply_and_journal(proj, record, journal=not existed)
+                apply_and_journal(proj, record, journal=(not existed) or changed)
             if existed:
                 records_deduped += 1
             else:
@@ -400,6 +499,12 @@ def admit_connector_events(
                 if identity:
                     created_ids.append(identity)
                     event_created_ids.append(identity)
+        for url in pre_source_urls:
+            sid = _source_id(proj, url)
+            if sid:
+                records_created += 1
+                created_ids.append(sid)
+                event_created_ids.append(sid)
         created_by_event.append((event_key, tuple(event_created_ids)))
         if event_was_created:
             created += 1
@@ -522,7 +627,10 @@ class EventFeedIngress:
                 "reason": "invalid_webhook_payload",
             }
         # Resolve the connector BEFORE verification so the adapter can use its
-        # per-connector secret/config (never only a process-wide secret).
+        # per-connector secret/config (never only a process-wide secret). A
+        # lookup failure fails CLOSED (503) — GitHub retries; falling back to a
+        # process-wide secret would verify a tenant's delivery with the wrong
+        # key.
         if connector is None:
             cp = getattr(self.worker, "cp", None)
             if cp is not None:
@@ -530,8 +638,25 @@ class EventFeedIngress:
                     from tortoise import supabase_control as sc
                     connector = sc.connector_by_id(
                         cp, org_id, connector_id)
-                except Exception:
-                    connector = None
+                except Exception as exc:
+                    _logger.warning(
+                        "connector webhook lookup failed type=%s",
+                        type(exc).__name__)
+                    return {
+                        "status_code": 503,
+                        "accepted": False,
+                        "enqueued": False,
+                        "duplicate": False,
+                        "reason": "connector_lookup_failed",
+                    }
+                if connector is None:
+                    return {
+                        "status_code": 404,
+                        "accepted": False,
+                        "enqueued": False,
+                        "duplicate": False,
+                        "reason": "connector_not_found",
+                    }
         try:
             verified = bool(verify(
                 headers=headers, body=raw_body, secret=secret,

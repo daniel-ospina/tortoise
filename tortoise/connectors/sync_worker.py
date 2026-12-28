@@ -1413,48 +1413,23 @@ class ConnectorSyncWorker:
                 coordinate=coordinate, logical_key=logical_key,
             )
 
-        kept: list[ConnectorEvent] = []
-        pre_withheld_ids: list[str] = []
-        for event in events:
-            if _gate(event):
-                kept.append(event)
-            else:
-                pre_withheld_ids.append(event.event_id or event.subject)
-        if not kept:
-            return EventAdmissionReport(
-                withheld=len(pre_withheld_ids),
-                withheld_event_ids=tuple(pre_withheld_ids),
-            )
-
+        events = tuple(events)
         report = admit_connector_events(
-            sdk, kept, coordinate_gate=_gate,
+            sdk, events, coordinate_gate=_gate,
             admission_scope=admission_scope,
         )
         # Post-write compensation for a tombstone landing mid-write: delete
         # ONLY nodes created for the blocked event(s), never peers or
         # pre-existing knowledge; fail closed when compensation is impossible.
-        blocked_now = [event for event in kept if not _gate(event)]
         reported_withheld = set(report.withheld_event_ids)
         post_ids = [
             (event.event_id or event.subject)
-            for event in blocked_now
-            if (event.event_id or event.subject) not in reported_withheld
+            for event in events
+            if not _gate(event)
+            and (event.event_id or event.subject) not in reported_withheld
         ]
-        withheld_total = len(pre_withheld_ids) + report.withheld + len(post_ids)
         if not post_ids:
-            return EventAdmissionReport(
-                submitted=report.submitted,
-                created=report.created,
-                deduped=report.deduped,
-                withheld=withheld_total,
-                records_created=report.records_created,
-                records_deduped=report.records_deduped,
-                created_record_ids=report.created_record_ids,
-                created_event_ids=report.created_event_ids,
-                withheld_event_ids=tuple(pre_withheld_ids)
-                + report.withheld_event_ids,
-                created_record_ids_by_event=report.created_record_ids_by_event,
-            )
+            return report
         created_by_event = dict(report.created_record_ids_by_event)
         ids_to_delete: list[str] = []
         for key in post_ids:
@@ -1471,23 +1446,23 @@ class ConnectorSyncWorker:
                     raise SyncRetryableError(
                         f"erasure_cleanup_delete_failed: "
                         f"{type(exc).__name__}") from exc
-        created_event_ids = set(report.created_event_ids) - set(post_ids)
+        post_set = set(post_ids)
+        created_event_ids = tuple(
+            key for key in report.created_event_ids if key not in post_set)
         remaining_ids = tuple(
             rid for rid in report.created_record_ids
             if rid not in set(ids_to_delete)
         )
         return EventAdmissionReport(
-            submitted=report.submitted,
+            submitted=max(0, report.submitted - len(post_ids)),
             created=len(created_event_ids),
             deduped=report.deduped,
-            withheld=withheld_total,
+            withheld=report.withheld + len(post_ids),
             records_created=max(0, report.records_created - len(ids_to_delete)),
             records_deduped=report.records_deduped,
             created_record_ids=remaining_ids,
-            created_event_ids=tuple(created_event_ids),
-            withheld_event_ids=(tuple(pre_withheld_ids)
-                                + report.withheld_event_ids
-                                + tuple(post_ids)),
+            created_event_ids=created_event_ids,
+            withheld_event_ids=report.withheld_event_ids + tuple(post_ids),
             created_record_ids_by_event=report.created_record_ids_by_event,
         )
 

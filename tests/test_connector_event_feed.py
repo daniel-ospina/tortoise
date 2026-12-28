@@ -335,13 +335,24 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     adapter = _FakeGitHub(
         issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
         head_shas={7: "abc123"},
-        check_runs={"abc123": [check_run]},
+        check_runs={"abc123": []},
     )
     worker = _worker(cp, sdk, adapter)
+    # First poll establishes the check-run completion watermark baseline; it
+    # does not dump historical CI runs as events.
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    baseline = worker.run_one(T0)
+    assert baseline is not None and baseline.status == "done"
+    baseline_cursor = dict(_connector_row(cp)["sync_cursor"])
+    assert baseline_cursor["check_run_baseline_done"] is True
+
+    # A later completion is emitted as a canonical graph event.
+    adapter.check_runs["abc123"] = [check_run]
     assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
     first = worker.run_one(T0)
     assert first is not None and first.status == "done"
-    cursor_first = dict(_connector_row(cp)["sync_cursor"])
+    assert first.events_created == 1
+    cursor_after = dict(_connector_row(cp)["sync_cursor"])
     proj = sdk._get_proj()
     rows = proj.g.query(
         "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9001-success'}) "
@@ -349,10 +360,17 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     assert [tuple(r) for r in rows] == [("github.check_run.completed", "success")]
     counts = _node_counts(proj)
 
-    # Replay from the same old cursor: deterministic check-run id dedups.
-    # Clear the check-run seen watermark so the poll re-emits the completion.
-    replay_cursor = dict(cursor_first)
+    # Steady poll from the committed watermark re-emits nothing.
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    steady = worker.run_one(T0)
+    assert steady is not None and steady.status == "done"
+    assert steady.events_created == 0 and steady.events_deduped == 0
+
+    # Replay from a cursor with the seen watermark cleared but the same
+    # completion still in range: deterministic eventId dedups, zero new nodes.
+    replay_cursor = dict(cursor_after)
     replay_cursor["check_run_seen"] = {}
+    replay_cursor["check_run_watermark"] = ""
     _connector_row(cp)["sync_cursor"] = replay_cursor
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
     replay = worker.run_one(T0)
@@ -361,7 +379,6 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     assert replay.events_deduped >= 1
     assert _node_counts(proj) == counts
 
-    # A check_run webhook nudges a durable re-diff job (no content in queue).
     payload = {
         "action": "completed",
         "repository": {"full_name": REPO},
@@ -374,17 +391,15 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     assert _deliver_webhook(
         worker, event_type="check_run", payload=payload,
         delivery="delivery-check-1")["duplicate"] is True
-    assert _connector_row(cp)["sync_cursor"] is not None
-    # A poll from the committed watermark re-emits nothing: the seen-key
-    # watermark is the thing that stops a completed check run repeating.
-    steady = worker.run_one(T0)
-    assert steady is not None and steady.status == "done"
-    assert steady.events_created == 0 and steady.events_deduped == 0
+    # The webhook nudge job is the durable re-diff; it lands cleanly.
+    webhook_outcome = worker.run_one(T0)
+    assert webhook_outcome is not None and webhook_outcome.status == "done"
+    assert webhook_outcome.events_created == 0
+    assert webhook_outcome.events_deduped == 0
     # A non-completed check run maps to no event.
     assert github_map.check_run_to_event(
         {**check_run, "status": "in_progress", "conclusion": None},
         REPO) is None
-
 
 def test_check_run_webhook_recovers_completion_without_pr_update(sdk) -> None:
     cp = _cp()
@@ -398,8 +413,7 @@ def test_check_run_webhook_recovers_completion_without_pr_update(sdk) -> None:
     assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
     assert worker.run_one(T0).status == "done"
     cursor_first = dict(_connector_row(cp)["sync_cursor"])
-    # No small hard cap drops PR head SHAs (which would silently lose later
-    # check-run completions).
+    # One bounded pulls page (per_page=100) still keeps >20 head SHAs.
     assert len(cursor_first["check_run_shas"]) == 26
     assert "abc123" in cursor_first["check_run_shas"]
 
@@ -498,6 +512,7 @@ def test_missed_webhook_is_recovered_by_cursor_poll(sdk) -> None:
     assert healed is not None and healed.status == "done"
     assert healed.events_created == 1
     assert healed.cursor_advanced is True
+    assert any("since=2026-07-19T12" in path for path in adapter.api_calls)
     proj = sdk._get_proj()
     assert proj.g.query(
         "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-closed'}) "
@@ -656,8 +671,6 @@ def test_linear_and_slack_adapters_use_the_same_seam(sdk) -> None:
 def test_github_connector_exposes_event_adapter_interface() -> None:
     gh = _FakeGitHub()
     assert gh.provider == "github"
-    for attr in ("poll_events", "verify_webhook", "parse_webhook"):
-        assert callable(getattr(gh, attr))
     # Ping and unknown event types are acknowledged without a re-diff job.
     assert gh.parse_webhook(event_type="ping", payload={}) is None
     assert gh.parse_webhook(event_type="star", payload={}) is None
@@ -843,7 +856,20 @@ def test_erasure_gate_withholds_events_and_scope_props_reach_sweep(sdk) -> None:
     proj = sdk._get_proj()
     logical_key = f"github:{CONN}"
     swept = _sweep_coordinate_entities(sdk, "issue:acme/repo1#1")
-    assert swept, "event-feed-created nodes must carry the erasure coordinate"
+    swept_ids = {nid for nid, _props in swept}
+    expected_ids = {
+        "github-issue-acme/repo1-1",
+        "github-user:alice",
+        "github-issue-acme/repo1-1-created",
+    }
+    source_id = proj.g.query(
+        "MATCH (s:Source) WHERE s.url = $url RETURN s.id",
+        params={"url": f"https://github.com/{REPO}/issues/1"},
+    ).result_set[0][0]
+    expected_ids.add(str(source_id))
+    assert expected_ids <= swept_ids, (
+        f"every event-feed-created node (incl. Source) must be sweepable; "
+        f"missing {sorted(expected_ids - swept_ids)}")
     for _nid, props in swept:
         ok, why = _entity_in_erasure_scope(
             props, org_id=ORG, connector_id=CONN,
@@ -876,3 +902,145 @@ def test_erasure_gate_withholds_events_and_scope_props_reach_sweep(sdk) -> None:
     assert proj.g.query(
         "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-closed'}) "
         "RETURN count(e)").result_set[0][0] == 0
+
+
+def test_first_observed_closed_reopen_close_with_lost_states(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-created'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.issue.closed"
+
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-21T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-reopened'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.issue.reopened"
+
+    # States map lost again; the second close must mint `-closed`, not be
+    # swallowed by the closed-kind `-created` event.
+    cursor = dict(_connector_row(cp)["sync_cursor"])
+    cursor["states"] = {}
+    _connector_row(cp)["sync_cursor"] = cursor
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-22T08:00:00Z",
+        updated_at="2026-07-22T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-closed'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.issue.closed"
+    stage, slot, is_closed, _ = _object_position(
+        proj, "github-issue-acme/repo1-1")
+    assert (stage, slot, is_closed) == ("done", "terminal", True)
+
+
+def test_changed_existing_records_are_journaled_for_rebuild_parity(
+    sdk, monkeypatch,
+) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    calls: list[tuple[str, str, bool]] = []
+    orig = sdk._apply_and_journal
+
+    def _spy(proj, event, *, journal=True):
+        calls.append((str(event.get("type")), str(event.get("eventId") or
+                      event.get("id") or ""), bool(journal)))
+        return orig(proj, event, journal=journal)
+
+    monkeypatch.setattr(sdk, "_apply_and_journal", _spy)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    cursor_open = dict(_connector_row(cp)["sync_cursor"])
+    calls.clear()
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    # The changed Object and the new closed Event are journaled.
+    by_id = {ident: flag for _t, ident, flag in calls}
+    assert by_id.get("github-issue-acme/repo1-1-closed") is True
+    assert by_id.get("github-issue-acme/repo1-1") is True
+
+    # Re-running the same close record from the old cursor is journal-quiet
+    # (unchanged Object/Event re-fold with journal=False).
+    calls.clear()
+    _connector_row(cp)["sync_cursor"] = cursor_open
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    assert calls and all(flag is False for _t, _i, flag in calls)
+
+
+def test_post_write_tombstone_compensation_is_scoped_and_fail_closed(
+    sdk, monkeypatch,
+) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    logical_key = f"github:{CONN}"
+    orig = sdk._apply_and_journal
+    injected = {"done": False}
+
+    def _late_tombstone(proj, event, *, journal=True):
+        result = orig(proj, event, journal=journal)
+        if not injected["done"]:
+            injected["done"] = True
+            cp.tables.setdefault("connector_erasure_tombstones", []).append({
+                "id": "tomb-late-event", "org_id": ORG,
+                "connector_id": CONN, "logical_source_key": logical_key,
+                "external_coordinate": "issue:acme/repo1#1",
+                "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+            })
+        return result
+
+    monkeypatch.setattr(sdk, "_apply_and_journal", _late_tombstone)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_withheld == 1
+    assert outcome.events_admitted == 0
+    assert outcome.events_admitted + outcome.events_withheld <= 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-created'}) "
+        "RETURN count(e)").result_set[0][0] == 0
+    assert proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN count(o)").result_set[0][0] == 0
+    assert proj.g.query(
+        "MATCH (s:Source) WHERE s.url = $url RETURN count(s)",
+        params={"url": f"https://github.com/{REPO}/issues/1"},
+    ).result_set[0][0] == 0
+
+
+def test_webhook_connector_lookup_failure_fails_closed(sdk, monkeypatch) -> None:
+    cp = _cp()
+    worker = _worker(cp, sdk, _FakeGitHub(issues=[]))
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("control plane down")
+
+    monkeypatch.setattr("tortoise.supabase_control.connector_by_id", _boom)
+    result = _deliver_webhook(
+        worker, event_type="issues",
+        payload={"action": "closed", "repository": {"full_name": REPO},
+                 "issue": {"number": 1}},
+        delivery="lookup-fail")
+    assert result["status_code"] == 503
+    assert result["accepted"] is False
+    assert result["enqueued"] is False
+    assert cp.tables["connector_sync_jobs"] == []

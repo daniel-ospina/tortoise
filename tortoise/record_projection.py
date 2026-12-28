@@ -8834,6 +8834,7 @@ def _point_property_relation_statements(
 _EVENT_CONNECTOR_SOURCE_KINDS: frozenset[str] = frozenset({
     "github_issue",
     "github_pr",
+    "github_check_run",
     "linear_card",
     "slack_message",
     "linear_cycle",

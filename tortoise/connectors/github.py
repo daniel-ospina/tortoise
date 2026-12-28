@@ -622,6 +622,12 @@ class GitHubConnector:
     ) -> bool:
         """Constant-time HMAC verification for the event-feed ingress."""
         sec = secret
+        # #324 precedence: explicit secret > env GITHUB_WEBHOOK_SECRET >
+        # per-connector config secret > adapter-configured secret.
+        if sec is None:
+            env_secret = os.environ.get("GITHUB_WEBHOOK_SECRET")
+            if env_secret is not None:
+                sec = env_secret
         if sec is None and connector is not None:
             cfg = connector.get("config")
             if isinstance(cfg, str):
@@ -751,7 +757,6 @@ class GitHubConnector:
         try:
             rows = self._gh_api_json(
                 f"repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100",
-                paginate=True,
                 credential=credential,
             )
         except Exception:
@@ -854,6 +859,8 @@ class GitHubConnector:
         states = dict(cur.get("states") or {})
         check_run_seen = dict(cur.get("check_run_seen") or {})
         watched_shas = [str(s) for s in (cur.get("check_run_shas") or []) if s]
+        check_run_watermark = str(cur.get("check_run_watermark") or "")
+        check_run_baseline_done = bool(cur.get("check_run_baseline_done"))
 
         def _touch(mapping: dict, key: str, value) -> None:
             mapping.pop(key, None)
@@ -953,6 +960,9 @@ class GitHubConnector:
             watched_shas = list(dict.fromkeys(head_by_pr.values()))
         else:
             watched_shas = list(dict.fromkeys(watched_shas))
+        # One bounded pulls page caps the per-poll SHAs at 100.
+        watched_shas = watched_shas[:100]
+        max_completed = check_run_watermark
         for sha in watched_shas:
             for check_run in self._fetch_check_runs(
                 repo, sha, credential=token,
@@ -962,10 +972,23 @@ class GitHubConnector:
                     continue
                 cr_id = str(check_run.get("id") or "")
                 conclusion = str(ev.get("conclusion") or "")
+                completed_at = str(
+                    ev.get("endedAt") or check_run.get("completed_at") or "")
                 seen_key = f"{cr_id}:{conclusion}"
+                if not check_run_baseline_done:
+                    # First poll establishes the completion watermark instead
+                    # of dumping the repo's entire historical CI log.
+                    _touch(check_run_seen, seen_key, conclusion)
+                    if completed_at > max_completed:
+                        max_completed = completed_at
+                    continue
+                if completed_at and max_completed and completed_at <= max_completed:
+                    continue
                 if seen_key in check_run_seen:
                     continue
                 _touch(check_run_seen, seen_key, conclusion)
+                if completed_at > max_completed:
+                    max_completed = completed_at
                 events.append(ConnectorEvent(
                     provider="github",
                     event_id=str(ev["eventId"]),
@@ -977,6 +1000,8 @@ class GitHubConnector:
                     world_coordinate=f"check_run:{repo}#{cr_id}",
                     signature=f"{conclusion}|{check_run.get('completed_at') or ''}",
                 ))
+        check_run_watermark = max_completed
+        check_run_baseline_done = True
 
         # Bound the maps as LRU (updating an existing key moves it to the end);
         # admission also repairs a missing state via the frozen creation event.
@@ -992,6 +1017,8 @@ class GitHubConnector:
             "states": states,
             "check_run_shas": watched_shas,
             "check_run_seen": check_run_seen,
+            "check_run_watermark": check_run_watermark,
+            "check_run_baseline_done": check_run_baseline_done,
         }
         return ConnectorEventBatch(
             events=tuple(events),
