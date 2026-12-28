@@ -2772,7 +2772,10 @@ def exact_relevance_passage(query: str, fields: Sequence[str]) -> str | None:
     pattern = re.compile(r"(?<!\w)" + re.escape(literal) + r"(?!\w)", re.IGNORECASE)
     for field in fields:
         flat = " ".join(field.split())
-        for match in pattern.finditer(flat):
+        pos = 0
+        while match := pattern.search(flat, pos):
+            # A rejected occurrence can overlap the next valid literal.
+            pos = match.start() + 1
             # Python's \w omits combining marks, which also continue a word.
             if match.start() and unicodedata.category(flat[match.start() - 1]).startswith("M"):
                 continue

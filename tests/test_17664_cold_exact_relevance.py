@@ -6,7 +6,7 @@ import pytest
 from tortoise import record_lexical, search_engine
 from tortoise import s2_decision_seam as seam
 from tortoise.embeddings import EmbeddingModel
-from tortoise.ep_visibility import VisibilityFrame, ep_visibility_scope
+from tortoise.ep_visibility import VisibilityFrame, bind_request_ep_visibility, ep_visibility_scope
 
 _QUERY = "ZirconAnchor"
 _LONG = "ordinary\n   background " * 50
@@ -24,7 +24,7 @@ def cold_search(sdk_factory, monkeypatch):
     sdk = sdk_factory()
     sdk._record_tenant = ("test_org", "test_graph")
 
-    def configure(vector_count, lexical):
+    def configure(vector_count, lexical, *, expected_answer=None):
         vectors = [(f"v{i}", 1.0 - i / 100) for i in range(vector_count)]
         records = {pid: {"content": f"Unrelated {pid}"} for pid, _ in vectors}
         records.update(lexical)
@@ -35,10 +35,18 @@ def cold_search(sdk_factory, monkeypatch):
             return {"vector": vectors, "fts": fts}
 
         def load(_kind, ids, **kwargs):
-            return {pid: {"pointKind": "statement", **records[pid]} for pid in ids}
+            rows = {}
+            for pid in ids:
+                point = {"pointKind": "statement", **records[pid]}
+                # Decode only the fields that production record lookup actually selects.
+                values = [point.get(key) for key in record_lexical._POINT_FIELDS]
+                rows[pid] = record_lexical._hit_properties("point", values)
+                if "_aliasText" in point:
+                    rows[pid]["_aliasText"] = point["_aliasText"]
+            return rows
 
         def score(payload, **kwargs):
-            answer = "Answer: " + payload["state"][0]["text"]
+            answer = expected_answer or "Answer: " + payload["state"][0]["text"]
             docs = [row["text"] for row in payload["state"][1:]]
             seen.extend(docs)
             return {"answers": {
@@ -161,3 +169,89 @@ def test_private_alias_cannot_displace_vector(cold_search, monkeypatch):
         hits = sdk._tortoise_fts_query(_QUERY, limit=1)
     assert seen == [f"Unrelated v{i}" for i in range(25)]
     assert hits == []
+
+
+@pytest.mark.parametrize(
+    ("prefix", "resident"), [("", False), (_LONG, False), ("", True)], ids=["short", "late", "resident"],
+)
+@pytest.mark.parametrize(
+    ("frame", "allowed"),
+    [
+        pytest.param(VisibilityFrame(allow_raw_sources=False), False, id="deny"),
+        pytest.param(VisibilityFrame(raw_source_allowed_spaces=frozenset({"other"})), False, id="other-space"),
+        pytest.param(VisibilityFrame(raw_source_allowed_spaces=frozenset({"here"})), True, id="same-space"),
+    ],
+)
+def test_retained_point_quote(cold_search, prefix, resident, frame, allowed):
+    content = prefix + "Answer: ZirconAnchor"
+    quote = "PRIVATE-SENTINEL"
+    target = {"content": content, "quote": quote, "space_id": "here"}
+    sdk, seen = cold_search(24 if resident else 25, {"target": target})
+    if resident:
+        sdk._get_proj().g.query(
+            "CREATE (:Point {id: 'target', pointKind: 'statement', content: $content, "
+            "quote: $quote, space_id: $space_id})", params=target,
+        )
+    with ep_visibility_scope(frame):
+        hits = sdk._tortoise_fts_query(_QUERY, limit=1)
+    assert len(seen) == 25 and "Answer: ZirconAnchor" in seen[-1]
+    assert all(quote not in doc for doc in seen)
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("target", content)]
+    if allowed:
+        assert hits[0].get("quote") == quote
+    else:
+        assert "quote" not in hits[0] and quote not in str(hits)
+
+
+@pytest.mark.parametrize("content", ["", "   "], ids=["empty", "whitespace"])
+def test_blank_resident_ignores_stale_record(cold_search, content):
+    sdk, seen = cold_search(1, {"target": {"content": "Old note", "quote": "Answer: ZirconAnchor"}})
+    sdk._get_proj().g.query(
+        "CREATE (:Point {id: 'target', pointKind: 'statement', content: $content})",
+        params={"content": content},
+    )
+    hits = sdk._tortoise_fts_query(_QUERY, limit=1)
+    assert seen == ["Unrelated v0"]
+    assert hits == []
+
+
+def test_dense_backfill_with_lexical_tail(cold_search, monkeypatch):
+    sdk, _ = cold_search(24, {"target": {"content": "Answer: ZirconAnchor"}, "tail": {"content": "Other"}})
+    monkeypatch.setattr(search_engine, "score_fts_only_dense_similarity",
+                        lambda graph, kind, ids, vec, **kw: {"target": 0.625})
+    hits = sdk._tortoise_fts_query(
+        _QUERY, limit=1, _score_fts_dense=True, _query_vec_cache={_QUERY: [1.0, 0.0]},
+    )
+    assert [hit["id"] for hit in hits] == ["target"]
+    assert hits[0]["scores"]["vector"] == 0.625
+
+
+@pytest.mark.parametrize("prefix", ["é", "e\u0301"], ids=["composed", "decomposed"])
+def test_overlapping_literal(cold_search, prefix):
+    passage = prefix + "go go go"
+    sdk, seen = cold_search(25, {"target": {"content": passage}}, expected_answer=passage)
+    hits = sdk._tortoise_fts_query("go go", limit=1)
+    assert seen == [f"Unrelated v{i}" for i in range(24)] + [passage]
+    assert [hit["id"] for hit in hits] == ["target"]
+    assert seam.exact_relevance_passage("go go", [passage]) == passage
+
+
+@pytest.mark.parametrize("space_id", ["other", None], ids=["different", "missing"])
+@pytest.mark.parametrize("resident", [False, True], ids=["cold", "resident"])
+def test_request_space_cannot_authorize_another_point(cold_search, space_id, resident):
+    quote = "Answer: ZirconAnchor PRIVATE-SENTINEL"
+    sdk, seen = cold_search(1, {
+        "retained": {"content": "Answer: ZirconAnchor", "quote": quote, "space_id": space_id},
+        "quote-only": {"content": "A note", "quote": quote, "space_id": space_id},
+    })
+    if resident:
+        sdk._get_proj().g.query(
+            "CREATE (:Point {id: 'retained', pointKind: 'statement', content: 'Answer: ZirconAnchor', "
+            "quote: $quote, space_id: $space_id})", params={"quote": quote, "space_id": space_id},
+        )
+    frame = VisibilityFrame(raw_source_allowed_spaces=frozenset({"here"}))
+    with bind_request_ep_visibility({"headers": {"x-tortoise-scope": "here"}}, pre_resolved=frame):
+        hits = sdk._tortoise_fts_query(_QUERY, limit=2)
+    assert seen == ["Unrelated v0", "Answer: ZirconAnchor", "A note"]
+    assert [hit["id"] for hit in hits] == ["retained"]
+    assert "quote" not in hits[0]

@@ -545,6 +545,9 @@ _POINT_FIELDS = {
     "sessionId": "t.props->'sessionId'",
     "session_id": "t.props->'session_id'",
     "quote": "t.quote",
+    # Search can span Spaces. Carry the item's own scope through both hit reads.
+    "space_id": "coalesce(nullif(t.props->>'scope_id', ''), nullif(t.props->>'space_id', ''), "
+                "nullif(t.props->>'scopeId', ''), nullif(t.props->>'spaceId', ''))",
     "source_turn_id": "t.source_turn_id",
     "span_start": "t.span_start",
     "span_end": "t.span_end",

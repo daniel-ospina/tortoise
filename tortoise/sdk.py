@@ -1639,6 +1639,16 @@ def _enqueue_rehydration(sdk, *, org_id: str, graph_id: str, label: str,
         _logger.debug("cache rehydrate enqueue failed", exc_info=True)
 
 
+def _visible_point_hit_props(props: dict) -> dict:
+    from .ep_visibility import strip_raw_source_fields
+
+    # A search can span Spaces. None would inherit the request's target Space
+    # and could authorize an unrelated hit whose own Space is unknown.
+    space = (props.get("scope_id") or props.get("space_id")
+             or props.get("scopeId") or props.get("spaceId") or "")
+    return strip_raw_source_fields(props, space_id=space)
+
+
 def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
                       hit_props: dict | None = None) -> dict:
     """The hits the GRAPH could not describe, read from the RECORD — the fault-in (#13103).
@@ -1721,6 +1731,7 @@ def _fault_in_missing(sdk, entity_type: str, missing_ids: list[str], *,
                           "eventId": props.get("eventId") or "", "sourcePath": props.get("sourcePath") or ""}
             return entry
 
+        props = _visible_point_hit_props(props)
         # Ranking interprets a bare string as a name.
         successor = props.get("superseded_by")
         return {"content": props.get("content") or "",
@@ -72476,11 +72487,10 @@ class TortoiseSDK:
 
             def _exact_point_passage(props: dict) -> str | None:
                 from .entity_visibility import filter_scoped_entity_payload
-                from .ep_visibility import strip_raw_source_fields
                 from .sparse import POINT_INDEX_TEXT_FIELDS, index_text
 
                 # Raw-source access can be restricted even when every ID is visible.
-                props = strip_raw_source_fields(props)
+                props = _visible_point_hit_props(props)
                 if _vis_ids is not None:
                     props = filter_scoped_entity_payload(props, visible_ids=_vis_ids, entity=True)
                 return exact_relevance_passage(
@@ -72526,14 +72536,14 @@ class TortoiseSDK:
                         _other_ids = {pid for leg, rows in raw_results.items()
                                       if leg not in ("fts", "vector") for pid, _ in rows}
                         _vector_only = _vec_ids - _fts_ids - _other_ids
-                        _lexical_only = _fts_ids - _vec_ids - _other_ids - resident
+                        _lexical_only_ids = _fts_ids - _vec_ids - _other_ids - resident
                         _replaceable = [pid for pid in _rel_ids if pid in _vector_only]
                         _slots = min(limit, len(_replaceable))
                         _extras = []
                         for pid in result_ids[_rel_pool_n:]:
                             if len(_extras) >= _slots:
                                 break
-                            if (pid in _lexical_only
+                            if (pid in _lexical_only_ids
                                     and pid in _hit_props and _exact_point_passage(_hit_props[pid])):
                                 _extras.append(pid)
                         if _extras:
@@ -72565,10 +72575,14 @@ class TortoiseSDK:
                             **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
                             **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}),
                         )
-                        _rel_cold = [
-                            pid for pid in _rel_ids
-                            if not (_rel_texts.get(pid) or "").strip()
-                        ]
+                        if entity_type == "point":
+                            # A blank resident Point still supersedes its older record.
+                            _rel_cold = [pid for pid in _rel_ids if pid not in _rel_texts and pid not in resident]
+                        else:
+                            _rel_cold = [
+                                pid for pid in _rel_ids
+                                if not (_rel_texts.get(pid) or "").strip()
+                            ]
                         if _rel_cold:
                             for _cpid in _rel_cold:
                                 _ctext = _cold_hit_text(_hit_props.get(_cpid))
@@ -73271,6 +73285,8 @@ class TortoiseSDK:
                 # re-captured and ``_FROZEN_CHUNKS`` updated under that
                 # module's own "documented, reviewed content change" clause —
                 # #3804 is that record.
+                from .ep_visibility import is_raw_source_allowed
+
                 _prov = search_provenance_enabled()
                 _prov_cols = ", n.extractedFrom, n.createdAt" if _prov else ""
                 # #8658: the verbatim provenance columns Slice A (#2683) and the
@@ -73301,7 +73317,8 @@ class TortoiseSDK:
                             "coalesce(n.has_answer, false), n.sessionId, "
                             "n.session_id, sess.id" + _prov_cols
                             + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
-                            + _lifecycle_cols + f", {_POINT_IDENTITY}, labels(n)"),
+                            + _lifecycle_cols + ", coalesce(n.scope_id, n.space_id, n.scopeId, n.spaceId)"
+                            + f", {_POINT_IDENTITY}, labels(n)"),
                         params={"ids": ids,
                                 "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS)},
                     ).result_set
@@ -73417,7 +73434,8 @@ class TortoiseSDK:
                     # / packages exactly as it did before. ``span_start == 0``
                     # is a real address — presence, never truthiness.
                     _quote = (row[_prov_q] or "") if len(row) > _prov_q else ""
-                    if _quote:
+                    # The Space immediately precedes the physical Point identity.
+                    if _quote and is_raw_source_allowed(row[-2] or ""):
                         entity_data[pid]["quote"] = _quote
                     _turn = (row[_prov_q + 1]
                              if len(row) > _prov_q + 1 else None)
