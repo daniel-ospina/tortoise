@@ -1371,10 +1371,10 @@ def _row_holds_name(name_row, canonical_row, aliases_row, *,
         return True
     if any(_eq(a, s) for a in aliases for s in alias_spellings):
         return True
-    if canonical_row and not _is_stale_canonical_name(name_row, canonical_row):
-        if any(_eq(canonical_row, s) for s in spellings):
-            return True
-    return False
+    return bool(
+        canonical_row
+        and not _is_stale_canonical_name(name_row, canonical_row)
+        and any(_eq(canonical_row, s) for s in spellings))
 
 
 def _name_holder_ids(g, label: str, name: str, *,
