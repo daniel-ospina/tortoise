@@ -435,9 +435,13 @@ _THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 #: Multi-letter dotted abbreviations (``e.g.``, ``i.e.``, ``U.S.``) contribute no
 #: tokens: with one-character tokens retained (#15656), their stray letters would
 #: otherwise enter the raw sequence and read as words between a subject and its
-#: cue. A single-character value followed by a sentence period (``Option A.``) is
-#: NOT an initialism and stays a token.
-_DOTTED_INITIALISM_RE = re.compile(r"\b(?:[A-Za-z]\.){2,}")
+#: cue. An initialism the sentence splitter left without its final period
+#: (``U.S``) and an initialism possessive (``U.S.'s``) are folded in too, so
+#: neither leaks a stray letter. A single-character value followed by a sentence
+#: period (``Option A.``) is NOT an initialism and stays a token.
+_DOTTED_INITIALISM_RE = re.compile(
+    r"\b(?:[A-Za-z]\.){2,}(?:['\u2019]s)?"
+    r"|\b(?:[A-Za-z]\.)+[A-Za-z]\b")
 
 
 def _normalise_token_text(text: str) -> str:
@@ -2807,16 +2811,28 @@ def _choice_passage(
 _SENT_PROTECT_RE = re.compile(
     r"(?<=\d)\.(?=\d)"
     r"|\b(?:Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)\."
-    r"|\b(?:[A-Za-z]\.){2,}"
+    r"|(?P<initialism>\b(?:[A-Za-z]\.){2,})"
     r"|\b[ei]\.g\."
     r"|\b[ei]\.e\.",
     re.IGNORECASE,
 )
 _SENT_SPLIT_RE = re.compile(r"([.!?;]+|\n+)")
+#: An initialism's trailing period is a sentence boundary when it is followed by
+#: the end of the text, a line break, or an uppercase sentence opener (an optional
+#: closing quote/bracket may sit between). Otherwise it is inside the sentence.
+_INITIALISM_SENTENCE_FINAL_RE = re.compile(
+    r"[ \t]*(?:$|\n|[\"'\u201d\u2019)\]]*[ \t]*(?:$|\n|[A-Z]))"
+)
 
 
 def _replace_protected_dot(match: re.Match[str]) -> str:
-    return match.group(0).replace(".", "\u2024")
+    text = match.group(0)
+    if match.group("initialism") and _INITIALISM_SENTENCE_FINAL_RE.match(
+            match.string[match.end():]):
+        # Keep the trailing period unprotected so the sentence split happens;
+        # protect only the internal dots of the initialism.
+        return text[:-1].replace(".", "\u2024") + "."
+    return text.replace(".", "\u2024")
 
 
 def _split_sentences(text: object) -> list[tuple[str, str]]:
@@ -2867,10 +2883,10 @@ def _item_blocks_cooccurrence_containment(
         item_tset = None
         has_retraction = None
         has_bare = None
-    # Non-ASCII or 1-char names have no token view, so no positive containment
-    # can be confirmed for them: fail closed when the part is implicated, when
-    # a container-side item carries a retraction or contest word, or on an
-    # untagged bare retraction/anaphor (#14910).
+    # Non-ASCII or tokenless names have no token view, so no positive
+    # containment can be confirmed for them: fail closed when the part is
+    # implicated, when a container-side item carries a retraction or contest
+    # word, or on an untagged bare retraction/anaphor (#14910).
     if not part_tokens or not container_tokens:
         part_in_text = (
             _contains_anchor_norm(_preparsed.norm_turn, part_name)
@@ -5024,10 +5040,9 @@ def _possessive_as_part_head(tokens: list[str] | tuple[str, ...],
     """
     if k < 0 or k >= len(tokens) or tokens[k] != "as":
         return False
-    # `_raw_token_seq` (`_tokenise`) keeps 2+ character tokens: `as a feature`
-    # arrives as `["as", "feature"]` (the single-char `a` is dropped by
-    # `_TOKEN_RE`), while `as an/the feature` keeps its determiner. Accept both
-    # the bare part-head and the determiner form.
+    # `as a feature` arrives as `["as", "a", "feature"]`, `as feature` as
+    # `["as", "feature"]`, and `as an/the feature` keeps its determiner.
+    # Accept both the bare part-head and the determiner form.
     if k + 1 < len(tokens) and tokens[k + 1] in _POSSESSIVE_PART_HEADS:
         return True
     return (k + 2 < len(tokens)
