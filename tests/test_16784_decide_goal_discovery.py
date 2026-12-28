@@ -909,7 +909,14 @@ def test_primary_match_credits_shared_indicator_before_limit(sdk_factory):
 
 
 @pytest.mark.parametrize("predicate", ["hasPart", "addresses"])
-def test_hierarchy_requires_operator_id_in_both_directions(sdk_factory, monkeypatch, predicate):
+@pytest.mark.parametrize(
+    "operator_id, without_policy, with_policy",
+    [("valid-id", True, True), (None, True, False), ("", False, False), (0, False, False)],
+    ids=["valid", "missing", "empty", "zero"],
+)
+def test_hierarchy_operator_id_admission_in_both_directions(
+    sdk_factory, predicate, operator_id, without_policy, with_policy,
+):
     from tortoise.decide_wiring import discover_goal_criteria
 
     class Visible:
@@ -926,20 +933,19 @@ def test_hierarchy_requires_operator_id_in_both_directions(sdk_factory, monkeypa
             op = sdk._create_operator("coherence", parent, [child], label=predicate, direction="<-")
         else:
             op = sdk._create_operator("IMPL", child, [parent], label=predicate, direction="->")
-        missing = _mask_operator_ids(sdk, monkeypatch)
+        # The SDK always mints a valid ID. Persist the legacy shapes it cannot write.
+        rows = sdk._get_proj().g.query(
+            "MATCH (op:Point {id: $original}) SET op.id = $replacement RETURN op.id",
+            params={"original": op["id"], "replacement": operator_id},
+        ).result_set
+        assert rows == [[operator_id]]
 
-        def hierarchy():
-            result = discover_goal_criteria(sdk, "Reliability", visibility=Visible())
+        for visibility, admitted in ((None, without_policy), (Visible(), with_policy)):
+            result = discover_goal_criteria(sdk, "Reliability", visibility=visibility)
             candidates = {c["id"]: c for c in result["candidates"]}
-            return (
-                [n["id"] for n in candidates[parent]["cascade_descendants"]],
-                [n["id"] for n in candidates[child]["cascade_ancestry"]],
-            )
-
-        assert hierarchy() == ([child], [parent])
-        missing.add(op["id"])
-        descendants, ancestors = hierarchy()
-        assert descendants == []
-        assert ancestors == []
+            descendants = [n["id"] for n in candidates[parent]["cascade_descendants"]]
+            ancestors = [n["id"] for n in candidates[child]["cascade_ancestry"]]
+            assert descendants == ([child] if admitted else [])
+            assert ancestors == ([parent] if admitted else [])
     finally:
         sdk.close()

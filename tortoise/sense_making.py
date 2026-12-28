@@ -3379,7 +3379,7 @@ def _cascade_children_step(
     ).result_set
     for cid, clbls, cprops, op_id, mech, pred, direction, c_gid in op_rows:
         if not cid or cid == parent_id or not _admit_edge(
-            visibility, cid, parent_id, operator_id=op_id, require_operator_id=True,
+            visibility, cid, parent_id, operator_id=op_id, require_operator_id=visibility is not None,
         ):
             continue
         if is_operator_node(dict(cprops or {})):
@@ -3425,7 +3425,7 @@ def _cascade_children_step(
     ).result_set
     for cid, clbls, cprops, op_id, mech, pred, direction, c_gid in op_out_rows:
         if not cid or cid == parent_id or not _admit_edge(
-            visibility, parent_id, cid, operator_id=op_id, require_operator_id=True,
+            visibility, parent_id, cid, operator_id=op_id, require_operator_id=visibility is not None,
         ):
             continue
         if is_operator_node(dict(cprops or {})):
@@ -3619,7 +3619,7 @@ def _fetch_parent_contexts(
                 if pred not in structural_in and pred != "coherence":
                     continue
                 if not _admit_edge(
-                    visibility, nid, pid, operator_id=op_id, require_operator_id=True,
+                    visibility, nid, pid, operator_id=op_id, require_operator_id=visibility is not None,
                 ):
                     continue
                 candidates.append((pid, plbls, pprops, p_gid))
@@ -3652,7 +3652,7 @@ def _fetch_parent_contexts(
                 if pred not in structural_out:
                     continue
                 if not _admit_edge(
-                    visibility, pid, nid, operator_id=op_id, require_operator_id=True,
+                    visibility, pid, nid, operator_id=op_id, require_operator_id=visibility is not None,
                 ):
                     continue
                 candidates.append((pid, plbls, pprops, p_gid))
