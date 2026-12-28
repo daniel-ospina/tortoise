@@ -18,13 +18,15 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import types
 from pathlib import Path
 
 import pytest
 
-os.environ.setdefault("TORTOISE_EP_REQUIRE_CALIBRATION", "0")
+
+@pytest.fixture(autouse=True)
+def _allow_uncalibrated(monkeypatch):
+    monkeypatch.setenv("TORTOISE_EP_REQUIRE_CALIBRATION", "0")
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _FIXTURE = _REPO_ROOT / "evals" / "decision-seam" / "goal_criteria_cases.json"

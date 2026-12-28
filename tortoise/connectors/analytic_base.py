@@ -31,7 +31,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from tortoise import supabase_control as sc
@@ -3467,6 +3467,123 @@ def _token_boundary_patterns(tokens: set[str]) -> list[re.Pattern[str]]:
     ]
 
 
+def _key_scrub_patterns(tokens: set[str]) -> list[re.Pattern[str]]:
+    """Hyphen-separated delivery keys treat '-' as a token boundary."""
+    ordered = sorted((t for t in tokens if t), key=len, reverse=True)
+    return [
+        re.compile(rf"(?<![A-Za-z0-9_]){re.escape(tok)}(?![A-Za-z0-9_])")
+        for tok in ordered
+    ]
+
+
+def _key_scrub(value: str, tokens: set[str]) -> str:
+    out = value
+    for pat in _key_scrub_patterns(tokens):
+        out = pat.sub(ERASED_MARKER, out)
+    return out
+
+
+def _erasure_numeric_tokens(tokens: set[str]) -> list[Decimal]:
+    numeric_re = re.compile(
+        r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$")
+    found: list[Decimal] = []
+    for tok in tokens:
+        if len(tok) > 200 or not numeric_re.fullmatch(tok):
+            continue
+        try:
+            value = Decimal(tok)
+        except (InvalidOperation, ValueError):
+            continue
+        if value.is_finite():
+            found.append(value)
+    return found
+
+
+def _erasure_numeric_value(node: Any) -> Decimal | None:
+    if isinstance(node, bool):
+        return None
+    if isinstance(node, (int, float, Decimal)):
+        try:
+            value = Decimal(str(node))
+        except (InvalidOperation, ValueError):
+            return None
+        return value if value.is_finite() else None
+    if isinstance(node, str) and len(node) <= 200:
+        numeric_re = re.compile(
+            r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$")
+        if numeric_re.fullmatch(node):
+            try:
+                value = Decimal(node)
+            except (InvalidOperation, ValueError):
+                return None
+            return value if value.is_finite() else None
+    return None
+
+
+def _scrub_erasure(value: Any, tokens: set[str]) -> Any:
+    """Permissive erasure scrub: hyphen-adjacent tokens are erased too."""
+    patterns = _key_scrub_patterns(tokens)
+    numeric_tokens = _erasure_numeric_tokens(tokens)
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, str):
+            out = node
+            for pat in patterns:
+                if pat.search(out):
+                    out = pat.sub(ERASED_MARKER, out)
+            if out == node:
+                numeric = _erasure_numeric_value(node)
+                if numeric is not None and any(
+                        numeric == tok for tok in numeric_tokens):
+                    return ERASED_MARKER
+            return out
+        if isinstance(node, (int, float, Decimal)) and not isinstance(node, bool):
+            numeric = _erasure_numeric_value(node)
+            if numeric is not None and any(
+                    numeric == tok for tok in numeric_tokens):
+                return ERASED_MARKER
+            return node
+        if isinstance(node, Mapping):
+            return {
+                (_walk(k) if isinstance(k, str) else k): _walk(v)
+                for k, v in node.items()
+            }
+        if isinstance(node, list):
+            return [_walk(v) for v in node]
+        if isinstance(node, tuple):
+            return tuple(_walk(v) for v in node)
+        return node
+
+    return _walk(value)
+
+
+def _contains_any_erasure(value: Any, tokens: set[str]) -> bool:
+    patterns = _key_scrub_patterns(tokens)
+    numeric_tokens = _erasure_numeric_tokens(tokens)
+
+    def _walk(node: Any) -> bool:
+        if isinstance(node, str):
+            if any(pat.search(node) is not None for pat in patterns):
+                return True
+            numeric = _erasure_numeric_value(node)
+            return numeric is not None and any(
+                numeric == tok for tok in numeric_tokens)
+        if isinstance(node, (int, float, Decimal)) and not isinstance(node, bool):
+            numeric = _erasure_numeric_value(node)
+            return numeric is not None and any(
+                numeric == tok for tok in numeric_tokens)
+        if isinstance(node, Mapping):
+            return any(
+                (isinstance(k, str) and _walk(k)) or _walk(v)
+                for k, v in node.items()
+            )
+        if isinstance(node, (list, tuple)):
+            return any(_walk(v) for v in node)
+        return False
+
+    return _walk(value)
+
+
 def _scrub(value: Any, tokens: set[str]) -> Any:
     """Recursively replace identifier-bounded token occurrences with :data:`ERASED_MARKER`."""
     patterns = _token_boundary_patterns(tokens)
@@ -3528,7 +3645,6 @@ def _lookup_entity_scope_props(sdk: Any, entity_id: str) -> dict[str, Any] | Non
 
 
 def _sweep_coordinate_entities(sdk: Any, external_coordinate: str) -> list[tuple[str, dict[str, Any]]]:
-    """Static-literal sweep across all five canonical labels for ``externalCoordinate``."""
     rows = sdk._get_proj().g.ro_query(
         "MATCH (n:Point) WHERE n.externalCoordinate = $coord RETURN n.id, properties(n) "
         "UNION ALL MATCH (n:Subject) WHERE n.externalCoordinate = $coord RETURN n.id, properties(n) "
@@ -3754,13 +3870,13 @@ def erase_customer_pii(
             cp, org_id=org_id, connector_id=connector_id
         ):
             snapshot = run.get("watermark_cursor_snapshot")
-            if not isinstance(snapshot, Mapping) or not _contains_any(snapshot, tokens):
+            if not isinstance(snapshot, Mapping) or not _contains_any_erasure(snapshot, tokens):
                 continue
             ok = sc.snapshot_run_update(
                 cp,
                 str(run["run_id"]),
                 org_id=org_id,
-                watermark_cursor_snapshot=_scrub(dict(snapshot), tokens),
+                watermark_cursor_snapshot=_scrub_erasure(dict(snapshot), tokens),
             )
             if not ok:
                 raise RuntimeError(
@@ -3802,17 +3918,26 @@ def erase_customer_pii(
 
     # ── surface 4: connector sync_cursor and last_error buffers (CAS retry) ─
     if connector_id:
+        scrub_receipt = sc.scrub_connector_sync_erasure(
+            cp, org_id=org_id, connector_id=connector_id,
+            tokens=sorted(t for t in tokens if t))
+        report.cursor_scrubbed = (
+            report.cursor_scrubbed
+            or bool(scrub_receipt.get("cursor_scrubbed")))
+        report.error_scrubbed = (
+            report.error_scrubbed
+            or bool(scrub_receipt.get("error_scrubbed")))
         for _attempt in range(3):
             latest_conn = sc.connector_by_id(cp, org_id, connector_id)
             if latest_conn is None:
                 break
             patch_kwargs: dict[str, Any] = {}
             cursor = latest_conn.get("sync_cursor")
-            if isinstance(cursor, Mapping) and _contains_any(cursor, tokens):
-                patch_kwargs["sync_cursor"] = _scrub(dict(cursor), tokens)
+            if isinstance(cursor, Mapping) and _contains_any_erasure(cursor, tokens):
+                patch_kwargs["sync_cursor"] = _scrub_erasure(dict(cursor), tokens)
             last_err = latest_conn.get("last_error")
-            if isinstance(last_err, str) and _contains_any(last_err, tokens):
-                patch_kwargs["last_error"] = _scrub(last_err, tokens)
+            if isinstance(last_err, str) and _contains_any_erasure(last_err, tokens):
+                patch_kwargs["last_error"] = _scrub_erasure(last_err, tokens)
             if not patch_kwargs:
                 break
             if latest_conn.get("config_generation") is not None:
@@ -3824,12 +3949,21 @@ def erase_customer_pii(
         else:
             raise RuntimeError(
                 f"failed to scrub connector {connector_id!r} buffers after CAS retries")
+        sc.connector_sync_jobs_scrub(
+            cp, org_id=org_id,
+            scrub=lambda value: _scrub_erasure(value, tokens),
+            key_scrub=lambda value: _scrub_erasure(value, tokens),
+            connector_id=connector_id)
+        sc.connector_sync_idempotency_keys_scrub(
+            cp, org_id=org_id,
+            scrub=lambda value: _scrub_erasure(value, tokens),
+            connector_id=connector_id)
 
     # ── surface 5: dead-letter buffer + vector index ──────────────────────
     if dead_letter_buffer is not None:
         kept = [
             entry for entry in dead_letter_buffer
-            if not _contains_any(entry, tokens)
+            if not _contains_any_erasure(entry, tokens)
         ]
         report.dead_letter_scrubbed = len(dead_letter_buffer) - len(kept)
         dead_letter_buffer[:] = kept
