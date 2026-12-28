@@ -153,7 +153,6 @@ from tortoise.decide_wiring import (  # noqa: E402
     damped_factor_ids,
     participation_roles,
     prepare_goal_criteria_discovery,
-    resolve_declared_option_ids,
     resolve_or_create_operator,
     select_damp_targets,
     select_decision_option,
@@ -269,10 +268,7 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         for spec in {**(criteria or {}), **(findings or {})}.values()
         if isinstance(spec, dict) and spec.get("id")}
     allowed_selection_tokens = (
-        set((options or {}).keys()) | set(declared_option_id_by_key.values())
-        # #16784 — a text option whose name resolves to an existing entity
-        # names that entity's id; selecting it by that id selects the option.
-        | resolve_declared_option_ids(sdk, options))
+        set((options or {}).keys()) | set(declared_option_id_by_key.values()))
 
     def _selection_tokens(raw) -> list[str]:
         """Parse and validate `selected`/legacy `outcome` BEFORE any write."""
@@ -384,7 +380,7 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # CLAIM, so it is a `statement` Point. Nothing here mints an `option`,
     # `criterion` or `evidence` kind (`#14910`: those are roles, not kinds).
     all_points, option_ids, option_status = create_decision_nodes(
-        sdk, options, criteria, findings, report=print)
+        sdk, options, criteria, findings, report=print, discovery=discovery)
 
     def _resolve(name: str) -> str:
         """Resolve a key or point ID to a graph point ID."""

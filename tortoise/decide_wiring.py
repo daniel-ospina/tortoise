@@ -110,7 +110,8 @@ DEFAULT_CLAIM_CREDIBILITY = "medium"
 
 def create_decision_nodes(sdk, options: dict, criteria: dict,
                           findings: dict, *,
-                          report=None
+                          report=None,
+                          discovery: dict | None = None,
                           ) -> tuple[dict[str, str], dict[str, str],
                                      dict[str, str]]:
     """Create the decision's nodes; return ``(id_by_key, option_ids, statuses)``.
@@ -123,6 +124,10 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
     means the read failed, i.e. UNKNOWN, not "not a draft") — because an object
     write never rewrites `status` on a re-run. A caller that has to explain an
     empty ranking can then name the real cause instead of guessing one.
+
+    ``discovery`` (a `prepare_goal_criteria_discovery` result) attaches its
+    candidates as criteria AFTER the options are resolved, so an entity that
+    IS an option is never also attached as a criterion (#16784).
 
     ``report`` is an optional ``callable(str)`` for the caller's own progress
     line — the two doors print differently and that is not this module's
@@ -191,6 +196,10 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
                 say(f"  ✓ {pid} → {node['id']} ({kind}, {stored})")
         except Exception as e:  # one bad option must not lose the others
             say(f"  ⚠ {pid}: {e}")
+
+    if discovery:
+        criteria = attach_discovered_criteria(
+            criteria, discovery, set(option_ids.values()), report=say)
 
     for pid, spec in {**(criteria or {}), **(findings or {})}.items():
         # D4 Option A (#16673): an EXISTING entity named by id serves directly
@@ -2182,55 +2191,6 @@ def discover_goal_criteria(
     }, include_org_criteria=True)
 
 
-class _ReadOnlyGraph:
-    """Route the identity resolver's reads through `ro_query` (#15147)."""
-
-    def __init__(self, graph: object) -> None:
-        self._graph = graph
-
-    def query(self, cypher: str, params=None, timeout=None):
-        return self._graph.ro_query(cypher, params=params, timeout=timeout)
-
-    def ro_query(self, cypher: str, params=None, timeout=None):
-        return self._graph.ro_query(cypher, params=params, timeout=timeout)
-
-
-def resolve_declared_option_ids(sdk, options: object) -> set[str]:
-    """Read-only: every option id a decision's declaration already names.
-
-    Explicit `id`s plus the single live `:Object` holder a text option's name
-    resolves to (`create_entity`'s own resolution), so an entity that IS an
-    option is neither attached as a criterion nor invisible to `selected`.
-    """
-    from .entity_identity import resolve_entity_id_same_entity
-
-    ids: set[str] = set()
-    try:
-        resolver = _ReadOnlyGraph(sdk._get_proj().g)
-    except Exception:
-        resolver = None
-    for spec in (options or {}).values():
-        if isinstance(spec, dict) and spec.get("id"):
-            ids.add(str(spec["id"]))
-            continue
-        if resolver is None:
-            continue
-        text = (str(spec.get("text") or spec.get("name") or "")
-                if isinstance(spec, dict) else str(spec or ""))
-        if not text.strip():
-            continue
-        try:
-            resolved = resolve_entity_id_same_entity(
-                resolver, "Object", text, record_misses=False,
-            )
-        except Exception:
-            # An ambiguous name is create_decision_nodes' own refusal to raise.
-            continue
-        if resolved:
-            ids.add(str(resolved))
-    return ids
-
-
 def prepare_goal_criteria_discovery(
     sdk,
     decision_data: dict,
@@ -2238,7 +2198,12 @@ def prepare_goal_criteria_discovery(
     *,
     report=None,
 ) -> tuple[dict, dict]:
-    """Register existing entities for edge resolution without asserting fit."""
+    """Run Graph-First criteria discovery and report it; attach nothing yet.
+
+    Discovered criteria are attached by :func:`attach_discovered_criteria`
+    after the options are resolved, because only then is an option's entity id
+    known (a text option resolves onto the existing entity holding its name).
+    """
     say = report or (lambda _line: None)
     data = decision_data or {}
     title = str(
@@ -2252,43 +2217,58 @@ def prepare_goal_criteria_discovery(
     for warning in discovery.get("warnings") or []:
         say(f"  ⚠ org criteria: {warning}")
     out_criteria = dict(criteria or {})
-    declared_option_ids = resolve_declared_option_ids(sdk, data.get("options"))
     if discovery.get("opted_out"):
         say(f"  ⚖ org criteria: {discovery.get('disclosure')}")
     elif discovery.get("failed"):
         say(f"  ⚠ org criteria discovery failed: {discovery.get('reason')}")
     elif discovery.get("candidates"):
-        existing_criterion_ids = {
-            str(spec.get("id"))
-            for spec in out_criteria.values()
-            if isinstance(spec, dict) and spec.get("id")
-        }
         for conflict in discovery["trade_offs"]:
             say(f"  ⚠ unresolved trade-off {conflict['from_id']} "
                 f"--{conflict['relation']}--> {conflict['to_id']}")
         for overlap in discovery["overlaps"]:
             say(f"  ⚠ unresolved overlap ({overlap['basis']} {overlap['source']}) "
                 f"among {', '.join(overlap['criteria'])}")
-        for cand in discovery["candidates"]:
-            gid = str(cand["id"])
-            if gid in declared_option_ids:
-                say(f"  • org criterion {gid} is already an option in this "
-                    "decision — not attached as a criterion")
-                continue
-            paths = ", ".join(" → ".join(hit["path"]) for hit in cand["match_evidence"])
-            say(f"  • unresolved org criterion {gid} ({cand.get('title') or gid}) — "
-                f"{cand['rationale']} via {paths}")
-            if gid not in existing_criterion_ids:
-                key = f"goal:{gid}"
-                while key in out_criteria:
-                    key += "_"
-                out_criteria[key] = {"id": gid}
-                existing_criterion_ids.add(gid)
     elif discovery.get("abstained"):
         say("  • org criteria: "
             + (discovery.get("reason")
                or "no active organizational criterion matched (abstained)"))
     return out_criteria, discovery
+
+
+def attach_discovered_criteria(
+    criteria: dict | None,
+    discovery: dict,
+    option_ids: object = (),
+    *,
+    report=None,
+) -> dict:
+    """Attach discovered candidates as existing-entity criteria, never as options."""
+    say = report or (lambda _line: None)
+    out = dict(criteria or {})
+    if not discovery or not discovery.get("candidates"):
+        return out
+    declared_options = {str(oid) for oid in (option_ids or ()) if oid}
+    existing_criterion_ids = {
+        str(spec.get("id"))
+        for spec in out.values()
+        if isinstance(spec, dict) and spec.get("id")
+    }
+    for cand in discovery["candidates"]:
+        gid = str(cand["id"])
+        if gid in declared_options:
+            say(f"  • org criterion {gid} is already an option in this "
+                "decision — not attached as a criterion")
+            continue
+        paths = ", ".join(" → ".join(hit["path"]) for hit in cand["match_evidence"])
+        say(f"  • unresolved org criterion {gid} ({cand.get('title') or gid}) — "
+            f"{cand['rationale']} via {paths}")
+        if gid not in existing_criterion_ids:
+            key = f"goal:{gid}"
+            while key in out:
+                key += "_"
+            out[key] = {"id": gid}
+            existing_criterion_ids.add(gid)
+    return out
 
 
 def wire_goal_criteria(

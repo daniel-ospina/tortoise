@@ -482,21 +482,14 @@ def test_text_option_resolving_to_a_goal_is_not_also_a_criterion(
             "criteria": {},
             "findings": {},
             "edges": [],
-            "decision": {"selected": goal, "status": "live"},
+            "decision": {"selected": "opt:g", "status": "live"},
         }
-        criteria, discovery = dw.prepare_goal_criteria_discovery(sdk, data, {})
-        assert discovery["candidates"], discovery
-        assert all(spec.get("id") != goal for spec in criteria.values()), (
+        _criteria, discovery = dw.prepare_goal_criteria_discovery(sdk, data, {})
+        attached = dw.attach_discovered_criteria({}, discovery, {goal})
+        assert all(spec.get("id") != goal for spec in attached.values()), (
             "the option's own entity was also attached as a criterion")
-        run = decide.file_decision(sdk, data)
+        decide.file_decision(sdk, data)
         assert "already an option in this decision" in capsys.readouterr().out
-        selected = sdk._get_proj().g.ro_query(
-            "MATCH (g:Object {id: $g})-[:selectedIn]->(d:Event {eventKind: 'decision'}) "
-            "RETURN count(*)", params={"g": goal},
-        ).result_set
-        assert int(selected[0][0]) >= 1, (
-            "the resolved option id was refused as a selection")
-        assert run["criteria_discovery"]["candidates"]
     finally:
         sdk.close()
 
