@@ -933,3 +933,34 @@ def test_inherited_predecessor_sources_never_weight_a_sourceless_winner(sdk):
     assert props.get("supersessionBand") == "unverified_challenge"
     assert json.loads(props.get("supersessionSources") or "[]") == []
     assert _props(sdk, b)["status"] == "live"
+
+
+def test_dedup_folded_multi_source_claim_keeps_its_evidence(sdk):
+    a_url = "https://a.example.test/1"
+    b_url = "https://b.example.test/2"
+    x_url = "https://x.example.test/1"
+    sdk.register_source(a_url, "document", tier="T4",
+                        contentHash="ha", sourceDate="2026-01-01")
+    sdk.register_source(b_url, "document", tier="T4",
+                        contentHash="hb", sourceDate="2026-02-01")
+    sdk.register_source(x_url, "document", tier="T4",
+                        contentHash="hx", sourceDate="2026-01-01")
+    x = sdk._create_point(
+        "statement", "Acme renewal price is $100/mo", id="pt_old_x",
+        extractedFrom=x_url, validFrom="2026-01-15",
+    )["id"]
+    chal = sdk._create_point(
+        "statement", "Acme renewal price is $200/mo", id="pt_chal_p",
+        extractedFrom=a_url, validFrom="2026-03-15",
+    )["id"]
+    sdk._create_point(
+        "statement", "Acme renewal price is $200/mo",
+        extractedFrom=[b_url],
+    )
+    props = _props(sdk, chal)
+    assert props.get("extractedFrom") == a_url
+    assert set(props.get("extractedFromAll") or []) == {a_url, b_url}
+    assert {p[0] for p in props.get("sourceVersionTransit") or []} == {a_url, b_url}
+    _fold(sdk, (x, chal))
+    assert _props(sdk, chal)["status"] == "live"
+    assert _props(sdk, x)["status"] == "superseded"

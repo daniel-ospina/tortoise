@@ -102,11 +102,13 @@ def evidence_instant(
 
 def _verified_sources(proj, pid, props):
     """Read only this claim's own versions for both ordering and authority."""
-    from .projection.entities import _point_source_refs, _valid_transit_pairs
+    from .projection.entities import _point_all_source_refs, _valid_transit_pairs
     from .source_identity import normalize_source_url
 
     visible = resolve_visible_ids()
-    refs = _point_source_refs(props.get("extractedFrom"))
+    # A dedup-folded survivor keeps the full accumulated set on
+    # extractedFromAll beside its scalar extractedFrom (#7704).
+    refs = _point_all_source_refs(props)
     transit = props.get("sourceVersionTransit")
     versions = _valid_transit_pairs(transit)
     if transit and not versions:
