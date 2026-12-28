@@ -36,9 +36,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import pairwise
 from typing import Any, Literal
 
 from .ep_visibility import current_ep_visibility_scope, is_id_visible
@@ -46,6 +47,7 @@ from .live import _terminal_excluded
 from .probabilistic_supersession import fetch_node_grounding
 from .projection_eviction import _graph_query
 from .ranking import GROUNDING_STAGE_ESTABLISHED
+from .referentiality import DEICTIC_HEADS, DETERMINERS, GENERIC_HEADS, PRONOUNS
 
 # ── Constants ────────────────────────────────────────────────────────────────
 CONSOLIDATION_AGENT_SOURCE_URL = "agent://tortoise/memory-consolidation"
@@ -1601,6 +1603,18 @@ def _option_marked(text: str) -> bool:
     return bool(_name_tokens(text) & _OPTION_MARKERS)
 
 
+def _assertion_eligible(text: str) -> bool:
+    """Require a declarative claim before any confirmation or fold."""
+    first = _TOKEN_RE.search(text.lower())
+    if first is None or "?" in text or "？" in text or _option_marked(text):
+        return False
+    # Speech transcripts and extracted headings can lose final punctuation.
+    return first.group() not in {
+        "who", "what", "when", "where", "why", "how", "which",
+        "is", "are", "was", "were", "does", "do", "did", "can", "will", "would", "should",
+    }
+
+
 def _antonym_pair(attr_a: set[str], attr_b: set[str]) -> tuple[str, str] | None:
     for left, right in _CONFLICTING_ANTONYMS:
         if left in attr_a and right in attr_b:
@@ -1797,19 +1811,90 @@ _NUMBER_SLOT = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?!\d)")
 _BOUND = re.compile(
     r"[<>≤≥~]|\b(?:at least|at most|up to|more than|less than|about|approximately|over|under|between)\b"
 )
+# An indefinite quantity, partitive or selection can refer to different
+# members on each side even when the rest of the wording is identical.
+_PARTIAL_POPULATION = frozenset({
+    "certain", "several", "many", "most", "few", "various", "multiple", "numerous",
+    "subset", "portion", "part", "half", "fraction", "minority", "majority",
+    "select", "selected", "different",
+    "sample", "samples", "sampled", "random",
+})
+_CLOSED_DETERMINERS = frozenset({"all", "every", "the"})
+_SCALAR_SUBJECT_QUALIFIERS = frozenset({"api", "queue", "depth", "rate", "retention", "telemetry"})
+# After the optional determiner, every word must name the population
+# directly. A clause can interrupt even an anchored subject.
+_POPULATION_BOUNDARIES = DETERMINERS | PRONOUNS | DEICTIC_HEADS | GENERIC_HEADS | frozenset({
+    # Prepositions, conjunctions and clause markers.
+    "aboard", "about", "absent", "across", "after", "against", "albeit", "along", "alongside", "although",
+    "amid", "amidst", "among", "amongst", "and", "around", "as", "at", "atop", "barring",
+    "because", "before", "behind", "beneath", "beside", "besides", "between", "beyond", "but",
+    "by", "concerning", "considering", "despite", "down", "during", "except", "excepting",
+    "excluding", "for", "from", "given", "if", "in", "including", "inside", "into", "lest",
+    "like", "minus", "near", "nor", "notwithstanding", "of", "off", "on", "once", "onto", "or",
+    "out", "outside", "over", "past", "pending", "per", "plus", "provided", "regarding",
+    "round", "sans", "save", "since",
+    "so", "than", "though", "through", "throughout", "till", "to", "toward", "towards", "under",
+    "underneath", "unless", "unlike", "until", "up", "upon", "versus", "via", "vs", "when",
+    "whenever", "where", "whereas", "whereby", "wherein", "wherever", "whether", "while",
+    "whilst", "with", "within", "without", "worth", "yet",
+    # Bare references and comparisons beyond the shared vocabulary.
+    "anywhere", "aught", "either", "else", "enough", "everywhere", "fewer", "fewest", "less",
+    "more", "much", "naught", "neither", "nought", "nowhere", "others", "plenty",
+    "somewhere", "who", "whom",
+})
 
 
-def _scalar_relation(text: str) -> Literal["exact", "bounded", "offering", "unknown"]:
+def _closed_population_phrase(tokens: Sequence[str], *, subject: bool = False) -> bool:
+    """Recognize a whole subject or a short, unpartitioned object or scope.
+
+    Product names and attribute paths can have longer subjects. For an
+    object or scope, only a single head is safe after the determiner:
+    a modifier might denote an unspecified subset of the population.
+    """
+    words = tokens[1:] if tokens and tokens[0] in _CLOSED_DETERMINERS else tokens
+    if not words or (not subject and len(words) != 1):
+        return False
+    return (all(word.isalpha() and not word.endswith(("self", "selves", "ever", "soever")) for word in words)
+            and _POPULATION_BOUNDARIES.isdisjoint(words)
+            and _PARTIAL_POPULATION.isdisjoint(words))
+
+
+def _scalar_subject(tokens: Sequence[str], shared_anchor_names: Collection[str]) -> bool:
+    """Check the original subject span before case folding erases clause boundaries."""
+    words = [token.lower() for token in tokens]
+    if not _closed_population_phrase(words, subject=True):
+        return False
+    if shared_anchor_names:
+        if words[0] not in shared_anchor_names:
+            return False
+    elif not tokens[0][0].isupper():
+        return False
+    if any(word.endswith("ly") for word in words):
+        return False
+    if any(a.islower() and b[0].isupper() for a, b in pairwise(tokens)):
+        return False
+    # Unresolved lowercase prose can condition the measurement on a subset.
+    return all(token[0].isupper() or word in shared_anchor_names or word in _SCALAR_SUBJECT_QUALIFIERS
+               for token, word in zip(tokens, words, strict=True))
+
+
+def _scalar_relation(
+    text: str, *, shared_anchor_names: Collection[str] = (),
+) -> Literal["exact", "bounded", "offering", "unknown"]:
     """Only closed measurement frames assert one value for the whole subject.
 
     Parse the original slot boundaries before tokenization loses a plus sign
     or turns a compound modifier into a standalone count. Possession alone
     gives no evidence that two available configurations exclude one another.
     """
-    before, after = _NUMBER_SLOT.split(text)
-    prefix = before.split()
-    suffix = after.removesuffix(".").split()
-    if _BOUND.search(text) or after.startswith("+") or "or" in suffix:
+    parts = _NUMBER_SLOT.split(" ".join(text.split()))
+    if len(parts) != 2:
+        return "unknown"
+    before, after = parts
+    original = before.split()
+    prefix = [word.lower() for word in original]
+    suffix = after.lower().removesuffix(".").split()
+    if _BOUND.search(text.lower()) or after.startswith("+") or "or" in suffix:
         return "bounded"
     if after.startswith("-") or prefix[-1:] == ["has"]:
         return "offering"
@@ -1820,13 +1905,22 @@ def _scalar_relation(text: str) -> Literal["exact", "bounded", "offering", "unkn
     unit, *tail = suffix
     if not unit.isalpha():
         return "unknown"
-    if prefix[-1:] == ["for"] and {"keeps", "retains"}.intersection(prefix):
-        return "exact" if not tail else "unknown"
-    if len(prefix) < 3:
+    if prefix[-1:] == ["for"]:
+        # <subject> keeps/retains <object> for <value> <unit>
+        verbs = [i for i, word in enumerate(prefix) if word in {"keeps", "retains"}]
+        if tail or len(verbs) != 1:
+            return "unknown"
+        verb_index = verbs[0]
+        if (_scalar_subject(original[:verb_index], shared_anchor_names)
+                and _closed_population_phrase(prefix[verb_index + 1:-1])):
+            return "exact"
+        return "unknown"
+    # <subject> <attribute> <verb> <value> <unit> [for <scope> | per <unit>]
+    if not _scalar_subject(original[:-2], shared_anchor_names):
         return "unknown"
     attribute, verb = prefix[-2:]
     if (attribute in {"latency", "timeout", "duration"} and verb in {"is", "was", "records", "equals"}
-            and (not tail or (tail[0] == "for" and len(tail) > 1))):
+            and (not tail or (tail[0] == "for" and _closed_population_phrase(tail[1:])))):
         return "exact"
     if (attribute == "limit" and verb in {"is", "was", "equals"}
             and (not tail or (len(tail) == 2 and tail[0] == "per" and tail[1].isalpha()))):
@@ -1855,14 +1949,16 @@ def _confirmed_constraint(
     return witness is not None and witness.as_record() == proposed
 
 
-def _same_assertion(ca: str, cb: str, band: str) -> bool:
+def _same_assertion(
+    ca: str, cb: str, band: str, *, shared_anchor_names: Collection[str] = (),
+) -> bool:
     """Independent witness: one changed scalar or polarity in an ordered assertion.
 
     A difference that prevents an O4 fold is insufficient. Keep every other
     token, including named subjects, units, conditions, dates and modifiers.
     """
     left, right = map(_normalize_reconciliation_text, (ca, cb))
-    if "?" in left + right or _BOUND.search(left) or _BOUND.search(right):
+    if not all(map(_assertion_eligible, (left, right))) or _BOUND.search(left) or _BOUND.search(right):
         return False
     if band == "attribute_conflict":
         from decimal import Decimal
@@ -1877,8 +1973,9 @@ def _same_assertion(ca: str, cb: str, band: str) -> bool:
             return False
         if _NUMBER_SLOT.sub("#", left) != _NUMBER_SLOT.sub("#", right):
             return False
-        # The same masked frame applies to both values.
-        if _scalar_relation(left) != "exact":
+        # Matching normalized frames can still differ in original casing.
+        if any(_scalar_relation(text, shared_anchor_names=shared_anchor_names) != "exact"
+               for text in (ca, cb)):
             return False
         a, b = (_value_bindings(t, with_following=True, asserted_only=True)
                 for t in (left, right))
@@ -1917,7 +2014,7 @@ def _confirm_reconciliation_verdict(
     if not verdict or a.get("context") != b.get("context"):
         return abstain
     ca, cb = str(a["content"]), str(b["content"])
-    if _option_marked(ca) or _option_marked(cb):
+    if not all(map(_assertion_eligible, (ca, cb))):
         return abstain
     if verdict["verdict"] == "duplicate":
         from .dedup_service import canonical_fold, hard_never_across_difference
@@ -1931,7 +2028,7 @@ def _confirm_reconciliation_verdict(
         if band == "constraint":
             if not _confirmed_constraint(ca, cb, verdict["constraint"], shared_anchor_names, constraints):
                 return abstain
-        elif not _same_assertion(ca, cb, band):
+        elif not _same_assertion(ca, cb, band, shared_anchor_names=shared_anchor_names):
             return abstain
     else:
         return abstain
@@ -2046,8 +2143,9 @@ class _Coverage:
     failed_legs: tuple[str, ...] = ()
     overflow: bool = False
     more_pairs: bool = False
-    page: int = 0
-    version: str = ""
+    # A page is speculative until every selected pair has been handled.
+    points: dict[str, dict[str, Any]] = field(default_factory=dict)
+    next_points: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def include(self, result: Any) -> None:
         if self.state == "unconfigured":
@@ -2055,7 +2153,6 @@ class _Coverage:
         elif self.state != result.state:
             self.state = "degraded"
         self.failed_legs = tuple(sorted(set(self.failed_legs).union(result.failed_legs)))
-        self.overflow |= result.truncated
 
 
 def _generate_reconciliation_pairs(
@@ -2074,7 +2171,7 @@ def _generate_reconciliation_pairs(
     """Rank eligible pairs in bounded postings, paging dense anchors and predicates."""
     import heapq
     from collections import defaultdict
-    from functools import lru_cache
+    from functools import cache, lru_cache
     from itertools import islice
 
     from .dedup_service import record_claim_seeds
@@ -2087,8 +2184,11 @@ def _generate_reconciliation_pairs(
         return [], False, coverage
     by_id = {str(p["id"]): p for p in points}
     anchors = {pid: frozenset(anchors_by_point.get(pid, ())) for pid in by_id}
-    postings: dict[tuple[str, str], list[str]] = defaultdict(list)
-    keys: dict[str, list[tuple[str, str]]] = {}
+    # Partition postings before measuring density or fingerprinting them.
+    # A claim outside this subject and kind cannot shift a page boundary.
+    Posting = tuple[str, str, frozenset[str], str | None]
+    postings: dict[Posting, list[str]] = defaultdict(list)
+    keys: dict[str, list[Posting]] = {}
     for pid, point in by_id.items():
         content = str(point["content"])
         # Keep numeric subject identifiers when masking a trailing scalar.
@@ -2098,51 +2198,54 @@ def _generate_reconciliation_pairs(
         if slots:
             value = slots[-1]
             predicate = predicate[:value.start()] + "#" + predicate[value.end():]
-        keys[pid] = [("predicate", predicate)]
-        keys[pid].extend(("anchor", aid) for aid in sorted(anchors[pid]))
-        keys[pid].extend(("token", word) for word in sorted(_blocking_tokens(content)))
+        scope = (anchors[pid], point.get("point_kind"))
+        keys[pid] = [("predicate", predicate, *scope)]
+        keys[pid].extend(("anchor", aid, *scope) for aid in sorted(anchors[pid]))
+        keys[pid].extend(("token", word, *scope) for word in sorted(_blocking_tokens(content)))
         for key in keys[pid]:
             postings[key].append(pid)
 
-    if progress is not None and versions is not None:
-        # A page offset is meaningful only within the postings this batch
-        # can read. Keep their order, excluding unrelated anchor sets, kinds
-        # and vocabulary. Edits elsewhere must not restart a dense scan.
-        def scope(pid: str) -> tuple[frozenset[str], Any]:
-            return anchors[pid], by_id[pid].get("point_kind")
+    @cache
+    def posting_version(key: Posting) -> str:
+        # Hash each ordered posting once, even for 10k dirty members.
+        assert versions is not None
+        members = [versions[other] for other in postings[key]]
+        return hashlib.sha256("".join(members).encode()).hexdigest()
 
-        active = {(scope(pid), key) for pid in dirty_ids for key in keys[pid]}
-        members = [(pid, versions[pid]) for pid in by_id
-                   if any((scope(pid), key) in active for key in keys[pid])]
-        coverage.version = hashlib.sha256(json.dumps([dirty_ids, members]).encode()).hexdigest()
-        if progress.get("version") == coverage.version:
-            page = int(progress["page"])
-    coverage.page = page
+    prior = (progress or {}).get("points", {})
     window = RECONCILIATION_MAX_CANDIDATES_PER_POINT
-    offset = page * window
 
     @lru_cache(maxsize=512)
-    def dense_page(
-        key: tuple[str, str], subjects: frozenset[str],
-        kind: str | None, witnesses: frozenset[str] | None,
-    ) -> list[str]:
+    def dense_page(key: Posting, witnesses: frozenset[str] | None, offset: int) -> list[str]:
         # Cut the page *after* eligibility. Claims from one source often
         # fill a whole posting. Share its scan across matching dirty claims.
         eligible = (
             other for other in postings[key]
-            if anchors[other] == subjects and by_id[other].get("point_kind") == kind
-            and (sources is None or witnesses is None
-                 or _sources_independent(witnesses, sources[other]))
+            if sources is None or witnesses is None or _sources_independent(witnesses, sources[other])
         )
         return list(islice(eligible, offset, offset + window + 1))
 
     best: dict[tuple[str, str], float] = {}
     excluded = exclude_pairs or set()
-    cache = {}
+    seed_cache = {}
     for pid in dirty_ids:
         if pid not in by_id:
             continue
         point = by_id[pid]
+        cursor: dict[str, Any] = {}
+        if versions is not None:
+            fingerprint = [versions[pid], *(posting_version(key) for key in keys[pid])]
+            version = hashlib.sha256("".join(fingerprint).encode()).hexdigest()
+            cursor = prior.get(pid, {})
+            if cursor.get("version") != version:
+                cursor = {"version": version, "page": 0, "seen_seeds": []}
+            coverage.points[pid] = cursor
+            if cursor.get("complete"):
+                coverage.next_points[pid] = cursor
+                continue
+        current_page = cursor.get("page", page)
+        seen = tuple(cursor.get("seen_seeds", ()))
+        overflow = False
         scores: dict[str, float] = defaultdict(float)
         for key in keys[pid]:
             bucket = postings[key]
@@ -2153,11 +2256,11 @@ def _generate_reconciliation_pairs(
                 # token posting. Without one, page common words as well.
                 if kind == "token" and anchors[pid]:
                     continue
-                bucket = dense_page(key, anchors[pid], point.get("point_kind"),
-                                    frozenset(sources[pid]) if sources is not None else None)
-                coverage.overflow |= len(bucket) > window
+                witnesses = frozenset(sources[pid]) if sources is not None else None
+                bucket = dense_page(key, witnesses, current_page * window)
+                overflow |= len(bucket) > window
                 bucket = bucket[:window]
-            elif page:
+            elif current_page:
                 continue
             if not bucket:
                 continue
@@ -2165,11 +2268,21 @@ def _generate_reconciliation_pairs(
             for other in bucket:
                 scores[other] += weight
         content = str(point["content"])
-        if content not in cache:
-            cache[content] = record_claim_seeds(sdk, content=content, limit=offset + window)
-        seeds = cache[content]
+        # Fusing a deeper search can promote an unseen hit above all
+        # previous ranks. Continue by identity, never by fused position.
+        query = (content, seen)
+        if query not in seed_cache:
+            seed_cache[query] = record_claim_seeds(sdk, content=content, limit=window, exclude_ids=seen)
+        seeds = seed_cache[query]
         coverage.include(seeds)
-        for other in seeds.ids[offset:]:
+        if overflow or seeds.truncated:
+            coverage.overflow = True
+            coverage.next_points[pid] = cursor | {
+                "page": current_page + 1, "seen_seeds": [*seen, *seeds.ids],
+            }
+        else:
+            coverage.next_points[pid] = cursor | {"complete": True}
+        for other in seeds.ids:
             if other in by_id:
                 scores[other] += 2.0 + seeds.scores[other]
         for other in scores:
@@ -2359,7 +2472,7 @@ def run_retrospective_reconciliation(
         return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
     versions = {
-        pid: digest([3, p, anchors_by_point[pid],
+        pid: digest([4, p, anchors_by_point[pid],
                      [(sid, source_meta[sid]) for sid in sorted(sources[pid])]])
         for pid, p in point_by_id.items()
     }
@@ -2406,7 +2519,7 @@ def run_retrospective_reconciliation(
 
     def save_progress() -> None:
         _save_pair_progress(proj, {
-            "version": retrieval.version, "page": retrieval.page,
+            "points": retrieval.points,
             "examined": [[a, b, versions[a], versions[b]] for a, b in sorted(examined)],
             "fold": pending,
         })
@@ -2620,7 +2733,7 @@ def run_retrospective_reconciliation(
     if not dry_run:
         if truncated or defer_watermark:
             if retrieval.overflow and not retrieval.more_pairs and not defer_watermark:
-                retrieval.page += 1
+                retrieval.points = retrieval.next_points
                 examined.clear()
             save_progress()
         else:

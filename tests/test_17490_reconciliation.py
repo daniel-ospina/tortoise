@@ -121,8 +121,8 @@ def test_retrospective_cross_source_reconciliation_over_500_points(tmp_path):
             (high_pairs if high else low_pairs).append(pair)
 
         _contra(
-            "Zephyr telemetry latency records 200 milliseconds for pipeline runs.",
-            "Zephyr telemetry latency records 500 milliseconds for pipeline runs.",
+            "Zephyr telemetry latency records 200 milliseconds for pipelines.",
+            "Zephyr telemetry latency records 500 milliseconds for pipelines.",
             note_a, src_gh, src_meet, high=False,
         )
         _contra(
@@ -564,6 +564,118 @@ def test_ambiguous_claims_abstain(graph, left, right):
     assert [a["verdict"] for a in result["assessments"]] == ["abstain"]
 
 
+@pytest.mark.parametrize(("template", "exclusive"), [
+    ("Kestrel retains some invoices for {} days", False),
+    ("Kestrel timeout is {} seconds for some customers", False),
+    ("Certain customers’ Kestrel timeout is {} seconds", False),
+    ("Kestrel retains a random sample of invoices for {} days.", False),
+    ("Kestrel timeout is {} seconds for a batch of customers.", False),
+    ("A Kestrel instance retains invoices for {} days.", False),
+    ("Kestrel sampled records timeout is {} seconds.", False),
+    ("Kestrel retains regional billing invoices for {} days.", False),
+    ("Kestrel timeout is {} seconds for regional enterprise customers.", False),
+    ("Kestrel timeout is {} seconds for customers’ accounts.", False),
+    ("During maintenance Kestrel queue limit is {} messages per minute.", False),
+    ("Kestrel retains numerous invoices for {} days.", False),
+    ("Kestrel timeout is {} seconds for numerous customers.", False),
+    ("Kestrel retains assorted invoices for {} days.", False),
+    ("Kestrel latency records {} milliseconds for pipeline runs.", False),
+    ("Kestrel timeout is {} seconds for enterprise customers", False),
+    ("Kestrel timeout is {} seconds for all enterprise customers.", False),
+    ("Kestrel timeout is {} seconds for someone.", False),
+    ("Kestrel timeout is {} seconds for them.", False),
+    ("Kestrel retains others for {} days.", False),
+    ("Kestrel timeout is {} seconds for others.", False),
+    ("Kestrel retains whomever for {} days.", False),
+    ("Kestrel timeout is {} seconds for whomever.", False),
+    ("Kestrel retains oneself for {} days.", False),
+    ("Kestrel timeout is {} seconds for oneself.", False),
+    ("Kestrel retains the latter for {} days.", False),
+    ("Kestrel timeout is {} seconds for the latter.", False),
+    ("Kestrel retains things for {} days.", False),
+    ("Kestrel timeout is {} seconds for things.", False),
+    ("Kestrel retains themself for {} days.", False),
+    ("Kestrel timeout is {} seconds for themself.", False),
+    ("Kestrel retains invoices for {} days", True),
+    ("Kestrel retains all invoices for {} days", True),
+    ("Kestrel keeps records for {} days.", True),
+    ("Kestrel timeout is {} seconds.", True),
+    ("Kestrel timeout is {} seconds for checkout", True),
+    ("Kestrel timeout is {} seconds for all customers.", True),
+    ("Kestrel latency records {} milliseconds for pipelines.", True),
+    ("Kestrel API rate limit is {} requests per minute.", True),
+])
+def test_scalar_population_must_be_closed(graph, template, exclusive):
+    ids = [_add_point(graph, template.format(n), url) for n, url in ((10, SRC_A), (20, SRC_B))]
+    result = run_retrospective_reconciliation(graph)
+    assert _nand_pairs(graph, ids) == ({frozenset(ids)} if exclusive else set())
+    if not exclusive:
+        assert [a["verdict"] for a in result["assessments"]] == ["abstain"]
+
+
+@pytest.mark.parametrize(("template", "anchored"), [
+    ("Kestrel retains themself for {} days.", True),
+    ("Kestrel timeout is {} seconds for themself.", True),
+    ("After maintenance Kestrel queue limit is {} messages per minute.", False),
+    ("After maintenance Kestrel queue limit is {} messages per minute.", True),
+    ("Kestrel after maintenance retains invoices for {} days.", False),
+    ("Kestrel after maintenance retains invoices for {} days.", True),
+    ("Kestrel outside maintenance retains invoices for {} days.", False),
+    ("Kestrel outside maintenance retains invoices for {} days.", True),
+    ("Kestrel throughout maintenance retains invoices for {} days.", False),
+    ("Kestrel throughout maintenance retains invoices for {} days.", True),
+    ("Kestrel absent approval retains invoices for {} days.", False),
+    ("Kestrel absent approval retains invoices for {} days.", True),
+    ("Kestrel notwithstanding policy retains invoices for {} days.", False),
+    # Title case isolates clause markers from the lowercase qualifier check.
+    ("Kestrel Absent Approval retains invoices for {} days.", True),
+    ("Kestrel Notwithstanding Policy retains invoices for {} days.", True),
+    ("Kestrel Sans Consent retains invoices for {} days.", False),
+    ("Kestrel Sans Consent retains invoices for {} days.", True),
+    ("Kestrel modulo retries retains invoices for {} days.", True),
+    ("Kestrel modulo retries timeout is {} seconds.", False),
+    ("queue depth limit is {} messages per minute.", False),
+    # Isolate the anchor check without a leading clause marker.
+    ("Northwind Kestrel retains invoices for {} days.", True),
+    ("Northwind Kestrel timeout is {} seconds.", True),
+    ("Peak season Kestrel timeout is {} seconds.", False),
+    ("Before Launch Kestrel timeout is {} seconds.", False),
+    ("Usually Kestrel retains invoices for {} days.", False),
+])
+def test_scalar_subject_must_start_the_claim(graph, template, anchored):
+    about = [graph.create_entity("object", "Kestrel", objectKind="note")["node"]["id"]] if anchored else []
+    ids = [_add_point(graph, template.format(n), url, about=about) for n, url in ((10, SRC_A), (20, SRC_B))]
+    result = run_retrospective_reconciliation(graph)
+    assert not _nand_pairs(graph, ids)
+    assert [a["verdict"] for a in result["assessments"]] == ["abstain"]
+
+
+@pytest.mark.parametrize("ambiguous", ["a", "b"])
+def test_scalar_checks_original_casing_on_both_sides(graph, ambiguous):
+    # Case folding makes the subjects identical. Force both endpoint orders.
+    for pid, n, url in (("a", 10, SRC_A), ("b", 20, SRC_B)):
+        subject = "Peak season Kestrel" if pid == ambiguous else "Peak Season Kestrel"
+        created = _add_point(graph, f"{subject} timeout is {n} seconds.", url)
+        mc._graph_query(graph._get_proj().g, "MATCH (p:Point {id:$old}) SET p.id=$new",
+                        {"old": created, "new": pid})
+    result = run_retrospective_reconciliation(graph)
+    assert not _nand_pairs(graph, ["a", "b"])
+    assert [a["verdict"] for a in result["assessments"]] == ["abstain"]
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("Does Fund A take 60% of the 2027 budget?", "Fund B takes 70% of the 2027 budget."),
+    ("Pine queue limit is 10 messages.", "Pine queue limit is 10 messages?"),
+])
+def test_questions_cannot_authorize_nand_or_fold(graph, left, right):
+    ids = [_add_point(graph, left, SRC_A), _add_point(graph, right, SRC_B)]
+    result = run_retrospective_reconciliation(graph)
+    assert not _nand_pairs(graph, ids)
+    assert [(graph._get_point(i).get("dedup_reviewed"), mc._point_source_urls(graph._get_proj(), i))
+            for i in ids] == [(None, [SRC_A]), (None, [SRC_B])]
+    assert [a["verdict"] for a in result["assessments"]] == ["abstain"]
+
+
 @pytest.mark.parametrize("other", [LIMIT, OTHER])
 def test_disjoint_anchors_cannot_authorize_identical_or_conflicting_claims(graph, other):
     ids = []
@@ -747,12 +859,12 @@ def test_worker_binds_graph_and_record_from_one_default_row(tmp_path, monkeypatc
 
 def test_clarify_admits_highest_voi_and_only_canonical_sources(graph):
     ids = []
-    for i in range(6):
-        name = f"Team{i}"
+    for i, name in enumerate(("Alder", "Birch", "Cedar", "Dogwood", "Elm", "Kestrel")):
         eid = graph.create_entity("object", name, objectKind="note")["node"]["id"]
         # Lower VOI pairs have additional matching words and rank ahead on retrieval.
-        prefix = "" if i == 5 else "During regular weekday scheduled operational maintenance "
-        ids.append({_add_point(graph, prefix + text, url, confidence=0.9 if i == 5 else 0.65, about=[eid])
+        subject = name if i == 5 else f"{name} Enterprise Messaging Platform"
+        ids.append({_add_point(graph, text.replace("Kestrel", subject), url,
+                               confidence=0.9 if i == 5 else 0.65, about=[eid])
                     for text, url in ((LIMIT, SRC_A), (OTHER, SRC_B))})
     rec = run_retrospective_reconciliation(graph)
     items = list_clarify_queue(graph, limit=20)["items"]
@@ -848,7 +960,8 @@ def test_repair_provenance_after_edge_before_property_failure(graph, monkeypatch
         1, {SRC_A, SRC_B}, {SRC_A: "v1", SRC_B: "v1"})
 
 
-def test_dense_progress_survives_unrelated_edits(graph):
+@pytest.mark.parametrize("dirty_cap", [1, 2])
+def test_dense_progress_survives_unrelated_edits(graph, dirty_cap):
     g = graph._get_proj().g
     eid = graph.create_entity("object", "Kestrel", objectKind="note")["node"]["id"]
     root = _add_point(graph, LIMIT, SRC_A, about=[eid])
@@ -863,14 +976,80 @@ def test_dense_progress_survives_unrelated_edits(graph):
         "SET p.scope = CASE WHEN pid = 'b032' THEN null ELSE 'other' END",
         {"eid": eid, "url": SRC_B, "text": OTHER, "ids": [f"b{i:03d}" for i in range(205)]},
     )
-    budget = ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=32, max_proposals=1)
+    budget = ConsolidationBudget(max_reconciliation_points=dirty_cap, max_reconciliation_pairs=32, max_proposals=1)
     for n in (1, 2):
         mc._graph_query(g, "MATCH (p:Point {id:$id}) SET p.updatedAt = $ts",
-                        {"id": unrelated, "ts": f"2092-01-0{n}"})
+                        {"id": unrelated, "ts": f"2090-02-0{n}"})
         result = run_retrospective_reconciliation(graph, budget=budget)
+        assert result["dirty_points"] == dirty_cap
         if n == 1:
             assert [a["claim_b_id"] for a in result["assessments"]] == [f"b{i:03d}" for i in range(32)]
     assert _nand_pairs(graph, ["a", "b032"]) == {frozenset(("a", "b032"))}
+
+
+@pytest.mark.parametrize("pair_cap", [32, 16])
+def test_expanding_record_window_covers_promoted_seed_once(graph, monkeypatch, pair_cap):
+    # The target first appears at FTS rank 33. Once vector rank 65 is
+    # visible its combined score promotes it above every single-leg hit.
+    query = "Fund A takes 60% of the 2027 budget."
+    root = _add_point(graph, query, SRC_A)
+    target = _add_point(graph, "Fund B takes 70% of the 2027 budget.", SRC_B)
+    lexical = [f"f{i:02d}" for i in range(32)] + [target]
+    vector = [f"v{i:02d}" for i in range(64)] + [target]
+    peers = set(lexical + vector)
+    mc._graph_query(
+        graph._get_proj().g,
+        "MATCH (s:Source {url:$url}) UNWIND $ids AS pid "
+        "CREATE (:Point {id:pid, pointKind:'statement', content:'Unrelated evidence.', "
+        "updatedAt:'2091-01-01'})-[:extractedFrom]->(s)",
+        {"url": SRC_B, "ids": sorted(peers - {target})},
+    )
+    # Different predicate keys and no token blocking. Only record retrieval
+    # can surface the pair, while arithmetic confirmation remains real.
+    budget = ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=pair_cap)
+    monkeypatch.setattr(mc, "_blocking_tokens", lambda text: set())
+    assert run_retrospective_reconciliation(graph, budget=budget, dry_run=True)["candidate_pairs"] == 0
+    monkeypatch.setattr(dedup_service, "_record_claim_seed_target", lambda sdk: (object(), "stub"))
+    monkeypatch.setattr(embeddings_mod, "embedding_is_warm", lambda: True)
+    monkeypatch.setattr(embeddings_mod, "compute_embedding", lambda text: [1.0] if text == query else [])
+    monkeypatch.setattr(record_lexical, "text_search", lambda scope, kind, q, limit, **kw:
+                        [(pid, 1.0) for pid in lexical[:limit]] if q == query else [])
+    monkeypatch.setattr(record_vector, "vector_search", lambda scope, kind, q, limit, **kw:
+                        [(pid, 1.0, None) for pid in vector[:limit]] if q == [1.0] else [])
+    visited = []
+    for _ in range(8):
+        result = run_retrospective_reconciliation(graph, budget=budget)
+        visited.extend(pid for a in result["assessments"] for pid in (a["claim_a_id"], a["claim_b_id"])
+                       if pid in peers)
+        if not result["pairs_truncated"]:
+            break
+    assert not result["pairs_truncated"]
+    assert visited[32] == target
+    assert _nand_pairs(graph, [root, target]) == {frozenset((root, target))}
+    assert sorted(visited) == sorted(peers)
+
+
+def test_repeated_record_rows_do_not_signal_another_page(graph, monkeypatch):
+    monkeypatch.setattr(dedup_service, "_record_claim_seed_target", lambda sdk: (object(), "stub"))
+    monkeypatch.setattr(embeddings_mod, "embedding_is_warm", lambda: False)
+    monkeypatch.setattr(record_lexical, "text_search", lambda scope, kind, q, limit, **kw:
+                        [("same", 1.0)] * limit)
+    seeds = dedup_service.record_claim_seeds(graph, content=LIMIT, limit=32, exclude_ids=["same"])
+    assert (seeds.state, seeds.ids, seeds.truncated) == ("ok", [], False)
+
+
+def test_deferred_write_keeps_its_record_page(graph, monkeypatch):
+    ids = [_add_point(graph, text, url) for text, url in ((LIMIT, SRC_A), (OTHER, SRC_B))]
+    hits = [(ids[1], 1.0)] + [(f"missing{i}", 0.5) for i in range(32)]
+    monkeypatch.setattr(dedup_service, "_record_claim_seed_target", lambda sdk: (object(), "stub"))
+    monkeypatch.setattr(embeddings_mod, "embedding_is_warm", lambda: False)
+    monkeypatch.setattr(record_lexical, "text_search", lambda scope, kind, q, limit, **kw:
+                        hits[:limit] if q == LIMIT else [])
+    first = run_retrospective_reconciliation(
+        graph, budget=ConsolidationBudget(max_reconciliation_points=1, max_proposals=0))
+    assert first["pairs_truncated"] and not _nand_pairs(graph, ids)
+    run_retrospective_reconciliation(graph, budget=ConsolidationBudget(max_reconciliation_points=1))
+    assert _nand_pairs(graph, ids) == {frozenset(ids)}
 
 
 @pytest.mark.parametrize("retry", [False, True])

@@ -237,18 +237,45 @@ to a Point or its non-agent Sources and then Point ID. A shared Source edit
 can span several cycles without repeating the first Point. Eligibility,
 existing NAND and Clarify pairs, and completed negative assessments are
 checked before the pair budget. A separate
-`ConsolidationWatermark` entry stores the current page, examined pairs and a
-fingerprint of the dirty batch and the ordered members of its active postings.
-An edit outside the batch's anchor sets, claim kinds and blocking keys leaves
-the page intact. A negative assessment expires when either endpoint changes.
+`ConsolidationWatermark` entry stores examined pairs and a cursor for each
+dirty Point. Each cursor fingerprints that Point and the ordered members of
+its own postings within the same anchor set and claim kind. An edit to an
+unrelated Point in the same batch leaves the cursor intact.
+
+Dense postings resume by page. Record retrieval excludes previously examined
+IDs because expanding either search can move an unseen result to the top
+of the fused ranking. Repeated rows count once per search. Only Points with
+more results advance their page and save the returned IDs, and only after
+the current comparisons and writes have completed. A negative assessment
+expires when either endpoint changes.
 Capped or failed mutations remain pending. Only a completed pass advances
 the dirty cursor. A dry run writes neither progress nor graph changes.
 
 AD-2 separates candidate generation, deterministic classification and
-confirmation. A difference that vetoes an O4 fold does not establish a
+confirmation. Questions and options abstain before either conflict or
+duplicate confirmation. A difference that vetoes an O4 fold does not establish a
 contradiction. Confirmation requires matching context and an independent
 witness for the changed value or polarity. Scalar confirmation requires a
-single exact measurement. Bounds and available configurations abstain.
+single exact measurement of the same population.
+
+Both scalar claims must start with their subject. The subject consists of
+a proper name or shared anchor followed by optional technical qualifiers
+(`api`, `queue`, `depth`, `rate`, `retention` or `telemetry`). When the resolved anchors
+supply name tokens, the first word must match a shared anchor token. The
+worker checks the original casing on both sides, including unanchored
+claims. It abstains on a leading clause marker, a subject word ending in
+`-ly` (a possible adverb), or a lowercase word followed by a capitalized
+word in the subject.
+
+The retained object and any `for` scope each allow one alphabetic noun
+after an optional `all`, `every` or `the`. For example, `for pipelines`
+and `for all customers` qualify. Bare pronouns do not identify a population.
+The deterministic pass makes no model calls. It abstains on `for pipeline runs`
+and `for enterprise customers` because word shape alone cannot distinguish
+a definite subclass from an unspecified subset.
+Bounds, samples, partitions and available configurations also cause
+abstention. A rate such as `requests per minute` keeps its unit denominator.
+
 Arithmetic conflicts use the named rule and the pass's cached declarations
 to verify the subject, period, units, terms and bound. High-impact
 conflicts compete by descending VOI, then stable claim IDs, for at most five

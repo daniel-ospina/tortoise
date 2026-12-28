@@ -498,15 +498,18 @@ def record_claim_seeds(
         failed.append("vector")
 
     fused: dict[str, float] = {}
+    full_leg = False
     for ranking in ranked:
-        for rank, pid in enumerate(dict.fromkeys(ranking), 1):
+        distinct = dict.fromkeys(ranking)
+        full_leg |= len(distinct) >= cap
+        for rank, pid in enumerate(distinct, 1):
             if pid not in excluded:
                 fused[pid] = fused.get(pid, 0.0) + 1.0 / (60 + rank)
     ordered = sorted(fused, key=lambda pid: -fused[pid])
     state = ("degraded" if ranked else "failed") if failed else "ok"
     return RecordClaimSeeds(
         state, {pid: fused[pid] for pid in ordered[:limit]}, tuple(failed),
-        len(ordered) > limit or any(len(leg) >= cap for leg in ranked),
+        len(ordered) > limit or full_leg,
     )
 
 
