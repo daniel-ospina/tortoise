@@ -1100,7 +1100,17 @@ def _session_transcript_sql(session_expr: str) -> str:
     )
 
 
-def _captured_evidence_sql() -> str:
+def _parent_rpc_available(cur: Any) -> bool:
+    """True when migration 20261225080000's child-session RPC is installed."""
+    cur.execute(
+        "SELECT to_regprocedure("
+        "'public.record_child_sessions_by_parent(text, text, text[], integer)')"
+    )
+    row = cur.fetchone()
+    return bool(row and row[0])
+
+
+def _captured_evidence_sql(*, use_rpc: bool = True) -> str:
     """SQL predicate requiring a JOINABLE captured transcript for ``e.session_id``.
 
     Pending selection is bounded by ``ORDER BY latest DESC LIMIT N``; without
@@ -1115,11 +1125,43 @@ def _captured_evidence_sql() -> str:
     ``record_child_sessions_by_parent`` RPC rather than inline
     ``props->>`` predicates: ``jsonb ->>`` is non-LEAKPROOF, so under
     ``tortoise_record_app``'s RLS the expression indexes cannot be used and a
-    per-row scan of ``public.session`` results (#17224).
+    per-row scan of ``public.session`` results (#17224). ``use_rpc=False`` is
+    the migration-skew fallback (RPC absent, SQLSTATE 42883).
     """
-    child_sources = "ARRAY[" + ", ".join(
-        f"'{prefix}' || e.session_id" for prefix in _PARENT_SOURCE_PREFIXES
-    ) + ", e.session_id]"
+    if use_rpc:
+        child_sources = "ARRAY[" + ", ".join(
+            f"'{prefix}' || e.session_id" for prefix in _PARENT_SOURCE_PREFIXES
+        ) + ", e.session_id]"
+        child_arm = (
+            "      OR EXISTS (SELECT 1 "
+            "          FROM public.record_child_sessions_by_parent("
+            f"              e.graph_id, e.session_id, {child_sources}, 200) AS c "
+            "          WHERE " + _session_transcript_sql("c.session_id") + ")"
+        )
+    else:
+        source_arms = " OR ".join(
+            f"(pg_catalog.md5(s.props->>'source') = "
+            f"pg_catalog.md5('{prefix}' || e.session_id) "
+            f"AND s.props->>'source' = '{prefix}' || e.session_id)"
+            for prefix in _PARENT_SOURCE_PREFIXES
+        )
+        child_arm = (
+            "      OR EXISTS (SELECT 1 FROM ("
+            "          SELECT s.id FROM public.session AS s "
+            "          WHERE s.org_id = e.org_id AND s.graph_id = e.graph_id "
+            "            AND (s.node_key = e.session_id "
+            "                 OR (pg_catalog.md5(s.props->>'parent_session_id') = "
+            "                     pg_catalog.md5(e.session_id) "
+            "                     AND s.props->>'parent_session_id' = e.session_id) "
+            "                 OR (pg_catalog.md5(s.props->>'source') = "
+            "                     pg_catalog.md5(e.session_id) "
+            "                     AND s.props->>'source' = e.session_id) "
+            f"                 OR {source_arms}) "
+            "          ORDER BY s.created_at ASC NULLS LAST, s.id ASC "
+            "          LIMIT 200"
+            "      ) AS s "
+            "      WHERE " + _session_transcript_sql("s.id") + ")"
+        )
     return (
         "  AND ("
         "      EXISTS (SELECT 1 FROM public.session_narrative AS n "
@@ -1132,10 +1174,7 @@ def _captured_evidence_sql() -> str:
         "          WHERE s.org_id = e.org_id AND s.graph_id = e.graph_id "
         "            AND s.node_key = e.session_id "
         "            AND (" + _session_transcript_sql("s.id") + "))"
-        "      OR EXISTS (SELECT 1 "
-        "          FROM public.record_child_sessions_by_parent("
-        f"              e.graph_id, e.session_id, {child_sources}, 200) AS c "
-        "          WHERE " + _session_transcript_sql("c.session_id") + ")"
+        + child_arm +
         "  ) "
     )
 
@@ -1168,7 +1207,7 @@ def _pending_tier1_session_ids(
         ") "
         "SELECT e.session_id, e.latest FROM pending_sessions AS e "
         "WHERE TRUE "
-        + _captured_evidence_sql() +
+        + _captured_evidence_sql(use_rpc=_parent_rpc_available(cur)) +
         "ORDER BY e.latest DESC LIMIT %s",
         (
             org_id,
@@ -1207,7 +1246,7 @@ def _pending_tier2_session_ids(
         ") "
         "SELECT e.session_id, e.latest FROM pending_sessions AS e "
         "WHERE TRUE "
-        + _captured_evidence_sql() +
+        + _captured_evidence_sql(use_rpc=_parent_rpc_available(cur)) +
         "ORDER BY e.latest DESC LIMIT %s",
         (
             org_id,

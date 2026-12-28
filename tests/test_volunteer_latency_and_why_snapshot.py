@@ -398,6 +398,62 @@ def test_pipeline_degrades_before_why_when_below_why_min_budget(monkeypatch):
     assert why_calls == []
 
 
+def test_pipeline_deadline_skips_optional_ontology_when_unprefetched(monkeypatch):
+    """Below _ONTOLOGY_MIN_BUDGET_MS the optional ontology hop is dropped on
+    the unprefetched path too (embedded graph / empty why_ids)."""
+    ont_calls: list[int] = []
+    state = {"search_ran": False}
+    block = {
+        "point_id": "pt_1",
+        "support_chain": [],
+        "ep": {
+            "confidence_mean": 0.9,
+            "variance": 0.01,
+            "contested": False,
+            "has_ep": True,
+            "ep_state": "measured",
+        },
+    }
+
+    def _tortoise_fts_query(q, *, entity_type="point", **kw):
+        if entity_type != "point":
+            return []
+        state["search_ran"] = True
+        return [{
+            "id": "pt_1",
+            "content": "Postgres vector search architecture decision",
+            "point_kind": "decision",
+            "status": "live",
+            "match_source": "vector",
+            "scores": {"vector": 0.8},
+            "ep": block["ep"],
+        }]
+
+    # 400 ms before retrieval, 220 ms after (>=200 why gate, <250 ontology hop).
+    monkeypatch.setattr(
+        volunteer, "_remaining_budget_ms",
+        lambda: 220.0 if state["search_ran"] else 400.0,
+    )
+    monkeypatch.setattr(why_snapshot, "read_blocks", lambda proj, ids: {})
+    monkeypatch.setattr(
+        volunteer, "assemble_why_blocks", lambda proj, ids, **kw: {"pt_1": block}
+    )
+    monkeypatch.setattr(
+        volunteer,
+        "_fetch_ontology_links",
+        lambda proj, selected, visible_ids=None: (ont_calls.append(1) or {}),
+    )
+
+    out = volunteer.run_volunteer_pipeline(
+        SimpleNamespace(_is_embedded=True, g=SimpleNamespace()),
+        [{"role": "user", "content": "What is our Postgres vector search architecture decision?"}],
+        _search_fn=_tortoise_fts_query,
+    )
+    assert out["degraded_reason"] is None
+    assert [p["id"] for p in out["pointers"]] == ["pt_1"]
+    assert ont_calls == []
+
+
 def test_remote_leg_budget_preserves_caller_override_without_deadline():
     """Without an active deadline the remote leg budget uses setdefault, so a
     caller-supplied override above 1200 ms is kept verbatim."""

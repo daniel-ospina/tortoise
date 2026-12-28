@@ -11,17 +11,21 @@ from tortoise import memory_feedback as mf
 
 
 class _FakeFeedbackCursor:
-    def __init__(self, *, events_by_sid=None, pending_sids=None, existing_tier2=None):
+    def __init__(self, *, events_by_sid=None, pending_sids=None, existing_tier2=None,
+                 has_parent_rpc=True):
         self.events_by_sid = dict(events_by_sid or {})
         self.pending_sids = list(pending_sids or [])
         self.existing_tier2 = set(existing_tier2 or ())
+        self.has_parent_rpc = has_parent_rpc
         self.executed: list[tuple[str, tuple]] = []
         self._last_rows: list[tuple] = []
 
     def execute(self, sql: str, params=()):
         self.executed.append((sql, tuple(params) if params is not None else ()))
         s = sql.upper()
-        if "FROM PUBLIC.MEMORY_INJECTION_EVENTS AS E" in s and "NOT EXISTS" in s:
+        if "TO_REGPROCEDURE" in s:
+            self._last_rows = [(12345 if self.has_parent_rpc else None,)]
+        elif "FROM PUBLIC.MEMORY_INJECTION_EVENTS AS E" in s and "NOT EXISTS" in s:
             self._last_rows = [(sid, datetime.now(UTC)) for sid in self.pending_sids]
         elif "SELECT DISTINCT EVENT_ID FROM PUBLIC.MEMORY_FEEDBACK_JUDGEMENTS" in s:
             wanted = set(params[2] or ()) if len(params) >= 3 else set()
@@ -581,6 +585,22 @@ def test_pending_selectors_return_pending_ids_and_scope_tenant():
         assert out == ["sess_captured"]
         _sql, params = cur.executed[-1]
         assert params == ("org_1", "g_1", 7, 25)
+
+
+def test_pending_selectors_degrade_without_parent_rpc_migration():
+    """Migration skew (record_child_sessions_by_parent absent) falls back to
+    direct evidence instead of failing every sweep with 42883."""
+    for has_rpc in (True, False):
+        cur = _FakeFeedbackCursor(
+            pending_sids=["sess_captured"], has_parent_rpc=has_rpc)
+        conn = _FakeConn(cur)
+        for selector in (mf._pending_tier1_session_ids, mf._pending_tier2_session_ids):
+            out = selector(
+                conn, org_id="org_1", graph_id="g_1", since_days=7, limit=25,
+            )
+            assert out == ["sess_captured"]
+            sql, _params = cur.executed[-1]
+            assert ("record_child_sessions_by_parent" in sql) is has_rpc
 
 
 def test_parent_source_candidates_include_known_harness_prefixes():
