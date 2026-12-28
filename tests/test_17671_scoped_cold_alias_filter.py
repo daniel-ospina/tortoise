@@ -70,7 +70,7 @@ async def test_scoped_search_doors_only_score_visible_cold_points(monkeypatch, c
             ("space-a", _point("hidden-id", "Harbor confidential")),
             ("space-a", _point("private-alias", "Private wording", **_aliases("Harbor", "private"))),
             ("space-a", _point("public-alias", "Port charter", **_aliases("Harbor", "public"))),
-            ("space-a", _point("allowed", "Harbor charter")),
+            ("space-a", _point("allowed", "Harbor charter", quote="Restricted verbatim text")),
         ]
         return [row for space, row in points if spaces is None or space in spaces]
 
@@ -102,7 +102,8 @@ async def test_scoped_search_doors_only_score_visible_cold_points(monkeypatch, c
     assert sorted(scored) == ["Harbor charter", "Port charter"], scopes
     assert sorted(hit["id"] for hit in hits) == ["allowed", "public-alias"]
     assert scopes and all(scope == (["space-a"], "request-graph") for scope in scopes)
-    for hidden in ("wrong-space", "hidden-id", "private-alias", "Private wording", "aliasSources"):
+    for hidden in ("wrong-space", "hidden-id", "private-alias", "Private wording", "aliasSources",
+                   "Restricted verbatim text"):
         assert hidden not in repr(reply)
 
 
@@ -511,12 +512,13 @@ def pg_search(monkeypatch, sdk_factory, pg_schema):
                     cur.execute("INSERT INTO public.org_item_scopes (org_id, graph_namespace, item_id, scope_id) "
                                 "VALUES (%s, 'ns', %s, 'team')", (tenant[0], key))
 
-        def search(label, query, ids, *, allow_raw=False, vector=None):
+        def search(label, query, ids, *, allow_raw=False, vector=None, raw_spaces=None):
             scored.clear()
             trace, trunc = [], {}
             frame = ep_visibility.VisibilityFrame(
-                visible_ids=frozenset({*ids, "public"}), allowed_space_ids=frozenset({"team"}),
-                all_spaces=False, allow_raw_sources=allow_raw,
+                visible_ids=frozenset({*ids, "public"}) if ids is not None else None,
+                allowed_space_ids=frozenset({"team", "other"}), all_spaces=ids is None,
+                allow_raw_sources=allow_raw, raw_source_allowed_spaces=raw_spaces,
             )
             with ep_visibility.bind_request_ep_visibility({"graph_namespace": "ns"}, pre_resolved=frame):
                 hits = instance._tortoise_fts_query(
@@ -650,4 +652,73 @@ def test_postgres_quote_requires_raw_visibility(pg_search, allow_raw):
     assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace), trace
     assert scored == (["Public description"] * 2 if allow_raw else [])
     assert {hit["id"] for hit in hits} == (set(records) if allow_raw else set())
+    assert not trunc["truncated"]
+
+    hits, scored, _, _ = pg_search.search("Point", "description", records, allow_raw=allow_raw)
+    assert len(scored) == len(hits) == 2
+    assert all(hit.get("quote") == ("Quayside" if allow_raw else None) for hit in hits)
+
+
+@pytest.mark.parametrize("all_items", [False, True])
+def test_postgres_quote_visibility_follows_each_item_space(pg_search, all_items):
+    records = {"a": ("Port A", _aliases("Quayside", "secret")), "b": ("Port B", {})}
+    pg_search.seed("Point", records)
+    with pg_search.db.cursor() as cur:
+        cur.execute("INSERT INTO public.org_permission_spaces (org_id, scope_id, preset) "
+                    "VALUES (%s, 'other', 'team_scoped')", (pg_search.tenant[0],))
+        cur.execute("UPDATE public.org_item_scopes SET scope_id = 'other' WHERE org_id = %s AND item_id = 'b'",
+                    (pg_search.tenant[0],))
+        cur.execute("UPDATE public.point SET quote = 'Quayside' WHERE org_id = %s AND graph_id = %s", pg_search.tenant)
+    spaces = frozenset({"team"})
+    ids = None if all_items else records
+    hits, scored, _, trunc = pg_search.search("Point", "quayside", ids, raw_spaces=spaces)
+    assert scored == ["Port A"] and [hit["id"] for hit in hits] == ["a"]
+    assert not trunc["truncated"]
+    hits, _, _, _ = pg_search.search("Point", "port", ids, raw_spaces=spaces)
+    assert {h["id"]: h.get("quote") for h in hits} == {"a": "Quayside", "b": None}
+
+    # A supplemental read can have broad item access and narrower raw grants.
+    frame = ep_visibility.VisibilityFrame(visible_ids=frozenset(records), raw_source_allowed_spaces=spaces)
+    with ep_visibility.bind_request_ep_visibility({"graph_namespace": "ns"}, pre_resolved=frame):
+        props = record_lexical._read_hit_props("point", list(records), carried=pg_search.tenant, timeout_ms=2000)
+        assert sdk._filter_scoped_entity_search_ids(
+            SimpleNamespace(ro_query=lambda *a, **kw: SimpleNamespace(result_set=[[[]]])),
+            "Point", list(records), "quayside", frame.visible_ids, load_cold_props=lambda ids: props,
+        ) == ["a"]
+
+
+def test_resident_quote_visibility_follows_each_item_space():
+    rows = [[key, {"content": "Port", "quote": "Quayside", "space_id": key}] for key in ("team", "other")]
+    graph = SimpleNamespace(ro_query=lambda *a, **kw: SimpleNamespace(result_set=[[rows]]))
+    frame = ep_visibility.VisibilityFrame(visible_ids=frozenset({"team", "other"}),
+                                         raw_source_allowed_spaces=frozenset({"team"}))
+    with ep_visibility.ep_visibility_scope(frame):
+        assert sdk._filter_scoped_entity_search_ids(
+            graph, "Point", ["team", "other"], "quayside", frame.visible_ids) == ["team"]
+
+
+def test_postgres_authorized_search_key_survives_denied_quote(pg_search):
+    records = {"key": ("Port", _aliases("Quayside", "secret")), "control": ("Port", {})}
+    pg_search.seed("Point", records)
+    with pg_search.db.cursor() as cur:
+        cur.execute("UPDATE public.point SET quote = 'Quayside', "
+                    "search_keys = CASE WHEN id = 'key' THEN 'Quayside' END "
+                    "WHERE org_id = %s AND graph_id = %s", pg_search.tenant)
+    hits, scored, _, _ = pg_search.search("Point", "quayside", records)
+    assert scored == ["Port"] and [hit["id"] for hit in hits] == ["key"]
+    assert "quote" not in hits[0]
+
+
+@pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
+@pytest.mark.parametrize(("query", "visible"), [
+    ("-123", "Box 123"), ("+123", "Box 123"), ("1e-3", "Box 1e 3"),
+    ("123", "Box -123"), ("err4032", "Ticket err-4032"), ("2024-01-31", "Box 2024 item 01 of 31"),
+    ("123", "Box x/123"), ("123", "Box 123.org"),
+])
+def test_postgres_signed_alias_requires_indexed_literal(pg_search, label, query, visible):
+    records = {"none": (visible, {}), "private": (visible, _aliases(query, "secret")),
+               "literal": (f"Box {query}", _aliases(query, "secret"))}
+    pg_search.seed(label, records)
+    hits, scored, _, trunc = pg_search.search(label, query, records)
+    assert scored == [f"Box {query}"] and [hit["id"] for hit in hits] == ["literal"]
     assert not trunc["truncated"]

@@ -16882,7 +16882,7 @@ def _scoped_search_rows(graph, statement, ids, timeout_ms):
 def _filter_scoped_entity_search_ids(
     graph, label, ids, query, visible_ids, *, timeout_ms=None,
     load_cold_props=None, trunc=None, status_trace=None,
-    expansion_terms=None, keep_numeric=False,
+    expansion_terms=None, keep_numeric=False, visible_quotes=None,
 ):
     """Drop entity hits whose only match was a hidden-source alias (#17495).
 
@@ -16894,13 +16894,13 @@ def _filter_scoped_entity_search_ids(
     import re as _re
 
     from .entity_visibility import cold_search_props_readable, filter_scoped_entity_payload
-    from .ep_visibility import is_id_visible, is_raw_source_allowed
+    from .ep_visibility import is_id_visible, strip_raw_source_fields
     from .search_engine import VECTOR_LEG_BUDGET_MS
 
     query_text = str(query or "").casefold()
     tokens = [t for t in _re.findall(r"[^\W_]+", query_text, flags=_re.UNICODE) if t]
-    visible = visible_ids if isinstance(visible_ids, frozenset) else frozenset(visible_ids)
-    clean_ids = [str(i) for i in ids if isinstance(i, str) and i and i in visible]
+    visible = frozenset(visible_ids) if visible_ids is not None else None
+    clean_ids = [i for i in ids if isinstance(i, str) and i and is_id_visible(i, visible)]
     if not clean_ids:
         return []
     # A row limit must never turn a resident into a cold hit authorised by
@@ -16923,6 +16923,7 @@ def _filter_scoped_entity_search_ids(
         return []
 
     verification_failed = False
+    record_quote_permissions = {}
     missing = [eid for eid in clean_ids if eid not in by_id]
     if missing and load_cold_props is not None:
         cold = load_cold_props(missing)
@@ -16933,9 +16934,23 @@ def _filter_scoped_entity_search_ids(
                 continue
             # A record-only operator has no graph endpoints for the caller's
             # visibility check. Its own ID cannot establish their visibility.
-            if label == "Point" and (props.get("is_operator") or props.get("op_type") is not None):
+            if visible is not None and label == "Point" and (
+                    props.get("is_operator") or props.get("op_type") is not None):
                 continue
+            if label == "Point" and props.get("_record_quote_allowed") is not None:
+                # Only the record SELECT can supply this verdict. Never
+                # trust a similarly named property on a resident node.
+                record_quote_permissions[eid] = props["_record_quote_allowed"] is True
             by_id[eid] = props
+
+    def _numeric_literals(text: str) -> set[str]:
+        # Keep PostgreSQL simple's numeric spellings separate from sparse
+        # alternatives. Neither "Box 1 item 23" nor a path or host proves
+        # "1.23". A split or inferred identifier cannot prove a literal.
+        words = _re.findall(
+            r"(?:[+-]|(?<![^\W_])(?<![./+-]))[0-9]+(?:\.[0-9]+)*(?:e[+-]?[0-9]+)?(?![0-9]|[./]\w)"
+            r"|[^\W\d_][^\W_]*", text)
+        return {word for word in words if any(c.isdigit() for c in word)}
 
     def _search_terms(text: str, *, expansion=None) -> set[str] | None:
         terms = {
@@ -16943,15 +16958,6 @@ def _filter_scoped_entity_search_ids(
             for t in _re.findall(r"[^\W_]+", text, flags=_re.UNICODE)
             if t
         }
-        # PostgreSQL simple indexes a decimal or version as one lexeme.
-        # Preserve it even in multi-word text where sparse tokenization
-        # otherwise retains only its parts ("1.23" vs "Box 1 item 23").
-        # A literal inside a path, host, or signed number is not an
-        # independent spelling of the unsigned number.
-        terms.update(_re.findall(
-            r"(?<![^\W_])(?<![./+-])[+-]?[0-9]+(?:\.[0-9]+)+(?:e[+-]?[0-9]+)?(?![0-9]|[./]\w)",
-            text,
-        ))
         try:
             from .sparse import or_query_terms as _or_query_terms
             _oq, _ = _or_query_terms(text, keep_numeric=True)
@@ -16969,13 +16975,13 @@ def _filter_scoped_entity_search_ids(
         return terms
 
     expanded_query = _search_terms(query_text, expansion=expansion_terms)
+    literals = _numeric_literals(query_text)
     if expanded_query is None:
         # Tokenization failure must fail closed, not degrade to regex-only
         # comparison (which misses hidden identifier composites) (#17495).
         _eligibility_failed(label, trunc, status_trace)
         return []
     out: list[str] = []
-    raw_allowed = label == "Point" and is_raw_source_allowed()
     for eid in clean_ids:
         props = by_id.get(eid)
         if props is None or not is_id_visible(eid, visible):
@@ -16984,11 +16990,17 @@ def _filter_scoped_entity_search_ids(
             props, visible_ids=visible, entity=True)
         aliases = filtered.get("aliases")
         quote = props.get("quote") if label == "Point" else None
+        raw_allowed = record_quote_permissions.get(eid)
+        if quote and raw_allowed is None:
+            raw_allowed = "quote" in strip_raw_source_fields(props)
+        if quote and raw_allowed and visible_quotes is not None:
+            visible_quotes[eid] = quote
         visible_text = " ".join(str(x) for x in (
             props.get("name") or "",
             props.get("canonical_name") or "",
             props.get("content") or "",
             props.get("title") or "",
+            (props.get("search_keys") or "") if label == "Point" else "",
             quote if raw_allowed and quote else "",
             *(aliases if isinstance(aliases, list) else []),
         )).casefold()
@@ -17001,6 +17013,8 @@ def _filter_scoped_entity_search_ids(
             )
         ).casefold()
         q_raw = query_text.strip()
+        if literals and (literals & _numeric_literals(full_alias_text)) - _numeric_literals(visible_text):
+            continue
         if not tokens:
             # A punctuation/symbol-only query carries no token to compare:
             # surface only when it plainly matches a visible spelling, else
@@ -70990,6 +71004,7 @@ class TortoiseSDK:
         # 5. Apply caller visibility filter BEFORE recency, rerank, valid-time,
         #    and `[:limit]` truncation across ALL entity types (#16596): hidden
         #    candidates must neither survive hydration nor consume page slots.
+        from .ep_visibility import current_visibility_frame
         from .ep_visibility import (
             is_id_visible as _is_id_visible,
         )
@@ -70999,7 +71014,14 @@ class TortoiseSDK:
         from .ep_visibility import (
             resolve_visible_ids as _resolve_visible_ids,
         )
+
         _vis_ids = _resolve_visible_ids()
+        # Only return the exact quote whose visibility was verified for
+        # this Point, even when a different field supplied the match.
+        # Raw grants can be narrower than an unrestricted set of item IDs.
+        frame = current_visibility_frame()
+        _visible_quotes = {} if entity_type == "point" and frame and not frame.allow_raw_sources else None
+        _check_visibility = _vis_ids is not None or _visible_quotes is not None
 
         def scoped_point_ids(ids, *, expansion_terms=None):
             ids = [pid for pid in ids if _is_id_visible(pid, _vis_ids)]
@@ -71015,7 +71037,7 @@ class TortoiseSDK:
                     ids, _leg_budget_ms,
                 )
                 operators = [str(r[0]) for r in (rows or ()) if r and r[0]]
-                if operators:
+                if operators and _vis_ids is not None:
                     hidden, _ = _operator_visible_endpoints(graph, operators, _vis_ids)
                     ids = [pid for pid in ids if pid not in hidden]
             except Exception:
@@ -71028,10 +71050,11 @@ class TortoiseSDK:
                 timeout_ms=_leg_budget_ms, trunc=_trunc, status_trace=status_trace,
                 load_cold_props=load_cold_props if _record_points else None,
                 expansion_terms=expansion_terms, keep_numeric=keep_numeric,
+                visible_quotes=_visible_quotes,
             )
 
         result_ids = list(fused.keys())
-        if _vis_ids is not None and result_ids:
+        if _check_visibility and result_ids:
             if entity_type == "event":
                 _unresolved = [
                     cid for cid in result_ids
@@ -72480,7 +72503,7 @@ class TortoiseSDK:
                                 timeout_ms=_leg_budget_ms,
                             )
                             _exp_ids = _exp.get("expanded_ids") or []
-                            if _vis_ids is not None and _exp_ids:
+                            if _check_visibility and _exp_ids:
                                 # A second search can reintroduce a rejected
                                 # alias, including one matching an added term.
                                 _exp_ids = scoped_point_ids(
@@ -73416,7 +73439,8 @@ class TortoiseSDK:
                 # #8658: the Point's verbatim provenance when the fetch found
                 # it — absent keys ⇒ the dataclass defaults ⇒ ``to_dict`` emits
                 # nothing, so an unprovenanced hit is byte-identical.
-                quote=pt.get("quote", ""),
+                quote=(pt.get("quote", "") if _visible_quotes is None
+                       or pt.get("quote") == _visible_quotes.get(pid) else ""),
                 source_turn_id=pt.get("source_turn_id"),
                 span_start=pt.get("span_start"),
                 span_end=pt.get("span_end"),

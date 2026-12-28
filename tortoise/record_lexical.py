@@ -570,6 +570,8 @@ _POINT_FIELDS = {
     "aliases": "t.props->'aliases'",
     "_aliasText": "t.props->'_aliasText'",
     "aliasSources": "t.props->'aliasSources'",
+    "search_keys": "t.search_keys",
+    "_record_quote_allowed": "NULL::boolean",
 }
 _HIT_FIELDS = {
     "point": _POINT_FIELDS,
@@ -664,12 +666,13 @@ def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str
                     for row in rows
                     if row[1] in wanted
                 }
+            detail, detail_params = _hit_detail(entity_type, True)
             rows = _search_rows(
                 cur,
-                f"SELECT DISTINCT ON ({key}) {key}, {', '.join(fields.values())} "
+                f"SELECT DISTINCT ON ({key}) {key}{detail} "
                 f"FROM public.{table} AS t WHERE t.org_id = %s AND t.graph_id = %s "
                 f"AND {key} = ANY(%s){predicate} ORDER BY {key}, t.node_key",
-                (scope.org_id, scope.graph_id, ids, *space_params))
+                (*detail_params, scope.org_id, scope.graph_id, ids, *space_params))
             return {row[0]: _hit_properties(entity_type, row[1:]) for row in rows}
 
     # The statement timeout starts after connection setup. Bound the entire
@@ -832,10 +835,7 @@ def rpc_text_statement(
 
     node_key_col = ", r.node_key AS _node_key" if include_node_key else ""
     if include_hit_props:
-        fields = _HIT_FIELDS.get(entity_type)
-        detail = f", {', '.join(fields.values())}" if fields else ""
-        if entity_type in ("object", "subject"):
-            detail = ", t.created_at"
+        detail, detail_params = _hit_detail(entity_type, True)
         sql = (
             f"SELECT r.hit_key AS key, r.score AS score{detail}{node_key_col} "
             f"FROM {call_sql} WITH ORDINALITY AS r(node_key, hit_key, score, ord) "
@@ -843,7 +843,7 @@ def rpc_text_statement(
             f"ON t.org_id = %s AND t.graph_id = %s AND t.node_key = r.node_key "
             f"ORDER BY r.ord"
         )
-        return sql, (*call_params, scope.org_id, scope.graph_id)
+        return sql, (*detail_params, *call_params, scope.org_id, scope.graph_id)
 
     sql = (
         f"SELECT r.hit_key AS key, r.score AS score{node_key_col} "
@@ -990,14 +990,27 @@ def _order_tail(entity_type: str, key_column: str, recency: tuple[str | None, st
     return tail
 
 
-def _hit_detail(entity_type: str, include_hit_props: bool) -> str:
+def _hit_detail(entity_type: str, include_hit_props: bool) -> tuple[str, tuple]:
     if not include_hit_props:
-        return ""
-    fields = _HIT_FIELDS.get(entity_type)
-    detail = f", {', '.join(fields.values())}" if fields else ""
+        return "", ()
     if entity_type in ("object", "subject"):
-        detail = ", t.created_at"
-    return detail
+        return ", t.created_at", ()
+    fields = _HIT_FIELDS.get(entity_type)
+    params = ()
+    if entity_type == "point":
+        from .ep_visibility import current_graph_namespace, current_visibility_frame
+
+        # A grant for one Space cannot authorize every Point in this page.
+        # Use the item's actual binding in the same snapshot as the quote.
+        frame = current_visibility_frame()
+        if frame and not frame.allow_raw_sources and frame.raw_source_allowed_spaces:
+            fields = dict(fields)
+            fields["_record_quote_allowed"] = (
+                "public.record_item_allowed_by_space(t.org_id, coalesce(t.id, t.node_key), "
+                "%s::text[], %s::text)")
+            namespace = current_graph_namespace()
+            params = (sorted(frame.raw_source_allowed_spaces) if namespace else [], namespace)
+    return (f", {', '.join(fields.values())}" if fields else ""), params
 
 
 def bm25_query_text(
@@ -1074,7 +1087,7 @@ def pg_search_statement(
         key_params = (*key_params, scope.org_id, sorted(_allowed_spaces),
                       current_graph_namespace())
     order_tail = _order_tail(entity_type, key_column, recency)
-    detail = _hit_detail(entity_type, include_hit_props)
+    detail, detail_params = _hit_detail(entity_type, include_hit_props)
     node_key_col = ", t.node_key AS _node_key" if include_node_key else ""
     bm25_query = bm25_query_text(
         query, keep_numeric=keep_numeric, expansion_terms=expansion_terms,
@@ -1090,7 +1103,7 @@ def pg_search_statement(
         sql += f"AND {' AND '.join(where)} "
     sql += f"ORDER BY score DESC, {', '.join(order_tail)} LIMIT %s"
     return sql, (
-        scope.org_id, scope.graph_id, bm25_query,
+        *detail_params, scope.org_id, scope.graph_id, bm25_query,
         *key_params, int(limit),
     )
 
@@ -1233,7 +1246,7 @@ def text_statement(
     # and this one must break a score tie the same way or the two orders diverge
     # at exactly the window boundary (#13103 round 3, requirement 6).
     tail = _order_tail(entity_type, key_column, recency)
-    detail = _hit_detail(entity_type, include_hit_props)
+    detail, detail_params = _hit_detail(entity_type, include_hit_props)
     node_key_col = ", t.node_key AS _node_key" if include_node_key else ""
     if not include_hit_props:
         sql = (
@@ -1284,7 +1297,7 @@ def text_statement(
     # after the CTE's LIMIT, in the order the SQL text places its placeholders.
     return sql, (
         *score_params, scope.org_id, scope.graph_id, *match_params,
-        *key_params, int(limit), scope.org_id, scope.graph_id,
+        *key_params, int(limit), *detail_params, scope.org_id, scope.graph_id,
     )
 
 

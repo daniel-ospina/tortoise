@@ -539,7 +539,8 @@ def _bind_record_space_scope(read):
 
     extras = _CURRENT_VISIBILITY_EXTRAS.get()
     namespace = current_graph_namespace()
-    if extras is None or extras.all_spaces:
+    # Access to every item does not imply raw access to every Space.
+    if extras is None or (extras.all_spaces and not extras.raw_source_allowed_spaces):
         return read
 
     @wraps(read)
