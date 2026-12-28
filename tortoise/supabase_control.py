@@ -66,6 +66,7 @@ import os
 import threading
 import time
 import uuid as _uuid
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timezone
@@ -414,6 +415,20 @@ def registry_lane_refusal(detail: str = "nothing to clear") -> str | None:
 
 
 _LOGIC_TREE_RESERVED = ',()"'
+_IN_LIST_RESERVED = ',.:()"\\ \t\r\n'
+
+
+def _encode_in_list(values: Iterable[object]) -> str:
+    """Encode a PostgREST ``in.(...)`` list value, quoting reserved chars."""
+    items: list[str] = []
+    for value in values:
+        text = "" if value is None else str(value)
+        if not text or any(ch in text for ch in _IN_LIST_RESERVED):
+            escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+            items.append(f'"{escaped}"')
+        else:
+            items.append(text)
+    return f"in.({','.join(items)})"
 
 
 def _quote_in_logic_tree(value: object) -> str:
@@ -649,6 +664,7 @@ class SupabaseControlPlane:
                          count_exact: bool = False,
                          on_conflict: str | None = None,
                          resolution: str | None = None,
+                         in_filter: tuple[str, Iterable[object]] | None = None,
                          ) -> tuple[list[dict], int | None]:
         """Run one PostgREST call and return ``(rows, total)``.
 
@@ -750,6 +766,14 @@ class SupabaseControlPlane:
                     for op, value in conds)
         if grouped:
             params["and"] = f"({','.join(grouped)})"
+        if in_filter is not None:
+            if method != "GET":
+                raise ValueError("in_filter is only supported for GET queries")
+            in_col, in_vals = in_filter
+            if in_col == "and" or in_col in by_col:
+                raise ValueError(
+                    f"in_filter column {in_col!r} collides with filters")
+            params[in_col] = _encode_in_list(in_vals)
         if order:
             params["order"] = order
         if limit is not None:
@@ -994,6 +1018,147 @@ class SupabaseControlPlane:
             last_cursor = max_cursor
         complete = exhausted and (total is None or len(seen) >= total)
         return rows, complete
+
+    def query_by_ids(
+        self,
+        table: str,
+        column: str,
+        ids: Iterable[str],
+        *,
+        select: list[str] | None = None,
+        filters: list[tuple[str, str, object]] | None = None,
+        cursor: str = "id",
+        chunk_size: int = 100,
+        max_url_chars: int = 2048,
+        page_size: int = PAGE_READ_SIZE,
+        max_pages: int = PAGE_READ_MAX_PAGES,
+        timeout: httpx.Timeout | float | None = None,
+    ) -> tuple[list[dict], bool]:
+        """Fetch rows whose ``column`` is in ``ids`` using bounded DB-filtered chunks.
+
+        Each chunk stays within ``chunk_size`` items and ``max_url_chars`` encoded
+        query bytes, and keyset-paginates over ``cursor`` so callers neither
+        trigger N+1 queries nor scan an entire global table.
+        """
+        if select is not None and cursor not in select:
+            raise ValueError(
+                f"query_by_ids: select must include the cursor column {cursor!r} "
+                "— the cursor is read from the rows to continue the walk")
+        if chunk_size < 1 or page_size < 1 or max_pages < 1:
+            raise ValueError(
+                "query_by_ids: chunk_size, page_size, and max_pages must be >= 1")
+        unique_ids = sorted({v for v in ids if isinstance(v, str) and v})
+        if not unique_ids:
+            return [], True
+
+        chunks: list[list[str]] = []
+        cur_chunk: list[str] = []
+        cur_len = 4  # "in.()"
+        for item in unique_ids:
+            item_len = len(item) + 3  # worst-case quotes + comma
+            if cur_chunk and (len(cur_chunk) >= chunk_size
+                              or cur_len + item_len > max_url_chars):
+                chunks.append(cur_chunk)
+                cur_chunk = []
+                cur_len = 4
+            cur_chunk.append(item)
+            cur_len += item_len
+        if cur_chunk:
+            chunks.append(cur_chunk)
+
+        rows: list[dict] = []
+        seen: set = set()
+        pages_used = 0
+        for chunk in chunks:
+            chunk_seen: set = set()
+            chunk_total: int | None = None
+            chunk_exhausted = False
+            if cursor == column:
+                remaining = list(chunk)
+                while remaining and pages_used < max_pages:
+                    pages_used += 1
+                    asked_for_count = chunk_total is None and len(remaining) == len(chunk)
+                    page, page_total = self.query_with_total(
+                        table, select=select, filters=filters,
+                        in_filter=(column, remaining), order=cursor,
+                        limit=page_size, timeout=timeout,
+                        count_exact=asked_for_count)
+                    if not isinstance(page, list):
+                        raise RuntimeError(
+                            f"Supabase control-plane query_by_ids ({table}): "
+                            f"the store returned {type(page).__name__}, not a list")
+                    if asked_for_count and page_total is not None:
+                        chunk_total = page_total
+                    if not page:
+                        chunk_exhausted = True
+                        break
+                    cursors = [r.get(cursor) if isinstance(r, dict) else None
+                               for r in page]
+                    for row, value in zip(page, cursors, strict=True):
+                        if value:
+                            if value in seen:
+                                continue
+                            seen.add(value)
+                            chunk_seen.add(value)
+                        rows.append(row)
+                    advanceable = [c for c in cursors if c]
+                    if not advanceable or any(
+                            a >= b for a, b in itertools.pairwise(advanceable)):
+                        break
+                    if chunk_total is not None and len(chunk_seen) >= chunk_total:
+                        chunk_exhausted = True
+                        break
+                    max_cursor = advanceable[-1]
+                    remaining = [v for v in remaining if v > max_cursor]
+                    if not remaining:
+                        chunk_exhausted = True
+                        break
+            else:
+                last_cursor: object | None = None
+                while pages_used < max_pages:
+                    pages_used += 1
+                    page_filters = list(filters or [])
+                    if last_cursor is not None:
+                        page_filters.append((cursor, "gt", last_cursor))
+                    asked_for_count = last_cursor is None
+                    page, page_total = self.query_with_total(
+                        table, select=select, filters=page_filters or None,
+                        in_filter=(column, chunk), order=cursor,
+                        limit=page_size, timeout=timeout,
+                        count_exact=asked_for_count)
+                    if not isinstance(page, list):
+                        raise RuntimeError(
+                            f"Supabase control-plane query_by_ids ({table}): "
+                            f"the store returned {type(page).__name__}, not a list")
+                    if asked_for_count and page_total is not None:
+                        chunk_total = page_total
+                    if not page:
+                        chunk_exhausted = True
+                        break
+                    cursors = [r.get(cursor) if isinstance(r, dict) else None
+                               for r in page]
+                    for row, value in zip(page, cursors, strict=True):
+                        if value:
+                            if value in seen:
+                                continue
+                            seen.add(value)
+                            chunk_seen.add(value)
+                        rows.append(row)
+                    advanceable = [c for c in cursors if c]
+                    if not advanceable or any(
+                            a >= b for a, b in itertools.pairwise(advanceable)):
+                        break
+                    max_cursor = advanceable[-1]
+                    if last_cursor is not None and max_cursor <= last_cursor:
+                        break
+                    if chunk_total is not None and len(chunk_seen) >= chunk_total:
+                        chunk_exhausted = True
+                        break
+                    last_cursor = max_cursor
+            if not chunk_exhausted or (
+                    chunk_total is not None and len(chunk_seen) < chunk_total):
+                return rows, False
+        return rows, True
 
 
 # ── Singleton ──────────────────────────────────────────────────────────────

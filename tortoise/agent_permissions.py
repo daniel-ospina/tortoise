@@ -449,7 +449,13 @@ def agent_id_for(*, kind: str, org_id: str, user_id: str,
 
 # ── Control-plane helpers (Supabase seam; drift-safe) ─────────────────────
 
+class IncompletePaginationError(RuntimeError):
+    """Raised when a paginated control-plane walk does not reach completion."""
+
+
 def _schema_drift(exc: Exception) -> bool:
+    if isinstance(exc, IncompletePaginationError):
+        return False
     from tortoise.supabase_control import _is_schema_drift_error
     return (_is_schema_drift_error(exc)
             or getattr(exc, "pg_code", None) in ("42P01", "PGRST205")
@@ -460,6 +466,8 @@ def _safe_query(cp, table: str, **kwargs: Any) -> list[dict]:
     """Read *table*, degrading a missing-table/missing-column drift to ``[]``."""
     try:
         rows = cp.query(table, **kwargs)
+    except IncompletePaginationError:
+        raise
     except Exception as exc:
         if _schema_drift(exc):
             logger.debug("agent_permissions: %s read degraded on drift: %s",
@@ -467,10 +475,6 @@ def _safe_query(cp, table: str, **kwargs: Any) -> list[dict]:
             return []
         raise
     return rows or []
-
-
-class IncompletePaginationError(RuntimeError):
-    """Raised when a paginated control-plane walk does not reach completion."""
 
 
 def _query_all(cp, table: str, *, select: list[str] | None = None,
@@ -531,9 +535,56 @@ def _safe_query_all(cp, table: str, *, select: list[str] | None = None,
     try:
         return _query_all(cp, table, select=select, filters=filters,
                           cursor=cursor)
+    except IncompletePaginationError:
+        raise
     except Exception as exc:
         if _schema_drift(exc):
             logger.debug("agent_permissions: %s read degraded on drift: %s",
+                         table, exc)
+            return []
+        raise
+
+
+def _query_by_ids(cp, table: str, column: str, ids: Iterable[str], *,
+                  select: list[str] | None = None,
+                  filters: list[tuple[str, str, Any]] | None = None,
+                  cursor: str = "id") -> list[dict]:
+    """Bounded DB-filtered batch lookup for *ids* on *column*."""
+    unique = sorted({v for v in ids if isinstance(v, str) and v})
+    if not unique:
+        return []
+    batcher = getattr(cp, "query_by_ids", None)
+    if callable(batcher):
+        rows, complete = batcher(
+            table, column, unique, select=select, filters=filters,
+            cursor=cursor)
+        if not complete:
+            raise IncompletePaginationError(
+                f"agent_permissions: incomplete pagination reading {table} "
+                f"({len(rows or [])} rows returned)")
+        return list(rows or [])
+    out: list[dict] = []
+    for item in unique:
+        out.extend(_query_all(
+            cp, table, select=select,
+            filters=[*(filters or []), (column, "eq", item)], cursor=cursor))
+    return out
+
+
+def _safe_query_by_ids(cp, table: str, column: str, ids: Iterable[str], *,
+                       select: list[str] | None = None,
+                       filters: list[tuple[str, str, Any]] | None = None,
+                       cursor: str = "id") -> list[dict]:
+    """Bounded DB-filtered batch read that degrades only on schema drift."""
+    try:
+        return _query_by_ids(
+            cp, table, column, ids, select=select, filters=filters,
+            cursor=cursor)
+    except IncompletePaginationError:
+        raise
+    except Exception as exc:
+        if _schema_drift(exc):
+            logger.debug("agent_permissions: %s batch read degraded on drift: %s",
                          table, exc)
             return []
         raise
@@ -611,8 +662,9 @@ def _user_spaces(cp, user_id: str, org_id: str, graph_rows: list[dict]) -> dict 
     groups = _safe_query_all(
         cp, "org_group_members", select=["group_id"],
         filters=[*tenant, ("user_id", "eq", user_id)], cursor="group_id")
+    group_ids = sorted({g["group_id"] for g in groups if g.get("group_id")})
     principals = {("user", user_id)}
-    principals.update(("group", g["group_id"]) for g in groups if g.get("group_id"))
+    principals.update(("group", gid) for gid in group_ids)
     now = datetime.now(UTC)
 
     def active(row):
@@ -622,23 +674,34 @@ def _user_spaces(cp, user_id: str, org_id: str, graph_rows: list[dict]) -> dict 
 
     # An older Space entitlement can constrain a matching mapping, but never
     # creates a graph grant by itself. Native v2 grants can stand alone.
+    # org_permission_grants only admits user and api_key principals (never groups).
     legacy: dict[tuple, bool] = {}
-
-    def grants(table):
-        for kind, pid in sorted(principals):
-            yield from _safe_query_all(
-                cp, table,
-                filters=[*tenant, ("principal_type", "eq", kind),
-                         ("principal_id", "eq", pid)],
-                cursor="grant_id")
-
-    for row in grants("org_permission_grants"):
+    for row in _safe_query_all(
+        cp, "org_permission_grants",
+        filters=[*tenant, ("principal_type", "eq", "user"),
+                 ("principal_id", "eq", user_id)],
+        cursor="grant_id",
+    ):
         key = (row.get("principal_type"), row.get("principal_id"), row.get("scope_id"))
         legacy[key] = legacy.get(key, False) or active(row)
     graph_ids = {g["graph_id"] for g in graph_rows}
     default = next((g["graph_id"] for g in graph_rows if g["kind"] == "default"), None)
+    space_grant_rows = _safe_query_all(
+        cp, "org_space_grants",
+        filters=[*tenant, ("principal_type", "eq", "user"),
+                 ("principal_id", "eq", user_id),
+                 ("status", "eq", "active"), ("revoked_at", "is", None)],
+        cursor="grant_id",
+    )
+    if group_ids:
+        space_grant_rows.extend(_safe_query_by_ids(
+            cp, "org_space_grants", "principal_id", group_ids,
+            filters=[*tenant, ("principal_type", "eq", "group"),
+                     ("status", "eq", "active"), ("revoked_at", "is", None)],
+            cursor="grant_id",
+        ))
     candidates: list[tuple[dict, str, str]] = []
-    for row in grants("org_space_grants"):
+    for row in space_grant_rows:
         principal = (row.get("principal_type"), row.get("principal_id"))
         sid = row.get("scope_id")
         gid = row.get("graph_id")
@@ -651,12 +714,11 @@ def _user_spaces(cp, user_id: str, org_id: str, graph_rows: list[dict]) -> dict 
     metadata: dict[str, dict] = {}
     if candidates:
         needed_sids = {sid for _, _, sid in candidates}
-        space_rows = _safe_query_all(
-            cp, "org_permission_spaces",
-            filters=tenant,
-            select=["scope_id", "name", "preset"],
-            cursor="scope_id")
-        for srow in space_rows:
+        for srow in _safe_query_by_ids(
+            cp, "org_permission_spaces", "scope_id", needed_sids,
+            filters=tenant, select=["scope_id", "name", "preset"],
+            cursor="scope_id",
+        ):
             sid = srow.get("scope_id")
             if sid in needed_sids:
                 metadata[sid] = srow
@@ -1183,22 +1245,20 @@ def _latest_ts(values: Iterable[Any]) -> str | None:
 def _org_name_map(cp, org_ids: Iterable[str],
                   *, cache: dict[str, str] | None = None) -> dict[str, str]:
     out: dict[str, str] = {} if cache is None else cache
-    missing = {o for o in org_ids if isinstance(o, str) and o and o not in out}
+    missing = sorted({
+        o for o in org_ids if isinstance(o, str) and o and o not in out
+    })
     if not missing:
         return out
-    if len(missing) > 20:
-        for row in _safe_query_all(cp, "organizations",
-                                   select=["id", "name"], cursor="id"):
-            oid = row.get("id")
-            if oid in missing:
-                out[oid] = row.get("name") or oid
-        for oid in missing:
-            out.setdefault(oid, oid)
-        return out
-    for oid in sorted(missing):
-        rows = _safe_query(cp, "organizations", select=["id", "name"],
-                           filters=[("id", "eq", oid)])
-        out[oid] = (rows[0].get("name") or oid) if rows else oid
+    for row in _safe_query_by_ids(
+        cp, "organizations", "id", missing,
+        select=["id", "name"], cursor="id",
+    ):
+        oid = row.get("id")
+        if oid:
+            out[oid] = row.get("name") or oid
+    for oid in missing:
+        out.setdefault(oid, oid)
     return out
 
 
@@ -1211,7 +1271,7 @@ def _oauth_client_labels(cp, client_ids: Iterable[str]) -> dict[str, str]:
         attested_clients,
         resolve_client_identity,
     )
-    from tortoise.oauth import get_client
+    from tortoise.oauth import get_clients
 
     unique = {c for c in client_ids if isinstance(c, str) and c}
     if not unique:
@@ -1221,34 +1281,25 @@ def _oauth_client_labels(cp, client_ids: Iterable[str]) -> dict[str, str]:
     need_lookup: set[str] = set()
     for cid in unique:
         # Self-declared DCR clients outside the allowlist and CIMD scheme can
-        # never resolve a display_name regardless of oauth_clients content.
+        # never resolve a display_name regardless of client registry content.
         if cid not in attested and _cimd_host(cid) is None:
             out[cid] = cid
         else:
             need_lookup.add(cid)
     if not need_lookup:
         return out
-    if len(need_lookup) > 20:
-        rows_by_id: dict[str, dict] = {}
-        for row in _safe_query_all(
-                cp, "oauth_clients",
-                select=["id", "client_name", "revoked_at"], cursor="id"):
-            cid = row.get("id")
-            if cid in need_lookup and row.get("revoked_at") is None:
-                rows_by_id[cid] = row
-        for cid in need_lookup:
-            out[cid] = resolve_client_identity(
-                rows_by_id.get(cid)).display_name or cid
-        return out
-    for cid in sorted(need_lookup):
-        try:
-            row = get_client(cp, cid)
-        except Exception as exc:
-            if not _schema_drift(exc):
-                raise
-            logger.debug("agent_permissions: oauth client label degraded: %s", exc)
-            row = None
-        out[cid] = resolve_client_identity(row).display_name or cid
+    try:
+        rows_by_id = get_clients(cp, need_lookup)
+    except IncompletePaginationError:
+        raise
+    except Exception as exc:
+        if not _schema_drift(exc):
+            raise
+        logger.debug("agent_permissions: oauth client labels degraded: %s", exc)
+        rows_by_id = {}
+    for cid in need_lookup:
+        out[cid] = resolve_client_identity(
+            rows_by_id.get(cid)).display_name or cid
     return out
 
 
@@ -1273,8 +1324,6 @@ def _oauth_agent_entries(
     org_cache: dict[str, str] | None = None,
 ) -> list[dict]:
     token_filters: list[tuple[str, str, Any]] = [("user_id", "eq", user_id)]
-    if not include_inactive:
-        token_filters.append(("revoked_at", "is", None))
     try:
         access_rows = _query_all(
             cp, "oauth_access_tokens",

@@ -48,6 +48,7 @@ import logging
 import os
 import re
 import secrets
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from typing import NoReturn
 from urllib.parse import parse_qs, unquote_plus, urlencode, urlparse, urlsplit, urlunsplit
@@ -937,6 +938,37 @@ def get_client(cp, client_id: str) -> dict | None:
     if row.get("revoked_at") is not None:
         return None
     return row
+
+
+def get_clients(cp, client_ids: Iterable[str]) -> dict[str, dict]:
+    """Batched public registration lookup (no secret material)."""
+    unique = sorted({c for c in client_ids if isinstance(c, str) and c})
+    if not unique:
+        return {}
+    cols = [
+        "id", "client_name", "redirect_uris", "grant_types",
+        "response_types", "token_endpoint_auth_method",
+        "scope", "created_at", "revoked_at",
+    ]
+    batcher = getattr(cp, "query_by_ids", None)
+    if callable(batcher):
+        rows, complete = batcher(
+            "oauth_clients", "id", unique, select=cols, cursor="id")
+        if not complete:
+            raise _agent_perm.IncompletePaginationError(
+                f"oauth: incomplete pagination reading oauth_clients "
+                f"({len(rows or [])} rows returned)")
+        return {
+            row["id"]: row for row in (rows or [])
+            if isinstance(row, dict) and row.get("id")
+            and row.get("revoked_at") is None
+        }
+    out: dict[str, dict] = {}
+    for cid in unique:
+        row = get_client(cp, cid)
+        if row is not None:
+            out[cid] = row
+    return out
 
 
 def resolve_authorize_scope(requested: str | None, client: dict | None) -> str:

@@ -71680,7 +71680,7 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             {"mode": "selected", "graphs": clamped}, None, new_scope.get("spaces"))
     new_status = status_req or agent.get("status") or "active"
     if agent["kind"] == "oauth":
-        ap.upsert_agent_grant(
+        saved_grant = ap.upsert_agent_grant(
             cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
             credential_kind="oauth", client_id=agent.get("client_id"),
             capabilities=new_caps, graph_scope=new_scope,
@@ -71723,7 +71723,7 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
         _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
     else:
         key_id = agent.get("key_id")
-        ap.upsert_agent_grant(
+        saved_grant = ap.upsert_agent_grant(
             cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
             credential_kind="api_key", key_id=key_id,
             capabilities=new_caps, graph_scope=new_scope,
@@ -71756,8 +71756,12 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                  json_body={"scopes": new_scopes})
         _invalidate_mcp_auth_cache(key_id=key_id, org_id=org_id,
                                    user_id=user_id)
-    updated = ap.find_connected_agent(cp, user_id, agent_id,
-                                      include_inactive=True)
+    updated = {
+        **agent,
+        "status": saved_grant["status"],
+        "capabilities": list(saved_grant["capabilities"]),
+        "graph_scope": saved_grant["graph_scope"],
+    }
     return "ok", {
         "agent": updated,
         "before": {

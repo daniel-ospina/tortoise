@@ -3944,7 +3944,8 @@ class FakeControlPlane:
               order: str | None = None, limit: int | None = None,
               timeout: object | None = None,
               on_conflict: str | None = None,
-              resolution: str | None = None) -> list[dict]:
+              resolution: str | None = None,
+              in_filter: tuple[str, object] | None = None) -> list[dict]:
         # ``timeout`` mirrors the real SupabaseControlPlane per-request
         # override (#2850/#2988): the health probe passes a composed
         # httpx.Timeout here. The fake performs no I/O, so it is accepted and
@@ -3956,7 +3957,8 @@ class FakeControlPlane:
             raise fault["exc"]
         result = self._query_impl(table, select=select, filters=filters, method=method,
                                   json_body=json_body, order=order, limit=limit,
-                                  on_conflict=on_conflict, resolution=resolution)
+                                  on_conflict=on_conflict, resolution=resolution,
+                                  in_filter=in_filter)
         if fault is not None:
             raise fault["exc"]
         return result
@@ -3968,7 +3970,9 @@ class FakeControlPlane:
                          timeout: object | None = None,
                          count_exact: bool = False,
                          on_conflict: str | None = None,
-                         resolution: str | None = None) -> tuple[list[dict], int | None]:
+                         resolution: str | None = None,
+                         in_filter: tuple[str, object] | None = None,
+                         ) -> tuple[list[dict], int | None]:
         """#5388: the total-aware shape of :meth:`query`.
 
         The fake has no PostgREST ``Content-Range`` header, so it reports
@@ -3993,14 +3997,29 @@ class FakeControlPlane:
                 last = f[2]
             else:
                 rest.append(f)
+        extra_kw = {"in_filter": in_filter} if in_filter is not None else {}
         rows_all = self.query(table, select=select, filters=rest or None,
                               method=method, json_body=json_body, order=order,
                               limit=None, timeout=timeout,
-                              on_conflict=on_conflict, resolution=resolution)
+                              on_conflict=on_conflict, resolution=resolution,
+                              **extra_kw)
         if last is not None:
             rows_all = [r for r in rows_all if r.get("id") and r["id"] > last]
         page = rows_all[:limit] if limit is not None else rows_all
         return page, None
+
+    def query_by_ids(self, table: str, column: str, ids, *,
+                     select: list[str] | None = None,
+                     filters: list[tuple[str, str, object]] | None = None,
+                     cursor: str = "id", chunk_size: int = 100,
+                     max_url_chars: int = 2048, page_size: int = 1000,
+                     max_pages: int = 100,
+                     timeout: object | None = None) -> tuple[list[dict], bool]:
+        from tortoise.supabase_control import SupabaseControlPlane
+        return SupabaseControlPlane.query_by_ids(
+            self, table, column, ids, select=select, filters=filters,
+            cursor=cursor, chunk_size=chunk_size, max_url_chars=max_url_chars,
+            page_size=page_size, max_pages=max_pages, timeout=timeout)
 
     def query_all(self, table: str, *, select: list[str] | None = None,
                   filters: list[tuple[str, str, object]] | None = None,
@@ -4119,7 +4138,8 @@ class FakeControlPlane:
                     method: str = "GET", json_body: dict | None = None,
                     order: str | None = None, limit: int | None = None,
                     on_conflict: str | None = None,
-                    resolution: str | None = None) -> list[dict]:
+                    resolution: str | None = None,
+                    in_filter: tuple[str, object] | None = None) -> list[dict]:
         self.query_count += 1
         # #1719 (Task 3): fidelity check BEFORE method dispatch — GET builds
         # filters in the loop below, but PATCH/DELETE flow through _matches;
@@ -4459,6 +4479,16 @@ class FakeControlPlane:
                         if _col_value(r, col) is not None and _col_value(r, col) <= value]
             else:
                 raise ValueError(f"unsupported filter op {op!r}")
+        if in_filter is not None:
+            if method != "GET":
+                raise ValueError("in_filter is only supported for GET queries")
+            in_col, in_vals = in_filter
+            if (self.missing_columns and table in self.missing_columns
+                    and in_col in self.missing_columns[table]):
+                raise RuntimeError(
+                    f"Supabase control-plane query failed ({table}): HTTP 400")
+            allowed_in = set(in_vals)
+            rows = [r for r in rows if _col_value(r, in_col) in allowed_in]
         if method == "GET":
             if (self.missing_columns and table in self.missing_columns
                     and select and self.missing_columns[table] & set(select)):

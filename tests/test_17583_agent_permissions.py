@@ -3111,8 +3111,9 @@ def test_space_grants_paginate_past_postgrest_1000_row_cap(env):
         {"org_id": ORG_A, "scope_id": "engineering",
          "name": "Engineering", "preset": "team_scoped"},
     ])
-    # Seed 1,000 revoked grants followed by 1 active grant (plus 1,000 filler
-    # group rows followed by the active group).
+    # Seed 1,000 filler group memberships + 1 active group, 1,000 revoked
+    # grants + 1,000 active-but-expired grants followed by 1 active grant.
+    past_iso = (datetime.now(UTC) - timedelta(days=2)).isoformat()
     cp.seed("org_group_members", [
         {"org_id": ORG_A, "group_id": f"0000-grp-{i:04d}", "user_id": ADMIN_A}
         for i in range(1000)
@@ -3126,11 +3127,18 @@ def test_space_grants_paginate_past_postgrest_1000_row_cap(env):
          "status": "revoked", "can_read": True, "can_write": True}
         for i in range(1000)
     ] + [
+        {"grant_id": f"0001-exp-{i:04d}", "org_id": ORG_A,
+         "principal_type": "group", "principal_id": "zzz-live-grp",
+         "graph_id": GA_CUSTOM, "scope_id": "engineering",
+         "status": "active", "expires_at": past_iso, "revoked_at": None,
+         "can_read": True, "can_write": True}
+        for i in range(1000)
+    ] + [
         {"grant_id": "zzz-active-0001", "org_id": ORG_A,
          "principal_type": "group", "principal_id": "zzz-live-grp",
          "graph_id": GA_CUSTOM, "scope_id": "engineering",
-         "status": "active", "can_read": True, "can_write": True,
-         "can_delete": False, "allow_raw_sources": False},
+         "status": "active", "revoked_at": None, "can_read": True,
+         "can_write": True, "can_delete": False, "allow_raw_sources": False},
     ])
 
     real_qwt = cp.query_with_total
@@ -3138,10 +3146,9 @@ def test_space_grants_paginate_past_postgrest_1000_row_cap(env):
 
     def capped_qwt(table, *args, **kwargs):
         rows, total = real_qwt(table, *args, **kwargs)
-        if table in ("org_group_members", "org_space_grants"):
-            page_calls[table] = page_calls.get(table, 0) + 1
-            if len(rows) > 1000:
-                rows = rows[:1000]
+        page_calls[table] = page_calls.get(table, 0) + 1
+        if table in ("org_group_members", "org_space_grants") and len(rows) > 1000:
+            rows = rows[:1000]
         return rows, total
 
     cp.query_with_total = capped_qwt
@@ -3158,6 +3165,8 @@ def test_space_grants_paginate_past_postgrest_1000_row_cap(env):
     assert [s["scope_id"] for s in graphs[0]["spaces"]] == ["engineering"]
     assert page_calls.get("org_group_members", 0) >= 2, page_calls
     assert page_calls.get("org_space_grants", 0) >= 2, page_calls
+    # 1,001 groups must be batched (not 2,011 per-principal queries).
+    assert sum(page_calls.values()) <= 40, page_calls
 
 
 def test_incomplete_pagination_fails_closed_with_503(env):
@@ -3273,3 +3282,143 @@ def test_historical_clients_do_not_cause_n_plus_one_queries(env):
     all_agents = ap.list_connected_agents(cp, ADMIN_A, include_inactive=True)
     assert len(all_agents) == 501
     assert count <= 15, f"expected <=15 queries for include_inactive, got {count}"
+
+
+def test_incomplete_pagination_count_42703_is_not_swallowed_as_schema_drift():
+    """A returned row count matching a Postgres SQLSTATE (e.g. 42703) must
+    never cause _safe_query_all to treat IncompletePaginationError as drift."""
+    class _StubCp:
+        def query_all(self, table, **kwargs):
+            return [{}] * 42703, False
+
+    with pytest.raises(ap.IncompletePaginationError):
+        ap._safe_query_all(_StubCp(), "oauth_access_tokens", cursor="id")
+    assert not ap._schema_drift(
+        ap.IncompletePaginationError("incomplete (42703 rows returned)"))
+
+
+def test_bulk_label_resolution_filters_to_requested_ids_in_large_tables():
+    """Resolving >20 org names or CIMD client labels must use DB-side
+    in-filtered batches rather than scanning entire global tables."""
+    from tortoise.supabase_control import _encode_in_list
+
+    # Verify PostgREST in.(...) quoting for CIMD URLs (colons/reserved chars).
+    encoded = _encode_in_list(["plain_id", "https://a.example/client.json"])
+    assert encoded == 'in.(plain_id,"https://a.example/client.json")', encoded
+
+    target_orgs = [f"org-target-{i:02d}" for i in range(25)]
+    target_clients = [f"https://app-{i:02d}.example.com/client.json" for i in range(25)]
+    cp = _seed_cp()
+    for oid in target_orgs:
+        cp.tables["organizations"].append({
+            "id": oid, "name": f"Workspace {oid}", "tier": "team",
+            "graph_name": f"org_{oid}",
+        })
+    for idx, cid in enumerate(target_clients):
+        cp.tables["oauth_clients"].append({
+            "id": cid, "client_name": f"app-{idx:02d}.example.com",
+            "redirect_uris": [REDIRECT],
+            "grant_types": ["authorization_code"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "scope": "mcp",
+        })
+
+    # Verify DB-side in_filter is passed (not an unfiltered full-table scan).
+    calls: list[tuple[str, object]] = []
+    real_qwt = cp.query_with_total
+
+    def recording_qwt(table, *args, **kwargs):
+        in_f = kwargs.get("in_filter")
+        calls.append((table, in_f))
+        assert in_f is not None, f"unfiltered full-table scan on {table}!"
+        return real_qwt(table, *args, **kwargs)
+
+    cp.query_with_total = recording_qwt
+
+    org_names = ap._org_name_map(cp, target_orgs)
+    assert all(org_names[o] == f"Workspace {o}" for o in target_orgs)
+    labels = ap._oauth_client_labels(cp, target_clients)
+    assert all(
+        labels[cid] == f"app-{idx:02d}.example.com"
+        for idx, cid in enumerate(target_clients)
+    ), labels
+    assert len(calls) <= 4, f"expected bounded batched lookups, got {len(calls)}"
+
+
+def test_patch_does_not_fail_or_skip_audit_on_post_write_read_outage(env, monkeypatch):
+    """Once PATCH commits agent_grants, a post-write read outage must neither
+    surface HTTP 503 nor drop the agent_scope_update audit record."""
+    api_tc, _, cp, _ = env
+    tok = _access_token_fixture("u")
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=tok,
+                      scope="mcp:read mcp:write", org_id=ORG_A)
+    aid = ap.agent_id_for(
+        kind="oauth", org_id=ORG_A, user_id=ADMIN_A, credential_id=CLIENT_ID)
+
+    audited: list[dict] = []
+
+    async def capture_audit(request, org_id, action, **kwargs):
+        audited.append({"org_id": org_id, "action": action, **kwargs})
+
+    monkeypatch.setattr(ha, "_async_audit", capture_audit)
+
+    # Inject incomplete pagination on oauth_access_tokens ONLY after the
+    # grant write has been persisted.
+    wrote = False
+    real_query = cp.query
+    real_query_all = cp.query_all
+
+    def spy_query(table, *args, **kwargs):
+        nonlocal wrote
+        res = real_query(table, *args, **kwargs)
+        if table == "agent_grants" and kwargs.get("method") in ("POST", "PATCH"):
+            wrote = True
+        return res
+
+    def failing_after_write(table, *args, **kwargs):
+        if wrote and table == "oauth_access_tokens":
+            return [], False
+        return real_query_all(table, *args, **kwargs)
+
+    cp.query = spy_query
+    cp.query_all = failing_after_write
+
+    res = api_tc.patch(f"/v1/me/agents/{aid}", json={"status": "paused"})
+    assert res.status_code == 200, res.text
+    assert res.json()["agent"]["status"] == "paused"
+    assert len(audited) == 1 and audited[0]["action"] == "agent_scope_update"
+
+
+def test_oauth_refresh_rotation_preserves_last_used_at(env):
+    """Rotating an OAuth access token revokes the prior access row; active
+    Connected Agents listings must retain its last_used_at timestamp."""
+    api_tc, _, cp, _ = env
+    used_at = (datetime.now(UTC) - timedelta(minutes=15)).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
+    future_iso = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    old_tok = _access_token_fixture("o")
+    new_tok = _access_token_fixture("n")
+    cp.tables["oauth_access_tokens"].extend([
+        {
+            "id": "at-rotated-old",
+            "token_hash": oauth._sha256(old_tok),
+            "client_id": CLIENT_ID, "user_id": ADMIN_A, "org_id": ORG_A,
+            "scope": "mcp:read", "expires_at": future_iso,
+            "revoked_at": now_iso, "created_at": used_at,
+            "last_used_at": used_at,
+        },
+        {
+            "id": "at-rotated-new",
+            "token_hash": oauth._sha256(new_tok),
+            "client_id": CLIENT_ID, "user_id": ADMIN_A, "org_id": ORG_A,
+            "scope": "mcp:read", "expires_at": future_iso,
+            "revoked_at": None, "created_at": now_iso,
+            "last_used_at": None,
+        },
+    ])
+    res = api_tc.get("/v1/me/agents")
+    assert res.status_code == 200, res.text
+    agents = res.json()["agents"]
+    assert len(agents) == 1, agents
+    assert agents[0]["last_used_at"] == used_at, agents[0]
