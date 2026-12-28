@@ -839,3 +839,72 @@ def test_unverified_document_never_falls_back_to_predecessor(sdk):
     )
     assert sdk._raw_entry_for_point(ids["jun"]) is None
     assert sdk._raw_entry_for_point(ids["jan"])["source_id"] == _EVENTS["jan"]["url"]
+
+
+def test_hidden_reference_source_cannot_ground_visible_target(sdk):
+    """Hidden evidence attached to a visible Point must not change its band."""
+    jan, mar = _ingest_claim(sdk, "jan"), _ingest_claim(sdk, "mar")
+    hidden_url = "https://hidden.example.test/grounding"
+    sdk.register_source(hidden_url, "document", tier="T0",
+                        contentHash="hidden-hash", sourceDate="2026-01-01")
+    sdk._get_proj().g.query(
+        "MATCH (p:Point {id:$p}), (s:Source {url:$u}) MERGE (s)-[:references]->(p)",
+        params={"p": jan, "u": hidden_url},
+    )
+    visible = frozenset({jan, mar, _EVENTS["jan"]["url"], _EVENTS["mar"]["url"]})
+    with ep_visibility_scope(visible):
+        _fold(sdk, (jan, mar))
+        assert _props(sdk, jan)["status"] == "superseded"
+        assert _props(sdk, mar)["status"] == "live"
+
+
+def test_changed_source_date_cannot_reverse_winner(sdk):
+    jun, jan = [_ingest_claim(sdk, k, dated=False) for k in ("jun", "jan")]
+    jan_hash = hashlib.sha256(
+        Path(_EVENTS["jan"]["path"]).read_text().encode()).hexdigest()
+    sdk.register_source(_EVENTS["jan"]["url"], "document", tier="T4",
+                        sourceDate="2026-07-01", contentHash=jan_hash,
+                        title="January re-registered")
+    rows = sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$url}) RETURN s.sourceDate",
+        params={"url": _EVENTS["jan"]["url"]}).result_set
+    assert rows[0][0] == _EVENTS["jan"]["date"]
+    _fold(sdk, (jun, jan))
+    assert _props(sdk, jun)["status"] == "live"
+    assert _props(sdk, jan)["status"] == "superseded"
+    assert _corrects_edges(sdk, [jun, jan]) == {(jun, jan)}
+
+
+def test_inherited_predecessor_sources_never_weight_a_sourceless_winner(sdk):
+    a_urls = [f"https://session.example.test/a-{i}" for i in range(3)]
+    for url in a_urls:
+        sdk.register_source(url, "agentSession", tier="T4",
+                            contentHash=f"ah-{url}", sourceDate="2026-01-01")
+    a = sdk._create_point(
+        "statement", "Acme renewal price is $1000/mo",
+        id=point_content_id("Acme renewal price is $1000/mo"),
+        extractedFrom=a_urls, validFrom="2026-01-15",
+    )["id"]
+    b = sdk._create_point(
+        "statement", "Acme renewal price is $1400/mo",
+        id=point_content_id("Acme renewal price is $1400/mo"),
+        validFrom="2026-03-15",
+    )["id"]
+    _fold(sdk, (a, b))
+    inherited = sdk._get_proj().g.query(
+        "MATCH (:Point {id:$b})-[:extractedFrom]->(s:Source) RETURN count(s)",
+        params={"b": b}).result_set
+    assert inherited[0][0] == 3
+    strong_url = "https://strong.example.test/c"
+    sdk.register_source(strong_url, "document", tier="T0",
+                        contentHash="strong-hash", sourceDate="2026-02-01")
+    c = sdk._create_point(
+        "statement", "Acme renewal price is $1200/mo",
+        id=point_content_id("Acme renewal price is $1200/mo"),
+        extractedFrom=[strong_url], validFrom="2026-02-15",
+    )["id"]
+    _fold(sdk, (b, c))
+    props = _props(sdk, c)
+    assert props.get("supersessionBand") == "unverified_challenge"
+    assert json.loads(props.get("supersessionSources") or "[]") == []
+    assert _props(sdk, b)["status"] == "live"

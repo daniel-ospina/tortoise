@@ -111,23 +111,21 @@ def _verified_sources(proj, pid, props):
     versions = _valid_transit_pairs(transit)
     if transit and not versions:
         raise ValueError("invalid recorded evidence versions")
-    # Transferred edges describe the entire history. Retained references
-    # alone identify this claim's evidence, even after its own edge moved.
-    if refs:
-        rows = proj.g.query(
-            "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
-            "OPTIONAL MATCH (:Point {id:$id})-[r:extractedFrom]->(s) "
-            "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion, "
-            "s.credibilityTier, s.sourceKind",
-            params={"keys": refs, "id": pid},
-        ).result_set
-    else:
-        rows = proj.g.query(
-            "MATCH (:Point {id:$id})-[r:extractedFrom]->(s:Source) "
-            "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion, "
-            "s.credibilityTier, s.sourceKind",
-            params={"id": pid},
-        ).result_set
+    # Retained references alone identify this claim's evidence, even after its
+    # own edge moved. Raw graph edges are NOT a fallback: a supersession
+    # transfers the predecessor's extractedFrom edges onto the successor, so an
+    # empty carrier must read as empty evidence rather than the predecessor's.
+    if not refs:
+        if versions:
+            raise ValueError("recorded evidence references are unavailable")
+        return []
+    rows = proj.g.query(
+        "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
+        "OPTIONAL MATCH (:Point {id:$id})-[r:extractedFrom]->(s) "
+        "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion, "
+        "s.credibilityTier, s.sourceKind",
+        params={"keys": refs, "id": pid},
+    ).result_set
     sources = []
     matched: set[str] = set()
     for url, sid, raw, digest, edge_hash, tier, kind in rows:
@@ -378,20 +376,18 @@ def _transition(proj, older, newer, props, now):
         _serialize_sources,
         evaluate_supersession_band,
         fetch_node_grounding,
-        fetch_node_sources,
         make_transition_id,
     )
 
     old = props[older]
     same = old.get("supersessionCandidateId") == newer
-    grounding, locked = fetch_node_grounding(proj, older)
+    grounding, locked = fetch_node_grounding(
+        proj, older, vis_set=resolve_visible_ids())
     prior = _parse_stored_sources(old.get("supersessionSources")) if same else []
     # A middle claim may have lost its edge, while the winner may have
-    # inherited many unrelated links. Neither changes the challenge's weight.
-    if props[newer].get("extractedFrom") or props[newer].get("sourceVersionTransit"):
-        evidence = _verified_sources(proj, newer, props[newer])
-    else:
-        evidence = fetch_node_sources(proj, newer, vis_set=resolve_visible_ids())
+    # inherited many unrelated links. Neither changes the challenge's weight:
+    # only this claim's OWN validated refs/versions are its evidence.
+    evidence = _verified_sources(proj, newer, props[newer])
     sources = _dedup_sources([*prior, *evidence])
     result = evaluate_supersession_band(
         target_grounding=grounding, target_locked_in=locked,

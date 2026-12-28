@@ -91869,6 +91869,10 @@ class TortoiseSDK:
             # separately-unrecorded mutation (`source_identity.py`).
             "canonicalUrl", "urlAliases",
         }
+        # Same gate as the writer: an existing evidence date is preserved on a
+        # same-hash re-registration, so it cannot make that write a change.
+        if stored.get("sourceDate") is not None:
+            _fixed_unchanged = _fixed_unchanged | {"sourceDate"}
         # The fixed-clause keys that DO change on a non-hash-diff write or that
         # carry the hash-diff itself (`coalesce($x, s.x)` / the `contentHash`
         # CASE). They are in `_SOURCE_HANDLED` (so `_persist_extra_props`

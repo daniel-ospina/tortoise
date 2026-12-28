@@ -10108,6 +10108,7 @@ class _EntityHandlers:
             # with no title at all, i.e. a property live HAD and the recovery
             # path lost (#5097 review P1).
             "              s.title = coalesce($title, $url), "
+            "              s.sourceDate = $sourceDate, "
             # #5024: the RECORDED ingest instant, not the replay's clock. The
             # payload has carried `ingestedAt` since #398, but the fold set it
             # from `_now_iso()` at REPLAY time, so `derived = replay(journal)`
@@ -10263,6 +10264,16 @@ class _EntityHandlers:
             # live≠replay divergence this issue exists to remove. The marker is
             # set by the ONE producer that journals what the write stored, so a
             # legacy line stays a no-op.
+            # Evidence time is version-scoped: a re-registration with the SAME
+            # contentHash must not move it (that would retroactively re-date
+            # every claim already extracted from this version), while a new
+            # contentHash opens a new version and takes the new date.
+            "           s.sourceDate = CASE WHEN $sourceDate IS NULL THEN s.sourceDate "
+            "                             WHEN s.sourceDate IS NULL THEN $sourceDate "
+            "                             WHEN $hash IS NULL THEN s.sourceDate "
+            "                             WHEN s.contentHash IS NULL OR s.contentHash <> $hash "
+            "                             THEN $sourceDate "
+            "                             ELSE s.sourceDate END, "
             "           s.ingestedAt = CASE WHEN $stub_completion AND $ingestedAtStored "
             "                             THEN coalesce($ingestedAt, s.ingestedAt) "
             "                             ELSE coalesce(s.ingestedAt, $now) END, "
@@ -10358,6 +10369,7 @@ class _EntityHandlers:
                 "kcid": _src_kcid,
                 "gcid": _src_gcid,
                 "hash": ev.get("contentHash"),
+                "sourceDate": ev.get("sourceDate"),
                 "title": ev.get("title", key),
                 "now": _now_iso(),
                 # #5024: the recorded instants (None for a legacy record —
@@ -10438,6 +10450,9 @@ class _EntityHandlers:
                 clear_stale_embedding(
                     self.g, "(s:Source {id:$id})", "s", {"id": sid, "text": accepted},
                     ev.get("embedding"), moved="s._searchText = $text")
+        if "sourceDate" in _extra:
+            _extra = dict(_extra)
+            _extra.pop("sourceDate", None)
         _persisted = self._persist_extra_props(
             "MATCH (n:Source {id: $id})", {"id": sid},
             _extra, self._SOURCE_HANDLED, allow_keys=_allow,
