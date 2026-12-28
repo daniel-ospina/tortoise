@@ -242,7 +242,9 @@ def test_file_decision_discovers_without_asserting_fit_and_is_idempotent(sdk_fac
         sdk.close()
 
 
-def test_file_decision_opt_out_and_negative_control_attach_no_goals(sdk_factory):
+def test_file_decision_opt_out_and_negative_control_attach_no_goals(
+    sdk_factory, capsys
+):
     fixture = _load_fixture()
     decide = _load_decide_script()
 
@@ -286,6 +288,7 @@ def test_file_decision_opt_out_and_negative_control_attach_no_goals(sdk_factory)
         run2 = decide.file_decision(sdk2, data2)
         assert run2["criteria_discovery"]["abstained"] is True
         assert run2["criteria_discovery"]["candidates"] == []
+        assert "no matching active organizational criteria" in capsys.readouterr().out
         assert goal_ids2.isdisjoint({
             c["id"] for c in run2["criteria_discovery"].get("candidates") or []
         })
@@ -459,11 +462,49 @@ def test_goal_cascade_is_usable_as_an_option_without_self_wiring(sdk_factory):
         sdk.close()
 
 
-def test_text_option_resolving_to_a_goal_is_not_also_a_criterion(
-    sdk_factory, capsys
-):
+def test_text_option_resolving_to_a_goal_is_not_also_a_criterion(sdk_factory):
     import tortoise.decide_wiring as dw
 
+    fixture = _load_fixture()
+    sdk = sdk_factory()
+    try:
+        ids = _seed_graph(sdk, fixture["seeds"]["seeded_org"])
+        goal = ids["parent_goal"]
+        data = {
+            "title": "Choose rollout strategy for zero-downtime releases",
+            "context": "release reliability rollout strategy",
+            "options": {
+                # Text-declared: `create_entity` resolves this onto the existing
+                # Goal entity, so the Goal IS this option.
+                "opt:g": {"text": "Zero-downtime releases", "status": "live"},
+                "opt:a": {"text": "Big-bang release", "status": "live"},
+            },
+            "criteria": {},
+            "findings": {},
+            "edges": [],
+        }
+        criteria, discovery = dw.prepare_goal_criteria_discovery(sdk, data, {})
+        assert criteria == {}, "discovery must attach nothing before options resolve"
+        assert any(c["id"] != goal for c in discovery["candidates"]), discovery
+        lines: list[str] = []
+        id_by_key, option_ids, _ = dw.create_decision_nodes(
+            sdk, data["options"], criteria, data["findings"],
+            report=lines.append, discovery=discovery)
+        assert goal in set(option_ids.values())
+        # The option's own entity has exactly one key; non-option candidates
+        # are attached as criteria and reachable for edge resolution.
+        assert [k for k, v in id_by_key.items() if v == goal] == ["opt:g"]
+        for cand in discovery["candidates"]:
+            if cand["id"] != goal:
+                assert cand["id"] in set(id_by_key.values()), cand
+        assert any("already an option in this decision" in line for line in lines)
+    finally:
+        sdk.close()
+
+
+def test_kind_routed_option_keeps_same_named_goal_as_criterion(
+    sdk_factory, capsys
+):
     fixture = _load_fixture()
     sdk = sdk_factory()
     try:
@@ -474,9 +515,13 @@ def test_text_option_resolving_to_a_goal_is_not_also_a_criterion(
             "title": "Choose zero-downtime releases",
             "context": "zero-downtime releases",
             "options": {
-                # Text-declared: `create_entity` resolves this onto the existing
-                # Goal entity, so the Goal IS this option.
-                "opt:g": {"text": "Zero-downtime releases", "status": "live"},
+                # core:organization routes to the Subject layer, so this option
+                # is NOT the Object Goal that holds the same name.
+                "opt:g": {
+                    "text": "Zero-downtime releases",
+                    "kind": "core:organization",
+                    "status": "live",
+                },
                 "opt:a": {"text": "Big-bang release", "status": "live"},
             },
             "criteria": {},
@@ -484,12 +529,16 @@ def test_text_option_resolving_to_a_goal_is_not_also_a_criterion(
             "edges": [],
             "decision": {"selected": "opt:g", "status": "live"},
         }
-        _criteria, discovery = dw.prepare_goal_criteria_discovery(sdk, data, {})
-        attached = dw.attach_discovered_criteria({}, discovery, {goal})
-        assert all(spec.get("id") != goal for spec in attached.values()), (
-            "the option's own entity was also attached as a criterion")
         decide.file_decision(sdk, data)
-        assert "already an option in this decision" in capsys.readouterr().out
+        subject = sdk._get_proj().g.ro_query(
+            "MATCH (n:Subject) WHERE n.name = 'Zero-downtime releases' RETURN n.id"
+        ).result_set
+        assert subject and subject[0][0] != goal
+        stored = sdk._get_proj().g.ro_query(
+            "MATCH (n:Object {id: $g}) RETURN n.objectKind", params={"g": goal},
+        ).result_set
+        assert stored[0][0] == "core:goal"
+        assert f"unresolved org criterion {goal}" in capsys.readouterr().out
     finally:
         sdk.close()
 
