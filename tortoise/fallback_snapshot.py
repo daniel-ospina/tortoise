@@ -1024,10 +1024,49 @@ def search_snapshot(
     if exclude_status:
         _ex = set(exclude_status)
         _filter(lambda p: p["status"] not in _ex)
-    if visible_ids is not None:
+    scoped = visible_ids is not None
+    _scoped_query_terms: set[str] | None = None
+    if scoped:
+        import re as _re
+
+        def _terms(text: str) -> set[str] | None:
+            out = {
+                t.casefold()
+                for t in _re.findall(r"[^\W_]+", text, flags=_re.UNICODE)
+                if t
+            }
+            try:
+                from tortoise.sparse import or_query_terms as _oqt
+                _oq, _ = _oqt(text, keep_numeric=True)
+                out.update(str(t).casefold() for t in (_oq or ()) if t)
+            except Exception:
+                return None
+            return out
+
+        _scoped_query_terms = _terms(str(query))
+        if _scoped_query_terms is None:
+            # Tokenization failure fails closed on the degraded tier too.
+            return []
         # Fail-closed pre-ranking / pre-truncation space visibility filter
         # (D5-E / #16596): hidden points neither score nor consume limit slots.
         _filter(lambda p: bool(p.get("id")) and p["id"] in visible_ids)
+
+        # Point alias mirrors are fail-closed withheld under an active scope
+        # (#17495), so drop points whose query matches hidden alias tokens and
+        # exclude alias text from lexical scoring.
+        from tortoise.sparse import point_index_text as _pit
+        def _visible_scope_point(p: dict) -> bool:
+            visible_text = " ".join(
+                str(p.get(k) or "") for k in ("content", "search_keys", "quote")
+            ).casefold()
+            vis_terms = _terms(visible_text)
+            full_terms = _terms(_pit(p).casefold())
+            if vis_terms is None or full_terms is None:
+                return False
+            hidden = full_terms - vis_terms
+            return not any(t in hidden for t in _scoped_query_terms)
+        _filter(_visible_scope_point)
+        points = [{**p, "_aliasText": ""} for p in points]
     if exclude_turn_echo_session:
         # #4509: pre-RANKING/pre-truncation, mirroring the primary path's seam.
         # Lazy import keeps this stdlib-light leaf's import graph unchanged on
@@ -1041,10 +1080,15 @@ def search_snapshot(
     if not points:
         return []
 
-    try:
-        query_vec = _encode_query(query, snap)
-    except Exception:  # noqa: BLE001, RUF100
+    if scoped:
+        # Cached vectors were built over the unfiltered corpus (including the
+        # alias mirror); skip the vector arm and score scope-cleaned points.
         query_vec = None
+    else:
+        try:
+            query_vec = _encode_query(query, snap)
+        except Exception:  # noqa: BLE001, RUF100
+            query_vec = None
     scored: list[dict] = []
     vectors_failed = False
     if query_vec is not None and snap["doc_vecs"] is not None:

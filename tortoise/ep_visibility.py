@@ -1348,15 +1348,29 @@ def strip_internal_ep_props(
     row: dict,
     *,
     visible_ids: Collection[str] | None = None,
+    entity_fields: bool = True,
 ) -> dict:
-    """Return *row* without internal EP properties or denied raw source text."""
+    """Strip internal EP properties, denied raw text, and private entity fields.
+
+    Entity identity fields (aliases, externalIds, merge receipts) are also
+    filtered through their source-visibility provenance (#17495): under an
+    active caller scope, entries contributed by hidden sources are withheld and
+    entries with absent provenance fail closed. Internal accessors that feed a
+    caller-facing boundary pass ``entity_fields=False`` so provenance survives
+    to the one outer filter (filtering twice would see already-stripped
+    provenance and fail every alias closed).
+    """
     if not isinstance(row, dict):
         return row
     drop = internal_ep_props_to_strip(visible_ids)
-    stripped = row
-    if any(k in stripped for k in drop):
-        stripped = {k: v for k, v in stripped.items() if k not in drop}
-    return strip_raw_source_fields(stripped)
+    out = row if not any(k in row for k in drop) else {
+        k: v for k, v in row.items() if k not in drop
+    }
+    out = strip_raw_source_fields(out)
+    if not entity_fields:
+        return out
+    from .entity_visibility import filter_scoped_entity_payload
+    return filter_scoped_entity_payload(out, visible_ids=visible_ids)
 
 
 def strip_internal_ep_pressure_props(

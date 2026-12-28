@@ -5140,10 +5140,13 @@ async def post_unmerge_entity(
         # Unmerge rewrites the SURVIVOR's aliases/externalIds/merge_history and
         # writes the guard on it too — admit and authorize the survivor BEFORE
         # mutating anything.
+        # Admission/mutation targets must be read unfiltered: a scoped read
+        # would strip the hidden guard/edge/dependent ids these loops must
+        # refuse before any mutation (#17495).
         pre_receipt = (
-            get_merge_receipt(g, merge_id=merge_id)
+            get_merge_receipt(g, merge_id=merge_id, _unfiltered=True)
             if merge_id is not None
-            else get_merge_receipt(g, merged_id=canonical)
+            else get_merge_receipt(g, merged_id=canonical, _unfiltered=True)
         )
         reverse_target = canonical
         if pre_receipt is not None:

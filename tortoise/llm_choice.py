@@ -68,6 +68,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .model_adapters import _PROVIDER_KEY_ENV, build_reader_model, plain_text_response
+from .untrusted_framing import frame_untrusted
 
 #: The env var that overrides the escalate rung's model WITHOUT touching the
 #: extraction lane's own choice. Unset → :func:`model_id` returns ``None`` and
@@ -851,13 +852,18 @@ def _confirm_user(text: str, labels: Sequence[str], proposed: str) -> str:
     scratch against the offered set, so the proposal cannot become the answer by default
     — a confirmation that says something else, or nothing, replaces or voids it.
     """
-    return ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
-            + f"\n\nThe fast pass proposed `{proposed}`. Confirm or correct it.\n"
+    untrusted = frame_untrusted("STATEMENTS", str(text))
+    labels_block = frame_untrusted(
+        "OFFERED-LABELS", "\n".join(str(label) for label in labels))
+    proposed_block = frame_untrusted("PROPOSED-LABEL", str(proposed))
+    return (labels_block + "\n\n" + untrusted + "\n\n" + proposed_block
+            + "\n\nThe fast pass proposed the label in the PROPOSED-LABEL "
+            "block above. Confirm or correct it.\n"
             "Answer in exactly four lines:\n"
             "REASON: <one short sentence>\n"
             "NEWER: <A, B, or NONE>\n"
             "KIND: <explicit_reversal, implicit_contradiction, or none>\n"
-            "LABEL: <one label from the list>")
+            "LABEL: <one label from the OFFERED-LABELS block>")
 
 
 def _note_confirm_outcome(
@@ -1057,6 +1063,12 @@ def _confirm_entry_result(entry: Mapping, labels: Sequence[str]):
     return _parse_confirm_result(synthetic, labels)
 
 
+def _batch_untrusted_data(label: str, value: object) -> str:
+    """Frame one unpair-trusted region and neutralize pair-boundary markers."""
+    safe = re.sub(r"\[(?=P\d+\])", "(", str(value))
+    return frame_untrusted(label, safe)
+
+
 def _batch_stage1_user(chunk: Sequence[tuple[str, str, list[str]]]) -> str:
     lines = [
         "Judge each pair independently and return ONE JSON object with exactly one "
@@ -1066,8 +1078,9 @@ def _batch_stage1_user(chunk: Sequence[tuple[str, str, list[str]]]) -> str:
     ]
     for pos, (_iid, text, labels) in enumerate(chunk, 1):
         lines.append(f"[P{pos}]")
-        lines.append("Labels: " + ", ".join(labels))
-        lines.append(str(text))
+        lines.append(_batch_untrusted_data(
+            "OFFERED-LABELS", "\n".join(str(label) for label in labels)))
+        lines.append(_batch_untrusted_data("STATEMENTS", text))
         lines.append("")
     return "\n".join(lines)
 
@@ -1084,9 +1097,11 @@ def _batch_confirm_user(
     ]
     for pos, (_iid, text, labels, proposed) in enumerate(chunk, 1):
         lines.append(f"[P{pos}]")
-        lines.append("Labels: " + ", ".join(labels))
-        lines.append(str(text))
-        lines.append(f"Proposed label: {proposed}")
+        lines.append(_batch_untrusted_data(
+            "OFFERED-LABELS", "\n".join(str(label) for label in labels)))
+        lines.append(_batch_untrusted_data("STATEMENTS", text))
+        lines.append("Proposed label:")
+        lines.append(_batch_untrusted_data("PROPOSED-LABEL", proposed))
         lines.append("")
     return "\n".join(lines)
 
@@ -1295,8 +1310,12 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     if len(labels) < 2:
         # A one-element choice is not a choice; the caller already has the answer.
         return None
-    user = ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
-            + "\n\nAnswer with exactly one label from the list, and nothing else.")
+    untrusted = frame_untrusted("STATEMENTS", str(text))
+    labels_block = frame_untrusted(
+        "OFFERED-LABELS", "\n".join(str(label) for label in labels))
+    user = (labels_block + "\n\n" + untrusted
+            + "\n\nAnswer with exactly one label from the OFFERED-LABELS "
+              "block, and nothing else.")
     nli = is_nli_choice(labels)
     shape = str(item_id or "").split(":", 1)[0]
     grounded_choice = not nli and shape in _CHOICE_SHAPES

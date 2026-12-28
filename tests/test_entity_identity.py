@@ -1040,6 +1040,13 @@ _ALLOWED_OPERATOR = {
         # writer's folded union narrowed to its exact `name`.
         '_s_exact = f"({_s_exact}) AND s.name = $exact"': 1,
         '_o_exact = f"({_o_exact}) AND o.name = $exact"': 1,
+        # B: #17209 (main-red allowlist; root commit #17379/#17198): bundle
+        # endpoint identity CANDIDATE ENUMERATION. The read returns every live
+        # carrier matching the bundle's spelling space; callers resolve only a
+        # single holder and mint a fresh entity otherwise — never a silent pick.
+        # Both label arms are the same disposition and count (1 each).
+        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Object) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR (n.status <> \'archived\' AND n.status <> \'deprecated\' AND n.status <> \'outdated\' AND n.status <> \'retracted\' AND n.status <> \'superseded\')) " " AND coalesce(n.outdated, false) = false " " AND coalesce(n.isClosed, false) = false " " AND coalesce(n.pipelineSlot, \'\') <> \'terminal\' " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources", params={"spellings": sp_list, "folded": fd_list}, ).result_set': 1,
+        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Subject) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR (n.status <> \'archived\' AND n.status <> \'deprecated\' AND n.status <> \'outdated\' AND n.status <> \'retracted\' AND n.status <> \'superseded\')) " " AND coalesce(n.outdated, false) = false " " AND coalesce(n.isClosed, false) = false " " AND coalesce(n.pipelineSlot, \'\') <> \'terminal\' " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources", params={"spellings": sp_list, "folded": fd_list}, ).result_set': 1,
     },
     # #12120 review round 3: ONE new operator-form read, in each of the three
     # `aboutObject` attachment sites — an exactness NARROWING, never an identity
@@ -1071,6 +1078,23 @@ _ALLOWED_OPERATOR = {
         # recall surface shows. Still an exactness + liveness TEST, never an
         # identity pick — the caller attaches to EVERY surviving exact carrier.
         '_exact_rows = proj.g.query( "MATCH (o:Object) WHERE o.name = $n AND " f"{_terminal_excluded(\'o.status\')} RETURN o.id", params={"n": _name}).result_set': 1,
+        # B: #17209 (main-red allowlist; root commit #17379): the registry-team
+        # replay lookup is scoped to the caller's OWN active owner memberships
+        # (`m.user_id == $uid`), so the name is not a cross-tenant identity
+        # coordinate; it enumerates the caller's matching orgs to replay the
+        # abandoned create (earliest eligible wins).
+        'replay_rows = reg.query( "MATCH (m:Membership {user_id:$uid, role:\'owner\', status:\'active\'}) " "WHERE m.org_id <> \'\' " "MATCH (t:Team {id:m.org_id}) " "WHERE t.name = $name " "RETURN t.id, t.graph_name, t.tier, t.deleted_at, " "t.subscription_status, m.created_at " "ORDER BY m.created_at", params={"uid": user["user_id"], "name": name}, ).result_set': 1,
+    },
+    'tortoise/bulk_ops.py': {
+        # B: #17209 (main-red allowlist; root commit #17379): tag-node selection
+        # returns EVERY node carrying the tag (no identity is selected).
+        'for row in _ro( g, "MATCH (n)-[:TAGGED]->(c) " "WHERE c.slug = $t OR c.prefLabel = $t OR c.id = $t OR c.name = $t " "RETURN DISTINCT ID(n)", {"t": tag}, ):': 1,
+    },
+    'tortoise/sense_making.py': {
+        # B: #17209 (main-red allowlist; root commit #17379): Focus Bar target
+        # matching unions the case-insensitive name fallback across all labels
+        # and returns every matching id — a candidate set, never one pick.
+        'target_arms.append( f"MATCH (t:{label}) WHERE toLower(t.name) = $val_low " f"AND {where} " "RETURN {id: t.id, eventId: t.eventId, url: t.url} AS tkeys, " "labels(t) AS tlbls, id(t) AS tgid" )': 1,
     },
     'tortoise/session_link.py': {
         # D: the suffix probe already enforces EXACTLY-ONE (`if len(rows) == 1`),

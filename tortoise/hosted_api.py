@@ -37188,6 +37188,9 @@ def _execute_commit_writes(
     # (passes_frequency_gate written WITH flag, amendment §4.3 #12). aboutObject
     # edges are the canonical predicate (aboutEntity does NOT exist, §4.2); the
     # gated binder is the only aboutSubject producer. ──
+    # The session Source exists only when the payload carried provenance refs;
+    # an absent one yields NO provenance anchor (fail closed), never a NameError.
+    _provenance_session_url = session_urls[-1] if session_urls else None
     for er in reconcile.entities:
         # #9572: the payload's `kind` is a CLASSIFICATION and `extractor_v2`
         # repairs an unclassifiable entity to `core:other`. Writing that repair
@@ -37208,6 +37211,7 @@ def _execute_commit_writes(
                 "subject", er.entity.name,
                 **_kind_kw,
                 passes_frequency_gate=er.entity.passes_frequency_gate,
+                _provenance_source_url=_provenance_session_url,
                 is_episodic=False,
             )
         else:
@@ -37215,6 +37219,7 @@ def _execute_commit_writes(
                 "object", er.entity.name,
                 **_kind_kw,
                 passes_frequency_gate=er.entity.passes_frequency_gate,
+                _provenance_source_url=_provenance_session_url,
                 is_episodic=False,
             )
         if (
@@ -37463,7 +37468,7 @@ def _execute_commit_writes(
             # "one entity, two rows" is a DIFFERENT question from "two carriers",
             # and the collapse below answers only that one (see the note at the
             # read).
-            _space, _space_params = name_key_space_same_entity("o", str(name))
+            _space, _space_params = name_key_space_same_entity("o", str(name), graph=proj.g, labels=("Object",))
             if not _space:
                 continue
             # #12120 review round 3: when this spelling only FOLD-equals a

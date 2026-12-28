@@ -102,6 +102,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -301,6 +302,18 @@ _STORES: dict[str, HoldStore] = {}
 _STORES_LOCK = RLock()
 
 
+def _effective_hold_visibility(
+    visible_ids: Collection[str] | None,
+) -> Collection[str] | None:
+    if visible_ids is not None:
+        return visible_ids
+    try:
+        from .ep_visibility import resolve_visible_ids
+        return resolve_visible_ids()
+    except Exception:
+        return frozenset()
+
+
 class HoldStore:
     """An append-only, per-graph log of held candidates and their outcomes.
 
@@ -370,7 +383,9 @@ class HoldStore:
     # ── the four transitions ───────────────────────────────────────────────
     def hold(self, kind: str, content: str, *, where: str = "",
              session_ref: str = "", operator: dict | None = None,
-             ref: str | None = None) -> dict[str, Any]:
+             ref: str | None = None,
+             scope_ids: Sequence[str] | None = None,
+             visible_ids: Collection[str] | None = None) -> dict[str, Any]:
         """Record an unresolved candidate as HELD. Idempotent, and never reopens.
 
         ``reopened`` is ``False`` for a key this store has already RESOLVED,
@@ -390,6 +405,33 @@ class HoldStore:
         with self._lock:
             existing = self._records.get(key)
             if existing is not None:
+                _eff_vis = _effective_hold_visibility(visible_ids)
+                if _eff_vis is not None:
+                    from .entity_visibility import filter_hold_record
+                    if not filter_hold_record(existing, visible_ids=_eff_vis):
+                        # A hidden existing record must not leak its state,
+                        # minted_id or previous scope to this caller, nor be
+                        # mutated by it (#17495). Return a fresh-looking local
+                        # record without persisting over the hidden one.
+                        rec_synth: dict[str, Any] = {
+                            "key": key,
+                            "kind": kind,
+                            "content": str(content),
+                            "ref": str(ref or content),
+                            "where": where,
+                            "session_ref": session_ref,
+                            "operator": dict(operator or {}),
+                            "operators": [dict(operator)] if operator else [],
+                            "state": HOLD_PENDING,
+                            "minted_id": None,
+                            "runs_held": 1,
+                        }
+                        if scope_ids is not None:
+                            rec_synth["scope_ids"] = sorted({
+                                s for s in scope_ids
+                                if isinstance(s, str) and s
+                            })
+                        return {**rec_synth, "reopened": True}
                 if existing.get("state") == HOLD_RESOLVED:
                     return {**existing, "reopened": False,
                             "note": "already resolved — a resolved identity is never re-held"}
@@ -401,6 +443,17 @@ class HoldStore:
                         _ops.append(dict(operator))
                     updated["operators"] = _ops
                     updated.setdefault("operator", _ops[0])
+                if scope_ids is not None:
+                    _existing_scope = existing.get("scope_ids")
+                    if (isinstance(_existing_scope, (list, tuple))
+                            and _existing_scope):
+                        _merged = list(_existing_scope)
+                        for src in scope_ids:
+                            if isinstance(src, str) and src and src not in _merged:
+                                _merged.append(src)
+                        updated["scope_ids"] = _merged
+                    # Existing absent/empty provenance stays absent: a re-hold
+                    # must not backfill it with the new run's scope (#17495).
                 return {**self._transition(updated), "reopened": True}
             rec = {
                 "key": key,
@@ -416,6 +469,10 @@ class HoldStore:
                 "minted_id": None,
                 "runs_held": 1,
             }
+            if scope_ids is not None:
+                rec["scope_ids"] = sorted({
+                    s for s in scope_ids if isinstance(s, str) and s
+                })
             return {**self._transition(rec), "reopened": True}
 
     def claim(self, key: str) -> bool:
@@ -472,7 +529,8 @@ class HoldStore:
             return True
 
     def stale_claims(
-            self, min_idle: float | None = None) -> list[dict[str, Any]]:
+            self, min_idle: float | None = None, *,
+            visible_ids: Collection[str] | None = None) -> list[dict[str, Any]]:
         """CLAIMED records no live drain can still own — the reclaim population.
 
         A record is stale when its ``claimed_at`` is at least ``min_idle`` old, and
@@ -489,10 +547,15 @@ class HoldStore:
         idle = HOLD_CLAIM_IDLE_SECONDS if min_idle is None else float(min_idle)
         now = time.time()
         out: list[dict[str, Any]] = []
+        _eff_vis = _effective_hold_visibility(visible_ids)
         with self._lock:
             for rec in self._records.values():
                 if rec.get("state") != HOLD_CLAIMED:
                     continue
+                if _eff_vis is not None:
+                    from .entity_visibility import filter_hold_record
+                    if not filter_hold_record(rec, visible_ids=_eff_vis):
+                        continue
                 try:
                     age = now - float(rec.get("claimed_at"))
                 except (TypeError, ValueError):
@@ -501,14 +564,17 @@ class HoldStore:
                     out.append(dict(rec))
         return out
 
-    def reclaim_stale(self, min_idle: float | None = None) -> list[str]:
+    def reclaim_stale(
+        self, min_idle: float | None = None, *,
+        visible_ids: Collection[str] | None = None,
+    ) -> list[str]:
         """Release every stale claim back to PENDING; returns the keys released.
 
         The reclaim half of the ``claimed`` state — call it BEFORE reading
         ``pending()``, or a crashed drain's item stays invisible for another run.
         """
         released: list[str] = []
-        for rec in self.stale_claims(min_idle):
+        for rec in self.stale_claims(min_idle, visible_ids=visible_ids):
             if self.release(rec["key"]):
                 released.append(rec["key"])
         return released
@@ -519,13 +585,34 @@ class HoldStore:
             rec = self._records.get(key)
             return dict(rec) if rec else None
 
-    def pending(self) -> list[dict[str, Any]]:
-        """The drainable population, in the order they were first held."""
-        with self._lock:
-            return [dict(r) for r in self._records.values()
-                    if r.get("state") == HOLD_PENDING]
+    def pending(
+        self, *, visible_ids: Collection[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The drainable population, in the order they were first held.
 
-    def summary(self) -> dict[str, Any]:
+        Under an active caller-visibility scope (``visible_ids``), held records
+        are filtered by their source scopes; a record with no recorded scope
+        fails closed and is withheld (#17495).
+        """
+        from .entity_visibility import filter_hold_record
+
+        if visible_ids is None:
+            try:
+                from .ep_visibility import resolve_visible_ids
+
+                visible_ids = resolve_visible_ids()
+            except Exception:
+                visible_ids = frozenset()
+        with self._lock:
+            return [
+                dict(r) for r in self._records.values()
+                if r.get("state") == HOLD_PENDING
+                and filter_hold_record(r, visible_ids=visible_ids)
+            ]
+
+    def summary(
+        self, *, visible_ids: Collection[str] | None = None,
+    ) -> dict[str, Any]:
         """Counts by state and kind — the census the run reports, never silence.
 
         ⛔ Read through `.get()` (#10997 review round 2, P2): `_load` accepts any
@@ -538,10 +625,23 @@ class HoldStore:
         with self._lock:
             by_state: dict[str, int] = {state: 0 for state in HOLD_STATES}
             by_kind: dict[str, int] = {}
+            from .entity_visibility import filter_hold_record
+
+            if visible_ids is None:
+                try:
+                    from .ep_visibility import resolve_visible_ids
+
+                    visible_ids = resolve_visible_ids()
+                except Exception:
+                    visible_ids = frozenset()
+            visible_total = 0
             for rec in self._records.values():
+                if not filter_hold_record(rec, visible_ids=visible_ids):
+                    continue
+                visible_total += 1
                 state = str(rec.get("state") or HOLD_UNKNOWN)
                 kind = str(rec.get("kind") or HOLD_UNKNOWN)
                 by_state[state] = by_state.get(state, 0) + 1
                 by_kind[kind] = by_kind.get(kind, 0) + 1
-            return {"path": str(self.path), "total": len(self._records),
+            return {"path": str(self.path), "total": visible_total,
                     "by_state": by_state, "by_kind": by_kind}
