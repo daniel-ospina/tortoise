@@ -19,6 +19,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import types
 from pathlib import Path
 
 import pytest
@@ -358,6 +359,51 @@ def test_cmd_decide_real_graph_discovers_and_opt_out(tmp_path, monkeypatch, caps
         assert _operators_from(sdk3, goal_ids2) == []
     finally:
         sdk3.close()
+
+    # --context supplies the decision text discovery matches against.
+    rc3, ids3, sdk_ctx, _ = _run_cli(
+        "cmd_context.db",
+        {
+            "options": {"opt:a": "Canary rollout", "opt:b": "Big-bang rollout"},
+            "criteria": {},
+            "findings": {},
+            "edges": [],
+        },
+        ["--context", "release reliability rollout strategy"],
+    )
+    assert rc3 == 0
+    out = capsys.readouterr().out
+    assert "unresolved org criterion" in out and ids3["child_goal"] in out
+    sdk_ctx.close()
+
+
+def test_decide_script_cli_no_org_criteria_and_context(tmp_path):
+    decide = _load_decide_script()
+    input_path = tmp_path / "decision.json"
+    input_path.write_text(json.dumps({
+        "options": {"opt:a": "Option A"},
+        "criteria": {},
+        "findings": {},
+        "edges": [],
+    }), encoding="utf-8")
+
+    def args(**over):
+        base = {
+            "input": None, "options": None, "criteria": None, "findings": None,
+            "edges": None, "truth_edges": None, "relevance_edges": None,
+            "decision": None, "context": None, "no_org_criteria": False,
+        }
+        base.update(over)
+        return types.SimpleNamespace(**base)
+
+    from_file = decide._load_input(
+        args(input=str(input_path), no_org_criteria=True))
+    assert from_file["include_org_criteria"] is False
+    inline = decide._load_input(args(
+        options=json.dumps({"opt:a": "Option A"}),
+        context="hypothetical scenario", no_org_criteria=True))
+    assert inline["include_org_criteria"] is False
+    assert inline["context"] == "hypothetical scenario"
 
 
 def test_weak_match_cannot_block_later_explicit_nand(sdk_factory):
