@@ -404,12 +404,6 @@ def test_every_served_excluded_writer_is_skipped_by_name():
     skipped = writers - mcp_auth.GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET
     assert writers <= mcp_auth.GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET
     assert skipped == set(), f"unexpected non-default-target excluded writers: {skipped}"
-    from fastmcp.tools import ToolResult
-
-    ok = ToolResult(content=[TextContent(type="text", text='{"id": "pt_1"}')],
-               structured_content=None, is_error=False)
-    for name in sorted(skipped):
-        assert ms._disclose_graph_resolution(ok, name, None) is ok, name
 
 
 # A placeholder argument set that makes each default-target writer's own
