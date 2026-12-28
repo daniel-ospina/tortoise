@@ -471,3 +471,56 @@ def test_remote_leg_budget_preserves_caller_override_without_deadline():
     )
     assert out["degraded_reason"] is None
     assert seen and all(kw.get("_elevated_timeout_ms") == 2000 for kw in seen)
+
+
+def test_embedded_pipeline_applies_deadline_clamp_and_gate(monkeypatch):
+    """The embedded lane clamps the query-embed/leg budget and gates the why
+    stage under a deadline too (not only the remote parallel branch)."""
+    seen: list[dict] = []
+    state = {"search_ran": False}
+    block = {
+        "point_id": "pt_1",
+        "support_chain": [],
+        "ep": {
+            "confidence_mean": 0.9,
+            "variance": 0.01,
+            "contested": False,
+            "has_ep": True,
+            "ep_state": "measured",
+        },
+    }
+
+    def _tortoise_fts_query(q, *, entity_type="point", **kw):
+        if entity_type != "point":
+            return []
+        seen.append(dict(kw))
+        state["search_ran"] = True
+        return [{
+            "id": "pt_1",
+            "content": "Postgres vector search architecture decision",
+            "point_kind": "decision",
+            "status": "live",
+            "match_source": "vector",
+            "scores": {"vector": 0.8},
+            "ep": block["ep"],
+        }]
+
+    # 400 ms before retrieval (embed reserve 300 -> leg budget 100),
+    # 150 ms after it (below _WHY_MIN_BUDGET_MS=200 -> degraded timeout).
+    monkeypatch.setattr(
+        volunteer, "_remaining_budget_ms",
+        lambda: 150.0 if state["search_ran"] else 400.0,
+    )
+    embed_budgets: list[float | None] = []
+    monkeypatch.setattr(
+        volunteer, "_preencode_shared_query_vec_once",
+        lambda q, cache, *, skip_cold=False, budget_s=None: embed_budgets.append(budget_s),
+    )
+    out = volunteer.run_volunteer_pipeline(
+        SimpleNamespace(_is_embedded=True, g=SimpleNamespace()),
+        [{"role": "user", "content": "What is our Postgres vector search architecture decision?"}],
+        _search_fn=_tortoise_fts_query,
+    )
+    assert out["degraded_reason"] == volunteer.DEGRADED_TIMEOUT
+    assert embed_budgets == [0.1]
+    assert seen and seen[0].get("_elevated_timeout_ms") == 100

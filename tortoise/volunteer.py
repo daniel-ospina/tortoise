@@ -2154,10 +2154,22 @@ def run_volunteer_pipeline(
                 object_hits = f_obj.result()
                 event_hits = f_evt.result()
         else:
+            if _is_sdk_hybrid:
+                _preencode_shared_query_vec()
+            _left = _remaining_budget_ms()
+            if _left is not None and _left < 100.0:
+                return degraded_response(DEGRADED_TIMEOUT)
+            point_kwargs = dict(kwargs)
+            if _left is not None:
+                point_kwargs["_elevated_timeout_ms"] = max(
+                    50,
+                    min(int(point_kwargs.get("_elevated_timeout_ms") or 500),
+                        int(_left - (_WHY_MIN_BUDGET_MS + 100.0))),
+                )
             current_hits = [
                 h for h in search(
                     stage["query_text"], entity_type="point", limit=pool_limit,
-                    exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
+                    exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **point_kwargs)
                 if not _is_zero_overlap_fallback(h)
             ]
 
@@ -2204,11 +2216,36 @@ def run_volunteer_pipeline(
                 h.get("match_source") not in ("tfidf", "tfidf_snapshot")
                 for h in live_pool
             )
-            if elapsed_ms < (SLO_MS * 6) or not has_real_point_hits:
+            _left = _remaining_budget_ms()
+            _struct_min_ms = _WHY_MIN_BUDGET_MS + 50.0
+            if (
+                (_left is None or _left >= _struct_min_ms)
+                and (elapsed_ms < (SLO_MS * 6) or not has_real_point_hits)
+            ):
+                struct_kwargs = dict(kwargs)
+                if _left is not None:
+                    struct_kwargs["_elevated_timeout_ms"] = max(
+                        50,
+                        min(int(struct_kwargs.get("_elevated_timeout_ms") or 500),
+                            int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
+                    )
                 t_struct = time.monotonic()
-                object_hits = _run_struct_leg("object", VOLUNTEER_OBJECT_KINDS, 8)
-                if (time.monotonic() - t_struct) * 1000.0 < _STRUCTURAL_READ_SOFT_BUDGET_MS:
-                    event_hits = _run_struct_leg("event", ("decision",), 6)
+                object_hits = _run_struct_leg(
+                    "object", VOLUNTEER_OBJECT_KINDS, 8, struct_kwargs)
+                _left = _remaining_budget_ms()
+                if (
+                    (_left is None or _left >= _struct_min_ms)
+                    and (time.monotonic() - t_struct) * 1000.0
+                    < _STRUCTURAL_READ_SOFT_BUDGET_MS
+                ):
+                    if _left is not None:
+                        struct_kwargs["_elevated_timeout_ms"] = max(
+                            50,
+                            min(int(kwargs.get("_elevated_timeout_ms") or 500),
+                                int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
+                        )
+                    event_hits = _run_struct_leg(
+                        "event", ("decision",), 6, struct_kwargs)
 
         if not current_hits:
             breaker = _reason_from_trace(trace)
