@@ -127,6 +127,24 @@ def test_mechanism_population_reads_under_tenant_scope(monkeypatch):
     assert bare == []
 
 
+def test_mechanism_lookup_binds_label_before_key_on_both_indexes(monkeypatch):
+    """#16804: a key alone leaves an unconstrained column in the index."""
+    calls = []
+
+    def rows(sql, params):
+        calls.append((sql, params))
+        return []
+
+    sdk = _sdk_with(monkeypatch, _RLSConn(rows))
+    sdk._mechanism_population_in_record({"b", "a"})
+    (operators, op_args), (bare, bare_args) = calls
+    assert "r_hit.tgt_label = ANY(%s)" in operators
+    assert "r.src_label = ANY(%s)" in bare
+    labels = sorted(["Point", "Subject", "Object", "Event", "Source", "Session", "Concept"])
+    assert op_args == (ORG, GRAPH, labels, ["a", "b"])
+    assert bare_args == (ORG, GRAPH, labels, ["a", "b"], ["a", "b"])
+
+
 def test_has_owned_by_path_reads_under_tenant_scope(monkeypatch):
     sdk = _sdk_with(monkeypatch, _RLSConn())
     assert sdk._has_owned_by_path_in_record(["s1"], ["g1"]) is True
