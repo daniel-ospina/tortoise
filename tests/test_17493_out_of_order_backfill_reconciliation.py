@@ -1941,7 +1941,7 @@ def test_four_claim_redundant_orders_converge():
             proj = client._get_proj()
             a = client._create_point(
                 "statement", "perm a", id="pt_perm_a",
-                validFrom="2025-01-01", dedup=False)["id"]
+                validFrom="2025-01-01", confidence=0.9, dedup=False)["id"]
             u1 = client._create_point(
                 "statement", "perm u1", id="pt_perm_u1",
                 createdAt="2025-05-01T00:00:00Z", dedup=False)["id"]
@@ -1969,6 +1969,9 @@ def test_four_claim_redundant_orders_converge():
                  _props(client, pid).get("supersessionRatio"),
                  _props(client, pid).get("supersessionLockedIn"),
                  _props(client, pid).get("supersessionPriorStatus"),
+                 _props(client, pid).get("supersessionPriorConfidence"),
+                 _props(client, pid).get("supersessionPriorAlpha"),
+                 _props(client, pid).get("supersessionPriorBeta"),
                  _props(client, pid).get("confidence"),
                  _props(client, pid).get("outdated"))
                 for pid in sorted((a, u1, u2, c))
@@ -2133,3 +2136,27 @@ def test_revived_top_restores_pre_supersession_belief():
             reference = state
         assert state == reference, (order, state, reference)
     assert reference[0] == 0.9
+
+
+def test_canonical_supersession_revival_restores_saved_belief(journal):
+    """A canonical-path supersession saves belief for later reconciliation
+    revival (live and after a journal rebuild)."""
+    sdk, directory = journal
+    url = "https://canonical-revival.example.test/doc"
+    sdk.register_source(url, "document", tier="T4",
+                        sourceDate="2026-06-01", contentHash="canon-revival-hash")
+    b = sdk._create_point(
+        "statement", "Canonical revival dated claim", id="pt_canon_rev_b",
+        extractedFrom=url, confidence=0.9, dedup=False)["id"]
+    x = sdk._create_point(
+        "statement", "Canonical revival undated claim", id="pt_canon_rev_x",
+        dedup=False)["id"]
+    _fold(sdk, (b, x))
+    assert _props(sdk, b).get("supersessionPriorConfidence") == 0.9
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    assert _props(sdk, b).get("supersessionPriorConfidence") == 0.9
+    _fold(sdk, (x, b))
+    props = _props(sdk, b)
+    assert props["status"] == "live"
+    assert props.get("confidence") == 0.9, props
+    assert props.get("supersessionPriorConfidence") is None, props

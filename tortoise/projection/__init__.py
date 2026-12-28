@@ -19675,6 +19675,8 @@ class FalkorProjection(
                 # status='live'). See ``_fold_point_restamp``.
                 _decay, _stamp = restamp_plan.get(seq, (False, False))
                 if _decay:
+                    if ev.get("type") == "PointSuperseded":
+                        self._save_supersession_belief(ev["id"])
                     self._decay_point_belief(ev["id"])
                 if _stamp:
                     point_re_stamp_folds.append((seq, ev))

@@ -5973,6 +5973,25 @@ class _EntityHandlers:
             self._merge_corrects_edge(oid, new_id)
         return len(result.result_set)
 
+    def _save_supersession_belief(self, oid) -> int:
+        """Preserve the pre-decay belief triple before terminalizing a point.
+
+        Revival restores this saved state so a claim terminalized at different
+        arrival orders converges with a never-superseded claim (#17493).
+        """
+        from tortoise.projection import _writable_id
+        if not _writable_id(oid):
+            return 0
+        result = self.g.query(
+            "MATCH (n:Point {id:$id}) "
+            "SET n.supersessionPriorConfidence = n.confidence, "
+            "    n.supersessionPriorAlpha = n.posterior_alpha, "
+            "    n.supersessionPriorBeta = n.posterior_beta "
+            "RETURN n.id LIMIT 1",
+            params={"id": oid},
+        )
+        return len(result.result_set)
+
     def _decay_point_belief(self, oid) -> int:
         """#2884 A3: the BELIEF half of a PointInvalidated fold, applied INLINE.
 

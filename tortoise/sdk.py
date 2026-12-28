@@ -38922,6 +38922,7 @@ class TortoiseSDK:
         # re-run convergence; this block is the last mutation before dreaming).
         # #432: status='superseded' alongside the legacy outdated=true flag
         # (back-compat for consumers reading the flag; #690 will consolidate).
+        proj._save_supersession_belief(old_id)
         proj.g.query(
             "MATCH (n:Point {id:$id}) SET n.status = 'superseded', "
             "n.outdated = true, n.updatedAt = $now, "
