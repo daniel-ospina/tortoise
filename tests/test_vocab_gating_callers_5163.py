@@ -1088,14 +1088,19 @@ class TestCaller5KindLayerLookupGate:
             assert isinstance(violations, list)
             # The ref/connection path reaches `_bundle_endpoint_identities`,
             # which must stay fail-open on the same raising kind too.
-            for _bad_kind in (_BadStr(), _BadStrip("dev:code")):
+            # The snake spelling preserves the str subclass through the relay,
+            # so this exercises the `_props_name_pack_kind` guard itself.
+            for _kind_key, _bad_kind in (
+                    ("objectKind", _BadStr()),
+                    ("object_kind", _BadStrip("dev:code"))):
                 violations = sdk._validate_bundle({
                     "points": [
                         {"ref": "p1", "content": "claim one"},
                         {"ref": "p2", "content": "claim two"},
                     ],
                     "entities": [{"ref": "e1", "type": "object", "name": "E1",
-                                  "objectKind": _bad_kind}],
+                                  _kind_key: _bad_kind,
+                                  "canonical_name": "Acme Corp"}],
                     "connections": [
                         {"from": "e1", "to": "p1", "operator": "IMPL"},
                         {"from": "e1", "to": "p2", "operator": "IMPL"},
