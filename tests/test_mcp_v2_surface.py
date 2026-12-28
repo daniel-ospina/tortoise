@@ -399,13 +399,16 @@ def test_registry_and_live_surface_match_and_all_targets_resolve():
 def test_live_core_sdk_bindings_are_consumed():
     """#3904 carried to v2: every declared core sdk_method is approved and read."""
     import ast
-    import importlib
     import inspect
+    from pathlib import Path
 
     from tortoise import mcp_server, mcp_v2
     from tortoise.tool_registry import TOOL_REGISTRY
 
-    approved = importlib.import_module("tortoise.__all__").__all__
+    decl_path = Path(__file__).resolve().parents[1] / "tortoise" / "__all__.py"
+    ns: dict = {}
+    exec(compile(decl_path.read_text(encoding="utf-8"), str(decl_path), "exec"), ns)
+    approved = ns["__all__"]
     attrs: set[str] = set()
     for module in (mcp_v2, mcp_server):
         for node in ast.walk(ast.parse(inspect.getsource(module))):
