@@ -4044,18 +4044,25 @@ def test_oauth_patch_partial_token_failure_rolls_back_grant_and_access_token(
     monkeypatch.setattr(ha, "_async_audit", capture_audit)
 
     real_query = cp.query
+    refresh_patches = 0
 
-    # Lock/write order inside patch_connected_agent_grant updates agent_grants
-    # and oauth_refresh_tokens BEFORE oauth_access_tokens; failing on
-    # oauth_access_tokens proves staged earlier writes roll back completely.
+    # Lock/write order inside patch_connected_agent_grant updates
+    # oauth_refresh_tokens BEFORE oauth_access_tokens (and before persisting
+    # agent_grants); confirming refresh_patches >= 2 before the access-token
+    # fault proves earlier staged refresh writes actually ran and rolled back.
     def fail_access_patch(table, *args, **kwargs):
+        nonlocal refresh_patches
         if table == "oauth_access_tokens" and kwargs.get("method") == "PATCH":
             raise RuntimeError("injected access-token PATCH outage")
-        return real_query(table, *args, **kwargs)
+        res = real_query(table, *args, **kwargs)
+        if table == "oauth_refresh_tokens" and kwargs.get("method") == "PATCH":
+            refresh_patches += 1
+        return res
 
     cp.query = fail_access_patch
     with pytest.raises(RuntimeError, match="injected access-token PATCH outage"):
         api_tc.patch(f"/v1/me/agents/{aid}", json={"capabilities": ["read"]})
+    assert refresh_patches >= 2
     assert audited == []
 
     cp.query = real_query
@@ -4377,12 +4384,18 @@ def test_patch_rpc_atomic_on_after_mutation_faults_and_oauth_400_errors(env):
     # Also fail deterministically on the SECOND refresh token (rt-atomic-1)
     # AFTER rt-atomic-0 was mutated in-tx, proving rt-atomic-0 rolls back too.
     real_q = cp.query
+    first_refresh_updated = False
 
     def fail_second_refresh(table, *args, **kwargs):
-        if (table == "oauth_refresh_tokens"
-                and kwargs.get("method") == "PATCH"
-                and ("id", "eq", "rt-atomic-1") in (kwargs.get("filters") or [])):
-            raise RuntimeError("injected failure on second refresh row")
+        nonlocal first_refresh_updated
+        if table == "oauth_refresh_tokens" and kwargs.get("method") == "PATCH":
+            filters = kwargs.get("filters") or []
+            if ("id", "eq", "rt-atomic-1") in filters:
+                raise RuntimeError("injected failure on second refresh row")
+            res = real_q(table, *args, **kwargs)
+            if ("id", "eq", "rt-atomic-0") in filters:
+                first_refresh_updated = True
+            return res
         return real_q(table, *args, **kwargs)
 
     cp.query = fail_second_refresh
@@ -4392,6 +4405,7 @@ def test_patch_rpc_atomic_on_after_mutation_faults_and_oauth_400_errors(env):
                          json={"capabilities": ["read"]})
     finally:
         cp.query = real_q
+    assert first_refresh_updated is True
     rt_rows = sorted(
         [r for r in cp.tables["oauth_refresh_tokens"]
          if r["client_id"] == CLIENT_ID],

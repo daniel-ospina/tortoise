@@ -661,6 +661,8 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
     conn_red_n = _connect()
     red_n_out: dict[str, object] = {}
     red_n_err: list[BaseException] = []
+    redeem_holding_lock = threading.Event()
+    probe_done = threading.Event()
     try:
         with conn_patch_n.cursor() as cur:
             pn_res = _call_patch_rpc(
@@ -691,20 +693,42 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
                         (narrow_code_id,),
                     )
                     red_n_out["res"] = cur.fetchone()[0]
+                redeem_holding_lock.set()
+                assert probe_done.wait(timeout=5.0), "NOWAIT row-lock probe timed out"
                 conn_red_n.commit()
             except BaseException as exc:
+                redeem_holding_lock.set()
                 red_n_err.append(exc)
 
         t6 = threading.Thread(target=_run_red_n)
         t6.start()
         _wait_for_advisory_waiter(pg_control_plane_dsn, red_n_pid)
         conn_patch_n.commit()
+        assert redeem_holding_lock.wait(timeout=5.0), "redeem_oauth_code did not finish"
+        # Prove `redeem_oauth_code` holds a row-level `FOR UPDATE` lock on
+        # `agent_grants` (not merely the advisory lock) until transaction commit.
+        probe_lock = _connect()
+        try:
+            with (
+                pytest.raises(psycopg2.errors.LockNotAvailable) as lock_exc,
+                probe_lock.cursor() as pcur,
+            ):
+                pcur.execute(
+                    "SELECT agent_id FROM public.agent_grants "
+                    "WHERE agent_id = 'agt_pg16_redeem' FOR UPDATE NOWAIT"
+                )
+            assert lock_exc.value.pgcode == "55P03"
+            probe_lock.rollback()
+        finally:
+            probe_done.set()
+            probe_lock.close()
         t6.join(timeout=5.0)
         assert not t6.is_alive()
         assert not red_n_err, red_n_err
         assert red_n_out["res"]["status"] == "minted"
         assert red_n_out["res"]["scope"] == "mcp:read offline_access"
     finally:
+        probe_done.set()
         conn_patch_n.close()
         conn_red_n.close()
 
