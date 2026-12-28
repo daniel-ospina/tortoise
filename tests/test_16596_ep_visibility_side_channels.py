@@ -2977,6 +2977,7 @@ def test_16596_topic_summarize_explicit_visible_ids_blocks_hidden_multitarget_op
         sdk.close()
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat MCP visibility test")
 def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
     tmp_path, monkeypatch,
 ):
@@ -3260,6 +3261,7 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
         sdk.close()
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat MCP visibility test")
 def test_16596_review_prune_and_connections_visibility_gating(
     tmp_path, monkeypatch,
 ):

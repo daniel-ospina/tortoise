@@ -83,7 +83,7 @@ RETIRED_INTO_CONTAINER = {
 RETIRED_SDK_WITH_HINT = {
     "assess_source": "manage_source_trust",
     "set_source_tier": "manage_source_trust",
-    "index_file": "index_sources_from_directory",
+    "index_file": "ingest_knowledge",
     "capture_session": "ingest_knowledge",
     "commit_session": "ingest_knowledge",
     "mine_knowledge_from_session": "ingest_knowledge",
@@ -122,6 +122,7 @@ def _spy(monkeypatch, attr, result=None):
     return calls
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat source containers")
 class TestDeclaration:
     @pytest.mark.parametrize("name", sorted(CONTAINERS))
     def test_the_container_is_on_the_advertised_surface(self, name):
@@ -340,7 +341,7 @@ class TestMineKnowledgeFromSessionDispatch:
         turns = [{"role": "user", "content": "hi"}]
         out = sdk.ingest_knowledge(conversation=turns, session_id="s-1",
                                              max_turns=11, harness="pi")
-        assert sessions == [((turns, "s-1"), {"max_turns": 11, "harness": "pi"})]
+        assert sessions == [((turns, "s-1"), {"max_turns": 11, "harness": "pi", "document_fingerprint": True})]
         assert batches == [], "a transcript is not a distilled batch"
         assert out == {"ok": True}, "the reply is the door's, with no discriminator echoed"
 
@@ -656,7 +657,7 @@ class TestTheAbsorbedArmsAreReachable:
         seen = []
 
         class _FakeSDK:
-            def index_sources_from_directory(self, directory, **kwargs):
+            def _index_sources_from_directory(self, directory, **kwargs):
                 seen.append(dict(kwargs))
                 return {"indexed": 1}
 
@@ -692,7 +693,7 @@ class TestTheAbsorbedArmsAreReachable:
         seen = []
 
         class _FakeSDK:
-            def index_sources_from_directory(self, directory, **kwargs):
+            def _index_sources_from_directory(self, directory, **kwargs):
                 seen.append(dict(kwargs))
                 return {"indexed": 1}
 

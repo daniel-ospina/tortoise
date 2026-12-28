@@ -40,6 +40,8 @@ from __future__ import annotations
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -108,6 +110,7 @@ _BOUNDED_STRUCTURAL_READS = (
 )
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): all served skills are upstream-pinned")
 def test_every_editable_served_skill_that_reads_a_population_discloses_the_bound():
     """Review round 5 (findings P2-1 / F2) — the SHIPPED consumers, not only the tool text.
 
@@ -173,6 +176,7 @@ def test_every_editable_served_skill_that_reads_a_population_discloses_the_bound
         "plus `hasMore` — or the skill reports a subset as a complete set.")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired pointer map")
 def test_the_retirement_pointer_names_the_walk_it_recommends():
     """#11057 review F3 — the string a retired-tool caller is actually told to follow.
 

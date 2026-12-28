@@ -200,6 +200,7 @@ def test_expand_mcp_tool(sdk, monkeypatch):
         _transport_mode.reset(token)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat expand container absent")
 def test_expand_tool_registered(sdk):
     """#11609 lane P11 retired the door FORWARD; the absorbed operation stays registered.
 

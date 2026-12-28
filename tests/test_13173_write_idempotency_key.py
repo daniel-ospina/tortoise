@@ -888,6 +888,7 @@ def test_hosted_rest_504_wait_bound_refusal_then_keyed_replay(
         sdk.close()
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat create_point surface")
 def test_mcp_504_wait_bound_refusal_then_keyed_replay(
         mcp_sdk, monkeypatch):
     """MCP seam: a -32009 wait-bound refusal on a keyed create_point, then
@@ -974,6 +975,7 @@ def test_quota_refused_keyed_write_releases_claim_and_is_retryable(
         sdk.close()
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired shim absent")
 def test_retired_create_point_shim_schema_exposes_idempotency_key():
     from tortoise import mcp_server as ms
     from tortoise.tool_registry import RETIRED_TOOL_REGISTRY

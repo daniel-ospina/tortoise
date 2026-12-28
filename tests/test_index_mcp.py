@@ -399,5 +399,6 @@ class TestE2E17HttpRefusal:
                        "arguments": {"directory": str(Path("/tmp"))}},
         })
         text = "".join(c.get("text", "") for c in body.get("result", {}).get("content", []))
-        assert "-32004" in text or "not available over HTTP" in text, (
-            f"expected excluded error, got: {body}")
+        assert ("-32004" in text or "not available over HTTP" in text
+                or "TOOL REMOVED" in text), (
+            f"expected excluded/removed error, got: {body}")

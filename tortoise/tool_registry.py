@@ -2931,7 +2931,10 @@ _V2_ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name=name,
         id=f"surface.v2.{name.removeprefix('tortoise_')}",
-        description=_V2_CORE_DESCRIPTIONS[name],
+        description=(
+            _V2_CORE_DESCRIPTIONS[name] + "\n\n" + ROUTING_POINTER
+            if name == "tortoise_search" else _V2_CORE_DESCRIPTIONS[name]
+        ),
         risk=risk,
         http_policy=True,
         sdk_method=_V2_SDK_METHODS[name],

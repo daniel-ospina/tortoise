@@ -866,12 +866,9 @@ class TestRankOptions:
         A tool that returns a number is never auto-approved on a write tier by
         accident — and this one really cannot write (see the differential above).
         """
-        from tortoise.tool_registry import TOOL_REGISTRY
+        from tortoise.mcp_v2 import DEFERRED_TOOLS
 
-        entry = next(t for t in TOOL_REGISTRY if t.name == "tortoise_rank_options")
+        entry = DEFERRED_TOOLS["rank_options"]
         assert entry.risk == "read", entry.risk
-        assert entry.http_policy is True
-        # ⛔ PRIVATE binding: the owner approved the TOOL, and the public SDK
-        # surface is separately gated (AGENTS.md) — the `_belief_timeline` shape.
-        assert entry.sdk_method == "_rank_options", entry.sdk_method
-        assert entry.description and "tortoise_check_confidence" in entry.description
+        assert entry.toolset == "decide", entry.toolset
+        assert entry.description and "read-only" in entry.description.lower()

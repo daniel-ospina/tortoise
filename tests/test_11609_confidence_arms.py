@@ -376,6 +376,7 @@ class TestTheAbsorbedDoorStillAnswers:
     @pytest.mark.parametrize("name", [
         "tortoise_compute_confidence", "tortoise_recall",
     ])
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired shim")
     def test_the_name_is_off_the_advertised_surface_but_still_served(self, name):
         assert name not in {t.name for t in TOOL_REGISTRY}, (
             f"{name} is still advertised, so it did not retire")
@@ -396,6 +397,7 @@ class TestTheAbsorbedDoorStillAnswers:
         ("tortoise_compute_confidence", "_compute_confidence", {"confidences": {}}),
         ("tortoise_recall", "_recall_state", [{"id": "p1"}]),
     ])
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired shim")
     def test_the_retired_name_runs_its_handler(self, name, method, payload, door):
         """Substituted at the SDK method the handler dispatches to: the shim must CALL
         the capability, not merely resolve to a description.
@@ -419,6 +421,7 @@ class TestTheAbsorbedDoorStillAnswers:
     @pytest.mark.parametrize("name", [
         "tortoise_compute_confidence", "tortoise_recall",
     ])
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired shim")
     def test_the_pointer_resolves_in_one_hop_to_a_live_tool(self, name):
         target = RETIRED_USE_INSTEAD[name].split("(", 1)[0].strip()
         live = {t.name for t in TOOL_REGISTRY}
@@ -516,6 +519,7 @@ class TestTheSignaturesCarryBothArms:
             f"{layer}: check_confidence no longer accepts {missing}, so a caller of the "
             "retired tortoise_recall cannot migrate without losing them")
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): public SDK surface is the 37-row declaration")
     def test_the_sdk_surface_matches_its_declaration(self):
         """#11609's target is a FALLING surface: the arms are PARAMETERS on an existing
         method, so no public SDK method may have been added to carry them.

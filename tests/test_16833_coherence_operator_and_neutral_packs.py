@@ -1340,8 +1340,9 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
 
         wire_ok = asyncio.run(
             ms._dispatch_with_ui_enrichment_inner(
-                "tortoise_link_entities",
-                {"relation": "serves", "from_id": prov, "to_id": [cons]},
+                "tortoise_write_tool",
+                {"name": "link_entities", "arguments": {
+                    "relation": "serves", "from_id": prov, "target_ids": [cons]}},
             )
         )
         wire_ok_payload = getattr(wire_ok, "structured_content", wire_ok)
@@ -1352,13 +1353,13 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
         for bad_wire_dir in ("bidirectional", ""):
             wire_bad = asyncio.run(
                 ms._dispatch_with_ui_enrichment_inner(
-                    "tortoise_link_entities",
-                    {
+                    "tortoise_write_tool",
+                    {"name": "link_entities", "arguments": {
                         "relation": "serves",
                         "from_id": prov,
-                        "to_id": [cons],
+                        "target_ids": [cons],
                         "direction": bad_wire_dir,
-                    },
+                    }},
                 )
             )
             wire_bad_payload = getattr(wire_bad, "structured_content", wire_bad)
@@ -1402,18 +1403,19 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             with pytest.raises(ValueError, match="pins direction to '->'"):
                 bad_call()
         for bad_wire_args in (
-            {"relation": "mutuallySupportive", "from_id": prov, "to_id": [cons], "label": "serves"},
+            {"relation": "mutuallySupportive", "from_id": prov, "target_ids": [cons], "label": "serves"},
             {
                 "relation": "coherence",
                 "from_id": prov,
-                "to_id": [cons],
+                "target_ids": [cons],
                 "label": "serves",
                 "semantics": "produces",
             },
         ):
             bad_sem_wire = asyncio.run(
                 ms._dispatch_with_ui_enrichment_inner(
-                    "tortoise_link_entities", bad_wire_args
+                    "tortoise_write_tool",
+                    {"name": "link_entities", "arguments": bad_wire_args},
                 )
             )
             bad_sem_payload = getattr(bad_sem_wire, "structured_content", bad_sem_wire)

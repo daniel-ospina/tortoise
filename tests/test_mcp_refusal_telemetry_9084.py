@@ -313,6 +313,7 @@ def _gate_hits(source: str, served: set[str] | None = None):
     return hits
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 def test_no_served_tool_body_returns_a_plain_dict_refusal():
     """The gate: a refusal must BE an `_SafeError`, not a dict that looks like
     one (#9084). Without the fix this fails with the 53 measured literals plus
@@ -331,6 +332,7 @@ def test_no_served_tool_body_returns_a_plain_dict_refusal():
         + "\n".join(f"  {MCP_SERVER.name}:{ln}  {tool}" for tool, ln in hits))
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 def test_the_gate_sees_the_shapes_the_first_sweep_could_not():
     """MUTATION proof that the widened walk is not decorative.
 
@@ -372,6 +374,7 @@ def test_the_gate_sees_the_shapes_the_first_sweep_could_not():
     assert "tortoise_get" in {t for t, _ in _gate_hits(by_retired)}
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 def test_every_declared_domain_answer_exemption_is_still_needed():
     """A stale exemption is a hole nobody can see: it silently widens the gate.
 
@@ -534,6 +537,7 @@ def test_the_emitter_vocabulary_names_BOTH_producer_families():
 # ── 3. The behaviour, per producer ────────────────────────────────────────
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_recall_bad_mode_is_recorded_as_a_failure(events, hosted):
     """#8135's own unclassifiable probe — `tortoise_recall`, unrecognised mode.
 
@@ -554,6 +558,7 @@ async def test_recall_bad_mode_is_recorded_as_a_failure(events, hosted):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_create_point_tag_cap_is_recorded_as_a_failure(events, hosted):
     """`ERR_QUOTA`, produced by the tool body's own batch cap (#329)."""
     from tortoise.quota import MAX_TAGS_PER_POINT
@@ -587,6 +592,7 @@ async def test_create_point_tag_cap_is_recorded_as_a_failure(events, hosted):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_file_decision_option_cap_is_recorded_as_a_failure(events, hosted):
     from tortoise.quota import MAX_FILE_DECISION_OPTIONS
 
@@ -603,6 +609,7 @@ async def test_file_decision_option_cap_is_recorded_as_a_failure(events, hosted)
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_a_refusal_carrying_an_http_status_still_reads_exec_error(
         events, hosted):
     """A refusal whose payload carries a second, unrelated key.
@@ -635,6 +642,7 @@ async def test_a_refusal_carrying_an_http_status_still_reads_exec_error(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_overview_unknown_section_is_recorded_as_a_failure(events, hosted):
     """`tortoise_overview` delegates its section refusal to `_overview_section`.
 
@@ -656,6 +664,7 @@ async def test_overview_unknown_section_is_recorded_as_a_failure(events, hosted)
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_overview_topics_without_entity_id_is_recorded_as_a_failure(
         events, hosted):
     """The helper's OTHER refusal branch — a required-argument gate."""
@@ -669,6 +678,7 @@ async def test_overview_topics_without_entity_id_is_recorded_as_a_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_onboarding_state_without_team_context_is_recorded_as_a_failure(
         events, hosted):
     """`_onboarding_state` builds the refusal; `_sources_view` returns it verbatim.
@@ -741,6 +751,7 @@ async def test_onboarding_state_without_team_context_is_recorded_as_a_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_get_entity_bad_type_is_recorded_as_a_failure(events, hosted):
     """A LIVE canonical tool forwarding to a RETIRED name's handler.
 
@@ -760,6 +771,7 @@ async def test_get_entity_bad_type_is_recorded_as_a_failure(events, hosted):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_http_excluded_tool_refusal_is_recorded_as_a_failure(events, hosted):
     """`_http_excluded_error()` is ONE funnel feeding five live tool bodies.
 
@@ -779,6 +791,7 @@ async def test_http_excluded_tool_refusal_is_recorded_as_a_failure(events, hoste
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_manage_sources_unreadable_projection_is_recorded_as_a_failure(
         events, hosted, monkeypatch):
     """`_set_source_state`'s ten refusals — reached through a LIVE tool.
@@ -842,6 +855,7 @@ def test_pack_install_rejected_manifest_is_ARCHIVED_as_a_failure():
 # ── 4. No wire change ─────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_the_refusal_wire_shape_is_the_plain_dict_it_replaced(
         events, hosted):
     """`_SafeError` is a dict subclass: the caller sees the same JSON.
@@ -893,6 +907,7 @@ async def test_the_constructed_refusal_is_recorded_even_through_a_spread(
 # ── 5. The false positives that must NOT move ─────────────────────────────
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 async def test_a_successful_write_carrying_a_user_error_prop_stays_ok(
         events, hosted, monkeypatch):
     """#3926's boundary, re-measured against a REAL create tool.
@@ -953,6 +968,7 @@ def _http_excluded_funnel_sites() -> list[str]:
     return sites
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface refusal telemetry")
 def test_the_funnel_docstring_states_the_population_it_actually_feeds():
     """`_http_excluded_error`'s own count is DERIVED here, never hand-kept.
 

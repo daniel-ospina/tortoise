@@ -810,7 +810,10 @@ rows:
   keyword_rank: 1
   cluster: null
   canonical: null
-  job: Find knowledge by text, or browse claims when query is omitted.
+  job: 'Find knowledge by text, or browse when query is omitted. ⛔ `scope=` names the population: `current` = live
+    only, `history` = ended records ENUMERATED (no `query`), `all` = both. Omitted, `mode=''hybrid''` still routes
+    a history question to the ended population — wordings: https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md;
+    other phrasings get relevance rows: an EMPTY reply is NOT evidence nothing ended.'
   dependency: declares TortoiseSDK.search_knowledge (resolves)
   lifecycle: active
   used_by: never called, eval-harness, tooling, docs
@@ -849,8 +852,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_write_tool
-  served_from: tortoise/mcp_v2.py:afb62eb68389465f
-  served_attributes: 1d97488f02ad25b0
+  served_from: tortoise/mcp_v2.py:a403858644998e38
+  served_attributes: c900cc919f8c2f12
   family: memory
   family_rank: 1
   served: http
@@ -860,7 +863,7 @@ rows:
   keyword_rank: 2
   cluster: null
   canonical: null
-  job: Call an additive write-tier deferred tool by name with arguments.
+  job: Call an additive write tool.
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, docs
@@ -886,7 +889,7 @@ rows:
   keyword_rank: 3
   cluster: null
   canonical: null
-  job: Browse or search deferred domain toolsets on demand.
+  job: Browse/search deferred toolsets.
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, docs
@@ -901,8 +904,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_admin_tool
-  served_from: tortoise/mcp_v2.py:9eafdfa9d72638c1
-  served_attributes: 1d97488f02ad25b0
+  served_from: tortoise/mcp_v2.py:f9791e4d7cc41df8
+  served_attributes: c900cc919f8c2f12
   family: memory
   family_rank: 1
   served: http
@@ -912,7 +915,7 @@ rows:
   keyword_rank: 4
   cluster: null
   canonical: null
-  job: Call an admin/destructive deferred tool by name with arguments.
+  job: Call an admin/destructive tool.
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, docs
@@ -952,8 +955,8 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_read_tool
-  served_from: tortoise/mcp_v2.py:eab0b9024c9470a6
-  served_attributes: 1d97488f02ad25b0
+  served_from: tortoise/mcp_v2.py:c194862779abe12f
+  served_attributes: c900cc919f8c2f12
   family: memory
   family_rank: 1
   served: http
@@ -963,7 +966,7 @@ rows:
   keyword_rank: 4
   cluster: null
   canonical: null
-  job: Call a read-tier deferred tool by name with arguments.
+  job: Call a deferred read tool.
   dependency: 'handler-served: no declared SDK link'
   lifecycle: active
   used_by: never called, docs

@@ -849,6 +849,7 @@ def _props(value: Any) -> dict:
 
 
 def create_entity(type: str, name: str, props: Any = None,
+                  goalState: str | None = None,
                   graph: str | None = None) -> Any:
     """Create a point, subject, object, event, or document entity."""
     t = (type or "").strip().lower()
@@ -857,7 +858,8 @@ def create_entity(type: str, name: str, props: Any = None,
     m = _server()
     p = _props(props)
     try:
-        return _strip_payload(m.tortoise_create_entity(t, name, props=p))
+        return _strip_payload(m.tortoise_create_entity(
+            t, name, props=p, goalState=goalState))
     except Exception as exc:
         return _exc_err(exc)
 
@@ -1638,76 +1640,76 @@ def _schema(props: dict, required: list[str] | None = None) -> dict:
     return out
 
 
-GRAPH_PROP = _s("Optional workspace graph id/namespace/name; omit for the default graph.")
+GRAPH_PROP = _s("Optional `graph`: omit for default or credential-bound graph; pass id/namespace/unique name for another hosted graph. Never drop a non-default graph if a host refuses.")
 
 
 CORE_PARAMETERS: dict[str, dict] = {
     "tortoise_search": _schema({
-        "query": _s("Search text; omit to browse filtered claims deterministically."),
+        "query": _s("Search text; omit to browse."),
         "entity_type": _enum("Entity family to search.", ("point", "event", "subject", "object", "document", "operator", "source"), default="point"),
-        "kind": _s("Filter by kind (pointKind/objectKind/eventKind)."),
-        "scope": _enum("Population: current | history | all.", ("current", "history", "all")),
-        "contested_only": _b("Keep only debated/contested results.", default=False),
-        "min_confidence": _n("Minimum confidence as a fraction 0..1.", default=0.0),
+        "kind": _s("Filter by kind."),
+        "scope": _enum("Population: current|history|all.", ("current", "history", "all")),
+        "contested_only": _b("Only debated/contested.", default=False),
+        "min_confidence": _n("Minimum confidence 0..1.", default=0.0),
         "sort": _enum("Result ordering.", ("relevance", "confidence", "graph"), default="relevance"),
         "limit": _i("Maximum rows to return.", default=10),
         "offset": _i("Rows to skip.", default=0),
-        "agent": _s("Agent name for kind='diary' or mode='sessions'."),
-        "entity_id": _s("Entity id for kind='topic'."),
-        "tag": _s("Tag/Topic Concept name for mode='tag'."),
+        "agent": _s("Agent for diary/sessions."),
+        "entity_id": _s("Entity id for topic."),
+        "tag": _s("Tag name for mode=tag."),
         "mode": _enum("Search arm.", ("hybrid", "full_text", "tag", "sessions", "entry_points", "issue_insight"), default="hybrid"),
-        "topics": _arr("Session topic filters (mode='sessions')."),
-        "after": _s("Sessions after instant (mode='sessions')."),
-        "before": _s("Sessions before instant (mode='sessions')."),
-        "title": _s("Issue title (mode='issue_insight')."),
-        "body": _s("Issue body (mode='issue_insight')."),
-        "repo": _s("Repository (mode='issue_insight')."),
+        "topics": _arr("Session topics."),
+        "after": _s("Sessions after."),
+        "before": _s("Sessions before."),
+        "title": _s("Issue title."),
+        "body": _s("Issue body."),
+        "repo": _s("Repository."),
         "graph": GRAPH_PROP,
     }),
     "tortoise_get": _schema({
-        "id_or_url": _s("Entity/claim id, eventId, or URL."),
-        "include_evidence": _b("Include why-blocks and provenance.", default=False),
-        "include_source_context": _b("Include a bounded verbatim source passage.", default=False),
-        "context_chars": _i("Max source passage characters.", default=500),
-        "fresh": _b("Read-only scenario overlay; never writes.", default=False),
+        "id_or_url": _s("Entity id, eventId, or URL."),
+        "include_evidence": _b("Include evidence.", default=False),
+        "include_source_context": _b("Include source passage.", default=False),
+        "context_chars": _i("Passage chars.", default=500),
+        "fresh": _b("Read-only overlay.", default=False),
         "graph": GRAPH_PROP,
     }, ["id_or_url"]),
     "tortoise_explore": _schema({
-        "node_id_or_query": _s("Node id to walk from, or a natural-language query."),
+        "node_id_or_query": _s("Node id or query."),
         "hops": _i("Traversal depth.", default=2),
-        "include_content": _b("Include neighbour text content.", default=False),
-        "min_confidence": _n("Minimum neighbour confidence 0..1.", default=0.0),
+        "include_content": _b("Include texts.", default=False),
+        "min_confidence": _n("Min confidence 0..1.", default=0.0),
         "graph": GRAPH_PROP,
     }, ["node_id_or_query"]),
     "tortoise_ingest": _schema({
-        "text": _s("Plain text or Markdown to extract knowledge from."),
-        "url": _s("Public http(s) document URL to fetch and ingest."),
-        "file_base64": _s("Base64-encoded file payload (with filename)."),
-        "filename": _s("Filename for file_base64 (selects parser)."),
+        "text": _s("Text/Markdown to ingest."),
+        "url": _s("Public http(s) URL."),
+        "file_base64": _s("Base64 file payload."),
+        "filename": _s("File name."),
         "title": _s("Optional document title."),
-        "source_url": _s("Optional source URL for provenance."),
+        "source_url": _s("Optional source URL."),
         "source_kind": _s("Optional source kind."),
-        "date": _s("Optional document date (ISO)."),
+        "date": _s("Optional ISO date."),
         "domain": _s("Optional domain scope."),
         "graph": GRAPH_PROP,
     }),
     "tortoise_discover_tools": _schema({
-        "query": _s("What you want to do; searches deferred tool names/descriptions."),
-        "domain": _enum("Deferred domain toolset to browse.", ("author", "decide", "history", "workspace")),
+        "query": _s("Search deferred tools."),
+        "domain": _enum("Domain toolset.", ("author", "decide", "history", "workspace")),
     }),
     "tortoise_read_tool": _schema({
-        "name": _s("Deferred read tool name (discover with tortoise_discover_tools)."),
-        "arguments": _obj("Arguments object for the target tool."),
+        "name": _s("Deferred read tool name."),
+        "arguments": _obj("Target arguments."),
         "graph": GRAPH_PROP,
     }, ["name"]),
     "tortoise_write_tool": _schema({
-        "name": _s("Deferred write tool name (additive authoring only)."),
-        "arguments": _obj("Arguments object for the target tool."),
+        "name": _s("Deferred write tool name."),
+        "arguments": _obj("Target arguments."),
         "graph": GRAPH_PROP,
     }, ["name"]),
     "tortoise_admin_tool": _schema({
-        "name": _s("Deferred admin/destructive tool name."),
-        "arguments": _obj("Arguments object for the target tool."),
+        "name": _s("Deferred admin tool name."),
+        "arguments": _obj("Target arguments."),
         "graph": GRAPH_PROP,
     }, ["name"]),
 }
@@ -1730,6 +1732,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                  _schema({"type": _enum("Entity type.", ("point", "subject", "object", "event", "document")),
                           "name": _s("Entity name or claim content."),
                           "props": _obj("Optional property bag."),
+                          "goalState": _enum("Optional goal achievement state.", ("met", "active", "blocked", "unmet", "superseded", "abandoned")),
                           "graph": GRAPH_PROP}, ["type", "name"]), create_entity),
     DeferredTool("link_entities", "author", "write",
                  "Create a pure structural edge between two nodes.",
@@ -2114,25 +2117,31 @@ def _dispatch_tier(tier: str, name: str, arguments: Any = None,
             mcp_auth._current_graph_is_default.set(old_target[2])
 
 
+def _current_ctx() -> Any:
+    """Best-effort current FastMCP context for nested ctx-aware handlers."""
+    try:
+        from fastmcp.server.dependencies import get_context
+        return get_context()
+    except Exception:
+        return None
+
+
 def tortoise_read_tool(name: str, arguments: Any = None,
-                       graph: str | None = None,
-                       ctx: Context = None) -> Any:
+                       graph: str | None = None) -> Any:
     """Call a read-tier deferred tool (read/maintenance risk only)."""
-    return _dispatch_tier("read", name, arguments, graph, ctx)
+    return _dispatch_tier("read", name, arguments, graph, _current_ctx())
 
 
 def tortoise_write_tool(name: str, arguments: Any = None,
-                        graph: str | None = None,
-                        ctx: Context = None) -> Any:
+                        graph: str | None = None) -> Any:
     """Call an additive write-tier deferred tool (destructive/admin refused)."""
-    return _dispatch_tier("write", name, arguments, graph, ctx)
+    return _dispatch_tier("write", name, arguments, graph, _current_ctx())
 
 
 def tortoise_admin_tool(name: str, arguments: Any = None,
-                        graph: str | None = None,
-                        ctx: Context = None) -> Any:
+                        graph: str | None = None) -> Any:
     """Call an admin/destructive deferred tool (2-step confirmation on deletes)."""
-    return _dispatch_tier("admin", name, arguments, graph, ctx)
+    return _dispatch_tier("admin", name, arguments, graph, _current_ctx())
 
 
 CORE_HANDLERS: dict[str, Callable[..., Any]] = {
@@ -2147,14 +2156,14 @@ CORE_HANDLERS: dict[str, Callable[..., Any]] = {
 }
 
 CORE_DESCRIPTIONS: dict[str, str] = {
-    "tortoise_search": "Find knowledge by text, or browse claims when query is omitted.",
+    "tortoise_search": "Find knowledge by text, or browse when query is omitted.",
     "tortoise_get": "Fetch one entity/claim by id or URL, with optional evidence and source context.",
     "tortoise_explore": "Walk outward from a node through its links.",
     "tortoise_ingest": "Ingest text, a URL, or a base64 file.",
-    "tortoise_discover_tools": "Browse or search deferred domain toolsets on demand.",
-    "tortoise_read_tool": "Call a read-tier deferred tool by name with arguments.",
-    "tortoise_write_tool": "Call an additive write-tier deferred tool by name with arguments.",
-    "tortoise_admin_tool": "Call an admin/destructive deferred tool by name with arguments.",
+    "tortoise_discover_tools": "Browse/search deferred toolsets.",
+    "tortoise_read_tool": "Call a deferred read tool.",
+    "tortoise_write_tool": "Call an additive write tool.",
+    "tortoise_admin_tool": "Call an admin/destructive tool.",
 }
 
 
