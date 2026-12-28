@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration 20261227020000: Durable connector sync job queue (#2639, AD-1)
+-- Migration 20261228000001: Durable connector sync job queue (#2639, AD-1)
 -- ----------------------------------------------------------------------------
 -- Durable Postgres lease queue for the multi-source connector sync engine.
 -- AD-1 chose Postgres SELECT ... FOR UPDATE SKIP LOCKED (no Temporal / Inngest /
@@ -669,7 +669,6 @@ AS $$
 DECLARE
     v_txt TEXT;
     v_out_txt TEXT;
-    v_new_txt TEXT;
     v_tok TEXT;
     v_pat TEXT;
     v_hit BOOLEAN;
@@ -707,17 +706,12 @@ BEGIN
             IF v_tok IS NULL OR v_tok = '' THEN
                 CONTINUE;
             END IF;
-            v_pat := '(^|[^A-Za-z0-9_])'
+            v_pat := '(?<![A-Za-z0-9_])'
                 || regexp_replace(v_tok, '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g')
-                || '($|[^A-Za-z0-9_])';
+                || '(?![A-Za-z0-9_])';
             IF v_out_txt ~ v_pat THEN
-                LOOP
-                    v_new_txt := regexp_replace(
-                        v_out_txt, v_pat, '\1[ERASED]\2', 'g');
-                    EXIT WHEN v_new_txt = v_out_txt;
-                    v_out_txt := v_new_txt;
-                    v_hit := true;
-                END LOOP;
+                v_out_txt := regexp_replace(v_out_txt, v_pat, '[ERASED]', 'g');
+                v_hit := true;
             END IF;
         END LOOP;
         IF v_hit THEN
