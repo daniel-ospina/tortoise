@@ -309,8 +309,8 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
         }]
 
     # 400 ms before retrieval (embed budget 400-300=100 ms, leg budget
-    # 400-150=250), 220 ms after it (>=200 ms why gate, <250 ms ontology hop
-    # dropped, <300 ms superseded arm skipped).
+    # 400-300=100), 220 ms after it (>=200 ms why gate, <250 ms ontology hop
+    # dropped, <350 ms superseded arm skipped).
     monkeypatch.setattr(
         volunteer, "_remaining_budget_ms",
         lambda: 220.0 if state["search_ran"] else 400.0,
@@ -338,7 +338,7 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
     assert out["degraded_reason"] is None
     assert [p["id"] for p in out["pointers"]] == ["pt_1"]
     point_legs = seen_kwargs["point"]
-    assert len(point_legs) == 1, "superseded arm must be skipped below 300 ms"
+    assert len(point_legs) == 1, "superseded arm must be skipped below 350 ms"
     assert point_legs[0].get("_elevated_timeout_ms") == 100
     assert embed_budgets == [0.1]
     assert ont_calls == []
