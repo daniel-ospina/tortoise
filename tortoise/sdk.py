@@ -71790,8 +71790,22 @@ class TortoiseSDK:
 
         entity_data: dict[str, dict] = {}
         point_filter_failed = False
-        # A short unfiltered read may skip the prefilter. Only a successful
-        # lookup can establish which resident IDs need no further checks.
+        _relevance_requested = (
+            _rel_filter_armed
+            and not ended_scope
+            and not is_full_scan
+            and order_by == "relevance"
+            and not _recency_applied
+            and bool(query and isinstance(query, str) and query.strip())
+        )
+        if _relevance_requested:
+            from .s2_decision_seam import search_relevance_filter_enabled
+
+            _relevance_requested = search_relevance_filter_enabled()
+
+        # Even on short pages, only a completed prefilter can authorize
+        # record evidence. The scorer's text lookup omits withheld residents.
+        eligible_cold_ids: set[str] = set()
         resident: set[str] = set()
         _vt_intent = None
         if (query and _valid_time_rerank and result_ids
@@ -71804,7 +71818,7 @@ class TortoiseSDK:
         if (_record_points and result_ids
                 and (_has_kind_filter or exclude_turn_echo_session or claim_class is not None
                      or exclude_status or len(result_ids) > limit or _truncation_out is not None
-                     or rank_windows)):
+                     or rank_windows or _relevance_requested)):
             # An update to a resident Point may be newer than the journal.
             # Check the same row before paging, including on graph fallback.
             try:
@@ -71840,8 +71854,9 @@ class TortoiseSDK:
                 _blocked_cold, _cold_lookup_failed = _non_publishable_point_ids(cold)
                 if _cold_lookup_failed:
                     _trunc["incomplete"] = True
-                allowed |= set(eligible_cold_points(
+                eligible_cold_ids = set(eligible_cold_points(
                     [pid for pid in cold if pid not in _blocked_cold]))
+                allowed |= eligible_cold_ids
                 result_ids = [pid for pid in result_ids if pid in allowed]
             except Exception:
                 point_filter_failed = True
@@ -72455,15 +72470,7 @@ class TortoiseSDK:
         #      `TORTOISE_SEARCH_RELEVANCE_FILTER=1`; POST /v1/context, capture
         #      priors, ask_lane, and internal callers stay zero-LLM.
         _rel_filter_ran = False
-        if (
-            _rel_filter_armed
-            and not ended_scope
-            and not is_full_scan
-            and order_by == "relevance"
-            and not _recency_applied
-            and bool(query and isinstance(query, str) and query.strip())
-            and result_ids
-        ):
+        if _relevance_requested and result_ids:
             from .monitoring import (
                 CONTROL_PLANE_READ_TIMEOUT_S as _READ_OFFLOAD_TIMEOUT_S,
             )
@@ -72477,9 +72484,6 @@ class TortoiseSDK:
             )
             from .s2_decision_seam import (
                 search_relevance_cutoff as _rel_cutoff,
-            )
-            from .s2_decision_seam import (
-                search_relevance_filter_enabled as _rel_filter_enabled,
             )
             from .s2_decision_seam import (
                 search_relevance_pool_width as _rel_pool_width,
@@ -72510,7 +72514,9 @@ class TortoiseSDK:
                     return str(props.get("name") or "")
                 return str(props.get("content") or "")
 
-            if _rel_filter_enabled():
+            # A failed prefilter cannot authorize scoring. Hydration still
+            # rechecks the original candidates before returning the page.
+            if not point_filter_failed:
                 _rel_timeout = _REL_TIMEOUT
                 _stages = _current_read_stages()
                 if _stages is not None:
@@ -72530,13 +72536,13 @@ class TortoiseSDK:
                     _rel_ids = result_ids[:_rel_pool_n]
                     # #17664: give exact cold lexical hits a scoring opportunity within
                     # the same budget. Keep the fused list intact for fail-open reads.
-                    if _record_points and not point_filter_failed and _pre_rel_len > _rel_pool_n:
+                    if eligible_cold_ids and _pre_rel_len > _rel_pool_n:
                         _fts_ids = {pid for pid, _ in raw_results.get("fts", ())}
                         _vec_ids = {pid for pid, _ in raw_results.get("vector", ())}
                         _other_ids = {pid for leg, rows in raw_results.items()
                                       if leg not in ("fts", "vector") for pid, _ in rows}
                         _vector_only = _vec_ids - _fts_ids - _other_ids
-                        _lexical_only_ids = _fts_ids - _vec_ids - _other_ids - resident
+                        _lexical_only_ids = (eligible_cold_ids & _fts_ids) - _vec_ids - _other_ids
                         _replaceable = [pid for pid in _rel_ids if pid in _vector_only]
                         _slots = min(limit, len(_replaceable))
                         _extras = []
@@ -72577,7 +72583,7 @@ class TortoiseSDK:
                         )
                         if entity_type == "point":
                             # A blank resident Point still supersedes its older record.
-                            _rel_cold = [pid for pid in _rel_ids if pid not in _rel_texts and pid not in resident]
+                            _rel_cold = [pid for pid in _rel_ids if pid in eligible_cold_ids and pid not in _rel_texts]
                         else:
                             _rel_cold = [
                                 pid for pid in _rel_ids
@@ -73317,7 +73323,8 @@ class TortoiseSDK:
                             "coalesce(n.has_answer, false), n.sessionId, "
                             "n.session_id, sess.id" + _prov_cols
                             + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
-                            + _lifecycle_cols + ", coalesce(n.scope_id, n.space_id, n.scopeId, n.spaceId)"
+                            + _lifecycle_cols
+                            + ", head([s IN [n.scope_id, n.space_id, n.scopeId, n.spaceId] WHERE s <> ''])"
                             + f", {_POINT_IDENTITY}, labels(n)"),
                         params={"ids": ids,
                                 "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS)},

@@ -255,3 +255,130 @@ def test_request_space_cannot_authorize_another_point(cold_search, space_id, res
     assert seen == ["Unrelated v0", "Answer: ZirconAnchor", "A note"]
     assert [hit["id"] for hit in hits] == ["retained"]
     assert "quote" not in hits[0]
+
+
+@pytest.mark.parametrize("failure", ["none", "text", "prefilter"])
+def test_only_verified_cold_quotes_reach_scorer(cold_search, monkeypatch, failure):
+    ids = ("hybrid", "retracted", "blank", "cold")
+    sdk, seen = cold_search(0, {
+        pid: {"content": "Old note", "quote": f"Answer: ZirconAnchor {pid}"} for pid in ids
+    })
+    graph = sdk._get_proj().g
+    graph.query(
+        "CREATE (:Point:Source {id: 'hybrid', pointKind: 'statement', content: 'Hidden'}), "
+        "(:Point {id: 'retracted', pointKind: 'statement', status: 'retracted', content: 'Withdrawn'}), "
+        "(:Point {id: 'blank', pointKind: 'statement', content: '   '})"
+    )
+    faults = []
+    if failure != "none":
+        method = "ro_query" if failure == "prefilter" else "query"
+        needle = "RETURN collect([n.id, n.pointKind," if failure == "prefilter" else "coalesce(n.content, n.label"
+        original = getattr(type(graph), method)
+
+        def fail_lookup(self, query, *args, **kwargs):
+            if needle in query:
+                faults.append(query)
+                raise TimeoutError("resident lookup timed out")
+            return original(self, query, *args, **kwargs)
+
+        monkeypatch.setattr(type(graph), method, fail_lookup)
+
+    hits = sdk.search_knowledge(_QUERY, limit=2 if failure == "prefilter" else 10)
+    assert bool(faults) == (failure != "none")
+    if failure == "prefilter":
+        assert seen == []
+        assert all(hit["id"] not in {"hybrid", "retracted"} for hit in hits)
+    else:
+        assert seen == ["Answer: ZirconAnchor cold"]
+        assert [hit["id"] for hit in hits] == ["cold"]
+
+
+@pytest.mark.parametrize("resident", [False, True], ids=["cold", "resident"])
+@pytest.mark.parametrize("known", [True, False], ids=["empty-first", "unknown"])
+def test_nonempty_item_space_required(cold_search, resident, known):
+    target = {"content": "Answer: ZirconAnchor", "quote": "PRIVATE", "scope_id": "",
+              "space_id": "here" if known else ""}
+    sdk, _ = cold_search(0, {"target": target})
+    if resident:
+        sdk._get_proj().g.query(
+            "CREATE (:Point {id: 'target', pointKind: 'statement', content: $content, "
+            "quote: $quote, scope_id: $scope_id, space_id: $space_id})", params=target,
+        )
+    frame = VisibilityFrame(raw_source_allowed_spaces=frozenset({"here" if known else ""}))
+    with ep_visibility_scope(frame):
+        hits = sdk.search_knowledge(_QUERY, limit=10)
+    assert [hit["id"] for hit in hits] == ["target"]
+    assert hits[0].get("quote") == ("PRIVATE" if known else None)
+
+
+@pytest.fixture(scope="module")
+def point_spaces_pg():
+    """Seed the production record schema once for all three Point read paths."""
+    import json
+    import os
+    from contextlib import closing
+
+    from tests.test_9078_record_written_by_production_path import (
+        RECORD_DB_ENV,
+        _app_role_dsn,
+        _ensure_record_schema,
+        _new_tenant,
+        _record_db,
+        _seed_tenant,
+    )
+
+    org, graph = _new_tenant()
+    props = {
+        "snake_scope": {"scope_id": "a"},
+        "snake_space": {"space_id": "b"},
+        "camel_scope": {"scopeId": "c"},
+        "camel_space": {"spaceId": "d"},
+        "empty_first": {"scope_id": "", "space_id": "here"},
+        "missing": {},
+    }
+    with closing(_record_db()) as conn, conn.cursor() as cur:
+        _ensure_record_schema(conn)
+        _seed_tenant(conn, (org, graph))
+        try:
+            for pid, fields in props.items():
+                cur.execute(
+                    "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                    "VALUES (%s, %s, 'Point', %s)", (org, graph, pid),
+                )
+                cur.execute(
+                    "INSERT INTO public.point (org_id, graph_id, node_key, id, content, quote, "
+                    "point_kind, status, created_at, updated_at, props) VALUES "
+                    "(%s, %s, %s, %s, %s, 'PRIVATE', 'statement', 'live', now(), now(), %s::jsonb)",
+                    (org, graph, pid, pid, _QUERY, json.dumps(fields)),
+                )
+            yield org, graph, _app_role_dsn(os.environ[RECORD_DB_ENV])
+        finally:
+            cur.execute("DELETE FROM public.point WHERE org_id = %s", (org,))
+            cur.execute("DELETE FROM public.node_identity WHERE org_id = %s", (org,))
+            cur.execute("DELETE FROM public.graphs WHERE id = %s", (graph,))
+            cur.execute("DELETE FROM public.organizations WHERE id = %s", (org,))
+
+
+@pytest.mark.parametrize("path", ["rpc", "direct", "bounded"])
+def test_point_space_sql_projection(point_spaces_pg, monkeypatch, path):
+    from contextlib import closing
+    from functools import partial
+    from types import SimpleNamespace
+
+    from tortoise import record_projection, record_serve
+
+    org, graph, dsn = point_spaces_pg
+    expected = {"snake_scope": "a", "snake_space": "b", "camel_scope": "c", "camel_space": "d",
+                "empty_first": "here", "missing": None}
+    if path == "bounded":
+        monkeypatch.setattr(record_serve, "open_record", partial(record_serve.open_record, record_dsn=dsn))
+        hits = record_lexical._read_hit_props("point", list(expected), carried=(org, graph), timeout_ms=5000)
+    else:
+        scope = SimpleNamespace(org_id=org, graph_id=graph)
+        statement = record_lexical.rpc_text_statement if path == "rpc" else record_lexical.text_statement
+        sql, params = statement("point", scope, _QUERY, 10, include_hit_props=True)
+        with closing(record_serve.open_record(dsn)) as conn:
+            cur = record_projection.scope_connection(conn, org)
+            cur.execute(sql, params)
+            hits = {row[0]: record_lexical._hit_properties("point", row[2:]) for row in cur.fetchall()}
+    assert {pid: hit.get("space_id") for pid, hit in hits.items()} == expected

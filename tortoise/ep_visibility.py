@@ -197,7 +197,7 @@ class VisibilityExtras:
         spaces = self.raw_source_allowed_spaces
         if not spaces:
             return False
-        return space_id is not None and space_id in spaces
+        return bool(space_id) and space_id in spaces
 
     def action_allowed(self, action: str) -> bool:
         if self.action_gates is None:
@@ -230,7 +230,7 @@ class VisibilityFrame:
         spaces = self.raw_source_allowed_spaces
         if not spaces:
             return False
-        return space_id is not None and space_id in spaces
+        return bool(space_id) and space_id in spaces
 
     def action_allowed(self, action: str) -> bool:
         if self.action_gates is None:
