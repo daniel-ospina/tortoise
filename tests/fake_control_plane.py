@@ -30,6 +30,7 @@ import hashlib
 import itertools
 import json
 import re
+import threading
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -632,7 +633,15 @@ class FakeControlPlane:
         # BOTH observe the row live and both report success — making a genuine
         # two-thread CAS test nondeterministic instead of red. Serialize the
         # write to model the statement the fake stands in for.
-        self._patch_lock = threading.Lock()
+        self._patch_lock = threading.RLock()
+        # #17666: thread-local MVCC staging overlay + per-agent lock for
+        # `_rpc_patch_connected_agent_grant`, so concurrent readers never
+        # observe uncommitted mutations, concurrent inserts into shared tables
+        # are never erased on rollback, and same-agent RPCs serialize cleanly.
+        self._tx_local = threading.local()
+        self._agent_locks_guard = threading.Lock()
+        self._agent_locks: dict[str, threading.RLock] = {}
+        self._oauth_agent_locks: dict[tuple[str, str, str], threading.RLock] = {}
         # #2863: fault injectors, consumed in order (see fail_query/_take_fault).
         self._faults: list[dict] = []
         # #3025: SEAM-level RPC injectors (see fail_rpc). Kept separate from
@@ -732,26 +741,601 @@ class FakeControlPlane:
         restoring by index is exact.
         """
         import copy
-        touched = ("oauth_codes", "oauth_refresh_tokens", "oauth_access_tokens")
-        snapshot = {t: copy.deepcopy(self.tables.get(t, [])) for t in touched}
-        try:
-            if fn == "redeem_oauth_code":
-                return self._rpc_redeem_oauth_code(p)
-            return self._rpc_rotate_oauth_refresh(p)
-        except BaseException:
-            for t, rows in snapshot.items():
-                current = self.tables.setdefault(t, [])
-                del current[len(rows):]          # undo the APPENDs
-                for i, snap in enumerate(rows):
-                    if i < len(current):
-                        current[i].clear()
-                        current[i].update(snap)
+        touched = ("oauth_codes", "oauth_refresh_tokens", "oauth_access_tokens", "agent_grants")
+        oauth_lock = None
+        if fn == "redeem_oauth_code":
+            oauth_lock = self._oauth_agent_lock(
+                p.get("p_org_id"), p.get("p_user_id"), p.get("p_client_id"))
+        elif fn == "rotate_oauth_refresh":
+            with self._patch_lock:
+                prev_row = next(
+                    (
+                        r for r in self.tables.get("oauth_refresh_tokens", [])
+                        if r.get("id") == p.get("p_prev_refresh_id")
+                    ),
+                    None,
+                )
+            if prev_row is not None:
+                oauth_lock = self._oauth_agent_lock(
+                    prev_row.get("org_id"),
+                    prev_row.get("user_id"),
+                    prev_row.get("client_id"),
+                )
+        lock_ctx = oauth_lock if oauth_lock is not None else contextlib.nullcontext()
+        with lock_ctx:
+            staged_tables: dict[str, list[dict]] = {}
+            orig_refs: dict[str, dict[int, dict]] = {}
+            with self._patch_lock:
+                for tbl in touched:
+                    committed = self.tables.setdefault(tbl, [])
+                    copies: list[dict] = []
+                    refs: dict[int, dict] = {}
+                    for orig in committed:
+                        dup = copy.deepcopy(orig)
+                        copies.append(dup)
+                        refs[id(dup)] = orig
+                    staged_tables[tbl] = copies
+                    orig_refs[tbl] = refs
+            tx = {"tables": staged_tables, "orig_refs": orig_refs, "log": []}
+            prev_tx = getattr(self._tx_local, "tx", None)
+            self._tx_local.tx = tx
+            try:
+                if fn == "redeem_oauth_code":
+                    res = self._rpc_redeem_oauth_code(p)
+                else:
+                    res = self._rpc_rotate_oauth_refresh(p)
+            finally:
+                self._tx_local.tx = prev_tx
+            with self._patch_lock:
+                for op, tbl, staged_row, payload in tx["log"]:
+                    if op == "update":
+                        target = tx["orig_refs"][tbl].get(id(staged_row))
+                        if target is not None:
+                            target.update(copy.deepcopy(payload))
+                    elif op == "insert":
+                        live_row = copy.deepcopy(staged_row)
+                        self.tables.setdefault(tbl, []).append(live_row)
+                        tx["orig_refs"][tbl][id(staged_row)] = live_row
+            return res
+
+    def _agent_lock(self, agent_id: str) -> threading.RLock:
+        """Per-agent lock mirroring `pg_advisory_xact_lock(hashtextextended(p_agent_id, 0))`."""
+        with self._agent_locks_guard:
+            lock = self._agent_locks.get(agent_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._agent_locks[agent_id] = lock
+            return lock
+
+    def _oauth_agent_lock(
+        self, org_id: object, user_id: object, client_id: object
+    ) -> threading.RLock:
+        """Shared per-OAuth-agent lock mirroring `public._oauth_agent_xact_lock`."""
+        key = (str(org_id or ""), str(user_id or ""), str(client_id or ""))
+        with self._agent_locks_guard:
+            lock = self._oauth_agent_locks.get(key)
+            if lock is None:
+                lock = threading.RLock()
+                self._oauth_agent_locks[key] = lock
+            return lock
+
+    def _active_tx(self) -> dict | None:
+        return getattr(self._tx_local, "tx", None)
+
+    def _rpc_patch_connected_agent_grant(self, p: dict) -> dict:
+        """Mirrors `public.patch_connected_agent_grant` (migration 20261229040000).
+
+        Uses a per-agent lock (mirroring `pg_advisory_xact_lock`) plus the shared
+        `_oauth_agent_lock` for OAuth agents, and a thread-local MVCC staging
+        buffer committed atomically under `self._patch_lock`. Concurrent readers
+        never observe uncommitted writes, and concurrent independent inserts are
+        never erased by rollback or commit.
+        """
+        import copy
+
+        agent_id = p["p_agent_id"]
+        kind = p.get("p_credential_kind")
+        touched = (
+            "agent_grants",
+            "api_keys",
+            "oauth_access_tokens",
+            "oauth_refresh_tokens",
+            "audit_events",
+        )
+        oauth_lock = (
+            self._oauth_agent_lock(
+                p.get("p_org_id"), p.get("p_user_id"), p.get("p_client_id"))
+            if kind == "oauth"
+            else contextlib.nullcontext()
+        )
+        with self._agent_lock(agent_id), oauth_lock:
+            staged_tables: dict[str, list[dict]] = {}
+            orig_refs: dict[str, dict[int, dict]] = {}
+            with self._patch_lock:
+                for tbl in touched:
+                    committed = self.tables.setdefault(tbl, [])
+                    copies: list[dict] = []
+                    refs: dict[int, dict] = {}
+                    for orig in committed:
+                        dup = copy.deepcopy(orig)
+                        copies.append(dup)
+                        refs[id(dup)] = orig
+                    staged_tables[tbl] = copies
+                    orig_refs[tbl] = refs
+            tx = {"tables": staged_tables, "orig_refs": orig_refs, "log": []}
+            prev_tx = getattr(self._tx_local, "tx", None)
+            self._tx_local.tx = tx
+            try:
+                result = self._rpc_patch_connected_agent_grant_inner(p)
+            finally:
+                self._tx_local.tx = prev_tx
+
+            # Atomic commit of ONLY this transaction's mutation log.
+            with self._patch_lock:
+                for op, tbl, staged_row, payload in tx["log"]:
+                    if op == "update":
+                        target = tx["orig_refs"][tbl].get(id(staged_row))
+                        if target is not None:
+                            target.update(copy.deepcopy(payload))
+                    elif op == "insert":
+                        if tbl == "audit_events":
+                            ev_id = staged_row.get("id")
+                            if ev_id is not None and any(
+                                r.get("id") == ev_id
+                                for r in self.tables.get("audit_events", [])
+                            ):
+                                continue
+                        live_row = copy.deepcopy(staged_row)
+                        self.tables.setdefault(tbl, []).append(live_row)
+                        tx["orig_refs"][tbl][id(staged_row)] = live_row
+            return result
+
+    @staticmethod
+    def _clamp_graph_scope_to_caps(scope: dict | None, caps: list[str]) -> dict:
+        from tortoise import agent_permissions as ap
+        norm = ap.normalize_graph_scope(scope)
+        if norm["mode"] == "all":
+            return {"mode": "all"}
+        cap_set = set(caps)
+        clamped: dict[str, list[str]] = {}
+        for gid, acts in norm["graphs"].items():
+            kept = [a for a in ap.ACTIONS if a in cap_set and a in acts]
+            if kept:
+                clamped[gid] = kept
+        return ap.apply_space_ceiling(
+            {"mode": "selected", "graphs": clamped}, None, norm.get("spaces"))
+
+    def _rpc_patch_connected_agent_grant_inner(self, p: dict) -> dict:
+        import copy
+
+        from tortoise import agent_permissions as ap
+
+        agent_id = p["p_agent_id"]
+        org_id = p["p_org_id"]
+        user_id = p["p_user_id"]
+        kind = p["p_credential_kind"]
+        client_id = p.get("p_client_id")
+        key_id = p.get("p_key_id")
+        label = p.get("p_label") or ""
+        req_caps = list(ap.normalize_actions(p.get("p_capabilities") or []))
+        graph_scope = p.get("p_graph_scope") or {"mode": "all"}
+        status = p.get("p_status") or "active"
+        now = p.get("p_now") or _now_iso()
+        upd_caps = bool(p.get("p_update_capabilities", True))
+        upd_scope = bool(p.get("p_update_graph_scope", True))
+        upd_status = bool(p.get("p_update_status", True))
+        clamp_explicit_scope = bool(p.get("p_clamp_explicit_scope", False))
+        user_acts = set(ap.normalize_actions(
+            p.get("p_user_actions") if p.get("p_user_actions") is not None else ap.ACTIONS))
+        allow_extra_key_scopes = bool(p.get("p_allow_extra_key_scopes", True))
+        revoke_cred = bool(p.get("p_revoke_credential", False))
+        audit_event = p.get("p_audit_event")
+        req_graph_actions = p.get("p_required_graph_actions")
+        raw_initial_scope = p.get("p_initial_graph_scope")
+        if raw_initial_scope is not None:
+            initial_scope = copy.deepcopy(raw_initial_scope)
+        elif upd_scope and not revoke_cred:
+            initial_scope = {"mode": "all"}
+        else:
+            initial_scope = copy.deepcopy(graph_scope)
+
+        if kind not in ("oauth", "api_key"):
+            raise RuntimeError(f"invalid credential_kind: {kind!r}")
+        if status not in ("active", "paused", "revoked"):
+            raise RuntimeError(f"invalid grant status: {status!r}")
+
+        grant_cols = [
+            "agent_id", "org_id", "user_id", "credential_kind",
+            "client_id", "key_id", "label", "capabilities",
+            "graph_scope", "status", "created_at", "updated_at",
+            "last_used_at", "revoked_at",
+        ]
+        existing = self.query(
+            "agent_grants", select=grant_cols,
+            filters=[("agent_id", "eq", agent_id)],
+        )
+        cur = existing[0] if existing else None
+
+        if cur is not None and cur.get("status") == "revoked":
+            if revoke_cred:
+                return {
+                    **dict(cur),
+                    "already_revoked": True,
+                    "audit_persisted": False,
+                    "before": {
+                        "capabilities": list(cur.get("capabilities") or []),
+                        "graph_scope": copy.deepcopy(cur.get("graph_scope")),
+                        "status": cur.get("status"),
+                    },
+                }
+            raise RuntimeError(
+                "Supabase control-plane RPC failed "
+                f"(patch_connected_agent_grant): HTTP 400: agent_grant_revoked: {agent_id}"
+            )
+
+        def _persist_audit(saved_grant: dict, before_snap: dict, *, is_revoke: bool) -> bool:
+            if not isinstance(audit_event, dict):
+                return False
+            detail = copy.deepcopy(audit_event.get("detail") or {})
+            if is_revoke:
+                detail["capabilities"] = list(saved_grant.get("capabilities") or [])
+                detail["graph_scope"] = copy.deepcopy(saved_grant.get("graph_scope"))
+            else:
+                detail["before"] = copy.deepcopy(before_snap)
+                detail["after"] = {
+                    "capabilities": list(saved_grant.get("capabilities") or []),
+                    "graph_scope": copy.deepcopy(saved_grant.get("graph_scope")),
+                    "status": saved_grant.get("status"),
+                }
+            self.query(
+                "audit_events", method="POST",
+                json_body={
+                    "id": audit_event.get("id"),
+                    "org_id": org_id,
+                    "actor_user_id": audit_event.get("actor_user_id"),
+                    "operation": audit_event.get("operation"),
+                    "resource_type": audit_event.get("resource_type"),
+                    "resource_id": audit_event.get("resource_id"),
+                    "ip_address": audit_event.get("ip_address"),
+                    "user_agent": audit_event.get("user_agent"),
+                    "detail": detail,
+                    "created_at": now,
+                },
+            )
+            return True
+
+        # Revocation path (DELETE /v1/me/agents/{agent_id})
+        if revoke_cred:
+            if kind == "api_key":
+                self.query(
+                    "api_keys", method="PATCH",
+                    filters=[("id", "eq", key_id), ("org_id", "eq", org_id),
+                             ("revoked_at", "is", None)],
+                    json_body={"revoked_at": now},
+                )
+            else:
+                # Lock order matches SQL: refresh -> access
+                for tbl in ("oauth_refresh_tokens", "oauth_access_tokens"):
+                    self.query(
+                        tbl, method="PATCH",
+                        filters=[("user_id", "eq", user_id),
+                                 ("org_id", "eq", org_id),
+                                 ("client_id", "eq", client_id),
+                                 ("revoked_at", "is", None)],
+                        json_body={"revoked_at": now},
+                    )
+            if cur is not None:
+                before_snap = {
+                    "capabilities": list(cur.get("capabilities") or []),
+                    "graph_scope": copy.deepcopy(cur.get("graph_scope")),
+                    "status": cur.get("status"),
+                }
+                patched = self.query(
+                    "agent_grants", method="PATCH", select=grant_cols,
+                    filters=[("agent_id", "eq", agent_id)],
+                    json_body={"status": "revoked", "updated_at": now, "revoked_at": now},
+                )
+                saved = dict(patched[0])
+            else:
+                before_snap = {
+                    "capabilities": list(req_caps),
+                    "graph_scope": copy.deepcopy(initial_scope),
+                    "status": "active",
+                }
+                row = {
+                    "agent_id": agent_id, "org_id": org_id, "user_id": user_id,
+                    "credential_kind": kind, "client_id": client_id, "key_id": key_id,
+                    "label": label, "capabilities": list(req_caps),
+                    "graph_scope": copy.deepcopy(initial_scope), "status": "revoked",
+                    "created_at": now, "updated_at": now, "last_used_at": None,
+                    "revoked_at": now,
+                }
+                self.query("agent_grants", method="POST", json_body=row)
+                saved = dict(row)
+            audit_ok = _persist_audit(saved, before_snap, is_revoke=True)
+            return {
+                **saved,
+                "already_revoked": False,
+                "audit_persisted": audit_ok,
+                "before": before_snap,
+            }
+
+        # PATCH path: lock credentials, validate against LOCKED state, and commit atomically.
+        if kind == "api_key":
+            krows = self.query(
+                "api_keys",
+                select=["id", "scopes", "delegation_depth", "revoked_at"],
+                filters=[("id", "eq", key_id), ("org_id", "eq", org_id)],
+            )
+            if not krows or krows[0].get("revoked_at") is not None:
+                raise RuntimeError(
+                    f"api_keys PATCH matched 0 active rows for {key_id!r}"
+                )
+            krow = krows[0]
+            cur_scopes = list(krow.get("scopes") or [])
+            was_legacy = (krow.get("delegation_depth") is None) and (not cur_scopes)
+            key_acts = set(ap.actions_from_api_scopes(
+                cur_scopes, legacy_full_access=was_legacy))
+
+            if cur is not None:
+                before_snap = {
+                    "capabilities": list(cur.get("capabilities") or []),
+                    "graph_scope": copy.deepcopy(cur.get("graph_scope")),
+                    "status": cur.get("status"),
+                }
+                base_caps = set(ap.normalize_actions(cur.get("capabilities") or []))
+            else:
+                base_caps = set(key_acts)
+                before_snap = {
+                    "capabilities": [a for a in ap.ACTIONS if a in base_caps],
+                    "graph_scope": copy.deepcopy(initial_scope),
+                    "status": "active",
+                }
+
+            if upd_caps:
+                if set(req_caps) - user_acts:
+                    raise RuntimeError(
+                        "Supabase control-plane RPC failed "
+                        f"(patch_connected_agent_grant): HTTP 400: user_capabilities_exceeded: {agent_id}"
+                    )
+                if set(req_caps) - key_acts:
+                    raise RuntimeError(
+                        "Supabase control-plane RPC failed "
+                        f"(patch_connected_agent_grant): HTTP 400: api_key_scope_exceeded: {agent_id}"
+                    )
+                final_caps = list(req_caps)
+            else:
+                eff = base_caps & user_acts & key_acts
+                if "write" in eff and "read" not in eff:
+                    eff.discard("write")
+                final_caps = [a for a in ap.ACTIONS if a in eff]
+
+            raw_extras = [
+                s for s in cur_scopes
+                if isinstance(s, str) and s and s not in ap.DATA_ACTION_API_SCOPES
+            ]
+            kept_extras = raw_extras if allow_extra_key_scopes else []
+            if (not upd_caps and set(final_caps) == key_acts
+                    and kept_extras == raw_extras):
+                new_key_scopes = list(cur_scopes)
+            elif (was_legacy and final_caps == ["read", "write", "delete"]
+                  and not kept_extras):
+                new_key_scopes = []
+            else:
+                new_key_scopes = ap.api_scopes_for_actions(final_caps) + kept_extras
+            if new_key_scopes != cur_scopes:
+                patched_keys = self.query(
+                    "api_keys", method="PATCH", select=["id"],
+                    filters=[("id", "eq", key_id), ("org_id", "eq", org_id),
+                             ("revoked_at", "is", None)],
+                    json_body={"scopes": new_key_scopes},
+                )
+                if not patched_keys:
+                    raise RuntimeError(
+                        f"api_keys PATCH matched 0 active rows for {key_id!r}"
+                    )
+        else:
+            now_dt = ap._parse_ts(now) or _utcnow()
+            live_rt: list[dict] = []
+            live_at: list[dict] = []
+            live_union: set[str] = set()
+            for tbl, bucket in (
+                ("oauth_refresh_tokens", live_rt),
+                ("oauth_access_tokens", live_at),
+            ):
+                trows = self.query(
+                    tbl,
+                    select=["id", "scope", "expires_at", "revoked_at"],
+                    filters=[("user_id", "eq", user_id),
+                             ("org_id", "eq", org_id),
+                             ("client_id", "eq", client_id),
+                             ("revoked_at", "is", None)],
+                    order="id.asc",
+                )
+                for trow in sorted(trows, key=lambda r: str(r.get("id") or "")):
+                    if ap._row_is_live(trow, now_dt):
+                        bucket.append(trow)
+                        live_union |= set(ap.actions_from_oauth_scope(trow.get("scope")))
+            has_live_tokens = bool(live_rt or live_at)
+
+            if cur is not None:
+                before_snap = {
+                    "capabilities": list(cur.get("capabilities") or []),
+                    "graph_scope": copy.deepcopy(cur.get("graph_scope")),
+                    "status": cur.get("status"),
+                }
+                base_caps = set(ap.normalize_actions(cur.get("capabilities") or []))
+            else:
+                base_caps = set(live_union) if has_live_tokens else set(req_caps)
+                before_snap = {
+                    "capabilities": [a for a in ap.ACTIONS if a in base_caps],
+                    "graph_scope": copy.deepcopy(initial_scope),
+                    "status": "active",
+                }
+
+            if upd_caps:
+                if set(req_caps) - user_acts:
+                    raise RuntimeError(
+                        "Supabase control-plane RPC failed "
+                        f"(patch_connected_agent_grant): HTTP 400: user_capabilities_exceeded: {agent_id}"
+                    )
+                final_caps = list(req_caps)
+            else:
+                eff = base_caps & user_acts
+                if has_live_tokens:
+                    eff &= live_union
+                if "write" in eff and "read" not in eff:
+                    eff.discard("write")
+                final_caps = [a for a in ap.ACTIONS if a in eff]
+
+            for tbl, bucket in (
+                ("oauth_refresh_tokens", live_rt),
+                ("oauth_access_tokens", live_at),
+            ):
+                for trow in bucket:
+                    prev_scope = str(trow.get("scope") or "")
+                    tok_caps = set(ap.actions_from_oauth_scope(prev_scope))
+                    if upd_caps:
+                        target_caps = list(final_caps)
                     else:
-                        current.append(snap)
-            raise
+                        t_eff = tok_caps & set(final_caps)
+                        if "write" in t_eff and "read" not in t_eff:
+                            t_eff.discard("write")
+                        if t_eff == tok_caps:
+                            continue
+                        target_caps = [a for a in ap.ACTIONS if a in t_eff]
+                    keep_offline = "offline_access" in prev_scope.split()
+                    new_tok_scope = ap.oauth_scope_for_actions(
+                        target_caps, keep_offline=keep_offline)
+                    if new_tok_scope != prev_scope:
+                        tid = trow.get("id")
+                        patched_tok = self.query(
+                            tbl, method="PATCH", select=["id"],
+                            filters=[("id", "eq", tid),
+                                     ("user_id", "eq", user_id),
+                                     ("org_id", "eq", org_id)],
+                            json_body={"scope": new_tok_scope},
+                        )
+                        if not patched_tok:
+                            raise RuntimeError(
+                                f"{tbl} PATCH matched 0 rows for {tid!r}"
+                            )
+
+        # Resolve graph_scope against the LOCKED row and final_caps.
+        if upd_scope:
+            norm_req_scope = ap.normalize_graph_scope(graph_scope)
+            if not upd_caps and not clamp_explicit_scope:
+                cap_set = set(final_caps)
+                if (isinstance(req_graph_actions, (list, tuple, set))
+                        and set(req_graph_actions) - cap_set):
+                    raise RuntimeError(
+                        "Supabase control-plane RPC failed "
+                        f"(patch_connected_agent_grant): HTTP 400: graph_actions_exceed_capabilities: {agent_id}"
+                    )
+                if norm_req_scope["mode"] == "selected":
+                    for acts in norm_req_scope["graphs"].values():
+                        if set(acts) - cap_set:
+                            raise RuntimeError(
+                                "Supabase control-plane RPC failed "
+                                f"(patch_connected_agent_grant): HTTP 400: graph_actions_exceed_capabilities: {agent_id}"
+                            )
+            final_scope = self._clamp_graph_scope_to_caps(norm_req_scope, final_caps)
+        elif cur is not None:
+            final_scope = self._clamp_graph_scope_to_caps(cur.get("graph_scope"), final_caps)
+        else:
+            final_scope = self._clamp_graph_scope_to_caps(initial_scope, final_caps)
+
+        final_status = status if upd_status else ((cur or {}).get("status") or status)
+        if cur is not None:
+            patch_body: dict = {
+                "capabilities": list(final_caps),
+                "graph_scope": final_scope,
+                "status": final_status,
+                "updated_at": now,
+            }
+            if upd_status:
+                patch_body["revoked_at"] = now if final_status == "revoked" else None
+            patched = self.query(
+                "agent_grants", method="PATCH", select=grant_cols,
+                filters=[("agent_id", "eq", agent_id)],
+                json_body=patch_body,
+            )
+            if not patched:
+                raise RuntimeError(
+                    f"agent_grants PATCH matched 0 rows for {agent_id!r}"
+                )
+            saved = dict(patched[0])
+        else:
+            row = {
+                "agent_id": agent_id, "org_id": org_id, "user_id": user_id,
+                "credential_kind": kind, "client_id": client_id, "key_id": key_id,
+                "label": label, "capabilities": list(final_caps),
+                "graph_scope": final_scope, "status": final_status,
+                "created_at": now, "updated_at": now, "last_used_at": None,
+                "revoked_at": now if final_status == "revoked" else None,
+            }
+            self.query("agent_grants", method="POST", json_body=row)
+            saved = dict(row)
+
+        audit_ok = _persist_audit(saved, before_snap, is_revoke=False)
+        return {
+            **saved,
+            "already_revoked": False,
+            "audit_persisted": audit_ok,
+            "before": before_snap,
+        }
+
+    def _rpc_get_oauth_clients_by_ids(self, p: dict) -> list[dict]:
+        """Mirrors `public.get_oauth_clients_by_ids` (migration 20261229040000)."""
+        wanted = {
+            cid for cid in (p.get("p_client_ids") or [])
+            if isinstance(cid, str) and cid
+        }
+        if not wanted:
+            return []
+        cols = (
+            "id", "client_name", "redirect_uris", "grant_types",
+            "response_types", "token_endpoint_auth_method",
+            "scope", "created_at", "revoked_at",
+        )
+        with self._patch_lock:
+            rows = [
+                {col: r.get(col) for col in cols}
+                for r in self.tables.get("oauth_clients", [])
+                if r.get("id") in wanted and r.get("revoked_at") is None
+            ]
+        rows.sort(key=lambda r: str(r.get("id") or ""))
+        return rows
 
     def _rpc_redeem_oauth_code(self, p: dict) -> dict:
-        """Mirrors `public.redeem_oauth_code` (migration 20261013000002)."""
+        """Mirrors `public.redeem_oauth_code` (migration 20261013000002 + 20261229040000)."""
+        revoked_grants = self.query(
+            "agent_grants",
+            select=["agent_id", "status"],
+            filters=[("org_id", "eq", p["p_org_id"]),
+                     ("user_id", "eq", p["p_user_id"]),
+                     ("credential_kind", "eq", "oauth"),
+                     ("client_id", "eq", p["p_client_id"]),
+                     ("status", "eq", "revoked")],
+        )
+        if revoked_grants:
+            burned = self.query(
+                "oauth_codes", method="PATCH",
+                select=["id"],
+                filters=[("id", "eq", p["p_code_id"]),
+                         ("code_hash", "eq", p["p_code_hash"]),
+                         ("client_id", "eq", p["p_client_id"]),
+                         ("user_id", "eq", p["p_user_id"]),
+                         ("org_id", "eq", p["p_org_id"]),
+                         ("used_at", "is", None),
+                         ("redemption_state", "eq", "unclaimed"),
+                         ("expires_at", "gt", p["p_now"])],
+                json_body={"used_at": p["p_now"],
+                           "redemption_state": "burned",
+                           "redemption_id": p["p_redemption_id"],
+                           "redemption_settled_at": p["p_now"],
+                           "redemption_note": "terminal"})
+            return {"status": "burned" if burned else "not_claimable"}
         claimed = self.query(
             "oauth_codes", method="PATCH",
             select=["id", "used_at", "redemption_state", "redemption_id"],
@@ -3114,6 +3698,22 @@ class FakeControlPlane:
             if fault is not None:
                 raise fault["exc"]
             return result
+        if fn == "patch_connected_agent_grant":
+            fault = self._take_rpc_fault(fn)
+            if fault is not None and not fault["after_commit"]:
+                raise fault["exc"]
+            result = self._rpc_patch_connected_agent_grant(dict(body or {}))
+            if fault is not None:
+                raise fault["exc"]
+            return result
+        if fn == "get_oauth_clients_by_ids":
+            fault = self._take_rpc_fault(fn)
+            if fault is not None and not fault["after_commit"]:
+                raise fault["exc"]
+            result = self._rpc_get_oauth_clients_by_ids(dict(body or {}))
+            if fault is not None:
+                raise fault["exc"]
+            return result
         if fn == "account_deletion_claim_org":
             # #4029 (cycle-2): the atomic per-org claim. Mirrors the SQL's
             # single `||` union — appends to claimed_org_ids AND org_ids,
@@ -4732,6 +5332,8 @@ class FakeControlPlane:
         # a falsy order (`supabase_control.query`: `if order:`), so `""`/None
         # are NOT false refusals.
         order_terms = _parse_order(table, order) if order else []
+        tx = self._active_tx()
+        in_tx = tx is not None and table in tx["tables"]
         if method == "PATCH":
             # mutate the STORED rows (mirrors PostgREST update semantics);
             # return=representation when a select is given → the UPDATED
@@ -4758,22 +5360,30 @@ class FakeControlPlane:
             if not json_body:
                 return []
             updated: list[dict] = []
-            with self._patch_lock:
-                for r in self.tables.get(table, []):
+            if in_tx:
+                for r in tx["tables"][table]:
                     if _matches(r, filters or []):
-                        old = dict(r)
                         r.update(json_body or {})
-                        if table == "graphs":
-                            self._graph_eligibility_transition(
-                                r, old_kind=old.get("kind"),
-                                old_status=old.get("status"),
-                                old_deleted_at=old.get("deleted_at"),
-                                old_namespace=old.get("namespace"))
-                        elif table == "organizations":
-                            self._org_eligibility_transition(
-                                r, old_deleted_at=old.get("deleted_at"))
+                        tx["log"].append(("update", table, r, dict(json_body or {})))
                         if select is not None:
                             updated.append({k: r.get(k) for k in select})
+            else:
+                with self._patch_lock:
+                    for r in self.tables.get(table, []):
+                        if _matches(r, filters or []):
+                            old = dict(r)
+                            r.update(json_body or {})
+                            if table == "graphs":
+                                self._graph_eligibility_transition(
+                                    r, old_kind=old.get("kind"),
+                                    old_status=old.get("status"),
+                                    old_deleted_at=old.get("deleted_at"),
+                                    old_namespace=old.get("namespace"))
+                            elif table == "organizations":
+                                self._org_eligibility_transition(
+                                    r, old_deleted_at=old.get("deleted_at"))
+                            if select is not None:
+                                updated.append({k: r.get(k) for k in select})
             return updated if select is not None else []
         if method == "POST":
             row = dict(json_body or {})
@@ -4983,12 +5593,23 @@ class FakeControlPlane:
             if table == "api_keys":
                 row.setdefault("read_scope_mode", "legacy")
                 row.setdefault("read_graph_ids", [])
-            self.tables.setdefault(table, []).append(row)
-            if table == "api_keys":
-                # migration 0015 trigger emulation (#308)
-                self._trigger_key_create(row.get("org_id", ""),
-                                         row.get("id", ""),
-                                         row.get("created_via"))
+            if in_tx:
+                if table == "audit_events":
+                    ev_id = row.get("id")
+                    if ev_id is not None and any(
+                        r.get("id") == ev_id for r in tx["tables"]["audit_events"]
+                    ):
+                        return []
+                tx["tables"][table].append(row)
+                tx["log"].append(("insert", table, row, None))
+            else:
+                with self._patch_lock:
+                    self.tables.setdefault(table, []).append(row)
+                    if table == "api_keys":
+                        # migration 0015 trigger emulation (#308)
+                        self._trigger_key_create(row.get("org_id", ""),
+                                                 row.get("id", ""),
+                                                 row.get("created_via"))
             # PostgREST honours ?select= on an INSERT with
             # `Prefer: return=representation` too — the projection is what
             # keeps a write path from echoing a column the read path withholds
@@ -5006,32 +5627,37 @@ class FakeControlPlane:
             # re-review P2). Scoped to THIS branch on purpose: POST never reads
             # ``filters`` (see _validate_filter_ops).
             _validate_filter_ops(filters)
-            existing_rows = self.tables.get(table, [])
-            removed_rows = [r for r in existing_rows if _matches(r, filters or [])]
-            self.tables[table] = [
-                r for r in existing_rows if not _matches(r, filters or [])
-            ]
-            if table == "connectors" and removed_rows:
-                removed_ids = {str(r.get("id")) for r in removed_rows if r.get("id")}
-                # Migration 20261217020000 FK parity:
-                # - connector_erasure_tombstones.connector_id ON DELETE SET NULL
-                # - connector_snapshot_runs / connector_snapshot_rows ON DELETE CASCADE
-                for tb in self.tables.get("connector_erasure_tombstones", []):
-                    if tb.get("connector_id") is not None and str(tb["connector_id"]) in removed_ids:
-                        tb["connector_id"] = None
-                for st in self.tables.get("connector_logical_source_state", []):
-                    if st.get("active_lease_connector_id") is not None and str(st["active_lease_connector_id"]) in removed_ids:
-                        st["active_lease_connector_id"] = None
-                for child in ("connector_snapshot_runs", "connector_snapshot_rows"):
-                    if child in self.tables:
-                        self.tables[child] = [
-                            r for r in self.tables[child]
-                            if str(r.get("connector_id")) not in removed_ids
-                        ]
+            with self._patch_lock:
+                existing_rows = self.tables.get(table, [])
+                removed_rows = [r for r in existing_rows if _matches(r, filters or [])]
+                self.tables[table] = [
+                    r for r in existing_rows if not _matches(r, filters or [])
+                ]
+                if table == "connectors" and removed_rows:
+                    removed_ids = {str(r.get("id")) for r in removed_rows if r.get("id")}
+                    # Migration 20261217020000 FK parity:
+                    # - connector_erasure_tombstones.connector_id ON DELETE SET NULL
+                    # - connector_snapshot_runs / connector_snapshot_rows ON DELETE CASCADE
+                    for tb in self.tables.get("connector_erasure_tombstones", []):
+                        if tb.get("connector_id") is not None and str(tb["connector_id"]) in removed_ids:
+                            tb["connector_id"] = None
+                    for st in self.tables.get("connector_logical_source_state", []):
+                        if st.get("active_lease_connector_id") is not None and str(st["active_lease_connector_id"]) in removed_ids:
+                            st["active_lease_connector_id"] = None
+                    for child in ("connector_snapshot_runs", "connector_snapshot_rows"):
+                        if child in self.tables:
+                            self.tables[child] = [
+                                r for r in self.tables[child]
+                                if str(r.get("connector_id")) not in removed_ids
+                            ]
             if select:
                 return [{k: r.get(k) for k in select} for r in removed_rows]
             return []
-        rows = [dict(r) for r in self.tables.get(table, [])]
+        if in_tx:
+            rows = [dict(r) for r in tx["tables"][table]]
+        else:
+            with self._patch_lock:
+                rows = [dict(r) for r in self.tables.get(table, [])]
         for col, op, value in filters or []:
             if op == "eq":
                 rows = [r for r in rows if _col_value(r, col) == value]

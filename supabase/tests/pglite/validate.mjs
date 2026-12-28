@@ -841,6 +841,12 @@ const suites = [
   // anchor insert, repeat preserves first_seen_at, namespace identity refusal
   // and service_role-only grants + RLS. NOTE: this list is EXPLICIT, not a glob.
   '20261229030000_memory_consolidation_eligibility.sql',  // #17644
+  // #17666 — atomic connected-agent grant PATCH/DELETE RPC and POST-body
+  // OAuth client batch lookup RPC (least-privilege grants, field-scoped
+  // ON CONFLICT preserving label/last_used_at/paused, atomic rollback on
+  // missing/revoked api_key or oauth token, revoked-grant non-resurrection,
+  // and 1,926-char CIMD URL lookup without client_secret_hash exposure).
+  '20261229040000_connected_agent_rpcs.sql',  // #17666
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite
