@@ -1621,3 +1621,42 @@ def test_dated_successor_does_not_invert_undated_boundary_component(sdk):
     assert _corrects_edges(sdk, [a, v, b]) == {(a, b), (v, a)}
     history = sdk.get_historical_knowledge(b, "2026-09-01")
     assert history["status"] != "ambiguous"
+
+
+
+def test_redundant_undated_supersession_orders_converge(sdk):
+    """A redundant transitive record with an undated member must not let
+    arrival order reverse the explicit direction."""
+    for n, arrival in enumerate((
+            ("au", "uc", "ac"), ("uc", "ac", "au"), ("ac", "au", "uc"))):
+        a = sdk._create_point(
+            "statement", f"Redundant undated a {n}",
+            id=f"pt_redundant_a_{n}", validFrom="2026-01-15", dedup=False,
+        )["id"]
+        u = sdk._create_point(
+            "statement", f"Redundant undated u {n}",
+            id=f"pt_redundant_u_{n}", dedup=False,
+        )["id"]
+        c = sdk._create_point(
+            "statement", f"Redundant undated c {n}",
+            id=f"pt_redundant_c_{n}", validFrom="2026-06-15", dedup=False,
+        )["id"]
+        records = {"au": (a, u), "uc": (u, c), "ac": (a, c)}
+        for key in arrival:
+            old, new = records[key]
+            warnings: list[str] = []
+            skipped: list[dict] = []
+            apply_supersessions(
+                sdk._get_proj(), sdk,
+                [{"superseded": old, "supersedes_by": new}],
+                session_id="session-redundant",
+                warn=warnings.append, skipped=skipped,
+            )
+            assert not warnings and not skipped, (arrival, key, warnings, skipped)
+        assert _props(sdk, c)["status"] == "live", arrival
+        assert _props(sdk, u)["status"] == "superseded", arrival
+        assert _props(sdk, a)["status"] == "superseded", arrival
+        assert _props(sdk, u)["validTo"] == "2026-06-15", arrival
+        assert _corrects_edges(sdk, [a, u, c]) == {
+            (c, u), (u, a),
+        }, arrival

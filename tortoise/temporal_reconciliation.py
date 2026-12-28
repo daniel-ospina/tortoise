@@ -516,21 +516,7 @@ def reconcile_point_supersession(
     node_ids = set(ids)
     old_comp = _component_ids(old_id, node_ids, edges)
     new_comp = _component_ids(new_id, node_ids, edges)
-    base_index = {pid: idx for idx, pid in enumerate(
-        _existing_chain_order(ids, edges))}
-    adj: dict[str, list[str]] = {pid: [] for pid in ids}
-    indeg: dict[str, int] = {pid: 0 for pid in ids}
-    for newer, older in edges:
-        if newer not in node_ids or older not in node_ids:
-            continue
-        newer_t, older_t = times[newer], times[older]
-        if (newer_t is not None and older_t is not None
-                and newer_t["epoch"] < older_t["epoch"]):
-            # A recorded direction contradicted by evidence time yields to the
-            # chronological order (late historical inserts re-sort the pair).
-            continue
-        adj[older].append(newer)
-        indeg[newer] += 1
+    dag_edges = set(edges)
     old_t, new_t = times[old_id], times[new_id]
     # The explicit old->new direction is a constraint only when evidence does
     # not override it: both ends dated with an earlier successor, or a dated
@@ -542,11 +528,29 @@ def reconcile_point_supersession(
         (old_t and new_t and new_t["epoch"] < old_t["epoch"])
         or (new_t is not None
             and any(epoch > new_t["epoch"] for epoch in old_comp_dates)))
-    if (not evidence_overrides
-            and (new_id, old_id) not in edges
-            and (old_id, new_id) not in edges):
-        adj[old_id].append(new_id)
-        indeg[new_id] += 1
+    if not evidence_overrides:
+        desired = (new_id, old_id)
+        opposite = (old_id, new_id)
+        if desired not in dag_edges:
+            # A fabricated opposite CORRECTS edge must not block the explicit
+            # direction; the plan will prune it to the computed chain.
+            dag_edges.discard(opposite)
+            dag_edges.add(desired)
+    base_index = {pid: idx for idx, pid in enumerate(
+        _existing_chain_order(ids, dag_edges))}
+    adj: dict[str, list[str]] = {pid: [] for pid in ids}
+    indeg: dict[str, int] = {pid: 0 for pid in ids}
+    for newer, older in dag_edges:
+        if newer not in node_ids or older not in node_ids:
+            continue
+        newer_t, older_t = times[newer], times[older]
+        if (newer_t is not None and older_t is not None
+                and newer_t["epoch"] < older_t["epoch"]):
+            # A recorded direction contradicted by evidence time yields to the
+            # chronological order (late historical inserts re-sort the pair).
+            continue
+        adj[older].append(newer)
+        indeg[newer] += 1
     if old_id in new_comp:
         comp_rank = {pid: 0 for pid in ids}
     else:
