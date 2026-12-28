@@ -564,3 +564,42 @@ def test_cli_sweep_subcommand_invokes_run_feedback_sweep_and_commits(monkeypatch
     assert captured["max_judge_calls"] == 7
     out = json.loads(capsys.readouterr().out)
     assert out["gated"] is False
+
+
+def test_pending_selectors_require_captured_transcript_evidence():
+    """#17224 sweep starvation: pending session selection must only return
+    sessions with joinable captured evidence (direct Session row, narrative,
+    episodic turns, or a linked per-turn child Session) so uncaptured sessions
+    cannot head-of-line block the bounded LIMIT window for 7 days."""
+    cur = _FakeFeedbackCursor(pending_sids=["sess_captured"])
+    conn = _FakeConn(cur)
+
+    for selector in (mf._pending_tier1_session_ids, mf._pending_tier2_session_ids):
+        out = selector(
+            conn, org_id="org_1", graph_id="g_1", since_days=7, limit=25,
+        )
+        assert out == ["sess_captured"]
+        sql, params = cur.executed[-1]
+        assert "public.session_narrative" in sql
+        assert "public.session AS s" in sql
+        assert "public.point AS p" in sql
+        assert "p.is_episodic IS TRUE" in sql
+        assert "s.node_key = e.session_id" in sql
+        assert "s.props->>'parent_session_id' = e.session_id" in sql
+        assert "t3-antigravity-" in sql and "t3-codex-" in sql
+        assert params == ("org_1", "g_1", 7, 25)
+
+
+def test_parent_source_candidates_include_known_harness_prefixes():
+    """The parent/child correlate resolver must carry the same prefixes the
+    pending-evidence SQL matches, so an Antigravity/Codex/Claude-style raw
+    conversation id resolves to its derived captured Session."""
+    prefixes = mf._PARENT_SOURCE_PREFIXES
+    assert "t3-antigravity-" in prefixes
+    assert "t3-codex-" in prefixes
+    assert "t3-claude-" in prefixes
+    cands = mf._parent_source_candidates("conv_1234")
+    assert cands[0] == "t3-antigravity-conv_1234"
+    assert cands[-1] == "conv_1234"
+    assert "t3-claude-conv_1234" in cands
+    assert len(cands) == len(prefixes) + 1

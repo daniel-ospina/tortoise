@@ -55997,14 +55997,25 @@ async def volunteer_context(
         _volunteer_worker = _monitoring.daemon_worker(
             "tortoise-volunteer", workers=8, max_backlog=32)
 
+        _vol_ceiling_s = SLO_MS * 8 / 1000.0
+
         def _run_volunteer():
-            return sdk._volunteer_context(
-                window,
-                body.session_id, body.prior_context,
-                body.min_confidence, body.max_pointers, body.why,
-                body.delivered_ids, body.turn_index,
-                body.session_start_injected, body.turn_policy,
-            )
+            from tortoise.volunteer import pipeline_deadline_scope
+
+            # Leave a small margin under the route ceiling so the synchronous
+            # pipeline stops between stages and releases this bounded worker,
+            # instead of continuing past the await timeout (which cannot
+            # cancel a thread) and saturating the 8-worker pool.
+            _remaining_s = max(
+                0.05, _vol_ceiling_s - 0.2 - (_time.monotonic() - t0))
+            with pipeline_deadline_scope(_remaining_s):
+                return sdk._volunteer_context(
+                    window,
+                    body.session_id, body.prior_context,
+                    body.min_confidence, body.max_pointers, body.why,
+                    body.delivered_ids, body.turn_index,
+                    body.session_start_injected, body.turn_policy,
+                )
 
         result = await asyncio.wait_for(
             asyncio.wrap_future(

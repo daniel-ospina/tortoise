@@ -818,6 +818,13 @@ _SESSION_EVENTS_SQL = (
 _PARENT_SOURCE_PREFIXES: tuple[str, ...] = (
     "t3-antigravity-",
     "t3-codex-",
+    "t3-claude-",
+    "t3-cursor-",
+    "t3-devin-",
+    "t3-hermes-",
+    "t3-openclaw-",
+    "t3-opencode-",
+    "t3-pi-",
 )
 
 
@@ -1058,6 +1065,46 @@ def correlate_session(
     return {"events": len(events), "signals": signals_count, "written": written}
 
 
+def _captured_evidence_sql() -> str:
+    """SQL predicate requiring a joinable captured transcript for ``e.session_id``.
+
+    Pending selection is bounded by ``ORDER BY latest DESC LIMIT N``; without
+    this filter, sessions whose capture never landed occupy the top-N window
+    for the whole retention window and starve captured sessions behind them
+    (#17224). Mirrors what ``_session_turn_texts`` can actually join: a
+    narrative row, a direct captured Session row, episodic turn Points, or a
+    per-turn child Session linked through ``props->>'source'`` /
+    ``props->>'parent_session_id'``.
+    """
+    source_arms = " OR ".join(
+        f"s.props->>'source' = '{prefix}' || e.session_id"
+        for prefix in _PARENT_SOURCE_PREFIXES
+    )
+    return (
+        "  AND ("
+        "      EXISTS ("
+        "          SELECT 1 FROM public.session_narrative AS n "
+        "          WHERE n.org_id = e.org_id AND n.graph_id = e.graph_id "
+        "            AND n.session_id = e.session_id"
+        "      )"
+        "      OR EXISTS ("
+        "          SELECT 1 FROM public.session AS s "
+        "          WHERE s.org_id = e.org_id AND s.graph_id = e.graph_id "
+        "            AND (s.node_key = e.session_id "
+        "                 OR s.props->>'parent_session_id' = e.session_id "
+        f"                 OR {source_arms})"
+        "      )"
+        "      OR EXISTS ("
+        "          SELECT 1 FROM public.point AS p "
+        "          WHERE p.org_id = e.org_id AND p.graph_id = e.graph_id "
+        "            AND p.is_episodic IS TRUE "
+        "            AND p.node_key >= e.session_id || '_t' "
+        "            AND p.node_key < e.session_id || '_u'"
+        "      )"
+        "  ) "
+    )
+
+
 def _pending_tier1_session_ids(
     conn: Any,
     *,
@@ -1066,7 +1113,7 @@ def _pending_tier1_session_ids(
     since_days: int,
     limit: int,
 ) -> list[str]:
-    """Return recent session IDs with at least one unjudged injection event."""
+    """Return recent captured session IDs with at least one unjudged event."""
     cur = conn.cursor()
     cur.execute(
         "SELECT e.session_id, max(e.created_at) AS latest "
@@ -1074,6 +1121,7 @@ def _pending_tier1_session_ids(
         "WHERE e.org_id = %s AND e.graph_id = %s "
         "  AND e.session_id IS NOT NULL "
         "  AND e.created_at >= now() - make_interval(days => %s) "
+        + _captured_evidence_sql() +
         "  AND NOT EXISTS ("
         "      SELECT 1 FROM public.memory_feedback_judgements AS j "
         "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
@@ -1098,7 +1146,7 @@ def _pending_tier2_session_ids(
     since_days: int,
     limit: int,
 ) -> list[str]:
-    """Return recent session IDs with at least one event lacking a Tier-2 judgement."""
+    """Return recent captured session IDs with an event lacking Tier-2."""
     cur = conn.cursor()
     cur.execute(
         "SELECT e.session_id, max(e.created_at) AS latest "
@@ -1106,6 +1154,7 @@ def _pending_tier2_session_ids(
         "WHERE e.org_id = %s AND e.graph_id = %s "
         "  AND e.session_id IS NOT NULL "
         "  AND e.created_at >= now() - make_interval(days => %s) "
+        + _captured_evidence_sql() +
         "  AND NOT EXISTS ("
         "      SELECT 1 FROM public.memory_feedback_judgements AS j "
         "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "

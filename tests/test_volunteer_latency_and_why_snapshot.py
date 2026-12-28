@@ -249,3 +249,136 @@ def test_why_assemble_parallel_hinted_probes_on_remote(monkeypatch):
     assert any(":Point" in c for c in probed_cyphers)
     assert any(":Object" in c for c in probed_cyphers)
     assert any(":Event" in c for c in probed_cyphers)
+
+
+def test_why_snapshot_empty_result_is_negatively_cached(monkeypatch):
+    """A graph without :WhySnapshot precompute must not pay a graph RTT on
+    every injection turn: an empty read is remembered briefly, then retried."""
+    volunteer._clear_why_snapshot_negative_cache()
+    snap_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        why_snapshot,
+        "read_blocks",
+        lambda proj, ids: (snap_calls.append(list(ids)) or {}),
+    )
+    live_block = {
+        "point_id": "pt_1",
+        "support_chain": [],
+        "ep": {
+            "confidence_mean": 0.9,
+            "variance": 0.01,
+            "contested": False,
+            "has_ep": True,
+            "ep_state": "measured",
+        },
+    }
+    monkeypatch.setattr(
+        volunteer, "assemble_why_blocks", lambda proj, ids, **kw: {"pt_1": live_block}
+    )
+    monkeypatch.setattr(volunteer, "_fetch_ontology_links", lambda *a, **kw: {})
+
+    def _fake_search(q, *, entity_type="point", **kw):
+        if entity_type != "point":
+            return []
+        return [{
+            "id": "pt_1",
+            "content": "Postgres vector search architecture decision",
+            "point_kind": "decision",
+            "status": "live",
+            "match_source": "vector",
+            "scores": {"vector": 0.8},
+            "ep": live_block["ep"],
+        }]
+
+    remote_proj = SimpleNamespace(_is_embedded=False, g=SimpleNamespace())
+    window = [{"role": "user", "content": "What is our Postgres vector search architecture decision?"}]
+    first = volunteer.run_volunteer_pipeline(remote_proj, window, _search_fn=_fake_search)
+    assert first["degraded_reason"] is None
+    assert len(snap_calls) == 1
+    second = volunteer.run_volunteer_pipeline(remote_proj, window, _search_fn=_fake_search)
+    assert second["degraded_reason"] is None
+    assert len(snap_calls) == 1, "empty snapshot read must be cached for the TTL"
+
+    # Expiry: after the TTL elapses another attempt is made.
+    monkeypatch.setattr(volunteer, "_WHY_SNAPSHOT_NEGATIVE_TTL_S", -1.0)
+    volunteer.run_volunteer_pipeline(remote_proj, window, _search_fn=_fake_search)
+    assert len(snap_calls) == 2
+    volunteer._clear_why_snapshot_negative_cache()
+
+
+def test_pipeline_deadline_degrades_immediately_when_expired(monkeypatch):
+    """An expired request budget returns degraded timeout without starting
+    retrieval, releasing the bounded worker instead of running past the route
+    ceiling."""
+    called: list[int] = []
+
+    def _fake_search(*a, **kw):
+        called.append(1)
+        return []
+
+    with volunteer.pipeline_deadline_scope(0.0):
+        out = volunteer.run_volunteer_pipeline(
+            SimpleNamespace(_is_embedded=False, g=SimpleNamespace()),
+            [{"role": "user", "content": "What changed in the release plan?"}],
+            _search_fn=_fake_search,
+        )
+    assert out["degraded_reason"] == volunteer.DEGRADED_TIMEOUT
+    assert out["pointers"] == []
+    assert called == []
+
+
+def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeypatch):
+    """When little budget remains, the parallel search legs are clamped below
+    the 1200 ms elevated default and the optional ontology hop is dropped while
+    the why-block read still produces the injection."""
+    seen_kwargs: dict[str, list[dict]] = {}
+    ont_calls: list[int] = []
+
+    block = {
+        "point_id": "pt_1",
+        "support_chain": [],
+        "ep": {
+            "confidence_mean": 0.9,
+            "variance": 0.01,
+            "contested": False,
+            "has_ep": True,
+            "ep_state": "measured",
+        },
+    }
+
+    def _tortoise_fts_query(q, *, entity_type="point", **kw):
+        seen_kwargs.setdefault(entity_type, []).append(dict(kw))
+        if entity_type != "point":
+            return []
+        return [{
+            "id": "pt_1",
+            "content": "Postgres vector search architecture decision",
+            "point_kind": "decision",
+            "status": "live",
+            "match_source": "vector",
+            "scores": {"vector": 0.8},
+            "ep": block["ep"],
+        }]
+
+    monkeypatch.setattr(volunteer, "_remaining_budget_ms", lambda: 100.0)
+    monkeypatch.setattr(why_snapshot, "read_blocks", lambda proj, ids: {})
+    monkeypatch.setattr(
+        volunteer, "assemble_why_blocks", lambda proj, ids, **kw: {"pt_1": block}
+    )
+    monkeypatch.setattr(
+        volunteer,
+        "_fetch_ontology_links",
+        lambda proj, selected, visible_ids=None: (ont_calls.append(1) or {}),
+    )
+
+    out = volunteer.run_volunteer_pipeline(
+        SimpleNamespace(_is_embedded=False, g=SimpleNamespace()),
+        [{"role": "user", "content": "What is our Postgres vector search architecture decision?"}],
+        _search_fn=_tortoise_fts_query,
+    )
+    assert out["degraded_reason"] is None
+    assert [p["id"] for p in out["pointers"]] == ["pt_1"]
+    point_legs = seen_kwargs["point"]
+    assert point_legs and point_legs[0].get("_elevated_timeout_ms") == 150
+    assert ont_calls == []
+    volunteer._clear_why_snapshot_negative_cache()

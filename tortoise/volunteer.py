@@ -66,6 +66,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 from .commitments import COMMITMENT_OBJECT_KINDS
 from .ep_visibility import is_id_visible, resolve_visible_ids
@@ -150,6 +151,85 @@ _STRUCTURAL_READ_SOFT_BUDGET_MS = 500.0
 #: SCOPED to the three parallel legs only: the sequential superseded-point arm keeps
 #: the 500 ms default so stage3 + arm cannot cross the SLO_MS * 8 transport ceiling.
 VOLUNTEER_REMOTE_LEG_BUDGET_MS = 1200
+
+#: Wall-clock deadline propagated from the HTTP transport so the synchronous
+#: pipeline can stop between stages instead of running past the route ceiling
+#: in a worker thread that `asyncio.wait_for` cannot cancel. Unset = unbounded
+#: (SDK / local callers keep their existing behaviour).
+_PIPELINE_DEADLINE_S: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "tortoise_volunteer_deadline_s", default=None)
+
+#: Minimum remaining budget (ms) worth starting the optional ontology hop; below
+#: it the why-block assembly is the more valuable last query on the path.
+_ONTOLOGY_MIN_BUDGET_MS = 250.0
+
+#: Negative cache for the :WhySnapshot read-through: graphs without a dream
+#: precompute (no subscriptions) return zero rows on every turn, so remember
+#: the miss for a short TTL instead of paying one graph RTT per injection.
+_WHY_SNAPSHOT_NEGATIVE_TTL_S = 60.0
+_WHY_SNAPSHOT_NEGATIVE_MAX = 256
+_WHY_SNAPSHOT_MISS_CACHE: dict[str, float] = {}
+_WHY_SNAPSHOT_MISS_LOCK = threading.Lock()
+
+
+def _why_snapshot_key(proj: object) -> str:
+    return str(getattr(proj, "graph_name", None) or id(proj))
+
+
+def _why_snapshot_recently_empty(proj: object) -> bool:
+    key = _why_snapshot_key(proj)
+    now = time.monotonic()
+    with _WHY_SNAPSHOT_MISS_LOCK:
+        seen_at = _WHY_SNAPSHOT_MISS_CACHE.get(key)
+        if seen_at is None:
+            return False
+        if now - seen_at >= _WHY_SNAPSHOT_NEGATIVE_TTL_S:
+            _WHY_SNAPSHOT_MISS_CACHE.pop(key, None)
+            return False
+        return True
+
+
+def _note_why_snapshot_empty(proj: object) -> None:
+    key = _why_snapshot_key(proj)
+    now = time.monotonic()
+    with _WHY_SNAPSHOT_MISS_LOCK:
+        if len(_WHY_SNAPSHOT_MISS_CACHE) >= _WHY_SNAPSHOT_NEGATIVE_MAX:
+            for stale in [
+                k for k, v in _WHY_SNAPSHOT_MISS_CACHE.items()
+                if now - v >= _WHY_SNAPSHOT_NEGATIVE_TTL_S
+            ]:
+                _WHY_SNAPSHOT_MISS_CACHE.pop(stale, None)
+            if len(_WHY_SNAPSHOT_MISS_CACHE) >= _WHY_SNAPSHOT_NEGATIVE_MAX:
+                _WHY_SNAPSHOT_MISS_CACHE.pop(next(iter(_WHY_SNAPSHOT_MISS_CACHE)))
+        _WHY_SNAPSHOT_MISS_CACHE[key] = now
+
+
+def _clear_why_snapshot_negative_cache() -> None:
+    with _WHY_SNAPSHOT_MISS_LOCK:
+        _WHY_SNAPSHOT_MISS_CACHE.clear()
+
+
+@contextmanager
+def pipeline_deadline_scope(seconds: float | None):
+    """Bound ``run_volunteer_pipeline`` work to ``seconds`` from now.
+
+    ContextVar-scoped so concurrent requests on the shared daemon pool keep
+    independent budgets; a fresh worker context (``confine_context``) captures
+    the caller's value on submission.
+    """
+    token = _PIPELINE_DEADLINE_S.set(
+        None if seconds is None else time.monotonic() + max(0.0, float(seconds)))
+    try:
+        yield
+    finally:
+        _PIPELINE_DEADLINE_S.reset(token)
+
+
+def _remaining_budget_ms() -> float | None:
+    deadline = _PIPELINE_DEADLINE_S.get()
+    if deadline is None:
+        return None
+    return max(0.0, (deadline - time.monotonic()) * 1000.0)
 
 #: Shared wire entity-ref regex (exported for hosted_api / selfhost_api parity).
 ENTITY_REF_RE = re.compile(
@@ -1932,6 +2012,9 @@ def run_volunteer_pipeline(
     kwargs.setdefault("leg_trace", trace)
     search = _search_fn if _search_fn is not None else _default_search
     try:
+        _left = _remaining_budget_ms()
+        if _left is not None and _left <= 0.0:
+            return degraded_response(DEGRADED_TIMEOUT)
         # ── Stage 3: resolve (bounded pool; two arms) ──────────────────────
         # Current-view arm excludes the canonical terminal set (see
         # CURRENT_VIEW_EXCLUDED_STATUS — ``outdated`` / ``archived`` included
@@ -2060,8 +2143,13 @@ def run_volunteer_pipeline(
         )
         if _remote_parallel:
             leg_kwargs = dict(kwargs)
-            leg_kwargs.setdefault(
-                "_elevated_timeout_ms", VOLUNTEER_REMOTE_LEG_BUDGET_MS
+            leg_budget = VOLUNTEER_REMOTE_LEG_BUDGET_MS
+            _left = _remaining_budget_ms()
+            if _left is not None:
+                leg_budget = max(150, min(leg_budget, int(_left - 250)))
+            leg_kwargs["_elevated_timeout_ms"] = min(
+                int(leg_kwargs.get("_elevated_timeout_ms") or leg_budget),
+                leg_budget,
             )
             _preencode_shared_query_vec()
             with ThreadPoolExecutor(max_workers=3) as _pool:
@@ -2102,9 +2190,11 @@ def run_volunteer_pipeline(
         ]
         superseded_hits: list[dict] = []
         _stage3_elapsed_ms = (time.monotonic() - t_start) * 1000.0
+        _left = _remaining_budget_ms()
         if (
             len(live_pool) < max_pointers
             and _stage3_elapsed_ms < VOLUNTEER_SUPERSEDED_ARM_BUDGET_MS
+            and (_left is None or _left > 0.0)
         ):
             arm_trace: list[dict] = []
             arm_kwargs = dict(kwargs)
@@ -2434,6 +2524,9 @@ def run_volunteer_pipeline(
                 why_ids.append(pid)
                 why_labels_by_id[pid] = _LABEL_FOR_ENTITY_TYPE.get(etype, "Point")
 
+        _left = _remaining_budget_ms()
+        if _left is not None and _left <= 0.0:
+            return degraded_response(DEGRADED_TIMEOUT)
         blocks: dict[str, dict] = {}
         prefetched_ont_links: dict[str, list[dict]] | None = None
 
@@ -2446,7 +2539,12 @@ def run_volunteer_pipeline(
             # `read_blocks` joins :Point non-terminal status at read time and
             # fails open to `{}`.
             snap_blocks: dict[str, dict] = {}
-            if vis is None and proj is not None and getattr(proj, "g", None) is not None:
+            if (
+                vis is None
+                and proj is not None
+                and getattr(proj, "g", None) is not None
+                and not _why_snapshot_recently_empty(proj)
+            ):
                 point_why_ids = [
                     wid for wid in why_ids if why_labels_by_id.get(wid) == "Point"
                 ]
@@ -2457,6 +2555,8 @@ def run_volunteer_pipeline(
                         snap_blocks = _why_snapshot.read_blocks(proj, point_why_ids) or {}
                     except Exception:  # noqa: BLE001, RUF100 — fail open to live assembly
                         snap_blocks = {}
+                    if not snap_blocks:
+                        _note_why_snapshot_empty(proj)
             missing_why_ids = [wid for wid in why_ids if wid not in snap_blocks]
             assembled: dict[str, dict] = dict(snap_blocks)
             if missing_why_ids:
@@ -2491,27 +2591,35 @@ def run_volunteer_pipeline(
             if getattr(proj, "_is_embedded", True) is False:
                 # #17441: overlap bounded ontology-link lookup over the <= 5
                 # finalists with why-block assembly so Stage 7b adds 0 extra
-                # sequential latency on remote graphs.
+                # sequential latency on remote graphs. When the request budget
+                # is nearly spent, drop the optional ontology hop so the
+                # mandatory why-block read gets the remaining time.
                 finalist_stubs = [
                     {"id": pid, "entity_type": entity_types[pid]}
                     for _, pid in chosen_pairs
                 ]
-                with ThreadPoolExecutor(max_workers=2) as _stage5_pool:
-                    f_why = _stage5_pool.submit(
-                        contextvars.copy_context().run, _assemble_why_for_finalists
-                    )
-                    f_ont = _stage5_pool.submit(
-                        contextvars.copy_context().run,
-                        _fetch_ontology_links,
-                        proj,
-                        finalist_stubs,
-                        visible_ids=vis,
-                    )
-                    raw_blocks = f_why.result()
-                    try:
-                        prefetched_ont_links = f_ont.result()
-                    except Exception:  # noqa: BLE001, RUF100 — fail open
-                        prefetched_ont_links = {}
+                _left = _remaining_budget_ms()
+                run_ontology = _left is None or _left >= _ONTOLOGY_MIN_BUDGET_MS
+                if run_ontology:
+                    with ThreadPoolExecutor(max_workers=2) as _stage5_pool:
+                        f_why = _stage5_pool.submit(
+                            contextvars.copy_context().run, _assemble_why_for_finalists
+                        )
+                        f_ont = _stage5_pool.submit(
+                            contextvars.copy_context().run,
+                            _fetch_ontology_links,
+                            proj,
+                            finalist_stubs,
+                            visible_ids=vis,
+                        )
+                        raw_blocks = f_why.result()
+                        try:
+                            prefetched_ont_links = f_ont.result()
+                        except Exception:  # noqa: BLE001, RUF100 — fail open
+                            prefetched_ont_links = {}
+                else:
+                    prefetched_ont_links = {}
+                    raw_blocks = _assemble_why_for_finalists()
             else:
                 raw_blocks = _assemble_why_for_finalists()
             if not raw_blocks and not synthesized_event_blocks:
