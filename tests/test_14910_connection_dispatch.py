@@ -6750,3 +6750,156 @@ class TestLeanRebuildInvariants17248:
                 "Basic",
             ) is None
             assert time.process_time() - t0 < 0.1, text[:30]
+
+    @pytest.mark.parametrize(
+        "note_turn",
+        [
+            "10:30 Alice salary $100.",
+            "HR\ufe55Alice salary $100.",
+            "HR\u2236Alice salary $100.",
+            "[HR] Alice salary $100.",
+            "Alice salary $100.",
+            "Alice received an extra $100 bonus.",
+        ],
+    )
+    def test_r3_1_non_dependent_financial_turns_do_not_leak_to_stage3(
+        self, note_turn: str
+    ) -> None:
+        turns = ["Basic mentions SSO.", note_turn]
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [{"content": turns[0], "quote": turns[0], "about_entities": ["Basic", "SSO"]}],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        seen: list[str] = []
+
+        def esc(iid: str, prompt: str, offered: Any) -> str:
+            seen.append(prompt)
+            return NONE if NONE in offered else ""
+
+        dispatch_connections(batch, escalate=esc, source_turns=turns)
+        assert seen and all("Alice" not in p and "$100" not in p for p in seen), seen
+
+    def test_r3_1_dependent_financial_followups_still_attach(self) -> None:
+        from tortoise.connection_dispatch import _is_followup_continuation
+
+        assert _is_followup_continuation("Customers must pay $10 extra.", []) is True
+        assert _is_followup_continuation("Requires a separate license.", []) is True
+        assert _is_followup_continuation("Costs $10.", []) is True
+        assert _is_followup_continuation("Note: that costs $10 extra.", []) is True
+        assert _is_followup_continuation("Only if they buy the compliance add-on.", []) is True
+
+    def test_r3_2_unicode_question_and_period_handling(self) -> None:
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        sentence = "Inside Basic is SSO\uff1f"
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [{"content": sentence, "quote": sentence, "about_entities": ["Basic", "SSO"]}],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        for turns in ([sentence], None):
+            assert dispatch_connections(batch, source_turns=turns)["relations"] == [], turns
+            seen: list[str] = []
+
+            def esc(iid: str, prompt: str, offered: Any, _seen: list[str] = seen) -> str:
+                _seen.append(prompt)
+                return NONE if NONE in offered else ""
+
+            dispatch_connections(batch, escalate=esc, source_turns=turns)
+            assert len(seen) == 1 and "\uff1f" in seen[0], (turns, seen)
+
+        complete_list = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [],
+            "events": [],
+            "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}],
+        }
+        edus = [
+            {"text": "Basic includes SSO."},
+            {"text": "SSO includes Basic\u3002 End of report."},
+        ]
+        grounded_list, receipt = _ground_model_containment_proposals(complete_list, edus=edus)
+        assert receipt["containment_kept"] == 0
+        assert receipt["containment_refused"] == 1
+        assert grounded_list["relations"] == []
+
+    def test_r3_3_reachable_endpoint_starts_with_leading_article(self) -> None:
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        sentence = "SSO is part of the A/B test."
+        batch = {
+            "entities": [
+                {"name": "A/B test", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [{"content": sentence, "quote": sentence, "about_entities": ["A/B test", "SSO"]}],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        for turns in ([sentence], None):
+            assert _edges(dispatch_connections(batch, source_turns=turns)) == {("A/B test", "SSO")}, turns
+
+        inv_sentence = "Within Basic is the A/B test."
+        inv_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "A/B test", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [{"content": inv_sentence, "quote": inv_sentence, "about_entities": ["Basic", "A/B test"]}],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        assert _edges(dispatch_connections(inv_batch, source_turns=[inv_sentence])) == {("Basic", "A/B test")}
+
+        complete_list = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "A/B test", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [],
+            "events": [],
+            "relations": [{"src": "Basic", "dst": "A/B test", "predicate": "hasPart"}],
+        }
+        edus = [
+            {"text": "Basic includes the A/B test."},
+            {"text": "Basic is part of the A/B test."},
+        ]
+        grounded_list, receipt = _ground_model_containment_proposals(complete_list, edus=edus)
+        assert receipt["containment_kept"] == 0
+        assert receipt["containment_refused"] == 1
+        assert grounded_list["relations"] == []
+
+    def test_r3_4_declared_direct_scales_linearly_on_article_entity(self) -> None:
+        import time
+
+        sentence = ("A " * 4000) + "uses SSO."
+        batch = {
+            "entities": [
+                {"name": "A", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [{"content": sentence, "quote": sentence, "about_entities": ["A", "SSO"]}],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        decl = {"uses": (("product-strategy:product", "product-strategy:feature"),)}
+        t0 = time.process_time()
+        dispatch_connections(batch, declared=decl, source_turns=[sentence])
+        assert time.process_time() - t0 < 0.25

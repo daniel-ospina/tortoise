@@ -946,9 +946,20 @@ def _batch_items(embed_list: Mapping) -> list[tuple[int, Mapping]]:
     return rows
 
 
+_QUESTION_MARKS: str = "?\uff1f\ufe56\u061f\u00bf\u2047\u2048\u2049"
+_SENT_STRIP_CHARS: str = (
+    " .!?;:\"'。\uff0e\uff61\ufe52\uff01\ufe57\uff1f\ufe56\u061f\u2047\u2048\u2049"
+    "\uff1b\ufe54\uff1a\ufe55\u2236"
+)
+
+
+def _has_question_mark(text: str) -> bool:
+    return any(ch in _QUESTION_MARKS for ch in text)
+
+
 def _normalize_sentence_key(text: object) -> str:
     """Canonical comparison key for exact sentence-level source grounding."""
-    return " ".join(_normalize_width_and_fold(text).split()).strip(" .!?;:\"'")
+    return " ".join(_normalize_width_and_fold(text).split()).strip(_SENT_STRIP_CHARS)
 
 
 def _build_source_sentence_index(
@@ -981,7 +992,7 @@ def _build_source_sentence_index(
                 collapsed, initialism_boundaries=True):
             chunk_key = _normalize_sentence_key(chunk)
             if chunk_key:
-                keys.add(chunk_key + ("?" if "?" in delim else ""))
+                keys.add(chunk_key + ("?" if _has_question_mark(delim) else ""))
     return frozenset(keys)
 
 
@@ -2073,7 +2084,7 @@ def _starts_with_opener(text: str, openers: tuple[str, ...]) -> bool:
 
 def _sentence_is_contested(chunk: str, delim: str) -> bool:
     """True when one sentence carries a quote, question, price, retraction, or stop word."""
-    if _has_framed_quote(chunk) or "?" in delim or "$" in chunk:
+    if _has_framed_quote(chunk) or _has_question_mark(delim) or _has_question_mark(chunk) or "$" in chunk:
         return True
     clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
     if (_starts_with_opener(clow, _CONTINUATION_OPENERS)
@@ -2160,6 +2171,22 @@ _FOLLOWUP_OBLIGATION_CUES: frozenset[str] = frozenset({
 })
 
 
+_COLON_LIKE_RE = re.compile(r"[:\uff1a\ufe55\u2236\ua789\u02f8\u0589]")
+_ELLIPTICAL_FOLLOWUP_STARTS: frozenset[str] = frozenset({
+    "requires", "require", "required",
+    "costs", "cost",
+    "charges", "charge", "charged",
+    "needs", "need",
+    "sold", "billed", "priced", "paid",
+    "must", "only",
+})
+_DEPENDENCY_MODIFIERS: frozenset[str] = frozenset({
+    "extra", "additional", "separately", "separate",
+    "add-on", "addon",
+    "upgrade", "upgrades", "upgraded", "upgrading",
+})
+
+
 def _is_followup_continuation(
     turn: str,
     other_entities: Sequence[str],
@@ -2178,7 +2205,10 @@ def _is_followup_continuation(
         if name and _contains_anchor(raw, name):
             return False
     low = _normalize_width_and_fold(raw).replace("\u2019", "'").strip()
-    m_header = re.match(r"^(?:correction|update|note)\s*:\s*(.*)$", low)
+    m_header = re.match(
+        r"^(?:correction|update|note)\s*[:\uff1a\ufe55\u2236\ua789\u02f8\u0589]\s*(.*)$",
+        low,
+    )
     if m_header:
         body = m_header.group(1)
         words = re.findall(r"[a-z]+", body)
@@ -2195,7 +2225,7 @@ def _is_followup_continuation(
                 for t in _content_tokens(body)
             )
         )
-    if re.search(r"(?<!\d):|:(?!\d)", low):
+    if _COLON_LIKE_RE.search(low):
         return False
     has_digit = any(ch.isdigit() for ch in low)
     non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
@@ -2213,17 +2243,25 @@ def _is_followup_continuation(
             return True
         if (len(non_empty_sents) == 1
                 and not has_digit
-                and "?" not in delim
+                and not _has_question_mark(delim)
                 and _sentence_is_contested(chunk, delim)):
             stoks = _raw_token_seq(chunk)
             if 1 <= len(stoks) <= 2:
                 return True
-    # Fail-closed on unowned, unlabeled financial/obligation follow-ups: route
-    # to Stage-3 AI rather than maintaining English-idiom regex carve-outs.
-    if "$" in low:
-        return True
+    # Require structural dependency (subjectless elliptical verb or
+    # presuppositional modifier alongside a distinct obligation cue) on a plain,
+    # unlabeled sentence — never a bare "$", bracket tag ("[HR] ..."), or
+    # timestamp ("10:30 ...").
+    if not raw[0].isalpha():
+        return False
     toks = _raw_token_seq(raw)
-    return any(t in _FOLLOWUP_OBLIGATION_CUES for t in toks)
+    oblig_hits = {t for t in toks if t in _FOLLOWUP_OBLIGATION_CUES}
+    if not oblig_hits:
+        return False
+    if toks[0] in _ELLIPTICAL_FOLLOWUP_STARTS:
+        return True
+    mod_hits = {t for t in toks if t in _DEPENDENCY_MODIFIERS}
+    return bool(mod_hits and (oblig_hits - mod_hits))
 
 
 _WS_RE = re.compile(r"\s+")
@@ -2310,7 +2348,7 @@ def _prepare_source_turns(
             cached_sent = sent_cache.get(cache_key)
             if cached_sent is None:
                 ck = _normalize_sentence_key(chunk)
-                ck_full = (ck + ("?" if "?" in delim else "")) if ck else ""
+                ck_full = (ck + ("?" if _has_question_mark(delim) else "")) if ck else ""
                 stoks = frozenset(_raw_token_seq(chunk))
                 s_anaph = bool(stoks & turn_anaphora)
                 s_contested = _sentence_is_contested(chunk, delim)
@@ -2708,7 +2746,9 @@ _SENT_PROTECT_RE = re.compile(
     r"|(?P<initialism>" + _INITIALISM_PATTERN + r")",
     re.IGNORECASE,
 )
-_SENT_SPLIT_RE = re.compile(r"([.!?;]+|\n+)")
+_SENT_SPLIT_RE = re.compile(
+    r"([.!?;。\uff0e\uff61\ufe52\uff01\ufe57\uff1f\ufe56\u061f\u2047\u2048\u2049\uff1b\ufe54]+|\n+)"
+)
 #: An uppercase sentence opener after an initialism/abbreviation's trailing
 #: period: closing quotes/brackets, an optional comma/dash separator, then an
 #: opening quote/bracket and a capital. NBSP counts as whitespace.
@@ -2799,7 +2839,7 @@ def _source_sentence_keys(source_turns: Sequence[str]) -> frozenset[str]:
         for chunk, delim in _split_sentences(collapsed, initialism_boundaries=True):
             chunk_key = _normalize_sentence_key(chunk)
             if chunk_key:
-                keys.add(chunk_key + ("?" if "?" in delim else ""))
+                keys.add(chunk_key + ("?" if _has_question_mark(delim) else ""))
     return frozenset(keys)
 
 
@@ -2821,7 +2861,7 @@ def _verified_item_text(
         if full_key and full_key in keys:
             return collapsed
         chunks = [
-            k + ("?" if "?" in delim else "")
+            k + ("?" if _has_question_mark(delim) else "")
             for chunk, delim in _split_sentences(collapsed, initialism_boundaries=True)
             if (k := _normalize_sentence_key(chunk))
         ]
@@ -2926,6 +2966,22 @@ def _span_matches_verb_object(tokens: Sequence[str], verb_pos: int, p_start: int
     )
 
 
+def _reachable_span_starts(
+    tokens: Sequence[str],
+    end_by_start: Mapping[int, int],
+    skip_words: frozenset[str],
+) -> list[int | None]:
+    """For each index ``k``, return a span start ``s >= k`` reachable across ``skip_words`` (O(n))."""
+    n = len(tokens)
+    out: list[int | None] = [None] * (n + 1)
+    for k in range(n - 1, -1, -1):
+        if tokens[k] in skip_words and out[k + 1] is not None:
+            out[k] = out[k + 1]
+        elif k in end_by_start:
+            out[k] = k
+    return out
+
+
 def _states_containment(embed_list: Mapping, part: Mapping,
                         part_name: object,
                         container_name: object, *,
@@ -2993,9 +3049,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             if invalid_after[s_idx]:
                 continue
             if (
-                "?" in delim
+                _has_question_mark(delim)
+                or _has_question_mark(chunk)
                 or "$" in chunk
-                or ":" in chunk
+                or bool(_COLON_LIKE_RE.search(chunk))
                 or _has_framed_quote(chunk)
                 or _MULTICLAUSE_COORD_RE.search(chunk)
             ):
@@ -3015,27 +3072,19 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             lead_p_spans = [(ps, pe) for ps, pe in p_spans if ps <= lead_det_end]
             c_end_by_start = {cs: ce for cs, ce in c_spans}
             p_end_by_start = {ps: pe for ps, pe in p_spans}
+            art_words = frozenset({"the", "a", "an"})
+            obj_det_words = frozenset({"the", "a", "an", "its", "our", "their", "one"})
+            copula_words = frozenset({"is", "are", "was", "were", "the", "a", "an"})
+            c_start_after_art = _reachable_span_starts(tokens, c_end_by_start, art_words)
+            p_start_after_obj_det = _reachable_span_starts(tokens, p_end_by_start, obj_det_words)
+            p_start_after_copula = _reachable_span_starts(tokens, p_end_by_start, copula_words)
             next_non_art = [n_toks] * (n_toks + 1)
             next_non_obj_det = [n_toks] * (n_toks + 1)
-            next_non_aux = [n_toks] * (n_toks + 1)
-            next_non_copula = [n_toks] * (n_toks + 1)
             for idx_t in range(n_toks - 1, -1, -1):
                 tok_t = tokens[idx_t]
-                next_non_art[idx_t] = next_non_art[idx_t + 1] if tok_t in {"the", "a", "an"} else idx_t
+                next_non_art[idx_t] = next_non_art[idx_t + 1] if tok_t in art_words else idx_t
                 next_non_obj_det[idx_t] = (
-                    next_non_obj_det[idx_t + 1]
-                    if tok_t in {"the", "a", "an", "its", "our", "their", "one"}
-                    else idx_t
-                )
-                next_non_aux[idx_t] = (
-                    next_non_aux[idx_t + 1]
-                    if tok_t in {"is", "are", "was", "were"}
-                    else idx_t
-                )
-                next_non_copula[idx_t] = (
-                    next_non_copula[idx_t + 1]
-                    if tok_t in {"is", "are", "was", "were", "the", "a", "an"}
-                    else idx_t
+                    next_non_obj_det[idx_t + 1] if tok_t in obj_det_words else idx_t
                 )
             lead_c_aux_end = 0
             if lead_c_spans:
@@ -3065,10 +3114,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     ):
                         continue
                     obj_start = next_non_obj_det[v + 1]
-                    cand_p_starts = sorted(
-                        {v + 1} | set(range(max(v + 1, obj_start - 1), min(n_toks, obj_start + 4)))
-                    )
-                    for p_start in cand_p_starts:
+                    cand_set = set(range(obj_start, min(n_toks, obj_start + 4)))
+                    if (reach_p := p_start_after_obj_det[v + 1]) is not None:
+                        cand_set.add(reach_p)
+                    for p_start in sorted(cand_set):
                         p_end = p_end_by_start.get(p_start)
                         if p_end is None:
                             continue
@@ -3115,10 +3164,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         )
                         if subj_ok:
                             obj_start = next_non_obj_det[cue_end]
-                            cand_p_starts = sorted(
-                                {cue_end} | set(range(max(cue_end, obj_start - 1), min(n_toks, obj_start + 4)))
-                            )
-                            for p_start in cand_p_starts:
+                            cand_set = set(range(obj_start, min(n_toks, obj_start + 4)))
+                            if (reach_p := p_start_after_obj_det[cue_end]) is not None:
+                                cand_set.add(reach_p)
+                            for p_start in sorted(cand_set):
                                 p_end = p_end_by_start.get(p_start)
                                 if p_end is None:
                                     continue
@@ -3128,24 +3177,19 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     continue
                 if cue_end >= n_toks:
                     continue
-                after_idx = next_non_art[cue_end]
-                if after_idx >= n_toks:
-                    continue
                 dpb = bool(lead_p_spans) and lead_p_spans[0][1] <= i <= direct_part_ok_end
                 inv_ok = (i == 0) or (i <= inv_prefix_limit and tokens[i - 1] in _GENERIC_PART_NOUNS)
                 if not dpb and not inv_ok:
                     continue
-                c_end = c_end_by_start.get(cue_end)
-                if c_end is None:
-                    c_end = c_end_by_start.get(after_idx)
+                c_start = c_start_after_art[cue_end]
+                c_end = c_end_by_start[c_start] if c_start is not None else None
                 if c_end is not None:
                     if dpb:
                         if c_end == n_toks:
                             return cue
                     elif inv_ok:
-                        p_end = p_end_by_start.get(next_non_aux[c_end])
-                        if p_end is None:
-                            p_end = p_end_by_start.get(next_non_copula[c_end])
+                        p_start = p_start_after_copula[c_end]
+                        p_end = p_end_by_start[p_start] if p_start is not None else None
                         if p_end is not None and (
                             p_end == n_toks
                             or (
@@ -3162,18 +3206,18 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                             )
                         ):
                             return cue
-                elif (own_item and not require_named_container
-                      and tokens[after_idx] in CONTAINMENT_ANAPHORA):
-                    ana_end = after_idx + 1
-                    if dpb:
-                        if ana_end == n_toks:
-                            return cue
-                    elif inv_ok:
-                        p_end = p_end_by_start.get(next_non_aux[ana_end])
-                        if p_end is None:
-                            p_end = p_end_by_start.get(next_non_copula[ana_end])
-                        if p_end == n_toks:
-                            return cue
+                elif own_item and not require_named_container:
+                    after_idx = next_non_art[cue_end]
+                    if after_idx < n_toks and tokens[after_idx] in CONTAINMENT_ANAPHORA:
+                        ana_end = after_idx + 1
+                        if dpb:
+                            if ana_end == n_toks:
+                                return cue
+                        elif inv_ok:
+                            p_start = p_start_after_copula[ana_end]
+                            p_end = p_end_by_start[p_start] if p_start is not None else None
+                            if p_end == n_toks:
+                                return cue
     return None
 
 def _canonical_containment_semantics(value: str | None) -> str | None:
@@ -3678,7 +3722,7 @@ def _dispatch_part_of(
             if item_obj is None:
                 continue
             text_val = _verified_item_text(item_obj, source_turns, sent_keys=source_sent_keys)
-            if not text_val or _has_framed_quote(text_val) or "?" in text_val:
+            if not text_val or _has_framed_quote(text_val) or _has_question_mark(text_val):
                 continue
             item_sents = [
                 (sc, sd, _raw_token_seq(sc))
@@ -3687,7 +3731,12 @@ def _dispatch_part_of(
             ]
             item_matched: set[str] = set()
             for chunk, delim, stoks in item_sents:
-                if "?" in delim or _has_framed_quote(chunk) or _MULTICLAUSE_COORD_RE.search(chunk):
+                if (
+                    _has_question_mark(delim)
+                    or _has_question_mark(chunk)
+                    or _has_framed_quote(chunk)
+                    or _MULTICLAUSE_COORD_RE.search(chunk)
+                ):
                     continue
                 if not stoks or any(t in _FAST_STOP_WORDS for t in stoks):
                     continue
@@ -4704,7 +4753,7 @@ def _dispatch_declared(
             if item_obj is None:
                 continue
             val = _verified_item_text(item_obj, source_turns, sent_keys=source_sent_keys)
-            if not val or _has_framed_quote(val) or "?" in val:
+            if not val or _has_framed_quote(val) or _has_question_mark(val):
                 continue
             non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(val) if sc.strip()]
             turn_anaphora = CONTAINMENT_ANAPHORA | {"that", "this"}
@@ -4722,7 +4771,13 @@ def _dispatch_declared(
             for s_idx, (chunk, delim) in enumerate(non_empty_sents):
                 if invalid_after[s_idx]:
                     continue
-                if "?" in delim or "$" in chunk or _has_framed_quote(chunk):
+                if (
+                    _has_question_mark(delim)
+                    or _has_question_mark(chunk)
+                    or "$" in chunk
+                    or bool(_COLON_LIKE_RE.search(chunk))
+                    or _has_framed_quote(chunk)
+                ):
                     continue
                 toks = _raw_token_seq(chunk)
                 if not toks or any(t in _FAST_STOP_WORDS for t in toks):
@@ -4731,27 +4786,26 @@ def _dispatch_declared(
                 d_spans = _contiguous_entity_spans(toks, dst_name)
                 if not (s_spans and d_spans):
                     continue
-                lead_s = [
-                    (ss, se)
-                    for ss, se in s_spans
-                    if all(t in {"the", "a", "an", "our"} for t in toks[:ss])
-                ]
-                tail_d = [(ds, de) for ds, de in d_spans if de == len(toks)]
-                if not (lead_s and tail_d):
+                n_toks = len(toks)
+                lead_det = 0
+                while lead_det < n_toks and toks[lead_det] in {"the", "a", "an", "our"}:
+                    lead_det += 1
+                tail_d = [(ds, de) for ds, de in d_spans if de == n_toks]
+                if not tail_d:
+                    continue
+                d_start = tail_d[0][0]
+                det_before_d = d_start
+                while det_before_d > 0 and toks[det_before_d - 1] in {"the", "a", "an", "its", "our", "their"}:
+                    det_before_d -= 1
+                lead_s = [(ss, se) for ss, se in s_spans if ss <= lead_det]
+                if not lead_s:
                     continue
                 for pv in variants:
                     pv_len = len(pv)
                     for _ss, se in lead_s:
                         p0 = se
                         p1 = p0 + pv_len
-                        if toks[p0:p1] != pv:
-                            continue
-                        if any(
-                            ds >= p1
-                            and all(t in {"the", "a", "an", "its", "our", "their"}
-                                    for t in toks[p1:ds])
-                            for ds, _de in tail_d
-                        ):
+                        if det_before_d <= p1 <= d_start and toks[p0:p1] == pv:
                             return True
         return False
 
