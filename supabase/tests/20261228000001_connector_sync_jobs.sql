@@ -866,7 +866,7 @@ DECLARE
 BEGIN
   UPDATE public.connectors
      SET sync_cursor = '{"coord-pii":"v","other":"coord-pii"}'::jsonb,
-         last_error = 'err coord-pii'
+         last_error = 'err coord-pii,coord-pii'
    WHERE id = v_conn AND org_id = 'org-d-2639';
   r := public.scrub_connector_sync_erasure(
     'org-d-2639', v_conn, ARRAY['coord-pii']);
@@ -875,13 +875,13 @@ BEGIN
   PERFORM tests.assert((r->>'error_scrubbed')::boolean = true,
     '2639: scrub RPC scrubs connector last_error');
   PERFORM tests.assert(
-    (SELECT sync_cursor::text FROM public.connectors WHERE id = v_conn)
-      NOT LIKE '%coord-pii%',
+    (SELECT sync_cursor FROM public.connectors WHERE id = v_conn)
+      = '{"[ERASED]":"v","other":"[ERASED]"}'::jsonb,
     '2639: scrub RPC scrubs cursor keys and values');
   PERFORM tests.assert(
     (SELECT last_error FROM public.connectors WHERE id = v_conn)
-      NOT LIKE '%coord-pii%',
-    '2639: scrub RPC scrubs last_error value');
+      = 'err [ERASED],[ERASED]',
+    '2639: scrub RPC scrubs last_error occurrences');
 END $$;
 
 -- ── Cleanup ─────────────────────────────────────────────────────────────────

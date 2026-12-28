@@ -669,6 +669,7 @@ AS $$
 DECLARE
     v_txt TEXT;
     v_out_txt TEXT;
+    v_new_txt TEXT;
     v_tok TEXT;
     v_pat TEXT;
     v_hit BOOLEAN;
@@ -710,9 +711,13 @@ BEGIN
                 || regexp_replace(v_tok, '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g')
                 || '($|[^A-Za-z0-9_])';
             IF v_out_txt ~ v_pat THEN
-                v_out_txt := regexp_replace(
-                    v_out_txt, v_pat, '\\1[ERASED]\\2', 'g');
-                v_hit := true;
+                LOOP
+                    v_new_txt := regexp_replace(
+                        v_out_txt, v_pat, '\1[ERASED]\2', 'g');
+                    EXIT WHEN v_new_txt = v_out_txt;
+                    v_out_txt := v_new_txt;
+                    v_hit := true;
+                END LOOP;
             END IF;
         END LOOP;
         IF v_hit THEN
