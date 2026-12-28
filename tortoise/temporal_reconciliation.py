@@ -524,6 +524,12 @@ def reconcile_point_supersession(
         # A fresh undated pair keeps the canonical undated path (createdAt
         # bound); an undated member already in a recorded chain still merges.
         return None
+    if (times[old_id] is None and times[new_id] is None
+            and (old_id, new_id) in edges
+            and props[old_id].get("status") == "draft"):
+        # Re-asserting the reverse of an already recorded undated supersede
+        # against a draft is an idempotent draft re-ingest, not a revival.
+        return {"handled": True, "applied": False}
     def instant(pid):
         ev = times[pid]
         return ev["epoch"] if ev else float("-inf")

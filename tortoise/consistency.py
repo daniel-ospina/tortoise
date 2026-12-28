@@ -1894,6 +1894,16 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None,
                     detail="reference fold: terminalizer matched no point",
                 )
                 continue
+            if t == "PointSuperseded":
+                # #17493: canonical supersede saves the pre-decay belief triple
+                # on the node for a later reconciliation revival; mirror that
+                # in the reference fold so a faithful graph is not divergent.
+                if entry.get("confidence") is not None:
+                    entry["supersessionPriorConfidence"] = entry.get("confidence")
+                if entry.get("posterior_alpha") is not None:
+                    entry["supersessionPriorAlpha"] = entry.get("posterior_alpha")
+                if entry.get("posterior_beta") is not None:
+                    entry["supersessionPriorBeta"] = entry.get("posterior_beta")
             entry.update(_DECAY)
             if t == "PointRetracted":
                 entry["status"] = "retracted"
