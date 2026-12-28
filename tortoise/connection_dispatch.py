@@ -3842,22 +3842,34 @@ class _EvidenceIndex:
 #: Characters the sentence splitter breaks on — a token run may not cross one.
 _SENTENCE_BREAK_CHARS = frozenset(".!?;\n")
 
+#: Folded token pattern for the punctuation-tolerant span lookup. Unlike
+#: `_TOKEN_RE` (a cue tokeniser), it must keep EVERY token of a name, including
+#: single-character and non-ASCII ones, or "Tier 1" would match "Tier 2" and
+#: "Café" would match "Caf".
+_SPAN_TOKEN_RE = re.compile(r"[^\W_]+(?:['\-][^\W_]+)*", re.UNICODE)
+
 
 def _endpoint_spans_by_tokens(unit: str, name: str) -> list[tuple[int, int]]:
-    """Punctuation-dropping span lookup in the token space `_mentions_name` uses.
+    """Punctuation-dropping span lookup for names whose punctuation differs.
 
     ⛔ `_norm_anchor_key` KEEPS punctuation, so a stored `Acme, Inc.` has no
     punctuation-folded span in "Acme Inc ships …" even though the mention gate
     (which tokenises, dropping punctuation) admitted the pair — and the pair then
     held as "missing endpoint" before any chooser was asked (`#15701`). Locate
-    the same contiguous, case-exact token run the mention gate accepts, never
-    letting a run cross a sentence break (the mention gate's own unit).
+    a contiguous token run of EVERY name token, never letting a run cross a
+    sentence break.
     """
     text = str(unit or "")
-    wanted = _cased_tokens(name)
+    wanted = [
+        _normalize_width_and_fold(match.group(0))
+        for match in _SPAN_TOKEN_RE.finditer(str(name or ""))
+    ]
     if not wanted:
         return []
-    tokens = [(m.group(0), m.start(), m.end()) for m in _CASED_TOKEN_RE.finditer(text)]
+    tokens = [
+        (_normalize_width_and_fold(match.group(0)), match.start(), match.end())
+        for match in _SPAN_TOKEN_RE.finditer(text)
+    ]
     span = len(wanted)
     spans: list[tuple[int, int]] = []
     for start in range(len(tokens) - span + 1):

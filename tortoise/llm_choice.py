@@ -558,25 +558,28 @@ def _source_units(text: str) -> tuple[str, ...]:
 
 
 def _choice_required_endpoints(iid: str, text: str, label: str) -> list[str] | None:
-    """Endpoints a verbatim quote must cover for this question's proposal."""
+    """Endpoints a verbatim quote must cover for this question's proposal.
+
+    Only the fixed dispatch header lines are read: line 0 is `Endpoints:` and an
+    optional line 1 is `Source endpoints:` (store-backed cross-document part_of).
+    Later lines interpolate entity names and must never redefine the endpoints.
+    """
     header = text.partition("\nSource passage:\n")[0]
-    endpoints: Any = None
-    source_endpoints: Any = None
-    for line in header.split("\n"):
-        if line.startswith("Endpoints: "):
-            try:
-                endpoints = json.loads(line.removeprefix("Endpoints: "))
-            except ValueError:
-                return None
-        elif line.startswith("Source endpoints: "):
-            try:
-                source_endpoints = json.loads(line.removeprefix("Source endpoints: "))
-            except ValueError:
-                return None
+    lines = header.split("\n")
+    if not lines or not lines[0].startswith("Endpoints: "):
+        return None
+    try:
+        endpoints = json.loads(lines[0].removeprefix("Endpoints: "))
+    except ValueError:
+        return None
     if (not isinstance(endpoints, list) or not endpoints
             or not all(isinstance(n, str) and n for n in endpoints)):
         return None
-    if source_endpoints is not None:
+    if len(lines) > 1 and lines[1].startswith("Source endpoints: "):
+        try:
+            source_endpoints = json.loads(lines[1].removeprefix("Source endpoints: "))
+        except ValueError:
+            return None
         if (not isinstance(source_endpoints, list) or not source_endpoints
                 or not all(isinstance(n, str) and n for n in source_endpoints)):
             return None
