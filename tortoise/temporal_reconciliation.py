@@ -227,6 +227,23 @@ def _point_structural_descriptors(proj: Any, ids: list[str]) -> list[tuple]:
     return out
 
 
+def _component_ids(
+    start: str, ids: set[str], edges: set[tuple[str, str]],
+) -> set[str]:
+    out = {start}
+    frontier = {start}
+    while frontier:
+        nxt: set[str] = set()
+        for newer, older in edges:
+            if newer in frontier and older in ids and older not in out:
+                nxt.add(older)
+            if older in frontier and newer in ids and newer not in out:
+                nxt.add(newer)
+        out |= nxt
+        frontier = nxt
+    return out
+
+
 def _existing_chain_order(
     ids: list[str], edges: set[tuple[str, str]],
 ) -> list[str]:
@@ -490,27 +507,35 @@ def reconcile_point_supersession(
         ev = times[pid]
         return ev["epoch"] if ev else float("-inf")
 
-    if any(new_id in edge for edge in edges):
-        # Already part of the recorded lineage: topological order carries it.
+    node_ids = set(ids)
+    old_comp = _component_ids(old_id, node_ids, edges)
+    new_comp = _component_ids(new_id, node_ids, edges)
+    if old_id in new_comp:
+        # Already connected in the recorded lineage: topological order carries it.
         order = _existing_chain_order(ids, edges)
         order.sort(key=instant)
     else:
-        # A previously unrelated arriving claim keeps the chain's recorded
-        # direction, and at an equal instant follows its explicit supersession
-        # direction (old_id before new_id) rather than a lexicographic tie.
-        existing_order = _existing_chain_order(
-            [pid for pid in ids if pid != new_id], edges)
-        new_instant = instant(new_id)
-        insert_at = len(existing_order)
-        for i, pid in enumerate(existing_order):
-            pid_instant = instant(pid)
-            if pid_instant > new_instant:
-                insert_at = i
-                break
-            if pid_instant == new_instant and pid == old_id:
-                insert_at = i + 1
-                break
-        order = [*existing_order[:insert_at], new_id, *existing_order[insert_at:]]
+        # The arriving pair joins two recorded components. Order each by
+        # evidence time (preserving its recorded direction at equal instants),
+        # then merge: on an equal instant the predecessor's component precedes
+        # the successor's, so the record's explicit old->new direction holds.
+        old_order = _existing_chain_order(
+            sorted(old_comp), {e for e in edges if e[0] in old_comp and e[1] in old_comp})
+        old_order.sort(key=instant)
+        new_order = _existing_chain_order(
+            sorted(new_comp), {e for e in edges if e[0] in new_comp and e[1] in new_comp})
+        new_order.sort(key=instant)
+        order = []
+        i = j = 0
+        while i < len(old_order) and j < len(new_order):
+            if instant(old_order[i]) <= instant(new_order[j]):
+                order.append(old_order[i])
+                i += 1
+            else:
+                order.append(new_order[j])
+                j += 1
+        order.extend(old_order[i:])
+        order.extend(new_order[j:])
     top = order[-1]
     if _is_terminal(props[top]):
         raise ValueError("no live winner in correction history")

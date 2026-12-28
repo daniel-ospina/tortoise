@@ -1262,3 +1262,34 @@ def test_unscoped_denial_holds_across_fallback_record_in_batch(sdk):
         allowance_gate.clear_cache_fold_skipped()
     assert _props(sdk, a)["status"] == "live"
     assert not _corrects_edges(sdk, [a, c])
+
+
+def test_equal_instant_new_claim_in_unrelated_chain_follows_explicit_direction(sdk):
+    """A successor already chained to an unrelated claim must not invert the
+    record's explicit old->new direction at an equal evidence instant."""
+    proj = sdk._get_proj()
+    a = sdk._create_point(
+        "statement", "Equal unrelated a", id="pt_aaaa0001",
+        validFrom="2026-04-01", dedup=False,
+    )["id"]
+    x = sdk._create_point(
+        "statement", "Equal unrelated x", id="pt_xxxx0001",
+        validFrom="2026-04-01", dedup=False,
+    )["id"]
+    z = sdk._create_point(
+        "statement", "Equal unrelated z", id="pt_zzzz0001",
+        validFrom="2026-04-01", dedup=False,
+    )["id"]
+    apply_supersessions(
+        proj, sdk, [{"superseded": a, "supersedes_by": x}],
+        session_id="session-eq-unrelated-1",
+    )
+    applied = apply_supersessions(
+        proj, sdk, [{"superseded": z, "supersedes_by": x}],
+        session_id="session-eq-unrelated-2",
+    )
+    assert applied == 1
+    assert _props(sdk, x)["status"] == "live"
+    assert _props(sdk, z)["status"] == "superseded"
+    assert _props(sdk, a)["status"] == "superseded"
+    assert _corrects_edges(sdk, [a, x, z]) == {(x, a), (a, z)}
