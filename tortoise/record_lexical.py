@@ -1390,6 +1390,7 @@ def text_search(
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
     status_trace: list[dict] | None = None,
+    source_candidates: list[tuple[str, float, dict]] | None = None,
 ) -> list[tuple[str, float]]:
     """Lexical candidates from the record, best-first, in the graph leg's shape.
 
@@ -1437,6 +1438,11 @@ def text_search(
     )
 
     status_source = _rv._STATUS_COLUMN.get(entity_type)
+    # The SDK defers URL selection until it has the resident kinds. This
+    # requires the same physical columns as ordinary hit hydration.
+    collect_sources = source_candidates is not None and entity_type in ("source", "document")
+    if collect_sources and hit_props is None:
+        hit_props = {}
     # Event also folds lifecycle status, but uses its own projection and
     # recency keys. Only Object and Subject need named-row hydration.
     named = entity_type in ("object", "subject")
@@ -2100,13 +2106,6 @@ def text_search(
         # a failed close is not a read failure
         with contextlib.suppress(Exception):
             conn.close()
-    if prior_tiers and len({row[0] for row in rows}) < len(rows):
-        # Only Sources have a second window of unverified tiers. If a URL
-        # also has a requested match, let that node supply both score and
-        # properties. Keep the displaced rows for the SQL saturation check.
-        wanted_urls = {row[0] for row in rows if "wanted" in _source_windows(row)}
-        rows = sorted(rows, key=lambda row: row[0] in wanted_urls and "wanted" not in _source_windows(row))
-
     out: list[tuple[str, float]] = []
     for row in rows:
         try:
@@ -2115,12 +2114,17 @@ def text_search(
             continue
         if key is None:
             continue
-        if hit_props is not None and key in folded_props:
+        hit = (str(key), float(score or 0.0))
+        if collect_sources:
+            # The URL is the public key. Its physical nodes can have different
+            # current kinds, so keep each node's score and properties together.
+            source_candidates.append((*hit, _hit_properties(entity_type, row[2:])))
+        elif hit_props is not None and key in folded_props:
             hit_props.setdefault(str(key), folded_props[key])
         elif hit_props is not None and entity_type in _HIT_FIELDS:
             # The first occurrence is the highest ranked for this search key.
             hit_props.setdefault(str(key), _hit_properties(entity_type, row[2:]))
-        out.append((str(key), float(score or 0.0)))
+        out.append(hit)
     if out and failed_backfill is not None and status_trace is not None:
         status_trace.append({
             "leg": "fts", "ran": True, "degraded": True,
@@ -2142,6 +2146,7 @@ def searcher(
     hit_props: dict[str, dict] | None = None,
     nominate_resident_tiers: bool = False,
     status_trace: list[dict] | None = None,
+    source_candidates: list[tuple[str, float, dict]] | None = None,
 ) -> TextSearcher | None:
     """A lexical searcher bound to this request's tenant, or ``None`` when unarmed.
 
@@ -2193,6 +2198,7 @@ def searcher(
             # Only the SDK rechecks each candidate's resident or cold kind.
             nominate_resident_tiers=nominate_resident_tiers,
             hit_props=hit_props,
+            source_candidates=source_candidates,
             timeout_ms=timeout_ms,
             keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,

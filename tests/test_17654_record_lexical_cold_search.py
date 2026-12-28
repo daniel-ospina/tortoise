@@ -4,6 +4,7 @@ from __future__ import annotations
 import concurrent.futures
 import re
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
@@ -1096,12 +1097,18 @@ def test_record_searcher_init_failure_warns(monkeypatch, record, caplog):
 
 
 @pytest.fixture
-def embedded_sdk(monkeypatch, tmp_path):
+def search_sdk(monkeypatch, tmp_path, request):
     from tortoise.embeddings import EmbeddingModel
 
     monkeypatch.setattr(EmbeddingModel, "get", staticmethod(lambda *a, **kw: None))
     monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
-    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    server = getattr(request, "param", "embedded") == "server"
+    if server:
+        from tests._live_utils import _skip_unless_live_uri
+
+        _skip_unless_live_uri()
+    else:
+        monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     monkeypatch.delenv("TORTOISE_POOL_FLOOR", raising=False)
     monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "cold-search.db"))
     monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
@@ -1112,17 +1119,20 @@ def embedded_sdk(monkeypatch, tmp_path):
     monkeypatch.setattr(search_engine, "_breaker_allow", lambda _: True)
     monkeypatch.setattr(search_engine, "_breaker_record", lambda *a: None)
 
-    instance = sdk.TortoiseSDK(_skip_embed_warmup=True)
+    options = {"graph_name": "test_" + uuid.uuid4().hex} if server else {}
+    instance = sdk.TortoiseSDK(_skip_embed_warmup=True, **options)
     instance._bind_record_tenant("org", instance._cache_graph_name())
     try:
+        if hasattr(request, "param"):
+            assert instance._get_proj()._is_embedded is not server
         yield instance
     finally:
         instance.close()
 
 
 @pytest.fixture
-def cold_sdk(record, embedded_sdk):
-    return embedded_sdk
+def cold_sdk(record, search_sdk):
+    return search_sdk
 
 
 def point_row(pid, content):
@@ -1450,8 +1460,8 @@ def test_shared_key_fills_window_but_scores_once(cold_sdk, rpc_cursor, entity):
 
 
 @pytest.fixture
-def source_store(monkeypatch, embedded_sdk):
-    """Replay into PostgreSQL and populate the embedded index independently."""
+def source_store(monkeypatch, search_sdk):
+    """Replay into PostgreSQL and populate the resident graph independently."""
     from tests.test_9078_record_written_by_production_path import _record_db
     from tests.test_record_serve_live import (
         _ensure_record_schema,
@@ -1466,14 +1476,14 @@ def source_store(monkeypatch, embedded_sdk):
         _seed(conn, tenant)
     dsn = _record_app_dsn()
     monkeypatch.setenv("TORTOISE_RECORD_DSN", dsn)
-    embedded_sdk._bind_record_tenant(*tenant)
-    graph = embedded_sdk._get_proj().g
+    search_sdk._bind_record_tenant(*tenant)
+    graph = search_sdk._get_proj().g
 
     def load(records, residents):
         # Replay merges matching URLs. Seed each node separately before
         # restoring the shared URL found in older snapshots.
-        events = [dict(type="SourceCreated", ts="2026-12-13T00:00:00Z", **row) | {"url": row["id"]}
-                  for row in records]
+        events = [dict(type="DocumentCreated" if "documentKind" in row else "SourceCreated",
+                       ts="2026-12-13T00:00:00Z", **row) | {"url": row["id"]} for row in records]
         with closing(pytest.importorskip("psycopg2").connect(dsn)) as conn:
             record_projection.replay(events, conn, org_id=tenant[0], graph_id=tenant[1])
             with conn.cursor() as cur:
@@ -1485,8 +1495,8 @@ def source_store(monkeypatch, embedded_sdk):
             conn.commit()
         if residents:
             graph._query("UNWIND $rows AS row CREATE (s:Source) SET s=row", {"rows": residents})
-        embedded_sdk._mark_cache_skipped_write()
-        return embedded_sdk
+        search_sdk._mark_cache_skipped_write()
+        return search_sdk
 
     return load
 
@@ -1602,3 +1612,77 @@ def test_shared_source_url_respects_pool_without_rescoring(monkeypatch, cold_sdk
     hits = cold_sdk._tortoise_fts_query(
         "ridge maple", entity_type="source", kind="T1", limit=3, pool_size=2, _lexical_only=True)
     assert [(h["id"], h["content"]) for h in hits] == [("peer", "Peer"), ("shared", "Wanted")]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("bm25", ["off", "on", "empty"])
+def test_shared_url_promoted_node_keeps_own_rank_and_score(monkeypatch, source_store, bm25):
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0" if bm25 == "off" else "1")
+    # Five, three and one adjacent covers give ts_rank_cd 0.5, 0.3 and 0.1.
+    prior = source_row("a-prior", "T0", "Ridge maple ridge maple ridge maple", "shared")
+    peer = source_row("peer", "T1", "Ridge maple ridge maple")
+    wanted = source_row("z-wanted", "T1", "Ridge maple", "shared")
+    current = source_row("a-prior", "T1", "Updated" if bm25 == "empty" else "Updated ridge maple", "shared")
+    store = source_store([prior, peer, wanted], [current])
+    trace = []
+
+    def search(threshold):
+        return store._tortoise_fts_query(
+            "ridge maple", entity_type="source", kind="T1", threshold=threshold,
+            limit=2, _lexical_only=True, leg_trace=trace)
+
+    hits = search(0.4)
+    assert any(e["reason"] == "record_text" and e["count"] == 3 for e in trace)
+    # The SDK runs its BM25 scorer only on the embedded backend.
+    scores = [e["reason"] for e in trace if e.get("mechanism") == "bm25"]
+    expected = ["ok" if bm25 == "on" else "empty_results"]
+    assert scores == (expected if store._get_proj()._is_embedded and bm25 != "off" else [])
+    assert [(h["id"], h["content"], h["scores"]["fts"]) for h in hits] == [
+        ("shared", current["title"], pytest.approx(0.5))]
+    assert [(h["id"], h["scores"]["fts"]) for h in search(0)] == [
+        ("shared", pytest.approx(0.5)), ("peer", pytest.approx(0.3))]
+
+
+@pytest.mark.parametrize("search_sdk", ["embedded", "server"], indirect=True)
+@pytest.mark.parametrize("bm25", ["0", "1"])
+@pytest.mark.parametrize("entity,kind,other", [("source", "T1", "T0"), ("document", "research", "meetingNotes")])
+@pytest.mark.parametrize("same_node", [False, True], ids=["sibling", "stale"])
+def test_shared_url_residency_is_physical(monkeypatch, source_store, bm25, entity, kind, other, same_node):
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", bm25)
+
+    def row(key, value, title):
+        if entity == "document":
+            return dict(source_row(key, "document", title, "shared"), documentKind=value)
+        return source_row(key, value, title, "shared")
+
+    wanted = row("z-wanted", kind, "Ridge ridge maple")
+    prior = row("a-prior", other, "Ridge maple")
+    resident = row("z-wanted", other, "Retyped ridge maple") if same_node else prior
+    store = source_store([prior, wanted], [resident])
+    trace, trunc = [], {}
+    hits = store._tortoise_fts_query(
+        "ridge maple", entity_type=entity, kind=kind, limit=2, _lexical_only=True,
+        leg_trace=trace, _truncation_out=trunc)
+    assert any(e["reason"] == "record_text" for e in trace)
+    expected = [] if same_node else [("shared", wanted["title"], kind, "faulted-in")]
+    assert [(h["id"], h["content"], h["point_kind"], h.get("residency")) for h in hits] == expected
+    assert trunc["truncated"] is False
+
+
+def test_shared_url_visibility_uses_winning_node(cold_sdk, rpc_cursor):
+    _, cursor = rpc_cursor
+    cursor.fetchall.return_value = [
+        ("shared", 0.9, "wanted", "Wanted", "T1", None, None, None),
+        ("shared", 0.8, "other", "Other", "T1", None, None, None),
+    ]
+    cold_sdk._get_proj().g._query(
+        "CREATE (:Source {url:'shared', id:'other', sourceKind:'T1', title:'Resident sibling'})")
+    cold_sdk._mark_cache_skipped_write()
+
+    def visible_to(node):
+        with ep_visibility.ep_visibility_scope({node}):
+            return cold_sdk._tortoise_fts_query(
+                "ridge maple", entity_type="source", kind="T1", limit=2, _lexical_only=True)
+
+    assert [(h["id"], h["content"]) for h in visible_to("wanted")] == [("shared", "Wanted")]
+    assert visible_to("other") == []

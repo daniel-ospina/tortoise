@@ -1445,9 +1445,46 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
         return None
 
 
+def _select_source_hits(candidates, residents, bm25_hits, *, kind_field, kcid_field, matches):
+    """Resolve physical Source or Document hits in SQL rank order before voting by URL."""
+    current = {}
+    for url, node_id, kind, concept, document_kind in residents:
+        same_family = (document_kind is not None) == (kind_field == "documentKind")
+        current[url, node_id] = same_family and matches(kind, concept)
+
+    # A resident supersedes only its own snapshot. A prior-tier nomination
+    # needs a positive resident match, while a cold requested kind stands.
+    winners = {}
+    ranked = []
+    shared = set()
+    seen = set()
+    for url, score, props in candidates:
+        if url in seen:
+            shared.add(url)
+        seen.add(url)
+        if url in winners:
+            continue
+        eligible = current.get((url, props["id"]))
+        if eligible is None:
+            eligible = matches(props.get(kind_field), props.get(kcid_field))
+        if eligible:
+            winners[url] = props
+            ranked.append((url, score))
+
+    # BM25 names URLs, not physical nodes. A score for a shared URL cannot
+    # replace the winning node's score. Resident-only hits still need a
+    # matching kind before they can consume the same lexical window.
+    resident_urls = {url for (url, _), allowed in current.items() if allowed}
+    for url, winner in winners.items():
+        if url in shared or (url, winner["id"]) not in current:
+            resident_urls.discard(url)
+    rescored = [row for row in bm25_hits if row[0] in resident_urls]
+    return ranked, winners, rescored
+
+
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                             out=None, kinds=None, kind_concept_ids=None,
-                            hit_props=None, status_trace=None):
+                            hit_props=None, status_trace=None, source_candidates=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1604,6 +1641,7 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                           timeout_ms=timeout_ms, kinds=kinds,
                           kind_concept_ids=kind_concept_ids,
                           hit_props=hit_props, nominate_resident_tiers=True,
+                          source_candidates=source_candidates,
                           status_trace=status_trace)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
@@ -70611,13 +70649,16 @@ class TortoiseSDK:
         # Request-local to this one searcher. Read only after a successful
         # record result, never when the worker timed out and may still run.
         _text_props: dict[str, dict] = {}
+        _text_sources: list[tuple[str, float, dict]] = []
+        _filtered_sources = entity_type in ("source", "document") and bool(expanded_kinds or _filter_kcids)
         _text_budget_ms = (int(_elevated_timeout_ms) if _elevated_timeout_ms
                            else record_text_leg_budget_ms())
         _pg_text = _record_lexical_searcher(
             self, timeout_ms=_text_budget_ms, projection=proj, out=_text_route,
             kinds=tuple(expanded_kinds or ()),
             kind_concept_ids=tuple(_filter_kcids or ()),
-            hit_props=_text_props, status_trace=_text_status_trace)
+            hit_props=_text_props, status_trace=_text_status_trace,
+            source_candidates=_text_sources if _filtered_sources else None)
         if _asked_legs["fts"]:
             _text_miss_marker = _text_route.get("miss_marker")
         # A record-backed Point search needs the graph fallback's verdict even
@@ -70793,6 +70834,7 @@ class TortoiseSDK:
         # observations used to validate the surviving vector/graph hits.
         named_rows: dict[str, dict | None] = {}
         _hit_props: dict[str, dict] = {}
+        source_candidates = []
         if (entity_type == "point" or _record_entities) and status_trace is not None:
             for entry in status_trace[_chain_start:]:
                 # Consume only a completed record leg. A discarded worker
@@ -70806,6 +70848,8 @@ class TortoiseSDK:
                     _trunc["incomplete"] = True
                 if entry.get("reason") == "record_text":
                     _hit_props = _text_props
+                    if raw_results.get("fts"):
+                        source_candidates = _text_sources
                     named_rows = text_named_rows
                 # Eligibility may have reduced a full record window to
                 # zero before graph fallback. It still limits exactness.
@@ -70865,14 +70909,7 @@ class TortoiseSDK:
                 first_scores.setdefault(key, score)
             raw_results["fts"] = list(first_scores.items())
 
-        # A prior-tier Source is only a nomination until its current kind
-        # is verified. It cannot spend a slot in the requested tier's window.
-        prior_ids = set()
-        filtered_sources = entity_type == "source" and _has_kind_filter and bool(_hit_props)
-        if filtered_sources:
-            prior_ids = {key for key, props in _hit_props.items()
-                         if not _matches_kind_filter(props.get("sourceKind"), props.get(kcid_field))}
-
+        _bm25_hits = []
         if _bm25_lexical and "vector" not in _floored_legs:
             # #8488: re-score the lexical slot in-process. Bounded by
             # DEFAULT_BM25_CORPUS_CAP (see run_bm25_query), and it returns []
@@ -70910,21 +70947,42 @@ class TortoiseSDK:
                 keep_numeric=keep_numeric,
                 meter=False,
             )
-            if _bm25_hits:
-                # BM25 sees resident text only. Preserve the record's
-                # ordering for candidates it could not score, then use the
-                # BM25 ranking for shared and resident-only IDs. A graph
-                # fallback still lets BM25 replace the whole lexical slot.
-                if _hit_props:
-                    rescored = {key for key, _ in _bm25_hits}
-                    record_hits = raw_results.get("fts", ())
-                    unscored = [row for row in record_hits if row[0] not in rescored]
-                    _bm25_hits = unscored + _bm25_hits
-                    # A Source can change tier. Apply its cap after the
-                    # resident check, even when BM25 scores a nomination.
-                    if not filtered_sources:
-                        _bm25_hits = _bm25_hits[:str_limit]
-                raw_results["fts"] = _bm25_hits
+        selected_sources = {}
+        if source_candidates:
+            # Count physical rows for saturation, then verify the entire
+            # bounded union before any URL collapse, score floor or cap.
+            _trunc["incomplete"] |= max(len(source_candidates), len(_bm25_hits)) >= str_limit
+            urls = {url for url, _, _ in source_candidates} | {url for url, _ in _bm25_hits}
+            try:
+                residents = hit_rows(graph.ro_query(
+                    "MATCH (n:Source) WHERE n.url IN $ids "
+                    f"RETURN collect([n.url, n.id, n.{kind_field}, n.{kcid_field}, n.documentKind])",
+                    params={"ids": list(urls)}, timeout=_leg_budget_ms,
+                ).result_set)
+                raw_results["fts"], selected_sources, _bm25_hits = _select_source_hits(
+                    source_candidates, residents, _bm25_hits, kind_field=kind_field,
+                    kcid_field=kcid_field, matches=_matches_kind_filter)
+                _hit_props |= selected_sources
+            except Exception:
+                _logger.warning("Could not verify Source kinds", exc_info=True)
+                if status_trace is not None:
+                    status_trace.append(_trace_entry(
+                        "entity_filters", ran=False, degraded=True, reason="query_failed", count=0))
+                _trunc["incomplete"] = True
+                raw_results["fts"] = []
+                _bm25_hits = []
+
+        if _bm25_hits:
+            # BM25 sees resident text only. Keep the record order for
+            # candidates it could not score, then the resident ranking.
+            if _hit_props:
+                rescored = {key for key, _ in _bm25_hits}
+                record_hits = raw_results.get("fts", ())
+                unscored = [row for row in record_hits if row[0] not in rescored]
+                _bm25_hits = unscored + _bm25_hits
+            raw_results["fts"] = _bm25_hits[:str_limit]
+        elif source_candidates:
+            raw_results["fts"] = raw_results["fts"][:str_limit]
 
         # #8447 (review round 5, P3): the PER-LEG window — how many rows the
         # widest single leg returned — taken HERE, before any additive pass
@@ -71460,31 +71518,6 @@ class TortoiseSDK:
                 params={"ids": ids}, timeout=_leg_budget_ms,
             ).result_set)
 
-        source_overflow = filtered_sources and len(raw_results.get("fts", ())) > str_limit
-        if (prior_ids or source_overflow) and raw_results.get("fts"):
-            # When the merged window overflows, even a requested-tier row
-            # may have changed kind. Verify the full prefix and tail together.
-            check_ids = {key for key, _ in raw_results["fts"] if source_overflow or key in prior_ids}
-            if check_ids:
-                try:
-                    rows = resident_kind_rows(list(check_ids))
-                    current = {row[0] for row in rows
-                               if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)}
-                    # Only a genuine resident miss permits a requested cold
-                    # match. Prior nominations require a matching resident.
-                    current |= _hit_props.keys() - prior_ids - {row[0] for row in rows}
-                except Exception:
-                    _logger.warning("Could not verify Source tiers", exc_info=True)
-                    if status_trace is not None:
-                        status_trace.append(_trace_entry(
-                            "entity_filters", ran=False, degraded=True, reason="query_failed", count=0))
-                    current = set()
-                    _trunc["incomplete"] = True
-                raw_results["fts"] = [(key, score) for key, score in raw_results["fts"]
-                                      if key not in check_ids or key in current]
-                if source_overflow:
-                    raw_results["fts"] = raw_results["fts"][:str_limit]
-
         # #16914: re-apply per-arm floors before RRF so rows introduced by the
         # additive expansion passes are floored too.
         if _min_scores:
@@ -71675,7 +71708,7 @@ class TortoiseSDK:
             elif entity_type in ("source", "document"):
                 _unresolved = [
                     cid for cid in result_ids
-                    if not _is_id_visible(cid, _vis_ids)
+                    if cid not in selected_sources and not _is_id_visible(cid, _vis_ids)
                 ]
                 _src_anchors: dict[str, str] = {}
                 if _unresolved:
@@ -71693,7 +71726,7 @@ class TortoiseSDK:
                 result_ids = [
                     cid for cid in result_ids
                     if _is_id_visible(cid, _vis_ids)
-                    or _is_id_visible(_src_anchors.get(cid), _vis_ids)
+                    or _is_id_visible(selected_sources.get(cid, {}).get("id") or _src_anchors.get(cid), _vis_ids)
                 ]
             elif entity_type == "operator":
                 result_ids = [
@@ -71920,11 +71953,15 @@ class TortoiseSDK:
             # Filter before cutting the page. A resident of a different kind
             # is not a miss and may be newer than its journal snapshot.
             try:
-                rows = resident_kind_rows(result_ids)
+                # The lexical winners were verified per physical ID. A URL-only
+                # lookup for a different leg cannot overrule those decisions.
+                unchecked = [pid for pid in result_ids if pid not in selected_sources]
+                rows = resident_kind_rows(unchecked) if unchecked else []
                 seen = {row[0] for row in rows}
-                kind_ids = {row[0] for row in rows
-                            if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)}
-                missing = [pid for pid in result_ids if pid not in seen]
+                kind_ids = selected_sources.keys() | {
+                    row[0] for row in rows if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)
+                }
+                missing = [pid for pid in unchecked if pid not in seen]
                 load_cold_props(missing)
                 kind_ids |= {
                     pid for pid in missing
@@ -73218,7 +73255,11 @@ class TortoiseSDK:
 
         # 6. Fetch entity content in BATCH (not N+1)
 
-        def keep_resident(key, kind, kcid=None):
+        def keep_resident(key, node_id, kind, kcid=None):
+            # Only the winning node can supply the content for its score.
+            # A resident sibling must not block fault-in of a cold winner.
+            if key in selected_sources:
+                return node_id == selected_sources[key]["id"]
             # A nonmatching sibling still proves residency and blocks stale
             # record fallback, but must never replace a matching sibling.
             return (not _record_entities or not _has_kind_filter
@@ -73581,9 +73622,10 @@ class TortoiseSDK:
                 for row in rows:
                     did = row[0]
                     doc_kcid = row[9] if _doc_kcid_col and len(row) > 9 else None
-                    if not keep_resident(did, row[2], doc_kcid):
+                    doc_id = row[8] if len(row) > 8 else None
+                    if not keep_resident(did, doc_id, row[2], doc_kcid):
                         continue
-                    source_ids[did] = row[8] if len(row) > 8 else None
+                    source_ids[did] = doc_id
                     entity_data[did] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
@@ -73621,9 +73663,10 @@ class TortoiseSDK:
                 for row in rows:
                     sid = row[0]
                     src_kcid = row[4] if _src_kcid_col and len(row) > 4 else None
-                    if not keep_resident(sid, row[2], src_kcid):
+                    src_id = row[3] if len(row) > 3 else None
+                    if not keep_resident(sid, src_id, row[2], src_kcid):
                         continue
-                    source_ids[sid] = row[3] if len(row) > 3 else None
+                    source_ids[sid] = src_id
                     entity_data[sid] = {
                         "content": row[1] or "",
                         "kind": row[2] or "",
