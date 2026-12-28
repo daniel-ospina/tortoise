@@ -532,10 +532,16 @@ def reconcile_point_supersession(
         adj[older].append(newer)
         indeg[newer] += 1
     old_t, new_t = times[old_id], times[new_id]
-    # The explicit old->new direction is a constraint unless both ends carry
-    # evidence dates and the successor's date is earlier (historical insert).
+    # The explicit old->new direction is a constraint only when evidence does
+    # not override it: both ends dated with an earlier successor, or a dated
+    # member of the predecessor's component newer than the arriving successor
+    # (an undated boundary cannot force an older claim above that member).
+    old_comp_dates = [times[pid]["epoch"] for pid in old_comp
+                      if times[pid] is not None]
     evidence_overrides = bool(
-        old_t and new_t and new_t["epoch"] < old_t["epoch"])
+        (old_t and new_t and new_t["epoch"] < old_t["epoch"])
+        or (new_t is not None
+            and any(epoch > new_t["epoch"] for epoch in old_comp_dates)))
     if (not evidence_overrides
             and (new_id, old_id) not in edges
             and (old_id, new_id) not in edges):

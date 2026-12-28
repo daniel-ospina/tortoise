@@ -1595,3 +1595,29 @@ def test_conflicting_recorded_edge_defers_to_evidence_time(sdk):
     assert "no live winner" in reason
     assert _props(sdk, jun)["status"] == "superseded"
     assert _props(sdk, mar)["status"] == "live"
+
+
+def test_dated_successor_does_not_invert_undated_boundary_component(sdk):
+    """An undated boundary with a newer dated member must not be forced above
+    that member by an older dated successor (live winner stays the newest)."""
+    a = sdk._create_point(
+        "statement", "Dated August base", id="pt_aug_base",
+        validFrom="2026-08-01", dedup=False,
+    )["id"]
+    v = sdk._create_point(
+        "statement", "Undated boundary", id="pt_undated_boundary_v",
+        dedup=False,
+    )["id"]
+    b = sdk._create_point(
+        "statement", "Dated February backfill", id="pt_feb_backfill",
+        validFrom="2026-02-01", dedup=False,
+    )["id"]
+    _fold(sdk, (a, v))
+    _fold(sdk, (v, b))
+    assert _props(sdk, v)["status"] == "live"
+    assert _props(sdk, b)["status"] == "superseded"
+    assert _props(sdk, a)["status"] == "superseded"
+    assert _props(sdk, b)["validTo"] == "2026-08-01"
+    assert _corrects_edges(sdk, [a, v, b]) == {(a, b), (v, a)}
+    history = sdk.get_historical_knowledge(b, "2026-09-01")
+    assert history["status"] != "ambiguous"
