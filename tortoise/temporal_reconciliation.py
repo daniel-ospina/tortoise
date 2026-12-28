@@ -305,58 +305,70 @@ class _Plan:
     def commit(self, sdk, proj, direct) -> bool:
         """Gate the whole cache fold on the per-call durable outcomes."""
         from .allowance_gate import (
-            cache_fold_denial,
             cache_fold_denial_scope,
+            has_cache_fold_denial,
             note_cache_fold_skipped,
+            restore_published_cache_fold_denial,
         )
         from .live_write import _rollback_uncommitted_journal_event
 
         writes: list[Any] = []
+        bound_denial = None
         # Hold the write's denial verdict active for every emission inside this
         # commit (the event-store suppression reads has_cache_fold_denial
         # without consuming), so an unscoped published denial is neither lost
         # to an early consume nor skipped.
-        with cache_fold_denial_scope():
-            denied = cache_fold_denial() is not None
-            descriptors = list(self._descriptors(proj, direct)) if self.hops else []
+        try:
+            with cache_fold_denial_scope() as bound_denial:
+                denied = bound_denial is not None
+                descriptors = list(self._descriptors(proj, direct)) if self.hops else []
 
-            def check(result):
-                nonlocal denied
-                if writes and writes[-1] is not None:
-                    denied |= writes[-1].cache_fold is not None
-                if result is False or (result is None and denied):
-                    raise RuntimeError(
-                        "temporal reconciliation journal rejected write")
-
-            try:
-                for hop in self.hops:
-                    check(sdk._emit_event(
-                        "PointSuperseded", **hop, write_sink=writes))
-                for desc in descriptors:
-                    check(sdk._emit_event(
-                        "DirectEdgeRepoint", **desc, write_sink=writes))
-                for pid, patch in self.patches.items():
-                    check(sdk._journal_entity_mutation(
-                        "Point", pid, "revise", state=patch, _write_sink=writes))
-            except Exception as exc:
-                # Only our own uncommitted journal lines can be withdrawn. Never
-                # erase an event projected to the record or queued for projection.
-                log = sdk._get_event_log()
-                for write in reversed(writes):
-                    if (write is None or not write.appended or write.applied
-                            or write.deferred):
-                        continue
-                    if not _rollback_uncommitted_journal_event(
-                            log, write.event["event_id"]):
+                def check(result):
+                    nonlocal denied
+                    if writes and writes[-1] is not None:
+                        denied |= writes[-1].cache_fold is not None
+                    if result is False or (result is None and denied):
                         raise RuntimeError(
-                            "could not roll back incomplete correction journal"
-                        ) from exc
-                raise
-            if denied:
-                # Record the disclosure now: leaving the scope clears the
-                # last-consumed marker but preserves the fold-skip marker.
-                note_cache_fold_skipped()
-            return not denied
+                            "temporal reconciliation journal rejected write")
+
+                try:
+                    for hop in self.hops:
+                        check(sdk._emit_event(
+                            "PointSuperseded", **hop, write_sink=writes))
+                    for desc in descriptors:
+                        check(sdk._emit_event(
+                            "DirectEdgeRepoint", **desc, write_sink=writes))
+                    for pid, patch in self.patches.items():
+                        check(sdk._journal_entity_mutation(
+                            "Point", pid, "revise", state=patch, _write_sink=writes))
+                except Exception as exc:
+                    # The denial must survive an aborted record so the rest of
+                    # this door's records still cannot fold the cache.
+                    if denied:
+                        note_cache_fold_skipped()
+                    # Only our own uncommitted journal lines can be withdrawn.
+                    # Never erase an event projected to the record or queued
+                    # for projection.
+                    log = sdk._get_event_log()
+                    for write in reversed(writes):
+                        if (write is None or not write.appended or write.applied
+                                or write.deferred):
+                            continue
+                        if not _rollback_uncommitted_journal_event(
+                                log, write.event["event_id"]):
+                            raise RuntimeError(
+                                "could not roll back incomplete correction journal"
+                            ) from exc
+                    raise
+                if denied:
+                    # Record the disclosure now: leaving the scope clears the
+                    # last-consumed marker but preserves the fold-skip marker.
+                    note_cache_fold_skipped()
+                return not denied
+        except Exception:
+            if bound_denial is not None and not has_cache_fold_denial():
+                restore_published_cache_fold_denial(bound_denial)
+            raise
 
     def transfer_operators(self, proj):
         proj._repoint_operator_hops(
@@ -461,17 +473,31 @@ def reconcile_point_supersession(
     edges = _intra_corrects_edges(proj, ids)
     if times[new_id] is None:
         return None
-    order = _existing_chain_order(ids, edges)
-    # Stable sort preserves recorded direction at equal instants, including
-    # the explicit direction of a previously unrelated pair.
-    if not edges:
-        order = [old_id, new_id]
-
     def instant(pid):
         ev = times[pid]
         return ev["epoch"] if ev else float("-inf")
 
-    order.sort(key=instant)
+    if any(new_id in edge for edge in edges):
+        # Already part of the recorded lineage: topological order carries it.
+        order = _existing_chain_order(ids, edges)
+        order.sort(key=instant)
+    else:
+        # A previously unrelated arriving claim keeps the chain's recorded
+        # direction, and at an equal instant follows its explicit supersession
+        # direction (old_id before new_id) rather than a lexicographic tie.
+        existing_order = _existing_chain_order(
+            [pid for pid in ids if pid != new_id], edges)
+        new_instant = instant(new_id)
+        insert_at = len(existing_order)
+        for i, pid in enumerate(existing_order):
+            pid_instant = instant(pid)
+            if pid_instant > new_instant:
+                insert_at = i
+                break
+            if pid_instant == new_instant and pid == old_id:
+                insert_at = i + 1
+                break
+        order = [*existing_order[:insert_at], new_id, *existing_order[insert_at:]]
     top = order[-1]
     if _is_terminal(props[top]):
         raise ValueError("no live winner in correction history")

@@ -620,6 +620,40 @@ def test_equal_instant_chain_direction_survives_later_evidence_time(sdk):
     assert _corrects_edges(sdk, [a, b, c]) == {(c, b), (b, a)}
 
 
+def test_equal_instant_explicit_direction_wins_when_old_is_in_chain(sdk):
+    """An equal-instant supersession of a chained live claim follows the
+    record's explicit old→new direction, not the lexicographic id tie-break."""
+    proj = sdk._get_proj()
+    older = sdk._create_point(
+        "statement", "Equal-chain older", id="pt_mmmmmmmm",
+        validFrom="2026-03-01", dedup=False,
+    )["id"]
+    old = sdk._create_point(
+        "statement", "Equal-chain old", id="pt_zzzzzzzz",
+        validFrom="2026-04-01", dedup=False,
+    )["id"]
+    new = sdk._create_point(
+        "statement", "Equal-chain new", id="pt_aaaaaaaa",
+        validFrom="2026-04-01", dedup=False,
+    )["id"]
+    apply_supersessions(
+        proj, sdk, [{"superseded": older, "supersedes_by": old}],
+        session_id="session-eq-chain-1",
+    )
+    applied = apply_supersessions(
+        proj, sdk, [{"superseded": old, "supersedes_by": new}],
+        session_id="session-eq-chain-2",
+    )
+    assert applied == 1
+    assert _props(sdk, new)["status"] == "live"
+    assert _props(sdk, old)["status"] == "superseded"
+    assert _props(sdk, old)["validTo"] == "2026-04-01"
+    assert _props(sdk, older)["status"] == "superseded"
+    assert _corrects_edges(sdk, [older, old, new]) == {
+        (new, old), (old, older),
+    }
+
+
 def test_numeric_when_evidence_instant_bounds_valid_to_directly(sdk):
     """A numeric epoch `when` is a real evidence instant and must not fall
     back to the successor's createdAt as the predecessor's validTo."""
@@ -806,6 +840,44 @@ def test_unscoped_published_cache_denial_blocks_cache_fold(journal):
     denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
     token = allowance_gate._CACHE_FOLD_DENIED.set(denial)
     try:
+        _fold(sdk, (ids["jun"], ids["mar"]))
+        assert allowance_gate.cache_fold_skipped_denial() is denial
+    finally:
+        allowance_gate._CACHE_FOLD_DENIED.reset(token)
+        allowance_gate.clear_cache_fold_skipped()
+    assert _replay_snapshot(sdk, ids) == before
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    assert _corrects_edges(sdk, list(ids.values())) == {
+        (ids["jun"], ids["mar"]), (ids["mar"], ids["jan"]),
+    }
+
+
+def test_unscoped_denial_survives_an_aborted_reconciliation_record(journal, monkeypatch):
+    """An unscoped published denial consumed by a commit that aborts must be
+    restored for the next record in the same door, and disclosed."""
+    from tortoise import allowance_gate
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    sdk, directory = journal
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+    before = _replay_snapshot(sdk, ids)
+    denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
+    token = allowance_gate._CACHE_FOLD_DENIED.set(denial)
+    try:
+        emit = sdk._emit_event
+
+        def rejecting(kind, *args, **kwargs):
+            if kind == "PointSuperseded":
+                return False
+            return emit(kind, *args, **kwargs)
+
+        with monkeypatch.context() as scope:
+            scope.setattr(sdk, "_emit_event", rejecting)
+            assert "journal rejected" in _fold(
+                sdk, (ids["jun"], ids["mar"]), refused=True)
+        assert allowance_gate.has_cache_fold_denial()
+        assert allowance_gate.cache_fold_skipped_denial() is denial
         _fold(sdk, (ids["jun"], ids["mar"]))
         assert allowance_gate.cache_fold_skipped_denial() is denial
     finally:
