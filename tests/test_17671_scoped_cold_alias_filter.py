@@ -10,21 +10,19 @@ from tortoise.entity_visibility import encode_alias_sources
 
 
 @pytest.fixture
-def cold_sdk(monkeypatch, tmp_path):
+def cold_sdk(monkeypatch, sdk_factory):
     from tortoise.embeddings import EmbeddingModel
 
     monkeypatch.setattr(EmbeddingModel, "get", staticmethod(lambda *a, **kw: None))
     monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
     monkeypatch.setenv("TORTOISE_RESIDENCY", "0")
-    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
-    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "cold.db"))
     monkeypatch.setattr(record_lexical, "armed", lambda *a: True)
     monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_TSVECTOR)
     monkeypatch.setattr(record_lexical, "_resolve_scope",
                         lambda _: SimpleNamespace(org_id="org", graph_id="graph"))
     monkeypatch.setattr(record_serve, "open_record", lambda *a, **kw: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(record_projection, "scope_connection", lambda *a: object())
-    instance = sdk.TortoiseSDK(_skip_embed_warmup=True)
+    instance = sdk_factory()
     instance._bind_record_tenant("org", instance._cache_graph_name())
     try:
         instance._get_proj()
@@ -194,6 +192,45 @@ def test_scoped_entity_read_failure_never_uses_record():
     assert hits == [] and trunc["incomplete"]
     assert trace == [{"leg": "entity_eligibility", "ran": False, "degraded": True,
                       "reason": "query_failed", "count": 0}]
+
+
+def test_cold_seed_cannot_restore_hidden_aliases_in_coverage_expansion(monkeypatch, cold_sdk):
+    from tortoise import coverage_loop, search_engine, sparse
+
+    graph = cold_sdk._get_proj().g
+    for pid, content, alias, source in (
+        ("private", "Regional note", "Harbor", "secret"),
+        ("expanded-private", "Regional note", "CRM17495", "secret"),
+        ("prose", "Sprint 2024 planning", "Sprint2024", "secret"),
+        ("shared", "Regional note", "AB11", "public"),
+        ("unrelated", "AB11", "AB18", "secret"),
+    ):
+        graph._query(
+            "CREATE (:Point {id: $id, content: $content, pointKind: 'statement', "
+            "aliases: $aliases, _aliasText: $alias, aliasSources: $sources})",
+            params={"id": pid, "content": content, "aliases": [alias], "alias": alias,
+                    "sources": _aliases(alias, source)["aliasSources"]},
+        )
+    monkeypatch.setattr(record_lexical, "_search_rows", lambda *a: [_point("cold", "Harbor", sessionId="s1")])
+    # Per-alias expansion keeps the long final identifier, while a single
+    # concatenated string would keep AB18 instead.
+    aliases = ("Harbor", *(f"AB-{i}" for i in range(11, 19)), "CRM-17495", "Sprint2024")
+    facet = coverage_loop.LoopFacet("entity", "entity:Harbor", "Harbor", frozenset({"s1", "s2"}), aliases)
+    monkeypatch.setattr(coverage_loop, "facet_census", lambda *a, **kw: [facet])
+    expanded = ["private", "expanded-private", "prose", "shared", "unrelated"]
+    search = search_engine.run_fts_query
+
+    def expand(*args, **kwargs):
+        if kwargs.get("expansion_terms"):
+            terms, _ = sparse.or_query_terms(args[1], expansion_terms=kwargs["expansion_terms"])
+            assert {"harbor", "crm17495", "ab11", "sprint2024"} <= set(terms) and "ab18" not in terms
+            return [(pid, 1.0) for pid in expanded]
+        return search(*args, **kwargs)
+
+    monkeypatch.setattr(search_engine, "run_fts_query", expand)
+    with ep_visibility.ep_visibility_scope({"cold", "public", *expanded}):
+        hits = cold_sdk._tortoise_fts_query("harbor docks", coverage_loop=True, limit=5)
+    assert {hit["id"] for hit in hits} == {"cold", "shared", "unrelated"}
 
 
 def test_cold_lookup_batches_only_visible_ids_with_the_request_scope(monkeypatch, cold_sdk):

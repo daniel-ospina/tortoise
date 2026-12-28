@@ -16882,6 +16882,7 @@ def _scoped_search_rows(graph, statement, ids, timeout_ms):
 def _filter_scoped_entity_search_ids(
     graph, label, ids, query, visible_ids, *, timeout_ms=None,
     load_cold_props=None, trunc=None, status_trace=None,
+    expansion_terms=None, keep_numeric=False,
 ):
     """Drop entity hits whose only match was a hidden-source alias (#17495).
 
@@ -16934,7 +16935,7 @@ def _filter_scoped_entity_search_ids(
                 continue
             by_id[eid] = props
 
-    def _search_terms(text: str) -> set[str] | None:
+    def _search_terms(text: str, *, expansion=None) -> set[str] | None:
         terms = {
             t.casefold()
             for t in _re.findall(r"[^\W_]+", text, flags=_re.UNICODE)
@@ -16946,11 +16947,17 @@ def _filter_scoped_entity_search_ids(
             terms.update(
                 str(t).casefold() for t in (_oq or ()) if t
             )
+            if expansion:
+                # Expansion has its own term budget and identifier rules.
+                # Validate exactly the alternatives the second pass sent.
+                emitted, _ = _or_query_terms(
+                    query, keep_numeric=keep_numeric, expansion_terms=expansion)
+                terms.update(term.casefold() for term in emitted)
         except Exception:
             return None
         return terms
 
-    expanded_query = _search_terms(query_text)
+    expanded_query = _search_terms(query_text, expansion=expansion_terms)
     if expanded_query is None:
         # Tokenization failure must fail closed, not degrade to regex-only
         # comparison (which misses hidden identifier composites) (#17495).
@@ -16993,6 +17000,20 @@ def _filter_scoped_entity_search_ids(
             tokenization_failed = True
             continue
         hidden_tokens = full_tokens - visible_tokens
+        if expanded_query & full_tokens & visible_tokens:
+            # Query tokenization can turn "Sprint 2024" into "sprint2024".
+            # Visible prose cannot vouch for a private indexed identifier.
+            try:
+                from .sparse import tokenize_sparse_query
+
+                indexed_aliases = tokenize_sparse_query(
+                    full_alias_text, keep_numeric=True, space_separated_identifiers=False)
+                indexed_visible = tokenize_sparse_query(
+                    visible_text, keep_numeric=True, space_separated_identifiers=False)
+                hidden_tokens.update(set(indexed_aliases) - set(indexed_visible))
+            except Exception:
+                tokenization_failed = True
+                continue
         if any(t in hidden_tokens for t in expanded_query):
             continue
         out.append(eid)
@@ -70948,6 +70969,36 @@ class TortoiseSDK:
             resolve_visible_ids as _resolve_visible_ids,
         )
         _vis_ids = _resolve_visible_ids()
+
+        def scoped_point_ids(ids, *, expansion_terms=None):
+            ids = [pid for pid in ids if _is_id_visible(pid, _vis_ids)]
+            if not ids:
+                return []
+            try:
+                rows = _scoped_search_rows(
+                    graph,
+                    "MATCH (n:Point) "
+                    "WHERE n.id IN $ids "
+                    "  AND (n.is_operator = true OR n.op_type IS NOT NULL) "
+                    "RETURN n.id",
+                    ids, _leg_budget_ms,
+                )
+                operators = [str(r[0]) for r in (rows or ()) if r and r[0]]
+                if operators:
+                    hidden, _ = _operator_visible_endpoints(graph, operators, _vis_ids)
+                    ids = [pid for pid in ids if pid not in hidden]
+            except Exception:
+                _eligibility_failed("Point", _trunc, status_trace)
+                return []
+            if not ids or not query:
+                return ids
+            return _filter_scoped_entity_search_ids(
+                graph, "Point", ids, query, _vis_ids,
+                timeout_ms=_leg_budget_ms, trunc=_trunc, status_trace=status_trace,
+                load_cold_props=load_cold_props if _record_points else None,
+                expansion_terms=expansion_terms, keep_numeric=keep_numeric,
+            )
+
         result_ids = list(fused.keys())
         if _vis_ids is not None and result_ids:
             if entity_type == "event":
@@ -71014,46 +71065,18 @@ class TortoiseSDK:
                     except Exception:
                         result_ids = []
             elif entity_type == "point":
-                result_ids = [
-                    cid for cid in result_ids
-                    if _is_id_visible(cid, _vis_ids)
-                ]
-                if result_ids:
-                    try:
-                        _op_rows = _scoped_search_rows(
-                            graph,
-                            "MATCH (n:Point) "
-                            "WHERE n.id IN $ids "
-                            "  AND (n.is_operator = true OR n.op_type IS NOT NULL) "
-                            "RETURN n.id",
-                            result_ids, _leg_budget_ms,
-                        )
-                        _cand_ops = [
-                            str(r[0]) for r in (_op_rows or ()) if r and r[0]
-                        ]
-                        if _cand_ops:
-                            _ops_hidden, _ = _operator_visible_endpoints(
-                                graph, _cand_ops, _vis_ids,
-                            )
-                            if _ops_hidden:
-                                result_ids = [
-                                    cid for cid in result_ids
-                                    if cid not in _ops_hidden
-                                ]
-                    except Exception:
-                        _eligibility_failed("Point", _trunc, status_trace)
-                        result_ids = []
+                result_ids = scoped_point_ids(result_ids)
+            elif named_entity and query:
+                result_ids = _filter_scoped_entity_search_ids(
+                    graph, graph_label, result_ids, query, _vis_ids,
+                    timeout_ms=_leg_budget_ms, trunc=_trunc, status_trace=status_trace,
+                    load_cold_props=load_cold_props,
+                )
             else:
                 result_ids = [
                     cid for cid in result_ids
                     if _is_id_visible(cid, _vis_ids)
                 ]
-            if result_ids and query and (entity_type == "point" or named_entity):
-                result_ids = _filter_scoped_entity_search_ids(
-                    graph, graph_label, result_ids, query, _vis_ids,
-                    timeout_ms=_leg_budget_ms, trunc=_trunc, status_trace=status_trace,
-                    load_cold_props=load_cold_props if _record_points or named_entity else None,
-                )
             fused = {pid: fused[pid] for pid in result_ids if pid in fused}
 
         # 4b. Recency re-rank (#1544 R5): optional date weight on the fused
@@ -72425,10 +72448,12 @@ class TortoiseSDK:
                                 leg_trace=_cl_exp_trace,
                                 timeout_ms=_leg_budget_ms,
                             )
-                            _exp_ids = [
-                                pid for pid in (_exp.get("expanded_ids") or [])
-                                if _vis_ids is None or _is_id_visible(pid, _vis_ids)
-                            ]
+                            _exp_ids = _exp.get("expanded_ids") or []
+                            if _vis_ids is not None and _exp_ids:
+                                # A second search can reintroduce a rejected
+                                # alias, including one matching an added term.
+                                _exp_ids = scoped_point_ids(
+                                    _exp_ids, expansion_terms=_exp["expansion_terms"])
                             _pool_set = {h["id"] for h in _pool_hits}
                             _new_ids = [pid for pid in _exp_ids if pid not in _pool_set]
                             _added_hits: list[dict] = []
