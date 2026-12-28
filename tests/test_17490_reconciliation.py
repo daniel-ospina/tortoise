@@ -806,6 +806,42 @@ def test_delimiter_flanking_preserves_span_and_suffix(text, expected):
     assert mc._peel_wrapped_head(text) == expected
 
 
+_EXTENDED_LABELS = (
+    "Draft for review -", "Note - **Draft**:", "Draft for internal review and approval —",
+    "Project status, **Draft**:", "Idea for review -", "Note - **Idea**:",
+    "Idea for internal review and approval —", "Project status, **Idea**:",
+    "**Note** - **Idea**:", "Q4 working committee status summary for internal review **Idea**:",
+)
+
+
+@pytest.mark.parametrize("prefix", _EXTENDED_LABELS)
+def test_r17_label_scanner_rejects_unbounded_headers(prefix):
+    assert mc._declarative_body(f"{prefix} Kestrel is active.") == ""
+
+
+@pytest.mark.parametrize(("claim", "body"), [
+    ("Kestrel provided 10 seats — verified.", "Kestrel provided 10 seats — verified."),
+    ("Kestrel-v2 is active.", "Kestrel-v2 is active."),
+    ("Project status, **Note**: Kestrel is active.", "Kestrel is active."),
+    ("**Note** - Kestrel is active.", "Kestrel is active."),
+    ("**Note - status** Kestrel is active.", "Kestrel is active."),
+    ("**Kestrel**-v2 is active.", "Kestrel-v2 is active."),
+    ("Project status note - Kestrel is active.", "Kestrel is active."),
+    ("Kestrel retained ten invoices — verified.", "Kestrel retained ten invoices — verified."),
+    ("Kestrel is active - verified.", "Kestrel is active - verified."),
+    ("Kestrel grew 20% — verified.", "Kestrel grew 20% — verified."),
+    ("Kestrel launched. — verified.", "Kestrel launched. — verified."),
+    ("Editor's Q4/March & April; v2. **Note**: Kestrel is active.", "Kestrel is active."),
+])
+def test_r17_benign_framing_preserves_claim(claim, body):
+    assert mc._declarative_body(claim) == body
+
+
+def test_dash_separator_is_not_subject_emphasis():
+    claim = "**Kestrel** - timeout is 10 seconds."
+    assert mc._unwrap_leading_emphasis(claim) == claim
+
+
 _FLANKING_DRAFT_FRAMES = (
     "* **Draft**:", "* *Draft*:", "*Note: **Draft***", "“Note “Draft””", "- *Note: **Draft***",
     "[ Draft ]:", "( Draft )", "Draft for review —", "**Note** Draft for review —",
@@ -824,6 +860,8 @@ _NESTED_DRAFT_FRAMES = (
 
 
 @pytest.mark.parametrize("frame", [
+    *(pytest.param(prefix, id=f"r17-{prefix}") for prefix in _EXTENDED_LABELS),
+    pytest.param(None, id="r17-trailing-draft"),
     *(pytest.param(prefix, id=f"flanking-{prefix}") for prefix in _FLANKING_DRAFT_FRAMES),
     *(pytest.param(prefix, id=f"nested-{prefix}") for prefix in _NESTED_DRAFT_FRAMES),
     "“Draft”:", "[Note]: **Draft**", "“Note:” Draft:", "**Draft** —",
@@ -834,7 +872,8 @@ _NESTED_DRAFT_FRAMES = (
 ])
 @pytest.mark.parametrize("duplicate", [False, True])
 def test_markdown_framing_cannot_hide_draft(graph, frame, duplicate):
-    left = f"{frame} Fund A takes 60% of the 2027 budget."
+    claim = "Fund A takes 60% of the 2027 budget"
+    left = f"{frame} {claim}." if frame else f"{claim} (Draft)."
     right = left if duplicate else "Fund B takes 70% of the 2027 budget."
     ids = [_add_point(graph, left, SRC_A), _add_point(graph, right, SRC_B)]
     result = run_retrospective_reconciliation(graph)
@@ -992,16 +1031,21 @@ def test_same_source_distractors_do_not_spend_the_pair_budget(graph):
     assert _nand_pairs(graph, [first, last]) == {frozenset((first, last))}
 
 
-@pytest.mark.parametrize("failure", ["raise", "silent", "after_attach"])
+@pytest.mark.parametrize("failure", ["raise", "silent", "after_attach", "unavailable_reread"])
 def test_evidence_must_be_verified_and_retryable(graph, monkeypatch, failure):
     ids = [_add_point(graph, LIMIT, s) for s in (SRC_A, SRC_B)]
     original = graph._fold_source_evidence
 
+    def unavailable(*args):
+        raise RuntimeError("cannot recheck incoming evidence")
+
     def fail(*args, **kwargs):
         if failure == "silent":
             return {}
-        if failure == "after_attach":
+        if failure in {"after_attach", "unavailable_reread"}:
             original(*args, **kwargs)
+        if failure == "unavailable_reread":
+            patch.setattr(mc, "_fold_provenance", unavailable)
         raise RuntimeError("attachment failed")
 
     with monkeypatch.context() as patch:
@@ -1009,12 +1053,130 @@ def test_evidence_must_be_verified_and_retryable(graph, monkeypatch, failure):
         first = run_retrospective_reconciliation(graph)
     assert (first["folds"][0]["written"], first["duplicates_folded"],
             [graph._get_point(i).get("dedup_reviewed") for i in ids]) == (False, 0, [None, None])
+    assert mc._read_pair_progress(graph._get_proj())["fold"]["folded"] == first["folds"][0]["folded_id"]
     second = run_retrospective_reconciliation(graph)
     assert len(second["folds"]) == 1
     fold = second["folds"][0]
     assert (second["duplicates_folded"], fold["written"],
             set(mc._point_source_urls(graph._get_proj(), fold["survivor_id"])),
             graph._get_point(fold["folded_id"])["dedup_reviewed"]) == (1, True, {SRC_A, SRC_B}, "merge")
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("change", ["gamma", "gamma_full", "version", "no_url", "survivor_gamma"])
+def test_r17_fold_rechecks_pinned_evidence(graph, monkeypatch, when, change):
+    proj = graph._get_proj()
+    gamma = "https://docs.test/gamma"
+    graph.register_source(gamma, "document")
+    run_retrospective_reconciliation(graph)
+    sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+    fid = _add_point(graph, LIMIT, SRC_B)
+    attach = graph._fold_source_evidence
+    save = mc._save_pair_progress
+    writes = []
+    changes = []
+
+    def race():
+        changes.append(change)
+        if change == "version":
+            mc._graph_query(proj.g, "MATCH (p:Point {id:$id})-[r:extractedFrom]->(:Source) "
+                            "SET r.sourceVersion='new-read'", {"id": fid})
+        elif change == "no_url":
+            mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) "
+                            "CREATE (p)-[:extractedFrom]->(:Source {id:'missing-url'})", {"id": fid})
+        elif change == "survivor_gamma":
+            attach(sid, mc._point_source_urls(proj, sid), [gamma])
+        else:
+            attach(fid, [SRC_B], [gamma])
+
+    def checkpoint(projection, progress):
+        save(projection, progress)
+        if when == "before" and progress.get("fold") and not changes:
+            race()
+
+    def transfer(*args, **kwargs):
+        writes.append(args[0])
+        result = attach(*args, **kwargs)
+        if when == "after":
+            race()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mc, "_save_pair_progress", checkpoint)
+        patch.setattr(graph, "_fold_source_evidence", transfer)
+        first = run_retrospective_reconciliation(graph)
+    assert changes == [change]
+    assert writes == ([] if when == "before" else [sid])
+    assert (first["duplicates_folded"], first["assessments"][0]["action"],
+            graph._get_point(fid).get("dedup_reviewed")) == (0, "fold_failed", None)
+    if change == "survivor_gamma":
+        assert gamma in mc._point_source_urls(proj, sid)
+        return
+    progress = mc._read_pair_progress(proj)
+    assert progress["fold"] == {} and progress["deferred"] == [sorted((sid, fid))]
+    if change == "no_url":
+        assert not mc._fold_provenance(proj, fid)[2]
+        return
+    if change == "version":
+        assert mc._fold_provenance(proj, fid)[1] == {SRC_B: "new-read"}
+        if when == "after":
+            assert mc._fold_provenance(proj, sid)[1][SRC_B] is None
+        return
+    assert set(mc._point_source_urls(proj, fid)) == {SRC_B, gamma}
+    retry = run_retrospective_reconciliation(graph, force_full=change == "gamma_full")
+    assert retry["mode"] == ("full" if change == "gamma_full" else "incremental")
+    assert retry["duplicates_folded"] == 1
+    # Before attachment only fid has two Sources. After attachment both
+    # have two, so sid's higher confidence breaks the tie.
+    survivor, folded = (fid, sid) if when == "before" else (sid, fid)
+    stored = graph._get_point(folded)
+    assert (stored["dedup_reviewed"], stored["dedup_target_id"]) == ("merge", survivor)
+    assert graph._get_point(survivor).get("dedup_reviewed") is None
+    assert set(mc._point_source_urls(proj, survivor)) == {SRC_A, SRC_B, gamma}
+
+
+@pytest.mark.parametrize("phase", ["before", "after"])
+@pytest.mark.parametrize("change", ["identity", "version", "incomplete"])
+def test_survivor_snapshot_must_match_at_both_boundaries(graph, monkeypatch, phase, change):
+    # Hold the URLs fixed so the ID and read-version checks stand alone.
+    proj = graph._get_proj()
+    sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+    fid = _add_point(graph, LIMIT, SRC_B)
+    read = mc._fold_provenance
+    save = mc._save_pair_progress
+    attach = graph._fold_source_evidence
+    attached = []
+    journaled = []
+
+    def checkpoint(projection, progress):
+        save(projection, progress)
+        journaled.append(progress.get("fold"))
+
+    def transfer(*args, **kwargs):
+        attached.append(args[0])
+        return attach(*args, **kwargs)
+
+    def concurrent_read(projection, pid):
+        edges, versions, complete = read(projection, pid)
+        if pid == sid and journaled and bool(attached) == (phase == "after"):
+            if change == "identity":
+                edges["replacement"] = edges.pop(next(iter(edges)))
+            elif change == "version":
+                versions[SRC_A] = "new-read"
+            elif phase == "before":
+                return {}, {}, False
+            else:
+                complete = False
+        return edges, versions, complete
+
+    monkeypatch.setattr(mc, "_save_pair_progress", checkpoint)
+    monkeypatch.setattr(mc, "_fold_provenance", concurrent_read)
+    monkeypatch.setattr(graph, "_fold_source_evidence", transfer)
+    result = run_retrospective_reconciliation(graph)
+    assert attached == ([] if phase == "before" else [sid])
+    assert result["assessments"][0]["action"] == "fold_failed"
+    assert graph._get_point(fid).get("dedup_reviewed") is None
+    assert mc._read_pair_progress(proj)["fold"]["folded"] == fid
 
 
 def test_confirmation_rechecks_claim_kind():
@@ -1024,20 +1186,35 @@ def test_confirmation_rechecks_claim_kind():
     assert verdict == {"verdict": "abstain", "confirmed": False}
 
 
-@pytest.mark.parametrize("change", [
-    "point_kind", "context", "anchors", "content", "reviewed", "dependent", "missing",
-    "removed_source", "unrelated_source", "changed_incoming", "legacy",
-])
-def test_fold_journal_revalidates_even_matching_metadata(change):
-    # Model a partial transfer. Even a matching digest cannot independently
-    # authorize a replay if the journal describes an ineligible pair.
+@pytest.fixture
+def valid_fold_journal(monkeypatch):
+    # Model a partial transfer with one fully attached incoming Source.
     pair = ("s", "f")
     points = {pid: dict(content=LIMIT, point_kind="statement", context=(), reviewed=None) for pid in pair}
     anchors = {pid: ["kestrel"] for pid in pair}
     sources = {"s": {"a", "b"}, "f": {"b"}}
+    meta = {"a": {"url": SRC_A}, "b": {"url": SRC_B}}
     entry = {"survivor": "s", "folded": "f", "to": ["a"], "from": ["b"],
-             "metadata": mc._fold_metadata(pair, points, anchors)}
-    assert mc._pending_fold_eligible(entry, points, anchors, sources)
+             "metadata": mc._fold_metadata(pair, points, anchors), "reads": {SRC_A: None, SRC_B: None}}
+
+    def provenance(proj, pid):
+        edges = {i: meta[i]["url"] for i in sources[pid]}
+        return edges, dict.fromkeys(edges.values()), True
+
+    monkeypatch.setattr(mc, "_fold_provenance", provenance)
+    assert mc._pending_fold_eligible(None, entry, points, anchors, sources, meta)
+    return entry, points, anchors, sources, meta
+
+
+@pytest.mark.parametrize("change", [
+    "point_kind", "context", "anchors", "content", "reviewed", "dependent", "missing",
+    "removed_source", "unrelated_source", "changed_incoming", "legacy",
+])
+def test_fold_journal_revalidates_even_matching_metadata(change, valid_fold_journal):
+    # Model a partial transfer. Even a matching digest cannot independently
+    # authorize a replay if the journal describes an ineligible pair.
+    pair = ("s", "f")
+    entry, points, anchors, sources, meta = valid_fold_journal
     if change == "point_kind":
         points["f"]["point_kind"] = "decision"
     elif change == "context":
@@ -1062,26 +1239,49 @@ def test_fold_journal_revalidates_even_matching_metadata(change):
         del entry["metadata"]
     if change not in {"legacy", "missing"}:
         entry["metadata"] = mc._fold_metadata(pair, points, anchors)
-    assert not mc._pending_fold_eligible(entry, points, anchors, sources)
+    assert not mc._pending_fold_eligible(None, entry, points, anchors, sources, meta)
+
+
+@pytest.mark.parametrize("change", ["non_mapping", "empty_url", "extra_read", "s", "f"])
+def test_pending_fold_requires_authoritative_read_set(change, valid_fold_journal, monkeypatch):
+    entry, points, anchors, sources, meta = valid_fold_journal
+    if change == "non_mapping":
+        entry["reads"] = [SRC_A, SRC_B]
+    elif change == "empty_url":
+        meta["b"]["url"] = ""
+        entry["reads"] = {SRC_A: None, "": None}
+    elif change == "extra_read":
+        entry["reads"]["unused"] = None
+    else:
+        read = mc._fold_provenance
+
+        def missing_edge(proj, pid):
+            edges, versions, complete = read(proj, pid)
+            if pid == change:
+                del edges["b"]
+                del versions[SRC_B]
+            return edges, versions, complete
+
+        monkeypatch.setattr(mc, "_fold_provenance", missing_edge)
+    assert not mc._pending_fold_eligible(None, entry, points, anchors, sources, meta)
 
 
 @pytest.mark.parametrize("change", ["point_kind", "context", "anchors", "content"])
-def test_fold_journal_binds_both_endpoints_to_original_metadata(change):
+def test_fold_journal_binds_both_endpoints_to_original_metadata(change, valid_fold_journal):
     pair = ("s", "f")
-    points = {pid: dict(content=LIMIT, point_kind="statement", context=(), reviewed=None) for pid in pair}
-    anchors = {pid: ["kestrel"] for pid in pair}
-    sources = {"s": {"a", "b"}, "f": {"b"}}
-    entry = {"survivor": "s", "folded": "f", "to": ["a"], "from": ["b"],
-             "metadata": mc._fold_metadata(pair, points, anchors)}
+    entry, points, anchors, sources, meta = valid_fold_journal
     for pid in pair:
         if change == "anchors":
             anchors[pid] = ["heron"]
         else:
             points[pid][change] = {"point_kind": "decision", "context": ("other",), "content": OTHER}[change]
-    assert not mc._pending_fold_eligible(entry, points, anchors, sources)
+    assert not mc._pending_fold_eligible(None, entry, points, anchors, sources, meta)
 
 
 @pytest.mark.parametrize("change", ["pointKind='decision'", "scope='other'", "anchor",
+                                     pytest.param("incoming_version", id="r17-incoming-version"),
+                                     pytest.param("survivor_version", id="r17-survivor-version"),
+                                     pytest.param("incoming_url", id="r17-incoming-url"),
                                      "content='Draft: Kestrel reports.'", "dedup_reviewed='reject'"])
 def test_interrupted_fold_discards_stale_eligibility(graph, monkeypatch, change):
     proj = graph._get_proj()
@@ -1100,15 +1300,21 @@ def test_interrupted_fold_discards_stale_eligibility(graph, monkeypatch, change)
     assert mc._read_pair_progress(proj)["fold"]["folded"] == fid
     before = mc._point_source_urls(proj, sid)
     assert len(before) == 1
-    if change == "anchor":
+    if change.endswith("_version"):
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id})-[r:extractedFrom]->(:Source) "
+                        "SET r.sourceVersion='new-read'", {"id": sid if change == "survivor_version" else fid})
+    elif change == "anchor":
         entity = graph.create_entity("object", "Kestrel", objectKind="note")["node"]["id"]
         graph.link_entities("aboutObject", fid, entity)
-    else:
+    elif change != "incoming_url":
         mc._graph_query(proj.g, f"MATCH (p:Point {{id:$id}}) SET p.{change}", {"id": fid})
     # Only u is dirty in this pass. A stale retry would displace (u, v)
     # and leave a non-empty journal while (u, w) keeps the scan open.
     _posting_points(graph, ["u"], "Pine timeout is 10 seconds.", SRC_A, "2090-01-01", in_scope="u")
     _posting_points(graph, ["v", "w"], "Pine timeout is 20 seconds.", SRC_B, "2091-01-01")
+    if change == "incoming_url":
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id})-[:extractedFrom]->(s:Source) "
+                        "SET s.url='https://docs.test/changed'", {"id": fid})
     budget = ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=1)
     retry = run_retrospective_reconciliation(graph, budget=budget, since="2089-01-01")
     assert [(a["claim_a_id"], a["claim_b_id"]) for a in retry["assessments"]] == [("u", "v")]

@@ -1618,13 +1618,13 @@ _NONASSERTION_MARKERS = _OPTION_MARKERS | frozenset({
     "can", "should", "would", "ought", "must", "shall", "if", "unless", "whether", "suppose", "supposing",
     "assuming", "hypothetically", "hypothetical", "potentially", "potential", "tentatively",
     "tentative", "presumably", "allegedly", "reportedly", "supposedly", "alternative",
-    "alternatives", "proposal", "proposed", "candidate",
+    "alternatives", "proposal", "proposed", "candidate", "draft",
 })
 _FRAME_QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
-_FRAME_SEPARATORS = ":：—–"
+_FRAME_SEPARATOR = re.compile(r"[:：—–]|(?<=\s)-(?=\s)")
 _FRAME_MARKER = re.compile(r"""^(?:[-+•>–—#]+|[*_`~"'(\[]|(?:[0-9]+|[a-z])[.)](?=\s))""", re.I)
-_FRAME_LABEL = re.compile(r"^[a-z][a-z0-9 _-]{0,30}\s*[:：—–]", re.I)
-_FRAME_LEAD = re.compile(r"""^[a-z][\w-]* (?:[a-z0-9][\w-]* ){0,5}(?=[*_`~"'(\[])""", re.I)
+_FRAME_LABEL = re.compile(rf"^[a-z][a-z0-9 _.,'&/;%-]*?(?:{_FRAME_SEPARATOR.pattern})", re.I)
+_FRAME_LEAD = re.compile(r"""^[a-z][\w.,'&/;-]* (?:[a-z0-9&][\w.,'&/;-]* )*(?=[*_`~"'(\[])""", re.I)
 _DELIMITER = re.compile(r"""\*+|_+|`+|~+|[\[\]()"']""")
 _CLOSE = {"[": "]", "(": ")", '"': '"', "'": "'"}
 _EMPHASIS = frozenset("*_`")
@@ -1683,7 +1683,7 @@ def _unwrap_leading_emphasis(text: str) -> str:
     if not wrapped:
         return text
     span, rest = wrapped
-    if rest and (not rest[0].isspace() or rest.lstrip()[:1] in _FRAME_SEPARATORS):
+    if rest and (not rest[0].isspace() or _FRAME_SEPARATOR.match(rest, len(rest) - len(rest.lstrip()))):
         return text
     return _unwrap_nested(span, emphasis_only=True) + rest
 
@@ -1698,17 +1698,22 @@ def _declarative_body(text: str) -> str:
             label = _unwrap_nested(span.strip())
             if not _NONASSERTION_LABELS.isdisjoint(_TOKEN_RE.findall(label.lower())):
                 return ""
-            rest = rest.lstrip()
-            if rest and rest[0] in _FRAME_SEPARATORS:
+            separator = _FRAME_SEPARATOR.match(rest, len(rest) - len(rest.lstrip()))
+            if separator:
                 kept.clear()
-                rest = rest[1:].lstrip()
-            elif any(c in label for c in _FRAME_SEPARATORS) or (text[0] in "[(" and not kept):
+                rest = rest[separator.end():]
+            elif rest.startswith("-") and rest[1:2].isalnum():
+                # Emphasis can end inside a hyphenated name. Rejoin it
+                # before the marker scanner can mistake the suffix for a list.
+                text = label + rest
+                continue
+            elif _FRAME_SEPARATOR.search(label) or (text[0] in "[(" and not kept):
                 kept.clear()
             else:
                 # A benign wrapper might be part of the subject. Keep it
                 # provisionally, even when another wrapper follows.
                 kept.append(label)
-            text = rest
+            text = rest.lstrip()
             continue
         bare = _FRAME_LABEL.match(text)
         words = bare or _FRAME_LEAD.match(text)
@@ -1716,10 +1721,11 @@ def _declarative_body(text: str) -> str:
             tokens = _TOKEN_RE.findall(words[0].lower())
             if not _NONASSERTION_LABELS.isdisjoint(tokens):
                 return ""
-            # A dash may introduce a comment on a complete clause. Keep
-            # its predicate for the subsequent assertion checks.
-            clause = bare and bare[0][-1] in "—–" and not _NONASSERTION_OPENERS.isdisjoint(tokens)
-            if bare and not clause:
+            # A dash can introduce a comment on a complete claim. Only
+            # discard short, unambiguous headers after checking all labels.
+            header = (len(tokens) <= 3 and _NONASSERTION_OPENERS.isdisjoint(tokens)
+                      and "." not in words[0] and "%" not in words[0])
+            if bare and (bare[0][-1] in ":：" or header):
                 kept.clear()
             else:
                 kept.append(words[0].rstrip())
@@ -2622,6 +2628,10 @@ def _fold_provenance(
     if not rows:
         return {}, {}, False
     edges = {str(row[0]): str(row[1]) for row in rows if row[0] and row[1]}
+    if len(edges) != len(rows):
+        # A partial map would hide a malformed or duplicate edge from
+        # equality checks. No subset of this read is safe to transfer.
+        return {}, {}, False
     versions = {str(row[1]): str(row[2]) if row[2] else None for row in rows if row[1]}
     refs = {resolve_source_key(proj.g, url) for url in _point_source_refs(rows[0][3])}
     transit = {resolve_source_key(proj.g, url): version for url, version in rows[0][4] or ()}
@@ -2633,21 +2643,26 @@ def _fold_provenance(
 def _apply_reconciliation_fold(
     sdk: Any, survivor: dict[str, Any], folded: dict[str, Any],
     anchors: Mapping[str, Sequence[str]], required: dict[str, str],
-    reads: dict[str, str | None],
+    reads: dict[str, str | None], incoming_edges: dict[str, str],
+    incoming_versions: dict[str, str | None],
 ) -> list[str]:
     """Transfer and read back every source before recording a non-destructive fold."""
     proj = sdk._get_proj()
     sid, fid = survivor["id"], folded["id"]
     edges, versions, complete = _fold_provenance(proj, sid)
-    if not versions.items() <= reads.items():
-        raise RuntimeError("survivor read versions changed")
+    if not edges or not edges.items() <= required.items() or not versions.items() <= reads.items():
+        raise RuntimeError("survivor evidence changed")
+    if _fold_provenance(proj, fid)[:2] != (incoming_edges, incoming_versions):
+        raise RuntimeError("incoming evidence changed before attachment")
     present = sorted(set(edges.values()))
     missing = sorted(set(required.values()).difference(present))
     if missing or not complete:
         sdk._fold_source_evidence(sid, present, missing, restate_versions=reads)
     attached, actual, complete = _fold_provenance(proj, sid)
-    if not complete or not required.items() <= attached.items() or not reads.items() <= actual.items():
+    if not complete or attached != required or actual != reads:
         raise RuntimeError("source attachment incomplete")
+    if _fold_provenance(proj, fid)[:2] != (incoming_edges, incoming_versions):
+        raise RuntimeError("incoming evidence changed during attachment")
     if not _pair_current(proj, survivor, folded, anchors):
         raise RuntimeError("fold endpoints changed during attachment")
     # Use the journaled update door. Forced merge aliases are user decisions.
@@ -2667,8 +2682,9 @@ def _fold_metadata(
 
 
 def _pending_fold_eligible(
-    pending: Mapping[str, Any], points: Mapping[str, Mapping[str, Any]],
+    proj: Any, pending: Mapping[str, Any], points: Mapping[str, Mapping[str, Any]],
     anchors: Mapping[str, Sequence[str]], sources: Mapping[str, set[str]],
+    source_meta: Mapping[str, Mapping[str, Any]],
 ) -> bool:
     """Restore original witnesses only for the exact transfer that was interrupted."""
     from .dedup_service import independent_sources
@@ -2678,7 +2694,7 @@ def _pending_fold_eligible(
         return False
     survivor, folded = points[sid], points[fid]
     prior, incoming = set(pending.get("to", ())), set(pending.get("from", ()))
-    return (
+    if not (
         survivor["point_kind"] == folded["point_kind"]
         and survivor["context"] == folded["context"]
         and anchors[sid] == anchors[fid]
@@ -2687,7 +2703,17 @@ def _pending_fold_eligible(
         and sources[fid] == incoming
         and prior <= sources[sid] <= prior | incoming
         and pending.get("metadata") == _fold_metadata((sid, fid), points, anchors)
-    )
+    ):
+        return False
+    reads = pending.get("reads")
+    urls = {source_meta.get(i, {}).get("url") for i in sources[sid] | sources[fid]}
+    if not isinstance(reads, Mapping) or not all(urls) or set(reads) != urls:
+        return False
+    for pid in (sid, fid):
+        edges, versions, _ = _fold_provenance(proj, pid)
+        if set(edges) != sources[pid] or not versions.items() <= reads.items():
+            return False
+    return True
 
 
 def run_retrospective_reconciliation(
@@ -2797,7 +2823,7 @@ def run_retrospective_reconciliation(
     }
     resolved_pairs |= examined
     pending = previous.get("fold") or {}
-    if pending and not _pending_fold_eligible(pending, point_by_id, anchors_by_point, sources):
+    if pending and not _pending_fold_eligible(proj, pending, point_by_id, anchors_by_point, sources, source_meta):
         pending = {}
 
     pairs, truncated, retrieval = _generate_reconciliation_pairs(
@@ -2959,6 +2985,7 @@ def run_retrospective_reconciliation(
             if dry_run:
                 fold["planned"] = True
                 continue
+            pinned = None
             try:
                 if not all(required.values()):
                     raise ValueError("source URL unavailable")
@@ -2983,13 +3010,24 @@ def run_retrospective_reconciliation(
                 pending = {"survivor": sid, "folded": fid, "from": sorted(sources[fid]),
                            "to": sorted(prior_sources), "reads": reads,
                            "metadata": _fold_metadata((sid, fid), point_by_id, anchors_by_point)}
+                pinned = (incoming_edges, incoming)
                 save_progress()
                 fold["sources_attached"] = _apply_reconciliation_fold(
-                    sdk, survivor, folded, anchors_by_point, required, reads,
+                    sdk, survivor, folded, anchors_by_point, required, reads, incoming_edges, incoming,
                 )
             except Exception as exc:
                 fold["source_fold_error"] = type(exc).__name__
                 assessment["action"] = "fold_failed"
+                if pinned is not None:
+                    # Replan a changed transfer from live evidence. A transient
+                    # failure (including a failed reread) needs the original journal.
+                    try:
+                        changed = _fold_provenance(proj, fid)[:2] != pinned
+                    except Exception:
+                        changed = False
+                    if changed:
+                        pending = {}
+                        retrieval.deferred.add((ida, idb))
                 # The fold journal holds a single transfer. Retry the
                 # untouched tail as well as the interrupted pair.
                 for unhandled in confirmed_pairs[position:]:

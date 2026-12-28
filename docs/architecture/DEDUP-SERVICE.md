@@ -299,11 +299,13 @@ adjacent whitespace to distinguish a bullet in `* **Draft**:` from nested
 emphasis in `*Note: **Draft***`. Quotes, brackets and parentheses can also
 nest. A benign first label does not end the scan. For example,
 `**“Draft”**:`, `**Note** **Draft**:` and `**Note** [Draft]:` all cause
-abstention. A colon or an en or em dash can end a multiword label such as
-`Draft for review —`. The scanner also looks past up to six leading words
-before a wrapped label, as in `Project status note **Draft**:`. Without a
-separator, a benign emphasized subject stays in the claim, as in
-`**Kestrel** provided 10 seats.`
+abstention. The scanner checks labels without a character or word limit.
+Colons, en and em dashes, and space-delimited hyphens can end labels.
+It recognizes `Draft for review -` and `Project status, **Idea**:` while
+preserving hyphenated names. Only short, benign headers are discarded at
+a dash. The worker also checks for the word `draft` throughout the claim,
+including a trailing `(Draft)`. Without a separator, a benign emphasized
+subject stays in the claim, as in `**Kestrel** provided 10 seats.`
 The worker also abstains on recognized questions, hypothetical language,
 modals including `must` and
 `shall`, and embedded conditions such as `in case` and `provided that`.
@@ -352,15 +354,25 @@ An automatic fold requires a shared dedup decision and a proposal slot.
 The worker records the original witnesses and both Points' edge read
 versions before attaching evidence. The journal and graph retain those
 versions even when a Source has since changed. An unversioned read stays
-unversioned. The worker checks the Source edges, `extractedFromAll` and
-`sourceVersionTransit` against the saved union before marking the duplicate.
+unversioned. Before attachment and again before marking the duplicate,
+the worker reads both Points' authoritative `extractedFrom` edges. Incoming
+Source IDs, URLs and edge versions must match the pinned snapshot. The
+survivor must start within the intended union and finish with exactly that
+union and its read versions, backed by `extractedFromAll` and
+`sourceVersionTransit`. An edge without a Source ID or URL invalidates
+the read. If incoming evidence changes during attachment, the worker
+leaves the incoming Point live, clears the stale transfer and defers the
+pair. The next pass can include newly added Sources in a fresh union.
+Incompatible reads of the same Source keep both Points live.
 Only the interrupted pair can use those saved witnesses on retry. The
 worker rechecks both live Points, their claim kinds, contexts, anchors,
 declarative content and review status. A digest binds both endpoints to
 their original content, kind, context and anchors. The original witnesses
 must still be independent, the incoming Sources unchanged and the survivor's
-Sources between its original set and the intended union. The worker discards
-a stale journal entry before allocating a retry slot. Unrelated comparisons
+Sources between its original set and the intended union. Before reserving
+a retry slot, the worker checks the saved URL set and both Points' live
+edge IDs and read versions. It discards a stale journal entry before
+allocating the comparison budget. Unrelated comparisons
 keep their turns and any remaining progress stays checkpointed.
 The original claim and its wording remain available. Automatic folds do not
 create user-approved aliases. This worker runs outside `dream.py`.
