@@ -3645,12 +3645,35 @@ def _memory_consolidation_sweep_pass() -> dict:
 
 
 async def _memory_consolidation_sweep_loop(interval: float) -> None:
-    """Periodic trigger for the decoupled memory consolidation worker (#15903).
+    """Durable due-state trigger for the decoupled consolidation worker (#17643).
 
-    Sleeps first so startup never blocks on a fleet-wide pass; each pass runs
-    off the event loop through the daemon worker and is guarded so one raising
-    pass cannot end the ``while True``.
+    Hosted mode (Supabase control plane) checks durable schedule state
+    immediately at startup and then periodically — the old sleep-first loop
+    never reached its first pass between deploys (#16956 comment 8077339370).
+    This hosted scheduler is observation-only: no env value (including the old
+    ``TORTOISE_MEMORY_CONSOLIDATION_MODE=applied``) can enable publication.
+    It runs on its own named daemon worker so one stuck observation cannot
+    block shared boot maintenance (``tortoise-boot-sweep``). The historical
+    sleep-first loop is kept unchanged for non-hosted/embedded mode (no
+    control plane).
     """
+    from tortoise.supabase_control import is_supabase_enabled as _sched_enabled
+
+    if _sched_enabled():
+        from tortoise.consolidation_scheduler import run_due_sweep, sweep_loop
+
+        async def _step() -> None:
+            await _guarded_step(
+                "memory consolidation sweep",
+                functools.partial(
+                    run_on_daemon_worker,
+                    run_due_sweep,
+                    name="tortoise-memory-consolidation-sweep",
+                ),
+            )
+
+        await sweep_loop(interval, run_pass=_step)
+        return
     while True:
         await asyncio.sleep(interval)
         await _guarded_step(
@@ -8031,7 +8054,9 @@ async def _lifespan(app):
             from tortoise.memory_consolidation import sweep_interval_s as _mc_interval_s
 
             _mc_interval = _mc_interval_s()
-            _logger.info("memory consolidation sweep armed: interval=%ss", _mc_interval)
+            _logger.info(
+                "memory consolidation sweep armed: window=%ss mode=observation",
+                _mc_interval)
             app.state._memory_consolidation_sweep_task = \
                 asyncio.get_event_loop().create_task(
                     _memory_consolidation_sweep_loop(_mc_interval))

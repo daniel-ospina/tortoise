@@ -1747,14 +1747,18 @@ def _graph_namespace_for(cp, org_id: str, graph_id: str | None,
 
 
 def _default_graph_row_with_status(
-        cp, org_id: str, *, include_auto_inject: bool = False
+        cp, org_id: str, *, include_auto_inject: bool = False,
+        include_deleted_at: bool = False,
 ) -> tuple[dict | None, bool]:
     """Internal helper returning ``(row, unreadable)`` for the active default
     ``public.graphs`` row. ``unreadable`` is True ONLY on a non-drift read
     failure so ``/v1/context?intent=auto`` fails closed rather than silently
     bypassing a Graph-OFF override."""
-    select = (["id", "namespace", "auto_inject"]
-              if include_auto_inject else ["id", "namespace"])
+    select = ["id", "namespace"]
+    if include_auto_inject:
+        select.append("auto_inject")
+    if include_deleted_at:
+        select.append("deleted_at")
     try:
         rows = cp.query(
             "graphs", select=select,
@@ -1766,7 +1770,9 @@ def _default_graph_row_with_status(
         if include_auto_inject and _is_schema_drift_error(e):
             try:
                 rows = cp.query(
-                    "graphs", select=["id", "namespace"],
+                    "graphs", select=(
+                        ["id", "namespace", "deleted_at"]
+                        if include_deleted_at else ["id", "namespace"]),
                     filters=[("org_id", "eq", org_id), ("kind", "eq", "default"),
                              ("status", "eq", "active")],
                 )
@@ -4589,6 +4595,282 @@ def connector_source_lease_release(
             "release_connector_source_lease returned non-dict result: "
             f"{result!r}")
     return result
+
+
+# ── #17642 (#16956): durable memory-consolidation schedule + fenced claims ───
+#: Closed scheduling-outcome vocabulary. ``completed_empty`` and
+#: ``completed_observed`` are the only outcomes that advance
+#: ``last_completed_at``; ``capped``, ``failed``, ``unavailable``,
+#: ``identity_changed`` and ``skipped`` are NOT successful completed passes.
+MEMORY_CONSOLIDATION_OUTCOMES: frozenset[str] = frozenset({
+    "completed_empty",
+    "completed_observed",
+    "capped",
+    "failed",
+    "unavailable",
+    "identity_changed",
+    "skipped",
+})
+
+
+def _consolidation_schedule_now(now: object) -> str | None:
+    """ISO timestamp argument for the schedule RPCs (None -> server now())."""
+    if now is None:
+        return None
+    if isinstance(now, datetime):
+        dt = now if now.tzinfo else now.replace(tzinfo=UTC)
+        return dt.isoformat()
+    if isinstance(now, str) and now.strip():
+        return now
+    raise ValueError("now must be a datetime, a non-empty ISO string, or None")
+
+
+def _require_schedule_string(name: str, value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+    return value
+
+
+def _require_schedule_int(name: str, value: object, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < lo or value > hi:
+        raise ValueError(f"{name} must be an exact int in {lo}..{hi}")
+    return value
+
+
+def memory_consolidation_window_claim(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    worker_id: str,
+    claim_token: str,
+    ttl_seconds: int = 300,
+    window_seconds: int = 86400,
+    now: object = None,
+    renew_only: bool = False,
+) -> dict:
+    """Acquire or (``renew_only``) renew an expiring per-graph window claim.
+
+    ``renew_only=True`` mirrors the SQL renewal-only branch: it can ONLY
+    extend an existing claim held by the SAME token + owner for the same
+    identity with an UNEXPIRED lease — it never creates a schedule row and
+    never reacquires work after expiry/completion (delayed heartbeat safety).
+    """
+    if not isinstance(renew_only, bool):
+        raise ValueError("renew_only must be a bool")
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+        "p_worker_id": _require_schedule_string("worker_id", worker_id),
+        "p_claim_token": _require_schedule_string("claim_token", claim_token),
+        "p_ttl_seconds": _require_schedule_int(
+            "ttl_seconds", ttl_seconds, 1, 3600),
+        "p_window_seconds": _require_schedule_int(
+            "window_seconds", window_seconds, 60, 2678400),
+        "p_renew_only": renew_only,
+    }
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("claim_memory_consolidation_window", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "claim_memory_consolidation_window returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_window_complete(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    claim_token: str,
+    outcome: str,
+    error_class: str | None = None,
+    window_seconds: int = 86400,
+    retry_seconds: int | None = None,
+    applied: bool = False,
+    now: object = None,
+) -> dict:
+    """Fenced completion of a claimed window; refused once the token is replaced."""
+    if outcome not in MEMORY_CONSOLIDATION_OUTCOMES:
+        raise ValueError(
+            f"outcome must be one of {sorted(MEMORY_CONSOLIDATION_OUTCOMES)}")
+    if error_class is not None and not isinstance(error_class, str):
+        raise ValueError("error_class must be a string or None")
+    if not isinstance(applied, bool):
+        raise ValueError("applied must be a bool")
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+        "p_claim_token": _require_schedule_string("claim_token", claim_token),
+        "p_outcome": outcome,
+        "p_error_class": error_class,
+        "p_window_seconds": _require_schedule_int(
+            "window_seconds", window_seconds, 60, 2678400),
+        "p_applied": applied,
+    }
+    if retry_seconds is not None:
+        body["p_retry_seconds"] = _require_schedule_int(
+            "retry_seconds", retry_seconds, 1, 2678400)
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("complete_memory_consolidation_window", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "complete_memory_consolidation_window returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_overdue_flag(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    owner: str,
+    window_seconds: int = 86400,
+    now: object = None,
+) -> dict:
+    """Durably flag an unknown-coverage window with its accountable owner.
+
+    #17644 (#16956). Throttled per window by the SQL RPC; returns
+    ``flagged: false, reason: 'already_flagged'`` on a repeat inside the same
+    window. No customer message is sent.
+    """
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+        "p_owner": _require_schedule_string("owner", owner),
+        "p_window_seconds": _require_schedule_int(
+            "window_seconds", window_seconds, 60, 2678400),
+    }
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("flag_memory_consolidation_overdue", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "flag_memory_consolidation_overdue returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_sweep_cursor_read(
+    cp,
+) -> tuple[str | None, str | None]:
+    """Read the durable fair-progress cursor (#17643/#17645).
+
+    Returns ``(after_org_id, after_graph_id)``; ``(None, None)`` when no sweep
+    has advanced it yet (or the table is empty). Raises on an unreadable
+    control plane so the caller can record that visibility instead of
+    pretending the cursor is absent.
+    """
+    rows = cp.query(
+        "memory_consolidation_sweep_cursor",
+        select=["after_org_id", "after_graph_id"],
+        filters=[("id", "eq", "global")],
+    )
+    if not rows:
+        return None, None
+    row = rows[0] or {}
+    org_id = row.get("after_org_id") or None
+    graph_id = row.get("after_graph_id") or None
+    if (org_id is None) != (graph_id is None):
+        raise RuntimeError(
+            "memory_consolidation_sweep_cursor has a half-set cursor")
+    return (org_id, graph_id) if org_id is not None else (None, None)
+
+
+def memory_consolidation_sweep_cursor_advance(
+    cp,
+    *,
+    after_org_id: str,
+    after_graph_id: str,
+    expected_org_id: str | None = None,
+    expected_graph_id: str | None = None,
+    now: object = None,
+) -> dict:
+    """Compare-and-set advance of the durable sweep cursor (#17643/#17645).
+
+    ``expected_*`` is the cursor the caller read at pass start. A concurrent
+    worker that moved the cursor in between wins; this call returns
+    ``advanced: false, reason: 'cursor_moved'`` with the current value rather
+    than rolling the cursor backwards.
+    """
+    body: dict[str, object] = {
+        "p_after_org_id": _require_schedule_string("after_org_id", after_org_id),
+        "p_after_graph_id": _require_schedule_string(
+            "after_graph_id", after_graph_id),
+        "p_expected_org_id": expected_org_id,
+        "p_expected_graph_id": expected_graph_id,
+    }
+    if (expected_org_id is None) != (expected_graph_id is None):
+        raise ValueError("expected cursor must be both None or both set")
+    if expected_org_id is not None:
+        _require_schedule_string("expected_org_id", expected_org_id)
+        _require_schedule_string("expected_graph_id", expected_graph_id)
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("advance_memory_consolidation_sweep_cursor", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "advance_memory_consolidation_sweep_cursor returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_eligibility_anchor(
+    cp,
+    *,
+    org_id: str,
+    graph_id: str,
+    graph_namespace: str,
+    now: object = None,
+) -> dict:
+    """Anchor an eligible graph's first-seen instant durably (#17644/#17645).
+
+    Idempotent: a repeat (or concurrent first sighting / restart) preserves
+    the original ``first_seen_at``. Never derived from graphs.created_at — an
+    old graph newly promoted to default is eligible only from first sighting.
+    """
+    body: dict[str, object] = {
+        "p_org_id": _require_schedule_string("org_id", org_id),
+        "p_graph_id": _require_schedule_string("graph_id", graph_id),
+        "p_graph_namespace": _require_schedule_string(
+            "graph_namespace", graph_namespace),
+    }
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("anchor_memory_consolidation_eligibility", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "anchor_memory_consolidation_eligibility returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def memory_consolidation_eligibility_read(cp) -> tuple[list[dict], bool]:
+    """Read every durable eligibility anchor; returns ``(rows, complete)``."""
+    rows, complete = cp.query_all(
+        "memory_consolidation_eligibility",
+        select=["org_id", "graph_id", "graph_namespace", "first_seen_at"],
+        cursor="graph_id",
+    )
+    return list(rows or []), bool(complete)
 
 
 def snapshot_run_fail(cp, *, run_id: str, org_id: str, connector_id: str,

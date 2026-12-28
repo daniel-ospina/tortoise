@@ -32,7 +32,7 @@ import json
 import re
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -281,6 +281,19 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("capacity_census_snapshot", "captured_at"),
     ("connector_logical_source_state", "lease_expires_at"),
     ("connector_logical_source_state", "updated_at"),
+    # #17642/#17643 (migrations 20261229000000, 20261229020000): the durable
+    # consolidation schedule + sweep cursor timestamptz columns.
+    ("memory_consolidation_schedule", "due_at"),
+    ("memory_consolidation_schedule", "lease_expires_at"),
+    ("memory_consolidation_schedule", "last_outcome_at"),
+    ("memory_consolidation_schedule", "last_attempt_at"),
+    ("memory_consolidation_schedule", "last_completed_at"),
+    ("memory_consolidation_schedule", "overdue_flagged_at"),
+    ("memory_consolidation_schedule", "updated_at"),
+    ("memory_consolidation_sweep_cursor", "updated_at"),
+    # #17644/#17645 (migration 20261229030000): eligibility anchor columns.
+    ("memory_consolidation_eligibility", "first_seen_at"),
+    ("memory_consolidation_eligibility", "updated_at"),
     ("memory_feedback_judgements", "created_at"),
     ("memory_injection_events", "created_at"),
     ("org_encryption_keys", "created_at"),
@@ -825,6 +838,485 @@ class FakeControlPlane:
                 "org_id": prev.get("org_id"),
                 "scope": prev.get("scope"),
                 "code_id": prev.get("code_id")}
+
+    def _rpc_memory_consolidation_claim(self, p: dict) -> dict:
+        # #17642/#17645 — mirrors public.claim_memory_consolidation_window
+        # (migration 20261229000000): acquisition creates/claims a due row,
+        # renewal-only (p_renew_only=true) extends ONLY the same live token +
+        # owner + identity with an UNEXPIRED lease without creating a row.
+        import math
+        with self._patch_lock:
+            def _s(name):
+                v = p.get(name)
+                return v.strip() if isinstance(v, str) else ""
+            org_id = _s("p_org_id")
+            graph_id = _s("p_graph_id")
+            graph_namespace = _s("p_graph_namespace")
+            worker_id = _s("p_worker_id")
+            claim_token = _s("p_claim_token")
+            ttl = p.get("p_ttl_seconds", 300)
+            window = p.get("p_window_seconds", 86400)
+            raw_now = p.get("p_now")
+            renew_only = bool(p.get("p_renew_only", False))
+            if not org_id:
+                return {"claimed": False, "reason": "missing_org_id"}
+            if not graph_id:
+                return {"claimed": False, "reason": "missing_graph_id"}
+            if not graph_namespace:
+                return {"claimed": False, "reason": "missing_graph_namespace"}
+            if not worker_id:
+                return {"claimed": False, "reason": "missing_worker_id"}
+            if not claim_token:
+                return {"claimed": False, "reason": "missing_claim_token"}
+            if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 1 or ttl > 3600:
+                return {"claimed": False, "reason": "invalid_ttl_seconds"}
+            if isinstance(window, bool) or not isinstance(window, int) or window < 60 or window > 2678400:
+                return {"claimed": False, "reason": "invalid_window_seconds"}
+            now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
+            now_iso = now_dt.isoformat()
+            org = next(
+                (o for o in self.tables.get("organizations", [])
+                 if o.get("id") == org_id
+                 and o.get("deleted_at") is None),
+                None,
+            )
+            if org is None:
+                return {"claimed": False, "reason": "graph_unlisted"}
+            listed = next(
+                (g for g in self.tables.get("graphs", [])
+                 if g.get("id") == graph_id
+                 and g.get("org_id") == org_id
+                 and g.get("kind") == "default"
+                 and g.get("status") == "active"
+                 and g.get("deleted_at") is None),
+                None,
+            )
+            if listed is None:
+                return {"claimed": False, "reason": "graph_unlisted"}
+            if listed.get("namespace") != graph_namespace:
+                return {
+                    "claimed": False,
+                    "reason": "identity_mismatch",
+                    "listed_graph_namespace": listed.get("namespace"),
+                }
+            rows = self.tables.setdefault("memory_consolidation_schedule", [])
+            row = next(
+                (r for r in rows
+                 if r.get("org_id") == org_id and r.get("graph_id") == graph_id),
+                None,
+            )
+            if renew_only:
+                # Renewal only: no row creation, no acquisition.
+                if row is None:
+                    return {"claimed": False, "renewed": False,
+                            "reason": "not_claimed"}
+                if row.get("graph_namespace") != graph_namespace:
+                    return {"claimed": False, "renewed": False,
+                            "reason": "identity_mismatch",
+                            "stored_graph_namespace": row.get("graph_namespace")}
+                if (row.get("claim_token") is None
+                        or row.get("claim_token") != claim_token
+                        or row.get("claimed_by") != worker_id):
+                    return {"claimed": False, "renewed": False,
+                            "reason": "stale_claim"}
+                lease_exp = row.get("lease_expires_at")
+                if lease_exp is None or _ts(lease_exp) <= now_dt:
+                    return {"claimed": False, "renewed": False,
+                            "reason": "lease_expired",
+                            "lease_expires_at": lease_exp}
+                row["lease_expires_at"] = (
+                    now_dt + timedelta(seconds=ttl)).isoformat()
+                row["window_seconds"] = window
+                row["updated_at"] = now_iso
+                return {
+                    "claimed": True,
+                    "renewed": True,
+                    "reason": "renewed",
+                    "claim_token": claim_token,
+                    "lease_expires_at": row["lease_expires_at"],
+                    "due_at": row["due_at"],
+                    "coalesced_windows": int(row.get("coalesced_windows") or 0),
+                    "attempt": int(row.get("attempts") or 0),
+                    "graph_namespace": row["graph_namespace"],
+                }
+            if row is None:
+                row = {
+                    "org_id": org_id,
+                    "graph_id": graph_id,
+                    "graph_namespace": graph_namespace,
+                    "due_at": now_iso,
+                    "window_seconds": window,
+                    "claim_token": None,
+                    "claimed_by": None,
+                    "lease_expires_at": None,
+                    "attempts": 0,
+                    "coalesced_windows": 0,
+                    "last_outcome": None,
+                    "last_outcome_at": None,
+                    "last_error_class": None,
+                    "last_attempt_at": None,
+                    "last_completed_at": None,
+                    "last_applied": False,
+                    "overdue_flagged_at": None,
+                    "overdue_owner": None,
+                    "overdue_count": 0,
+                    "updated_at": now_iso,
+                }
+                rows.append(row)
+            if row.get("graph_namespace") != graph_namespace:
+                return {
+                    "claimed": False,
+                    "reason": "identity_mismatch",
+                    "stored_graph_namespace": row.get("graph_namespace"),
+                }
+            # Acquisition never renews — a live lease (any token) is held.
+            lease_exp = row.get("lease_expires_at")
+            if lease_exp is not None and _ts(lease_exp) > now_dt:
+                return {
+                    "claimed": False,
+                    "reason": "lease_held",
+                    "lease_expires_at": lease_exp,
+                    "claimed_by": row.get("claimed_by"),
+                }
+            due_dt = _ts(row.get("due_at"))
+            if due_dt > now_dt:
+                return {"claimed": False, "reason": "not_due", "due_at": row.get("due_at")}
+            coalesced = min(
+                1000000,
+                max(0, math.floor((now_dt - due_dt).total_seconds() / window)),
+            )
+            row["claim_token"] = claim_token
+            row["claimed_by"] = worker_id
+            row["lease_expires_at"] = (
+                now_dt + timedelta(seconds=ttl)).isoformat()
+            row["attempts"] = int(row.get("attempts") or 0) + 1
+            row["coalesced_windows"] = coalesced
+            row["window_seconds"] = window
+            row["last_attempt_at"] = now_iso
+            row["updated_at"] = now_iso
+            return {
+                "claimed": True,
+                "reason": "claimed",
+                "claim_token": claim_token,
+                "lease_expires_at": row["lease_expires_at"],
+                "due_at": row["due_at"],
+                "coalesced_windows": coalesced,
+                "attempt": row["attempts"],
+                "graph_namespace": row["graph_namespace"],
+            }
+
+    def _rpc_memory_consolidation_complete(self, p: dict) -> dict:
+        # #17642 (#16956) — mirrors public.complete_memory_consolidation_window:
+        # fenced on the current claim token; stale/replaced tokens refused with
+        # no row change; identity mismatch clears the claim; outcomes recorded
+        # separately from last_applied.
+        from tortoise.supabase_control import MEMORY_CONSOLIDATION_OUTCOMES
+        with self._patch_lock:
+            def _s(name):
+                v = p.get(name)
+                return v.strip() if isinstance(v, str) else ""
+            org_id = _s("p_org_id")
+            graph_id = _s("p_graph_id")
+            graph_namespace = _s("p_graph_namespace")
+            claim_token = _s("p_claim_token")
+            outcome = p.get("p_outcome")
+            error_class = p.get("p_error_class")
+            window = p.get("p_window_seconds", 86400)
+            retry = p.get("p_retry_seconds")
+            applied = bool(p.get("p_applied", False))
+            raw_now = p.get("p_now")
+            if not org_id:
+                return {"completed": False, "reason": "missing_org_id"}
+            if not graph_id:
+                return {"completed": False, "reason": "missing_graph_id"}
+            if not graph_namespace:
+                return {"completed": False, "reason": "missing_graph_namespace"}
+            if not claim_token:
+                return {"completed": False, "reason": "missing_claim_token"}
+            if outcome not in MEMORY_CONSOLIDATION_OUTCOMES:
+                return {"completed": False, "reason": "invalid_outcome"}
+            if isinstance(window, bool) or not isinstance(window, int) or window < 60 or window > 2678400:
+                return {"completed": False, "reason": "invalid_window_seconds"}
+            if retry is not None and (
+                    isinstance(retry, bool) or not isinstance(retry, int)
+                    or retry < 1 or retry > 2678400):
+                return {"completed": False, "reason": "invalid_retry_seconds"}
+            now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
+            now_iso = now_dt.isoformat()
+            org = next(
+                (o for o in self.tables.get("organizations", [])
+                 if o.get("id") == org_id
+                 and o.get("deleted_at") is None),
+                None,
+            )
+            if org is None:
+                return {"completed": False, "reason": "graph_unlisted"}
+            listed = next(
+                (g for g in self.tables.get("graphs", [])
+                 if g.get("id") == graph_id
+                 and g.get("org_id") == org_id
+                 and g.get("kind") == "default"
+                 and g.get("status") == "active"
+                 and g.get("deleted_at") is None),
+                None,
+            )
+            if listed is None:
+                return {"completed": False, "reason": "graph_unlisted"}
+            listed_namespace = listed.get("namespace")
+            rows = self.tables.setdefault("memory_consolidation_schedule", [])
+            row = next(
+                (r for r in rows
+                 if r.get("org_id") == org_id and r.get("graph_id") == graph_id),
+                None,
+            )
+            if row is None:
+                return {"completed": False, "reason": "not_claimed"}
+            if row.get("claim_token") is None or row.get("claim_token") != claim_token:
+                return {
+                    "completed": False,
+                    "reason": "stale_claim",
+                    "outcome_ignored": True,
+                }
+            if (row.get("graph_namespace") != graph_namespace
+                    or listed_namespace != graph_namespace):
+                row["claim_token"] = None
+                row["claimed_by"] = None
+                row["lease_expires_at"] = None
+                row["updated_at"] = now_iso
+                return {"completed": False, "reason": "identity_mismatch"}
+            lease_exp = row.get("lease_expires_at")
+            if lease_exp is None or _ts(lease_exp) <= now_dt:
+                return {"completed": False, "reason": "lease_expired",
+                        "outcome_ignored": True}
+            retry_seconds = retry if retry is not None else window
+            next_due = now_dt + timedelta(seconds=retry_seconds)
+            completed = outcome in ("completed_empty", "completed_observed")
+            row["claim_token"] = None
+            row["claimed_by"] = None
+            row["lease_expires_at"] = None
+            row["due_at"] = next_due.isoformat()
+            row["window_seconds"] = window
+            row["last_outcome"] = outcome
+            row["last_outcome_at"] = now_iso
+            row["last_error_class"] = error_class
+            row["last_applied"] = applied
+            if outcome in ("completed_empty", "completed_observed", "capped"):
+                row["attempts"] = 0
+            if completed:
+                row["last_completed_at"] = now_iso
+            row["updated_at"] = now_iso
+            return {
+                "completed": True,
+                "outcome": outcome,
+                "next_due_at": row["due_at"],
+                "attempts": row["attempts"],
+                "last_completed_at": row.get("last_completed_at"),
+                "applied": applied,
+            }
+
+    def _rpc_memory_consolidation_overdue(self, p: dict) -> dict:
+        # #17644 (#16956) — mirrors public.flag_memory_consolidation_overdue
+        # (migration 20261229010000): refusals, observed-in-window refusal,
+        # durable owner/count and the once-per-window throttle.
+        with self._patch_lock:
+            def _s(name):
+                v = p.get(name)
+                return v.strip() if isinstance(v, str) else ""
+            org_id = _s("p_org_id")
+            graph_id = _s("p_graph_id")
+            graph_namespace = _s("p_graph_namespace")
+            owner = _s("p_owner")
+            window = p.get("p_window_seconds", 86400)
+            raw_now = p.get("p_now")
+            if not org_id:
+                return {"flagged": False, "reason": "missing_org_id"}
+            if not graph_id:
+                return {"flagged": False, "reason": "missing_graph_id"}
+            if not graph_namespace:
+                return {"flagged": False, "reason": "missing_graph_namespace"}
+            if not owner:
+                return {"flagged": False, "reason": "missing_owner"}
+            if isinstance(window, bool) or not isinstance(window, int) or window < 60 or window > 2678400:
+                return {"flagged": False, "reason": "invalid_window_seconds"}
+            now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
+            now_iso = now_dt.isoformat()
+            org = next(
+                (o for o in self.tables.get("organizations", [])
+                 if o.get("id") == org_id
+                 and o.get("deleted_at") is None),
+                None,
+            )
+            if org is None:
+                return {"flagged": False, "reason": "not_eligible"}
+            listed = next(
+                (g for g in self.tables.get("graphs", [])
+                 if g.get("id") == graph_id
+                 and g.get("org_id") == org_id
+                 and g.get("kind") == "default"
+                 and g.get("status") == "active"
+                 and g.get("deleted_at") is None),
+                None,
+            )
+            if listed is None:
+                return {"flagged": False, "reason": "not_eligible"}
+            if listed.get("namespace") != graph_namespace:
+                return {"flagged": False, "reason": "identity_mismatch",
+                        "listed_graph_namespace": listed.get("namespace")}
+            rows = self.tables.setdefault("memory_consolidation_schedule", [])
+            row = next(
+                (r for r in rows
+                 if r.get("org_id") == org_id and r.get("graph_id") == graph_id),
+                None,
+            )
+            if row is None:
+                return {"flagged": False, "reason": "not_scheduled"}
+            if row.get("graph_namespace") != graph_namespace:
+                return {"flagged": False, "reason": "identity_mismatch"}
+            lease_exp = row.get("lease_expires_at")
+            if lease_exp is not None and _ts(lease_exp) > now_dt:
+                return {"flagged": False, "reason": "lease_held"}
+            window_start = now_dt - timedelta(seconds=window)
+            last_outcome_at = row.get("last_outcome_at")
+            if last_outcome_at is not None and _ts(last_outcome_at) > window_start:
+                return {"flagged": False, "reason": "observed_in_window",
+                        "last_outcome": row.get("last_outcome")}
+            due_raw = row.get("due_at")
+            if due_raw is not None and _ts(due_raw) > window_start:
+                due_dt = _ts(due_raw)
+                return {"flagged": False, "reason": "not_yet_overdue",
+                        "due_at": due_raw,
+                        "overdue_after": (
+                            due_dt + timedelta(seconds=window)).isoformat()}
+            flagged_at = row.get("overdue_flagged_at")
+            if flagged_at is not None and _ts(flagged_at) > window_start:
+                return {"flagged": False, "reason": "already_flagged",
+                        "overdue": True,
+                        "overdue_count": int(row.get("overdue_count") or 0),
+                        "owner": row.get("overdue_owner"),
+                        "next_retry_at": row.get("due_at")}
+            row["overdue_flagged_at"] = now_iso
+            row["overdue_owner"] = owner
+            row["overdue_count"] = int(row.get("overdue_count") or 0) + 1
+            row["updated_at"] = now_iso
+            return {"flagged": True, "overdue": True,
+                    "overdue_count": row["overdue_count"],
+                    "owner": owner, "next_retry_at": row.get("due_at")}
+
+    def _rpc_memory_consolidation_cursor_advance(self, p: dict) -> dict:
+        # #17643/#17645 — mirrors public.advance_memory_consolidation_sweep_cursor
+        # (migration 20261229020000): CAS on the expected cursor; the singleton
+        # row is created on first advance.
+        with self._patch_lock:
+            def _s(name):
+                v = p.get(name)
+                return v.strip() if isinstance(v, str) else ""
+            after_org = _s("p_after_org_id")
+            after_graph = _s("p_after_graph_id")
+            exp_org = p.get("p_expected_org_id")
+            exp_graph = p.get("p_expected_graph_id")
+            raw_now = p.get("p_now")
+            if not after_org or not after_graph:
+                return {"advanced": False, "reason": "missing_cursor_key"}
+            if (exp_org is None) != (exp_graph is None):
+                return {"advanced": False, "reason": "invalid_expected_cursor"}
+            now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
+            rows = self.tables.setdefault("memory_consolidation_sweep_cursor", [])
+            row = next((r for r in rows if r.get("id") == "global"), None)
+            if row is None:
+                if exp_org is not None or exp_graph is not None:
+                    # Expected cursor is absent: cursor moved away, never seed.
+                    return {"advanced": False, "reason": "cursor_moved",
+                            "after_org_id": None, "after_graph_id": None}
+                rows.append({
+                    "id": "global",
+                    "after_org_id": after_org,
+                    "after_graph_id": after_graph,
+                    "updated_at": now_dt.isoformat(),
+                })
+                return {"advanced": True, "after_org_id": after_org,
+                        "after_graph_id": after_graph}
+            if (row.get("after_org_id") != exp_org
+                    or row.get("after_graph_id") != exp_graph):
+                return {"advanced": False, "reason": "cursor_moved",
+                        "after_org_id": row.get("after_org_id"),
+                        "after_graph_id": row.get("after_graph_id")}
+            if (row.get("after_org_id") == after_org
+                    and row.get("after_graph_id") == after_graph):
+                return {"advanced": False, "reason": "unchanged",
+                        "after_org_id": row.get("after_org_id"),
+                        "after_graph_id": row.get("after_graph_id")}
+            row["after_org_id"] = after_org
+            row["after_graph_id"] = after_graph
+            row["updated_at"] = now_dt.isoformat()
+            return {"advanced": True, "after_org_id": after_org,
+                    "after_graph_id": after_graph}
+
+    def _rpc_memory_consolidation_eligibility_anchor(self, p: dict) -> dict:
+        # #17644/#17645 — mirrors public.anchor_memory_consolidation_eligibility
+        # (migration 20261229030000): first sighting inserts; repeats preserve
+        # first_seen_at; namespace mismatch is refused without overwriting.
+        with self._patch_lock:
+            def _s(name):
+                v = p.get(name)
+                return v.strip() if isinstance(v, str) else ""
+            org_id = _s("p_org_id")
+            graph_id = _s("p_graph_id")
+            graph_namespace = _s("p_graph_namespace")
+            raw_now = p.get("p_now")
+            if not org_id:
+                return {"anchored": False, "reason": "missing_org_id"}
+            if not graph_id:
+                return {"anchored": False, "reason": "missing_graph_id"}
+            if not graph_namespace:
+                return {"anchored": False, "reason": "missing_graph_namespace"}
+            now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
+            now_iso = now_dt.isoformat()
+            org = next(
+                (o for o in self.tables.get("organizations", [])
+                 if o.get("id") == org_id
+                 and o.get("deleted_at") is None),
+                None,
+            )
+            if org is None:
+                return {"anchored": False, "reason": "not_eligible"}
+            listed = next(
+                (g for g in self.tables.get("graphs", [])
+                 if g.get("id") == graph_id
+                 and g.get("org_id") == org_id
+                 and g.get("kind") == "default"
+                 and g.get("status") == "active"
+                 and g.get("deleted_at") is None),
+                None,
+            )
+            if listed is None:
+                return {"anchored": False, "reason": "not_eligible"}
+            if listed.get("namespace") != graph_namespace:
+                return {"anchored": False, "reason": "identity_mismatch",
+                        "listed_graph_namespace": listed.get("namespace")}
+            rows = self.tables.setdefault("memory_consolidation_eligibility", [])
+            row = next(
+                (r for r in rows
+                 if r.get("org_id") == org_id and r.get("graph_id") == graph_id),
+                None,
+            )
+            inserted = False
+            if row is None:
+                row = {
+                    "org_id": org_id,
+                    "graph_id": graph_id,
+                    "graph_namespace": graph_namespace,
+                    "first_seen_at": now_iso,
+                    "updated_at": now_iso,
+                }
+                rows.append(row)
+                inserted = True
+            if row.get("graph_namespace") != graph_namespace:
+                return {"anchored": False, "reason": "identity_mismatch",
+                        "first_seen_at": row.get("first_seen_at"),
+                        "stored_graph_namespace": row.get("graph_namespace")}
+            return {"anchored": True, "created": inserted,
+                    "first_seen_at": row["first_seen_at"],
+                    "graph_namespace": row["graph_namespace"]}
 
     # ── #2639 connector sync queue RPCs (migration 20261227020000) ──────────
     def _emulate_connector_sync_queue_rpc(
@@ -1756,6 +2248,16 @@ class FakeControlPlane:
         abuse_suspend/abuse_unsuspend RPCs (teams.suspended_at/flagged_at).
         """
         self.rpc_calls.append((fn, dict(body or {})))
+        if fn == "claim_memory_consolidation_window":
+            return self._rpc_memory_consolidation_claim(body or {})
+        if fn == "complete_memory_consolidation_window":
+            return self._rpc_memory_consolidation_complete(body or {})
+        if fn == "flag_memory_consolidation_overdue":
+            return self._rpc_memory_consolidation_overdue(body or {})
+        if fn == "advance_memory_consolidation_sweep_cursor":
+            return self._rpc_memory_consolidation_cursor_advance(body or {})
+        if fn == "anchor_memory_consolidation_eligibility":
+            return self._rpc_memory_consolidation_eligibility_anchor(body or {})
         if fn in (
             "enqueue_connector_sync_job",
             "claim_connector_sync_job",
@@ -3618,6 +4120,50 @@ class FakeControlPlane:
                 'duplicate key value violates unique constraint '
                 '"uq_graphs_org_default_active"')
 
+    def _graph_eligibility_transition(
+        self, row: dict, *, old_kind: object, old_status: object,
+        old_deleted_at: object, old_namespace: object,
+    ) -> None:
+        """Mirror the 20261229030000 trigger on public.graphs transitions.
+
+        Any change of the active-default eligibility predicate, or a namespace
+        change while active-default, ENDS the old eligibility period and
+        discards its durable schedule + eligibility state transactionally.
+        """
+        old_status_norm = old_status or "active"
+        new_status_norm = row.get("status") or "active"
+        old_eligible = (
+            old_kind == "default" and old_status_norm == "active"
+            and old_deleted_at is None)
+        new_eligible = (
+            row.get("kind") == "default" and new_status_norm == "active"
+            and row.get("deleted_at") is None)
+        if (old_eligible is not new_eligible
+                or (new_eligible and old_namespace != row.get("namespace"))):
+            for table in ("memory_consolidation_schedule",
+                          "memory_consolidation_eligibility"):
+                if table in self.tables:
+                    self.tables[table] = [
+                        r for r in self.tables[table]
+                        if not (r.get("org_id") == row.get("org_id")
+                                and r.get("graph_id") == row.get("id"))
+                    ]
+
+    def _org_eligibility_transition(
+        self, row: dict, *, old_deleted_at: object,
+    ) -> None:
+        """Mirror the 20261229030000 trigger on organizations.deleted_at."""
+        old_active = old_deleted_at is None
+        new_active = row.get("deleted_at") is None
+        if old_active is not new_active:
+            for table in ("memory_consolidation_schedule",
+                          "memory_consolidation_eligibility"):
+                if table in self.tables:
+                    self.tables[table] = [
+                        r for r in self.tables[table]
+                        if r.get("org_id") != row.get("id")
+                    ]
+
     def _rpc_promote_default_graph(self, p: dict) -> dict:
         org_id = p.get("p_org_id")
         graph_id = p.get("p_graph_id")
@@ -3712,10 +4258,30 @@ class FakeControlPlane:
         prev = previous[0] if previous else None
         snapshot = ([dict(r) for r in self.tables.get("graphs", [])],
                     [dict(o) for o in self.tables.get("organizations", [])])
+        schedule_snapshot = (
+            [dict(r) for r in self.tables.get("memory_consolidation_schedule", [])]
+            if "memory_consolidation_schedule" in self.tables else None)
+        eligibility_snapshot = (
+            [dict(r) for r in self.tables.get("memory_consolidation_eligibility", [])]
+            if "memory_consolidation_eligibility" in self.tables else None)
         try:
             for row in previous:
+                old_kind = row.get("kind")
+                old_status = row.get("status")
+                old_deleted = row.get("deleted_at")
+                old_ns = row.get("namespace")
                 row["kind"] = "custom"
+                self._graph_eligibility_transition(
+                    row, old_kind=old_kind, old_status=old_status,
+                    old_deleted_at=old_deleted, old_namespace=old_ns)
+            target_old_kind = target.get("kind")
+            target_old_status = target.get("status")
+            target_old_deleted = target.get("deleted_at")
+            target_old_ns = target.get("namespace")
             target["kind"] = "default"
+            self._graph_eligibility_transition(
+                target, old_kind=target_old_kind, old_status=target_old_status,
+                old_deleted_at=target_old_deleted, old_namespace=target_old_ns)
             if target.get("namespace"):
                 for o in self.tables.get("organizations", []):
                     if o.get("id") == org_id:
@@ -3733,6 +4299,14 @@ class FakeControlPlane:
                     f"{graph_id} after the move)")
         except Exception:
             self.tables["graphs"], self.tables["organizations"] = snapshot
+            for table, snap in (
+                ("memory_consolidation_schedule", schedule_snapshot),
+                ("memory_consolidation_eligibility", eligibility_snapshot),
+            ):
+                if snap is None:
+                    self.tables.pop(table, None)
+                else:
+                    self.tables[table] = snap
             raise
         return {"ok": True, "already_default": False,
                 "graph_id": graph_id, "name": target.get("name"),
@@ -4187,7 +4761,17 @@ class FakeControlPlane:
             with self._patch_lock:
                 for r in self.tables.get(table, []):
                     if _matches(r, filters or []):
+                        old = dict(r)
                         r.update(json_body or {})
+                        if table == "graphs":
+                            self._graph_eligibility_transition(
+                                r, old_kind=old.get("kind"),
+                                old_status=old.get("status"),
+                                old_deleted_at=old.get("deleted_at"),
+                                old_namespace=old.get("namespace"))
+                        elif table == "organizations":
+                            self._org_eligibility_transition(
+                                r, old_deleted_at=old.get("deleted_at"))
                         if select is not None:
                             updated.append({k: r.get(k) for k in select})
             return updated if select is not None else []
