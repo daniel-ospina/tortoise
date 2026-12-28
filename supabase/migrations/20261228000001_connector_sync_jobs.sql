@@ -668,6 +668,7 @@ IMMUTABLE
 AS $$
 DECLARE
     v_txt TEXT;
+    v_out_txt TEXT;
     v_tok TEXT;
     v_pat TEXT;
     v_hit BOOLEAN;
@@ -694,21 +695,34 @@ BEGIN
           FROM jsonb_array_elements(p_val) WITH ORDINALITY AS t(elem, ord);
         RETURN v_out;
     END IF;
-    IF jsonb_typeof(p_val) NOT IN ('string', 'number') THEN
+    IF jsonb_typeof(p_val) NOT IN ('string', 'boolean', 'number') THEN
         RETURN p_val;
     END IF;
     v_txt := p_val #>> '{}';
     v_hit := false;
+    IF jsonb_typeof(p_val) IN ('string', 'boolean') THEN
+        v_out_txt := v_txt;
+        FOREACH v_tok IN ARRAY p_tokens LOOP
+            IF v_tok IS NULL OR v_tok = '' THEN
+                CONTINUE;
+            END IF;
+            v_pat := '(^|[^A-Za-z0-9_])'
+                || regexp_replace(v_tok, '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g')
+                || '($|[^A-Za-z0-9_])';
+            IF v_out_txt ~ v_pat THEN
+                v_out_txt := regexp_replace(
+                    v_out_txt, v_pat, '\\1[ERASED]\\2', 'g');
+                v_hit := true;
+            END IF;
+        END LOOP;
+        IF v_hit THEN
+            RETURN to_jsonb(v_out_txt);
+        END IF;
+        RETURN p_val;
+    END IF;
     FOREACH v_tok IN ARRAY p_tokens LOOP
         IF v_tok IS NULL OR v_tok = '' THEN
             CONTINUE;
-        END IF;
-        v_pat := '(^|[^A-Za-z0-9_])'
-            || regexp_replace(v_tok, '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g')
-            || '($|[^A-Za-z0-9_])';
-        IF v_txt ~ v_pat THEN
-            v_hit := true;
-            EXIT;
         END IF;
         IF length(v_tok) <= 200
            AND v_tok ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'

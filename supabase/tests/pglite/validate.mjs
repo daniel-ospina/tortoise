@@ -821,7 +821,7 @@ const suites = [
   // completion, per-tenant isolation, fencing and health/lag metrics, driven
   // against the REAL SQL RPCs. NOTE: this list is EXPLICIT, not a glob — add
   // the entry in the same commit as the file.
-  '20261227020000_connector_sync_jobs.sql',  // #2639
+  '20261228000001_connector_sync_jobs.sql',  // #2639
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite
