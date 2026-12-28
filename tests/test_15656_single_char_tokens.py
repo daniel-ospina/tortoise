@@ -70,12 +70,19 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
     ) == [["The", "service", "is", "hosted", "in", "the"],
           ["Platform", "teams", "shipped", "it"]]
     assert _sentence_tokens("Hosted in the U.S.") == [["Hosted", "in", "the"]]
+    eg_tokens = _sentence_tokens("We support deployments, e.g. Quickstart.")
+    assert eg_tokens == [["We", "support", "deployments", "Quickstart"]]
+    assert _mentions_name(eg_tokens[0], _cased_tokens("Quickstart"))
     assert _sentence_tokens("We shipped Product X. Then Harbor arrived.") == [
         ["We", "shipped", "Product", "X"], ["Then", "Harbor", "arrived"]]
     assert _tokenise("Option A. Support is 4.") == [
         "option", "a", "support", "is", "4"]
     assert _tokenise("The U.S.'s policy contains Quickstart.") == [
         "the", "policy", "contains", "quickstart"]
+    assert _tokenise("The U.S's policy contains Quickstart.") == [
+        "the", "policy", "contains", "quickstart"]
+    assert _sentence_tokens("Hosted in the U.S, and more.") == [
+        ["Hosted", "in", "the", "and", "more"]]
 
 
 def test_preposition_before_a_multi_token_container_is_not_a_subject() -> None:

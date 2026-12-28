@@ -441,7 +441,7 @@ _THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 #: period (``Option A.``) is NOT an initialism and stays a token.
 _DOTTED_INITIALISM_RE = re.compile(
     r"\b(?:[A-Za-z]\.){2,}(?:['\u2019]s)?"
-    r"|\b(?:[A-Za-z]\.)+[A-Za-z]\b")
+    r"|\b(?:[A-Za-z]\.)+[A-Za-z](?:['\u2019]s)?\b")
 
 
 def _normalise_token_text(text: str) -> str:
@@ -2811,9 +2811,10 @@ def _choice_passage(
 _SENT_PROTECT_RE = re.compile(
     r"(?<=\d)\.(?=\d)"
     r"|\b(?:Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)\."
-    r"|(?P<initialism>\b(?:[A-Za-z]\.){2,})"
     r"|\b[ei]\.g\."
-    r"|\b[ei]\.e\.",
+    r"|\b[ei]\.e\."
+    r"|(?P<initialism>\b(?:[A-Za-z]\.){2,})"
+    r"|\b(?:[A-Za-z]\.)+[A-Za-z]\b",
     re.IGNORECASE,
 )
 _SENT_SPLIT_RE = re.compile(r"([.!?;]+|\n+)")
