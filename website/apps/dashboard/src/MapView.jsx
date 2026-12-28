@@ -193,6 +193,8 @@ export function MapView({
   const [spineData, setSpineData] = useState(null)
   const [spineFilters, setSpineFilters] = useState({ q: '', contestedOnly: false })
   const [supersessionBusy, setSupersessionBusy] = useState(false)
+  const [unmergeBusy, setUnmergeBusy] = useState(false)
+  const [historyNotice, setHistoryNotice] = useState('')
   const [driftQueue, setDriftQueue] = useState(null)
   const [driftDrawerOpen, setDriftDrawerOpen] = useState(initialRoute?.drawer === 'drift')
   const [driftDrawerEntityId, setDriftDrawerEntityId] = useState(
@@ -1015,7 +1017,12 @@ export function MapView({
             })
             if (!isCurrent()) return
             setEntityNeighborhood(nhRes)
-            setHistoryState({ data: null, loading: false, error: '' })
+            // Keep an explicit ?drawer=supersession history deep-link alive while
+            // the entity neighborhood finishes loading; otherwise the history
+            // drawer remounts and its controls detach under the user (#17488).
+            if (routeQuery.drawer !== 'supersession') {
+              setHistoryState({ data: null, loading: false, error: '' })
+            }
             if (typeof nhRes?.capabilities?.can_write === 'boolean') {
               setCanWrite(nhRes.capabilities.can_write)
             }
@@ -2102,6 +2109,7 @@ export function MapView({
       const { activeKind, activeId } = activeRouteDescriptor()
       syncRoute(activeKind, activeId, resolvedGraphId, nextQuery)
     }
+    setHistoryNotice('')
     setHistoryState({ data: null, loading: true, error: '' })
     try {
       const data = await api.getEntityHistory(entityId)
@@ -2341,6 +2349,44 @@ export function MapView({
     [api, runWrite],
   )
 
+  const handleMergeHoldItem = useCallback(
+    async (item, targetId = null) => {
+      if (!item?.id) return
+      setClarifyBusy(true)
+      setClarifyError('')
+      setClarifyNotice('')
+      try {
+        await runWrite(() =>
+          api.resolveEntityHoldMerge(item.id, targetId ? { target_id: targetId } : {}),
+        )
+        setClarifyNotice('Merged the entity with the existing one.')
+      } catch (err) {
+        setClarifyError(err?.message || 'Could not merge the entity.')
+      } finally {
+        setClarifyBusy(false)
+      }
+    },
+    [api, runWrite],
+  )
+
+  const handleKeepSeparateHoldItem = useCallback(
+    async (item) => {
+      if (!item?.id) return
+      setClarifyBusy(true)
+      setClarifyError('')
+      setClarifyNotice('')
+      try {
+        await runWrite(() => api.resolveEntityHoldKeepSeparate(item.id, {}))
+        setClarifyNotice('Kept the entities separate and guarded the pair.')
+      } catch (err) {
+        setClarifyError(err?.message || 'Could not keep the entities separate.')
+      } finally {
+        setClarifyBusy(false)
+      }
+    },
+    [api, runWrite],
+  )
+
   const handleCloseDrift = useCallback(() => {
     setDriftDrawerOpen(false)
     setDriftDrawerEntityId(null)
@@ -2507,7 +2553,34 @@ export function MapView({
     [api, runWrite, dismissUndoToast, historyState.data?.entity?.id],
   )
 
+  const handleUnmergeEntity = useCallback(
+    async (receipt) => {
+      const mergedId = receipt?.merged_id
+      if (!mergedId || !receipt?.merge_id) return
+      const seq = ++historySeqRef.current
+      setUnmergeBusy(true)
+      setHistoryNotice('')
+      try {
+        await runWrite(() => api.unmergeEntity(mergedId, { merge_id: receipt.merge_id }))
+        const focusId = receipt.survivor_id || historyState.data?.entity?.id || mergedId
+        if (focusId) {
+          const data = await api.getEntityHistory(focusId)
+          if (historySeqRef.current !== seq) return
+          setHistoryState({ data, loading: false, error: '' })
+        }
+        if (historySeqRef.current !== seq) return
+        setHistoryNotice('Entity unmerged and restored.')
+      } catch {
+        // Error banner handled by runWrite
+      } finally {
+        setUnmergeBusy(false)
+      }
+    },
+    [api, runWrite, historyState.data?.entity?.id],
+  )
+
   const handleCloseHistory = useCallback(() => {
+    setHistoryNotice('')
     setHistoryState({ data: null, loading: false, error: '' })
     if (routeQuery.drawer) {
       const nextQuery = { ...routeQuery, drawer: null }
@@ -2866,6 +2939,8 @@ export function MapView({
           error={clarifyError}
           onAcceptItem={handleAcceptClarifyItem}
           onBatchAccept={handleBatchAcceptClarify}
+          onResolveHoldMerge={handleMergeHoldItem}
+          onResolveHoldKeepSeparate={handleKeepSeparateHoldItem}
           onSnoozeItem={handleSnoozeClarifyItem}
           onMuteItem={handleMuteClarifyItem}
           onDismissItem={handleDismissClarifyItem}
@@ -2902,10 +2977,12 @@ export function MapView({
           loading={historyState.loading}
           error={historyState.error}
           focusSupersession={routeQuery.drawer === 'supersession'}
-          actionBusy={supersessionBusy}
+          actionBusy={supersessionBusy || unmergeBusy}
+          notice={historyNotice}
           onApproveSupersession={handleApproveSupersession}
           onRejectSupersession={handleRejectSupersession}
           onRestoreSupersession={handleRestoreSupersession}
+          onUnmerge={handleUnmergeEntity}
           onClose={handleCloseHistory}
         />
       )
@@ -2932,6 +3009,8 @@ export function MapView({
     loading,
     handleAcceptClarifyItem,
     handleBatchAcceptClarify,
+    handleMergeHoldItem,
+    handleKeepSeparateHoldItem,
     handleSnoozeClarifyItem,
     handleMuteClarifyItem,
     handleDismissClarifyItem,
@@ -2953,9 +3032,12 @@ export function MapView({
     historyState.error,
     routeQuery.drawer,
     supersessionBusy,
+    unmergeBusy,
+    historyNotice,
     handleApproveSupersession,
     handleRejectSupersession,
     handleRestoreSupersession,
+    handleUnmergeEntity,
     handleCloseHistory,
   ])
 
@@ -3867,6 +3949,8 @@ export function MapView({
           error={clarifyError}
           onAcceptItem={handleAcceptClarifyItem}
           onBatchAccept={handleBatchAcceptClarify}
+          onResolveHoldMerge={handleMergeHoldItem}
+          onResolveHoldKeepSeparate={handleKeepSeparateHoldItem}
           onSnoozeItem={handleSnoozeClarifyItem}
           onMuteItem={handleMuteClarifyItem}
           onDismissItem={handleDismissClarifyItem}
@@ -3901,10 +3985,12 @@ export function MapView({
           loading={historyState.loading}
           error={historyState.error}
           focusSupersession={routeQuery.drawer === 'supersession'}
-          actionBusy={supersessionBusy}
+          actionBusy={supersessionBusy || unmergeBusy}
+          notice={historyNotice}
           onApproveSupersession={handleApproveSupersession}
           onRejectSupersession={handleRejectSupersession}
           onRestoreSupersession={handleRestoreSupersession}
+          onUnmerge={handleUnmergeEntity}
           onClose={handleCloseHistory}
         />
       )}

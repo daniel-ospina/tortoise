@@ -198,8 +198,12 @@ def create_decision_nodes(sdk, options: dict, criteria: dict,
             say(f"  ⚠ {pid}: {e}")
 
     if discovery:
+        # Options, criteria and findings share one resolver in both entry points.
         criteria = attach_discovered_criteria(
-            criteria, discovery, set(option_ids.values()), report=say)
+            criteria, discovery, set(option_ids.values()),
+            reserved_keys=frozenset(options or {}) | frozenset(findings or {}),
+            report=say,
+        )
 
     for pid, spec in {**(criteria or {}), **(findings or {})}.items():
         # D4 Option A (#16673): an EXISTING entity named by id serves directly
@@ -2173,8 +2177,10 @@ def discover_goal_criteria(
     for candidate in candidates:
         evidence = candidate["match_evidence"]
         primary = evidence[0]["role"] == "criterion"
-        sources = {candidate["id"]} if primary else {hit["id"] for hit in evidence}
-        if sources <= credited:
+        # A direct match has independent standing, but its inherited
+        # evidence is already represented when considering later roots.
+        sources = {hit["id"] for hit in evidence}
+        if not primary and sources <= credited:
             continue
         credited.update(sources)
         distinct.append(candidate)
@@ -2240,6 +2246,7 @@ def attach_discovered_criteria(
     discovery: dict,
     option_ids: object = (),
     *,
+    reserved_keys: frozenset[str] = frozenset(),
     report=None,
 ) -> dict:
     """Attach discovered candidates as existing-entity criteria, never as options."""
@@ -2264,7 +2271,7 @@ def attach_discovered_criteria(
             f"{cand['rationale']} via {paths}")
         if gid not in existing_criterion_ids:
             key = f"goal:{gid}"
-            while key in out:
+            while key in reserved_keys or key in out:
                 key += "_"
             out[key] = {"id": gid}
             existing_criterion_ids.add(gid)

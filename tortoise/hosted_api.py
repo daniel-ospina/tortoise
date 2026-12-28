@@ -316,7 +316,12 @@ from tortoise.security import (  # billing webhook + checkout error logging; #32
     redact_error,
     redact_for_publication,
 )
-from tortoise.session_auth import get_current_user, verify_session_jwt
+from tortoise.session_auth import (
+    EXPORT_REAUTH_MAX_AGE_SECONDS,
+    get_current_user,
+    reauth_fresh,
+    verify_session_jwt,
+)
 from tortoise.session_projection import (  # #5498: the ONE session projection
     SESSION_DETAIL_FIELDS,
     SESSION_LIST_FIELDS,
@@ -12140,7 +12145,9 @@ async def _async_audit(
     # #1081 review P2-1: the durable sweeper queries audit_events by
     # ip_address — record the REAL client IP (state.client_ip set by
     # ClientIPMiddleware), never the Fly proxy IP (request.client.host).
-    ip = getattr(request.state, "client_ip", None) or (request.client.host if request.client else None)
+    client = getattr(request, "client", None)
+    ip = getattr(getattr(request, "state", None), "client_ip", None) or (
+        client.host if client else None)
     # #2104 (#2260 follow-up): _async_audit is reached from the MCP-tool
     # capture path with a fabricated request stand-in
     # (types.SimpleNamespace(state=…, client=None) — NO .headers). A bare
@@ -20715,8 +20722,24 @@ def _deferred_sensitive_op(op: str):
                     (a for a in args if isinstance(a, Request)), None)
             key = None
             if request is not None:
-                key = await _check_sensitive_op_rate_limit(
-                    request, op, defer_charge=True)
+                try:
+                    key = await _check_sensitive_op_rate_limit(
+                        request, op, defer_charge=True)
+                except HTTPException as exc:
+                    if op == "export":
+                        _gid = kwargs.get("graph_id")
+                        _oid = kwargs.get("org_id") or ""
+                        _usr = kwargs.get("user") or {}
+                        _fmt = kwargs.get("format", "tortoise")
+                        await _audit_export_refusal(
+                            request, _usr, org_id=_oid, graph_id=_gid,
+                            operation="graph_export" if _gid is not None else "team_export",
+                            resource_type="graph" if _gid is not None else "team",
+                            resource_id=_gid if _gid is not None else _oid,
+                            fmt=_fmt,
+                            reason=_export_http_refusal_reason(exc, "rate_limited"),
+                        )
+                    raise
             try:
                 result = await fn(*args, **kwargs)
             except HTTPException as exc:
@@ -49287,12 +49310,129 @@ def _export_snapshot_read_timeout() -> float:
     return graph_offload_timeout_s() + 2 * query_seconds + 120.0
 
 
+# ── #17584: server-enforced step-up re-authentication on bulk exports ──────
+
+
+def _export_audit_reauth_at(value):
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    iso = getattr(value, "isoformat", None)
+    return iso() if callable(iso) else str(value)
+
+
+async def _export_reauth_at(user: dict):
+    """Resolve the server-verified re-authentication timestamp for an export.
+
+    With GoTrue admin credentials configured (hosted and Supabase-auth
+    self-host), reads GoTrue's ``last_sign_in_at`` — the #1765 authority that
+    advances only on a real sign-in, never on a silent token refresh. Without
+    them (local/registry lane), reads the signed JWT's ``auth_time``/
+    ``reauth_at`` claim attached by verify_session_jwt; a standard Supabase
+    access token carries no such claim, so that lane fails closed unless it
+    supplies one. Never reads a request header, query param or cookie.
+    """
+    from tortoise.supabase_control import _service_key
+
+    if os.environ.get("SUPABASE_URL", "").strip() and _service_key():
+        admin = await _identity_admin_user_off_loop(user.get("user_id") or "")
+        if not isinstance(admin, dict):
+            return None
+        return admin.get("last_sign_in_at")
+    return user.get("auth_time")
+
+
+def _export_reauth_required_response() -> JSONResponse:
+    """Typed 403 REAUTH_REQUIRED body for the export step-up gate (#17584)."""
+    message = "Sign in again to continue (REAUTH_REQUIRED)"
+    return JSONResponse(
+        status_code=403,
+        content={
+            # `detail` stays the coded object the dashboard's api() reads
+            # (err.code / err.message); top-level fields are the export contract.
+            "detail": {
+                "code": "REAUTH_REQUIRED",
+                "message": message,
+                "max_age_seconds": EXPORT_REAUTH_MAX_AGE_SECONDS,
+            },
+            "code": "REAUTH_REQUIRED",
+            "max_age_seconds": EXPORT_REAUTH_MAX_AGE_SECONDS,
+        },
+    )
+
+
+def _export_http_refusal_reason(exc: HTTPException, default: str) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        code = detail.get("error_code") or detail.get("code")
+        if isinstance(code, str) and code.strip():
+            return code.strip().lower()
+    return default
+
+
+async def _audit_export_refusal(
+    request: Request,
+    user: dict,
+    *,
+    org_id: str,
+    graph_id: str | None,
+    operation: str,
+    resource_type: str,
+    resource_id: str,
+    fmt: str,
+    reason: str,
+    reauth_at=None,
+) -> None:
+    try:
+        await _async_audit(
+            request, org_id, operation,
+            resource_type=resource_type, resource_id=resource_id,
+            actor_user_id=user.get("user_id"),
+            detail={
+                "status": "refused",
+                "reason": reason,
+                "format": fmt,
+                "graph_id": graph_id,
+                "reauth_at": _export_audit_reauth_at(reauth_at),
+                "encrypted": False,
+            },
+        )
+    except Exception as exc:
+        _logger.warning(
+            "export refusal audit failed (%s/%s): %s",
+            operation, reason, type(exc).__name__,
+        )
+
+
+async def _get_export_user(request: Request) -> dict:
+    """Session-only auth dependency for export routes that audits auth refusals (#17584)."""
+    try:
+        return await _session_user_with_overrides(request)
+    except HTTPException as exc:
+        path_params = getattr(request, "path_params", None) or {}
+        query_params = getattr(request, "query_params", None) or {}
+        graph_id = path_params.get("graph_id")
+        org_id = path_params.get("org_id") or query_params.get("org_id") or ""
+        fmt = query_params.get("format") or "tortoise"
+        is_graph = graph_id is not None
+        await _audit_export_refusal(
+            request, {},
+            org_id=org_id,
+            graph_id=graph_id,
+            operation="graph_export" if is_graph else "team_export",
+            resource_type="graph" if is_graph else "team",
+            resource_id=graph_id if is_graph else org_id,
+            fmt=fmt,
+            reason=_export_http_refusal_reason(exc, f"http_{exc.status_code}"),
+        )
+        raise
+
+
 @app.get("/v1/organizations/{org_id}/export", dependencies=[Depends(_bounded_read_admission)])
 @_deferred_sensitive_op("export")
 async def export_org(
     org_id: str,
     request: Request,
-    user: dict = Depends(get_current_user),  # noqa: B008
+    user: dict = Depends(_get_export_user),  # noqa: B008
     format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
     live_only: bool = False,
     exclude_episodic: bool = False,
@@ -49310,18 +49450,70 @@ async def export_org(
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(
-        user["user_id"], org_id, allow_removed=deleted_at,
-        permission=Permission.ORG_EXPORT)
+    try:
+        await _require_owner(
+            user["user_id"], org_id, allow_removed=deleted_at,
+            permission=Permission.ORG_EXPORT)
+    except HTTPException as exc:
+        if exc.status_code == 403 and exc.detail == "Requires owner role in team":
+            await _audit_export_refusal(
+                request, user, org_id=org_id, graph_id=None,
+                operation="team_export", resource_type="team",
+                resource_id=org_id, fmt=format, reason="export_forbidden")
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "EXPORT_FORBIDDEN",
+                        "code": "EXPORT_FORBIDDEN",
+                        "message": "Requires owner role in team"},
+            ) from None
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, f"http_{exc.status_code}"))
+        raise
     await _bind_user_action_context(user, org_id, request)
-    from tortoise.ep_visibility import require_action
-    require_action("can_share_external")
+    from tortoise.ep_visibility import ActionDeniedError, require_action
+    try:
+        require_action("can_share_external")
+    except ActionDeniedError:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="share_external_denied")
+        raise
     if org_node is None:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="org_not_found")
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="org_deleted")
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
-    await _refuse_project_narrowed_session_route(
-        org_id, user.get("user_id"), request, "Organization export")
+    try:
+        await _refuse_project_narrowed_session_route(
+            org_id, user.get("user_id"), request, "Organization export")
+    except HTTPException as exc:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, "project_narrowed"))
+        raise
+
+    # #17584 — server-enforced step-up re-authentication before any payload read.
+    reauth_at = await _export_reauth_at(user)
+    if not reauth_fresh(reauth_at, max_age_seconds=EXPORT_REAUTH_MAX_AGE_SECONDS):
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="reauth_required",
+            reauth_at=reauth_at)
+        return _export_reauth_required_response()
 
     # ⛔ THE LOCATOR RESOLUTION IS OUTSIDE THE `try` (#15138 round 18, P2). `_org_graph_name`
     # answers 409 for a row defect, and `except Exception` below catches `HTTPException` too — so
@@ -49329,7 +49521,14 @@ async def export_org(
     # tells the operator to RETRY a request that cannot succeed until a human repairs the row. The
     # same disambiguation the rest of this module uses: keep the typed refusal typed, and classify
     # only a genuine read failure as 500.
-    live = _org_graph_name(org_node, org_id)
+    try:
+        live = _org_graph_name(org_node, org_id)
+    except HTTPException:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="locator_refused")
+        raise
 
     if format in ("jsonld", "turtle"):
         # ⛔ RESOLUTION AND EXPORT IN ONE `try` (#15704 review). A record-reading rung
@@ -49361,7 +49560,11 @@ async def export_org(
             resource_type="team", resource_id=org_id,
             actor_user_id=user["user_id"],
             detail={
+                "status": "allowed",
+                "reason": "allowed",
                 "format": format,
+                "graph_id": None,
+                "reauth_at": _export_audit_reauth_at(reauth_at),
                 "encrypted": False,
                 "redacted": stats["redacted"],
                 "redaction_total": stats["redaction_total"],
@@ -49452,7 +49655,11 @@ async def export_org(
         resource_type="team", resource_id=org_id,
         actor_user_id=user["user_id"],
         detail={
+            "status": "allowed",
+            "reason": "allowed",
             "format": "tortoise",
+            "graph_id": None,
+            "reauth_at": _export_audit_reauth_at(reauth_at),
             "encrypted": False,
             "redacted": True,
             "live_only": live_only,
@@ -49495,7 +49702,7 @@ async def export_graph(
     graph_id: str,
     request: Request,
     org_id: str,
-    user: dict = Depends(get_current_user),  # noqa: B008
+    user: dict = Depends(_get_export_user),  # noqa: B008
     format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
     live_only: bool = False,
     exclude_episodic: bool = False,
@@ -49508,34 +49715,95 @@ async def export_graph(
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(
-        user["user_id"], org_id, allow_removed=deleted_at,
-        permission=Permission.ORG_EXPORT)
+    try:
+        await _require_owner(
+            user["user_id"], org_id, allow_removed=deleted_at,
+            permission=Permission.ORG_EXPORT)
+    except HTTPException as exc:
+        if exc.status_code == 403 and exc.detail == "Requires owner role in team":
+            await _audit_export_refusal(
+                request, user, org_id=org_id, graph_id=graph_id,
+                operation="graph_export", resource_type="graph",
+                resource_id=graph_id, fmt=format, reason="export_forbidden")
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "EXPORT_FORBIDDEN",
+                        "code": "EXPORT_FORBIDDEN",
+                        "message": "Requires owner role in team"},
+            ) from None
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, f"http_{exc.status_code}"))
+        raise
     await _bind_user_action_context(user, org_id, request)
-    from tortoise.ep_visibility import require_action
-    require_action("can_share_external")
+    from tortoise.ep_visibility import ActionDeniedError, require_action
+    try:
+        require_action("can_share_external")
+    except ActionDeniedError:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="share_external_denied")
+        raise
     if org_node is None:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="org_not_found")
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="org_deleted")
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
 
     namespace = await _resolve_graph_data_namespace(org_id, graph_id)
     if namespace is None:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="graph_not_found")
         raise HTTPException(status_code=404, detail="Unknown graph")
-    _narrowed = await _session_project_narrowing_org(
-        org_id, user.get("user_id"), request)
+    try:
+        _narrowed = await _session_project_narrowing_org(
+            org_id, user.get("user_id"), request)
+    except HTTPException as exc:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, "project_narrowed"))
+        raise
     if _narrowed.get("_project_narrowed"):
         _narrow_policy = _effective_policy_for_org(_narrowed)
         if getattr(_narrow_policy, "read_mode", "none") != "all":
             from tortoise.key_permissions import can_read_graph
             _ns, _real = await _resolve_graph_data_target(org_id, graph_id)
             if not can_read_graph(_narrow_policy, _real or graph_id):
+                await _audit_export_refusal(
+                    request, user, org_id=org_id, graph_id=graph_id,
+                    operation="graph_export", resource_type="graph",
+                    resource_id=graph_id, fmt=format,
+                    reason="graph_scope_denied")
                 raise HTTPException(
                     status_code=403,
                     detail={"error_code": "GRAPH_SCOPE_DENIED",
                             "message": ("This request's project narrowing "
                                         "does not grant read access to this "
                                         "graph.")})
+
+    # #17584 — server-enforced step-up re-authentication before any payload read.
+    reauth_at = await _export_reauth_at(user)
+    if not reauth_fresh(reauth_at, max_age_seconds=EXPORT_REAUTH_MAX_AGE_SECONDS):
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="reauth_required",
+            reauth_at=reauth_at)
+        return _export_reauth_required_response()
 
     if format in ("jsonld", "turtle"):
         # ⛔ THE RESOLUTION IS INSIDE THE `try` THAT CLASSIFIES FAILURES (review P3).
@@ -49570,7 +49838,10 @@ async def export_graph(
             resource_type="graph", resource_id=graph_id,
             actor_user_id=user["user_id"],
             detail={
+                "status": "allowed",
+                "reason": "allowed",
                 "format": format,
+                "reauth_at": _export_audit_reauth_at(reauth_at),
                 "encrypted": False,
                 "redacted": stats["redacted"],
                 "redaction_total": stats["redaction_total"],
@@ -49648,7 +49919,10 @@ async def export_graph(
         resource_type="graph", resource_id=graph_id,
         actor_user_id=user["user_id"],
         detail={
+            "status": "allowed",
+            "reason": "allowed",
             "format": "tortoise",
+            "reauth_at": _export_audit_reauth_at(reauth_at),
             "encrypted": False,
             "redacted": True,
             "live_only": live_only,
@@ -53493,19 +53767,7 @@ def _last_signin_fresh(last_sign_in_at) -> bool:
     NULL (a user who never signed in cannot be re-auth-fresh) — the gate is
     the security property, not a convenience.
     """
-    if not last_sign_in_at:
-        return False
-    try:
-        from datetime import datetime
-        if isinstance(last_sign_in_at, str):
-            last = datetime.fromisoformat(last_sign_in_at.replace("Z", "+00:00"))
-            if last.tzinfo is None:
-                last = last.replace(tzinfo=UTC)
-        else:
-            last = last_sign_in_at
-        return (datetime.now(UTC) - last).total_seconds() <= _REAUTH_WINDOW_S
-    except (ValueError, TypeError):
-        return False
+    return reauth_fresh(last_sign_in_at, max_age_seconds=_REAUTH_WINDOW_S)
 
 
 def _identity_rate_limit(user_id: str, key: str, limit: int) -> None:
@@ -72358,6 +72620,7 @@ async def list_talking_points(
     graph the SDK actually opened. Invalid cursors/filters return 400 and a
     mismatched ``graph_id`` returns 403.
     """
+    from tortoise import record_serve
     from tortoise.talking_points import (
         InvalidISO8601Error,
         TalkingPointContractError,
@@ -72386,5 +72649,15 @@ async def list_talking_points(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except record_serve.RecordUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"the record could not answer this read ({exc}) — "
+                "absence is NOT established"
+            ),
+        ) from exc
+    except record_serve.RecordServeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
         sdk.close()

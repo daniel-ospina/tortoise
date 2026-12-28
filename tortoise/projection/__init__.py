@@ -11456,6 +11456,26 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # `_canonical_point_fields` drops on BOTH sides.
             if "tags" in ev:
                 p["tags"] = ev["tags"]
+            for _tsk in ("updatedAt", "updated_at"):
+                if _tsk not in ev:
+                    continue
+                _tsv = ev[_tsk]
+                if _tsv is None or not _store_holds_prop_value(_tsv):
+                    p.pop(_tsk, None)
+                else:
+                    p[_tsk] = _tsv
+            for _tpk in (
+                "talkingPointStatus", "talking_point_status",
+                "invalidationReason", "invalidation_reason",
+                "talkingPointId", "talking_point_id",
+            ):
+                if _tpk not in ev:
+                    continue
+                _tpv = ev[_tpk]
+                if _tpv is None or not _store_holds_prop_value(_tpv):
+                    p.pop(_tpk, None)
+                else:
+                    p[_tpk] = _tpv
             # #11239 (DM1's home): fold a revised MENTION record — parity with
             # ``_revise_point`` (the graph fold) and with the live
             # ``update_point(mentions=…)``. Without it a rebuild — and this
@@ -27539,6 +27559,26 @@ class FalkorProjection(
         # stranding the recovery. A record that reaches here as a LIST (a
         # hand-written journal, never a door) is normalised through the writer's
         # OWN encoder, so both spellings land as one value.
+        if not skip_content and "updated_at" in ev:
+            _rev_updated_at_snake = ev["updated_at"]
+            if _rev_updated_at_snake is None or not _store_holds_prop_value(_rev_updated_at_snake):
+                set_clauses.append("n.updated_at = NULL")
+            else:
+                set_clauses.append("n.updated_at = $rev_updated_at_snake")
+                params["rev_updated_at_snake"] = _rev_updated_at_snake
+        for _tpk in (
+            "talkingPointStatus", "talking_point_status",
+            "invalidationReason", "invalidation_reason",
+            "talkingPointId", "talking_point_id",
+        ):
+            if _tpk not in ev:
+                continue
+            _tpv = ev[_tpk]
+            if _tpv is None or not _store_holds_prop_value(_tpv):
+                set_clauses.append(f"n.{_tpk} = NULL")
+            else:
+                set_clauses.append(f"n.{_tpk} = ${_tpk}")
+                params[_tpk] = _tpv
         if not skip_mentions and "mentions" in ev:
             _mention_value = ev["mentions"]
             if _mention_value is not None \
@@ -27700,7 +27740,12 @@ class FalkorProjection(
         # Phase 2 #49: context removed — new_context no longer written
         if set_updated_at and not skip_content:
             set_clauses.append("n.updatedAt = $now")
-            params["now"] = _now_iso()
+            _rev_updated_at = ev.get("updatedAt")
+            params["now"] = (
+                _rev_updated_at
+                if isinstance(_rev_updated_at, str) and _rev_updated_at.strip()
+                else _now_iso()
+            )
         # #10523 review (P2): the CALLER-VECTOR door's enrich-text clear.
         #
         # `update_point(embedding=[…])` / `update_point(embedding=None)` journals

@@ -4441,17 +4441,22 @@ async def get_clarify_queue(
         write_policy = _resolve_write_authority(scoped_org)
         for item in res["items"]:
             eids = item.get("entity_ids") or ()
-            if item.get("kind") == "merge_entities":
+            if item.get("kind") in ("merge_entities", "entity_hold"):
                 gate_ids: list[str] = []
                 for eid in eids:
                     if isinstance(eid, str) and eid and eid not in gate_ids:
                         gate_ids.append(eid)
                 payload = item.get("payload")
                 if isinstance(payload, dict):
-                    for key in ("survivor_id", "candidate_id"):
+                    for key in ("survivor_id", "candidate_id", "target_id"):
                         val = payload.get(key)
                         if isinstance(val, str) and val and val not in gate_ids:
                             gate_ids.append(val)
+                    for cand in payload.get("candidates") or ():
+                        if isinstance(cand, dict):
+                            val = cand.get("id")
+                            if isinstance(val, str) and val and val not in gate_ids:
+                                gate_ids.append(val)
             else:
                 gate_ids = [eids[0]] if eids else [item["id"]]
             per_id_caps = [
@@ -4499,6 +4504,7 @@ async def post_clarify_batch_accept(
     def _do(sdk):
         from .memory_consolidation import (
             BATCH_ACCEPT_CONFIDENCE_FLOOR,
+            _is_id_admitted,
             batch_accept_clarify_items,
             list_clarify_queue,
         )
@@ -4531,19 +4537,138 @@ async def post_clarify_batch_accept(
         ]
 
         def _authorize_candidate(it: Mapping[str, Any]) -> None:
-            if it.get("kind") == "merge_entities":
+            if it.get("kind") in ("merge_entities", "entity_hold"):
                 gate_ids: list[str] = []
                 for eid in it.get("entity_ids") or ():
                     if isinstance(eid, str) and eid and eid not in gate_ids:
                         gate_ids.append(eid)
                 payload = it.get("payload")
                 if isinstance(payload, dict):
-                    for key in ("survivor_id", "candidate_id"):
+                    for key in ("survivor_id", "candidate_id", "target_id"):
                         val = payload.get(key)
                         if isinstance(val, str) and val and val not in gate_ids:
                             gate_ids.append(val)
+                    for cand in payload.get("candidates") or ():
+                        if isinstance(cand, dict):
+                            val = cand.get("id")
+                            if isinstance(val, str) and val and val not in gate_ids:
+                                gate_ids.append(val)
                 for eid in gate_ids:
                     _require_promote_capability(scoped_org, capabilities, eid)
+                if it.get("kind") == "merge_entities":
+                    from .entity_resolver import _never_merge_ids
+
+                    payload = it.get("payload") or {}
+                    cand_id = str(payload.get("candidate_id") or "")
+                    surv_id = str(payload.get("survivor_id") or "")
+                    g = sdk._get_proj().g
+
+                    def _guard_ids(node_id: str) -> list[str]:
+                        for label in ("Object", "Subject"):
+                            rows = g.ro_query(
+                                f"MATCH (n:{label} {{id:$id}}) "
+                                "RETURN n.never_merge_with",
+                                params={"id": node_id},
+                            ).result_set
+                            if rows:
+                                return _never_merge_ids(rows[0][0])
+                        return []
+
+                    for gid in _guard_ids(cand_id):
+                        if not _is_id_admitted(gid, visibility=visibility):
+                            raise SenseMakingNotFoundError(
+                                "Entity not found")
+                        _require_promote_capability(
+                            scoped_org, capabilities, gid)
+                        for prev in _guard_ids(gid):
+                            if not _is_id_admitted(prev, visibility=visibility):
+                                raise SenseMakingNotFoundError(
+                                    "Entity not found")
+                    for gid in _guard_ids(surv_id):
+                        if not _is_id_admitted(gid, visibility=visibility):
+                            raise SenseMakingNotFoundError(
+                                "Entity not found")
+                    for label in ("Object", "Subject"):
+                        dep_rows = g.ro_query(
+                            f"MATCH (d:{label}) "
+                            "WHERE d.resolved_from = $cand RETURN d.id",
+                            params={"cand": cand_id},
+                        ).result_set
+                        for row in dep_rows:
+                            dep_id = str(row[0] or "") if row else ""
+                            if not dep_id:
+                                continue
+                            if not _is_id_admitted(dep_id, visibility=visibility):
+                                raise SenseMakingNotFoundError(
+                                    "Entity not found")
+                            _require_promote_capability(
+                                scoped_org, capabilities, dep_id)
+
+                    def _resolved_from(node_id: str) -> str:
+                        for label in ("Object", "Subject"):
+                            rows = g.ro_query(
+                                f"MATCH (n:{label} {{id:$id}}) "
+                                "RETURN n.resolved_from",
+                                params={"id": node_id},
+                            ).result_set
+                            if rows:
+                                return str(rows[0][0] or "")
+                        return ""
+
+                    for start_id in (cand_id, surv_id):
+                        if not start_id:
+                            continue
+                        cur = start_id
+                        seen: set[str] = set()
+                        while cur and cur not in seen:
+                            seen.add(cur)
+                            if not _is_id_admitted(cur, visibility=visibility):
+                                raise SenseMakingNotFoundError(
+                                    "Entity not found")
+                            nxt = _resolved_from(cur)
+                            if not nxt:
+                                _require_promote_capability(
+                                    scoped_org, capabilities, cur)
+                                break
+                            cur = nxt
+
+                    from .entity_resolver import (
+                        _collect_candidate_incident_edges,
+                    )
+
+                    cand_label = next((
+                        label for label in ("Object", "Subject")
+                        if g.ro_query(
+                            f"MATCH (n:{label} {{id:$id}}) RETURN 1",
+                            params={"id": cand_id},
+                        ).result_set
+                    ), "")
+                    if cand_label:
+                        for edge in _collect_candidate_incident_edges(
+                            g, cand_label, cand_id, surv_id
+                        ):
+                            peer_id = str(edge.get("peer_id") or "")
+                            if not peer_id:
+                                continue
+                            peer_prop = str(edge.get("peer_id_prop") or "")
+                            peer_label = str(edge.get("peer_label") or "")
+                            if (peer_prop and peer_prop != "id"
+                                    and peer_prop.isidentifier()
+                                    and peer_label.isidentifier()):
+                                prows = g.ro_query(
+                                    f"MATCH (n:{peer_label} "
+                                    f"{{{peer_prop}: $v}}) "
+                                    "RETURN coalesce(n.id, n.eventId, n.url) "
+                                    "LIMIT 1",
+                                    params={"v": peer_id},
+                                ).result_set
+                                if prows and prows[0] and prows[0][0]:
+                                    peer_id = str(prows[0][0])
+                            if not _is_id_admitted(peer_id, visibility=visibility):
+                                raise SenseMakingNotFoundError(
+                                    "Entity not found")
+                            _require_promote_capability(
+                                scoped_org, capabilities, peer_id)
 
         target_ids = [it["id"] for it in target_items]
         if target_ids:
@@ -4662,6 +4787,481 @@ async def post_clarify_dismiss(
 
     return await _run_write(
         request, scoped_org, _do, op="sense_making.clarify_dismiss", check_limit=True
+    )
+
+
+# ── #17488: Durable entity-hold resolution + reversible unmerge ─────────────
+
+
+class EntityUnmergeRequest(BaseModel):
+    merge_id: str | None = None
+    graph_id: str | None = None
+
+
+class EntityHoldMergeRequest(BaseModel):
+    target_id: str | None = None
+    graph_id: str | None = None
+
+
+class EntityHoldActionRequest(BaseModel):
+    graph_id: str | None = None
+
+
+def _entity_hold_candidate_ids(item: Mapping[str, Any]) -> list[str]:
+    payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
+    ids: list[str] = []
+    for cand in payload.get("candidates") or ():
+        if isinstance(cand, Mapping):
+            cid = cand.get("id")
+            if isinstance(cid, str) and cid and cid not in ids:
+                ids.append(cid)
+    fallback = payload.get("candidate_id")
+    if isinstance(fallback, str) and fallback and fallback not in ids:
+        ids.append(fallback)
+    return ids
+
+
+@router.get("/sense-making/entity-holds")
+async def get_entity_holds(
+    limit: int = Query(default=50, ge=0, le=100),
+    include_snoozed: bool = Query(default=False),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """List caller-visible durable held-entity disambiguations (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.entity_holds_list", graph_id=graph_id
+    )
+
+    def _do(sdk):
+        from .memory_consolidation import list_clarify_queue
+
+        res = list_clarify_queue(
+            sdk,
+            visibility=visibility,
+            limit=None,
+            include_snoozed=include_snoozed,
+            graph_id=scoped_org.get("graph_id"),
+            hosted=True,
+        )
+        holds = [it for it in res["items"] if it.get("kind") == "entity_hold"]
+        surface = holds[:limit] if limit else []
+        promo_policy = _resolve_promotion_authority(scoped_org)
+        write_policy = _resolve_write_authority(scoped_org)
+        for item in surface:
+            gate_ids = [
+                eid for eid in (item.get("entity_ids") or ())
+                if isinstance(eid, str) and eid
+            ]
+            for cid in _entity_hold_candidate_ids(item):
+                if cid not in gate_ids:
+                    gate_ids.append(cid)
+            per_id_caps = [
+                resolve_item_capabilities(
+                    gid,
+                    can_write=bool(capabilities.get("can_write")),
+                    promotion_policy=promo_policy,
+                    write_authority_policy=write_policy,
+                )
+                for gid in gate_ids
+            ]
+            keys = set().union(*(c.keys() for c in per_id_caps)) if per_id_caps else set()
+            item["capabilities"] = {
+                k: all(bool(c.get(k)) for c in per_id_caps) for k in keys
+            } if per_id_caps else {
+                "can_write": bool(capabilities.get("can_write")),
+                "can_promote": bool(capabilities.get("can_write")),
+                "can_writeback": False,
+            }
+        return {
+            "items": surface,
+            "count": len(surface),
+            "total_open": len(holds),
+        }
+
+    res = await _run_read(scoped_org, _do, op="sense_making.entity_holds_list")
+    res["capabilities"] = capabilities
+    return res
+
+
+@router.post("/sense-making/entity-holds/{item_id}/merge")
+async def post_entity_hold_merge(
+    item_id: str,
+    request: Request,
+    req: EntityHoldMergeRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Resolve a held entity mention as the SAME entity as its candidate (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.entity_hold_merge",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .entity_hold import HOLD_ITEM_KIND, resolve_entity_hold_merge
+        from .memory_consolidation import _load_visible_clarify_item
+
+        proj = sdk._get_proj()
+        item = _load_visible_clarify_item(proj, item_id, visibility=visibility)
+        if item.get("kind") != HOLD_ITEM_KIND:
+            raise ValueError(
+                f"Clarify item {item_id!r} is kind {item.get('kind')!r}, not "
+                f"{HOLD_ITEM_KIND!r}")
+        cand_ids = _entity_hold_candidate_ids(item)
+        if not cand_ids:
+            raise ValueError(
+                "entity hold has no candidate entity to merge into; use Keep Separate")
+        target_id = req.target_id if req is not None else None
+        if len(cand_ids) > 1 and not target_id:
+            raise ValueError(
+                "entity hold has multiple candidate entities — choose target_id")
+        chosen = str(target_id or cand_ids[0]).strip()
+        if chosen not in cand_ids:
+            raise ValueError(
+                f"target_id {chosen!r} is not a candidate of this entity hold")
+        # Authorize the LIVE resolved target BEFORE any mutation (the resolver
+        # hops a retired candidate to its survivor and then adds the alias +
+        # marks the hold accepted in one pass).
+        res = resolve_entity_hold_merge(
+            sdk,
+            item_id,
+            target_id=target_id,
+            visibility=visibility,
+            actor_id=scoped_org.get("actor_user_id"),
+            authorize=lambda eid: _require_promote_capability(
+                scoped_org, capabilities, eid),
+        )
+        return (
+            {**res, "capabilities": capabilities},
+            1,
+            "entity_hold",
+            item_id,
+            {"action": "merge", "target_id": res.get("target_id")},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.entity_hold_merge", check_limit=True
+    )
+
+
+@router.post("/sense-making/entity-holds/{item_id}/keep-separate")
+async def post_entity_hold_keep_separate(
+    item_id: str,
+    request: Request,
+    req: EntityHoldActionRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Resolve a held mention as a DISTINCT entity + never-merge guard (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.entity_hold_keep_separate",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .entity_hold import HOLD_ITEM_KIND, resolve_entity_hold_keep_separate
+        from .memory_consolidation import _load_visible_clarify_item
+
+        proj = sdk._get_proj()
+        item = _load_visible_clarify_item(proj, item_id, visibility=visibility)
+        if item.get("kind") != HOLD_ITEM_KIND:
+            raise ValueError(
+                f"Clarify item {item_id!r} is kind {item.get('kind')!r}, not "
+                f"{HOLD_ITEM_KIND!r}")
+        # Keep Separate materializes the hold's mention kind as a new entity
+        # kind, so it must pass the graph's pack-namespace gate (#5475).
+        payload = item.get("payload")
+        mention_kind = (
+            str(payload.get("mention_kind") or "").strip()
+            if isinstance(payload, Mapping) else ""
+        )
+        if mention_kind:
+            from .pack_state import (
+                graph_installed_namespaces,
+                kind_namespace_is_approved,
+            )
+
+            approved = graph_installed_namespaces(sdk)
+            if not kind_namespace_is_approved(mention_kind, approved):
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error_code": "KIND_NAMESPACE_NOT_INSTALLED",
+                        "message": (
+                            f"{mention_kind!r} names a pack namespace this "
+                            "graph has not installed; write a kind from an "
+                            "installed pack, or install that pack first"
+                        ),
+                        "kind": mention_kind,
+                        "installed_namespaces": sorted(approved or ()),
+                    },
+                )
+        res = resolve_entity_hold_keep_separate(
+            sdk,
+            item_id,
+            visibility=visibility,
+            actor_id=scoped_org.get("actor_user_id"),
+            authorize=lambda eid: _require_promote_capability(
+                scoped_org, capabilities, eid),
+        )
+        return (
+            {**res, "capabilities": capabilities},
+            2 + len(res.get("guarded_pairs") or []),
+            "entity",
+            str(res.get("entity_id") or item_id),
+            {"action": "keep_separate", "guarded_pairs": res.get("guarded_pairs")},
+        )
+
+    return await _run_write(
+        request,
+        scoped_org,
+        _do,
+        op="sense_making.entity_hold_keep_separate",
+        check_limit=True,
+    )
+
+
+@router.post("/sense-making/entity-holds/{item_id}/snooze")
+async def post_entity_hold_snooze(
+    item_id: str,
+    request: Request,
+    req: ClarifySnoozeRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Snooze or mute a held entity disambiguation item (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.entity_hold_snooze",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do(sdk):
+        from .memory_consolidation import (
+            DEFAULT_SNOOZE_DAYS,
+            _load_visible_clarify_item,
+            snooze_clarify_item,
+        )
+
+        item = _load_visible_clarify_item(sdk._get_proj(), item_id, visibility=visibility)
+        if str(item.get("kind") or "") != "entity_hold":
+            raise ValueError(
+                f"Clarify item {item_id!r} is not an entity_hold")
+        days = int(req.days) if req is not None else DEFAULT_SNOOZE_DAYS
+        mute = bool(req.mute) if req is not None else False
+        res = snooze_clarify_item(
+            sdk, item_id, days=days, mute=mute, visibility=visibility
+        )
+        return (
+            {**res, "capabilities": capabilities},
+            1,
+            "entity_hold",
+            item_id,
+            {"days": days, "mute": mute},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do, op="sense_making.entity_hold_snooze", check_limit=True
+    )
+
+
+@router.post("/sense-making/entities/{entity_id:path}/unmerge")
+async def post_unmerge_entity(
+    entity_id: str,
+    request: Request,
+    req: EntityUnmergeRequest | None = None,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    """Reverse a provenance-tagged entity merge + write never-merge guard (#17488)."""
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org,
+        "write",
+        "sense_making.entity_unmerge",
+        graph_id=(req.graph_id if req else None) or graph_id,
+    )
+
+    def _do_unmerge(sdk):
+        from .entity_resolver import get_merge_receipt, merge_receipt_is_anchored
+        from .memory_consolidation import _is_id_admitted
+
+        g = sdk._get_proj().g
+        canonical, _ = _resolve_admitted_entity(
+            g, visibility, entity_id, label="Entity"
+        )
+        if not _is_id_admitted(canonical, visibility=visibility):
+            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
+        _require_promote_capability(scoped_org, capabilities, canonical)
+        merge_id = req.merge_id if req is not None else None
+        # Unmerge rewrites the SURVIVOR's aliases/externalIds/merge_history and
+        # writes the guard on it too — admit and authorize the survivor BEFORE
+        # mutating anything.
+        pre_receipt = (
+            get_merge_receipt(g, merge_id=merge_id)
+            if merge_id is not None
+            else get_merge_receipt(g, merged_id=canonical)
+        )
+        reverse_target = canonical
+        if pre_receipt is not None:
+            if not merge_receipt_is_anchored(g, pre_receipt):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Merge receipt is not anchored on the merged entity "
+                        "or survivor merge history"
+                    ),
+                )
+            survivor_pre = str(pre_receipt.get("survivor_id") or "")
+            merged_pre = str(pre_receipt.get("merged_id") or "")
+            if merged_pre:
+                if canonical not in (merged_pre, survivor_pre):
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "Merge receipt does not belong to this entity"
+                        ),
+                    )
+                # The receipt names the node reverse_entity_merge mutates;
+                # admit and authorize it even when the route was addressed via
+                # the survivor so a forged/mismatched receipt cannot touch an
+                # unadmitted entity (#17488).
+                if not _is_id_admitted(merged_pre, visibility=visibility):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+                if merged_pre != canonical:
+                    _require_promote_capability(
+                        scoped_org, capabilities, merged_pre
+                    )
+                    reverse_target = merged_pre
+            if survivor_pre and not _is_id_admitted(
+                survivor_pre, visibility=visibility):
+                raise SenseMakingNotFoundError(
+                    f"Entity not found: {entity_id!r}")
+            if survivor_pre:
+                _require_promote_capability(
+                    scoped_org, capabilities, survivor_pre
+                )
+            # Reverse also re-points dependents (a node write) and restores
+            # edges to repointed peers — admit/authorize every one BEFORE any
+            # mutation, and never echo a hidden id.
+            for dep_id in pre_receipt.get("repointed_dependents") or ():
+                dep_s = str(dep_id or "")
+                if not dep_s:
+                    continue
+                if not _is_id_admitted(dep_s, visibility=visibility):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+                _require_promote_capability(
+                    scoped_org, capabilities, dep_s
+                )
+            for gid in pre_receipt.get("prior_survivor_never_merge") or ():
+                gid_s = str(gid or "")
+                if gid_s and not _is_id_admitted(gid_s, visibility=visibility):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+            for gid in pre_receipt.get("propagated_guard_ids") or ():
+                gid_s = str(gid or "")
+                if gid_s and not _is_id_admitted(gid_s, visibility=visibility):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+            for entry in pre_receipt.get("guard_partner_prior") or ():
+                if not isinstance(entry, Mapping):
+                    continue
+                gid = str(entry.get("id") or "")
+                if not gid:
+                    continue
+                if not _is_id_admitted(gid, visibility=visibility):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+                _require_promote_capability(
+                    scoped_org, capabilities, gid
+                )
+                for prev in entry.get("prior_never_merge_with") or ():
+                    prev_s = str(prev or "")
+                    if prev_s and not _is_id_admitted(prev_s, visibility=visibility):
+                        raise SenseMakingNotFoundError(
+                            f"Entity not found: {entity_id!r}")
+            for edge in pre_receipt.get("repointed_edges") or ():
+                if not isinstance(edge, Mapping):
+                    continue
+                peer_id = str(edge.get("peer_id") or "")
+                if not peer_id:
+                    continue
+                # An Event/Source peer may be keyed only by eventId/url —
+                # resolve its canonical identity before admit/authorize.
+                peer_prop = str(edge.get("peer_id_prop") or "")
+                peer_label = str(edge.get("peer_label") or "")
+                if (peer_prop and peer_prop != "id"
+                        and peer_prop.isidentifier()
+                        and peer_label.isidentifier()):
+                    _prows = g.ro_query(
+                        f"MATCH (n:{peer_label} {{{peer_prop}: $v}}) "
+                        "RETURN coalesce(n.id, n.eventId, n.url) LIMIT 1",
+                        params={"v": peer_id},
+                    ).result_set
+                    if _prows and _prows[0] and _prows[0][0]:
+                        peer_id = str(_prows[0][0])
+                if not _is_id_admitted(peer_id, visibility=visibility):
+                    raise SenseMakingNotFoundError(
+                        f"Entity not found: {entity_id!r}")
+                _require_promote_capability(
+                    scoped_org, capabilities, peer_id
+                )
+        try:
+            rev = sdk._reverse_entity_merge(
+                merged_id=reverse_target, merge_id=merge_id
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            if "already reversed" in msg or "no longer merged" in msg:
+                raise HTTPException(status_code=409, detail=msg) from exc
+            if "No recorded merge provenance" in msg or "no longer exists" in msg:
+                raise HTTPException(status_code=404, detail=msg) from exc
+            raise HTTPException(status_code=422, detail=msg) from exc
+        guard = {**rev["never_merge_guard"], "actor_id": scoped_org.get("actor_user_id")}
+        stored_guards = guard.get("never_merge_with")
+        if isinstance(stored_guards, Mapping):
+            guard = {
+                **guard,
+                "pair": [
+                    str(x) for x in (guard.get("pair") or [])
+                    if _is_id_admitted(str(x), visibility=visibility)
+                ],
+                "never_merge_with": {
+                    k: [x for x in (ids or [])
+                        if _is_id_admitted(str(x), visibility=visibility)]
+                    for k, ids in stored_guards.items()
+                    if _is_id_admitted(str(k), visibility=visibility)
+                },
+            }
+        receipt = get_merge_receipt(g, merge_id=rev.get("merge_id"))
+        return (
+            {
+                **rev,
+                "merge_receipt": receipt,
+                "never_merge_guard": guard,
+                "capabilities": capabilities,
+                "workspace_url": build_workspace_url(
+                    "entity",
+                    str(rev.get("merged_id") or canonical),
+                    graph_id=scoped_org.get("graph_id"),
+                    hosted=True,
+                ),
+            },
+            2,
+            "entity",
+            canonical,
+            {"merge_id": rev.get("merge_id"), "action": "unmerge"},
+        )
+
+    return await _run_write(
+        request, scoped_org, _do_unmerge, op="sense_making.entity_unmerge", check_limit=True
     )
 
 
