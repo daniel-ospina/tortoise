@@ -250,3 +250,37 @@ def test_child_within_issuer_enforces_both_subsets():
         is_legacy_full=False, is_restricted=True)
     assert child_within_issuer(wide_read, narrow_read)
     assert not child_within_issuer(narrow_read, wide_read)
+
+    # Agent Delete ceiling is independent of Write and must bind child keys:
+    # a child with write-all mirrors delete-all, so it cannot be minted under
+    # an issuer whose explicit Delete capability is narrower/off.
+    issuer_no_delete = normalize_credential_policy({
+        "key_id": "issuer", "scopes": ["graphs:read", "graphs:write"],
+        "legacy_full_access": False, "agent_scoped": True,
+        "agent_capabilities": ["read", "write"],
+        "agent_graph_scope": {"mode": "all"},
+    })
+    issuer_delete_all = normalize_credential_policy({
+        "key_id": "issuer2", "scopes": ["graphs:read", "graphs:write"],
+        "legacy_full_access": False, "agent_scoped": True,
+        "agent_capabilities": ["read", "write", "delete"],
+        "agent_graph_scope": {"mode": "all"},
+    })
+    issuer_delete_one = normalize_credential_policy({
+        "key_id": "issuer3", "scopes": ["graphs:read", "graphs:write"],
+        "legacy_full_access": False, "agent_scoped": True,
+        "agent_capabilities": ["read", "write", "delete"],
+        "agent_graph_scope": {"mode": "selected", "graphs": {"g_p": ["read", "write", "delete"]}},
+    })
+    child_write_all = normalize_credential_policy({
+        "key_id": "child", "scopes": ["graphs:write"],
+        "legacy_full_access": False, "delegation_depth": 0,
+    })
+    assert not child_within_issuer(issuer_no_delete, child_write_all)
+    assert child_within_issuer(issuer_delete_all, child_write_all)
+    assert not child_within_issuer(issuer_delete_one, child_write_all)
+    child_bound_p = normalize_credential_policy({
+        "key_id": "child", "scopes": ["graphs:write"],
+        "legacy_full_access": False, "graph_id": "g_p", "delegation_depth": 0,
+    })
+    assert child_within_issuer(issuer_delete_one, child_bound_p)

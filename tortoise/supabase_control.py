@@ -66,6 +66,7 @@ import os
 import threading
 import time
 import uuid as _uuid
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timezone
@@ -414,6 +415,20 @@ def registry_lane_refusal(detail: str = "nothing to clear") -> str | None:
 
 
 _LOGIC_TREE_RESERVED = ',()"'
+_IN_LIST_RESERVED = ',.:()"\\ \t\r\n'
+
+
+def _encode_in_list(values: Iterable[object]) -> str:
+    """Encode a PostgREST ``in.(...)`` list value, quoting reserved chars."""
+    items: list[str] = []
+    for value in values:
+        text = "" if value is None else str(value)
+        if not text or any(ch in text for ch in _IN_LIST_RESERVED):
+            escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+            items.append(f'"{escaped}"')
+        else:
+            items.append(text)
+    return f"in.({','.join(items)})"
 
 
 def _quote_in_logic_tree(value: object) -> str:
@@ -649,6 +664,7 @@ class SupabaseControlPlane:
                          count_exact: bool = False,
                          on_conflict: str | None = None,
                          resolution: str | None = None,
+                         in_filter: tuple[str, Iterable[object]] | None = None,
                          ) -> tuple[list[dict], int | None]:
         """Run one PostgREST call and return ``(rows, total)``.
 
@@ -750,6 +766,14 @@ class SupabaseControlPlane:
                     for op, value in conds)
         if grouped:
             params["and"] = f"({','.join(grouped)})"
+        if in_filter is not None:
+            if method != "GET":
+                raise ValueError("in_filter is only supported for GET queries")
+            in_col, in_vals = in_filter
+            if in_col == "and" or in_col in by_col:
+                raise ValueError(
+                    f"in_filter column {in_col!r} collides with filters")
+            params[in_col] = _encode_in_list(in_vals)
         if order:
             params["order"] = order
         if limit is not None:
@@ -995,6 +1019,147 @@ class SupabaseControlPlane:
         complete = exhausted and (total is None or len(seen) >= total)
         return rows, complete
 
+    def query_by_ids(
+        self,
+        table: str,
+        column: str,
+        ids: Iterable[str],
+        *,
+        select: list[str] | None = None,
+        filters: list[tuple[str, str, object]] | None = None,
+        cursor: str = "id",
+        chunk_size: int = 100,
+        max_url_chars: int = 2048,
+        page_size: int = PAGE_READ_SIZE,
+        max_pages: int = PAGE_READ_MAX_PAGES,
+        timeout: httpx.Timeout | float | None = None,
+    ) -> tuple[list[dict], bool]:
+        """Fetch rows whose ``column`` is in ``ids`` using bounded DB-filtered chunks.
+
+        Each chunk stays within ``chunk_size`` items and ``max_url_chars`` encoded
+        query bytes, and keyset-paginates over ``cursor`` so callers neither
+        trigger N+1 queries nor scan an entire global table.
+        """
+        if select is not None and cursor not in select:
+            raise ValueError(
+                f"query_by_ids: select must include the cursor column {cursor!r} "
+                "— the cursor is read from the rows to continue the walk")
+        if chunk_size < 1 or page_size < 1 or max_pages < 1:
+            raise ValueError(
+                "query_by_ids: chunk_size, page_size, and max_pages must be >= 1")
+        unique_ids = sorted({v for v in ids if isinstance(v, str) and v})
+        if not unique_ids:
+            return [], True
+
+        chunks: list[list[str]] = []
+        cur_chunk: list[str] = []
+        cur_len = 4  # "in.()"
+        for item in unique_ids:
+            item_len = len(item) + 3  # worst-case quotes + comma
+            if cur_chunk and (len(cur_chunk) >= chunk_size
+                              or cur_len + item_len > max_url_chars):
+                chunks.append(cur_chunk)
+                cur_chunk = []
+                cur_len = 4
+            cur_chunk.append(item)
+            cur_len += item_len
+        if cur_chunk:
+            chunks.append(cur_chunk)
+
+        rows: list[dict] = []
+        seen: set = set()
+        pages_used = 0
+        for chunk in chunks:
+            chunk_seen: set = set()
+            chunk_total: int | None = None
+            chunk_exhausted = False
+            if cursor == column:
+                remaining = list(chunk)
+                while remaining and pages_used < max_pages:
+                    pages_used += 1
+                    asked_for_count = chunk_total is None and len(remaining) == len(chunk)
+                    page, page_total = self.query_with_total(
+                        table, select=select, filters=filters,
+                        in_filter=(column, remaining), order=cursor,
+                        limit=page_size, timeout=timeout,
+                        count_exact=asked_for_count)
+                    if not isinstance(page, list):
+                        raise RuntimeError(
+                            f"Supabase control-plane query_by_ids ({table}): "
+                            f"the store returned {type(page).__name__}, not a list")
+                    if asked_for_count and page_total is not None:
+                        chunk_total = page_total
+                    if not page:
+                        chunk_exhausted = True
+                        break
+                    cursors = [r.get(cursor) if isinstance(r, dict) else None
+                               for r in page]
+                    for row, value in zip(page, cursors, strict=True):
+                        if value:
+                            if value in seen:
+                                continue
+                            seen.add(value)
+                            chunk_seen.add(value)
+                        rows.append(row)
+                    advanceable = [c for c in cursors if c]
+                    if not advanceable or any(
+                            a >= b for a, b in itertools.pairwise(advanceable)):
+                        break
+                    if chunk_total is not None and len(chunk_seen) >= chunk_total:
+                        chunk_exhausted = True
+                        break
+                    max_cursor = advanceable[-1]
+                    remaining = [v for v in remaining if v > max_cursor]
+                    if not remaining:
+                        chunk_exhausted = True
+                        break
+            else:
+                last_cursor: object | None = None
+                while pages_used < max_pages:
+                    pages_used += 1
+                    page_filters = list(filters or [])
+                    if last_cursor is not None:
+                        page_filters.append((cursor, "gt", last_cursor))
+                    asked_for_count = last_cursor is None
+                    page, page_total = self.query_with_total(
+                        table, select=select, filters=page_filters or None,
+                        in_filter=(column, chunk), order=cursor,
+                        limit=page_size, timeout=timeout,
+                        count_exact=asked_for_count)
+                    if not isinstance(page, list):
+                        raise RuntimeError(
+                            f"Supabase control-plane query_by_ids ({table}): "
+                            f"the store returned {type(page).__name__}, not a list")
+                    if asked_for_count and page_total is not None:
+                        chunk_total = page_total
+                    if not page:
+                        chunk_exhausted = True
+                        break
+                    cursors = [r.get(cursor) if isinstance(r, dict) else None
+                               for r in page]
+                    for row, value in zip(page, cursors, strict=True):
+                        if value:
+                            if value in seen:
+                                continue
+                            seen.add(value)
+                            chunk_seen.add(value)
+                        rows.append(row)
+                    advanceable = [c for c in cursors if c]
+                    if not advanceable or any(
+                            a >= b for a, b in itertools.pairwise(advanceable)):
+                        break
+                    max_cursor = advanceable[-1]
+                    if last_cursor is not None and max_cursor <= last_cursor:
+                        break
+                    if chunk_total is not None and len(chunk_seen) >= chunk_total:
+                        chunk_exhausted = True
+                        break
+                    last_cursor = max_cursor
+            if not chunk_exhausted or (
+                    chunk_total is not None and len(chunk_seen) < chunk_total):
+                return rows, False
+        return rows, True
+
 
 # ── Singleton ──────────────────────────────────────────────────────────────
 
@@ -1226,6 +1391,7 @@ def resolve_api_key(cp, token: str) -> dict | None:
     graph_namespace = None
     graph_is_default = False
     tenancy_unreadable = False
+    _agent_holder = None
     read_scope_mode = "legacy"
     read_graph_ids: list[str] = []
 
@@ -1255,59 +1421,44 @@ def resolve_api_key(cp, token: str) -> dict | None:
     _API_KEY_READ_SCOPE_TIER = ["read_scope_mode", "read_graph_ids"]
     _API_KEY_BASE_SELECT = ["id", "org_id", "key_prefix", "created_via",
                             "created_by", "expires_at", "revoked_at"]
-    try:
-        rows = cp.query(
-            "api_keys",
-            select=_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
-            + _API_KEY_READ_SCOPE_TIER,
-            filters=[("lookup_hash", "eq", h)],
-        )
-    except Exception as e:
-        if not _is_schema_drift_error(e):
-            raise
-        _logger.warning(
-            "api_keys read failed — retrying without asymmetric read-scope "
-            "columns; is migration 20261225000000 applied? (%s)", e)
+    _API_KEY_LADDERS = [
+        (_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
+         + _API_KEY_READ_SCOPE_TIER + ["owner_user_id"],
+         "owner_user_id", "migration 20261227010000", False),
+        (_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
+         + _API_KEY_READ_SCOPE_TIER,
+         "asymmetric read-scope columns", "migration 20261225000000", False),
+        (_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER,  # noqa: RUF005
+         "additive C1 columns", "migration 20260901000001", False),
+        (_API_KEY_BASE_SELECT + ["enabled"],  # noqa: RUF005
+         "additive 'enabled'", "migration 20260813000005", True),
+        (_API_KEY_BASE_SELECT, None, None, True),
+    ]
+    rows = None
+    _last_drift = None
+    for _sel, _dropped, _mig, _missing_tenancy in _API_KEY_LADDERS:
         try:
-            rows = cp.query(
-                "api_keys",
-                select=_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER,  # noqa: RUF005
-                filters=[("lookup_hash", "eq", h)],
-            )
-        except Exception as e2:
-            if not _is_schema_drift_error(e2):
+            rows = cp.query("api_keys", select=_sel,
+                            filters=[("lookup_hash", "eq", h)])
+            # Rung 4+ (pre-C1 schema): tenancy fields could not be read on
+            # this rung, so mark it — a login exchange must not trust the
+            # legacy defaults during a pre-C1 drift window (#17314).
+            tenancy_unreadable = _missing_tenancy
+            break
+        except Exception as e:
+            if not _is_schema_drift_error(e):
                 raise
-            _logger.warning(
-                "api_keys read failed — retrying without additive C1 columns; "
-                "is migration 20260901000001 applied? (%s)", e2)
-            try:
-                # Rung 3: pre-C1 schema (C1 columns absent) — drop only the
-                # C1 tier; enabled stays enforced (#1148 gate survives the
-                # drift window). Tenancy fields could not be read on this rung,
-                # so mark it: a login exchange must not trust the legacy
-                # defaults during a pre-C1 drift window (#17314).
-                tenancy_unreadable = True
-                rows = cp.query(
-                    "api_keys", select=_API_KEY_BASE_SELECT + ["enabled"],  # noqa: RUF005
-                    filters=[("lookup_hash", "eq", h)],
-                )
-            except Exception as e3:
-                if not _is_schema_drift_error(e3):
-                    raise
+            _last_drift = e
+            if _dropped is not None:
                 _logger.warning(
-                    "api_keys read failed — retrying without additive 'enabled'; "
-                    "is migration 20260813000005 applied? (%s)", e3)
-                try:
-                    tenancy_unreadable = True
-                    rows = cp.query(
-                        "api_keys", select=_API_KEY_BASE_SELECT,
-                        filters=[("lookup_hash", "eq", h)],
-                    )
-                except Exception as e4:
-                    _logger.warning(
-                        "api_keys base-only read failed — fail-closed (missing base "
-                        "column or control-plane outage): %s", e4)
-                    raise
+                    "api_keys schema drift — retrying without %s; is %s applied?",
+                    _dropped, _mig)
+            else:
+                _logger.warning(
+                    "api_keys base-only read failed with schema drift")
+    if rows is None:
+        assert _last_drift is not None
+        raise _last_drift
     if rows:
         row = rows[0]
         if row.get("revoked_at") is not None:
@@ -1326,6 +1477,8 @@ def resolve_api_key(cp, token: str) -> dict | None:
         key_id = row["id"]
         created_via = row.get("created_via")
         created_by = row.get("created_by")
+        from tortoise.team_permissions import key_holder_user_id
+        _agent_holder = key_holder_user_id(row)
         key_prefix = row.get("key_prefix")
         # C1 (#2110): tenancy fields from the api_keys row. Safe defaults on
         # any additive-read degrade (pre-C1 schema → the base-only fallback
@@ -1515,6 +1668,17 @@ def resolve_api_key(cp, token: str) -> dict | None:
     # marker tells `carry_resolved_allowances` this dict is already resolved;
     # a failure to resolve leaves the marker off so the gate's own fail-closed
     # resolver still runs.
+    # #17583 — a user-owned key (api_keys.owner_user_id set) is a delegated
+    # agent: its effective ceiling is User ∩ Agent, resolved LIVE on every
+    # request. The owning human's missing membership refuses the key outright.
+    if _agent_holder:
+        from tortoise import agent_permissions as _agent_perm
+        _bounded = _agent_perm.apply_api_key_agent_ceiling(
+            cp, _limits, user_id=_agent_holder, key_id=key_id,
+            raw_scopes=scopes, legacy_full_access=legacy_full_access)
+        if _bounded is None:
+            return None
+        _limits = _bounded
     try:
         from tortoise.quota import _arm_graph_storage
         _arm_graph_storage(_limits, tier)

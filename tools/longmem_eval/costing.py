@@ -22,7 +22,7 @@ PRICING MAP — provenance discipline (the honesty contract):
   (OpenAI-compatible convention): billable input = miss_tokens × prompt
   rate + hit_tokens × cache_read rate.
 
-Map entries (USD per 1M tokens; verified 2026-09):
+Map entries (USD per 1M tokens; verified 2026-09, newest rows 2026-12-28):
 
   openrouter / deepseek/deepseek-flash          in 0.14  out 0.28  cache 0.028
       ALIAS of the v4-flash row — the id the #8486 pilot's reader served. It
@@ -60,6 +60,20 @@ Map entries (USD per 1M tokens; verified 2026-09):
       source: the Venice-hosted row of the OpenRouter v4-flash provider
       table (venice.ai's DIRECT API rate is not separately verified — the
       VeniceModel lane calls venice.ai native, so this entry is flagged).
+  fireworks / deepseek-v4p1-flash               in 0.30  out 1.20  cache 0.006
+  fireworks / deepseek-v4p1-flash-1017          in 0.30  out 1.20  cache 0.006
+  fireworks / deepseek-v4p1-flash-1214          in 0.15  out 0.60  cache 0.003
+      source: fireworks.ai/pricing (Standard serverless tier), verified
+      2026-12-28. The bare key matches both the full wire slug
+      (accounts/fireworks/models/<id>) and the bare model name via
+      bare_model().
+  together / DeepSeek-V4.1-Flash                in 0.30  out 1.20  cache 0.006
+  together / DeepSeek-V4.1-Flash-1017           in 0.30  out 1.20  cache 0.006
+  together / DeepSeek-V4.1-Flash-1214           in 0.24  out 0.96  cache 0.0048
+      source: together.ai/pricing (Standard serverless tier), verified
+      2026-12-28. The bare key matches both the full wire slug
+      (deepseek-ai/DeepSeek-V4.1-Flash...) and the bare model name via
+      bare_model().
 
 Provider normalization (the reader/judge lanes register the _PROVIDERS
 resolution names — openrouter/deepseek/openai/gemini; the model_adapters

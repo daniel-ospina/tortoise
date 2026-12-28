@@ -199,8 +199,8 @@ def _functions_touching(needle: str) -> dict[str, list[str]]:
 #: render a name. A new entry here is a decision, not a formality.
 _CLASSIFIED_TABLE_TOUCHERS = {
     "hosted_api.py": ["_cp_offload", "_read_count", "oauth_clients_count"],
-    "oauth.py": ["_client_row", "_persist_cimd_client", "register_client",
-                 "resolve_client"],
+    "oauth.py": ["_client_row", "_persist_cimd_client", "get_clients",
+                 "register_client", "resolve_client"],
 }
 
 #: CLASSIFIED. Every function that names `client_name`. `client_identity.py` IS
@@ -213,7 +213,10 @@ _CLASSIFIED_NAME_CONSUMERS = {
                            "resolve_client_identity"],
     "hosted_api.py": ["oauth_authorize"],
     "oauth.py": ["_client_row", "_persist_cimd_client", "consent_page_html",
-                 "register_client"],
+                 "get_clients", "register_client"],
+    # #17318: the CLI sends its own display name when registering a client;
+    # it is a registration writer, never a render site.
+    "oauth_cli.py": ["_register_client"],
 }
 
 
