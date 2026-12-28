@@ -3453,10 +3453,13 @@ def _parse_shebang_line(
     """
     import shlex
 
-    # ⛔ Kernel `#!` tokenization splits ONLY on ASCII space and tab; Unicode
-    # whitespace such as U+00A0 (NBSP) or control chars stay part of the path
-    # and fail execve with ENOENT (#17674 R4).
-    if any(ch.isspace() and ch not in (" ", "\t") for ch in shebang):
+    # ⛔ Kernel `#!` tokenization splits ONLY on ASCII space and tab; ASCII
+    # control chars (`\r`, `\n`, `\v`, `\f`, `\x00`) are never valid separators,
+    # while printable Unicode characters such as U+00A0 (NBSP) are valid inside
+    # real directory names (`My\u00a0Project/bin/python`) and stay literal in
+    # `_ascii_ws_split` so a trailing NBSP on the executable name still fails
+    # `_looks_like_python` (#17674 R4/R8).
+    if any(ord(ch) < 0x20 and ch != "\t" for ch in shebang):
         return None
     shebang = shebang.strip(" \t")
     if not shebang:
@@ -3703,8 +3706,8 @@ def _script_mode_preamble(script_dir: Path | None) -> str:
         return ""
     return (
         "import sys as _t_sys\n"
-        f"if _t_sys.path and _t_sys.path[0] == '':\n"
-        f"    _t_sys.path[0] = {json.dumps(str(script_dir))}\n"
+        "if _t_sys.path and _t_sys.path[0] == '':\n"
+        f"    _t_sys.path[0] = {str(script_dir)!a}\n"
     )
 
 

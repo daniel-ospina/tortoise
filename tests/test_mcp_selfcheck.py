@@ -5922,3 +5922,49 @@ def test_trailing_slash_on_command_or_shebang_fails_and_wrapper_and_truncated_la
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_non_bmp_and_nbsp_install_paths_verify_ok(project, tmp_path, monkeypatch):
+    """#17674 R8: valid non-BMP (emoji) and U+00A0 (NBSP) install paths verify OK."""
+    import os
+    import venv
+
+    launcher_body = (
+        "import sys\n"
+        "from tortoise.mcp_bridge import main\n"
+        "if __name__ == '__main__':\n"
+        "    sys.exit(main())\n"
+    )
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+
+        for label, dir_name in (("emoji", "project🐢"), ("nbsp", "My\u00a0Project")):
+            case_proj = tmp_path / f"proj-{label}"
+            case_proj.mkdir()
+            (case_proj / ".git").mkdir()
+            venv_dir = tmp_path / dir_name
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(venv_dir)
+            site_pkgs = next(venv_dir.glob("lib/python*/site-packages"))
+            (site_pkgs / "tortoise").mkdir()
+            (site_pkgs / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+            (site_pkgs / "tortoise" / "mcp_bridge.py").write_text(
+                "def main():\n    return 0\n", encoding="utf-8"
+            )
+            bin_dir = venv_dir / "bin"
+            venv_py = bin_dir / "python"
+            launcher = bin_dir / "tortoise-mcp-bridge"
+            launcher.write_text(f"#!{venv_py}\n{launcher_body}", encoding="utf-8")
+            launcher.chmod(0o755)
+            monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+            res = harness_onboard.onboard("pi", project_dir=case_proj, hooks=False)
+            assert res.ok, (label, res.verdict.line() if res.verdict else "no verdict")
+            assert (case_proj / "AGENTS.md").exists(), label
+    finally:
+        server.shutdown()
+        server.server_close()
