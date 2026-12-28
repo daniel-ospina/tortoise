@@ -1866,10 +1866,11 @@ def get_merge_receipt(
 
 def _write_merge_provenance(sdk, entity_id: str, **props) -> dict:
     """Write server-managed merge_receipt/merge_history through the internal door."""
-    writer = getattr(sdk, "_update_merge_provenance", None)
-    if writer is not None:
-        return writer(entity_id, **props)
-    return sdk.update_knowledge(entity_id, **props)
+    with internal_entity_provenance_write_scope():
+        writer = getattr(sdk, "_update_merge_provenance", None)
+        if writer is not None:
+            return writer(entity_id, **props)
+        return sdk.update_knowledge(entity_id, **props)
 
 
 def _active_guard_contributions(graph, survivor_id: str, *, exclude: str = "") -> tuple[set[str], set[str]]:
@@ -2300,8 +2301,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         survivor_props["acceptedMentionKinds"] = merged_accepted
     if propagated_guard_ids:
         survivor_props["never_merge_with"] = merged_guard_ids
-    with internal_entity_provenance_write_scope():
-        _write_merge_provenance(sdk, survivor_id, **survivor_props)
+    _write_merge_provenance(sdk, survivor_id, **survivor_props)
     for entry in guard_partner_prior:
         gid = str(entry["id"])
         prior_guard = list(entry["prior_never_merge_with"])
@@ -2345,8 +2345,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # the fold's bounded walk, which grades cannot-answer).
     for dependent_id in dependents:
         sdk.update_knowledge(dependent_id, resolved_from=survivor_id)
-    with internal_entity_provenance_write_scope():
-        _write_merge_provenance(sdk, candidate_id, **_candidate_props)
+    _write_merge_provenance(sdk, candidate_id, **_candidate_props)
     if hasattr(sdk, "_emit_event"):
         sdk._emit_event("EntityMerged", id=merge_id, **receipt)
     out = {"survivor_id": survivor_id, "candidate_id": candidate_id,
@@ -2681,8 +2680,7 @@ def reverse_entity_merge(
         guards[rec_survivor_id] = [
             gid for gid in guards[rec_survivor_id] if gid not in removable]
         survivor_update["never_merge_with"] = guards[rec_survivor_id]
-    with internal_entity_provenance_write_scope():
-        _write_merge_provenance(sdk, rec_survivor_id, **survivor_update)
+    _write_merge_provenance(sdk, rec_survivor_id, **survivor_update)
     for entry in receipt.get("guard_partner_prior") or []:
         if not isinstance(entry, dict):
             continue
@@ -2737,8 +2735,7 @@ def reverse_entity_merge(
     ):
         if clear_key in merged_props and merged_props[clear_key] is not None:
             merged_update[clear_key] = None
-    with internal_entity_provenance_write_scope():
-        _write_merge_provenance(sdk, rec_merged_id, **merged_update)
+    _write_merge_provenance(sdk, rec_merged_id, **merged_update)
 
     # 5. Emit EntityMergeReversed journal event for rebuild_all parity.
     reversal_event = {
