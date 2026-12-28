@@ -5087,7 +5087,7 @@ async def post_unmerge_entity(
         graph_id=(req.graph_id if req else None) or graph_id,
     )
 
-    def _do(sdk):
+    def _do_unmerge(sdk):
         from .entity_resolver import get_merge_receipt, merge_receipt_is_anchored
         from .memory_consolidation import _is_id_admitted
 
@@ -5261,7 +5261,7 @@ async def post_unmerge_entity(
         )
 
     return await _run_write(
-        request, scoped_org, _do, op="sense_making.entity_unmerge", check_limit=True
+        request, scoped_org, _do_unmerge, op="sense_making.entity_unmerge", check_limit=True
     )
 
 

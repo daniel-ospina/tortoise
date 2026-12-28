@@ -33772,7 +33772,6 @@ class TortoiseSDK:
         spellings of the same ``validTo``, so two DIFFERENT values in one call are
         a conflict and are refused as well, rather than one of them being dropped.
         """
-        _coerce_props(props)
         _internal_merge_keys = _forbidden_merge_provenance_keys(props)
         if _internal_merge_keys:
             raise ValueError(
