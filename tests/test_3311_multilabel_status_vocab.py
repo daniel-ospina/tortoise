@@ -298,7 +298,9 @@ def test_valid_status_is_journaled_against_point_and_survives_rebuild(env):
     assert recs[0]["label"] == "Point", (
         "the record must name the label the node replays as; a record against "
         "the sibling :Object label cannot fold and fails the rebuild")
-    assert recs[0]["state"] == {"status": "live"}
+    assert recs[0]["state"]["status"] == "live"
+    assert set(recs[0]["state"]) <= {"status", "updatedAt", "updated_at"}
+    assert isinstance(recs[0]["state"].get("updatedAt"), str) and recs[0]["state"]["updatedAt"].strip()
 
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
     assert _status(sdk, pid) == "live", (
@@ -457,7 +459,12 @@ def test_vocabulary_values_are_accepted_and_journaled(env, good):
     assert recs[0]["label"] == "Point", (
         "a sibling-label record cannot replay; this assertion makes the test "
         "discriminate the fix from the old :Object record")
-    assert recs[0]["state"] == {"status": good}
+    assert recs[0]["state"]["status"] == good
+    if good == "draft":
+        assert recs[0]["state"] == {"status": "draft"}
+    else:
+        assert set(recs[0]["state"]) <= {"status", "updatedAt", "updated_at"}
+        assert isinstance(recs[0]["state"].get("updatedAt"), str) and recs[0]["state"]["updatedAt"].strip()
 
 
 @pytest.mark.parametrize("word", ["outdated", "archived"])
