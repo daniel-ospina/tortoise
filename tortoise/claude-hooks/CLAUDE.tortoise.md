@@ -28,9 +28,9 @@
 - When you make a durable decision (architecture choice, API contract, naming,
   "why X over Y"), file it with `mcp__tortoise__tortoise_admin_tool(name="create_entity", ...)`
   so future sessions inherit the options, evidence, and rationale.
-- When you weigh competing alternatives, use `mcp__tortoise__tortoise_rank_options(...)`;
+- When you weigh competing alternatives, use `mcp__tortoise__tortoise_read_tool(name="rank_options", ...)`;
   when you record supporting or contradicting evidence, connect entities with
-  `mcp__tortoise__tortoise_link_entities(...)` so confidence propagates.
+  `mcp__tortoise__tortoise_write_tool(name="link_entities", ...)` so confidence propagates.
 
 ## Rules
 

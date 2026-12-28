@@ -3396,7 +3396,13 @@ def _excluded_writer_writes_the_default_graph(
     if name == "tortoise_manage_sources":
         return _manage_sources_call_indexes_into_the_default_graph(arguments)
     if name == "configure_workspace_source":
-        return True
+        args = arguments if isinstance(arguments, dict) else {}
+        action = str(args.get("action") or "list").strip().lower()
+        if action in ("list", "connect"):
+            return False
+        if action == "set_recording":
+            return not bool(args.get("graph_id"))
+        return action == "enable"
     return True
 
 

@@ -2347,8 +2347,8 @@ if [ ${#missing[@]} -eq 0 ]; then
       echo "   pi — skills load from ~/.pi/agent/skills when the session starts."
       echo "   pi — verify the MCP CONNECTION too (installed skills are not proof it connected):"
       echo "        ask the agent to call tortoise_health — \"ok\" is a graph-status reply, not a tool error."
-      echo "        If tortoise_health is missing, the first connect to the cold hosted machine"
-      echo "        failed: have the agent run  mcp_load tortoise  and call tortoise_health again."
+      echo "        If tortoise_read_tool is missing, the first connect to the cold hosted machine"
+      echo "        failed: have the agent run  mcp_load tortoise  and call tortoise_read_tool again."
       ;;
   esac
 

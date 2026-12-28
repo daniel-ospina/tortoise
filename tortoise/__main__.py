@@ -8806,7 +8806,7 @@ def _install_capture_seam(args, install_capture) -> int:
             "not available in cloud agents'. LOCAL desktop-editor sessions "
             "are the surface this install serves; for cloud-agent sessions "
             "use the MCP pull surface (`tortoise_search` / "
-            "`tortoise_recall`). Cursor also fires "
+            "`tortoise_read_tool(name='find_knowledge_gaps', ...)`). Cursor also fires "
             "`sessionStart`/`sessionEnd` on Self-Hosted Machines workers — "
             "project hooks, plus team and enterprise-managed hooks on "
             "Enterprise — none of which this installer writes.")

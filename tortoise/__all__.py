@@ -12,7 +12,8 @@ WHAT IS NOT IN HERE, AND WHY THAT IS THE POINT
     `Tortoise(...)` row are approved (37 entries), and every one of the approved METHOD rows
     now resolves — **36 of 36**, with the row-1 `Tortoise(...)` naming the `TortoiseSDK`
     class (which the package exposes lazily). So the implement set is **EMPTY**, and so is
-    the other direction: **0 of the live methods are off the approved surface** (the
+    the other direction: **0 of the live methods are off the approved surface**, and Phase 2
+    **IMPLEMENTS 0 approved-but-absent methods** (the
     retained `#12901` privatisation and `#17543` SDK parity cleanup). The two numbers
     reconcile with the live count and nothing else: 0 off-surface + 36 approved-and-live =
     36 live, and 36 method rows + the `Tortoise(...)` entry point = the 37 approved

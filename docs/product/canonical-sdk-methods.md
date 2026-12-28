@@ -425,9 +425,9 @@ label — a read tool can be handed to an agent without handing it a way to dest
 ### Removed from the surface — 2026-11-18 (#12901 FINAL batch — **the engine surface**)
 
 **These 29 methods are gone from the public `TortoiseSDK`, and the surface reaches its approved
-size.** With them, the live class carries **39 public methods** — the 39 approved method rows —
-plus the row-1 `Tortoise(...)` entry point, which is a class and not a method: **40 approved, 40
-live, 0 off-surface.** The `#12901` batch retired all 66 off-surface names at once; the other 37
+size.** With them, the live class carries **36 public methods** — the approved method rows —
+plus the row-1 `Tortoise(...)` entry point, which is a class and not a method: **37 approved entries, 36 methods +
+the entry point, 0 off-surface.** The `#12901` batch retired all 66 off-surface names at once; the other 37
 are RENAMES into approved targets and are recorded in `tortoise/sdk_retired.py::RETIRED_SDK_METHODS`
 with the hint that names their replacement. This section records the **29 departures** — the names
 whose owner-ledger row does not authorise a single replacement.

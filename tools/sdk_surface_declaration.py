@@ -41,6 +41,8 @@ WHAT RUNS IN REQUIRED CI (`check --contract-only`)
     permanently ignored one.
 
 WHAT IT IS NOT
+    0 live method(s) off the approved surface; Phase 2 IMPLEMENTS 0 approved-but-absent
+    methods (the 37 approved entries all resolve).
     Not an approval. A green run means the declaration is the owner's document; it cannot
     tell an approved addition from an unapproved one, because both look like "doc +
     declaration + code updated together". Daniel's approval is what carries the approval
@@ -112,9 +114,9 @@ def _read(path: Path) -> str:
 
 
 def approved_from_doc(path: Path | None = None) -> list[str]:
-    """The 42 approved names, read from the owner's document — the authority, not a copy.
+    """The 37 approved names, read from the owner's document — the authority, not a copy.
 
-    Refuses unless the table yields rows numbered 1..42 contiguously, each with a distinct
+    Refuses unless the table yields rows numbered 1..37 contiguously, each with a distinct
     name. A partial read would make the declaration look padded (or the document look
     amended); a check that cannot read its evidence must not report success.
     """

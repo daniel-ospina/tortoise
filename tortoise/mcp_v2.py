@@ -1967,6 +1967,27 @@ def _validate_deferred_args(name: str, args: dict) -> tuple[dict | None, str | N
     spec = DEFERRED_TOOLS.get(name)
     if spec is None:
         return None, None
+    if name == "conclude_decision":
+        args = dict(args)
+        if "decision_id" not in args and "decision" in args:
+            args["decision_id"] = args.pop("decision")
+        if "option_id" not in args and "option" in args:
+            args["option_id"] = args.pop("option")
+    elif name == "link_provenance":
+        args = dict(args)
+        if "from_id" not in args:
+            for alias in ("point_id", "source_id", "src_id"):
+                if alias in args:
+                    args["from_id"] = args.pop(alias)
+                    break
+            else:
+                if "source_url" in args:
+                    args["from_id"] = args.pop("source_url")
+        if "to_id" not in args:
+            for alias in ("entity_id", "target_id", "dst_id"):
+                if alias in args:
+                    args["to_id"] = args.pop(alias)
+                    break
     params = spec.parameters or {}
     props = params.get("properties") or {}
     for req in params.get("required") or []:
