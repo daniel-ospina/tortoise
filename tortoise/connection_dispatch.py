@@ -2188,6 +2188,38 @@ def _cue_prefix_match(tok: str, cue: str) -> bool:
     return n >= 4 and tok[:n] == cue[:n]
 
 
+_UNICODE_WORD_RE = re.compile(r"[^\W_]+(?:['-][^\W_]+)*", re.UNICODE)
+
+
+def _followup_words_allowed(
+    text: str,
+    allowed: frozenset[str],
+    extra_cues: Sequence[str] | frozenset[str] = (),
+    *,
+    allow_digits: bool = False,
+    require_allowed: bool = True,
+) -> bool:
+    """True only when every non-stopword Unicode word in ``text`` is allowed."""
+    norm = _THOUSANDS_GROUP_RE.sub(
+        "", _normalize_width_and_fold(text).translate(_APOSTROPHES)
+    )
+    words = _UNICODE_WORD_RE.findall(norm)
+    if not words:
+        return False
+    saw_allowed = False
+    for raw_w in words:
+        for tok in _expand_contraction(raw_w):
+            if tok in _STOPWORDS:
+                continue
+            if allow_digits and tok.isdigit():
+                continue
+            if tok in allowed or any(_cue_prefix_match(tok, c) for c in extra_cues):
+                saw_allowed = True
+                continue
+            return False
+    return saw_allowed or not require_allowed
+
+
 def _followup_has_signal(
     text: str, extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
@@ -2202,10 +2234,8 @@ def _followup_has_signal(
     neg_hit = any(t in _FOLLOWUP_NEGATIONS for t in toks)
     if not (cue_hit or neg_hit):
         return False
-    return all(
-        t in _FOLLOWUP_ALLOWED_TOKENS
-        or any(_cue_prefix_match(t, c) for c in extra_cues)
-        for t in _content_tokens(text)
+    return _followup_words_allowed(
+        text, _FOLLOWUP_ALLOWED_TOKENS, extra_cues, require_allowed=False
     )
 
 
@@ -2263,9 +2293,10 @@ def _is_followup_continuation(
     raw = str(turn or "").strip()
     if not raw:
         return False
-    for name in other_entities:
-        if name and _contains_anchor(raw, name):
-            return False
+    if for_disclosure:
+        for name in other_entities:
+            if name and _contains_anchor(raw, name):
+                return False
     low = _normalize_width_and_fold(raw).replace("\u2019", "'").strip()
     has_digit = any(ch.isdigit() for ch in low)
     non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
@@ -2273,6 +2304,10 @@ def _is_followup_continuation(
         return False
 
     def _sent_is_dependent(s_idx: int, chunk: str, delim: str) -> bool:
+        if not for_disclosure and any(
+            name and _contains_anchor(chunk, name) for name in other_entities
+        ):
+            return False
         clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
         if not clow:
             return False
@@ -2294,11 +2329,8 @@ def _is_followup_continuation(
             body_toks = _raw_token_seq(body)
             return (
                 ("$" in body or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks))
-                and all(
-                    t.isdigit()
-                    or t in _FOLLOWUP_FINANCIAL_ALLOWED
-                    or any(_cue_prefix_match(t, c) for c in extra_cues)
-                    for t in _content_tokens(body)
+                and _followup_words_allowed(
+                    body, _FOLLOWUP_FINANCIAL_ALLOWED, extra_cues, allow_digits=True
                 )
             )
         rem_raw = chunk.strip()
@@ -2315,36 +2347,16 @@ def _is_followup_continuation(
                 break
         if _starts_with_opener(rem_low, _CONDITIONAL_OPENERS) and pos_ok:
             cond_rem_low = rem_low
-            cond_rem_raw = ""
             for op in _CONDITIONAL_OPENERS:
                 if _starts_with_opener(rem_low, (op,)):
                     cond_rem_low = rem_low[len(op):].lstrip(" ,;:-—–")
-                    cond_rem_raw = (
-                        rem_raw[len(op):].lstrip(" ,;:-—–")
-                        if _normalize_width_and_fold(rem_raw[:len(op)]) == op
-                        else ""
-                    )
                     break
             if not _strip_sent_punct(cond_rem_low):
                 return False
-            cond_toks = _raw_token_seq(cond_rem_low)
-            cond_content = _content_tokens(cond_rem_low)
-            if cond_content and all(
-                t.isdigit()
-                or t in _FOLLOWUP_FINANCIAL_ALLOWED
-                or any(_cue_prefix_match(t, c) for c in extra_cues)
-                for t in cond_content
-            ):
+            if not for_disclosure:
                 return True
-            return bool(
-                cond_toks
-                and cond_toks[0] in {"they", "it", "that", "this", "you"}
-                and cond_rem_raw
-                and not any(ch.isupper() for ch in cond_rem_raw)
-                and any(
-                    t in _FOLLOWUP_OBLIGATION_CUES or t in _FOLLOWUP_SIGNAL_WORDS
-                    for t in cond_toks
-                )
+            return _followup_words_allowed(
+                cond_rem_low, _FOLLOWUP_FINANCIAL_ALLOWED, extra_cues, allow_digits=True
             )
         if (_starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS) and pos_ok
                 and _followup_has_signal(rem_low, extra_cues)):
@@ -2355,23 +2367,18 @@ def _is_followup_continuation(
         if (not has_digit
                 and not _has_question_mark(delim)
                 and _sentence_is_contested(rem_raw, delim)
-                and 1 <= len(stoks) <= 2
-                and (
-                    len(non_empty_sents) == 1
-                    or all(t in _FOLLOWUP_ALLOWED_TOKENS for t in _content_tokens(rem_raw))
-                )):
-            return True
+                and 1 <= len(stoks) <= 2):
+            if not for_disclosure:
+                return True
+            return _followup_words_allowed(rem_raw, _FOLLOWUP_ALLOWED_TOKENS, extra_cues)
         chunk_s = rem_raw.strip()
         if not chunk_s or not chunk_s[0].isalpha():
             return False
         oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
         if not oblig_hits:
             return False
-        if not all(
-            t.isdigit()
-            or t in _FOLLOWUP_FINANCIAL_ALLOWED
-            or any(_cue_prefix_match(t, c) for c in extra_cues)
-            for t in _content_tokens(rem_raw)
+        if not _followup_words_allowed(
+            rem_raw, _FOLLOWUP_FINANCIAL_ALLOWED, extra_cues, allow_digits=True
         ):
             return False
         if stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS:
@@ -2584,10 +2591,16 @@ def _relevant_turns_for(
     anchored_idx = sorted(anchored_set)
     selected_idx = set(anchored_idx)
     extra_idx: set[int] = set()
+    followup_cache: dict[str, bool] = {}
     for i in anchored_idx:
         j = i + 1
         while j < len(pturns) and j not in selected_idx:
-            if _is_followup_continuation(pturns[j].raw_turn, other_entities, extra_cues):
+            raw_t = pturns[j].raw_turn
+            is_fu = followup_cache.get(raw_t)
+            if is_fu is None:
+                is_fu = _is_followup_continuation(raw_t, other_entities, extra_cues)
+                followup_cache[raw_t] = is_fu
+            if is_fu:
                 selected_idx.add(j)
                 extra_idx.add(j)
                 j += 1
@@ -2601,6 +2614,74 @@ def _relevant_turns_for(
             relevant.append(turn)
     extra = [pturns[i].raw_turn for i in sorted(extra_idx)]
     return relevant, extra
+
+
+def _quote_anchor_disclosable(
+    quote_text: str,
+    endpoint_names: Sequence[str],
+    other_names: Sequence[str],
+    prepared_turns: Sequence[_PreparedTurn] | None,
+    anchor_turn_cache: dict[str, frozenset[int]],
+    extra_cues: Sequence[str] | frozenset[str] = (),
+) -> bool:
+    """True when ``quote_text`` may safely anchor into ``source_turns``.
+
+    Endpoint-bearing quotes always anchor directly. Unanchored quotes may
+    anchor only when every matching source turn is endpoint-bearing or safely
+    disclosable as a follow-up continuation; otherwise the quote remains in
+    ``required_quotes`` only and cannot promote a private sibling turn.
+    """
+    if any(ep and _contains_anchor(quote_text, ep) for ep in endpoint_names):
+        return True
+    if prepared_turns is None:
+        return True
+    matched_idxs = _turns_matching_anchor(
+        _norm_anchor_key(quote_text), prepared_turns, anchor_turn_cache
+    )
+    if not matched_idxs:
+        return False
+    checked_turns: set[str] = set()
+    for m_idx in matched_idxs:
+        raw_turn = prepared_turns[m_idx].raw_turn
+        if raw_turn in checked_turns:
+            continue
+        checked_turns.add(raw_turn)
+        if any(ep and _contains_anchor(raw_turn, ep) for ep in endpoint_names):
+            continue
+        if not _is_followup_continuation(
+            raw_turn, other_names, extra_cues, for_disclosure=True
+        ):
+            return False
+    return True
+
+
+def _has_unincluded_followup_turn(
+    relevant_turns: Sequence[str],
+    prepared_turns: Sequence[_PreparedTurn] | None,
+    prepared_idxs_by_raw: Mapping[str, Sequence[int]],
+    other_names: Sequence[str],
+    extra_cues: Sequence[str] | frozenset[str] = (),
+) -> bool:
+    """True when any unincluded turn immediately following a relevant turn is a follow-up."""
+    if prepared_turns is None or not relevant_turns:
+        return False
+    relevant_set = set(relevant_turns)
+    n_turns = len(prepared_turns)
+    checked_next: set[str] = set()
+    for rt in relevant_set:
+        for k_pt in prepared_idxs_by_raw.get(rt, ()):
+            nxt_idx = k_pt + 1
+            if nxt_idx >= n_turns:
+                continue
+            nxt_turn = prepared_turns[nxt_idx].raw_turn
+            if nxt_turn in relevant_set or nxt_turn in checked_next:
+                continue
+            checked_next.add(nxt_turn)
+            if _is_followup_continuation(
+                nxt_turn, other_names, extra_cues, for_disclosure=False
+            ):
+                return True
+    return False
 
 
 def _script_family(ch: str) -> str:
@@ -3002,6 +3083,22 @@ def _part_span_ends_np(
 ) -> bool:
     """True when ``part_name`` terminates its noun phrase (blocks ``SSO migration guides``)."""
     if part_end == len(tokens):
+        norm_name = _norm_anchor_key(part_name)
+        norm_chunk = _norm_ws_fold(chunk).strip()
+        if norm_name and norm_chunk:
+            candidates_norm = [norm_name]
+            if norm_name.startswith("the ") and len(norm_name) > 4:
+                candidates_norm.append(norm_name[4:])
+            for cand_norm in candidates_norm:
+                pos = norm_chunk.rfind(cand_norm)
+                while pos >= 0:
+                    end = pos + len(cand_norm)
+                    if _anchor_boundary(norm_chunk, pos, end):
+                        tail = norm_chunk[end:].strip()
+                        return (not tail) or all(ch in ".;)!]" or ch.isspace() for ch in tail)
+                    pos = norm_chunk.rfind(cand_norm, 0, pos)
+            if not norm_name[-1].isalnum():
+                return False
         raw_seq = _raw_token_seq(part_name)
         if not raw_seq:
             return False
@@ -4153,6 +4250,7 @@ def _dispatch_part_of(
                 )
             }
             choice_anchors = [str(_part_name or "")]
+            endpoint_names = [str(_part_name or ""), *cand_names_list]
             required_quotes: list[str] = []
             for idx in sorted(evidence_items):
                 it = item_texts.get(idx)
@@ -4160,12 +4258,26 @@ def _dispatch_part_of(
                     continue
                 q_text = str(it.get("quote") or "").strip()
                 if q_text and (idx in part_items_ev or _item_contested_for(idx, other_names)):
-                    choice_anchors.append(q_text)
+                    if _quote_anchor_disclosable(
+                        q_text,
+                        endpoint_names,
+                        other_names,
+                        prepared_turns,
+                        anchor_turn_cache,
+                    ):
+                        choice_anchors.append(q_text)
                     required_quotes.append(q_text)
                 elif not q_text and _item_contested_for(idx, other_names):
                     c_text = str(it.get("content") or "").strip()
                     if c_text:
-                        choice_anchors.append(c_text)
+                        if _quote_anchor_disclosable(
+                            c_text,
+                            endpoint_names,
+                            other_names,
+                            prepared_turns,
+                            anchor_turn_cache,
+                        ):
+                            choice_anchors.append(c_text)
                         required_quotes.append(c_text)
             cand_turn_names = [
                 str(c.get("name") or "")
@@ -4188,20 +4300,13 @@ def _dispatch_part_of(
                     relevant_turns = filtered_turns
             for t in extra_turns:
                 required_quotes.append(t)
-            if not undisclosable_followup and prepared_turns is not None and relevant_turns:
-                relevant_set = set(relevant_turns)
-                for rt in relevant_turns:
-                    for k_pt in prepared_idxs_by_raw.get(rt, ()):
-                        if k_pt + 1 < len(prepared_turns):
-                            nxt_turn = prepared_turns[k_pt + 1].raw_turn
-                            if (nxt_turn not in relevant_set
-                                    and _is_followup_continuation(
-                                        nxt_turn, other_names, for_disclosure=False
-                                    )):
-                                undisclosable_followup = True
-                                break
-                    if undisclosable_followup:
-                        break
+            if not undisclosable_followup and _has_unincluded_followup_turn(
+                relevant_turns,
+                prepared_turns,
+                prepared_idxs_by_raw,
+                other_names,
+            ):
+                undisclosable_followup = True
             if undisclosable_followup or (
                 source_turns is not None and not _turns_fit_budget(relevant_turns)
             ):
@@ -5084,6 +5189,7 @@ def _dispatch_declared(
                 ):
                     undisclosable_followup = True
         decl_anchors = [src, dst]
+        decl_endpoint_names = [src, dst]
         decl_required_quotes: list[str] = []
         for idx in sorted(evidence_items):
             it = item_texts.get(idx)
@@ -5091,12 +5197,28 @@ def _dispatch_declared(
                 continue
             q_text = str(it.get("quote") or "").strip()
             if q_text:
-                decl_anchors.append(q_text)
+                if _quote_anchor_disclosable(
+                    q_text,
+                    decl_endpoint_names,
+                    other_names,
+                    prepared_turns,
+                    anchor_turn_cache,
+                    declared_cue_tokens,
+                ):
+                    decl_anchors.append(q_text)
                 decl_required_quotes.append(q_text)
             elif _item_contested_decl(idx, other_names):
                 c_text = str(it.get("content") or "").strip()
                 if c_text:
-                    decl_anchors.append(c_text)
+                    if _quote_anchor_disclosable(
+                        c_text,
+                        decl_endpoint_names,
+                        other_names,
+                        prepared_turns,
+                        anchor_turn_cache,
+                        declared_cue_tokens,
+                    ):
+                        decl_anchors.append(c_text)
                     decl_required_quotes.append(c_text)
         relevant_turns, extra_turns = _relevant_turns_for(
             source_turns, decl_anchors, other_names,
@@ -5105,23 +5227,14 @@ def _dispatch_declared(
             anchor_turn_cache=anchor_turn_cache)
         for t in extra_turns:
             decl_required_quotes.append(t)
-        if not undisclosable_followup and prepared_turns is not None and relevant_turns:
-            relevant_set = set(relevant_turns)
-            for rt in relevant_turns:
-                for k_pt in prepared_idxs_by_raw.get(rt, ()):
-                    if k_pt + 1 < len(prepared_turns):
-                        nxt_turn = prepared_turns[k_pt + 1].raw_turn
-                        if (nxt_turn not in relevant_set
-                                and _is_followup_continuation(
-                                    nxt_turn,
-                                    other_names,
-                                    declared_cue_tokens,
-                                    for_disclosure=False,
-                                )):
-                            undisclosable_followup = True
-                            break
-                if undisclosable_followup:
-                    break
+        if not undisclosable_followup and _has_unincluded_followup_turn(
+            relevant_turns,
+            prepared_turns,
+            prepared_idxs_by_raw,
+            other_names,
+            declared_cue_tokens,
+        ):
+            undisclosable_followup = True
         source_turn_contested = undisclosable_followup
         followup_over_budget = undisclosable_followup
         if source_turns is not None and len(relevant_turns) == 1 and not source_turn_contested:
