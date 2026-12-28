@@ -529,7 +529,11 @@ def apply_merge_union(proj: Any, record: dict, *, session_id: str | None = None,
     # the same import-cost reason as `link_entity` above (`entity_identity`
     # pulls `entity_resolver`, and this module is on every extractor import).
     try:
-        from .entity_identity import attachment_target_ids, name_key_space_same_entity
+        from .entity_identity import (
+            attachment_target_ids,
+            name_key_space_same_entity,
+            name_space_row_ok,
+        )
     except Exception as e:  # noqa: BLE001, RUF100
         out["warnings"].append(
             f"merge attachment skipped, name key space unavailable "
@@ -578,10 +582,15 @@ def apply_merge_union(proj: Any, record: dict, *, session_id: str | None = None,
             if _fold_only and _space:
                 _space = f"({_space}) AND o.name = $exact"
                 _space_params = {**_space_params, "exact": _n}
-            rows = (proj.g.query(
+            _raw_rows = (proj.g.query(
                 f"MATCH (o:Object) WHERE {_space} "
-                "RETURN o.id",
+                "RETURN o.id, o.name, o.canonical_name, o.aliases",
                 params=_space_params).result_set if _space else [])
+            rows = [[r[0]] for r in _raw_rows or () if r and name_space_row_ok(
+                r[1] if len(r) > 1 else None,
+                r[2] if len(r) > 2 else None,
+                r[3] if len(r) > 3 else None,
+                _n)]
         except Exception as e:  # noqa: BLE001, RUF100
             out["warnings"].append(
                 f"merge attachment lookup failed for {_n!r} "
@@ -646,12 +655,23 @@ def apply_merge_union(proj: Any, record: dict, *, session_id: str | None = None,
             # reported there; the `contained` warning already names the
             # absent-endpoint cause.
             try:
-                rows = proj.g.query(
-                    f"MATCH (p:Point {{id:$pid}}), (o:Object) "
-                    f"WHERE ({_space}) "
+                _idless_rows = proj.g.query(
+                    f"MATCH (o:Object) WHERE ({_space}) "
                     "AND (o.id IS NULL OR o.id = '') "
+                    "RETURN ID(o), o.name, o.canonical_name, o.aliases",
+                    params=_space_params).result_set
+                _idless_nids = [
+                    r[0] for r in _idless_rows or () if r and name_space_row_ok(
+                        r[1] if len(r) > 1 else None,
+                        r[2] if len(r) > 2 else None,
+                        r[3] if len(r) > 3 else None,
+                        _n)]
+                rows = (proj.g.query(
+                    "MATCH (p:Point {id:$pid}), (o:Object) "
+                    "WHERE ID(o) IN $nids "
                     "MERGE (p)-[:aboutObject]->(o) RETURN count(*)",
-                    params={"pid": point_id, **_space_params}).result_set
+                    params={"pid": point_id, "nids": _idless_nids},
+                ).result_set if _idless_nids else [[0]])
                 out["linked"] += int(rows[0][0]) if rows and rows[0] else 0
             except Exception as e:  # noqa: BLE001, RUF100
                 out["warnings"].append(
@@ -678,11 +698,16 @@ def apply_merge_union(proj: Any, record: dict, *, session_id: str | None = None,
                 # from `unresolved`, the one channel documented to carry it. Ask
                 # the WIDE space; a failed read asserts neither.
                 try:
-                    _carrier_exists = bool(
-                        _wide_space and proj.g.query(
-                            f"MATCH (o:Object) WHERE {_wide_space} "
-                            "RETURN o.id LIMIT 1",
-                            params=_wide_params).result_set)
+                    _carrier_rows = (proj.g.query(
+                        f"MATCH (o:Object) WHERE {_wide_space} "
+                        "RETURN o.id, o.name, o.canonical_name, o.aliases",
+                        params=_wide_params).result_set if _wide_space else [])
+                    _carrier_exists = any(
+                        r and name_space_row_ok(
+                            r[1] if len(r) > 1 else None,
+                            r[2] if len(r) > 2 else None,
+                            r[3] if len(r) > 3 else None,
+                            _n) for r in _carrier_rows or ())
                 except Exception as e:  # noqa: BLE001, RUF100
                     out["warnings"].append(
                         f"merge attachment key-space recheck failed for {_n!r} "

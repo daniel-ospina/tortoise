@@ -325,14 +325,38 @@ def _adopt_idless_holder(g, label: str, names: str | tuple[str, ...],
         if legacy else
         "    n.canonical_name = coalesce(n.canonical_name, $cn)"
     )
-    params = {"names": spellings, "id": node_id, "cn": folded}
-    if legacy:
-        params["legacy"] = legacy
-    g.query(
+    # #17487: the legacy spelling widens the CANDIDATE query only. The row that
+    # gets adopted must legitimately hold the requested name (`_row_holds_name`),
+    # or a stale canonical (`C++` stored as `c`) would adopt an unrelated row
+    # (`C`) and stamp it with the same id.
+    candidate_rows = g.query(
         f"MATCH (n:{label}) "
         f"WHERE ({arms}) "
         f"AND {_terminal_excluded('n.status')} "
         "AND n.id IS NULL "
+        "RETURN ID(n), n.name, n.canonical_name, n.aliases",
+        params={"names": spellings}).result_set
+    requested = tuple(dict.fromkeys(s for s in spellings if s != legacy))
+    keep: list = []
+    for row in candidate_rows or ():
+        if not row:
+            continue
+        if _row_holds_name(
+                row[1] if len(row) > 1 else None,
+                row[2] if len(row) > 2 else None,
+                row[3] if len(row) > 3 else None,
+                spellings=list(requested),
+                alias_spellings=[],
+                folded=folded,
+                case_insensitive=False):
+            keep.append(row[0])
+    if not keep:
+        return
+    params = {"nids": keep, "id": node_id, "cn": folded}
+    if legacy:
+        params["legacy"] = legacy
+    g.query(
+        f"MATCH (n:{label}) WHERE ID(n) IN $nids "
         "SET n.id = $id, "
         f"{canonical_set}",
         params=params)
@@ -1331,9 +1355,11 @@ def name_key_space_same_entity(var: str, name: str) -> tuple[str, dict]:
         # backend (#9599), which is why every other name-keyed read misses it too.
         # The answer stays; its ENGINE-DEPENDENCE is stated rather than implied.
         return "", {}
+    legacy = _pre_17487_fold(name)
     return _name_key_predicate(
         var, name, name_props=("name", "canonical_name"),
-        also=(folded,), alias_of=(folded,))
+        also=(folded,), alias_of=(folded,),
+        canonical_also=((legacy,) if legacy and legacy != folded else ()))
 
 
 def _row_holds_name(name_row, canonical_row, aliases_row, *,
@@ -1375,6 +1401,25 @@ def _row_holds_name(name_row, canonical_row, aliases_row, *,
         canonical_row
         and not _is_stale_canonical_name(name_row, canonical_row)
         and any(_eq(canonical_row, s) for s in spellings))
+
+
+def name_space_row_ok(name_row, canonical_row, aliases_row, name: str, *,
+                      case_insensitive: bool = False) -> bool:
+    """Does a row matched by :func:`name_key_space_same_entity` really hold ``name``?
+
+    #17487: the Cypher clause cannot fold a row's own name, so a row matched only
+    through a stale pre-#17487 ``canonical_name`` (``C++`` stored as ``c``, asked
+    for as ``C``) is dropped here with the same predicate the id-reading twins
+    apply (:func:`_row_holds_name`).
+    """
+    folded = normalize_entity_name(name) or None
+    spellings = [s for s in dict.fromkeys((name, folded)) if s]
+    return _row_holds_name(
+        name_row, canonical_row, aliases_row,
+        spellings=spellings,
+        alias_spellings=[folded] if folded else [],
+        folded=folded,
+        case_insensitive=case_insensitive)
 
 
 def _name_holder_ids(g, label: str, name: str, *,

@@ -106,6 +106,8 @@ def test_hash_dropped_class_is_bound_by_the_fold_itself_no_second_key():
     the `#` behind.
     """
     assert key_of("#12295") == key_of("12295") == "12295"
+    # The leading article is stripped before the leading-hash test (#17487).
+    assert key_of("the #12295") == key_of("The #12295") == "12295"
     # A bare/symbol-only hash is NOT a numeric reference: it keeps its symbol and
     # never folds to the empty key (#17487).
     for name in ("#", "###", "#!!!"):

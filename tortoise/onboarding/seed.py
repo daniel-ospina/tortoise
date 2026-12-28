@@ -38,7 +38,9 @@ from typing import Any
 from ..entity_identity import (
     AmbiguousEntityName,
     _name_key_predicate,
+    _pre_17487_fold,
     display_holder_ids,
+    name_space_row_ok,
     normalize_entity_name,
     record_non_folded,
 )
@@ -193,9 +195,11 @@ def _name_key_space(name: str) -> tuple[str, dict]:
     folded = normalize_entity_name(name)
     if not folded:
         return _name_key_predicate("s", name)
+    legacy = _pre_17487_fold(name)
     return _name_key_predicate(
         "s", name, name_props=("name", "canonical_name"),
-        also=(folded,), alias_of=(folded,))
+        also=(folded,), alias_of=(folded,),
+        canonical_also=((legacy,) if legacy and legacy != folded else ()))
 
 
 def find_subject_by_name(handle: Any, name: str) -> dict[str, Any] | None:
@@ -242,10 +246,15 @@ def find_subject_by_name(handle: Any, name: str) -> dict[str, Any] | None:
     for row in rows:
         raw = row[0]
         if isinstance(raw, dict):
-            props.append(dict(raw))
+            _props = dict(raw)
         else:
             existing = getattr(raw, "properties", None)
-            props.append(dict(existing) if isinstance(existing, dict) else {})
+            _props = dict(existing) if isinstance(existing, dict) else {}
+        if not name_space_row_ok(
+                _props.get("name"), _props.get("canonical_name"),
+                _props.get("aliases"), name):
+            continue
+        props.append(_props)
     # ⛔ Collapse merged-away carriers BEFORE the 1-vs-2 decision (#12120): one
     # entity reached through two rows (a non-destructive merge) is ONE holder,
     # which is the answer `create_subject_anchor` gives. Without it a re-seed of an org

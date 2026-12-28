@@ -155,6 +155,25 @@ class TestNormalizeEntityName:
         assert rows and rows[0][0] == adopted_id, rows
         assert rows[0][1] == "c++", rows
 
+    def test_an_idless_legacy_adopt_does_not_capture_a_distinct_collider(
+            self, sdk_factory):
+        """#17487: adopting legacy `C++` (key `c`) must not also stamp `C`."""
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        for name in ("C++", "C"):
+            g.query(
+                f"MERGE (o:Object {{name:'{name}'}}) "
+                "SET o.canonical_name='c', o.objectKind='other', "
+                "o.status='live', o.createdAt='2026-01-01T00:00:00Z'")
+
+        adopted_id, created = resolve_or_mint(g, "Object", "c++")
+        assert created is True
+        rows = dict((r[0], (r[1], r[2])) for r in g.query(
+            "MATCH (o:Object) RETURN o.name, o.id, o.canonical_name"
+        ).result_set)
+        assert rows["C++"] == (adopted_id, "c++"), rows
+        assert rows["C"] == (None, "c"), rows
+
 
 # ── the stub (the test that fails on the pre-fix tree) ────────────────────
 

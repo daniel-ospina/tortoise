@@ -285,7 +285,9 @@ def normalize_entity_name(name: object) -> str:
         stripped = _LEADING_ARTICLE.sub("", folded, count=1)
         if stripped == folded:
             break
-        folded = stripped
+        # The article lookahead does not consume its separating space; strip it
+        # so a following leading `#` is still seen as leading ("the #12295").
+        folded = stripped.strip()
     # A LEADING `#` marks a numeric reference (`#12295` == `12295`, the #11901
     # hash-dropped class) and is identity-free ONLY when a word token follows it —
     # a bare `#` / `###` / `#!!!` keeps its symbol so the key is never empty.

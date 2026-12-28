@@ -185,7 +185,7 @@ from .live import is_default_direction  # #7852 "does not differentiate" default
 from .entity_identity import (  # #3633 route-then-refuse identity resolution
     ADDRESSING_SOURCE, UnaddressableEntityName, all_name_holder_ids,
     ambiguous_holder_ids as _ambiguous_holder_ids, attachment_target_ids,
-    entity_create_lock, name_key_space_same_entity,
+    entity_create_lock, name_key_space_same_entity, name_space_row_ok,
     resolve_document_target_id, resolve_entity_id_same_entity)
 from .live import _terminal_expression  # #3142 shared Cypher terminal predicate (POSITIVE direction)
 from .live import is_terminal_status  # #2498 shared terminal predicate (Python mirror)
@@ -31582,9 +31582,17 @@ class TortoiseSDK:
                                 _space_params = {**_space_params, "exact": _n}
                             _oid_rows = (proj.g.query(
                                 f"MATCH (o:Object) WHERE {_space} "
-                                "RETURN o.id",
+                                "RETURN o.id, o.name, o.canonical_name, o.aliases",
                                 params=_space_params).result_set
                                 if _space else [])
+                            if _space:
+                                _oid_rows = [
+                                    [_row[0]] for _row in _oid_rows or ()
+                                    if _row and name_space_row_ok(
+                                        _row[1] if len(_row) > 1 else None,
+                                        _row[2] if len(_row) > 2 else None,
+                                        _row[3] if len(_row) > 3 else None,
+                                        _n)]
                             # ⛔ #12244: the MERGE-COLLAPSE half, on top of the
                             # writer's SPELLING space above. `apply_entity_merge`
                             # is non-destructive, so a merged pair is ONE entity
@@ -31652,12 +31660,24 @@ class TortoiseSDK:
                                 # over the SAME widened key space, or an
                                 # id-less holder reached by the folded spelling
                                 # would still lose its edge (#12120 about-anchor site).
-                                proj.g.query(
-                                    f"MATCH (p:Point {{id:$pid}}), (o:Object) "
-                                    f"WHERE ({_space}) "
+                                _idless_rows = proj.g.query(
+                                    f"MATCH (o:Object) WHERE ({_space}) "
                                     "AND (o.id IS NULL OR o.id = '') "
-                                    "MERGE (p)-[:aboutObject]->(o)",
-                                    params={"pid": pid, **_space_params})
+                                    "RETURN ID(o), o.name, o.canonical_name, o.aliases",
+                                    params=_space_params).result_set
+                                _idless_nids = [
+                                    _row[0] for _row in _idless_rows or ()
+                                    if _row and name_space_row_ok(
+                                        _row[1] if len(_row) > 1 else None,
+                                        _row[2] if len(_row) > 2 else None,
+                                        _row[3] if len(_row) > 3 else None,
+                                        _n)]
+                                if _idless_nids:
+                                    proj.g.query(
+                                        "MATCH (p:Point {id:$pid}), (o:Object) "
+                                        "WHERE ID(o) IN $nids "
+                                        "MERGE (p)-[:aboutObject]->(o)",
+                                        params={"pid": pid, "nids": _idless_nids})
                 if not is_document:
                     link_session_point(proj, session_id, pid, sdk=self)
                 # #1370: write-time, confidence-gated, fail-closed subject
@@ -40060,8 +40080,22 @@ class TortoiseSDK:
             _space, _space_params = name_key_space_same_entity("o", topic)
             if not _space:  # pragma: no cover - the resolver refuses a blank
                 return []
-            entity_predicate = (
-                f"({_space}) AND {_terminal_excluded('o.status')}")
+            _cand_rows = proj.g.ro_query(
+                f"MATCH (o:Object) WHERE ({_space}) "
+                f"AND {_terminal_excluded('o.status')} "
+                "RETURN ID(o), o.name, o.canonical_name, o.aliases",
+                params=_space_params).result_set
+            _allowed_oids = [
+                _r[0] for _r in _cand_rows or ()
+                if _r and name_space_row_ok(
+                    _r[1] if len(_r) > 1 else None,
+                    _r[2] if len(_r) > 2 else None,
+                    _r[3] if len(_r) > 3 else None,
+                    topic)]
+            if not _allowed_oids:
+                return []
+            entity_predicate = "ID(o) IN $_bt_oids"
+            _space_params = {"_bt_oids": _allowed_oids}
         else:
             entity_predicate = "o.id = $oid"
             _space_params = {}
@@ -56725,11 +56759,18 @@ class TortoiseSDK:
                     else "toLower(coalesce(s.name, '')) = toLower($a) "
                          "OR toLower(coalesce(s.canonical_name, '')) = toLower($a)"
                 )
-                _name_rows = proj.g.ro_query(
-                    f"MATCH (s:Subject) WHERE {_name_where} "
-                    "RETURN s.id, properties(s), s.status",
-                    params={"a": author, **_ns_params},
-                ).result_set
+                _name_rows = [
+                    r for r in proj.g.ro_query(
+                        f"MATCH (s:Subject) WHERE {_name_where} "
+                        "RETURN s.id, properties(s), s.status",
+                        params={"a": author, **_ns_params},
+                    ).result_set
+                    if r and name_space_row_ok(
+                        (r[1] or {}).get("name"),
+                        (r[1] or {}).get("canonical_name"),
+                        (r[1] or {}).get("aliases"),
+                        author, case_insensitive=True)
+                ]
                 _vis_live = []
                 for r in _name_rows:
                     if not is_id_visible(r[0], _vis):
@@ -83619,6 +83660,7 @@ class TortoiseSDK:
         from .entity_identity import (
             _collapse_resolved_holders,
             name_key_space_same_entity,
+            name_space_row_ok,
         )
         from .projection import _writable_id
 
@@ -83882,10 +83924,14 @@ class TortoiseSDK:
                 rows = proj.g.ro_query(
                     f"MATCH (s:Subject) WHERE ({s_space}) "
                     f"AND {subj_live} "
-                    "RETURN s.id LIMIT 1",
+                    "RETURN s.id, s.name, s.canonical_name, s.aliases",
                     params=s_params,
                 ).result_set
-                if rows:
+                if any(r and name_space_row_ok(
+                        r[1] if len(r) > 1 else None,
+                        r[2] if len(r) > 2 else None,
+                        r[3] if len(r) > 3 else None,
+                        entry) for r in rows or ()):
                     continue
             # B4: folded/alias live :Object
             o_space, o_params = name_key_space_same_entity("o", entry)
@@ -83893,9 +83939,16 @@ class TortoiseSDK:
                 rows = proj.g.ro_query(
                     f"MATCH (o:Object) WHERE ({o_space}) "
                     f"AND {obj_live} "
-                    "RETURN o.id",
+                    "RETURN o.id, o.name, o.canonical_name, o.aliases, ID(o)",
                     params=o_params,
                 ).result_set
+                rows = [
+                    r for r in rows or ()
+                    if r and name_space_row_ok(
+                        r[1] if len(r) > 1 else None,
+                        r[2] if len(r) > 2 else None,
+                        r[3] if len(r) > 3 else None,
+                        entry)]
                 holder_ids = [r[0] if r else None for r in rows]
                 for oid in _collapse_live_ids("Object", holder_ids):
                     _add_obj(oid)
@@ -83903,8 +83956,10 @@ class TortoiseSDK:
                     if any(not (isinstance(h, str) and h)
                            for h in holder_ids):
                         idless_object_probes.append((
-                            f"({o_space}) AND {obj_live}",
-                            o_params))
+                            f"({o_space}) AND {obj_live} "
+                            "AND ID(o) IN $ok_nids",
+                            {**o_params, "ok_nids": [
+                                r[4] for r in rows if len(r) > 4]}))
                     continue
             # Step D — unresolved: do nothing (never mint, never raise).
         return resolved, idless_object_probes, record_targets

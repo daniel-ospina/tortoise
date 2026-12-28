@@ -128,6 +128,7 @@ from tortoise.entity_identity import (  # #3590: identity is a minted id, a name
     AmbiguousEntityName,  # #9876: the create's route-then-refuse, mapped to 422 here
     attachment_target_ids,  # #12244: the merge collapse, for the about-anchor
     name_key_space_same_entity,  # #12120: the writer's key space, for node-returning reads
+    name_space_row_ok,
     refuse_ambiguous_create,  # the READ-ONLY pre-flight twin of that refusal
     resolve_fold_name,  # #3590 fold-side name resolution
 )
@@ -37202,9 +37203,17 @@ def _execute_commit_writes(
             # below is kept because `link_entity` cannot address an id-less row
             # (it MERGEs on `{id:…}`) or carry a non-string one through the
             # journal (#15457).
-            _holders = [(_r[0] if _r else None) for _r in proj.g.query(
-                f"MATCH (o:Object) WHERE {_space} RETURN o.id",
-                params=_space_params).result_set]
+            _holder_rows = proj.g.query(
+                f"MATCH (o:Object) WHERE {_space} "
+                "RETURN o.id, o.name, o.canonical_name, o.aliases",
+                params=_space_params).result_set
+            _holders = [
+                (_r[0] if _r else None) for _r in _holder_rows or ()
+                if _r and name_space_row_ok(
+                    _r[1] if len(_r) > 1 else None,
+                    _r[2] if len(_r) > 2 else None,
+                    _r[3] if len(_r) > 3 else None,
+                    str(name))]
             # ⛔ An ID-LESS row has no `id` at all; a row whose `id` is present
             # but NOT a string is a different shape: `link_entity`/the id arm
             # address ids as strings, so the collapse answers with the string

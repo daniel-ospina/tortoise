@@ -1058,7 +1058,7 @@ def _name_holders(
     layer: str | None = None,
     ignore_ids: set[str] | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
-    from .entity_identity import name_key_space_same_entity
+    from .entity_identity import name_key_space_same_entity, name_space_row_ok
 
     where, params = name_key_space_same_entity("n", name)
     if not where:
@@ -1074,11 +1074,16 @@ def _name_holders(
     for eid, labels, props in rows:
         if not eid:
             continue
+        _props = dict(props or {})
+        if not name_space_row_ok(
+                _props.get("name"), _props.get("canonical_name"),
+                _props.get("aliases"), name):
+            continue
         if ignore_ids and str(eid) in ignore_ids:
             continue
         if layer and layer not in list(labels or ()):
             continue
-        out.append((str(eid), dict(props or {})))
+        out.append((str(eid), _props))
     return out
 
 

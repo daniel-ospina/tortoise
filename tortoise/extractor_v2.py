@@ -4965,7 +4965,10 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
     limit_i = int(limit)
     if limit_i <= 0:
         return []
-    from tortoise.entity_identity import name_key_space_same_entity
+    from tortoise.entity_identity import (
+        name_key_space_same_entity,
+        name_space_row_ok,
+    )
     from tortoise.entity_resolver import normalize_entity_name
 
     folded = normalize_entity_name(query) or ""
@@ -5036,18 +5039,27 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
     kind_prop = "objectKind" if label == "Object" else "subjectKind"
     cypher = (
         f"MATCH (n:{label}) WHERE ({where}) AND n.id IS NOT NULL "
-        f"RETURN n.id, n.name, n.{kind_prop} LIMIT $limit"
+        f"RETURN n.id, n.name, n.{kind_prop}, n.canonical_name, n.aliases"
     )
     try:
-        rows = graph.ro_query(
-            cypher, params={**params, "limit": limit_i}).result_set
+        rows = graph.ro_query(cypher, params=params).result_set
     except Exception:  # noqa: BLE001, RUF100 — fall back to the fuzzy leg
         return []
     for row in rows or ():
-        if row and len(row) >= 3:
+        if not row:
+            continue
+        if not name_space_row_ok(
+                row[1] if len(row) > 1 else None,
+                row[3] if len(row) > 3 else None,
+                row[4] if len(row) > 4 else None,
+                query):
+            continue
+        if len(row) >= 3:
             _add(row[0], row[1], row[2])
-        elif row and row[0]:
+        elif row[0]:
             _add(row[0], query, None)
+        if len(out) >= limit_i:
+            break
     return out[:limit_i]
 
 #: How many ``resolved_from`` hops the batched guard follows before it gives up on

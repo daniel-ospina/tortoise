@@ -21,6 +21,7 @@ import logging
 from .entity_identity import (  # #3633 structured non-folded record
     display_holder_ids,
     name_key_space_same_entity,  # #12120: the writer's key space, node-returning
+    name_space_row_ok,
     record_non_folded,
 )
 from .entity_resolver import (  # #12120: the merge hop (entity grouping) + the fold
@@ -1476,7 +1477,8 @@ def _entity_key_of(g, label: str, node_id) -> tuple[str | None, str | None, tupl
 _SUCCESSOR_PROJECTION = "n.id, n.name, n.status"
 
 
-def _successor_candidates(g, label: str, space: str, params: dict) -> list:
+def _successor_candidates(g, label: str, space: str, params: dict,
+                          name: str) -> list:
     """The successor-name candidates of ONE family, over the writer's key space.
 
     ``space`` must be built against the variable ``n`` (``name_key_space_same_entity("n",
@@ -1484,10 +1486,15 @@ def _successor_candidates(g, label: str, space: str, params: dict) -> list:
     """
     if not space:
         return []
-    return g.query(
+    rows = g.query(
         f"MATCH (n:{label}) WHERE {space} "
-        "RETURN n.id, n.name, n.status",
+        "RETURN n.id, n.name, n.status, n.canonical_name, n.aliases",
         params=params).result_set
+    return [r[:3] for r in rows or () if r and name_space_row_ok(
+        r[1] if len(r) > 1 else None,
+        r[3] if len(r) > 3 else None,
+        r[4] if len(r) > 4 else None,
+        name)]
 
 
 def _exact_subject_ref_ids(proj, ref: str) -> list:
@@ -1556,11 +1563,22 @@ def _subject_family_holds_ref(proj, ref: str) -> bool:
     """
     if not ref:
         return False
+    if proj.g.query(
+            "MATCH (s:Subject) WHERE s.id = $ref RETURN s.id LIMIT 1",
+            params={"ref": ref}).result_set:
+        return True
     space, params = name_key_space_same_entity("s", ref)
-    where = "s.id = $ref" + (f" OR {space}" if space else "")
-    return bool(proj.g.query(
-        f"MATCH (s:Subject) WHERE {where} RETURN s.id LIMIT 1",
-        params={**params, "ref": ref}).result_set)
+    if not space:
+        return False
+    rows = proj.g.query(
+        f"MATCH (s:Subject) WHERE {space} "
+        "RETURN s.id, s.name, s.canonical_name, s.aliases",
+        params=params).result_set
+    return any(r and name_space_row_ok(
+        r[1] if len(r) > 1 else None,
+        r[2] if len(r) > 2 else None,
+        r[3] if len(r) > 3 else None,
+        ref) for r in rows)
 
 
 def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
@@ -1676,13 +1694,22 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
         # the rows are grouped by ENTITY first so a merged-away carrier is not
         # counted as a second carrier (see `_entity_rows`).
         _ref_space, _ref_params = name_key_space_same_entity("s", ref)
-        _subj_raw = _entity_rows(
-            proj.g, "Subject",
+        _subj_rows = (
             proj.g.query(
                 f"MATCH (s:Subject) WHERE {_ref_space} "
-                "RETURN ID(s), s.id, s.name, s.status, s.supersededBy",
+                "RETURN ID(s), s.id, s.name, s.status, s.supersededBy, "
+                "s.canonical_name, s.aliases",
                 params=_ref_params,
-            ).result_set if _ref_space else [],
+            ).result_set if _ref_space else [])
+        if _ref_space:
+            _subj_rows = [
+                r[:5] for r in _subj_rows if r and name_space_row_ok(
+                    r[2] if len(r) > 2 else None,
+                    r[5] if len(r) > 5 else None,
+                    r[6] if len(r) > 6 else None,
+                    ref)]
+        _subj_raw = _entity_rows(
+            proj.g, "Subject", _subj_rows,
             with_groups=True)
         by_name, _ref_widened = _ref_candidates(_subj_raw, "Subject")
         # ⛔ The terminal-target rescue below reads the TARGET'S OWN GROUP, never the
@@ -2227,7 +2254,8 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
         # finding 2 review).
         sb_entities = _entity_rows(
             proj.g, "Object",
-            _successor_candidates(proj.g, "Object", _sb_space, _sb_params),
+            _successor_candidates(proj.g, "Object", _sb_space, _sb_params,
+                                  supersedes_by),
             id_idx=0, projection=_SUCCESSOR_PROJECTION, with_groups=True)
         sb_rows = [_rep for _rep, _key, _members in sb_entities]
         # ⛔ The CARRIERS' spellings, flattened from the GROUPS — never the
@@ -2260,7 +2288,8 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
             subj_rows = _entity_rows(
                 proj.g, "Subject",
                 _successor_candidates(proj.g, "Subject",
-                                      _sb_space, _sb_params),
+                                      _sb_space, _sb_params,
+                                      supersedes_by),
                 id_idx=0, projection=_SUCCESSOR_PROJECTION,
                 with_groups=True)
             if subj_rows:
@@ -2326,9 +2355,17 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
         _ref_space, _ref_params = name_key_space_same_entity("o", ref)
         _name_rows = proj.g.query(
             f"MATCH (o:Object) WHERE {_ref_space} "
-            "RETURN ID(o), o.id, o.name, o.status, o.supersededBy",
+            "RETURN ID(o), o.id, o.name, o.status, o.supersededBy, "
+            "o.canonical_name, o.aliases",
             params=_ref_params,
         ).result_set if _ref_space else []
+        if _ref_space:
+            _name_rows = [
+                r[:5] for r in _name_rows if r and name_space_row_ok(
+                    r[2] if len(r) > 2 else None,
+                    r[5] if len(r) > 5 else None,
+                    r[6] if len(r) > 6 else None,
+                    ref)]
         # A node the ID arm already claimed is an id match, not a name match:
         # the dedupe keeps the id side's precedence (and the by_name arm must
         # not count it twice). The name arm's rows are then grouped by ENTITY, so
@@ -2468,7 +2505,8 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
             subj_rows = _entity_rows(
                 proj.g, "Subject",
                 _successor_candidates(proj.g, "Subject",
-                                      _sb_space, _sb_params),
+                                      _sb_space, _sb_params,
+                                      supersedes_by),
                 id_idx=0, projection=_SUCCESSOR_PROJECTION,
                 with_groups=True)
             if _apply_subject_supersession(
@@ -2509,7 +2547,8 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
             subj_entities = _entity_rows(
                 proj.g, "Subject",
                 _successor_candidates(proj.g, "Subject",
-                                      _sb_space, _sb_params),
+                                      _sb_space, _sb_params,
+                                      supersedes_by),
                 id_idx=0, projection=_SUCCESSOR_PROJECTION,
                 with_groups=True)
             if _apply_subject_supersession(
