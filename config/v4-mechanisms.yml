@@ -1609,7 +1609,6 @@ mechanisms:
       - tests/test_15700_unified_dedup.py
     symbols:
       - claim_write_locks
-      - _locked_record_dedup
     note: >-
       Implemented in #9879 across BOTH backends, and deliberately without a new
       Postgres column/constraint: a unique partial index on `public.point`

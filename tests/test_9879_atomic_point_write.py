@@ -306,18 +306,11 @@ class _FakeRecordStore:
                     return row["node_key"]
         return None
 
-    def row_by_key(self, node_key: str, *,
-                   point_kind: str | None = None) -> dict | None:
+    def row_raw(self, node_key: str) -> dict | None:
         with self._cv:
             for row in self.rows:
-                if row["node_key"] != node_key:
-                    continue
-                if point_kind is not None:
-                    if row.get("point_kind") != point_kind:
-                        continue
-                    if row.get("is_operator") or row.get("op_type"):
-                        continue
-                return row
+                if row["node_key"] == node_key:
+                    return dict(row)
         return None
 
     def read_node(self, node_key: str) -> dict | None:
@@ -355,11 +348,23 @@ class _FakeCursor:
             self._row = None
             return
         if "FROM public.point" in s and "node_key" in s:
-            _org, _graph, node_key, point_kind = params
-            if "point_kind = %s" not in s:
+            norm = " ".join(s.split())
+            _org, graph_id, node_key, point_kind = params
+            if "AND point_kind = %s" not in norm:
                 raise AssertionError(
                     "explicit-id record lookup must scope by point_kind")
-            row = self.store.row_by_key(node_key, point_kind=point_kind)
+            row = self.store.row_raw(node_key)
+            if row is not None:
+                bad_graph_kind = (row.get("graph_id") != graph_id
+                                  or row.get("point_kind") != point_kind)
+                bad_operator = (
+                    ("(is_operator IS NULL OR is_operator = false)" in norm
+                     and bool(row.get("is_operator")))
+                    or ("(op_type IS NULL OR is_operator = false)" in norm
+                        and bool(row.get("op_type")))
+                )
+                if bad_graph_kind or bad_operator:
+                    row = None
             self._row = ((row["node_key"], row.get("content"))
                          if row else None)
             return
@@ -920,6 +925,53 @@ def test_explicit_id_record_lookup_scopes_point_kind_and_operator(
         assert point.get("pointKind") == "statement", point
         assert _point_count(sdk, content) == 1
         assert sdk._get_point("shared-id").get("pointKind") == "statement"
+        assert len(store.rows) == 2, (
+            "the bad row was matched by the explicit-id lookup instead of "
+            f"minting a fresh row: {store.rows!r}")
+    finally:
+        sdk.close()
+
+
+def test_explicit_id_record_lookup_wins_over_older_content_row(
+        tmp_path, monkeypatch):
+    """The exact explicit-id row wins over an older content-matching row."""
+    store, _conns, org, graph = _install_fake_record(monkeypatch)
+    sdk = _fake_record_armed_sdk(tmp_path, store, org, graph, fake="pos")
+    content = "9879 explicit id beats older content row"
+    store.rows.extend([
+        {"graph_id": graph, "point_kind": "statement", "content": content,
+         "key": None, "node_key": "aaa-old", "is_operator": False},
+        {"graph_id": graph, "point_kind": "statement", "content": content,
+         "key": None, "node_key": "zzz-exact", "is_operator": False},
+    ])
+    try:
+        point = sdk._create_point(
+            "statement", content, id="zzz-exact", dedup=True)
+        assert point.get("id") == "zzz-exact", point
+        assert len(store.rows) == 2, store.rows
+    finally:
+        sdk.close()
+
+
+def test_record_snapshot_read_failure_fails_closed(tmp_path, monkeypatch):
+    """A read_node failure on a hit propagates rather than minting unguarded."""
+    store, _conns, org, graph = _install_fake_record(monkeypatch)
+    sdk = _fake_record_armed_sdk(tmp_path, store, org, graph, fake="snap")
+    content = "9879 snapshot read failure fails closed"
+    store.rows.append({
+        "graph_id": graph, "point_kind": "statement", "content": content,
+        "key": None, "node_key": "snap-old", "is_operator": False,
+    })
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("simulated snapshot read failure")
+
+    monkeypatch.setattr(record_serve, "read_node", _boom)
+    try:
+        with pytest.raises(RuntimeError, match="simulated snapshot read failure"):
+            sdk._create_point("statement", content, dedup=True)
+        assert len(store.rows) == 1, store.rows
+        assert _point_count(sdk, content) == 0
     finally:
         sdk.close()
 

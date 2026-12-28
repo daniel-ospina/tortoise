@@ -22366,13 +22366,13 @@ class TortoiseSDK:
                 )
             snapshot = None
             if hit_key is not None:
-                try:
-                    snap = record_serve.read_node(
-                        conn, org_id=org_id, graph_id=graph_id,
-                        label="Point", key=hit_key,
-                    )
-                except Exception:  # noqa: BLE001, RUF100
-                    snap = None
+                # Fail closed like the lock/query path: a snapshot read fault
+                # must not degrade the reservation into an unguarded mint or
+                # skip the cache-repair arm (#17646 review P2).
+                snap = record_serve.read_node(
+                    conn, org_id=org_id, graph_id=graph_id,
+                    label="Point", key=hit_key,
+                )
                 if isinstance(snap, dict):
                     snapshot = dict(snap)
                     snapshot.setdefault("id", hit_key)
@@ -26288,11 +26288,12 @@ class TortoiseSDK:
         wired into NOTHING: an inert enforcer, the same category-A shape as a
         guard whose verdict is never read. This wrapper is the wiring.
 
-        ⛔ The KEY IS THE CLAIM'S IDENTITY, never the content string: the id when
-        the caller named one (an id is the address, and two writes to one address
-        must serialize), else the caller's `key`, else `_content_hash` — the same
-        `(pointKind, identity)` pair `_resolve_dedup_hit` resolves on, so the two
-        concurrent writers that #9879 describes land on the same stripe.
+        ⛔ The LOCK SET IS THE UNION of every identity the claim can resolve
+        on, never one string chosen between them: the content hash (always),
+        the caller's `key` when supplied, and a caller-named `id` (an address:
+        two writes to one address must serialize). The stripes are acquired in
+        sorted order, so a key write and a content write of the same claim share
+        a stripe and the two concurrent writers #9879 describes serialize.
 
         ⛔ It wraps RATHER THAN REINDENTS the body: the body is ~2,000 lines and
         re-indenting it would bury a three-line concurrency fix in an unreviewable
