@@ -3091,43 +3091,33 @@ def _effective_child_env(entry: dict) -> dict[str, str]:
 _MAX_EXE_MAIN_BYTES = 1 << 20
 
 
-def _anchor_dir(path: Path, base: Path | None = None) -> Path:
-    """Resolve a directory path to an absolute OS path without lexical `..` folding.
+def _anchor_raw(path: Path, base: Path | None = None) -> Path:
+    """Anchor a path to an absolute path WITHOUT collapsing `..` or resolving symlinks.
 
-    `Path.resolve()` follows symlinks before `..` (matching POSIX `chdir`/`open`),
-    unlike `os.path.abspath()` which lexically collapses `symlink/..` (#17674 R5).
+    * Anchoring relative paths ONCE to an absolute `base` prevents double-prefixing
+      under a relative `--dir` (`nested/nested/bin/python`, #17674 R4).
+    * Preserving `..` lets the OS kernel follow symlinks before `..` (#17674 R5)
+      and reject nonexistent intermediate directories (`P/missing/../file`) with
+      ENOENT instead of lexically collapsing them away (#17674 R6).
+    * Preserving the raw spelling keeps the exact interpreter `argv[0]` that
+      `execve` passes to CPython for `pyvenv.cfg` detection (#17674 R4/R6).
     """
-    raw = path if path.is_absolute() else ((base if base is not None else Path.cwd()) / path)
-    try:
-        return raw.resolve()
-    except OSError:
-        return Path(os.path.abspath(raw))
-
-
-def _anchor_executable(path: Path, base: Path | None = None) -> Path:
-    """Anchor an executable path, following directory symlinks while preserving the final symlink.
-
-    Resolving `raw.parent` follows `symlink/..` accurately while keeping the
-    final filename untouched so a venv's `bin/python` symlink retains `pyvenv.cfg`
-    detection (#17674 R4/R5).
-    """
-    raw = path if path.is_absolute() else ((base if base is not None else Path.cwd()) / path)
-    if raw.name in ("", ".", ".."):
-        return _anchor_dir(raw)
-    try:
-        return raw.parent.resolve() / raw.name
-    except OSError:
-        return Path(os.path.abspath(raw))
+    if path.is_absolute():
+        return path
+    anchor = base if base is not None else Path(os.getcwd())
+    if not anchor.is_absolute():
+        anchor = Path(os.path.join(os.getcwd(), str(anchor)))
+    return Path(os.path.join(str(anchor), str(path)))
 
 
 def _effective_probe_cwd(entry: dict, project_dir: Path | None) -> tuple[Path | None, Path | None]:
-    """Return ``(declared_cwd_path, probe_cwd)`` as absolute OS paths (#17674 R3/R4/R5)."""
-    base_project = _anchor_dir(Path(project_dir)) if project_dir is not None else None
+    """Return ``(declared_cwd_path, probe_cwd)`` anchored without collapsing `..` (#17674 R3-R6)."""
+    base_project = _anchor_raw(Path(project_dir)) if project_dir is not None else None
     raw_cwd = entry.get("cwd")
     cwd_str = _expand(raw_cwd)[0] if isinstance(raw_cwd, str) and raw_cwd else ""
     declared: Path | None = None
     if cwd_str:
-        declared = _anchor_dir(Path(cwd_str), base_project)
+        declared = _anchor_raw(Path(cwd_str), base_project)
     if declared is not None and declared.exists():
         return declared, declared
     return declared, base_project
@@ -3139,25 +3129,26 @@ def _resolve_on_path(
     child_env: dict[str, str] | None = None,
     probe_cwd: Path | None = None,
 ) -> Path | None:
-    """Resolve a bare command name using `child_env['PATH']` relative to `probe_cwd`.
+    """Resolve a bare command name using `child_env['PATH']` anchored to `probe_cwd`.
 
-    Resolves directory symlinks before `..` while preserving the final file's
-    own symlink (#17674 R4/R5).
+    Leaves `..` and symlinks uncollapsed so OS `stat`/`open` follows symlinks
+    before `..`, rejects missing intermediate dirs, and preserves venv `argv[0]`
+    (#17674 R4-R6).
     """
     if not name:
         return None
     path_str = (child_env.get("PATH") if child_env is not None
                 else os.environ.get("PATH")) or ""
-    base_cwd = _anchor_dir(probe_cwd) if probe_cwd is not None else _anchor_dir(Path.cwd())
+    base_cwd = _anchor_raw(probe_cwd) if probe_cwd is not None else Path(os.getcwd())
     search_dirs = [
-        _anchor_dir(Path(raw_dir) if raw_dir else Path("."), base_cwd)
+        _anchor_raw(Path(raw_dir) if raw_dir else Path("."), base_cwd)
         for raw_dir in path_str.split(os.pathsep)
     ]
     if os.name == "nt":
         found = shutil.which(name, path=os.pathsep.join(str(d) for d in search_dirs))
-        return _anchor_executable(Path(found)) if found else None
+        return _anchor_raw(Path(found)) if found else None
     for search_dir in search_dirs:
-        candidate = search_dir / name
+        candidate = Path(os.path.join(str(search_dir), name))
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
@@ -3181,7 +3172,7 @@ def _exec_missing_reason(
     if not allow_path_lookup and not raw_exe.is_absolute():
         return (f"`{exe}` is not an absolute path "
                 "(POSIX `#!` does not search PATH)")
-    candidate = _anchor_executable(raw_exe, probe_cwd)
+    candidate = _anchor_raw(raw_exe, probe_cwd)
     if not candidate.exists():
         return f"`{exe}` does not exist on this machine"
     if not candidate.is_file():
@@ -3229,11 +3220,11 @@ def _resolve_stdio_executable(
     child_env: dict[str, str] | None = None,
     probe_cwd: Path | None = None,
 ) -> Path | None:
-    """Resolve a stdio command string to its absolute executable path (preserving final symlink)."""
+    """Resolve a stdio command string without collapsing `..` or dereferencing symlinks."""
     if not command:
         return None
     if _has_path_sep(command):
-        candidate = _anchor_executable(Path(command), probe_cwd)
+        candidate = _anchor_raw(Path(command), probe_cwd)
         return candidate if candidate.is_file() else None
     return _resolve_on_path(command, child_env=child_env, probe_cwd=probe_cwd)
 
@@ -3256,7 +3247,10 @@ def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] |
     suffix = next((c for c in ('"$0" "$@"', '"$0"') if rest.endswith(c)), None)
     if suffix is None:
         return None
-    head = rest[:-len(suffix)].rstrip()
+    prefix_raw = rest[:-len(suffix)]
+    if not prefix_raw or prefix_raw[-1] not in (" ", "\t"):
+        return None
+    head = prefix_raw.rstrip()
     if not head:
         return None
     try:
@@ -4578,7 +4572,7 @@ def _classify(harness: str, *, project_dir: Path | None = None
         child_env = _effective_child_env(entry)
         declared_cwd, probe_cwd = _effective_probe_cwd(entry, project_dir)
         if cmd and _has_path_sep(cmd):
-            cmd_path = _anchor_executable(Path(cmd), probe_cwd)
+            cmd_path = _anchor_raw(Path(cmd), probe_cwd)
             fix_msg = (
                 f"install `tortoise-graph` on Python >= "
                 f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
@@ -4663,10 +4657,13 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 resolved_script = _resolve_stdio_executable(
                     cmd, child_env=child_env, probe_cwd=probe_cwd
                 )
-                script_dir = (
-                    resolved_script.resolve().parent
-                    if resolved_script is not None else None
-                )
+                try:
+                    script_dir = (
+                        resolved_script.resolve(strict=True).parent
+                        if resolved_script is not None else None
+                    )
+                except OSError:
+                    script_dir = None
                 resolved_py = _resolve_stdio_executable(
                     launcher.python_cmd, child_env=child_env, probe_cwd=probe_cwd
                 )

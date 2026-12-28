@@ -5643,3 +5643,57 @@ def test_damaged_pe_zip_member_and_incomplete_pip_exec_wrapper_abstain(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_shebang_preserves_raw_interpreter_argv0_and_rejects_missing_parent_dir(
+        project, tmp_path, monkeypatch):
+    """#17674 R6 F1/F2: preserve raw shebang `argv[0]` for venv prefix; reject `missing/..`."""
+    import venv
+
+    good_venv = tmp_path / "r6-good-venv"
+    venv.create(good_venv, with_pip=False, symlinks=True)
+    site_pkgs = next((good_venv / "lib").glob("python*/site-packages"))
+    (site_pkgs / "tortoise").mkdir(parents=True)
+    (site_pkgs / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    (site_pkgs / "tortoise" / "mcp_bridge.py").write_text(
+        "def main(): return 0\n", encoding="utf-8"
+    )
+    (good_venv / "v2").mkdir()
+    (project / "current").symlink_to(good_venv / "v2")
+
+    monkeypatch.chdir(project)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+
+    # 1. Shebang `#!<P>/current/../bin/python`: OS runs `V/bin/python` with
+    # argv[0]=`<P>/current/../bin/python` so CPython computes sys.prefix=base_prefix
+    # (no venv site-packages -> ModuleNotFoundError). Verifier must NOT rewrite it to `V/bin/python`.
+    launcher = project / "tortoise-mcp-bridge"
+    launcher.write_text(
+        f"#!{project}/current/../bin/python\n"
+        "from tortoise.mcp_bridge import main\n"
+        "main()\n",
+        encoding="utf-8",
+    )
+    launcher.chmod(0o755)
+    _write_config(project, {
+        "type": "stdio",
+        "command": str(launcher),
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_shebang = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_shebang.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, v_shebang.line()
+
+    # 2. Nonexistent intermediate directory `P/missing/../tortoise-mcp-bridge` MUST fail ENOENT.
+    valid_launcher = project / "valid-dir" / "tortoise-mcp-bridge"
+    valid_launcher.parent.mkdir()
+    valid_launcher.write_text(f"#!{good_venv / 'bin' / 'python'}\n", encoding="utf-8")
+    valid_launcher.chmod(0o755)
+    _write_config(project, {
+        "type": "stdio",
+        "command": f"{valid_launcher.parent}/missing/../tortoise-mcp-bridge",
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_missing_mid = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_missing_mid.status == mcp_selfcheck.COMMAND_MISSING, v_missing_mid.line()
