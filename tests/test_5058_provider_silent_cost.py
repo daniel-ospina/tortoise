@@ -39,6 +39,10 @@ sys.path.insert(0, str(_REPO_ROOT))
 from tools.longmem_eval import costing  # noqa: E402
 from tortoise import extractor_v2 as v2  # noqa: E402
 from tortoise import token_rates  # noqa: E402
+from tortoise.model_adapters import (  # noqa: E402
+    _FIREWORKS_FLASH_MODEL,
+    _TOGETHER_FLASH_MODEL,
+)
 
 _NOISE_RECEIPT = (_REPO_ROOT / "docs" / "evidence" / "14691-noise-validation"
                   / "out" / "ingest-receipt.json")
@@ -580,3 +584,48 @@ def test_a_mixed_row_reports_only_the_providers_money_as_provider_reported():
     sess = dist["heaviest"][0]
     assert sess["source"] == "mixed", (
         "a blended row is not a provider-only row")
+
+
+# ── 6. the Western zero-retention lanes (#14348) ───────────────────────────
+
+@pytest.mark.parametrize("provider,wire_model", [
+    ("fireworks", _FIREWORKS_FLASH_MODEL),
+    ("together", _TOGETHER_FLASH_MODEL),
+])
+@pytest.mark.parametrize("suffix", ["", "-1017", "-1214"])
+def test_western_zero_retention_lanes_are_priced_from_the_table(
+        provider, wire_model, suffix):
+    """#14348: Fireworks and Together publish no ``usage.cost``, and neither
+    provider had a row in ``PRICING_MAP`` — so every call landed unpriced
+    (``calls_without_cost`` / ``$0.0``). The wire ids and the -1017/-1214
+    snapshots must price from the table, with the cache-hit discount applied
+    and the report-time repricer agreeing exactly."""
+    model_id = f"{wire_model}{suffix}"
+    entry = token_rates.lookup_rate(provider, model_id)
+    assert entry is not None
+    assert token_rates.lookup_rate(
+        provider, token_rates.bare_model(model_id)) is entry
+
+    prompt, completion, cache_hit = 24599, 2892, 16256
+    llm = _rollup(dict(prompt_tokens=prompt, completion_tokens=completion,
+                       cost_usd=None, provider=provider, model=model_id,
+                       cache_hit_tokens=cache_hit))
+
+    miss = prompt - cache_hit
+    expected = round((miss * entry["prompt_per_1m"]
+                      + cache_hit * entry["cache_read_per_1m"]
+                      + completion * entry["completion_per_1m"]) / 1e6, 6)
+    all_miss = round((prompt * entry["prompt_per_1m"]
+                      + completion * entry["completion_per_1m"]) / 1e6, 6)
+    assert expected < all_miss, "cache-hit discount must apply"
+    assert llm["cost_usd"] == pytest.approx(expected, abs=1e-9)
+    assert llm["cost_usd"] > 0.0
+    assert llm["calls_without_cost"] == 0
+    assert llm["calls_priced_from_table"] == 1
+    assert llm["cost_source"] == "table"
+    assert llm["cost_complete"] is True
+
+    repriced, priced, _ = costing.price_usage_envelope(
+        {"by_stage": llm["by_stage"]})
+    assert priced is True
+    assert repriced == pytest.approx(llm["cost_usd"], abs=1e-9)

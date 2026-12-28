@@ -5643,6 +5643,8 @@ class _EntityHandlers:
                     "_fold_point_restamp: no fold arm for %r — skipped", t)
                 return 0
         if decay:
+            if t == "PointSuperseded":
+                self._save_supersession_belief(rid)
             self._decay_point_belief(rid)
         return matched
 
@@ -5820,6 +5822,14 @@ class _EntityHandlers:
         # ``result_set`` even when the MERGE CREATES the edge, so the merged-1
         # contract below would always report 0 (a swallowed signal for any
         # caller that reports a dropped edge).
+        # #17493: a revival can legitimately reverse a recorded supersede
+        # direction; drop the opposite edge so replay never forms a CORRECTS
+        # cycle beside the new chronological edge.
+        self.g.query(
+            "MATCH (a:Point {id:$old_id})-[r:CORRECTS]->(b:Point {id:$new_id}) "
+            "DELETE r",
+            params={"new_id": new_id, "old_id": old_id},
+        )
         result = self.g.query(
             "MATCH (a:Point {id:$new_id}), (b:Point {id:$old_id}) "
             "MERGE (a)-[:CORRECTS]->(b) RETURN a.id LIMIT 1",
@@ -5963,6 +5973,25 @@ class _EntityHandlers:
         )
         if result.result_set and edge:
             self._merge_corrects_edge(oid, new_id)
+        return len(result.result_set)
+
+    def _save_supersession_belief(self, oid) -> int:
+        """Preserve the pre-decay belief triple before terminalizing a point.
+
+        Revival restores this saved state so a claim terminalized at different
+        arrival orders converges with a never-superseded claim (#17493).
+        """
+        from tortoise.projection import _writable_id
+        if not _writable_id(oid):
+            return 0
+        result = self.g.query(
+            "MATCH (n:Point {id:$id}) "
+            "SET n.supersessionPriorConfidence = n.confidence, "
+            "    n.supersessionPriorAlpha = n.posterior_alpha, "
+            "    n.supersessionPriorBeta = n.posterior_beta "
+            "RETURN n.id LIMIT 1",
+            params={"id": oid},
+        )
         return len(result.result_set)
 
     def _decay_point_belief(self, oid) -> int:
@@ -10108,6 +10137,7 @@ class _EntityHandlers:
             # with no title at all, i.e. a property live HAD and the recovery
             # path lost (#5097 review P1).
             "              s.title = coalesce($title, $url), "
+            "              s.sourceDate = $sourceDate, "
             # #5024: the RECORDED ingest instant, not the replay's clock. The
             # payload has carried `ingestedAt` since #398, but the fold set it
             # from `_now_iso()` at REPLAY time, so `derived = replay(journal)`
@@ -10263,6 +10293,16 @@ class _EntityHandlers:
             # live≠replay divergence this issue exists to remove. The marker is
             # set by the ONE producer that journals what the write stored, so a
             # legacy line stays a no-op.
+            # Evidence time is version-scoped: a re-registration with the SAME
+            # contentHash must not move it (that would retroactively re-date
+            # every claim already extracted from this version), while a new
+            # contentHash opens a new version and takes the new date.
+            "           s.sourceDate = CASE WHEN $sourceDate IS NULL THEN s.sourceDate "
+            "                             WHEN s.sourceDate IS NULL THEN $sourceDate "
+            "                             WHEN $hash IS NULL THEN s.sourceDate "
+            "                             WHEN s.contentHash IS NULL OR s.contentHash <> $hash "
+            "                             THEN $sourceDate "
+            "                             ELSE s.sourceDate END, "
             "           s.ingestedAt = CASE WHEN $stub_completion AND $ingestedAtStored "
             "                             THEN coalesce($ingestedAt, s.ingestedAt) "
             "                             ELSE coalesce(s.ingestedAt, $now) END, "
@@ -10358,6 +10398,7 @@ class _EntityHandlers:
                 "kcid": _src_kcid,
                 "gcid": _src_gcid,
                 "hash": ev.get("contentHash"),
+                "sourceDate": ev.get("sourceDate"),
                 "title": ev.get("title", key),
                 "now": _now_iso(),
                 # #5024: the recorded instants (None for a legacy record —
@@ -10438,6 +10479,9 @@ class _EntityHandlers:
                 clear_stale_embedding(
                     self.g, "(s:Source {id:$id})", "s", {"id": sid, "text": accepted},
                     ev.get("embedding"), moved="s._searchText = $text")
+        if "sourceDate" in _extra:
+            _extra = dict(_extra)
+            _extra.pop("sourceDate", None)
         _persisted = self._persist_extra_props(
             "MATCH (n:Source {id: $id})", {"id": sid},
             _extra, self._SOURCE_HANDLED, allow_keys=_allow,

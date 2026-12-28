@@ -2558,6 +2558,38 @@ def default_packs_dir(*, _skip_env: bool = False) -> Path:
     return repo_root
 
 
+def shipped_catalog_namespaces(packs_dir: Path | str | None = None) -> frozenset[str]:
+    """Namespaces declared by the packs in the resolved catalog (#2728).
+
+    A tenant manifest or a scaffolded pack must not reuse one of these: the
+    catalog already compiles that namespace into ``compile_value_brief`` and
+    ``compile_kind_index_spec``, so a tenant pack with the same namespace
+    would split one namespace's identity between two texts (#3419 review, the
+    `venture` split-identity defect). Reads the resolved catalog dir
+    (``TORTOISE_PACKS_DIR`` → packaged → repo root), skipping scaffolding dirs
+    the same way ``PackRegistry.load_all`` does, and fails open to an empty
+    set per unreadable manifest.
+    """
+    root = Path(packs_dir) if packs_dir else default_packs_dir()
+    out: set[str] = set()
+    try:
+        manifests = sorted(root.glob("*/manifest.yaml"))
+    except OSError:
+        return frozenset()
+    for manifest in manifests:
+        if manifest.parent.name.startswith(("_", ".")):
+            continue
+        try:
+            raw = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+        except Exception:
+            continue
+        if isinstance(raw, dict):
+            ns = str(raw.get("namespace") or "").strip()
+            if ns:
+                out.add(ns)
+    return frozenset(out)
+
+
 _SCHEME_TO_KIND_FIELD: dict[str, str] = {
     "core:objectTypes": "objectKinds",
     "core:subjectTypes": "subjectKinds",

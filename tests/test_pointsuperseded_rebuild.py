@@ -1605,7 +1605,8 @@ def test_plan_point_restamp_folds_pins_the_shared_selection(caplog):
     from tortoise.projection import plan_point_restamp_folds
 
     # Two supersedes for ONE old id, no delete/recreate: only the LAST is a
-    # stamp survivor (canonicalization), and only the LAST decays.
+    # stamp survivor (canonicalization), while the FIRST decays/saves prior
+    # belief so later historical hops cannot re-decay a newer belief write.
     decisions, fold_seq = plan_point_restamp_folds([
         {"type": "PointAdded", "point": {"id": "a", "content": "A"}},
         {"type": "PointAdded", "point": {"id": "s1", "content": "S1"}},
@@ -1613,9 +1614,10 @@ def test_plan_point_restamp_folds_pins_the_shared_selection(caplog):
         {"type": "PointSuperseded", "id": "a", "new_id": "s1"},
         {"type": "PointSuperseded", "id": "a", "new_id": "s2"},
     ])
-    assert decisions[3] == (False, False), (
-        "the non-canonical supersede must neither fold nor decay")
-    assert decisions[4] == (True, True)
+    assert decisions[3] == (True, False), (
+        "the first supersede decays but is not the canonical stamp")
+    assert decisions[4] == (False, True), (
+        "the last supersede folds without re-decaying")
     assert fold_seq == {"a": 4}
 
     # A bare same-id PointAdded RE-EMIT advances the recreate boundary, so the

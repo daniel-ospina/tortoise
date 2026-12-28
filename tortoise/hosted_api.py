@@ -316,7 +316,12 @@ from tortoise.security import (  # billing webhook + checkout error logging; #32
     redact_error,
     redact_for_publication,
 )
-from tortoise.session_auth import get_current_user, verify_session_jwt
+from tortoise.session_auth import (
+    EXPORT_REAUTH_MAX_AGE_SECONDS,
+    get_current_user,
+    reauth_fresh,
+    verify_session_jwt,
+)
 from tortoise.session_projection import (  # #5498: the ONE session projection
     SESSION_DETAIL_FIELDS,
     SESSION_LIST_FIELDS,
@@ -9926,6 +9931,12 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(AnalyticsMiddleware)
 
 
+# Mutable per-request state crosses ASGI child-task boundaries. A route can
+# run several scope checks before it has resolved the actual graph.
+_agent_call: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "rest_agent_call", default=None)
+
+
 class EPVisibilityMiddleware:
     """Bind caller EP visibility scope at the HTTP request boundary (#16596).
 
@@ -9956,6 +9967,26 @@ class EPVisibilityMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        pending: dict = {}
+        token = _agent_call.set(pending)
+
+        async def observe(message):
+            if message["type"] == "http.response.start" and pending:
+                status = message["status"]
+                denied = status in (401, 403) or pending.get("denied", False)
+                _emit_agent_call_audit(
+                    pending["org"], surface=pending["surface"],
+                    action=pending["scope"], outcome="denied" if denied else "authorized",
+                    reason=f"HTTP {status}" if denied else None)
+                pending.clear()
+            await send(message)
+
+        try:
+            await self._dispatch(scope, receive, observe)
+        finally:
+            _agent_call.reset(token)
+
+    async def _dispatch(self, scope, receive, send):
         from starlette.routing import get_route_path
 
         from tortoise.ep_visibility import (
@@ -9966,7 +9997,9 @@ class EPVisibilityMiddleware:
         )
 
         if get_ep_visibility_resolver() is None and get_ep_write_hook() is None:
-            await self.app(scope, receive, send)
+            # Agent Space ceilings can bind even without a host resolver.
+            with _request_ep_visibility_frame(None):
+                await self.app(scope, receive, send)
             return
 
         route_path = get_route_path(scope)
@@ -12149,7 +12182,9 @@ async def _async_audit(
     # #1081 review P2-1: the durable sweeper queries audit_events by
     # ip_address — record the REAL client IP (state.client_ip set by
     # ClientIPMiddleware), never the Fly proxy IP (request.client.host).
-    ip = getattr(request.state, "client_ip", None) or (request.client.host if request.client else None)
+    client = getattr(request, "client", None)
+    ip = getattr(getattr(request, "state", None), "client_ip", None) or (
+        client.host if client else None)
     # #2104 (#2260 follow-up): _async_audit is reached from the MCP-tool
     # capture path with a fabricated request stand-in
     # (types.SimpleNamespace(state=…, client=None) — NO .headers). A bare
@@ -16091,6 +16126,8 @@ def _http_ep_visibility_context(
         "authenticated": True,
         "org_id": org.get("org_id"),
         "user_id": user_id,
+        "agent_id": org.get("agent_id"),
+        "acting_for_user_id": org.get("acting_for_user_id"),
         "key_id": org.get("key_id"),
         "graph_id": org.get("graph_id"),
         "graph_namespace": org.get("graph_namespace"),
@@ -16941,8 +16978,85 @@ def _policy_data_target_id(org: dict) -> str | None:
     return None
 
 
+def _emit_agent_call_audit_fields(*, org_id: str, agent_id: str,
+                                  acting_for_user_id: str | None,
+                                  surface: str, outcome: str,
+                                  action: str | None = None,
+                                  tool: str | None = None,
+                                  reason: str | None = None) -> None:
+    """Dual-identity audit stamp for an agent call (#17583 indicator 5).
+
+    Every authorized or denied call made by a connected-agent credential
+    records BOTH identities — the agent credential and the human it acts for.
+    Best-effort and off the request thread; never raises.
+    """
+    detail: dict = {"agent_id": agent_id,
+                    "acting_for_user_id": acting_for_user_id,
+                    "surface": surface, "outcome": outcome}
+    if action:
+        detail["action"] = action
+    if tool:
+        detail["tool"] = tool
+    if reason:
+        detail["reason"] = reason
+    fields = {
+        "org_id": org_id or "",
+        "actor_user_id": (acting_for_user_id
+                          if isinstance(acting_for_user_id, str) else None),
+        "operation": ("agent_call_authorized" if outcome == "authorized"
+                      else "agent_call_denied"),
+        "resource_type": "agent",
+        "resource_id": agent_id,
+        "detail": detail,
+    }
+    try:
+        def _drain(fut) -> None:
+            if not fut.cancelled():
+                fut.exception()
+        fut = _AUDIT_EXECUTOR.submit(_audit_logger.append, **fields)
+        fut.add_done_callback(_drain)
+    except Exception:
+        _logger.debug("agent audit emit failed", exc_info=True)
+
+
+def _emit_agent_call_audit(org: dict, *, surface: str, outcome: str,
+                           action: str | None = None,
+                           reason: str | None = None) -> None:
+    if not org.get("agent_scoped"):
+        return
+    agent_id = org.get("agent_id")
+    if not isinstance(agent_id, str) or not agent_id:
+        return
+    acting = org.get("acting_for_user_id")
+    _emit_agent_call_audit_fields(
+        org_id=org.get("org_id") or "", agent_id=agent_id,
+        acting_for_user_id=acting if isinstance(acting, str) else None,
+        surface=surface, outcome=outcome, action=action, reason=reason)
+
+
 def _require_scope(org: dict, scope: str, surface: str, *,
                    skip_policy_target: bool = False) -> None:
+    """Scope gate + dual-identity agent audit (see `_require_scope_checked`)."""
+    from tortoise.read_stages import note as _note_stage
+    _note_stage("dispatch")
+    pending = _agent_call.get() if org.get("agent_scoped") else None
+    if pending is not None:
+        pending.update(org=org, scope=scope, surface=surface)
+    try:
+        _require_scope_checked(org, scope, surface,
+                               skip_policy_target=skip_policy_target)
+    except HTTPException:
+        if pending is not None:
+            pending["denied"] = True
+        else:
+            _emit_agent_call_audit(org, surface=surface, outcome="denied", action=scope)
+        raise
+    if pending is None:
+        _emit_agent_call_audit(org, surface=surface, outcome="authorized", action=scope)
+
+
+def _require_scope_checked(org: dict, scope: str, surface: str, *,
+                           skip_policy_target: bool = False) -> None:
     """C5 #2114 (D-C5-3): pre-filter scope enforcement (write implies read).
 
     - legacy_full_access (deleg NULL + scopes==[] — tt_/tkm_ class) or
@@ -16971,19 +17085,57 @@ def _require_scope(org: dict, scope: str, surface: str, *,
     contract above, so a new data route inherits the attribution instead of
     having to remember it.
     """
-    from tortoise.read_stages import note as _note_stage
-    _note_stage("dispatch")
-    if not (org.get("legacy_full_access") or org.get("key_id") is None):
-        have = set(org.get("scopes") or [])
-        # Read op: graphs:read OR graphs:write (write implies read). Write op:
-        # graphs:write only (read never satisfies a write).
-        if not (scope in have or (scope == "graphs:read" and "graphs:write" in have)):
-            raise HTTPException(
-                status_code=403,
-                detail={"error_code": "INSUFFICIENT_SCOPE",
-                        "message": f"Key lacks {scope} scope for {surface}."})
-    if (scope == "graphs:write" and org.get("graph_id") is None
+    from tortoise.agent_permissions import API_SCOPE_TO_ACTION as _API_ACTION
+    if org.get("agent_scoped"):
+        # #17583 — User ∩ Agent ceiling: the resolved agent capabilities (already
+        # intersected with the owning human's live rights) decide every action
+        # scope, regardless of the legacy_full_access bypass.
+        _action = _API_ACTION.get(scope)
+        if _action is not None:
+            _caps = set(org.get("agent_capabilities") or [])
+            _ok = _action in _caps or (_action == "read" and "write" in _caps)
+            if not _ok:
+                raise _scope_denied(
+                    surface, scope,
+                    f"Agent credential lacks the '{_action}' capability for {surface}.")
+            if _action in ("delete", "share_internal", "share_external") \
+                    and not skip_policy_target:
+                from tortoise.agent_permissions import graph_scope_allows
+                _target = _policy_data_target_id(org)
+                if not graph_scope_allows(
+                        org.get("agent_graph_scope"), _caps, _action, _target):
+                    raise _scope_denied(
+                        surface, scope,
+                        f"This agent credential cannot {_action} the graph "
+                        f"targeted by {surface}.")
+        elif not (org.get("legacy_full_access")
+                  or (org.get("key_id") is None
+                      and not org.get("agent_scoped"))):
+            _have = set(org.get("scopes") or [])
+            if scope not in _have:
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "INSUFFICIENT_SCOPE",
+                            "message": f"Key lacks {scope} scope for {surface}."})
+    else:
+        _effective_scope = (
+            "graphs:write" if scope == "graphs:delete_content" else scope)
+        if not (org.get("legacy_full_access") or org.get("key_id") is None):
+            have = set(org.get("scopes") or [])
+            # Read op: graphs:read OR graphs:write (write implies read). Write op:
+            # graphs:write only (read never satisfies a write). A legacy
+            # graphs:write key keeps its historical delete permission.
+            if not (_effective_scope in have
+                    or (_effective_scope == "graphs:read"
+                        and "graphs:write" in have)):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "INSUFFICIENT_SCOPE",
+                            "message": f"Key lacks {scope} scope for {surface}."})
+    if ((scope == "graphs:write" or scope == "graphs:delete_content")
+            and org.get("graph_id") is None
             and org.get("read_scope_mode", "legacy") != "legacy"
+            and org.get("write_scope_mode") is None
             and "graphs:write" in set(org.get("scopes") or [])):
         # A malformed/legacy-row shape the mint validation matrix forbids
         # (#17317): unbound write + asymmetric read scope must never write,
@@ -16996,12 +17148,37 @@ def _require_scope(org: dict, scope: str, surface: str, *,
     # routing disabled a direction). A graph-addressed route skips the default
     # target check here and validates its explicit target after resolution.
     if not skip_policy_target:
-        _check_policy_scope_target(org, scope, surface)
+        _check_policy_scope_target(org, scope, surface, raw_scope=scope)
+        if org.get("agent_scoped") and _agent_call.get() is not None:
+            _bind_agent_spaces(org, _policy_data_target_id(org), _API_ACTION.get(scope))
 
 
-def _check_policy_scope_target(org: dict, scope: str, surface: str) -> None:
+def _bind_agent_spaces(org: dict, target: str | None, action: str | None) -> None:
+    from tortoise.agent_permissions import agent_visibility
+    from tortoise.ep_visibility import _rebind_authenticated_ep_visibility
+
+    if action is not None:
+        frame = agent_visibility(org.get("agent_graph_scope"), target, action,
+                                 org.get("agent_space_items"),
+                                 capabilities=org.get("agent_capabilities"))
+        if frame is not None:
+            _rebind_authenticated_ep_visibility(
+                _http_ep_visibility_context(org), pre_resolved=frame)
+
+
+def _check_policy_scope_target(org: dict, scope: str, surface: str, *,
+                               raw_scope: str | None = None) -> None:
     """#17317 target-level policy check used by `_require_scope`."""
     from tortoise.key_permissions import can_read_graph, can_write_graph
+    if (raw_scope == "graphs:delete_content" or scope == "graphs:delete_content"):
+        # The consent matrix's Delete column is independent of Write, so an
+        # agent holding `delete` without `write` must still pass the delete
+        # gate: the agent-scoped branch of `_require_scope_checked` already
+        # validated the action capability and the per-graph delete grant.
+        if (org.get("agent_scoped")
+                and "delete" in set(org.get("agent_capabilities") or ())):
+            return
+        scope = "graphs:write"
     policy = _effective_policy_for_org(org)
     if scope == "graphs:write" and getattr(policy, "write_mode", "") == "all":
         return
@@ -17030,6 +17207,49 @@ def _check_policy_scope_target(org: dict, scope: str, surface: str) -> None:
         elif getattr(policy, "read_mode", "none") != "all":
             raise _scope_denied(surface, scope,
                 f"This credential's read grant cannot be resolved for {surface}.")
+
+
+def _require_action(org: dict, action: str, surface: str, *,
+                    graph_id: str | None = None) -> None:
+    """#17583 action-level gate (read/write/delete/share_internal/share_external).
+
+    Enforces the Agent's User ∩ Agent capability ceiling (and the per-graph
+    matrix) while preserving legacy session/API-key behaviour via the mapped
+    `_require_scope` call. An explicit `graph_id` is validated against the
+    effective policy on BOTH the agent and the non-agent branches.
+    """
+    scope = {
+        "read": "graphs:read",
+        "write": "graphs:write",
+        "delete": "graphs:delete_content",
+        "share_internal": "graphs:share_internal",
+        "share_external": "graphs:share_external",
+    }.get(action)
+    if scope is None:
+        raise HTTPException(status_code=400, detail=f"Unknown action: {action}")
+    _require_scope(org, scope, surface,
+                   skip_policy_target=graph_id is not None)
+    if graph_id is None:
+        return
+    if org.get("agent_scoped"):
+        from tortoise.agent_permissions import graph_scope_allows
+        if not graph_scope_allows(
+                org.get("agent_graph_scope"),
+                org.get("agent_capabilities") or [], action, graph_id):
+            raise _scope_denied(
+                surface, scope,
+                f"This agent credential cannot {action} the graph targeted by {surface}.")
+        if _agent_call.get() is not None:
+            _bind_agent_spaces(org, graph_id, action)
+        return
+    from tortoise.key_permissions import can_read_graph, can_write_graph
+    policy = _effective_policy_for_org(org)
+    allowed = (can_read_graph(policy, graph_id) if action == "read"
+               else can_write_graph(policy, graph_id))
+    if not allowed:
+        raise _scope_denied(
+            surface, scope,
+            f"This credential cannot {action} the graph targeted by {surface}.")
 
 
 def _reject_graph_bound_org_surface(org: dict, surface: str) -> None:
@@ -20724,8 +20944,24 @@ def _deferred_sensitive_op(op: str):
                     (a for a in args if isinstance(a, Request)), None)
             key = None
             if request is not None:
-                key = await _check_sensitive_op_rate_limit(
-                    request, op, defer_charge=True)
+                try:
+                    key = await _check_sensitive_op_rate_limit(
+                        request, op, defer_charge=True)
+                except HTTPException as exc:
+                    if op == "export":
+                        _gid = kwargs.get("graph_id")
+                        _oid = kwargs.get("org_id") or ""
+                        _usr = kwargs.get("user") or {}
+                        _fmt = kwargs.get("format", "tortoise")
+                        await _audit_export_refusal(
+                            request, _usr, org_id=_oid, graph_id=_gid,
+                            operation="graph_export" if _gid is not None else "team_export",
+                            resource_type="graph" if _gid is not None else "team",
+                            resource_id=_gid if _gid is not None else _oid,
+                            fmt=_fmt,
+                            reason=_export_http_refusal_reason(exc, "rate_limited"),
+                        )
+                    raise
             try:
                 result = await fn(*args, **kwargs)
             except HTTPException as exc:
@@ -28488,7 +28724,8 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
               acl_strict: bool = False,
               cap_slot_credit: int = 0,
               read_scope_mode: str = "legacy",
-              read_graph_ids: list | None = None) -> dict:
+              read_graph_ids: list | None = None,
+              owner_user_id: str | None = None) -> dict:
     """C3 (#2112) — the ONE low-level key write (registry + Supabase).
     Generalized from C2's _mint_graph_key (D14 — never re-implemented):
     graph_id is OPTIONAL (None = org-wide key → default graph), scopes
@@ -28648,6 +28885,29 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
             # Same class the caller's pre-check raises → the identical 402/409
             # mapping, just decided inside the serialized transaction.
             raise _KeyCapExceeded() from None
+        if owner_user_id:
+            # A child minted by a user-owned agent stays bound to its human
+            # owner, so live role/removal ceilings continue to apply.
+            try:
+                cp.query(
+                    "api_keys", method="PATCH",
+                    filters=[("id", "eq", kid), ("org_id", "eq", org_id)],
+                    json_body={"owner_user_id": owner_user_id},
+                )
+            except Exception:
+                # Never leave an ownerless live key behind if the owner stamp
+                # failed: revoke the just-inserted row before surfacing.
+                try:
+                    cp.query(
+                        "api_keys", method="PATCH",
+                        filters=[("id", "eq", kid), ("org_id", "eq", org_id)],
+                        json_body={"revoked_at": datetime.now(UTC).isoformat()},
+                    )
+                except Exception:
+                    _logger.exception(
+                        "agent-child owner-stamp failed and rollback of %s failed",
+                        kid)
+                raise
     else:
         sdk = _make_sdk(namespace="registry")
         # apikey_create generates its OWN id (ulid) AND plaintext for the
@@ -28662,6 +28922,7 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
             expires_at=expires_at,
             read_scope_mode=read_scope_mode,
             read_graph_ids=list(read_graph_ids_norm),
+            owner_user_id=owner_user_id,
         )
         kid = created["id"]
         api_key = created["api_key"]
@@ -28715,6 +28976,7 @@ def _mint_graph_key(org_id: str, graph_id: str,
         _issuer_scopes = set(issuer_org.get("scopes") or [])
         _legacy_create_capability = (
             "graphs:create" in _issuer_scopes
+            and not issuer_org.get("agent_scoped")
             and issuer_org.get("graph_id") is None
             and issuer_org.get("read_scope_mode", "legacy") == "legacy"
             and not (issuer_org.get("read_graph_ids") or [])
@@ -28734,8 +28996,8 @@ def _mint_graph_key(org_id: str, graph_id: str,
                 raise HTTPException(
                     status_code=403,
                     detail=("Minted key cannot exceed the caller's graph "
-                            "permissions (child write/read grants must be "
-                            "subsets of the issuer's)."),
+                            "permissions (child write/read/delete grants must "
+                            "be subsets of the issuer's)."),
                 )
     return _mint_key(
         org_id, graph_id=graph_id, scopes=scopes,
@@ -28744,6 +29006,8 @@ def _mint_graph_key(org_id: str, graph_id: str,
         # C4 (#2113): provisioning graph mint is STRICT — no graph without
         # its ACL user (E2E indicator 5; failure → rollback in the caller).
         acl_strict=True,
+        owner_user_id=(issuer_org.get("acting_for_user_id")
+                       if issuer_org and issuer_org.get("agent_scoped") else None),
     )
 
 
@@ -29176,7 +29440,8 @@ def _assert_child_within_issuer(issuer_policy, *, graph_id, scopes,
         raise HTTPException(
             status_code=403,
             detail=("Minted key cannot exceed the caller's graph permissions "
-                    "(child write/read grants must be subsets of the issuer's)."),
+                    "(child write/read/delete grants must be subsets of the "
+                    "issuer's)."),
         )
 
 
@@ -29364,6 +29629,8 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
             detail="read_graph_ids must be empty unless read_scope_mode='selected'.",
         )
     issuer_policy = _effective_policy_for_org(org)
+    _agent_owner = (org.get("acting_for_user_id")
+                    if org.get("agent_scoped") else None)
 
     # D13 caller-class matrix. The DEFAULT (no scopes + no graph_id in the
     # body) is the legacy owner-class mint — byte-identical response, tt_,
@@ -29422,6 +29689,7 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
                     session_user_id=org.get("session_user_id"),
                     prefix="tk_", name=name, expires_at=expires_at,
                     read_scope_mode=_c_mode, read_graph_ids=_c_ids,
+                    owner_user_id=_agent_owner,
                 )
             else:
                 await _check_org_limit_off_loop(
@@ -29434,6 +29702,7 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
                     org["org_id"], name=name,
                     session_user_id=org.get("session_user_id"),
                     expires_at=expires_at,
+                    owner_user_id=_agent_owner,
                 )
         else:
             if not isinstance(requested_scopes, list):
@@ -29526,6 +29795,7 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
                 prefix=prefix, name=name, expires_at=expires_at,
                 read_scope_mode=read_scope_mode,
                 read_graph_ids=read_graph_ids,
+                owner_user_id=_agent_owner,
             )
     except _KeyCapExceeded:
         # D3 asymmetry (pinned): the LEGACY owner mint keeps the historical
@@ -29907,6 +30177,11 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     await _check_org_limit_off_loop(
         org, "api_keys", op="check_org_limit.api_keys", slot_credit=1)
     try:
+        _target_owner = row.get("owner_user_id")
+        _rotate_owner = (
+            _target_owner if isinstance(_target_owner, str) and _target_owner
+            else (org.get("acting_for_user_id")
+                  if org.get("agent_scoped") else None))
         minted = _mint_key(
             org["org_id"], graph_id=target_graph, scopes=final_scopes,
             delegation_depth=delegation_depth, caller_key_id=caller_key_id,
@@ -29915,6 +30190,7 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
             cap_slot_credit=1,
             read_scope_mode=target_read_mode,
             read_graph_ids=target_read_ids,
+            owner_user_id=_rotate_owner,
         )
     except _KeyCapExceeded:
         raise HTTPException(
@@ -29968,6 +30244,35 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
             ),
         )
 
+    # Carry any User ∩ Agent grant from the displaced key onto its
+    # replacement before the destructive leg: dropping a paused/narrowed grant
+    # would widen the rotated key back to its raw scopes.
+    from tortoise import agent_permissions as _ap
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+    _grant_cp = None
+    copied_grant_agent_id = None
+    if is_supabase_enabled():
+        try:
+            _grant_cp = get_control_plane()
+            copied_grant_agent_id = await asyncio.to_thread(
+                _ap.carry_api_key_grant, _grant_cp,
+                org_id=org["org_id"], old_key_id=key_id, new_key_id=kid)
+        except Exception:
+            _logger.exception(
+                "rotate: copying the agent grant of %s to %s failed",
+                key_id, kid)
+            try:
+                await asyncio.to_thread(
+                    _force_revoke_key_row, org["org_id"], kid, now)
+            except Exception:
+                _logger.exception("rotate: rollback of %s failed", kid)
+            raise HTTPException(
+                status_code=500,
+                detail=("The rotation did not complete: the replacement could "
+                        "not inherit this key's agent grant, so nothing was "
+                        "revoked."),
+            ) from None
+
     # ── Destructive leg: a CLAIM, so exactly one concurrent rotate wins ──
     replaced_revoked = True
     warning = None
@@ -29989,6 +30294,10 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
             compensated = False
             _logger.exception("rotate: compensation of %s failed", kid)
         if compensated:
+            if copied_grant_agent_id and _grant_cp is not None:
+                await asyncio.to_thread(
+                    _ap.revoke_api_key_grant, _grant_cp,
+                    org_id=org["org_id"], key_id=kid, now=now)
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -30006,6 +30315,11 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
             "revoked and the rollback failed — both are currently active. "
             "Revoke the key you no longer need from the table."
         )
+
+    if copied_grant_agent_id and _grant_cp is not None and replaced_revoked:
+        await asyncio.to_thread(
+            _ap.revoke_api_key_grant, _grant_cp,
+            org_id=org["org_id"], key_id=key_id, now=now)
 
     await _key_created_analytics(org, kid, key_prefix)
     await _async_audit(
@@ -36883,6 +37197,9 @@ def _execute_commit_writes(
     # (passes_frequency_gate written WITH flag, amendment §4.3 #12). aboutObject
     # edges are the canonical predicate (aboutEntity does NOT exist, §4.2); the
     # gated binder is the only aboutSubject producer. ──
+    # The session Source exists only when the payload carried provenance refs;
+    # an absent one yields NO provenance anchor (fail closed), never a NameError.
+    _provenance_session_url = session_urls[-1] if session_urls else None
     for er in reconcile.entities:
         # #9572: the payload's `kind` is a CLASSIFICATION and `extractor_v2`
         # repairs an unclassifiable entity to `core:other`. Writing that repair
@@ -36903,6 +37220,7 @@ def _execute_commit_writes(
                 "subject", er.entity.name,
                 **_kind_kw,
                 passes_frequency_gate=er.entity.passes_frequency_gate,
+                _provenance_source_url=_provenance_session_url,
                 is_episodic=False,
             )
         else:
@@ -36910,6 +37228,7 @@ def _execute_commit_writes(
                 "object", er.entity.name,
                 **_kind_kw,
                 passes_frequency_gate=er.entity.passes_frequency_gate,
+                _provenance_source_url=_provenance_session_url,
                 is_episodic=False,
             )
         if (
@@ -37158,7 +37477,7 @@ def _execute_commit_writes(
             # "one entity, two rows" is a DIFFERENT question from "two carriers",
             # and the collapse below answers only that one (see the note at the
             # read).
-            _space, _space_params = name_key_space_same_entity("o", str(name))
+            _space, _space_params = name_key_space_same_entity("o", str(name), graph=proj.g, labels=("Object",))
             if not _space:
                 continue
             # #12120 review round 3: when this spelling only FOLD-equals a
@@ -37484,6 +37803,8 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         if isinstance(_e, dict)
         and isinstance((_kind := _e.get("kind")), str) and _kind)
     for _kind in _unique_kinds:
+        # The property name is the catalog-axis label (what the caller named);
+        # the approval-set gate is `_gate_ns`, applied just below.
         _prop = "subjectKind" if _is_subject_kind(_kind) else "objectKind"
         _refusal = sdk._unapproved_kind_refusal(_prop, _kind, _gate_ns)
         if _refusal is not None:
@@ -37570,7 +37891,8 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
             _kind_refs.append({
                 "name": str(_ent.name).strip(),
                 "kind": _rk,
-                "label": "Subject" if _is_subject_kind(_rk) else "Object",
+                "label": "Subject" if _is_subject_kind(
+                    _rk, installed_namespaces=_gate_ns) else "Object",
             })
         _kind_holds = _kind_conflict_holds(proj.g, _kind_refs)
         if _kind_holds:
@@ -40245,9 +40567,12 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
     mid-delete outage self-heals on the retry.
     """
     # #17320: deletion resolves the same project destination target as capture.
-    _require_scope(org, "graphs:write", "delete_session", skip_policy_target=True)
-    org = await _resolve_capture_target_org(org, request, require_write=True)
-    _require_scope(org, "graphs:write", "delete_session")
+    _require_scope(org, "graphs:delete_content", "delete_session", skip_policy_target=True)
+    # A project may still disable mutations. Agents authorize content deletion
+    # on the resolved target independently of ordinary writes.
+    org = await _resolve_capture_target_org(
+        org, request, require_write=not org.get("agent_scoped"), deleting=True)
+    _require_scope(org, "graphs:delete_content", "delete_session")
     from tortoise.ep_visibility import (
         is_id_visible,
         require_action,
@@ -44105,6 +44430,10 @@ async def promote_graph(graph_id: str, request: Request, org_id: str,
         missing_scope_detail="Missing team:manage scope",
     )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
+    if key_ctx.get("agent_scoped"):
+        _require_action(
+            key_ctx, "share_internal", "promote default graph",
+            graph_id=None if graph_id == "default" else graph_id)
     from tortoise.ep_visibility import require_action
     require_action("can_share_internal")
     from tortoise.supabase_control import (
@@ -44638,7 +44967,8 @@ async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
 
 async def _resolve_ingest_target(org_id: str, graph_id: str,
                                  key_ctx: dict, *,
-                                 require_write: bool = True) -> tuple[str, str]:
+                                 require_write: bool = True,
+                                 require_delete: bool = False) -> tuple[str, str]:
     """`(real_graph_id, graph_namespace)` for a per-graph ingest, or a refusal.
 
     Returns only a pair that is BOTH org-scoped and caller-held; every refusal
@@ -44688,16 +45018,27 @@ async def _resolve_ingest_target(org_id: str, graph_id: str,
                 "fix": ("use a key bound to this graph, or an org-wide key; the "
                         "graph id this key may write is on GET /v1/graphs"),
             })
-    from tortoise.key_permissions import can_read_graph, can_write_graph
+    from tortoise.key_permissions import (
+        can_delete_graph,
+        can_read_graph,
+        can_write_graph,
+    )
     _policy = _effective_policy_for_org(key_ctx)
-    _allowed = (can_write_graph(_policy, real_id) if require_write
-                else can_read_graph(_policy, real_id))
+    if require_delete:
+        _allowed = can_delete_graph(_policy, real_id)
+        _direction = "delete"
+    elif require_write:
+        _allowed = can_write_graph(_policy, real_id)
+        _direction = "write"
+    else:
+        _allowed = can_read_graph(_policy, real_id)
+        _direction = "read"
     if not _allowed:
         raise HTTPException(
             status_code=403,
             detail={"error_code": "GRAPH_SCOPE_DENIED",
                     "message": ("This credential's graph policy does not "
-                                f"grant {'write' if require_write else 'read'} "
+                                f"grant {_direction} "
                                 "access to this graph.")})
     namespace = (key_ctx.get("graph_namespace") if bound else None) \
         or row.get("namespace")
@@ -44739,13 +45080,15 @@ async def _resolve_ingest_target(org_id: str, graph_id: str,
 
 
 async def _resolve_capture_target_org(org: dict, request: Request | None, *,
-                                      require_write: bool) -> dict:
+                                      require_write: bool, deleting: bool = False,
+                                      require_delete: bool = False) -> dict:
     # #17320: bind the capture destination (org, graph, namespace) from the
     # secret-less project headers BEFORE visibility framing, SDK open, recording
     # gates, or queue admission. Reuses the key_permissions-checked ingest target
     # resolver so a project header can never widen the credential's write grant.
     if not isinstance(org, dict) or request is None:
         return org
+    action_delete = deleting or require_delete
     try:
         from tortoise.project_routing import parse_project_narrowing_headers
         narrow = parse_project_narrowing_headers(request.headers)
@@ -44769,7 +45112,7 @@ async def _resolve_capture_target_org(org: dict, request: Request | None, *,
         org = await _apply_project_narrowing_to_org(org, request)
     if narrow.write_graph_present:
         if narrow.write_graph is None:
-            if require_write:
+            if require_write or action_delete:
                 raise HTTPException(
                     status_code=403,
                     detail={"error_code": "PROJECT_WRITE_DISABLED",
@@ -44778,7 +45121,18 @@ async def _resolve_capture_target_org(org: dict, request: Request | None, *,
                 )
         else:
             policy = _effective_policy_for_org(org)
-            if require_write and getattr(policy, "write_mode", "none") == "none":
+            if action_delete:
+                dmode = (policy.delete_mode
+                         if getattr(policy, "delete_mode", None) is not None
+                         else getattr(policy, "write_mode", "none"))
+                if dmode == "none":
+                    raise HTTPException(
+                        status_code=403,
+                        detail={"error_code": "GRAPH_SCOPE_DENIED",
+                                "message": ("This credential has no delete "
+                                            "permission for this graph.")},
+                    )
+            elif require_write and getattr(policy, "write_mode", "none") == "none":
                 raise HTTPException(
                     status_code=403,
                     detail={"error_code": "WRITES_DISABLED",
@@ -44787,12 +45141,28 @@ async def _resolve_capture_target_org(org: dict, request: Request | None, *,
                 )
             real_id, namespace = await _resolve_ingest_target(
                 str(org_id or ""), narrow.write_graph, org,
-                require_write=require_write,
+                require_write=require_write and not action_delete,
+                require_delete=action_delete,
             )
             target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
             await _bind_http_ep_visibility_async(target_org, request)
             return target_org
-    if require_write:
+    if action_delete:
+        from tortoise.key_permissions import can_delete_graph
+        policy = _effective_policy_for_org(org)
+        target = _policy_data_target_id(org)
+        dmode = (policy.delete_mode if policy.delete_mode is not None
+                 else policy.write_mode)
+        if (dmode == "none"
+                or (target is not None and not can_delete_graph(policy, target))
+                or (target is None and dmode != "all")):
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "GRAPH_SCOPE_DENIED",
+                        "message": ("This credential cannot delete the targeted "
+                                    "graph.")},
+            )
+    elif require_write:
         policy = _effective_policy_for_org(org)
         if getattr(policy, "write_mode", "none") == "none":
             raise HTTPException(
@@ -44914,6 +45284,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     # `_bind_record_tenant` files the record under `(org_id, real_id)` — the real
     # id, never the sentinel.
     target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+    _bind_agent_spaces(target_org, real_id, "write")
     sdk = await _data_sdk_offloaded(target_org)
     await _check_org_limit_off_loop(org, "points", sdk=sdk)
 
@@ -45351,6 +45722,7 @@ async def ingest_document_upload(
         real_id, namespace = await _resolve_ingest_target(org_id, graph_id, org)
         job.update(graph_id=real_id, namespace=namespace)
         target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+        _bind_agent_spaces(target_org, real_id, "write")
         sdk = await _data_sdk_offloaded(target_org)
         await _check_org_limit_off_loop(org, "points", sdk=sdk)
 
@@ -45434,6 +45806,7 @@ async def get_document_upload_job(
         raise HTTPException(status_code=401, detail="Authentication required")
     real_id, _namespace = await _resolve_ingest_target(
         org_id, graph_id, org, require_write=False)
+    _bind_agent_spaces({**org, "graph_id": real_id}, real_id, "read")
     _prune_document_upload_jobs()
     job = _DOCUMENT_UPLOAD_JOBS.get(job_id)
     if (job is None or job.get("org_id") != org_id
@@ -45487,6 +45860,7 @@ async def list_documents(
     real_id, namespace = await _resolve_ingest_target(
         org_id, graph_id, org, require_write=False)
     target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+    _bind_agent_spaces(target_org, real_id, "read")
     from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
 
     visible_ids = resolve_visible_ids()
@@ -48383,6 +48757,25 @@ async def remove_member(org_id: str, user_id: str, user: dict = Depends(get_curr
                 lambda: set_membership(
                     get_control_plane(), org_id, user_id, status="removed"),
                 op="set_membership")
+            # #17583: revoke this member's connected-agent grants so a
+            # re-invite cannot silently revive them.
+            try:
+                from tortoise.agent_permissions import (
+                    revoke_user_agent_grants,
+                    revoke_user_owned_api_keys,
+                )
+                await _cp_offload(
+                    lambda: revoke_user_agent_grants(
+                        get_control_plane(), user_id, org_id),
+                    op="agent_grants.revoke_user")
+                await _cp_offload(
+                    lambda: revoke_user_owned_api_keys(
+                        get_control_plane(), user_id, org_id),
+                    op="api_keys.revoke_user")
+            except Exception:
+                _logger.exception(
+                    "#17583: failed to revoke agent grants/owned keys for "
+                    "removed member %s in org %s", user_id, org_id)
             # #16444: revoke outstanding org-scoped OAuth access & refresh
             # tokens for the removed member and evict warm MCP auth cache
             # entries immediately (best-effort on the OAuth table PATCH so an
@@ -48454,6 +48847,10 @@ async def change_member_role(org_id: str, user_id: str, body: dict, user: dict =
                 lambda: set_membership(
                     get_control_plane(), org_id, user_id, role=new_role),
                 op="set_membership")
+            # #17583: a role downgrade must take effect on the very next MCP
+            # call — evict warm auth-cache entries for this user in this org
+            # (the REST lane re-resolves every request and sees it already).
+            _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
         except HTTPException:
             raise
         except Exception:
@@ -49296,12 +49693,129 @@ def _export_snapshot_read_timeout() -> float:
     return graph_offload_timeout_s() + 2 * query_seconds + 120.0
 
 
+# ── #17584: server-enforced step-up re-authentication on bulk exports ──────
+
+
+def _export_audit_reauth_at(value):
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    iso = getattr(value, "isoformat", None)
+    return iso() if callable(iso) else str(value)
+
+
+async def _export_reauth_at(user: dict):
+    """Resolve the server-verified re-authentication timestamp for an export.
+
+    With GoTrue admin credentials configured (hosted and Supabase-auth
+    self-host), reads GoTrue's ``last_sign_in_at`` — the #1765 authority that
+    advances only on a real sign-in, never on a silent token refresh. Without
+    them (local/registry lane), reads the signed JWT's ``auth_time``/
+    ``reauth_at`` claim attached by verify_session_jwt; a standard Supabase
+    access token carries no such claim, so that lane fails closed unless it
+    supplies one. Never reads a request header, query param or cookie.
+    """
+    from tortoise.supabase_control import _service_key
+
+    if os.environ.get("SUPABASE_URL", "").strip() and _service_key():
+        admin = await _identity_admin_user_off_loop(user.get("user_id") or "")
+        if not isinstance(admin, dict):
+            return None
+        return admin.get("last_sign_in_at")
+    return user.get("auth_time")
+
+
+def _export_reauth_required_response() -> JSONResponse:
+    """Typed 403 REAUTH_REQUIRED body for the export step-up gate (#17584)."""
+    message = "Sign in again to continue (REAUTH_REQUIRED)"
+    return JSONResponse(
+        status_code=403,
+        content={
+            # `detail` stays the coded object the dashboard's api() reads
+            # (err.code / err.message); top-level fields are the export contract.
+            "detail": {
+                "code": "REAUTH_REQUIRED",
+                "message": message,
+                "max_age_seconds": EXPORT_REAUTH_MAX_AGE_SECONDS,
+            },
+            "code": "REAUTH_REQUIRED",
+            "max_age_seconds": EXPORT_REAUTH_MAX_AGE_SECONDS,
+        },
+    )
+
+
+def _export_http_refusal_reason(exc: HTTPException, default: str) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        code = detail.get("error_code") or detail.get("code")
+        if isinstance(code, str) and code.strip():
+            return code.strip().lower()
+    return default
+
+
+async def _audit_export_refusal(
+    request: Request,
+    user: dict,
+    *,
+    org_id: str,
+    graph_id: str | None,
+    operation: str,
+    resource_type: str,
+    resource_id: str,
+    fmt: str,
+    reason: str,
+    reauth_at=None,
+) -> None:
+    try:
+        await _async_audit(
+            request, org_id, operation,
+            resource_type=resource_type, resource_id=resource_id,
+            actor_user_id=user.get("user_id"),
+            detail={
+                "status": "refused",
+                "reason": reason,
+                "format": fmt,
+                "graph_id": graph_id,
+                "reauth_at": _export_audit_reauth_at(reauth_at),
+                "encrypted": False,
+            },
+        )
+    except Exception as exc:
+        _logger.warning(
+            "export refusal audit failed (%s/%s): %s",
+            operation, reason, type(exc).__name__,
+        )
+
+
+async def _get_export_user(request: Request) -> dict:
+    """Session-only auth dependency for export routes that audits auth refusals (#17584)."""
+    try:
+        return await _session_user_with_overrides(request)
+    except HTTPException as exc:
+        path_params = getattr(request, "path_params", None) or {}
+        query_params = getattr(request, "query_params", None) or {}
+        graph_id = path_params.get("graph_id")
+        org_id = path_params.get("org_id") or query_params.get("org_id") or ""
+        fmt = query_params.get("format") or "tortoise"
+        is_graph = graph_id is not None
+        await _audit_export_refusal(
+            request, {},
+            org_id=org_id,
+            graph_id=graph_id,
+            operation="graph_export" if is_graph else "team_export",
+            resource_type="graph" if is_graph else "team",
+            resource_id=graph_id if is_graph else org_id,
+            fmt=fmt,
+            reason=_export_http_refusal_reason(exc, f"http_{exc.status_code}"),
+        )
+        raise
+
+
 @app.get("/v1/organizations/{org_id}/export", dependencies=[Depends(_bounded_read_admission)])
 @_deferred_sensitive_op("export")
 async def export_org(
     org_id: str,
     request: Request,
-    user: dict = Depends(get_current_user),  # noqa: B008
+    user: dict = Depends(_get_export_user),  # noqa: B008
     format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
     live_only: bool = False,
     exclude_episodic: bool = False,
@@ -49319,18 +49833,70 @@ async def export_org(
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(
-        user["user_id"], org_id, allow_removed=deleted_at,
-        permission=Permission.ORG_EXPORT)
+    try:
+        await _require_owner(
+            user["user_id"], org_id, allow_removed=deleted_at,
+            permission=Permission.ORG_EXPORT)
+    except HTTPException as exc:
+        if exc.status_code == 403 and exc.detail == "Requires owner role in team":
+            await _audit_export_refusal(
+                request, user, org_id=org_id, graph_id=None,
+                operation="team_export", resource_type="team",
+                resource_id=org_id, fmt=format, reason="export_forbidden")
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "EXPORT_FORBIDDEN",
+                        "code": "EXPORT_FORBIDDEN",
+                        "message": "Requires owner role in team"},
+            ) from None
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, f"http_{exc.status_code}"))
+        raise
     await _bind_user_action_context(user, org_id, request)
-    from tortoise.ep_visibility import require_action
-    require_action("can_share_external")
+    from tortoise.ep_visibility import ActionDeniedError, require_action
+    try:
+        require_action("can_share_external")
+    except ActionDeniedError:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="share_external_denied")
+        raise
     if org_node is None:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="org_not_found")
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="org_deleted")
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
-    await _refuse_project_narrowed_session_route(
-        org_id, user.get("user_id"), request, "Organization export")
+    try:
+        await _refuse_project_narrowed_session_route(
+            org_id, user.get("user_id"), request, "Organization export")
+    except HTTPException as exc:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, "project_narrowed"))
+        raise
+
+    # #17584 — server-enforced step-up re-authentication before any payload read.
+    reauth_at = await _export_reauth_at(user)
+    if not reauth_fresh(reauth_at, max_age_seconds=EXPORT_REAUTH_MAX_AGE_SECONDS):
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="reauth_required",
+            reauth_at=reauth_at)
+        return _export_reauth_required_response()
 
     # ⛔ THE LOCATOR RESOLUTION IS OUTSIDE THE `try` (#15138 round 18, P2). `_org_graph_name`
     # answers 409 for a row defect, and `except Exception` below catches `HTTPException` too — so
@@ -49338,7 +49904,14 @@ async def export_org(
     # tells the operator to RETRY a request that cannot succeed until a human repairs the row. The
     # same disambiguation the rest of this module uses: keep the typed refusal typed, and classify
     # only a genuine read failure as 500.
-    live = _org_graph_name(org_node, org_id)
+    try:
+        live = _org_graph_name(org_node, org_id)
+    except HTTPException:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=None,
+            operation="team_export", resource_type="team",
+            resource_id=org_id, fmt=format, reason="locator_refused")
+        raise
 
     if format in ("jsonld", "turtle"):
         # ⛔ RESOLUTION AND EXPORT IN ONE `try` (#15704 review). A record-reading rung
@@ -49370,7 +49943,11 @@ async def export_org(
             resource_type="team", resource_id=org_id,
             actor_user_id=user["user_id"],
             detail={
+                "status": "allowed",
+                "reason": "allowed",
                 "format": format,
+                "graph_id": None,
+                "reauth_at": _export_audit_reauth_at(reauth_at),
                 "encrypted": False,
                 "redacted": stats["redacted"],
                 "redaction_total": stats["redaction_total"],
@@ -49461,7 +50038,11 @@ async def export_org(
         resource_type="team", resource_id=org_id,
         actor_user_id=user["user_id"],
         detail={
+            "status": "allowed",
+            "reason": "allowed",
             "format": "tortoise",
+            "graph_id": None,
+            "reauth_at": _export_audit_reauth_at(reauth_at),
             "encrypted": False,
             "redacted": True,
             "live_only": live_only,
@@ -49504,7 +50085,7 @@ async def export_graph(
     graph_id: str,
     request: Request,
     org_id: str,
-    user: dict = Depends(get_current_user),  # noqa: B008
+    user: dict = Depends(_get_export_user),  # noqa: B008
     format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
     live_only: bool = False,
     exclude_episodic: bool = False,
@@ -49517,34 +50098,95 @@ async def export_graph(
     """
     org_node = await _org_node(org_id)
     deleted_at = org_node.get("deleted_at") if org_node else None
-    await _require_owner(
-        user["user_id"], org_id, allow_removed=deleted_at,
-        permission=Permission.ORG_EXPORT)
+    try:
+        await _require_owner(
+            user["user_id"], org_id, allow_removed=deleted_at,
+            permission=Permission.ORG_EXPORT)
+    except HTTPException as exc:
+        if exc.status_code == 403 and exc.detail == "Requires owner role in team":
+            await _audit_export_refusal(
+                request, user, org_id=org_id, graph_id=graph_id,
+                operation="graph_export", resource_type="graph",
+                resource_id=graph_id, fmt=format, reason="export_forbidden")
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "EXPORT_FORBIDDEN",
+                        "code": "EXPORT_FORBIDDEN",
+                        "message": "Requires owner role in team"},
+            ) from None
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, f"http_{exc.status_code}"))
+        raise
     await _bind_user_action_context(user, org_id, request)
-    from tortoise.ep_visibility import require_action
-    require_action("can_share_external")
+    from tortoise.ep_visibility import ActionDeniedError, require_action
+    try:
+        require_action("can_share_external")
+    except ActionDeniedError:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="share_external_denied")
+        raise
     if org_node is None:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="org_not_found")
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="org_deleted")
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
 
     namespace = await _resolve_graph_data_namespace(org_id, graph_id)
     if namespace is None:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="graph_not_found")
         raise HTTPException(status_code=404, detail="Unknown graph")
-    _narrowed = await _session_project_narrowing_org(
-        org_id, user.get("user_id"), request)
+    try:
+        _narrowed = await _session_project_narrowing_org(
+            org_id, user.get("user_id"), request)
+    except HTTPException as exc:
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format,
+            reason=_export_http_refusal_reason(exc, "project_narrowed"))
+        raise
     if _narrowed.get("_project_narrowed"):
         _narrow_policy = _effective_policy_for_org(_narrowed)
         if getattr(_narrow_policy, "read_mode", "none") != "all":
             from tortoise.key_permissions import can_read_graph
             _ns, _real = await _resolve_graph_data_target(org_id, graph_id)
             if not can_read_graph(_narrow_policy, _real or graph_id):
+                await _audit_export_refusal(
+                    request, user, org_id=org_id, graph_id=graph_id,
+                    operation="graph_export", resource_type="graph",
+                    resource_id=graph_id, fmt=format,
+                    reason="graph_scope_denied")
                 raise HTTPException(
                     status_code=403,
                     detail={"error_code": "GRAPH_SCOPE_DENIED",
                             "message": ("This request's project narrowing "
                                         "does not grant read access to this "
                                         "graph.")})
+
+    # #17584 — server-enforced step-up re-authentication before any payload read.
+    reauth_at = await _export_reauth_at(user)
+    if not reauth_fresh(reauth_at, max_age_seconds=EXPORT_REAUTH_MAX_AGE_SECONDS):
+        await _audit_export_refusal(
+            request, user, org_id=org_id, graph_id=graph_id,
+            operation="graph_export", resource_type="graph",
+            resource_id=graph_id, fmt=format, reason="reauth_required",
+            reauth_at=reauth_at)
+        return _export_reauth_required_response()
 
     if format in ("jsonld", "turtle"):
         # ⛔ THE RESOLUTION IS INSIDE THE `try` THAT CLASSIFIES FAILURES (review P3).
@@ -49579,7 +50221,10 @@ async def export_graph(
             resource_type="graph", resource_id=graph_id,
             actor_user_id=user["user_id"],
             detail={
+                "status": "allowed",
+                "reason": "allowed",
                 "format": format,
+                "reauth_at": _export_audit_reauth_at(reauth_at),
                 "encrypted": False,
                 "redacted": stats["redacted"],
                 "redaction_total": stats["redaction_total"],
@@ -49657,7 +50302,10 @@ async def export_graph(
         resource_type="graph", resource_id=graph_id,
         actor_user_id=user["user_id"],
         detail={
+            "status": "allowed",
+            "reason": "allowed",
             "format": "tortoise",
+            "reauth_at": _export_audit_reauth_at(reauth_at),
             "encrypted": False,
             "redacted": True,
             "live_only": live_only,
@@ -50035,6 +50683,21 @@ def _pack_config_shape_error(pc) -> str | None:
             return (f"pack_config packs[{i}] status must be one of "
                     f"{sorted(_PACK_CONFIG_STATUSES)} or absent "
                     f"(got {status!r})")
+    # #2728: optional selection marker block (the graph's :PackSelection).
+    sel = pc.get("selection")
+    if sel is not None:
+        if not isinstance(sel, dict):
+            return "pack_config selection must be an object or null"
+        rev = sel.get("revision")
+        if rev is not None and (
+                not isinstance(rev, int) or isinstance(rev, bool) or rev < 0):
+            return ("pack_config selection revision must be a non-negative "
+                    "integer or null")
+        for _key in ("configured_at", "updated_by"):
+            _val = sel.get(_key)
+            if _val is not None and not isinstance(_val, str):
+                return (f"pack_config selection {_key} must be a string "
+                        "or null")
     return None
 
 
@@ -50466,6 +51129,37 @@ def _apply_import_pack_config(sdk, payload: dict) -> None:
                     params={"ns": ns, "version": str(pack.get("version", "0.1.0")),
                             "status": want_status, "now": now},
                 )
+
+    # #2728: restore the graph's :PackSelection marker. ON CREATE only — a
+    # restored dump already carries the marker (content node), and a concurrent
+    # post-restore configuration must be kept rather than overwritten (#9752).
+    selection = pc.get("selection")
+    if isinstance(selection, dict):
+        from tortoise.pack_state import (
+            PACK_SELECTION_LABEL,
+            _pack_selection_lock,
+            _resolved_graph_name,
+            _target_graph,
+        )
+        sel_g = _target_graph(sdk, None)
+        sel_lock_graph = _resolved_graph_name(sdk, None)
+        sel_rev = selection.get("revision")
+        sel_rev = (int(sel_rev)
+                   if isinstance(sel_rev, int)
+                   and not isinstance(sel_rev, bool) else 0)
+        sel_cfg = selection.get("configured_at")
+        sel_by = selection.get("updated_by")
+        sel_now = datetime.now(UTC).isoformat()
+        with _pack_selection_lock(sel_lock_graph):
+            sel_g.query(
+                f"MERGE (s:{PACK_SELECTION_LABEL}) "
+                "ON CREATE SET s.revision = $rev, s.configured_at = $cfg, "
+                "    s.updated_at = $now, s.updated_by = $by",
+                params={"rev": sel_rev,
+                        "cfg": sel_cfg if isinstance(sel_cfg, str) else None,
+                        "now": sel_now,
+                        "by": sel_by if isinstance(sel_by, str) else None},
+            )
 
 
 # Kind-carrying prop keys on dump nodes — the 6 live writer keys
@@ -53502,19 +54196,7 @@ def _last_signin_fresh(last_sign_in_at) -> bool:
     NULL (a user who never signed in cannot be re-auth-fresh) — the gate is
     the security property, not a convenience.
     """
-    if not last_sign_in_at:
-        return False
-    try:
-        from datetime import datetime
-        if isinstance(last_sign_in_at, str):
-            last = datetime.fromisoformat(last_sign_in_at.replace("Z", "+00:00"))
-            if last.tzinfo is None:
-                last = last.replace(tzinfo=UTC)
-        else:
-            last = last_sign_in_at
-        return (datetime.now(UTC) - last).total_seconds() <= _REAUTH_WINDOW_S
-    except (ValueError, TypeError):
-        return False
+    return reauth_fresh(last_sign_in_at, max_age_seconds=_REAUTH_WINDOW_S)
 
 
 def _identity_rate_limit(user_id: str, key: str, limit: int) -> None:
@@ -55160,7 +55842,7 @@ async def delete_context_subscription(
     that failed ``TORTOISE_WEBHOOK_MAX_ATTEMPTS`` times is disabled rather than
     retried forever) — recreate it to resume delivery from the tail.
     """
-    _require_scope(org, "graphs:write", "context subscription delete")
+    _require_scope(org, "graphs:delete_content", "context subscription delete")
     from tortoise.ep_visibility import require_action
     require_action("can_delete")
     from tortoise import webhook_delivery as _webhook_delivery
@@ -62638,6 +63320,7 @@ async def delete_connector(
     org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
 ):
     """Delete a connector (disconnect source, clean up), scoped to the org."""
+    _require_scope(org, "graphs:delete_content", "delete connector")
     from tortoise.supabase_control import (
         connector_by_id as _sb_conn_by_id,
     )
@@ -70876,6 +71559,444 @@ async def oauth_authorization_server_metadata(request: Request):
     return authorization_server_metadata(_oauth_base(request))
 
 
+# ── Connected Agents self-service (#17583) ─────────────────────────────────
+
+
+def _my_agents_control_plane():
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+    if not is_supabase_enabled():
+        raise HTTPException(
+            status_code=501,
+            detail="Connected agents require the hosted control plane")
+    return get_control_plane()
+
+
+def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
+                                body: dict) -> tuple[str, object]:
+    from tortoise import agent_permissions as ap
+    allowed = {"capabilities", "actions", "graph_scope", "status"}
+    unknown = set(body) - allowed
+    if unknown:
+        return "bad_request", f"Unknown fields: {sorted(unknown)}"
+    if ("capabilities" in body and "actions" in body
+            and body["capabilities"] != body["actions"]):
+        return "bad_request", "capabilities and actions disagree"
+    raw_caps = body.get("capabilities", body.get("actions"))
+    req_caps = None
+    if raw_caps is not None:
+        try:
+            req_caps = ap.normalize_actions(raw_caps)
+        except ValueError as exc:
+            return "bad_request", str(exc)
+    status_req = body.get("status")
+    if status_req is not None and status_req not in ("active", "paused"):
+        return "bad_request", "status must be 'active' or 'paused'"
+    agent = ap.find_connected_agent(cp, user_id, agent_id, include_inactive=True)
+    if agent is None or agent.get("status") == "revoked":
+        return "not_found", None
+    org_id = agent["org_id"]
+    caps_info = ap.user_capabilities(cp, user_id, org_id)
+    if caps_info is None:
+        return "forbidden", "You are no longer a member of this organization."
+    user_actions = set(caps_info["actions"])
+    current_caps = list(agent.get("capabilities") or [])
+    if req_caps is not None:
+        new_caps = set(req_caps)
+        if new_caps - user_actions:
+            return "forbidden", "Requested capabilities exceed your current access."
+    else:
+        # Omitted capabilities keep the stored ceiling but clamp it to the
+        # human's CURRENT rights, so a status/graph edit after a role downgrade
+        # still works (the effective intersection already protects access).
+        new_caps = set(current_caps) & user_actions
+    key_row = None
+    bound_gid = None
+    key_graph_ceiling = None
+    if agent["kind"] == "api_key":
+        krows = cp.query(
+            "api_keys",
+            select=["graph_id", "scopes", "delegation_depth",
+                    "read_scope_mode", "read_graph_ids"],
+            filters=[("id", "eq", agent.get("key_id")),
+                     ("org_id", "eq", org_id)])
+        key_row = krows[0] if krows else {}
+        k_scopes = key_row.get("scopes")
+        k_legacy = (key_row.get("delegation_depth") is None
+                    and not k_scopes)
+        key_actions = ap.actions_from_api_scopes(
+            k_scopes, legacy_full_access=k_legacy)
+        if req_caps is not None:
+            if new_caps - set(key_actions):
+                return "forbidden", (
+                    "Requested capabilities exceed this API key's scope ceiling.")
+        else:
+            # A status/graph-only PATCH keeps the stored caps but clamps them
+            # to the key row's CURRENT ceiling, so an admin scope shrink does
+            # not make pausing/editing the agent fail with a 403.
+            new_caps &= set(key_actions)
+        bound_gid = key_row.get("graph_id")
+        if not isinstance(bound_gid, str) or not bound_gid or bound_gid == "default":
+            bound_gid = None
+        key_graph_ceiling = ap._derived_key_graph_scope(
+            cp,
+            {
+                "org_id": org_id,
+                "graph_id": bound_gid,
+                "read_scope_mode": key_row.get("read_scope_mode") or "legacy",
+                "read_graph_ids": key_row.get("read_graph_ids") or [],
+            },
+            key_actions,
+        )
+    _oauth_live_rows: list[tuple[str, dict]] = []
+    if agent["kind"] == "oauth":
+        _now = datetime.now(UTC)
+        for _tbl in ("oauth_access_tokens", "oauth_refresh_tokens"):
+            _rows = ap._safe_query_all(
+                cp, _tbl, select=["id", "scope", "expires_at", "revoked_at"],
+                filters=[("user_id", "eq", user_id),
+                         ("org_id", "eq", org_id),
+                         ("client_id", "eq", agent.get("client_id")),
+                         ("revoked_at", "is", None)])
+            for _r in _rows:
+                if ap._row_is_live(_r, _now):
+                    _oauth_live_rows.append((_tbl, _r))
+        if req_caps is None and _oauth_live_rows:
+            _live_union: set[str] = set()
+            for _, _tsr in _oauth_live_rows:
+                _live_union |= set(ap.actions_from_oauth_scope(
+                    _tsr.get("scope")))
+            new_caps &= _live_union
+    if "graph_scope" in body:
+        if body["graph_scope"] is None:
+            return "bad_request", "graph_scope must be an object, not null"
+        try:
+            new_scope = ap.normalize_graph_scope(body["graph_scope"])
+        except ValueError as exc:
+            return "bad_request", str(exc)
+        org_graphs = {g["graph_id"]: g
+                      for g in ap.list_org_graphs(cp, org_id)}
+        allowed_ids = caps_info.get("graph_ids")
+        live_spaces = caps_info["spaces"]
+        if ((live_spaces is None) != ("spaces" not in new_scope)
+                or ap.apply_space_ceiling(new_scope, live_spaces,
+                                          new_scope.get("spaces")) != new_scope):
+            return "forbidden", "Select only accessible Spaces and Raw Sources."
+        if new_scope["mode"] == "all":
+            if bound_gid is not None:
+                return "bad_request", (
+                    "This API key is bound to a single graph; graph_scope "
+                    "must be selected within that graph.")
+            # Never implicitly grant restricted graphs: snapshot mode=all to
+            # the user's accessible non-restricted graphs.
+            new_scope = {
+                "mode": "selected",
+                "graphs": {
+                    gid: [a for a in ap.ACTIONS if a in new_caps]
+                    for gid, g in org_graphs.items()
+                    if not g.get("restricted")
+                    and (allowed_ids is None or gid in allowed_ids)
+                    and any(a in new_caps for a in ap.ACTIONS)
+                },
+            }
+        if new_scope["mode"] == "selected":
+            for gid, acts in new_scope["graphs"].items():
+                if gid not in org_graphs:
+                    return "bad_request", "Unknown graph in graph_scope."
+                if org_graphs[gid].get("restricted"):
+                    return "forbidden", ("Restricted graphs cannot be granted "
+                                         "to agents.")
+                if allowed_ids is not None and gid not in allowed_ids:
+                    return "forbidden", ("Requested graph exceeds your current "
+                                         "access.")
+                if set(acts) - new_caps:
+                    return "bad_request", ("Graph actions exceed the agent "
+                                            "capability ceiling.")
+        if (bound_gid is not None
+                or (key_graph_ceiling is not None
+                    and key_graph_ceiling.get("mode") == "selected")):
+            ceiling_graphs = (key_graph_ceiling or {}).get("graphs") or {}
+            for gid, acts in new_scope.get("graphs", {}).items():
+                allowed_for_gid = set(ceiling_graphs.get(gid, ()))
+                if not allowed_for_gid or (set(acts) - allowed_for_gid):
+                    return "forbidden", (
+                        "Requested graph exceeds this API key's graph "
+                        "binding.")
+        if (bound_gid is None
+                and (key_graph_ceiling is None
+                     or key_graph_ceiling.get("mode") == "all")
+                and new_scope["mode"] == "selected"
+                and ap.scope_equivalent_to_all(
+                    new_scope, new_caps, allowed_graph_ids=allowed_ids,
+                    org_graphs=list(org_graphs.values()))):
+            # A matrix covering every accessible graph IS the "all graphs"
+            # scope; store it as mode "all" so org-level surfaces stay open.
+            new_scope = {"mode": "all"}
+    else:
+        new_scope = ap.normalize_graph_scope(agent.get("graph_scope"))
+    if new_scope["mode"] == "selected":
+        clamped: dict[str, list[str]] = {}
+        for gid, acts in new_scope["graphs"].items():
+            kept = [a for a in ap.ACTIONS if a in new_caps and a in acts]
+            if kept:
+                clamped[gid] = kept
+        new_scope = ap.apply_space_ceiling(
+            {"mode": "selected", "graphs": clamped}, None, new_scope.get("spaces"))
+    new_status = status_req or agent.get("status") or "active"
+    if agent["kind"] == "oauth":
+        saved_grant = ap.upsert_agent_grant(
+            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
+            credential_kind="oauth", client_id=agent.get("client_id"),
+            capabilities=new_caps, graph_scope=new_scope,
+            label=agent.get("label") or "", status=new_status)
+        for _tbl, _row in _oauth_live_rows:
+            _existing_caps = set(ap.actions_from_oauth_scope(_row.get("scope")))
+            if req_caps is None:
+                # Status/graph-only PATCH never widens or cross-narrows
+                # individual live sessions; only clamp a token if new_caps
+                # shrank below that token's own scope (e.g. role downgrade).
+                _target_caps = _existing_caps & new_caps
+                if _target_caps == _existing_caps:
+                    continue
+            else:
+                _target_caps = new_caps
+            _row_offline = "offline_access" in str(
+                _row.get("scope") or "").split()
+            _row_scope_text = ap.oauth_scope_for_actions(
+                _target_caps, keep_offline=_row_offline)
+            _rid = _row.get("id")
+            _filters = (
+                [("id", "eq", _rid),
+                 ("user_id", "eq", user_id),
+                 ("org_id", "eq", org_id)]
+                if _rid is not None else [
+                    ("user_id", "eq", user_id),
+                    ("org_id", "eq", org_id),
+                    ("client_id", "eq", agent.get("client_id")),
+                    ("revoked_at", "is", None),
+                ]
+            )
+            try:
+                cp.query(
+                    _tbl, method="PATCH",
+                    filters=_filters,
+                    json_body={"scope": _row_scope_text})
+            except Exception as exc:
+                if not ap._schema_drift(exc):
+                    raise
+        _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
+    else:
+        key_id = agent.get("key_id")
+        saved_grant = ap.upsert_agent_grant(
+            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
+            credential_kind="api_key", key_id=key_id,
+            capabilities=new_caps, graph_scope=new_scope,
+            label=agent.get("label") or "", status=new_status)
+        krows = cp.query(
+            "api_keys",
+            select=["scopes", "created_via", "delegation_depth"],
+            filters=[("id", "eq", key_id), ("org_id", "eq", org_id)])
+        raw_scopes = list((krows[0].get("scopes") if krows else []) or [])
+        deleg = krows[0].get("delegation_depth") if krows else None
+        was_legacy = (not raw_scopes) and deleg is None
+        if was_legacy and new_caps == set(ap.DEFAULT_AGENT_ACTIONS):
+            new_scopes: list[str] = []
+        else:
+            extras = [s for s in raw_scopes
+                      if isinstance(s, str) and s
+                      and s not in ap.DATA_ACTION_API_SCOPES]
+            from tortoise.team_permissions import ROLE_BUNDLES
+            from tortoise.team_permissions import Permission as _Perm
+            _role = caps_info.get("role")
+            _bundle = ROLE_BUNDLES.get(
+                _role.strip().lower() if isinstance(_role, str) else "",
+                frozenset())
+            if (_Perm.TEAM_SETTINGS not in _bundle
+                    or _Perm.KEYS_MINT_TEAM not in _bundle):
+                extras = []
+            new_scopes = ap.api_scopes_for_actions(new_caps) + extras
+        cp.query("api_keys", method="PATCH",
+                 filters=[("id", "eq", key_id), ("org_id", "eq", org_id)],
+                 json_body={"scopes": new_scopes})
+        _invalidate_mcp_auth_cache(key_id=key_id, org_id=org_id,
+                                   user_id=user_id)
+    updated = {
+        **agent,
+        "status": saved_grant["status"],
+        "capabilities": list(saved_grant["capabilities"]),
+        "graph_scope": saved_grant["graph_scope"],
+    }
+    return "ok", {
+        "agent": updated,
+        "before": {
+            "capabilities": sorted(current_caps),
+            "graph_scope": agent.get("graph_scope"),
+            "status": agent.get("status"),
+        },
+    }
+
+
+def _delete_connected_agent_sync(cp, user_id: str, agent_id: str,
+                                 now: str) -> tuple[str, object]:
+    from tortoise import agent_permissions as ap
+    agent = ap.find_connected_agent(cp, user_id, agent_id, include_inactive=True)
+    if agent is None:
+        return "not_found", None
+    if agent.get("status") == "revoked":
+        return "already", {"agent": agent}
+    org_id = agent["org_id"]
+    if agent["kind"] == "oauth":
+        for table in ("oauth_access_tokens", "oauth_refresh_tokens"):
+            try:
+                cp.query(
+                    table, method="PATCH",
+                    filters=[("user_id", "eq", user_id),
+                             ("org_id", "eq", org_id),
+                             ("client_id", "eq", agent.get("client_id")),
+                             ("revoked_at", "is", None)],
+                    json_body={"revoked_at": now})
+            except Exception as exc:
+                if not ap._schema_drift(exc):
+                    raise
+        ap.upsert_agent_grant(
+            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
+            credential_kind="oauth", client_id=agent.get("client_id"),
+            capabilities=agent.get("capabilities") or [],
+            graph_scope=agent.get("graph_scope"),
+            label=agent.get("label") or "", status="revoked", now=now)
+        _invalidate_mcp_auth_cache(org_id=org_id, user_id=user_id)
+    else:
+        key_id = agent.get("key_id")
+        cp.query(
+            "api_keys", method="PATCH",
+            filters=[("id", "eq", key_id), ("org_id", "eq", org_id)],
+            json_body={"revoked_at": now})
+        ap.upsert_agent_grant(
+            cp, agent_id=agent_id, org_id=org_id, user_id=user_id,
+            credential_kind="api_key", key_id=key_id,
+            capabilities=agent.get("capabilities") or [],
+            graph_scope=agent.get("graph_scope"),
+            label=agent.get("label") or "", status="revoked", now=now)
+        _invalidate_mcp_auth_cache(key_id=key_id, org_id=org_id,
+                                   user_id=user_id)
+    return "revoked", {"agent": agent}
+
+
+@app.get("/v1/me/agents")
+async def list_my_agents(user: dict = Depends(get_current_user)):  # noqa: B008
+    """List the authenticated user's connected agents (OAuth grants + keys)."""
+    from tortoise.agent_permissions import (
+        IncompletePaginationError,
+        list_connected_agents,
+    )
+    cp = _my_agents_control_plane()
+    try:
+        agents = await _cp_offload(
+            lambda: list_connected_agents(cp, user["user_id"]),
+            op="agents.list")
+    except IncompletePaginationError:
+        raise HTTPException(
+            status_code=503,
+            detail="Connected agents listing could not complete; retry shortly.",
+        ) from None
+    return {"agents": agents}
+
+
+@app.patch("/v1/me/agents/{agent_id}")
+async def patch_my_agent(agent_id: str, request: Request, body: dict,
+                         user: dict = Depends(get_current_user)):  # noqa: B008
+    """Live scope adjustment for one connected agent (bounded by User ∩ Agent)."""
+    from tortoise.agent_permissions import IncompletePaginationError
+    if not isinstance(body, dict) or not body:
+        raise HTTPException(status_code=400, detail="Invalid request body")
+    cp = _my_agents_control_plane()
+    try:
+        outcome, payload = await _cp_offload(
+            lambda: _patch_connected_agent_sync(cp, user["user_id"], agent_id, body),
+            op="agents.patch")
+    except IncompletePaginationError:
+        raise HTTPException(
+            status_code=503,
+            detail="Connected agent lookup could not complete; retry shortly.",
+        ) from None
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="Connected agent not found")
+    if outcome == "bad_request":
+        raise HTTPException(status_code=400, detail=payload)
+    if outcome == "forbidden":
+        raise HTTPException(status_code=403, detail=payload)
+    agent = payload["agent"]
+    try:
+        await _async_audit(
+            request, agent["org_id"], "agent_scope_update",
+            resource_type="agent", resource_id=agent_id,
+            actor_user_id=user["user_id"],
+            detail={"agent_id": agent_id, "kind": agent["kind"],
+                    "before": payload["before"],
+                    "after": {"capabilities": agent.get("capabilities"),
+                              "graph_scope": agent.get("graph_scope"),
+                              "status": agent.get("status")}})
+    except Exception:
+        _logger.exception("agent_scope_update audit failed")
+    return {"agent": agent}
+
+
+@app.delete("/v1/me/agents/{agent_id}")
+async def delete_my_agent(agent_id: str, request: Request,
+                          user: dict = Depends(get_current_user)):  # noqa: B008
+    """Immediately revoke a connected agent (tokens/key + audit record)."""
+    from datetime import datetime as _dt
+
+    from tortoise.agent_permissions import IncompletePaginationError
+    cp = _my_agents_control_plane()
+    now = _dt.now(UTC).isoformat()
+    try:
+        outcome, payload = await _cp_offload(
+            lambda: _delete_connected_agent_sync(cp, user["user_id"], agent_id, now),
+            op="agents.delete")
+    except IncompletePaginationError:
+        raise HTTPException(
+            status_code=503,
+            detail="Connected agent lookup could not complete; retry shortly.",
+        ) from None
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="Connected agent not found")
+    agent = payload["agent"]
+    if outcome != "already":
+        try:
+            await _async_audit(
+                request, agent["org_id"], "agent_revoke",
+                resource_type="agent", resource_id=agent_id,
+                actor_user_id=user["user_id"],
+                detail={"agent_id": agent_id, "kind": agent["kind"],
+                        "capabilities": agent.get("capabilities"),
+                        "graph_scope": agent.get("graph_scope")})
+        except Exception:
+            _logger.exception("agent_revoke audit failed")
+    return {"revoked": True, "already": outcome == "already",
+            "agent_id": agent_id, "kind": agent.get("kind"),
+            "revoked_at": now if outcome != "already" else None}
+
+
+def _consent_page_params(client: dict, params: dict,
+                         redirect_target: str | None) -> dict:
+    """Params embedded in the consent page, incl. the signed scope binding."""
+    from tortoise.oauth import OAuthError, mint_scope_binding, resolve_authorize_scope
+    resolved_scope = resolve_authorize_scope(params["scope"], client)
+    try:
+        binding = mint_scope_binding(
+            scope=resolved_scope, client_id=client["id"],
+            redirect_uri=params["redirect_uri"],
+            code_challenge=params["code_challenge"],
+            state=params["state"])
+    except ValueError:
+        raise OAuthError(
+            503, "temporarily_unavailable",
+            "The consent bridge's signing key is unusable — retry shortly.") from None
+    return {**params, "redirect_target": redirect_target,
+            "resolved_scope": resolved_scope,
+            "scope_binding": binding}
+
+
 @app.get("/oauth/authorize")
 async def oauth_authorize(request: Request):
     """Authorization endpoint (P2) — validates the request, then either renders
@@ -70925,7 +72046,6 @@ async def oauth_authorize(request: Request):
         consent_bounce_url,
         consent_page_html,
         presented_consent_attempt_key,
-        resolve_authorize_scope,
         validate_authorize_params,
     )
     try:
@@ -71062,6 +72182,10 @@ async def oauth_authorize(request: Request):
             503, "temporarily_unavailable",
             f"The consent bridge's signing key is unusable ({secret_problem}) — "
             "retry shortly."))
+    try:
+        _page_params = _consent_page_params(client, params, redirect_target)
+    except OAuthError as exc:
+        return _oauth_error_response(exc)
     html, nonce = consent_page_html(
         # #8218: `client_name` is the REGISTRY's stored name, and the identity
         # decision is made inside `consent_page_html` (`client_identity`), so a
@@ -71077,8 +72201,9 @@ async def oauth_authorize(request: Request):
         # CLIENT's registered scope when the request omits one), so the page displays the
         # scope the visitor is granting rather than the one the URL named. The raw
         # `scope` param still rides along untouched — it is what the page POSTS back.
-        params={**params, "redirect_target": redirect_target,
-                "resolved_scope": resolve_authorize_scope(params["scope"], client)},
+        # #17583: sign the resolved scope + flow params so /oauth/consent can
+        # verify the requested scope was not forged or dropped.
+        params=_page_params,
         raw_query=request.url.query,
         app_origin=app_origin,
     )
@@ -71159,6 +72284,7 @@ async def oauth_consent_preview(request: Request):
     if not enabled or cp is None:
         raise HTTPException(status_code=503, detail="OAuth not configured")
     presented_token = request.headers.get(CONSENT_TOKEN_HEADER.lower())
+    _preview_scope = request.query_params.get("scope") or None
     if presented_token:
         # §9 step 4: the assertion IS the identity, and its bind must match the
         # flow it is being used for (same four fields, same comparison as
@@ -71177,23 +72303,28 @@ async def oauth_consent_preview(request: Request):
         except Exception as exc:        # last-resort: never a bare 500 detail (#3026)
             return _oauth_unconverted_failure(exc, where="oauth/consent/preview token")
         try:
+            _args = (cp, assertion["sub"], _oauth_base(request),
+                     request.query_params.get("resource") or None)
+            _call = (functools.partial(consent_preview, *_args,
+                                       scope=_preview_scope)
+                     if _preview_scope else
+                     functools.partial(consent_preview, *_args))
             return _preview_response(await _oauth_offload(
-                confine_context(functools.partial(
-                    consent_preview, cp, assertion["sub"],
-                    _oauth_base(request),
-                    request.query_params.get("resource") or None)),
-                op="oauth_consent_preview"))
+                confine_context(_call), op="oauth_consent_preview"))
         except OAuthError as exc:
             return _oauth_error_response(exc)
         except Exception as exc:        # last-resort: never a bare 500 detail (#3026)
             return _oauth_unconverted_failure(exc, where="oauth/consent/preview")
     user = await verify_session_jwt(request)
     try:
+        _args = (cp, user["user_id"], _oauth_base(request),
+                 request.query_params.get("resource") or None)
+        _call = (functools.partial(consent_preview, *_args,
+                                   scope=_preview_scope)
+                 if _preview_scope else
+                 functools.partial(consent_preview, *_args))
         return _preview_response(await _oauth_offload(
-            confine_context(functools.partial(
-                consent_preview, cp, user["user_id"], _oauth_base(request),
-                request.query_params.get("resource") or None)),
-            op="oauth_consent_preview"))
+            confine_context(_call), op="oauth_consent_preview"))
     except OAuthError as exc:
         return _oauth_error_response(exc)
     except Exception as exc:            # last-resort: never a bare 500 detail (#3026)
@@ -71302,6 +72433,38 @@ async def oauth_consent(request: Request):
         return _oauth_error_response(exc)
     except Exception as exc:            # last-resort: never a bare 500 detail (#3026)
         return _oauth_unconverted_failure(exc, where="oauth/consent params")
+    # #17583: verify the signed scope binding (or, for the legacy bearer path
+    # with no binding, refuse granular/matrix scopes) BEFORE spending a
+    # consent token / minting a code.
+    from tortoise.agent_permissions import OAUTH_SCOPE_TO_ACTION
+    from tortoise.oauth import verify_scope_binding
+    requested_scope = body.get("requested_scope")
+    scope_binding = body.get("scope_binding")
+    resolved_requested_scope = None
+    if scope_binding:
+        if not isinstance(scope_binding, str) or not verify_scope_binding(
+                scope_binding, scope=str(requested_scope or ""),
+                client_id=client["id"],
+                redirect_uri=str(body.get("redirect_uri") or ""),
+                code_challenge=str(body.get("code_challenge") or ""),
+                state=str(body.get("state") or "")):
+            return _oauth_error_response(OAuthError(
+                400, "invalid_request",
+                "scope_binding does not match this authorization request."))
+        if not isinstance(requested_scope, str) or not requested_scope.strip():
+            return _oauth_error_response(OAuthError(
+                400, "invalid_request",
+                "requested_scope is required with a scope_binding."))
+        resolved_requested_scope = requested_scope
+    else:
+        _consent_scope = resolve_authorize_scope(body.get("scope"), client)
+        _tokens = _consent_scope.split()
+        if (any(t in OAUTH_SCOPE_TO_ACTION for t in _tokens)
+                or body.get("graph_scope") is not None):
+            return _oauth_error_response(OAuthError(
+                400, "invalid_request",
+                "scope_binding is required for granular or graph-scoped "
+                "consent."))
     # ── identity: the bearer (unchanged) or a consent token (§9 step 2) ──────
     # `mint` is the identity + the values the code is bound to. `bind`
     # (`client_id`, `redirect_uri`, `code_challenge`, `state`) is what a consent
@@ -71407,7 +72570,9 @@ async def oauth_consent(request: Request):
                 code_challenge=mint["code_challenge"],
                 state=mint["state"],
                 scope=resolve_authorize_scope(body.get("scope"), client),
-                resource=body.get("resource") or None)),
+                resource=body.get("resource") or None,
+                graph_scope=body.get("graph_scope"),
+                requested_scope=resolved_requested_scope)),
             op="oauth_issue_auth_code", no_wait_bound=True)
     except OAuthError as exc:
         return _oauth_error_response(exc)
@@ -72367,6 +73532,7 @@ async def list_talking_points(
     graph the SDK actually opened. Invalid cursors/filters return 400 and a
     mismatched ``graph_id`` returns 403.
     """
+    from tortoise import record_serve
     from tortoise.talking_points import (
         InvalidISO8601Error,
         TalkingPointContractError,
@@ -72395,5 +73561,15 @@ async def list_talking_points(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except record_serve.RecordUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"the record could not answer this read ({exc}) — "
+                "absence is NOT established"
+            ),
+        ) from exc
+    except record_serve.RecordServeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
         sdk.close()

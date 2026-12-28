@@ -219,6 +219,7 @@ _ENTITY_READ_PROPS: tuple[str, ...] = (
     "driftRestoredAt", "driftRestoredBy", "driftRestoreReason",
     "driftLastSyncAt", "driftLastSyncSource",
     "driftWritebackAt", "driftWritebackBy", "driftWritebackIntent", "driftWritebackMode",
+    "merge_receipt", "merge_history",
 )
 
 _SAFE_SCALAR_PROP_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -1014,10 +1015,18 @@ def _admit_node(visibility: ReadVisibilityPolicy | None, entity_id: object) -> b
         return False
     if visibility is None:
         return True
-    allowed_ids = getattr(visibility, "allowed_ids", None)
-    if allowed_ids is not None and entity_id not in allowed_ids:
+    try:
+        allowed_ids = getattr(visibility, "allowed_ids", None)
+        if allowed_ids is not None and entity_id not in allowed_ids:
+            return False
+        allows = getattr(visibility, "allows_node", None)
+        if callable(allows):
+            return bool(allows(entity_id))
+        # Fail closed: a policy object with no usable admission predicate
+        # cannot prove visibility.
+        return allowed_ids is not None and entity_id in allowed_ids
+    except Exception:
         return False
-    return bool(visibility.allows_node(entity_id))
 
 
 def _visibility_admitter_reader(
@@ -3378,7 +3387,9 @@ def _cascade_children_step(
         params=parent_params,
     ).result_set
     for cid, clbls, cprops, op_id, mech, pred, direction, c_gid in op_rows:
-        if not cid or cid == parent_id or not _admit_edge(visibility, cid, parent_id, operator_id=op_id):
+        if not cid or cid == parent_id or not _admit_edge(
+            visibility, cid, parent_id, operator_id=op_id, require_operator_id=visibility is not None,
+        ):
             continue
         if is_operator_node(dict(cprops or {})):
             continue
@@ -3422,7 +3433,9 @@ def _cascade_children_step(
         params=parent_params,
     ).result_set
     for cid, clbls, cprops, op_id, mech, pred, direction, c_gid in op_out_rows:
-        if not cid or cid == parent_id or not _admit_edge(visibility, parent_id, cid, operator_id=op_id):
+        if not cid or cid == parent_id or not _admit_edge(
+            visibility, parent_id, cid, operator_id=op_id, require_operator_id=visibility is not None,
+        ):
             continue
         if is_operator_node(dict(cprops or {})):
             continue
@@ -3614,7 +3627,9 @@ def _fetch_parent_contexts(
                     continue
                 if pred not in structural_in and pred != "coherence":
                     continue
-                if not _admit_edge(visibility, nid, pid, operator_id=op_id):
+                if not _admit_edge(
+                    visibility, nid, pid, operator_id=op_id, require_operator_id=visibility is not None,
+                ):
                     continue
                 candidates.append((pid, plbls, pprops, p_gid))
             # 1b. Mirror step 1b upward: parent -[:INPUT {idx:0}]-> op -> nid (structural_out).
@@ -3645,7 +3660,9 @@ def _fetch_parent_contexts(
                     continue
                 if pred not in structural_out:
                     continue
-                if not _admit_edge(visibility, pid, nid, operator_id=op_id):
+                if not _admit_edge(
+                    visibility, pid, nid, operator_id=op_id, require_operator_id=visibility is not None,
+                ):
                     continue
                 candidates.append((pid, plbls, pprops, p_gid))
             # 2. Mirror step 2: direct/IMPL incoming child->parent (structural_in).
@@ -5373,6 +5390,91 @@ def entity_history_and_sources(
     )
     entity = {**entity, "grounding": grounding_payload}
 
+    # #17488: merge provenance receipts for the reversible-Unmerge surface.
+    from .entity_resolver import _decode_merge_history, _decode_merge_receipt
+    from .memory_consolidation import _is_id_admitted
+
+    def _merge_receipt_visible(rec: Mapping[str, Any] | None) -> bool:
+        """Fail closed unless both endpoints (and edge peers) are caller-visible."""
+        if not isinstance(rec, Mapping):
+            return False
+        if not (_is_id_admitted(str(rec.get("survivor_id") or ""),
+                                visibility=visibility)
+                and _is_id_admitted(str(rec.get("merged_id") or ""),
+                                    visibility=visibility)):
+            return False
+        for edge in rec.get("repointed_edges") or ():
+            if not isinstance(edge, Mapping):
+                continue
+            peer_id = str(edge.get("peer_id") or "")
+            if not peer_id:
+                return False
+            if _is_id_admitted(peer_id, visibility=visibility):
+                continue
+            prop = str(edge.get("peer_id_prop") or "")
+            label = str(edge.get("peer_label") or "")
+            if prop == "id" or not re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_]*", prop
+            ) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", label):
+                return False
+            rows = proj.g.ro_query(
+                f"MATCH (n:{label} {{{prop}: $v}}) "
+                "RETURN coalesce(n.id, n.eventId, n.url) LIMIT 1",
+                params={"v": peer_id},
+            ).result_set
+            if not (rows and rows[0] and
+                    _is_id_admitted(str(rows[0][0] or ""), visibility=visibility)):
+                return False
+        for dep_id in rec.get("repointed_dependents") or ():
+            if not _is_id_admitted(str(dep_id or ""), visibility=visibility):
+                return False
+        for gid in rec.get("prior_survivor_never_merge") or ():
+            if not _is_id_admitted(str(gid or ""), visibility=visibility):
+                return False
+        for gid in rec.get("propagated_guard_ids") or ():
+            if not _is_id_admitted(str(gid or ""), visibility=visibility):
+                return False
+        for entry in rec.get("guard_partner_prior") or ():
+            if not isinstance(entry, Mapping):
+                return False
+            gid = str(entry.get("id") or "")
+            if not gid or not _is_id_admitted(gid, visibility=visibility):
+                return False
+            for prev in entry.get("prior_never_merge_with") or ():
+                if not _is_id_admitted(str(prev or ""), visibility=visibility):
+                    return False
+        return True
+
+    merge_receipts: list[dict[str, Any]] = []
+    decoded_current = _decode_merge_receipt(raw_props.get("merge_receipt"))
+    current_receipt = (
+        {**decoded_current, "role": "merged"}
+        if decoded_current is not None and _merge_receipt_visible(decoded_current)
+        else None
+    )
+    if current_receipt is not None:
+        merge_receipts.append(current_receipt)
+    for _rec in _decode_merge_history(raw_props.get("merge_history")):
+        if decoded_current and _rec.get("merge_id") == decoded_current.get("merge_id"):
+            continue
+        if not _merge_receipt_visible(_rec):
+            continue
+        merge_receipts.append({**_rec, "role": "survivor"})
+    can_unmerge = any(
+        isinstance(r, Mapping)
+        and not r.get("reversed")
+        and r.get("merge_id")
+        and r.get("merged_id")
+        and r.get("survivor_id")
+        for r in merge_receipts
+    )
+    merge_info = {
+        "receipts": merge_receipts,
+        "current_receipt": current_receipt,
+        "can_unmerge": bool(can_unmerge),
+    }
+    entity["merge"] = merge_info
+
     return {
         "entity": entity,
         "grounding": grounding_payload,
@@ -5385,6 +5487,7 @@ def entity_history_and_sources(
         "confidence_history_unavailable": confidence_history_unavailable,
         "confidence_history_note": confidence_history_note,
         "supersession": supersession_state,
+        "merge": merge_info,
     }
 
 

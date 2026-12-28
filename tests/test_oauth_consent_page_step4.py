@@ -661,6 +661,16 @@ const ctx = vm.createContext({
   Promise, String, Error, TypeError,
 });
 
+function matrixInputs(row) {
+  const found = {};
+  function walk(el) {
+    if (el.attrs["data-action"]) found[el.attrs["data-action"]] = el;
+    el.childNodes.forEach(walk);
+  }
+  walk(row);
+  return found;
+}
+
 function snap() {
   const sel = els['org-select'];
   return {
@@ -678,6 +688,10 @@ function snap() {
     orgOptions: sel.childNodes.map((o) => ({ value: o.value, text: o.textContent })),
     resourceLine: els['resource-line'].textContent,
     scopeLine: els['scope-line'].textContent,
+    summary: els['perm-summary'].textContent,
+    controls: els['graph-rows'].childNodes.map((row) =>
+      Object.fromEntries(Object.entries(matrixInputs(row)).map(([action, el]) =>
+        [action, {checked: el.checked, disabled: el.disabled}]))),
     // #8218: the client identity the page actually PRINTS — read from the DOM
     // node a visitor reads, so an identity assertion cannot pass by asserting on
     // an internal dict while the rendered sentence says something else.
@@ -701,6 +715,13 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     els['org-select'].onchange({ target: { value: opts.pick } });
     out.afterPick = snap();
   }
+  for (const [index, action] of opts.toggles || []) {
+    const box = matrixInputs(els['graph-rows'].childNodes[index])[action];
+    if (box.disabled) throw new Error("Cannot toggle disabled " + action);
+    box.checked = !box.checked;
+    box.onchange();
+  }
+  out.beforeClick = snap();
   if (!loadError && typeof els['btn-auth'].onclick === 'function' &&
       opts.click === true) {
     // NOT force-enabled: the PAGE arms this button (one expression, from the
@@ -956,6 +977,57 @@ def test_the_page_displays_the_scope_that_will_actually_be_BOUND(api_client, tmp
     assert shown == granted, (
         f"the consent screen shows {shown!r} while the code carries {granted!r} — the screen "
         "must show exactly what it grants")
+
+
+def test_a_read_only_authorize_never_preselects_or_posts_write_or_delete(
+        api_client, tmp_path):
+    tc, _ = api_client
+    params = _authorize_params(tc, scope="mcp:read", attempt_key="ak-ro")
+    r = tc.get("/oauth/authorize", params=params)
+    assert r.status_code == 200, r.text
+    raw = r.request.url.query
+    preview = {"status": 200, "body": {
+        "org_id": "org-1", "org_name": "Acme Labs",
+        "resource": "https://api.premiselabs.co/mcp/org-1",
+        "graphs": [{
+            "graph_id": "g1", "name": "work", "kind": "custom",
+            "restricted": False,
+            "default_actions": {"read": True, "write": False, "delete": False,
+                                "share_internal": False, "share_external": False},
+            "allowed_actions": ["read"],
+        }],
+    }}
+    out = _run_page(r.text, {
+        "search": "?" + (raw.decode() if isinstance(raw, bytes) else raw),
+        "click": True,
+        "responses": [
+            {"status": 200, "body": {"token": "ct-ro"}},
+            preview,
+            {"status": 200, "body": {"code": "ac_ro", "state": params["state"],
+                                     "redirect_uri": REDIRECT,
+                                     "redirect_target": REDIRECT}},
+        ],
+    }, tmp_path)
+    preview_calls = [c for c in out["fetchCalls"]
+                     if "/oauth/consent/preview" in c["url"]]
+    assert preview_calls, out["fetchCalls"]
+    assert "scope=mcp%3Aread" in preview_calls[0]["url"], preview_calls[0]["url"]
+    consent_calls = [c for c in out["fetchCalls"]
+                     if c["url"] == "/oauth/consent"]
+    assert consent_calls, out["fetchCalls"]
+    body = consent_calls[0]["body"]
+    assert body["requested_scope"] == "mcp:read", body
+    assert body["scope"].split() == ["mcp:read"], body
+    assert body["graph_scope"] == {
+        "mode": "selected", "graphs": {"g1": ["read"]}}, body
+
+    preview["body"]["graphs"] = []
+    empty = _run_page(r.text, {
+        "search": "?" + (raw.decode() if isinstance(raw, bytes) else raw),
+        "responses": [{"status": 200, "body": {"token": "ct-ro"}}, preview],
+    }, tmp_path)
+    assert empty["afterLoad"]["authDisabled"]
+    assert empty["afterLoad"]["summary"] == "No access selected"
 
 
 def test_the_authorize_click_posts_the_token_and_navigates_with_the_state_echoed(
@@ -2466,3 +2538,95 @@ def test_the_unprovisioned_bounce_WARNS_ONCE_instead_of_once_per_request(
         "a SECOND, different fault was suppressed by the first one's latch — the warning is keyed "
         "on the fault STRING so that genuinely new evidence still reaches WARNING: "
         f"{levels}")
+
+
+def _submit_rendered_matrix(api_client, tmp_path, *, requested="mcp", toggles=(),
+                            restricted=True, spaces=False):
+    from tortoise.oauth import CONSENT_TOKEN_HEADER
+
+    tc, cp = api_client
+    org = "team-free-001"
+    cp.seed("graphs", [
+        {"id": "g1", "name": "Work", "kind": "default", "org_id": org},
+        {"id": "g2", "name": "Other", "kind": "custom", "org_id": org,
+         "restricted": restricted},
+    ])
+    if spaces:
+        cp.seed("org_permission_settings", [{"org_id": org, "enabled": True, "mode": "enforce"}])
+        cp.seed("org_space_grants", [{"grant_id": "sg-matrix-1", "org_id": org,
+                                      "principal_id": _U1,
+                                      "principal_type": "user", "scope_id": "engineering",
+                                      "graph_id": "g1", "status": "active", "can_read": True,
+                                      "allow_raw_sources": True}])
+    scope = requested or "mcp offline_access"
+    params = _authorize_params(tc, attempt_key="ak-matrix", client={"scope": scope}, scope=scope)
+    if requested is None:
+        params.pop("scope")
+    page = tc.get("/oauth/authorize", params=params)
+    assert page.status_code == 200, page.text
+    token = _consent_token_for(params)
+    preview = tc.get("/oauth/consent/preview", params={**_preview_bind(params), "scope": scope},
+                     headers={CONSENT_TOKEN_HEADER: token})
+    assert preview.status_code == 200, preview.text
+    out = _run_page(page.text, {
+        "search": "?" + page.request.url.query.decode(),
+        "click": True, "toggles": toggles,
+        "responses": [{"status": 200, "body": {"token": token}},
+                      {"status": 200, "body": preview.json()},
+                      {"status": 200, "body": {"redirect_target": REDIRECT}}],
+    }, tmp_path)
+    assert not out["beforeClick"]["authDisabled"]
+    payload, = [c["body"] for c in out["fetchCalls"] if c["url"] == "/oauth/consent"]
+    approved = tc.post("/oauth/consent", json=payload)
+    assert approved.status_code == 200, approved.text
+    assert cp.tables["oauth_codes"][-1]["scope"] == payload["scope"]
+    return out["beforeClick"], payload
+
+
+def test_matrix_toggle_write_keeps_disallowed_delete_off(api_client, tmp_path):
+    page, body = _submit_rendered_matrix(
+        api_client, tmp_path, requested="mcp:read mcp:write", toggles=[[0, "write"]] * 2)
+    assert page["controls"][0]["delete"] == {"checked": False, "disabled": True}
+    assert body["scope"] == "mcp:read mcp:write"
+    assert body["graph_scope"]["graphs"] == {"g1": ["read", "write"]}
+
+
+def test_matrix_inherits_offline_access_and_counts_only_selected_graphs(api_client, tmp_path):
+    page, body = _submit_rendered_matrix(api_client, tmp_path, requested=None)
+    assert page["scopeLine"] == "mcp offline_access"
+    assert page["summary"] == "Read · Write · Delete on 1 graph"
+    assert body["graph_scope"]["graphs"] == {"g1": ["read", "write", "delete"]}
+    assert body["scope"] == "mcp:read mcp:write mcp:delete offline_access"
+
+
+def test_matrix_summary_distinguishes_different_graph_permissions(api_client, tmp_path):
+    page, body = _submit_rendered_matrix(
+        api_client, tmp_path, restricted=False, toggles=[[1, "write"]])
+    assert page["summary"] == "Read · Write · Delete on 1 graph; Read on 1 graph"
+    assert body["graph_scope"]["graphs"] == {"g1": ["read", "write", "delete"], "g2": ["read"]}
+
+
+def test_matrix_read_delete_keeps_delete_when_write_is_not_allowed(api_client, tmp_path):
+    page, body = _submit_rendered_matrix(api_client, tmp_path,
+                                         requested="mcp:read mcp:delete")
+    assert page["controls"][0]["read"] == {"checked": True, "disabled": False}
+    assert page["controls"][0]["write"] == {"checked": False, "disabled": True}
+    assert page["controls"][0]["delete"] == {"checked": True, "disabled": False}
+    assert set(body["scope"].split()) == {"mcp:read", "mcp:delete"}
+    assert body["graph_scope"]["graphs"] == {"g1": ["read", "delete"]}
+
+
+def test_matrix_raw_source_is_an_explicit_space_choice(api_client, tmp_path):
+    page, body = _submit_rendered_matrix(api_client, tmp_path, spaces=True, toggles=[[0, "raw"]])
+    assert page["controls"][0]["raw"] == {"checked": True, "disabled": False}
+    assert body["graph_scope"]["spaces"] == {"g1": {"engineering": {
+        "actions": ["read"], "allow_raw_sources": True}}}
+
+
+def test_matrix_write_without_per_graph_read_matches_stored_oauth_scope(api_client, tmp_path):
+    page, body = _submit_rendered_matrix(
+        api_client, tmp_path, requested="mcp:read mcp:write", toggles=[[0, "read"]])
+    assert page["controls"][0]["read"] == {"checked": False, "disabled": False}
+    assert page["controls"][0]["write"] == {"checked": True, "disabled": False}
+    assert body["scope"] == "mcp:read mcp:write"
+    assert body["graph_scope"]["graphs"] == {"g1": ["write"]}

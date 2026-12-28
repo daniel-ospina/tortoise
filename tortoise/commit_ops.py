@@ -783,6 +783,43 @@ def apply_payload_conflicts(
 # and the hosted commit endpoint (_execute_commit_writes §6b, migrated in
 # #2193) share ONE consumer-side discipline.
 
+def _order_pt_records_by_evidence(proj, records, order):
+    """#17493: order same-payload pt_ supersession records by evidence time.
+
+    Oldest evidence first, matching chronological ingestion, so an
+    out-of-order payload converges with sequential arrival. Records with no
+    orderable evidence time keep their payload positions; an all-undated wave
+    preserves payload order.
+    """
+    from .temporal_reconciliation import evidence_instant
+
+    n = len(order)
+    pt_positions = [
+        pos for pos in range(n)
+        if str(_sr_attr(records[order[pos]], "superseded") or "").strip()
+        .startswith("pt_")]
+    if len(pt_positions) < 2:
+        return order
+
+    def _pt_key(rec_idx: int) -> tuple[int, float, int]:
+        sb = str(_sr_attr(records[rec_idx], "supersedes_by") or "").strip()
+        ev = evidence_instant(proj, sb) if sb else None
+        if ev is None:
+            return (1, 0.0, rec_idx)
+        return (0, float(ev["epoch"]), rec_idx)
+
+    pt_record_indices = [order[pos] for pos in pt_positions]
+    # Precision-honest: a wave with ANY undated record keeps payload order —
+    # sorting dated records ahead of undated ones would move a middle link
+    # ahead of its predecessor and break the chain.
+    if any(_pt_key(idx)[0] != 0 for idx in pt_record_indices):
+        return order
+    pt_record_indices.sort(key=_pt_key)
+    for slot, rec_idx in zip(pt_positions, pt_record_indices, strict=True):
+        order[slot] = rec_idx
+    return order
+
+
 def _supersession_fold_order(proj, records):
     """#2249: stable fold order for same-payload supersession chains.
 
@@ -843,7 +880,7 @@ def _supersession_fold_order(proj, records):
             continue
         entity.append((idx, ref, supersedes_by))
     if len(entity) < 2:
-        return list(range(n))
+        return _order_pt_records_by_evidence(proj, records, list(range(n)))
     # Batch probe 1 — successor-name candidates (id-carrying rows only: an
     # id-less carrier can never be a VISIBLE successor — the loop's
     # has_visible_distinct requires an id).
@@ -949,7 +986,7 @@ def _supersession_fold_order(proj, records):
     if len(order) < n:  # cycle block — append leftovers in payload order
         remaining = sorted(set(range(n)) - set(order))
         order.extend(remaining)
-    return order
+    return _order_pt_records_by_evidence(proj, records, order)
 
 
 #: #5654: cap on the per-record WARN emission from ``apply_supersessions``.
@@ -1513,7 +1550,7 @@ def _exact_subject_ref_ids(proj, ref: str) -> list:
     # call sites" by restoring this helper at that guard: it is the bug the commit
     # that introduced `_subject_family_holds_ref` removed.
     """
-    space, params = name_key_space_same_entity("s", ref)
+    space, params = name_key_space_same_entity("s", ref, graph=proj.g, labels=("Subject",))
     if not space:
         return []
     # ⛔ FLATTENED to ids (review round 25): this returned the query's raw
@@ -1556,7 +1593,7 @@ def _subject_family_holds_ref(proj, ref: str) -> bool:
     """
     if not ref:
         return False
-    space, params = name_key_space_same_entity("s", ref)
+    space, params = name_key_space_same_entity("s", ref, graph=proj.g, labels=("Subject",))
     where = "s.id = $ref" + (f" OR {space}" if space else "")
     return bool(proj.g.query(
         f"MATCH (s:Subject) WHERE {where} RETURN s.id LIMIT 1",
@@ -1675,7 +1712,7 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
         # below is unchanged — it counts candidates over the writer's space, and
         # the rows are grouped by ENTITY first so a merged-away carrier is not
         # counted as a second carrier (see `_entity_rows`).
-        _ref_space, _ref_params = name_key_space_same_entity("s", ref)
+        _ref_space, _ref_params = name_key_space_same_entity("s", ref, graph=proj.g, labels=("Subject",))
         _subj_raw = _entity_rows(
             proj.g, "Subject",
             proj.g.query(
@@ -1992,7 +2029,7 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
     return True
 
 
-def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
+def _apply_supersessions_impl(proj, sdk, records, *, session_id, warn=None,
                         skipped=None):
     """Apply canonical supersession records — the ONE consumer-side
     discipline (producer side: extractor_v2._supersession_records).
@@ -2176,6 +2213,29 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
                      f"skipped (fail-open)")
                 _skip(ref, supersedes_by, "ref not found")
                 continue
+            if ref in terminal and sum(row[0] == ref for row in rows) > 1:
+                # #7822: ambiguous terminal references are silent no-ops.
+                continue
+            # #17493: evidence-time ordering. When the arriving claim is
+            # historically older than the claim it is paired against, insert it
+            # into its chronological interval instead of letting arrival order
+            # replace today's live winner (or refuse as an inverted window).
+            try:
+                from .temporal_reconciliation import (
+                    reconcile_point_supersession,
+                )
+                _temporal = reconcile_point_supersession(
+                    proj, sdk, ref, supersedes_by)
+            except Exception as _temporal_exc:
+                warn(f"point temporal reconciliation {ref!r} → "
+                     f"{supersedes_by!r} failed: {_temporal_exc}")
+                _skip(ref, supersedes_by,
+                      f"temporal reconciliation failed: {_temporal_exc}")
+                continue
+            if _temporal is not None:
+                if _temporal.get("applied"):
+                    applied += 1
+                continue
             # #2498: the SHARED terminal vocabulary (status set + the legacy
             # `outdated=true` flag) — the pre-#2498 3-status tuple let an
             # `outdated` / `deprecated` / flag-dead ref fall through to
@@ -2220,7 +2280,7 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
         # variable `_successor_candidates` queries per family: the predicate is
         # per-variable, so an `o.` clause inside `MATCH (s:Subject)` would be a
         # Cypher error (`'o' not defined`), not a miss.
-        _sb_space, _sb_params = name_key_space_same_entity("n", supersedes_by)
+        _sb_space, _sb_params = name_key_space_same_entity("n", supersedes_by, graph=proj.g, labels=("Object", "Subject"))
         # The successor rows are grouped by ENTITY (a merged-away carrier is not
         # a second candidate): the self-alias guard below asks "is every candidate
         # the target", and that question is about entities, not nodes (#12120
@@ -2323,7 +2383,7 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
             "RETURN ID(o), o.id, o.name, o.status, o.supersededBy",
             params={"ref": ref},
         ).result_set
-        _ref_space, _ref_params = name_key_space_same_entity("o", ref)
+        _ref_space, _ref_params = name_key_space_same_entity("o", ref, graph=proj.g, labels=("Object",))
         _name_rows = proj.g.query(
             f"MATCH (o:Object) WHERE {_ref_space} "
             "RETURN ID(o), o.id, o.name, o.status, o.supersededBy",
@@ -3016,3 +3076,17 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
             f"fail-open gates."
         )
     return applied
+
+
+def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
+                        skipped=None):
+    """Apply supersession records under one door-wide cache-fold denial scope."""
+    from .allowance_gate import cache_fold_denial_scope
+
+    with cache_fold_denial_scope():
+        return _apply_supersessions_impl(
+            proj, sdk, records, session_id=session_id,
+            warn=warn, skipped=skipped)
+
+
+apply_supersessions.__doc__ = _apply_supersessions_impl.__doc__

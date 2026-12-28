@@ -450,6 +450,13 @@ def test_16614_live_pg16_gin_index_restored_under_rls_and_tenant_isolated() -> N
                 assert rpc_rows[0][0] == dir_rows[0][0] == "p_needle_1"
                 assert abs(float(rpc_rows[0][1]) - float(dir_rows[0][1])) < 1e-6
 
+                # A scoped search on a Record-only schema returns no hits
+                # even when the same search without scope has a match.
+                app_cur = rp.scope_connection(app_conn, org1)
+                app_cur.execute(rpc_sql, (*rpc_params[:-2], [f"space_{tag}"], g1))
+                assert app_cur.fetchall() == []
+                app_conn.commit()
+
                 # 4. Cross-tenant isolation via text_search
                 hit_props: dict[str, dict] = {}
                 assert [k for k, _ in rl.text_search(scope1, "point", query, 10, record_dsn=app_dsn, hit_props=hit_props)] == ["p_needle_1"]

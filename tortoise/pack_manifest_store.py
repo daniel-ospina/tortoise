@@ -305,6 +305,15 @@ def validate_manifest(
         return ManifestValidation(
             False, namespace=ns,
             errors=[f"namespace '{ns}' is a reserved starter pack — pick a different name"])
+    # #2728: every namespace the shipped catalog declares is reserved too — a
+    # tenant pack reusing one (e.g. `venture`) would split one namespace's
+    # identity between the catalog's compile paths (#3419 review), not merely
+    # collide with a starter record.
+    from tortoise.pack_registry import shipped_catalog_namespaces
+    if ns in shipped_catalog_namespaces():
+        return ManifestValidation(
+            False, namespace=ns,
+            errors=[f"namespace '{ns}' is a reserved catalog pack — pick a different name"])
     if ns in ("core", "memory_granularity", "pack_hints", "pack_refs",
               "pack_document_kinds"):
         return ManifestValidation(

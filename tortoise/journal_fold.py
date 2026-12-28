@@ -1721,6 +1721,15 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                 # Old-side delete + move eligibility (the delete-leg runs even
                 # when the create leg is skipped, matching the graph replay).
                 dest = state.point_succ.get(src)
+                _explicit_dest = ev.get("dest")
+                _has_explicit_dest = (isinstance(_explicit_dest, str)
+                                      and bool(_explicit_dest))
+                if _has_explicit_dest:
+                    # Reconciliation's pending-owner descriptor names the
+                    # live top directly; ordinary hop-by-hop descriptors keep
+                    # the immediate-successor walk so later hops' attributes
+                    # retain precedence.
+                    dest = _explicit_dest
                 create_allowed = (
                     _edge_tgt is not None
                     and dest is not None
@@ -1776,6 +1785,7 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                         tgt_lbl_hint if rel_str in ID_ADDRESSED_STRUCTURAL_RELS
                         else STRUCTURAL_REL_LABELS[rel_str]),
                     "dest": dest,
+                    "dest_explicit": _has_explicit_dest,
                     "create_allowed": create_allowed,
                     "attrs": attrs,
                     "tgt_hit": tgt_hit,

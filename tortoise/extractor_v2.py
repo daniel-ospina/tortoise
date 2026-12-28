@@ -4451,6 +4451,40 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
     if not ids:
         return None
     try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _enrich_vis = resolve_visible_ids()
+    except Exception:
+        _enrich_vis = frozenset()
+    _scoped_objects: dict[str, list] = {}
+    _scoped_subjects: dict[str, list] = {}
+    _scoped_sources: dict[str, list] = {}
+    if _enrich_vis is not None:
+        try:
+            _orows = proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.id IN $ids "
+                "OPTIONAL MATCH (p)-[:aboutObject]->(o:Object) "
+                "RETURN p.id, collect(DISTINCT [o.id, o.name])",
+                params={"ids": ids}).result_set
+            for _pid, _pairs in _orows or ():
+                _scoped_objects[str(_pid)] = list(_pairs or [])
+            _srows = proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.id IN $ids "
+                "OPTIONAL MATCH (p)-[:aboutSubject]->(s:Subject) "
+                "RETURN p.id, collect(DISTINCT [s.id, s.name])",
+                params={"ids": ids}).result_set
+            for _pid, _pairs in _srows or ():
+                _scoped_subjects[str(_pid)] = list(_pairs or [])
+            _srcrows = proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.id IN $ids "
+                "OPTIONAL MATCH (p)-[:extractedFrom]->(src:Source) "
+                "RETURN p.id, collect(DISTINCT [src.id, src.url, "
+                "src.urlAliases, src.sourceKind, src.contentHash])",
+                params={"ids": ids}).result_set
+            for _pid, _recs in _srcrows or ():
+                _scoped_sources[str(_pid)] = list(_recs or [])
+        except Exception as e:  # noqa: BLE001, RUF100
+            return f"{type(e).__name__}: {e}"
+    try:
         # ⛔ `ro_query`, not `query`: this is a pure READ, and `query` is
         # GRAPH.QUERY — the verb that CREATES the named graph. Same rule the
         # traversal statement follows (#15456); a minting verb on a read path is a
@@ -4474,33 +4508,43 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         row = by_id.get(str(p.get("id") or ""))
         if not row:
             continue
-        names = [n for n in (row[1] or []) if n]
-        # ⛔ SET ON EVERY ROW THIS READ COVERED, empty included: `_attachments_preserved`
-        # (#5006) reads the key as the prior's attachment set and fails OPEN on an
-        # absent one, so leaving `[]` unset made a point with NO `aboutObject` edge
-        # read as UNKNOWN. It bit only the caller that did not run the traversal,
-        # because `search_graph` keeps the FTS dict when both legs find the same
-        # point — so the two producers disagreed about one key (#15470 review,
-        # measured: a fold silently dropped the candidate's attachments). Rows this
-        # read did NOT cover (`not row`, above) stay untouched: unknown is correct
-        # there, and fail-open follows.
+        names: list[str] = []
+        object_ids: list[str] = []
+        subject_ids: list[str] = []
+        subject_names: list[str] = []
+        if _enrich_vis is not None:
+            _pid = str(p.get("id") or "")
+            for _pair in _scoped_objects.get(_pid, []):
+                if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+                    continue
+                _oid, _oname = _pair[0], _pair[1]
+                if not (isinstance(_oid, str) and _oid
+                        and is_id_visible(_oid, _enrich_vis)):
+                    continue
+                if _oname:
+                    names.append(_oname)
+                object_ids.append(_oid)
+            for _pair in _scoped_subjects.get(_pid, []):
+                if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+                    continue
+                _sid, _sname = _pair[0], _pair[1]
+                if not (isinstance(_sid, str) and _sid
+                        and is_id_visible(_sid, _enrich_vis)):
+                    continue
+                if _sname:
+                    subject_names.append(_sname)
+                subject_ids.append(_sid)
+        else:
+            names = [n for n in (row[1] or []) if n]
+            subject_names = [n for n in (row[6] if len(row) > 6 and row[6] else ()) if n]
+            object_ids = [str(i) for i in (row[4] or []) if i]
+            subject_ids = [str(i) for i in (row[5] or []) if i]
         p["about_entities"] = names
         if row[2]:
             p["when"] = row[2]
         if row[3]:
             p["created_at"] = row[3]
-        # #15456: the traversal seeds, not classifier inputs — kept OFF
-        # ``about_entities`` so the entity gate's documented meaning (the
-        # ``aboutObject`` names) does not widen silently with this change.
-        # #14691: Subject attachments are collected BESIDE the Object names so
-        # the entity gate and `_attachments_preserved` can see both halves of
-        # a point's evidence. SET ON EVERY COVERED ROW (empty included) for the
-        # same reason `about_entities` is: absent reads as UNKNOWN to a fold
-        # guard, which fails open and drops the attachment.
-        subject_names = [n for n in (row[6] if len(row) > 6 and row[6] else ()) if n]
         p["about_subject_entities"] = subject_names
-        object_ids = [str(i) for i in (row[4] or []) if i]
-        subject_ids = [str(i) for i in (row[5] or []) if i]
         if object_ids:
             p["about_object_ids"] = object_ids
         if subject_ids:
@@ -4517,33 +4561,56 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         # stamps it, so a session-captured prior carrying it would refuse its
         # own explicit reversal as cross-source — rows 7/8 are filtered below.
         _ids: list[str] = []
-        if len(row) > 9 and row[9]:
-            _ids.extend(str(u) for u in row[9] if u)
-        if len(row) > 10 and row[10]:
-            for _aliases in row[10]:
-                if isinstance(_aliases, (list, tuple)):
-                    _ids.extend(str(a) for a in _aliases if a)
-                elif _aliases:
-                    _ids.append(str(_aliases))
-        for _idx in (7, 8):
-            _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
-            if _val and not _val.startswith("src_"):
-                _ids.append(_val)
-        # A document-mode capture stamps `source_url` (falling back to
-        # `session:doc:<hash16>` from the Source's contentHash when omitted,
-        # sdk.py:83944), so the same document compares as
-        # ONE party across the two strings. A session Source's contentHash is
-        # its TRANSCRIPT hash — no capture stamps that — so the `agentSession`
-        # kind is the one excluded; every other kind (a spreadsheet ingest too)
-        # still stamps the doc hash.
-        if len(row) > 11 and row[11]:
-            for _pair in row[11]:
-                if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+        if _enrich_vis is not None:
+            _visible_refs: set[str] = set()
+            for _rec in _scoped_sources.get(str(p.get("id") or ""), []):
+                if not isinstance(_rec, (list, tuple)) or len(_rec) < 2:
                     continue
-                _kind = str(_pair[0] or "").strip().casefold()
-                _h = str(_pair[1] or "").strip().casefold()
+                _sid = _rec[0]
+                if not (isinstance(_sid, str) and _sid
+                        and is_id_visible(_sid, _enrich_vis)):
+                    continue
+                _u = _rec[1] if len(_rec) > 1 else None
+                _aliases = _rec[2] if len(_rec) > 2 else None
+                _kind = str((_rec[3] if len(_rec) > 3 else "") or "").strip().casefold()
+                _h = str((_rec[4] if len(_rec) > 4 else "") or "").strip().casefold()
+                if _u:
+                    _ids.append(str(_u))
+                    _visible_refs.add(str(_u))
+                if isinstance(_aliases, (list, tuple)):
+                    for _a in _aliases:
+                        if _a:
+                            _ids.append(str(_a))
+                            _visible_refs.add(str(_a))
                 if _kind != "agentsession" and _h:
                     _ids.append("doc:" + _h[:16])
+            for _idx in (7, 8):
+                _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
+                if (_val and not _val.startswith("src_")
+                        and (_val in _visible_refs
+                             or is_id_visible(_val, _enrich_vis))):
+                    _ids.append(_val)
+        else:
+            if len(row) > 9 and row[9]:
+                _ids.extend(str(u) for u in row[9] if u)
+            if len(row) > 10 and row[10]:
+                for _aliases in row[10]:
+                    if isinstance(_aliases, (list, tuple)):
+                        _ids.extend(str(a) for a in _aliases if a)
+                    elif _aliases:
+                        _ids.append(str(_aliases))
+            for _idx in (7, 8):
+                _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
+                if _val and not _val.startswith("src_"):
+                    _ids.append(_val)
+            if len(row) > 11 and row[11]:
+                for _pair in row[11]:
+                    if not isinstance(_pair, (list, tuple)) or len(_pair) < 2:
+                        continue
+                    _kind = str(_pair[0] or "").strip().casefold()
+                    _h = str(_pair[1] or "").strip().casefold()
+                    if _kind != "agentsession" and _h:
+                        _ids.append("doc:" + _h[:16])
         # The opaque `src_…` id is NOT stateable by a capture, even when a
         # Source row's url/alias carries it (or extractedFrom/provenanceSource
         # did) — exporting it would make a session capture's own explicit
@@ -4580,13 +4647,21 @@ def _structural_prior_seeds(results: dict, entity_labels: dict) -> dict[str, lis
     """
     seeds: dict[str, list[str]] = {label: [] for label, _rel in _STRUCTURAL_REL_BY_LABEL}
     seen: set[str] = set()
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _seed_vis = resolve_visible_ids()
+    except Exception:
+        _seed_vis = frozenset()
 
     def _add(label: str, ids: list[str]) -> None:
         bucket = seeds.setdefault(label, [])
         for rid in ids:
-            if rid and rid not in seen:
-                seen.add(rid)
-                bucket.append(rid)
+            if not rid or rid in seen:
+                continue
+            if _seed_vis is not None and not is_id_visible(str(rid), _seed_vis):
+                continue
+            seen.add(rid)
+            bucket.append(rid)
 
     for row in (results.get("entities") or {}).values():
         rid = str(row.get("id") or "")
@@ -4715,6 +4790,11 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
         # Same rule as the no-projection arm above: nothing was traversed.
         report["error"] = "the projection holds no graph — traversal did not run"
         return {"rows": [], "report": report}
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _structural_vis = resolve_visible_ids()
+    except Exception:
+        _structural_vis = frozenset()
     live_pred = _terminal_excluded("p.status")
     found: dict[str, dict] = {}
     #: ``(entity id, row id)`` pairs already charged against a per-entity budget.
@@ -4729,6 +4809,12 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
     per_seed: dict[str, list[tuple[tuple[str, str], str]]] = {}
     for label, rel in _STRUCTURAL_REL_BY_LABEL:
         ids = _bound.get(label) or []
+        if _structural_vis is not None:
+            ids = [
+                rid for rid in ids
+                if isinstance(rid, str)
+                and is_id_visible(rid, _structural_vis)
+            ]
         if not ids:
             continue
         cypher = (
@@ -4810,6 +4896,9 @@ def _structural_prior_rows(sdk, seeds: dict[str, list[str]], *,
             for r in rows or []:
                 rid = str(r[0] or "")
                 if not rid:
+                    continue
+                if (_structural_vis is not None
+                        and not is_id_visible(rid, _structural_vis)):
                     continue
                 # `e.id` comes back UNAGGREGATED (`collect(DISTINCT ...)` is what
                 # destroyed the graph window's order), so it is ONE id, not a list.
@@ -4998,6 +5087,11 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
                 authoritative = bool(has_unproj())
             except Exception:  # noqa: BLE001, RUF100
                 authoritative = False
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _rec_vis = resolve_visible_ids()
+    except Exception:
+        _rec_vis = frozenset()
     if authoritative:
         lookup = getattr(sdk, "_lookup_entity_ids_by_name_in_record", None)
         if callable(lookup):
@@ -5005,6 +5099,11 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
                 ids = list(lookup(label, query) or [])
             except Exception:  # noqa: BLE001, RUF100 — fall back to fuzzy leg
                 ids = []
+            if _rec_vis is not None:
+                ids = [
+                    rid for rid in ids
+                    if isinstance(rid, str) and is_id_visible(rid, _rec_vis)
+                ]
             if ids:
                 nodes_lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
                 by_node = None
@@ -5030,7 +5129,7 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
     graph = getattr(proj, "g", None) if proj is not None else None
     if graph is None:
         return []
-    where, params = name_key_space_same_entity("n", query)
+    where, params = name_key_space_same_entity("n", query, graph=graph, labels=(label,))
     if not where:
         return []
     kind_prop = "objectKind" if label == "Object" else "subjectKind"
@@ -5079,10 +5178,36 @@ def _entity_facts(graph, label: str, ids: list[str]) -> dict[str, tuple]:
     kind_prop = "objectKind" if label == "Object" else "subjectKind"
     rows = graph.query(
         f"MATCH (n:{label}) WHERE n.id IN $ids "
-        f"RETURN n.id, n.resolved_from, n.name, n.{kind_prop}, n.aliases",
+        f"RETURN n.id, n.resolved_from, n.name, n.{kind_prop}, n.aliases, "
+        "n.aliasSources",
         params={"ids": list(ids)}).result_set
-    return {str(r[0]): (r[1], r[2], r[3], r[4]) for r in rows
-            if r and r[0] is not None and str(r[0])}
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _vis = resolve_visible_ids()
+    except Exception:
+        _vis = frozenset()
+    out: dict[str, tuple] = {}
+    for r in rows:
+        if not r or r[0] is None or not str(r[0]):
+            continue
+        rid = str(r[0])
+        if _vis is not None:
+            if not is_id_visible(rid, _vis):
+                continue
+            try:
+                from .entity_visibility import filter_scoped_entity_payload
+                _f = filter_scoped_entity_payload(
+                    {"id": rid, "resolved_from": r[1], "aliases": r[4],
+                     "aliasSources": r[5]},
+                    visible_ids=_vis, entity=True,
+                )
+            except Exception:
+                continue
+            resolved, aliases = _f.get("resolved_from"), _f.get("aliases")
+            out[rid] = (resolved, r[2], r[3], aliases)
+        else:
+            out[rid] = (r[1], r[2], r[3], r[4])
+    return out
 
 
 def _absorb_spellings(folded_row: dict, row: dict, fact: tuple | None) -> None:
@@ -5192,6 +5317,19 @@ def _current_entity_priors(sdk, rows: list[dict],
     """
     if not rows:
         return []
+    try:
+        from .ep_visibility import is_id_visible as _is_prior_visible
+        from .ep_visibility import resolve_visible_ids as _resolve_prior_vis
+        _prior_vis = _resolve_prior_vis()
+    except Exception:
+        _prior_vis = frozenset()
+    if _prior_vis is not None:
+        rows = [
+            r for r in rows
+            if _is_prior_visible(str(r.get("id") or ""), _prior_vis)
+        ]
+        if not rows:
+            return []
     get_proj = getattr(sdk, "_get_proj", None)
     if not callable(get_proj):
         return list(rows)
@@ -5274,6 +5412,10 @@ def _current_entity_priors(sdk, rows: list[dict],
             continue
         fact = facts.get((label, current))
         if fact is None or not fact[1]:
+            if fact is None and _prior_vis is not None:
+                # A scoped read withheld this entity's facts: fail closed and
+                # never pass the hidden row through (#17495).
+                continue
             if current != rid:
                 # The walk hopped at least once and its target is not readable on
                 # the label — a DANGLING `resolved_from` (`delete_entity` leaves
@@ -5835,9 +5977,49 @@ def _candidate_covered(search: dict, entity_type: str, raw: str) -> bool:
     return isinstance(ran, list) and key in ran
 
 
+def _hold_scope_ids_for(embed_list: object, session_id: object,
+                       edus: object = None) -> list[str]:
+    """Source-scope identities anchoring a run's held/disambiguation records.
+
+    Every held identity came from this capture's session/source turns; tagging
+    it with those identities lets ``HoldStore.pending``/``summary`` hide private
+    holds from a restricted caller (#17495). Missing/unreadable provenance is
+    represented by an empty list, which fails closed under an active scope.
+    """
+    ids: set[str] = set()
+    for src in (
+        session_id,
+        embed_list.get("source_id") if isinstance(embed_list, dict) else None,
+        embed_list.get("sourceId") if isinstance(embed_list, dict) else None,
+        embed_list.get("source_url") if isinstance(embed_list, dict) else None,
+        embed_list.get("sourceUrl") if isinstance(embed_list, dict) else None,
+        embed_list.get("source") if isinstance(embed_list, dict) else None,
+        embed_list.get("session_ref") if isinstance(embed_list, dict) else None,
+    ):
+        clean = _clean_source_identity(src)
+        if clean:
+            ids.add(clean)
+    rows: list[object] = []
+    if isinstance(edus, (list, tuple)):
+        rows.extend(edus)
+    if isinstance(embed_list, dict):
+        for section in ("points", "events", "entities"):
+            seq = embed_list.get(section)
+            if isinstance(seq, (list, tuple)):
+                rows.extend(seq)
+    for item in rows:
+        if isinstance(item, Mapping):
+            src = _extract_source_identity(item)
+            if src:
+                ids.add(src)
+    return sorted(ids)
+
+
 def _hold_endpoint(hold_store: object | None, held: list[dict], *,
                    content: str, where: str, session_ref: str,
-                   operator: dict | None, ref: str | None = None) -> dict:
+                   operator: dict | None, ref: str | None = None,
+                   scope_ids: Sequence[str] | None = None,
+                   visible_ids: object = None) -> dict:
     """Record ONE unresolved operator endpoint as HELD — with its edge (#10997).
 
     The record keeps the OPERATOR, not just the endpoint, because `#2552` says the
@@ -5870,6 +6052,10 @@ def _hold_endpoint(hold_store: object | None, held: list[dict], *,
         "operators": [dict(operator)] if operator else [],
         "persisted": False,
     }
+    if scope_ids is not None:
+        rec["scope_ids"] = sorted({
+            str(src) for src in scope_ids if isinstance(src, str) and src
+        })
     # ⛔ The run's `held` list is an IDENTITY report, and `stats.held` is read off
     # it — so every record carries the content-addressed key even when no store
     # is supplied (#10997 review round 2, P2). Keyed on `where` instead, two
@@ -5884,7 +6070,8 @@ def _hold_endpoint(hold_store: object | None, held: list[dict], *,
     try:
         stored = hold_store.hold(
             _identity_hold.HOLD_ENDPOINT, content, where=where,
-            session_ref=session_ref, operator=rec["operator"], ref=rec["ref"])
+            session_ref=session_ref, operator=rec["operator"], ref=rec["ref"],
+            scope_ids=scope_ids, visible_ids=visible_ids)
         rec["persisted"] = True
         rec["reopened"] = bool(stored.get("reopened"))
         # ⛔ AN ALREADY-RESOLVED KEY IS NOT A HOLD (#10997 review round 4, P2).
@@ -9375,9 +9562,54 @@ def _index_search(search: dict) -> dict:
     return idx
 
 
+def _ambiguous_mention_candidates(existing: list[dict], name: str) -> list[dict]:
+    """The entities that collided for an AMBIGUOUS mention (#17488).
+
+    Mirrors the rungs `_find_existing_entity` matched on: a name hit (exact or
+    folded), an alias hit, or the folded-key rung — NOT name equality alone,
+    because an alias tie collides two entities with DIFFERENT names.
+    """
+    norm_name = _norm(name)
+    folded_name = normalize_entity_name(name)
+    by_id: dict[str, dict] = {}
+    hit_ids: list[str] = []
+
+    def _alias_hit(e: dict) -> bool:
+        aliases = e.get("aliases")
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if not isinstance(aliases, (list, tuple, set)):
+            return False
+        return folded_name in {
+            normalize_entity_name(a) for a in aliases if a is not None}
+
+    for e in existing or ():
+        eid = str(e.get("id") or "")
+        if not eid:
+            continue
+        by_id[eid] = e
+        if ((_norm(e.get("name", "")) == norm_name
+                or normalize_entity_name(e.get("name", "")) == folded_name
+                or _alias_hit(e))
+                and eid not in hit_ids):
+            hit_ids.append(eid)
+    if not hit_ids:
+        from .entity_blocking import attach_matches
+
+        for m in attach_matches(name, existing) or ():
+            mid = str(m.get("id") or "")
+            if mid in by_id and mid not in hit_ids:
+                hit_ids.append(mid)
+    return [{"id": eid,
+             "name": str(by_id[eid].get("name") or ""),
+             "kind": str(by_id[eid].get("kind") or "")}
+            for eid in hit_ids]
+
+
 def _find_existing_entity(
     entities: list[dict], name: str, kind: str,
     *, allow_goal_value: bool = True,
+    facts: dict | None = None,
 ) -> tuple[dict | None, str]:
     """(existing, mode) — exact kind match first (namespace-preserved, case-
     folded); bare-form fallback ONLY when unambiguous; 'ambiguous' when
@@ -9468,13 +9700,38 @@ def _find_existing_entity(
         return alias_name in {normalize_entity_name(a) for a in aliases
                               if a is not None}
 
+    _accepted_key = (
+        _entity_verdict.accepted_kind_key(name, kind) if kind else ""
+    )
+
+    def _kind_accepted(e: dict) -> bool:
+        # A reviewer Merge decision on a same-spelling kind conflict is recorded
+        # on the candidate as an accepted-kind key (#17488). It is the tree's
+        # record that this spelling+kind IS the entity, so phase 1 binds it.
+        if not _accepted_key or not isinstance(facts, dict):
+            return False
+        entry = facts.get(str(e.get("id") or ""))
+        if not isinstance(entry, dict):
+            return False
+        acc = entry.get("accepted_mention_kinds")
+        if isinstance(acc, str):
+            acc = [acc]
+        return isinstance(acc, (list, tuple, set)) and _accepted_key in {
+            str(a) for a in acc if a is not None}
+
     def _kind_exact(e: dict) -> bool:
-        return str(e.get("kind", "")).strip().lower() == kind_folded
+        return (str(e.get("kind", "")).strip().lower() == kind_folded
+                or _kind_accepted(e))
 
     bare = _norm_kind(kind)
 
     def _kind_bare(e: dict) -> bool:
-        return _norm_kind(e.get("kind", "")) == bare
+        return _norm_kind(e.get("kind", "")) == bare or _kind_accepted(e)
+
+    def _accepted_preference(cands: list[dict]) -> dict | None:
+        """Unique entity carrying the reviewer's accepted spelling+kind."""
+        preferred = [e for e in cands if _kind_accepted(e)]
+        return preferred[0] if len(preferred) == 1 else None
 
     # ⛔ NAME BEFORE ALIAS, and an alias tie is AMBIGUOUS — and the name rungs
     # come first ACROSS kind levels, not only within one. `_mention_hit` used to
@@ -9489,22 +9746,32 @@ def _find_existing_entity(
     # unique.
     named_exact = [e for e in entities if _kind_exact(e) and _name_hit(e)]
     if named_exact:
+        if len(named_exact) == 1:
+            return named_exact[0], "exact"
+        pref = _accepted_preference(named_exact)
+        if pref is not None:
+            return pref, "exact"
+        if any(_kind_accepted(e) for e in named_exact):
+            return None, "ambiguous"
         return named_exact[0], "exact"
     named_bare = [e for e in entities if _kind_bare(e) and _name_hit(e)]
     if len(named_bare) == 1:
         return named_bare[0], "bare"
     if len(named_bare) > 1:
-        return None, "ambiguous"
+        pref = _accepted_preference(named_bare)
+        return (pref, "bare") if pref else (None, "ambiguous")
     aliased_exact = [e for e in entities if _kind_exact(e) and _alias_hit(e)]
     if len(aliased_exact) == 1:
         return aliased_exact[0], "alias"
     if len(aliased_exact) > 1:
-        return None, "ambiguous"
+        pref = _accepted_preference(aliased_exact)
+        return (pref, "alias") if pref else (None, "ambiguous")
     aliased_bare = [e for e in entities if _kind_bare(e) and _alias_hit(e)]
     if len(aliased_bare) == 1:
         return aliased_bare[0], "alias"
     if len(aliased_bare) > 1:
-        return None, "ambiguous"
+        pref = _accepted_preference(aliased_bare)
+        return (pref, "alias") if pref else (None, "ambiguous")
     # ⛔ The LAST rung is kind-AGNOSTIC, and it is load-bearing. An alias is the
     # MERGE's own record that this spelling names that entity; the kind spelled on
     # the retired variant need not match the survivor's (`approve_merge` merges a
@@ -9522,8 +9789,13 @@ def _find_existing_entity(
     if len(aliased_any) == 1:
         return aliased_any[0], "alias"
     if len(aliased_any) > 1:
-        return None, "ambiguous"
-    folded = _find_by_folded_key(entities, name, kind_folded, bare)
+        pref = _accepted_preference(aliased_any)
+        return (pref, "alias") if pref else (None, "ambiguous")
+    _accepted_ids = {
+        str(e.get("id") or "") for e in entities if _kind_accepted(e)
+    }
+    folded = _find_by_folded_key(
+        entities, name, kind_folded, bare, accepted_ids=_accepted_ids)
     if folded[0] is not None or folded[1] != "none":
         # A folded hit OR an ambiguity is the fold's answer — return it. Only a
         # clean "none" falls through to the value-anchored goal rung.
@@ -9534,7 +9806,8 @@ def _find_existing_entity(
 
 
 def _find_by_folded_key(entities: list[dict], name: str, kind_folded: str,
-                        bare: str) -> tuple[dict | None, str]:
+                        bare: str, *, accepted_ids: set[str] | None = None,
+                        ) -> tuple[dict | None, str]:
     """#12295: the comparison-side fold, tried only after the exact arms miss.
 
     Two arms, mirroring the two above (kind-preserved, then bare-kind):
@@ -9560,16 +9833,36 @@ def _find_by_folded_key(entities: list[dict], name: str, kind_folded: str,
         return None, "none"
     by_id = {str(e.get("id") or ""): e for e in entities}
     hits = [by_id[m["id"]] for m in ranked if m["id"] in by_id]
-    same_kind = [e for e in hits
-                 if str(e.get("kind", "")).strip().lower() == kind_folded]
+    accepted_ids = accepted_ids or set()
+    same_kind = [
+        e for e in hits
+        if str(e.get("kind", "")).strip().lower() == kind_folded
+        or str(e.get("id") or "") in accepted_ids
+    ]
     if len(same_kind) == 1:
         return same_kind[0], "folded"
     if len(same_kind) > 1:
+        preferred = [
+            e for e in same_kind
+            if str(e.get("id") or "") in accepted_ids
+        ]
+        if len(preferred) == 1:
+            return preferred[0], "folded"
         return None, "ambiguous"
-    same_bare = [e for e in hits if _norm_kind(e.get("kind", "")) == bare]
+    same_bare = [
+        e for e in hits
+        if _norm_kind(e.get("kind", "")) == bare
+        or str(e.get("id") or "") in accepted_ids
+    ]
     if len(same_bare) == 1:
         return same_bare[0], "folded_bare"
     if len(same_bare) > 1:
+        preferred = [
+            e for e in same_bare
+            if str(e.get("id") or "") in accepted_ids
+        ]
+        if len(preferred) == 1:
+            return preferred[0], "folded_bare"
         return None, "ambiguous"
     return None, "none"
 
@@ -9680,7 +9973,8 @@ def _find_by_goal_value(entities: list[dict], name: str, kind_folded: str):
     return None
 
 
-def _verdict_facts(facts, node_id, mention_name: str = "") -> dict:
+def _verdict_facts(facts, node_id, mention_name: str = "",
+                   mention_kind: str = "") -> dict:
     """The graph facts the verdict reads about ONE candidate id (#12296).
 
     Tolerant on purpose: a caller with no fact map (a test, a replayed `search`
@@ -9740,6 +10034,17 @@ def _verdict_facts(facts, node_id, mention_name: str = "") -> dict:
     out["mention_is_own_name"] = bool(
         mention_folded and entry.get("name")
         and mention_folded == normalize_entity_name(entry["name"]))
+    # A reviewer's Merge decision on a same-spelling kind conflict cannot be an
+    # alias (the canonical spelling is not an alias of itself), so it is stored
+    # on the candidate as `<folded name>|<folded kind>` keys. It is a reviewer's
+    # record, so `hard_vetoes` stands the spelling vetoes down on it exactly as
+    # it does for `mention_is_alias`.
+    accepted = entry.get("accepted_mention_kinds")
+    out["mention_kind_accepted"] = bool(
+        mention_folded and mention_kind
+        and isinstance(accepted, (list, tuple, set))
+        and _entity_verdict.accepted_kind_key(mention_name, mention_kind) in {
+            str(a) for a in accepted if a is not None})
     return out
 
 
@@ -9951,8 +10256,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
     """D3: two-phase entity resolution — returns
     {"map": {name: {"id", "name"}}, "records": [{"name", "resolves_to",
     "mode", "band"}], "new": [name], "held": [{"name", "kind", "reason",
-    "vetoes"}],
-    "warnings": [...]}.
+    "vetoes"}], "resolved_kinds": {name: kind},
+    "kind_resolved_kinds": {(name, kind): kind}, "warnings": [...]}.
 
     Phase 1 (deterministic): ``_find_existing_entity`` for every ref — no model
     call. Its ladder is exact-kind NAME → bare-kind NAME → exact-kind ALIAS →
@@ -10045,6 +10350,10 @@ def resolve_entities(entity_refs: list[dict], search: dict,
     warnings: list[str] = []
     resolved: dict[str, dict] = {}
     resolved_by_kind: dict[tuple[str, str], dict] = {}
+    #: #17488: candidate kinds travel BESIDE the pinned map shape so S5/commit
+    #: resolve with the candidate's kind (not the conflicting mention kind).
+    resolved_kinds: dict[str, str] = {}
+    kind_resolved_kinds: dict[tuple[str, str], str] = {}
     records: list[dict] = []
     unmatched: list[dict] = []
     _ref_kinds_per_norm: dict[str, set[str]] = {}
@@ -10058,11 +10367,13 @@ def resolve_entities(entity_refs: list[dict], search: dict,
     _homonym_norms: set[str] = {
         _n for _n, _ks in _ref_kinds_per_norm.items() if len(_ks) > 1
     }
-    #: Names the VERDICT refused (#12296): ``{name: (kind, [veto codes])}``. They
-    #: are HELD (``HOLD_VETOED``) — never resolved, and never `new`, because a
+    #: Names the VERDICT refused (#12296): ``{name: (kind, [veto codes], candidate)}``.
+    #: They are HELD (``HOLD_VETOED``) — never resolved, and never `new`, because a
     #: contradiction between two spellings says nothing about absence (§4.4 I1).
-    vetoed: dict[str, tuple[str, list[str]]] = {}
-    vetoed_by_kind: dict[tuple[str, str], tuple[str, list[str]]] = {}
+    #: The candidate descriptor (#17488) is the pair the human disambiguation
+    #: queue shows and resolves.
+    vetoed: dict[str, tuple[str, list[str], dict]] = {}
+    vetoed_by_kind: dict[tuple[str, str], tuple[str, list[str], dict]] = {}
     for ref in entity_refs:
         name = str(ref.get("name") or "").strip()
         kind = str(ref.get("kind") or "").strip()
@@ -10073,7 +10384,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
         supersedes_ref = str(ref.get("supersedes") or "").strip()
         has_supersedes = bool(supersedes_ref and supersedes_ref not in ("null", "None", ""))
         ex, mode = _find_existing_entity(
-            existing, name, kind, allow_goal_value=not has_supersedes)
+            existing, name, kind, allow_goal_value=not has_supersedes,
+            facts=facts)
         if ex is not None:
             # #12296: phase 1 binds on an exactly-equal folded name+kind OR on an
             # alias the merge recorded (`mode == "alias"`). On the ALIAS path the
@@ -10104,11 +10416,12 @@ def resolve_entities(entity_refs: list[dict], search: dict,
             # D-1's second door, because a `search` dict built by another caller (a
             # test, `_index_search`, a replayed run) carries whatever that caller
             # fetched.
-            cfacts = _verdict_facts(facts, ex.get("id"), name)
+            cfacts = _verdict_facts(facts, ex.get("id"), name, kind)
             refusal = _entity_verdict.hard_vetoes(
                 {"name": name, "kind": kind},
                 {"name": ex.get("name") or "", "kind": ex.get("kind") or ""},
                 {"retired": cfacts.get("retired"),
+                 "mention_kind_accepted": cfacts.get("mention_kind_accepted"),
                  # `mention_is_alias` means a spelling a MERGE recorded — and a
                  # row's own name is never one, whoever produced the `mode`
                  # (round-5 review: the fold used to alias every row with its own
@@ -10123,10 +10436,15 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                      normalize_entity_name(name)
                      == normalize_entity_name(str(ex.get("name") or "")))})
             if refusal:
+                _cand_desc = {
+                    "id": str(ex.get("id") or ""),
+                    "name": str(ex.get("name") or name),
+                    "kind": str(ex.get("kind") or ""),
+                }
                 if _name_norm in _homonym_norms:
-                    vetoed_by_kind[(name, _kind_key)] = (kind, refusal)
+                    vetoed_by_kind[(name, _kind_key)] = (kind, refusal, _cand_desc)
                 else:
-                    vetoed[name] = (kind, refusal)
+                    vetoed[name] = (kind, refusal, _cand_desc)
                 # The sentence names what actually fired: the veto codes carry the
                 # rule, and a message that hard-codes "RETIRED carrier" asserts a
                 # retirement on a row that is not retired (measured: an
@@ -10139,8 +10457,10 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                           "name": str(ex.get("name") or name)}
             if _name_norm in _homonym_norms:
                 resolved_by_kind[(name, _kind_key)] = _res_entry
+                kind_resolved_kinds[(name, _kind_key)] = str(ex.get("kind") or "")
             else:
                 resolved[name] = _res_entry
+                resolved_kinds[name] = str(ex.get("kind") or "")
             records.append({"name": name,
                             "resolves_to": _res_entry["id"],
                             "mode": mode,
@@ -10211,6 +10531,11 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     warnings.append(f"resolution {cand!r} → {target!r} does "
                                     "not match an existing entity — dropped")
                     continue
+                _hit_cand = {
+                    "id": str(hit.get("id") or ""),
+                    "name": str(hit.get("name") or ""),
+                    "kind": str(hit.get("kind") or ""),
+                }
                 # ⛔ #12296: the model PROPOSES; the band decides. Every proposal
                 # passes the hard vetoes and the closure re-verification, and a
                 # refusal is a HOLD — the one disposition that neither merges nor
@@ -10227,7 +10552,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                                 {"name": _u["name"], "kind": _u["kind"]},
                                 {"name": hit.get("name") or "",
                                  "kind": hit.get("kind") or ""},
-                                _verdict_facts(facts, hit.get("id"), _u["name"]),
+                                _verdict_facts(facts, hit.get("id"), _u["name"],
+                                               _u["kind"]),
                             ),
                         )
                         for _u in _cand_us
@@ -10242,6 +10568,7 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                         _entry = {"id": str(hit.get("id") or ""),
                                   "name": str(hit.get("name") or _mu["name"])}
                         resolved_by_kind[(_mu["name"], _mk)] = _entry
+                        kind_resolved_kinds[(_mu["name"], _mk)] = str(hit.get("kind") or "")
                         records.append({"name": _mu["name"],
                                         "resolves_to": _entry["id"],
                                         "mode": "llm",
@@ -10256,7 +10583,8 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     else:
                         for _u, _v in _verdicts:
                             _uk = _full_kind(_u["kind"])
-                            vetoed_by_kind[(_u["name"], _uk)] = (_u["kind"], _v["vetoes"])
+                            vetoed_by_kind[(_u["name"], _uk)] = (
+                                _u["kind"], _v["vetoes"], _hit_cand)
                         _v_codes = _verdicts[0][1]["vetoes"] if _verdicts else []
                         warnings.append(
                             f"resolution {cand!r} → {target!r} VETOED "
@@ -10267,9 +10595,11 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     {"name": cand, "kind": _kinds.get(cand, "")},
                     {"name": hit.get("name") or "",
                      "kind": hit.get("kind") or ""},
-                    _verdict_facts(facts, hit.get("id"), cand))
+                    _verdict_facts(facts, hit.get("id"), cand,
+                                   _kinds.get(cand, "")))
                 if verdict["band"] != _entity_verdict.BAND_MERGE:
-                    vetoed[cand] = (_kinds.get(cand, ""), verdict["vetoes"])
+                    vetoed[cand] = (
+                        _kinds.get(cand, ""), verdict["vetoes"], _hit_cand)
                     warnings.append(
                         f"resolution {cand!r} → {target!r} VETOED "
                         f"({', '.join(verdict['vetoes'])}): HELD for review, "
@@ -10277,6 +10607,7 @@ def resolve_entities(entity_refs: list[dict], search: dict,
                     continue
                 resolved[cand] = {"id": str(hit.get("id") or ""),
                                   "name": str(hit.get("name") or cand)}
+                resolved_kinds[cand] = str(hit.get("kind") or "")
                 records.append({"name": cand,
                                 "resolves_to": resolved[cand]["id"],
                                 "mode": "llm",
@@ -10317,6 +10648,7 @@ def resolve_entities(entity_refs: list[dict], search: dict,
         _uv = _vetoed_kind_norms.get((_nn, _uk)) or (
             vetoed.get(name) if _nn not in _homonym_norms else None
         )
+        _held_candidates: list[dict] = []
         if _uv is not None:
             # ⛔ #12296: a VETO is a refusal to merge, so the candidate belongs to
             # neither `resolved` nor `new` — it is HELD. Checked BEFORE the
@@ -10324,7 +10656,10 @@ def resolve_entities(entity_refs: list[dict], search: dict,
             # different facts, and reporting the refusal as "undecided" would make
             # the band invisible in exactly the runs it exists for.
             reason = HOLD_VETOED
+            if len(_uv) > 2 and isinstance(_uv[2], dict) and _uv[2].get("id"):
+                _held_candidates = [dict(_uv[2])]
         elif u["mode"] == "ambiguous":
+            _held_candidates = _ambiguous_mention_candidates(existing, name)
             # A mechanical collision the resolver did not pick between: §4.4's S3
             # row is FAIL-CLOSED on `new`, so nothing but a positive choice
             # attaches a name matching SEVERAL existing entities.
@@ -10343,34 +10678,43 @@ def resolve_entities(entity_refs: list[dict], search: dict,
             _new_kinds.setdefault(name, []).append(u["kind"])
             continue
         held.append({"name": name, "kind": u["kind"], "reason": reason,
-                     "vetoes": _uv[1] if _uv is not None else []})
+                     "vetoes": _uv[1] if _uv is not None else [],
+                     "candidates": _held_candidates})
         warnings.append(
             f"entity '{name[:60]}' — identity UNRESOLVED ({reason}): HELD, not "
             "created (§4.4 I1, #11653)")
     # A phase-1 refusal never enters `unmatched` (the model must not be asked to
     # re-decide a target the verdict already refused), so it is appended here.
-    for name, (kind, codes) in vetoed.items():
+    for name, (kind, codes, _cand) in vetoed.items():
         if name in resolved or any(h["name"] == name for h in held):
             continue
         held.append({"name": name, "kind": kind, "reason": HOLD_VETOED,
-                     "vetoes": codes})
-    for (name, _uk), (kind, codes) in vetoed_by_kind.items():
+                     "vetoes": codes,
+                     "candidates": [_cand] if isinstance(_cand, dict) else []})
+    for (name, _uk), (kind, codes, _cand) in vetoed_by_kind.items():
         if (_norm(name), _uk) in _resolved_kind_norms or any(
             _norm(h["name"]) == _norm(name) and _full_kind(h["kind"]) == _uk
             for h in held
         ):
             continue
         held.append({"name": name, "kind": kind, "reason": HOLD_VETOED,
-                     "vetoes": codes})
+                     "vetoes": codes,
+                     "candidates": [_cand] if isinstance(_cand, dict) else []})
     # F4/F2: identity is `_norm` (F3). A raw-name subtraction licensed an alias of a
     # held identity; dropped from `new` alone it is in neither population → HOLD.
     _alias = {_norm(h["name"]): h["reason"] for h in held}
     for n in new:
         if _norm(n) in _alias:
             _n_kind = (_new_kinds.get(n) or [""]).pop(0) if _new_kinds.get(n) else _kinds.get(n, "")
+            _veto_entry = vetoed.get(n)
             held.append({"name": n, "kind": _n_kind, "reason": _alias[_norm(n)],
-                         "vetoes": vetoed.get(n, (None, []))[1]})
+                         "vetoes": _veto_entry[1] if _veto_entry else [],
+                         "candidates": ([_veto_entry[2]]
+                                        if _veto_entry and len(_veto_entry) > 2
+                                        and isinstance(_veto_entry[2], dict) else [])})
     return {"map": resolved, "kind_map": resolved_by_kind, "records": records,
+            "resolved_kinds": resolved_kinds,
+            "kind_resolved_kinds": kind_resolved_kinds,
             "held": held, "new": [n for n in new if _norm(n) not in _alias],
             "warnings": warnings}
 
@@ -10438,12 +10782,18 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
     graph = getattr(get_proj(), "g", None)
     if graph is None:
         return {}
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _vis = resolve_visible_ids()
+    except Exception:
+        _vis = frozenset()
     out: dict[str, dict] = {}
     for label in ("Object", "Subject"):
         rows = graph.query(
             f"MATCH (n:{label}) WHERE n.id IN $ids RETURN n.id, "
             "n.resolved_from, n.dedup_reviewed, n.dedup_target_id, "
-            "n.dedup_rejected_targets, n.aliases, n.name",
+            "n.dedup_rejected_targets, n.aliases, n.aliasSources, n.name, "
+            "n.acceptedMentionKinds",
             params={"ids": ids}).result_set
         if not rows:
             continue
@@ -10451,14 +10801,9 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
         for row in rows:
             if not row or row[0] is None:
                 continue
-            reviewed = str(row[2] or "")
-            targets = [t for t in (row[4] or []) if t is not None] if isinstance(
-                row[4], (list, tuple)) else []
-            if row[3] is not None:
-                targets.append(row[3])
-            # `aliases` is undeclared-but-writable, so a caller may have stored a
-            # bare string (`update_entity(id, aliases="foo")` is reachable) — the
-            # same trap `apply_entity_merge` guards when it reads them back.
+            rid = str(row[0])
+            if _vis is not None and not is_id_visible(rid, _vis):
+                continue
             raw_aliases = row[5]
             if isinstance(raw_aliases, str):
                 alias_list = [raw_aliases]
@@ -10466,20 +10811,80 @@ def _entity_verdict_facts(sdk, entities: list[dict]) -> dict:
                 alias_list = [str(a) for a in raw_aliases if a is not None]
             else:
                 alias_list = []
-            out[str(row[0])] = {
-                "retired": bool(row[1]),
+            if _vis is not None:
+                try:
+                    from .entity_visibility import filter_scoped_entity_payload
+                    _f = filter_scoped_entity_payload(
+                        {
+                            "id": rid,
+                            "resolved_from": row[1],
+                            "dedup_reviewed": str(row[2] or ""),
+                            "dedup_target_id": row[3],
+                            "dedup_rejected_targets": row[4],
+                            "aliases": alias_list,
+                            "aliasSources": row[6],
+                            "name": row[7],
+                        },
+                        visible_ids=_vis, entity=True,
+                    )
+                except Exception:
+                    continue
+                reviewed = str(_f.get("dedup_reviewed") or "")
+                targets = [
+                    t for t in (_f.get("dedup_rejected_targets") or [])
+                    if t is not None
+                ] if isinstance(_f.get("dedup_rejected_targets"), (list, tuple)) else []
+                if _f.get("dedup_target_id") is not None:
+                    targets.append(_f.get("dedup_target_id"))
+                alias_list = [
+                    str(a) for a in (_f.get("aliases") or [])
+                    if a is not None
+                ] if isinstance(_f.get("aliases"), (list, tuple)) else []
+                retired = bool(_f.get("resolved_from"))
+                display_name = "" if _f.get("name") is None else str(_f.get("name"))
+            else:
+                reviewed = str(row[2] or "")
+                targets = [
+                    t for t in (row[4] or []) if t is not None
+                ] if isinstance(row[4], (list, tuple)) else []
+                if row[3] is not None:
+                    targets.append(row[3])
+                retired = bool(row[1])
+                display_name = "" if row[7] is None else str(row[7])
+            raw_accepted = row[8] if len(row) > 8 else None
+            if isinstance(raw_accepted, str):
+                try:
+                    _parsed_accepted = json.loads(raw_accepted)
+                    accepted_list = ([str(a) for a in _parsed_accepted
+                                      if a is not None]
+                                     if isinstance(_parsed_accepted, list)
+                                     else [raw_accepted])
+                except Exception:
+                    accepted_list = [raw_accepted]
+            elif isinstance(raw_accepted, (list, tuple, set)):
+                accepted_list = [str(a) for a in raw_accepted if a is not None]
+            else:
+                accepted_list = []
+            out[rid] = {
+                "retired": retired,
                 "dependents": 0,
                 "suppressed": reviewed == "reject" and not targets,
-                "name": "" if row[6] is None else str(row[6]),
+                "name": display_name,
                 "aliases": alias_list,
+                "accepted_mention_kinds": accepted_list,
             }
         dep_rows = graph.query(
             f"MATCH (d:{label}) WHERE d.resolved_from IN $ids "
-            "RETURN d.resolved_from",
+            "RETURN d.resolved_from, d.id",
             params={"ids": present}).result_set
         for dep in dep_rows:
             if not dep or dep[0] is None:
                 continue
+            if _vis is not None:
+                dep_id = dep[1] if len(dep) > 1 else None
+                if not (isinstance(dep_id, str)
+                        and is_id_visible(dep_id, _vis)):
+                    continue
             key = str(dep[0])
             if key in out:
                 out[key]["dependents"] += 1
@@ -10565,6 +10970,8 @@ def _apply_entity_resolution(
     *,
     kind_map: dict[tuple[str, str], dict] | None = None,
     held_keys: set[tuple[str, str]] | frozenset[tuple[str, str]] | None = None,
+    resolved_kinds: dict[str, str] | None = None,
+    kind_resolved_kinds: dict[tuple[str, str], str] | None = None,
 ) -> dict:
     """D3: rewrite the embed list's entity names + about_entities/slot refs
     to the canonical existing name (deep copy — the caller keeps the raw
@@ -10586,11 +10993,39 @@ def _apply_entity_resolution(
         k.strip(): v for k, v in name_map.items()
         if isinstance(k, str) and k.strip()
     }
+    # #17488: a resolved entity's OWN kind must travel with the rename — a
+    # same-spelling accepted-kind merge ("Acme" plan vs project) would otherwise
+    # leave the mention kind in the embed list and let S5/commit overwrite the
+    # candidate's stored kind.
+    name_kind_map = {
+        k: str(v) for k, v in (resolved_kinds or {}).items()
+        if isinstance(k, str) and v
+    }
+    if not name_kind_map:
+        name_kind_map = {
+            k: str(v.get("kind") or "") for k, v in (resolution_map or {}).items()
+            if isinstance(k, str) and isinstance(v, dict) and v.get("kind")
+        }
+    _stripped_kind_map = {
+        k.strip(): v for k, v in name_kind_map.items() if k.strip()
+    }
     kind_name_map = {
         (k.strip(), _full_kind(kd)): v.get("name", k)
         for (k, kd), v in (kind_map or {}).items()
         if isinstance(k, str) and k.strip()
     }
+    kind_target_map = {
+        (k.strip(), _full_kind(kd)): str(v)
+        for (k, kd), v in (kind_resolved_kinds or {}).items()
+        if isinstance(k, str) and k.strip() and v
+    }
+    if not kind_target_map:
+        kind_target_map = {
+            (k.strip(), _full_kind(kd)): str(v.get("kind") or "")
+            for (k, kd), v in (kind_map or {}).items()
+            if isinstance(k, str) and k.strip()
+            and isinstance(v, dict) and v.get("kind")
+        }
     _kind_norm_map = {
         (_norm(k), _full_kind(kd)): v.get("name", k)
         for (k, kd), v in (kind_map or {}).items()
@@ -10649,13 +11084,21 @@ def _apply_entity_resolution(
         _en = e.get("name")
         if not isinstance(_en, str):
             continue
+        _mine_kind = e.get("kind")
         _nm = _lookup_name_rename(_en)
         if _nm is not None:
             e["name"] = _nm
+            _resolved_kind = name_kind_map.get(_en) or _stripped_kind_map.get(_en.strip())
+            if _resolved_kind:
+                e["kind"] = _resolved_kind
         elif kind_name_map:
-            _km = _lookup_kind_rename(_en, e.get("kind"))
+            _km = _lookup_kind_rename(_en, _mine_kind)
             if _km is not None:
                 e["name"] = _km
+                _rk = kind_target_map.get(
+                    (_en.strip(), _full_kind(_mine_kind)))
+                if _rk:
+                    e["kind"] = _rk
     _surviving_stripped = {
         str(e.get("name") or "").strip()
         for e in out.get("entities") or []
@@ -10683,10 +11126,17 @@ def _apply_entity_resolution(
                         _nm = _lookup_name_rename(_sn)
                         if _nm is not None:
                             s["name"] = _nm
+                            _sk = name_kind_map.get(_sn) or _stripped_kind_map.get(_sn.strip())
+                            if _sk:
+                                s["kind"] = _sk
                         elif kind_name_map:
                             _km = _lookup_kind_rename(_sn, s.get("kind"))
                             if _km is not None:
                                 s["name"] = _km
+                                _sk = kind_target_map.get(
+                                    (_sn.strip(), _full_kind(s.get("kind"))))
+                                if _sk:
+                                    s["kind"] = _sk
                             _sn_s = str(s["name"]).strip()
                             if _sn_s and _sn_s not in _item_slot_names:
                                 _item_slot_names.append(_sn_s)
@@ -17785,9 +18235,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     and only its `new` list reaches the payload. An entity held here is NOT
     persisted in the ``hold_store`` — that store's drain mints POINTS, so
     persisting an entity into it would re-mint a claim instead of carrying a
-    node; the entity half's drainable home belongs with #10998's create gate.
-    The run reports the hold, its reason and the census class, which is I2's
-    *"records the loss"* arm.
+    node. `#17488` gives the entity hold its own durable home: the orchestrator
+    (``extract_session_v2``) persists every held entity as a Clarify
+    ``entity_hold`` item with its candidate pair, veto reason and source
+    quote/span, resolved from the Dashboard/REST as Merge, Keep Separate or
+    Snooze. The run reports the hold, its reason and the census class, which
+    is I2's *"records the loss"* arm.
 
     Returns {"payload", "chain_notes", "link_before_create", "warnings",
              "minted_kinds", "stats", "held", "held_drained", "hold"}.
@@ -17861,6 +18314,10 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     _lookup = _failure_policy.lookup_state(search)
     held: list[dict] = []
     held_drained: list[dict] = []
+    from .ep_visibility import resolve_visible_ids as _resolve_embed_visible
+
+    _hold_visible_ids = _resolve_embed_visible()
+    _hold_scope_ids = _hold_scope_ids_for(embed_list, session_id, edus)
 
     # ── entities (dependency order 1) ─────────────────────────────────────
     payload_entities: list[dict] = []
@@ -17938,8 +18395,10 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "ref": name,
                 "where": f"entity '{name}'",
                 "session_ref": session_id,
+                "mention_kind": raw_kind or kind,
                 "reason": _entity_holds[_norm(name)],
                 "persisted": False,
+                "scope_ids": list(_hold_scope_ids),
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
             })
             continue
@@ -17964,8 +18423,10 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "ref": name,
                 "where": f"entity '{name}'",
                 "session_ref": session_id,
+                "mention_kind": _matched_hold_kind,
                 "reason": _kh_reason,
                 "persisted": False,
+                "scope_ids": list(_hold_scope_ids),
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
             })
             continue
@@ -18023,8 +18484,10 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "ref": name,
                 "where": f"entity '{name}'",
                 "session_ref": session_id,
+                "mention_kind": _canon_hold_kind or raw_kind or kind,
                 "reason": _canon_hold_reason,
                 "persisted": False,
+                "scope_ids": list(_hold_scope_ids),
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
             })
             continue
@@ -19407,7 +19870,9 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # reported on every run (`held`) whether or not it could be persisted.
         if _lookup != _failure_policy.LOOKUP_RESOLVED:
             rec = _hold_endpoint(hold_store, held, content=content, where=where,
-                                 session_ref=session_id, operator=operator, ref=ref)
+                                 session_ref=session_id, operator=operator, ref=ref,
+                                 scope_ids=_hold_scope_ids,
+                                 visible_ids=_hold_visible_ids)
             # ⛔ The store already RESOLVED this identity on an earlier run: the
             # ref is not ambiguous any more, it is KNOWN — wiring it to the id the
             # store recorded is the idempotent-consumer "return the recorded
@@ -19723,7 +20188,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # prevent, one state further along). This is the idle reclaim scan SQS and
         # Redis Streams converged on, bounded well above a live drain's own runtime.
         try:
-            _reclaimed = hold_store.reclaim_stale()
+            _reclaimed = hold_store.reclaim_stale(visible_ids=_hold_visible_ids)
         except Exception as exc:  # a reclaim sweep must not sink the whole run
             _reclaimed = []
             warnings.append(
@@ -19738,7 +20203,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                     "CLAIMED by a drain that never finished were returned to "
                     "pending and are drained by this run")
         try:
-            _drainable = hold_store.pending()
+            _drainable = (
+                hold_store.pending(visible_ids=_hold_visible_ids)
+                if _hold_visible_ids is not None
+                else hold_store.pending()
+            )
         except Exception as exc:  # a store read must not sink the whole run
             _drainable = []
             warnings.append(
@@ -20300,6 +20769,16 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             f"emit (a NOOP/duplicate/MERGE folded it away): "
             + ", ".join(sorted({str(m.get("surface")) for m in unresolved})[:8]))
 
+    if held and _hold_visible_ids is not None:
+        from .entity_visibility import filter_hold_record
+
+        try:
+            held = [
+                r for r in held
+                if filter_hold_record(r, visible_ids=_hold_visible_ids)
+            ]
+        except Exception:
+            held = []
     if held:
         _held_ids = {r.get("key") or (r["content"], r["where"]) for r in held}
         # #11653: HOW MANY, AND WHY, per reason. `held` now carries two classes —
@@ -20345,8 +20824,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if _entity_held:
             _carried += (
                 f"; {len(_entity_held)} ENTITY hold(s) are NOT carried forward "
-                "— an entity's drainable home belongs with #10998's create gate "
-                "(this store's drain mints points)")
+                "by this store — an entity's durable home is the Clarify "
+                "entity_hold queue (#17488; this store's drain mints points)")
         warnings.append(
             f"S3 HOLD (#10997): {len(_held_ids)} candidate(s) held — identity "
             f"UNRESOLVED ({_why_text}); run lookup was {_lookup} — not minted "
@@ -20389,8 +20868,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         "held": held,                  # #10997: HELD — never minted (I1), never dropped (I2)
         "held_drained": held_drained,  # DRAIN ATTEMPTS this run, each with its own "committed" flag (not a committed count)
         "hold": {"store_supplied": hold_store is not None,
-                 "store": (hold_store.summary()
-                           if hold_store is not None else None)},
+                 "store": (
+                     hold_store.summary(visible_ids=_hold_visible_ids)
+                     if _hold_visible_ids is not None
+                     else hold_store.summary()
+                 ) if hold_store is not None else None},
         "stats": {
             "entities": len(payload_entities), "events": len(payload_events),
             "points": len(payload_points), "operators": len(payload_operators),
@@ -24908,6 +25390,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         res.get("map") or {},
                         kind_map=res.get("kind_map"),
                         held_keys=(set(_res_held_keys) or None),
+                        resolved_kinds=res.get("resolved_kinds"),
+                        kind_resolved_kinds=res.get("kind_resolved_kinds"),
                     )
                     # ── #15708: RE-KEY the alias candidates through D3 ──
                     # Stage 1 renamed mention→canonical BEFORE D3 ran, so the keys
@@ -25483,6 +25967,70 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     result["stats"]["recovery"] = recovery_stats  # #1746 (D7): ladder events
     if result.get("payload"):
         result["payload"]["telemetry"]["retry_count"] = llm_stats["retries"]
+    # #17488: persist every held entity mention durably (0% silent drops). The
+    # durable home is the human Clarify queue (``:ConsolidationClarify``), where
+    # the reviewer resolves Merge / Keep Separate / Snooze.
+    if resolution_held and sdk is not None:
+        try:
+            from .entity_hold import hold_identity, locate_mention, persist_entity_holds
+
+            _src_turns = (
+                [str(t.get("content") or "")
+                 for t in (conversation or ()) if isinstance(t, dict)]
+                if isinstance(conversation, (list, tuple)) else None
+            )
+            for _h in resolution_held:
+                if isinstance(_h, dict) and _h.get("quote") is None:
+                    _q, _sp = locate_mention(
+                        str(_h.get("name") or ""), _src_turns, story_arc)
+                    if _q is not None:
+                        _h["quote"] = _q
+                        _h["span"] = _sp
+            _hp = persist_entity_holds(
+                sdk, resolution_held, session_id=session_id,
+                story_arc=story_arc, source_turns=_src_turns)
+            result["held_persistence"] = _hp
+            result.setdefault("stats", {})["held_persisted"] = int(
+                _hp.get("count") or 0)
+            # S5 gates creation by spelling and kind. One such gate can
+            # represent several candidate sets, each with its own outcome.
+            _persisted_ids = {
+                it["id"] for it in _hp["items"] if "error" not in it
+            }
+            _identities: dict[tuple[str, str], dict[str, list[str]]] = {}
+            # `entities_unresolved` / fold-withheld holds carry kind "" (S3
+            # never resolved one) while the reported record carries the entity's
+            # gate kind — key those by name so they still match their item.
+            _kindless_identities: dict[str, dict[str, list[str]]] = {}
+            for _h in resolution_held:
+                _item_id, _candidate_ids = hold_identity(_h)
+                _h_kind = str(_h.get("kind") or "").strip()
+                if _h_kind:
+                    _key = (_norm(_h["name"]), _full_kind(_h_kind))
+                    _identities.setdefault(_key, {})[_item_id] = _candidate_ids
+                else:
+                    _kindless_identities.setdefault(
+                        _norm(_h["name"]), {})[_item_id] = _candidate_ids
+            _reported = []
+            for _rec in result.get("held") or []:
+                if _rec.get("kind") != _HELD_ENTITY_KIND:
+                    _reported.append(_rec)
+                    continue
+                _key = (_norm(_rec["content"]), _full_kind(_rec["mention_kind"]))
+                _matches = _identities.get(_key) or _kindless_identities.get(
+                    _norm(_rec["content"]), {})
+                if not _matches:
+                    _reported.append(_rec)
+                for _item_id, _candidate_ids in _matches.items():
+                    _record = {**_rec, "candidate_ids": _candidate_ids}
+                    if _item_id in _persisted_ids:
+                        _record.update(persisted=True, hold_item_id=_item_id)
+                    _reported.append(_record)
+            result["held"] = _reported
+        except Exception as _hpe:
+            result.setdefault("warnings", []).append(
+                f"entity hold persistence failed: {type(_hpe).__name__}: {_hpe}")
+            result.setdefault("stats", {})["held_persisted"] = 0
     return result
 
 
