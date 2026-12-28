@@ -1392,7 +1392,16 @@ class ConnectorSyncWorker:
         if not events:
             return EventAdmissionReport()
         sdk = self._sdk_for(connector)
+        org_id = str(connector.get("org_id") or job.org_id)
+        connector_id = str(connector.get("id") or job.connector_id)
         logical_key = _canonical_logical_source_key(connector)
+        admission_scope = {
+            "orgId": org_id,
+            "graphId": connector.get("graph_id"),
+            "connectorId": connector_id,
+            "logicalSourceKey": logical_key,
+            "admissionScope": connector.get("admission_scope") or "org:default",
+        }
 
         def _gate(event: ConnectorEvent) -> bool:
             coordinate = (event.world_coordinate or event.subject
@@ -1404,29 +1413,83 @@ class ConnectorSyncWorker:
                 coordinate=coordinate, logical_key=logical_key,
             )
 
-        report = admit_connector_events(sdk, events, coordinate_gate=_gate)
+        kept: list[ConnectorEvent] = []
+        pre_withheld_ids: list[str] = []
+        for event in events:
+            if _gate(event):
+                kept.append(event)
+            else:
+                pre_withheld_ids.append(event.event_id or event.subject)
+        if not kept:
+            return EventAdmissionReport(
+                withheld=len(pre_withheld_ids),
+                withheld_event_ids=tuple(pre_withheld_ids),
+            )
+
+        report = admit_connector_events(
+            sdk, kept, coordinate_gate=_gate,
+            admission_scope=admission_scope,
+        )
         # Post-write compensation for a tombstone landing mid-write: delete
-        # ONLY nodes created in this admission, never pre-existing knowledge.
-        post_blocked = [event for event in events if not _gate(event)]
-        if post_blocked:
-            deleter = getattr(sdk, "delete_knowledge", None)
-            if callable(deleter):
-                for record_id in report.created_record_ids:
-                    try:
-                        deleter(record_id)
-                    except Exception as exc:
-                        _logger.warning(
-                            "connector_sync event erasure cleanup failed "
-                            "job=%s type=%s", job.job_id, type(exc).__name__)
+        # ONLY nodes created for the blocked event(s), never peers or
+        # pre-existing knowledge; fail closed when compensation is impossible.
+        blocked_now = [event for event in kept if not _gate(event)]
+        reported_withheld = set(report.withheld_event_ids)
+        post_ids = [
+            (event.event_id or event.subject)
+            for event in blocked_now
+            if (event.event_id or event.subject) not in reported_withheld
+        ]
+        withheld_total = len(pre_withheld_ids) + report.withheld + len(post_ids)
+        if not post_ids:
             return EventAdmissionReport(
                 submitted=report.submitted,
-                created=max(0, report.created - len(post_blocked)),
+                created=report.created,
                 deduped=report.deduped,
-                withheld=max(report.withheld, len(post_blocked)),
-                records_created=0,
+                withheld=withheld_total,
+                records_created=report.records_created,
                 records_deduped=report.records_deduped,
+                created_record_ids=report.created_record_ids,
+                created_event_ids=report.created_event_ids,
+                withheld_event_ids=tuple(pre_withheld_ids)
+                + report.withheld_event_ids,
+                created_record_ids_by_event=report.created_record_ids_by_event,
             )
-        return report
+        created_by_event = dict(report.created_record_ids_by_event)
+        ids_to_delete: list[str] = []
+        for key in post_ids:
+            ids_to_delete.extend(created_by_event.get(key, ()))
+        if ids_to_delete:
+            deleter = getattr(sdk, "delete_knowledge", None)
+            if not callable(deleter):
+                raise SyncPermanentError(
+                    "admission_door_cannot_compensate_erasure")
+            for record_id in ids_to_delete:
+                try:
+                    deleter(record_id)
+                except Exception as exc:
+                    raise SyncRetryableError(
+                        f"erasure_cleanup_delete_failed: "
+                        f"{type(exc).__name__}") from exc
+        created_event_ids = set(report.created_event_ids) - set(post_ids)
+        remaining_ids = tuple(
+            rid for rid in report.created_record_ids
+            if rid not in set(ids_to_delete)
+        )
+        return EventAdmissionReport(
+            submitted=report.submitted,
+            created=len(created_event_ids),
+            deduped=report.deduped,
+            withheld=withheld_total,
+            records_created=max(0, report.records_created - len(ids_to_delete)),
+            records_deduped=report.records_deduped,
+            created_record_ids=remaining_ids,
+            created_event_ids=tuple(created_event_ids),
+            withheld_event_ids=(tuple(pre_withheld_ids)
+                                + report.withheld_event_ids
+                                + tuple(post_ids)),
+            created_record_ids_by_event=report.created_record_ids_by_event,
+        )
 
     def _default_admit_items(
         self,

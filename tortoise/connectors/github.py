@@ -618,9 +618,23 @@ class GitHubConnector:
         headers,
         body: bytes,
         secret: str | None = None,
+        connector: dict | None = None,
     ) -> bool:
         """Constant-time HMAC verification for the event-feed ingress."""
-        sec = secret if secret is not None else self.webhook_secret
+        sec = secret
+        if sec is None and connector is not None:
+            cfg = connector.get("config")
+            if isinstance(cfg, str):
+                try:
+                    cfg = json.loads(cfg)
+                except (ValueError, TypeError):
+                    cfg = {}
+            if isinstance(cfg, dict):
+                cfg_secret = cfg.get("webhook_secret")
+                if isinstance(cfg_secret, str) and cfg_secret:
+                    sec = cfg_secret
+        if sec is None:
+            sec = self.webhook_secret
         if not sec:
             return False
         header = _event_header(headers, "X-Hub-Signature-256")
@@ -736,7 +750,8 @@ class GitHubConnector:
     ) -> dict[int, str]:
         try:
             rows = self._gh_api_json(
-                f"repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=30",
+                f"repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100",
+                paginate=True,
                 credential=credential,
             )
         except Exception:
@@ -764,13 +779,23 @@ class GitHubConnector:
             return []
         data = self._gh_api_json(
             f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
+            paginate=True,
             credential=credential,
         )
         if isinstance(data, dict):
             runs = data.get("check_runs")
             return [r for r in (runs or []) if isinstance(r, dict)]
         if isinstance(data, list):
-            return [r for r in data if isinstance(r, dict)]
+            out: list[dict] = []
+            for entry in data:
+                if not isinstance(entry, dict):
+                    continue
+                runs = entry.get("check_runs")
+                if isinstance(runs, list):
+                    out.extend(r for r in runs if isinstance(r, dict))
+                elif "id" in entry:
+                    out.append(entry)
+            return out
         return []
 
     @staticmethod
@@ -830,6 +855,10 @@ class GitHubConnector:
         check_run_seen = dict(cur.get("check_run_seen") or {})
         watched_shas = [str(s) for s in (cur.get("check_run_shas") or []) if s]
 
+        def _touch(mapping: dict, key: str, value) -> None:
+            mapping.pop(key, None)
+            mapping[key] = value
+
         path = (
             f"repos/{repo}/issues?state=all&sort=updated&direction=asc"
             "&per_page=100"
@@ -849,7 +878,6 @@ class GitHubConnector:
         events: list[ConnectorEvent] = []
         max_updated = prev_updated
         max_number = prev_number
-        pr_numbers: list[int] = []
 
         for item in items:
             updated = str(item.get("updated_at") or item.get("updatedAt") or "")
@@ -866,7 +894,6 @@ class GitHubConnector:
                 continue
             is_pr = isinstance(item.get("pull_request"), dict)
             if is_pr:
-                pr_numbers.append(number)
                 norm = github_map._norm_pr(item)
                 state_key = f"pr:{number}"
                 current_state = "merged" if norm["merged"] else norm["state"]
@@ -888,7 +915,7 @@ class GitHubConnector:
                             world_coordinate=f"pr:{repo}#{number}",
                             signature=f"{current_state}|{updated}",
                         ))
-                states[state_key] = current_state
+                _touch(states, state_key, current_state)
             else:
                 norm = github_map._norm_issue(item)
                 state_key = f"issue:{number}"
@@ -912,21 +939,20 @@ class GitHubConnector:
                             world_coordinate=f"issue:{repo}#{number}",
                             signature=f"{current_state}|{updated}",
                         ))
-                states[state_key] = current_state
+                _touch(states, state_key, current_state)
             if (updated, number) > (max_updated, max_number):
                 max_updated, max_number = updated, number
 
         # ── check-run completions (cursor-recovered, webhook-independent) ──
-        if pr_numbers or watched_shas:
-            head_by_pr = self._fetch_pull_head_shas(repo, credential=token)
-            for number in pr_numbers:
-                sha = head_by_pr.get(number)
-                if sha and sha not in watched_shas:
-                    watched_shas.append(sha)
-            for number, sha in head_by_pr.items():
-                if number in pr_numbers and sha and sha not in watched_shas:
-                    watched_shas.append(sha)
-        watched_shas = watched_shas[-20:]
+        # Always reconcile the current PR head SHAs: a check-run completion
+        # does not bump the PR's updated_at, so a webhook nudge must still
+        # find the SHA from the PR listing. A failed listing keeps the prior
+        # cursor SHAs rather than silently dropping recovery.
+        head_by_pr = self._fetch_pull_head_shas(repo, credential=token)
+        if head_by_pr:
+            watched_shas = list(dict.fromkeys(head_by_pr.values()))
+        else:
+            watched_shas = list(dict.fromkeys(watched_shas))
         for sha in watched_shas:
             for check_run in self._fetch_check_runs(
                 repo, sha, credential=token,
@@ -937,9 +963,9 @@ class GitHubConnector:
                 cr_id = str(check_run.get("id") or "")
                 conclusion = str(ev.get("conclusion") or "")
                 seen_key = f"{cr_id}:{conclusion}"
-                if check_run_seen.get(seen_key) == conclusion:
+                if seen_key in check_run_seen:
                     continue
-                check_run_seen[seen_key] = conclusion
+                _touch(check_run_seen, seen_key, conclusion)
                 events.append(ConnectorEvent(
                     provider="github",
                     event_id=str(ev["eventId"]),
@@ -952,11 +978,12 @@ class GitHubConnector:
                     signature=f"{conclusion}|{check_run.get('completed_at') or ''}",
                 ))
 
-        # Bound the per-item state map to the most recent observations.
-        if len(states) > 500:
-            states = dict(list(states.items())[-500:])
-        if len(check_run_seen) > 500:
-            check_run_seen = dict(list(check_run_seen.items())[-500:])
+        # Bound the maps as LRU (updating an existing key moves it to the end);
+        # admission also repairs a missing state via the frozen creation event.
+        if len(states) > 2000:
+            states = dict(list(states.items())[-2000:])
+        if len(check_run_seen) > 2000:
+            check_run_seen = dict(list(check_run_seen.items())[-2000:])
 
         next_cursor = {
             "repo": repo,

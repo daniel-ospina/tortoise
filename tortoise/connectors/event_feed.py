@@ -161,6 +161,7 @@ class ConnectorEventAdapter(Protocol):
         headers: Mapping[str, str],
         body: bytes,
         secret: str | None = None,
+        connector: Mapping[str, Any] | None = None,
     ) -> bool: ...
 
     def parse_webhook(
@@ -184,6 +185,9 @@ class EventAdmissionReport:
     records_created: int = 0
     records_deduped: int = 0
     created_record_ids: tuple[str, ...] = ()
+    created_event_ids: tuple[str, ...] = ()
+    withheld_event_ids: tuple[str, ...] = ()
+    created_record_ids_by_event: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 # ── admission (the ONE journaled door) ──────────────────────────────────────
@@ -284,6 +288,26 @@ def _resolve_event_record(
     existing = _event_node(proj, eid)
     if existing is None:
         return rec, False
+    if eid.endswith("-created") and event_kind in (
+            "github.issue.open", "github.issue.closed"):
+        existing_kind = str(existing.get("eventKind") or "")
+        if existing_kind == event_kind:
+            # A creation record is frozen at first observation (#1792 P1-2).
+            return rec, True
+        # The cursor lost this issue's previous state (eviction/overflow), so
+        # the adapter emitted a creation record for a state that already
+        # differs from the frozen creation event. Convert it to the matching
+        # transition event instead of overwriting history.
+        base = eid[:-len("-created")]
+        suffix = ("-closed" if event_kind == "github.issue.closed"
+                  else "-reopened")
+        eid = base + suffix
+        rec["eventId"] = eid
+        if rec.get("id") != eid:
+            rec["id"] = eid
+        existing = _event_node(proj, eid)
+        if existing is None:
+            return rec, False
     if (event_kind not in _ISSUE_TRANSITION_KINDS
             or not eid.endswith(("-closed", "-reopened"))):
         return rec, True
@@ -311,6 +335,7 @@ def admit_connector_events(
     events: Sequence[ConnectorEvent],
     *,
     coordinate_gate: Callable[[ConnectorEvent], bool] | None = None,
+    admission_scope: Mapping[str, Any] | None = None,
 ) -> EventAdmissionReport:
     """Admit canonical connector events through the journaled SDK door.
 
@@ -318,6 +343,8 @@ def admit_connector_events(
     fold — the #7951 contract). Existing nodes are re-folded with
     ``journal=False`` so a replay of a previously journaled node updates
     deterministically without growing the journal or minting a second node.
+    ``admission_scope`` stamps the connector tenancy fields on every record so
+    the erasure sweep can find and delete event-feed-created nodes;
     ``coordinate_gate`` is the erasure control: a blocked event is withheld
     before any write.
     """
@@ -331,34 +358,60 @@ def admit_connector_events(
     submitted = created = deduped = withheld = 0
     records_created = records_deduped = 0
     created_ids: list[str] = []
+    created_event_ids: list[str] = []
+    withheld_event_ids: list[str] = []
+    created_by_event: list[tuple[str, tuple[str, ...]]] = []
 
     for event in events:
+        event_key = event.event_id or event.subject
         if coordinate_gate is not None and not coordinate_gate(event):
             withheld += 1
+            withheld_event_ids.append(event_key)
             continue
         submitted += 1
         event_was_created = False
         event_was_existing = False
+        event_created_ids: list[str] = []
+        coordinate = (event.world_coordinate or event.subject
+                      or event.event_id or "").strip()
         for raw_record in event.records:
             record, existed = _resolve_event_record(proj, raw_record, event)
+            record = dict(record)
+            if admission_scope:
+                for key, value in admission_scope.items():
+                    if value is not None:
+                        record.setdefault(key, value)
+            if coordinate:
+                record.setdefault("externalCoordinate", coordinate)
             label, identity = _record_identity(record)
             if label == "Event":
                 event_was_created = event_was_created or not existed
                 event_was_existing = event_was_existing or existed
-            apply_and_journal(proj, record, journal=not existed)
+            # A frozen creation record is never re-folded over an existing
+            # node (the #1792 P1-2 freeze); other existing nodes refresh with
+            # journal=False so replay never grows the journal.
+            if not (label == "Event" and existed
+                    and str(record.get("eventId") or "").endswith("-created")):
+                apply_and_journal(proj, record, journal=not existed)
             if existed:
                 records_deduped += 1
             else:
                 records_created += 1
                 if identity:
                     created_ids.append(identity)
+                    event_created_ids.append(identity)
+        created_by_event.append((event_key, tuple(event_created_ids)))
         if event_was_created:
             created += 1
-        elif event_was_existing or not event.records:
+            created_event_ids.append(event_key)
+        elif (event_was_existing
+              or any(r.get("type") == "EventRecorded"
+                     for r in event.records)):
             deduped += 1
+        elif event_created_ids:
+            created += 1
+            created_event_ids.append(event_key)
         else:
-            # No EventRecorded record: still accounted as submitted; the
-            # record counters carry the node-level detail.
             deduped += 1
 
     return EventAdmissionReport(
@@ -369,6 +422,9 @@ def admit_connector_events(
         records_created=records_created,
         records_deduped=records_deduped,
         created_record_ids=tuple(created_ids),
+        created_event_ids=tuple(created_event_ids),
+        withheld_event_ids=tuple(withheld_event_ids),
+        created_record_ids_by_event=tuple(created_by_event),
     )
 
 
@@ -437,9 +493,49 @@ class EventFeedIngress:
                 "reason": "event_adapter_lacks_webhook_support",
             }
         raw_body = body.encode("utf-8") if isinstance(body, str) else bytes(body)
+        if not raw_body:
+            return {
+                "status_code": 400,
+                "accepted": False,
+                "enqueued": False,
+                "duplicate": False,
+                "reason": "invalid_webhook_payload",
+            }
+        # The signed body is the ONLY payload authority: parse from the exact
+        # bytes that were verified, never from a caller-supplied dict.
+        try:
+            parsed_payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return {
+                "status_code": 400,
+                "accepted": False,
+                "enqueued": False,
+                "duplicate": False,
+                "reason": "invalid_webhook_payload",
+            }
+        if not isinstance(parsed_payload, Mapping):
+            return {
+                "status_code": 400,
+                "accepted": False,
+                "enqueued": False,
+                "duplicate": False,
+                "reason": "invalid_webhook_payload",
+            }
+        # Resolve the connector BEFORE verification so the adapter can use its
+        # per-connector secret/config (never only a process-wide secret).
+        if connector is None:
+            cp = getattr(self.worker, "cp", None)
+            if cp is not None:
+                try:
+                    from tortoise import supabase_control as sc
+                    connector = sc.connector_by_id(
+                        cp, org_id, connector_id)
+                except Exception:
+                    connector = None
         try:
             verified = bool(verify(
-                headers=headers, body=raw_body, secret=secret))
+                headers=headers, body=raw_body, secret=secret,
+                connector=connector))
         except Exception as exc:
             _logger.warning(
                 "connector webhook verification failed type=%s",
@@ -454,26 +550,9 @@ class EventFeedIngress:
                 "reason": "invalid_webhook_signature",
             }
         try:
-            if not isinstance(payload, Mapping):
-                return {
-                    "status_code": 400,
-                    "accepted": False,
-                    "enqueued": False,
-                    "duplicate": False,
-                    "reason": "invalid_webhook_payload",
-                }
-            if connector is None:
-                cp = getattr(self.worker, "cp", None)
-                if cp is not None:
-                    try:
-                        from tortoise import supabase_control as sc
-                        connector = sc.connector_by_id(
-                            cp, org_id, connector_id)
-                    except Exception:
-                        connector = None
             nudge = parse(
                 event_type=event_type,
-                payload=payload,
+                payload=parsed_payload,
                 headers=headers,
                 connector=connector,
             )
