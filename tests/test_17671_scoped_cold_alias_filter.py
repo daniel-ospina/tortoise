@@ -1,7 +1,11 @@
 """A cache miss can use the record. An unreadable cache cannot (#17671)."""
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -101,8 +105,11 @@ async def test_scoped_search_doors_only_score_visible_cold_points(monkeypatch, c
         assert hidden not in repr(reply)
 
 
-@pytest.mark.parametrize("error", [None, TimeoutError(), TypeError("invalid timeout value")])
-def test_point_eligibility_budget_and_failure(monkeypatch, cold_sdk, error):
+@pytest.mark.parametrize(("fail_at", "error"), [
+    (None, None), ("operators", TimeoutError()), ("properties", TimeoutError()),
+    ("properties", TypeError("invalid timeout value")),
+])
+def test_point_eligibility_budget_and_failure(monkeypatch, cold_sdk, fail_at, error):
     from tortoise.projection import _GuardedGraph
 
     monkeypatch.setattr(record_lexical, "_search_rows", lambda *a: [_point("cold", "Harbor")])
@@ -110,9 +117,10 @@ def test_point_eligibility_budget_and_failure(monkeypatch, cold_sdk, error):
     budgets = []
 
     def observe(self, cypher, *args, **kwargs):
-        if "properties(n)" in cypher and "n:Point" in cypher:
-            budgets.append(kwargs.get("timeout"))
-            if error is not None:
+        if "n:Point" in cypher and ("properties(n)" in cypher or "n.is_operator = true OR n.op_type" in cypher):
+            step = "properties" if "properties(n)" in cypher else "operators"
+            budgets.append((step, kwargs.get("timeout")))
+            if step == fail_at:
                 raise error
         return read(self, cypher, *args, **kwargs)
 
@@ -122,7 +130,10 @@ def test_point_eligibility_budget_and_failure(monkeypatch, cold_sdk, error):
         hits = cold_sdk._tortoise_fts_query(
             "harbor", leg_trace=trace, _truncation_out=trunc, _elevated_timeout_ms=817,
         )
-    assert budgets == [817], trace
+    expected = [("operators", 817)]
+    if fail_at != "operators":
+        expected.append(("properties", 817))
+    assert budgets == expected, trace
     if error is None:
         assert [hit["id"] for hit in hits] == ["cold"], trace
     else:
@@ -148,10 +159,9 @@ def test_scoped_alias_provenance_and_resident_precedence(label, broken_prefix, m
             "resident": {"name": "CRM17495"},  # stale, must not override the graph
             "visible": {"name": "Port", **_aliases("CRM17495", "public")},
             "hidden": {"name": "Port", **_aliases("CRM17495", "hidden-source")},
-            "legacy": {"name": "Port", "_aliasText": "CRM17495"},
         }
 
-    ids = ["resident", "visible", "hidden", "legacy", "absent", "invisible"]
+    ids = ["resident", "visible", "hidden", "invisible"]
     visible = frozenset({*ids[:-1], "public"})
     trace, trunc = [], {}
 
@@ -162,7 +172,7 @@ def test_scoped_alias_provenance_and_resident_precedence(label, broken_prefix, m
         )
 
     assert search() == ["visible"]
-    assert requested == [["visible", "hidden", "legacy", "absent"]]
+    assert requested == [["visible", "hidden"]]
     assert not trace and not trunc
 
     tokenize = sparse.or_query_terms
@@ -176,6 +186,75 @@ def test_scoped_alias_provenance_and_resident_precedence(label, broken_prefix, m
     assert search() == []
     assert trunc["incomplete"]
     assert len(trace) == 1 and trace[0]["leg"] == "entity_eligibility" and trace[0]["degraded"]
+
+
+def _alias_record(**changes):
+    return {"content": "Port", "name": "Port", **_aliases("Harbor", "public"), **changes}
+
+
+def test_empty_point_body_can_match_a_visible_alias(monkeypatch, cold_sdk):
+    rows = [_point("allowed", "", **_aliases("Harbor", "public"))]
+    monkeypatch.setattr(record_lexical, "_search_rows", lambda *a: rows)
+    trace, trunc = [], {}
+    with ep_visibility.ep_visibility_scope({"allowed", "public"}):
+        hits = cold_sdk._tortoise_fts_query("harbor", leg_trace=trace, _truncation_out=trunc)
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("allowed", "")]
+    assert not trunc["truncated"] and not any(e["leg"] == "point_eligibility" for e in trace)
+
+
+@pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
+@pytest.mark.parametrize("bad", [
+    None, {}, 42, {"unrelated": True}, {"name": "Port", "content": "Port", "_aliasText": "Harbor"},
+    _alias_record(aliasSources="unreadable"),
+    _alias_record(aliasSources=[{"alias": "Harbor", "sources": ["public", 42]}]),
+    _alias_record(aliasSources=None), _alias_record(aliases=[42]), _alias_record(title=42),
+    _alias_record(aliasSources=[{"alias": "Harbor", "sources": []}]),
+    _alias_record(content="Harbor", name="Harbor", aliasSources={"Harbor": []}),
+], ids=["null", "empty", "scalar", "no-text", "mirror-only", "bad-json", "bad-source", "no-sources",
+        "bad-alias", "bad-title", "empty-sources", "empty-sources-body"])
+def test_unreadable_cold_record_preserves_verified_hits(label, bad):
+    field = "content" if label == "Point" else "name"
+    records = {
+        "good": {field: "Harbor"},
+        "legacy": _alias_record(aliasSources={"Harbor": ["public"]}),
+        "private": _alias_record(aliasSources=[{"alias": "Harbor", "scope_ids": ["secret"]}]),
+        "broken": bad,
+    }
+    trace, trunc = [], {}
+    hits = sdk._filter_scoped_entity_search_ids(
+        SimpleNamespace(ro_query=lambda *a, **kw: SimpleNamespace(result_set=[[[]]])),
+        label, list(records), "harbor", {*records, "public"},
+        load_cold_props=lambda ids: records, trunc=trunc, status_trace=trace,
+    )
+    assert hits == ["good", "legacy"]
+    assert trunc["incomplete"]
+    leg = "point_eligibility" if label == "Point" else "entity_eligibility"
+    assert trace == [{"leg": leg, "ran": False, "degraded": True, "reason": "query_failed", "count": 0}]
+
+
+@pytest.mark.parametrize("entity_type", ["point", "object", "subject"])
+@pytest.mark.parametrize("bad", [None, 42])
+def test_bad_lexical_snapshot_does_not_discard_verified_peer(monkeypatch, cold_sdk, entity_type, bad):
+    def nominate(*args, hit_props, **kwargs):
+        hit_props.update(allowed=_alias_record(), broken=bad, private=_alias_record(**_aliases("Harbor", "secret")))
+        return [(key, 1.0) for key in hit_props]
+
+    monkeypatch.setattr(record_lexical, "text_search", nominate)
+    trace, trunc = [], {}
+    with ep_visibility.ep_visibility_scope({"allowed", "broken", "private", "public"}):
+        hits = cold_sdk._tortoise_fts_query(
+            "harbor", entity_type=entity_type, leg_trace=trace, _truncation_out=trunc)
+    assert [hit["id"] for hit in hits] == ["allowed"]
+    assert trunc["truncated"] and not trunc["_exact"]
+    leg = "point_eligibility" if entity_type == "point" else "entity_eligibility"
+    assert any(e["leg"] == leg and e["degraded"] for e in trace)
+    # A bad snapshot outside the caller's scope must not change the response.
+    trace, trunc = [], {}
+    with ep_visibility.ep_visibility_scope({"allowed", "private", "public"}):
+        hits = cold_sdk._tortoise_fts_query(
+            "harbor", entity_type=entity_type, leg_trace=trace, _truncation_out=trunc)
+    assert [hit["id"] for hit in hits] == ["allowed"]
+    assert not trunc["truncated"] and not any(e["leg"] == leg for e in trace)
 
 
 def test_scoped_entity_read_failure_never_uses_record():
@@ -253,20 +332,25 @@ def test_cold_lookup_batches_only_visible_ids_with_the_request_scope(monkeypatch
     frame = ep_visibility.VisibilityFrame(
         visible_ids=frozenset(ids[:-1]), allowed_space_ids=frozenset({"space-a"}), all_spaces=False,
     )
+    trace, trunc = [], {}
     with ep_visibility.bind_request_ep_visibility({"graph_namespace": "ns"}, pre_resolved=frame):
-        hits = cold_sdk._tortoise_fts_query("harbor", limit=5)
+        hits = cold_sdk._tortoise_fts_query("harbor", limit=5, leg_trace=trace, _truncation_out=trunc)
     assert [hit["id"] for hit in hits] == ["allowed"]
+    assert trunc["truncated"] and not trunc["_exact"]
+    assert any(entry["leg"] == "point_eligibility" and entry["degraded"] for entry in trace)
+    assert any(entry["leg"] == "point_content" and entry["degraded"] for entry in trace)
     [(sql, params)] = lookups
     assert "record_item_allowed_by_space" in sql
     assert set(params[2]) == set(ids[:-1])
     assert params[-3:] == ("org", ["space-a"], "ns")
 
 
-def test_cold_object_fold_never_returns_a_sibling_outside_the_space(monkeypatch, cold_sdk):
+@pytest.mark.parametrize(("target", "closed"), [(None, False), ("other", False), ("allowed", True)])
+def test_cold_object_fold_never_returns_a_sibling_outside_the_space(monkeypatch, cold_sdk, target, closed):
     from tortoise import cache_projection
 
-    allowed = ("allowed", "allowed", "Port", {})
-    sibling = ("other", "other", "Port", {})
+    allowed = ("allowed", "allowed", "Port", {"isClosed": False})
+    sibling = ("other", "other", "Port", {"isClosed": False})
     reads = []
 
     class Cursor:
@@ -281,7 +365,8 @@ def test_cold_object_fold_never_returns_a_sibling_outside_the_space(monkeypatch,
             return [allowed] if "record_item_allowed_by_space" in reads[-1][0] else [allowed, sibling]
 
     monkeypatch.setattr(record_projection, "scope_connection", lambda *a: Cursor())
-    event = cache_projection.LifecycleEvent(1, "issue_closed", object_name="Port")
+    event = cache_projection.LifecycleEvent(
+        1, "github.issue.closed", object_name="Port", target_object_id=target)
     monkeypatch.setattr(cache_projection, "read_lifecycle_events", lambda *a, **kw: [event])
     frame = ep_visibility.VisibilityFrame(
         visible_ids=frozenset({"allowed", "other"}), allowed_space_ids=frozenset({"space-a"}), all_spaces=False,
@@ -289,5 +374,91 @@ def test_cold_object_fold_never_returns_a_sibling_outside_the_space(monkeypatch,
     with ep_visibility.bind_request_ep_visibility({"graph_namespace": "ns"}, pre_resolved=frame):
         props = record_lexical._read_hit_props("object", ["allowed", "other"], carried=None, timeout_ms=2000)
     assert reads[0][1][-3:] == ("org", ["space-a"], "ns")
-    assert len(reads) == 2
     assert set(props) == {"allowed"}
+    assert props["allowed"]["isClosed"] is closed
+
+
+def test_dense_worker_keeps_and_releases_space_scope(monkeypatch):
+    from tortoise import record_vector
+
+    def scope():
+        return ep_visibility.current_allowed_space_ids(), ep_visibility.current_graph_namespace()
+
+    monkeypatch.setattr(record_vector, "cutover_armed", lambda: True)
+    monkeypatch.setattr(record_vector, "journal_ready", lambda *a, **kw: True)
+    monkeypatch.setattr(record_vector, "coverage", lambda *a, **kw: SimpleNamespace(verified=True, trivial=False))
+    monkeypatch.setattr(record_vector, "vector_search", lambda *a, **kw: scope())
+    frame = ep_visibility.VisibilityFrame(
+        visible_ids=frozenset({"allowed"}), allowed_space_ids=frozenset({"space-a"}), all_spaces=False,
+    )
+    with ep_visibility.bind_request_ep_visibility({"graph_namespace": "ns"}, pre_resolved=frame):
+        read = record_vector.searcher(record_dsn="postgresql://localhost/test", carried=("org", "graph"))
+    with ThreadPoolExecutor(1) as pool:
+        assert pool.submit(read, "point", [1.0], 5).result() == ({"space-a"}, "ns")
+        assert pool.submit(scope).result() == (None, None)
+
+
+@pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
+def test_postgres_alias_projection_through_scoring_and_hydration(monkeypatch, sdk_factory, label):
+    """Use the app-role SQL projection, including the named-entity lifecycle fold."""
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _record_db,
+        _seed_tenant,
+    )
+    from tortoise import s2_decision_seam
+    from tortoise.embeddings import EmbeddingModel
+
+    monkeypatch.setattr(EmbeddingModel, "get", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "0")
+    monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "1")
+    scored = []
+
+    def score(query, docs, **kwargs):
+        scored.extend(docs)
+        return [2.5] * len(docs), {}
+
+    monkeypatch.setattr(s2_decision_seam, "score_relevance", score)
+    with closing(_record_db()) as db, closing(sdk_factory(namespace=f"test_suite_{uuid4().hex}")) as instance:
+        from psycopg2.extras import Json
+
+        tenant = (f"org-{uuid4().hex}", instance._cache_graph_name())
+        _ensure_record_schema(db)
+        _seed_tenant(db, tenant)
+        field = "content" if label == "Point" else "name"
+        records = {
+            "allowed": _aliases("Harbor", "public"),
+            "private": _aliases("Harbor", "secret"),
+            "broken": {**_aliases("Quayside", "public"), "aliasSources": "unreadable"},
+        }
+        if label == "Point":
+            records["bad-title"] = {**_aliases("Breakwater", "secret"), "title": {"label": "Breakwater"}}
+        with db.cursor() as cur:
+            for key, props in records.items():
+                cur.execute("INSERT INTO public.node_identity (org_id, graph_id, node_key, node_label) "
+                            "VALUES (%s, %s, %s, %s)", (*tenant, key, label))
+                cur.execute(f"INSERT INTO public.{label.lower()} (org_id, graph_id, node_key, id, {field}, props) "
+                            "VALUES (%s, %s, %s, %s, %s, %s)", (*tenant, key, key, f"Port {key}", Json(props)))
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+        instance._bind_record_tenant(*tenant)
+        instance._get_proj()
+        leg = "point_eligibility" if label == "Point" else "entity_eligibility"
+        with ep_visibility.ep_visibility_scope({*records, "public"}):
+            trace, trunc = [], {}
+            hits = instance._tortoise_fts_query(
+                "harbor", entity_type=label.lower(), leg_trace=trace, _truncation_out=trunc)
+            assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace), trace
+            assert scored == ["Port allowed"]
+            assert [(hit["id"], hit["content"]) for hit in hits] == [("allowed", "Port allowed")]
+            assert not trunc["truncated"] and not any(e["leg"] == leg for e in trace)
+
+            for query in (["quayside", "breakwater"] if label == "Point" else ["quayside"]):
+                trace, trunc = [], {}
+                hits = instance._tortoise_fts_query(
+                    query, entity_type=label.lower(), leg_trace=trace, _truncation_out=trunc)
+                assert hits == [] and scored == ["Port allowed"]
+                assert trunc["truncated"] and not trunc["_exact"]
+                assert any(e["leg"] == leg and e["degraded"] for e in trace)

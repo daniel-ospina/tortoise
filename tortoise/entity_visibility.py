@@ -151,6 +151,57 @@ def parse_alias_sources(raw: object) -> list[dict[str, Any]]:
     return records
 
 
+def cold_search_props_readable(label: str, props: object) -> bool:
+    """Can a scoped search verify this record without losing malformed fields?
+
+    The payload filter intentionally tolerates legacy formats and discards
+    unreadable entries. Search must distinguish that loss from a private alias
+    with readable sources, before either can reach scoring (#17671).
+    """
+    field = "content" if label == "Point" else "name"
+    # An explicit empty Point body can match a quote, search key or alias.
+    if not isinstance(props, dict) or not isinstance(props.get(field), str):
+        return False
+    for key in ("name", "canonical_name", "content", "title", "_aliasText"):
+        if props.get(key) is not None and not isinstance(props[key], str):
+            return False
+    aliases = props.get("aliases")
+    if isinstance(aliases, str):
+        aliases = [aliases] if aliases else []
+    if aliases is None:
+        aliases = []
+    if not isinstance(aliases, list) or not all(isinstance(a, str) and a.strip() for a in aliases):
+        return False
+    if props.get("_aliasText") and not aliases:
+        return False
+    raw = props.get(ALIAS_SOURCE_PROP)
+    if raw is None:
+        return not aliases
+    parsed = _load_json(raw)
+    # Accept the same legacy map and scope_ids spellings as parse_alias_sources.
+    if isinstance(parsed, Mapping):
+        parsed = [{"alias": a, "sources": s} for a, s in parsed.items()]
+    if not isinstance(parsed, list):
+        return False
+    keys = set()
+    for item in parsed:
+        if not isinstance(item, Mapping):
+            return False
+        alias = item.get("alias")
+        if not isinstance(alias, str) or not alias.strip():
+            return False
+        sources = item.get("sources")
+        if not sources and "scope_ids" in item:
+            sources = item["scope_ids"]
+        if isinstance(sources, str):
+            sources = [sources]
+        # A failed provenance lookup can persist an empty source list.
+        if not isinstance(sources, list) or not sources or not all(isinstance(s, str) and s.strip() for s in sources):
+            return False
+        keys.add(alias_key(alias))
+    return len(keys) == len(parsed) and all(alias_key(a) in keys for a in aliases)
+
+
 def parse_external_id_sources(raw: object) -> list[dict[str, Any]]:
     """Decode ``externalIdSources`` (JSON list of ``{provider, id, sources}``)."""
     parsed = _load_json(raw)

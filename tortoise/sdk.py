@@ -16893,7 +16893,7 @@ def _filter_scoped_entity_search_ids(
     """
     import re as _re
 
-    from .entity_visibility import filter_scoped_entity_payload
+    from .entity_visibility import cold_search_props_readable, filter_scoped_entity_payload
     from .ep_visibility import is_id_visible
     from .search_engine import VECTOR_LEG_BUDGET_MS
 
@@ -16922,12 +16922,14 @@ def _filter_scoped_entity_search_ids(
         _eligibility_failed(label, trunc, status_trace)
         return []
 
+    verification_failed = False
     missing = [eid for eid in clean_ids if eid not in by_id]
     if missing and load_cold_props is not None:
         cold = load_cold_props(missing)
         for eid in missing:
             props = cold.get(eid)
-            if not isinstance(props, dict) or not props:
+            if not cold_search_props_readable(label, props):
+                verification_failed = True
                 continue
             # A record-only operator has no graph endpoints for the caller's
             # visibility check. Its own ID cannot establish their visibility.
@@ -16964,7 +16966,6 @@ def _filter_scoped_entity_search_ids(
         _eligibility_failed(label, trunc, status_trace)
         return []
     out: list[str] = []
-    tokenization_failed = False
     for eid in clean_ids:
         props = by_id.get(eid)
         if props is None or not is_id_visible(eid, visible):
@@ -16997,7 +16998,7 @@ def _filter_scoped_entity_search_ids(
         visible_tokens = _search_terms(visible_text)
         full_tokens = _search_terms(full_alias_text)
         if visible_tokens is None or full_tokens is None:
-            tokenization_failed = True
+            verification_failed = True
             continue
         hidden_tokens = full_tokens - visible_tokens
         if expanded_query & full_tokens & visible_tokens:
@@ -17012,12 +17013,12 @@ def _filter_scoped_entity_search_ids(
                     visible_text, keep_numeric=True, space_separated_identifiers=False)
                 hidden_tokens.update(set(indexed_aliases) - set(indexed_visible))
             except Exception:
-                tokenization_failed = True
+                verification_failed = True
                 continue
         if any(t in hidden_tokens for t in expanded_query):
             continue
         out.append(eid)
-    if tokenization_failed:
+    if verification_failed:
         _eligibility_failed(label, trunc, status_trace)
     return out
 
@@ -70063,6 +70064,7 @@ class TortoiseSDK:
         # display. None means a resident was seen but failed the filters.
         # A genuine miss alone permits use of the cold snapshot.
         text_named_rows: dict[str, dict | None] = {}
+        unreadable_named: set[str] = set()
         if named_entity:
             from .live import is_position_ended
             from .search_engine import _status_vocab_for
@@ -70076,7 +70078,7 @@ class TortoiseSDK:
                              and not is_position_ended(is_closed=closed, stage_slot=slot))))
 
             def eligible_record(props):
-                return props is not None and eligible_entity(
+                return isinstance(props, dict) and eligible_entity(
                     props.get(kind_field), props.get("status"),
                     props.get("isClosed"), props.get("pipelineSlot"),
                     props.get(kcid_field))
@@ -70115,6 +70117,11 @@ class TortoiseSDK:
                     # A stale candidate cannot suppress graph fallback or
                     # dilute a real hit's reciprocal rank before fusion.
                     observed = read_named([key for key, _ in rows], timeout_ms)
+                    # Non-mappings fail before the scoped alias check. Only
+                    # the request thread can tell which misses were visible.
+                    unreadable_named.update(
+                        key for key, _ in rows if key not in observed and not isinstance(_text_props.get(key), dict)
+                    )
                     accepted = [(key, score) for key, score in rows
                                 if (observed[key] is not None if key in observed
                                     else eligible_record(_text_props.get(key)))]
@@ -70205,13 +70212,19 @@ class TortoiseSDK:
                 # zero before graph fallback. It still limits exactness.
                 if (named_entity and entry.get("provenance") == "record_lexical"
                         and entry.get("reason") in ("record_text", "empty_results")):
+                    if unreadable_named:
+                        from .ep_visibility import resolve_visible_ids
+
+                        visible = resolve_visible_ids()
+                        if visible is not None and not visible.isdisjoint(unreadable_named):
+                            _eligibility_failed(label, _trunc, status_trace)
                     # Each window has its own SQL LIMIT. A partial
                     # window plus another partial window proves nothing
                     # about saturation. Use the record kinds, before any
                     # resident changes. Fusion checks the final leg too.
                     nominated = len(_text_props)
                     wanted = (sum(_matches_kind_filter(props.get(kind_field), props.get(kcid_field))
-                                  for props in _text_props.values())
+                                  for props in _text_props.values() if isinstance(props, dict))
                               if _has_kind_filter else nominated)
                     _trunc["incomplete"] |= max(wanted, nominated - wanted) >= str_limit
                 if (entity_type == "point" and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR

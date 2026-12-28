@@ -559,11 +559,13 @@ _POINT_FIELDS = {
                         "ELSE t.props->>'validToPrecision' END",
     # The scoped alias check needs both the indexed spelling and its sources
     # from this same snapshot. Object/Subject already fold the full props map.
-    "name": "t.props->>'name'",
-    "canonical_name": "t.props->>'canonical_name'",
-    "title": "t.props->>'title'",
+    # Keep JSON types. Stringifying a malformed object could make a private
+    # alias look like a match in the visible title (#17671).
+    "name": "t.props->'name'",
+    "canonical_name": "t.props->'canonical_name'",
+    "title": "t.props->'title'",
     "aliases": "t.props->'aliases'",
-    "_aliasText": "t.props->>'_aliasText'",
+    "_aliasText": "t.props->'_aliasText'",
     "aliasSources": "t.props->'aliasSources'",
 }
 _HIT_FIELDS = {
