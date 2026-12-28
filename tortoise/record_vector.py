@@ -3674,7 +3674,7 @@ def searcher(
             scope.org_id, scope.graph_id)
         return None
 
-    from .ep_visibility import _bind_record_space_scope, resolve_visible_ids
+    from .ep_visibility import _bind_record_space_scope, is_id_visible, resolve_visible_ids
 
     visible = resolve_visible_ids()
 
@@ -3790,7 +3790,7 @@ def searcher(
             # An unresolved fold is excluded like a terminal row. Only
             # failures visible to this request may affect completeness.
             unresolved: set[str] = set()
-            check_fold = visible is not None and entity_type in ("object", "subject")
+            check_fold = entity_type in ("object", "subject")
             rows = vector_search(scope, entity_type, query_vec, limit,
                                  record_dsn=record_dsn,
                                  excluded_statuses=excluded_statuses,
@@ -3799,7 +3799,7 @@ def searcher(
                                  # request's thread, at construction) rather
                                  # than passed per call — see (#11691).
                                  timeout_ms=timeout_ms)
-            _search.incomplete_eligibility = bool(visible and not visible.isdisjoint(unresolved))
+            _search.incomplete_eligibility = any(is_id_visible(key, visible) for key in unresolved)
             # ⛔ POST-CONTRACT, THE ANSWER IS THE ANSWER — EMPTY INCLUDED (#13610).
             # `RecordAnswer` is how that reaches the caller: an empty plain list is
             # the PRE-contract "ask the graph" signal, and after the contract the

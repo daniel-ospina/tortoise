@@ -610,21 +610,42 @@ def test_postgres_invalid_container_preserves_peer(pg_search, label, bad):
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])
-def test_postgres_dense_invalid_container_disclosed(pg_search, label):
+@pytest.mark.parametrize("bad", [42, None, []], ids=["scalar", "null", "array"])
+@pytest.mark.parametrize("dense", [False, True], ids=["lexical", "dense"])
+def test_postgres_named_invalid_container_disclosed(pg_search, label, bad, dense):
     from psycopg2.extras import Json
 
-    vector = [1.0] + [0.0] * 383
-    records = {"verified": ("Harbor", {}), "broken": ("Other", 42)}
+    records = {"verified": ("Harbor", {}), "broken": ("Harbor other", bad)}
     pg_search.seed(label, records)
-    with pg_search.db.cursor() as cur:
-        cur.execute(f"UPDATE public.{label.lower()} SET embedding = %s WHERE org_id = %s AND graph_id = %s",
-                    (Json(vector), *pg_search.tenant))
-    for ids in ({"verified"}, set(records)):
-        hits, scored, trace, trunc = pg_search.search(label, "anchorage", ids, vector=vector)
+    vector = None
+    if dense:
+        vector = [1.0] + [0.0] * 383
+        with pg_search.db.cursor() as cur:
+            cur.execute(f"UPDATE public.{label.lower()} SET embedding = %s WHERE org_id = %s AND graph_id = %s",
+                        (Json(vector), *pg_search.tenant))
+
+    def check(ids, expected_degradation):
+        query = "anchorage" if dense else "harbor"
+        hits, scored, trace, trunc = pg_search.search(label, query, ids, vector=vector)
+        if dense:
+            assert any(e.get("mechanism") == "pgvector" and e["count"] for e in trace), trace
+        else:
+            assert any(e["reason"] == "record_text" and e["count"] for e in trace), trace
         assert scored == ["Harbor"] and [hit["id"] for hit in hits] == ["verified"], str(trace)
         degraded = any(e["leg"] == "entity_eligibility" and e["degraded"] for e in trace)
-        assert degraded == ("broken" in ids), str(trace)
-        assert trunc["truncated"] == degraded
+        assert degraded == expected_degradation, str(trace)
+        assert trunc["truncated"] == expected_degradation
+
+    check({"verified"}, False)
+    check(set(records), True)
+    check(None, True)
+    # The SQL Space filter still wins even if both IDs pass the ID filter.
+    with pg_search.db.cursor() as cur:
+        cur.execute("INSERT INTO public.org_permission_spaces (org_id, scope_id, preset) "
+                    "VALUES (%s, 'outside', 'team_scoped')", (pg_search.tenant[0],))
+        cur.execute("UPDATE public.org_item_scopes SET scope_id = 'outside' WHERE org_id = %s AND item_id = 'broken'",
+                    (pg_search.tenant[0],))
+    check(set(records), False)
 
 
 def test_postgres_malformed_sibling_only_contributes_identity(monkeypatch, pg_search):
@@ -695,6 +716,39 @@ def test_resident_quote_visibility_follows_each_item_space():
     with ep_visibility.ep_visibility_scope(frame):
         assert sdk._filter_scoped_entity_search_ids(
             graph, "Point", ["team", "other"], "quayside", frame.visible_ids) == ["team"]
+
+
+@pytest.mark.parametrize("all_items", [False, True])
+def test_kind_only_search_verifies_resident_quotes(monkeypatch, sdk_factory, all_items):
+    from tortoise.embeddings import EmbeddingModel
+
+    monkeypatch.setattr(EmbeddingModel, "get", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "0")
+    with closing(sdk_factory()) as instance:
+        ids = {space: instance._create_point(
+            "statement", f"Harbor chart {space}", space_id=space, quote="Pier 14")["id"]
+            for space in ("team", "other")}
+        frame = ep_visibility.VisibilityFrame(
+            visible_ids=None if all_items else frozenset(ids.values()),
+            raw_source_allowed_spaces=frozenset({"team"}),
+        )
+        with ep_visibility.ep_visibility_scope(frame):
+            for query in ("Harbor", None):
+                hits = instance._tortoise_fts_query(query, kind="statement")
+                assert {h["id"]: h.get("quote") for h in hits} == {ids["team"]: "Pier 14", ids["other"]: None}
+
+            # A quote changed between eligibility and hydration is unverified.
+            verify = sdk._filter_scoped_entity_search_ids
+
+            def revise_after_verification(*args, **kwargs):
+                result = verify(*args, **kwargs)
+                instance._get_proj().g._query(
+                    "MATCH (p:Point {id: $id}) SET p.quote = 'Pier 15'", params={"id": ids["team"]})
+                return result
+
+            monkeypatch.setattr(sdk, "_filter_scoped_entity_search_ids", revise_after_verification)
+            hits = instance._tortoise_fts_query(None, kind="statement")
+            assert {h["id"]: h.get("quote") for h in hits} == {ids["team"]: None, ids["other"]: None}
 
 
 def test_postgres_authorized_search_key_survives_denied_quote(pg_search):

@@ -16974,7 +16974,7 @@ def _filter_scoped_entity_search_ids(
             return None
         return terms
 
-    expanded_query = _search_terms(query_text, expansion=expansion_terms)
+    expanded_query = _search_terms(query_text, expansion=expansion_terms) if query else set()
     literals = _numeric_literals(query_text)
     if expanded_query is None:
         # Tokenization failure must fail closed, not degrade to regex-only
@@ -16986,15 +16986,20 @@ def _filter_scoped_entity_search_ids(
         props = by_id.get(eid)
         if props is None or not is_id_visible(eid, visible):
             continue
-        filtered = filter_scoped_entity_payload(
-            props, visible_ids=visible, entity=True)
-        aliases = filtered.get("aliases")
         quote = props.get("quote") if label == "Point" else None
         raw_allowed = record_quote_permissions.get(eid)
         if quote and raw_allowed is None:
             raw_allowed = "quote" in strip_raw_source_fields(props)
         if quote and raw_allowed and visible_quotes is not None:
             visible_quotes[eid] = quote
+        # Kind-only enumeration still needs the per-Point quote decision.
+        # It has no lexical match to verify against the alias sources.
+        if not query:
+            out.append(eid)
+            continue
+        filtered = filter_scoped_entity_payload(
+            props, visible_ids=visible, entity=True)
+        aliases = filtered.get("aliases")
         visible_text = " ".join(str(x) for x in (
             props.get("name") or "",
             props.get("canonical_name") or "",
@@ -70245,10 +70250,10 @@ class TortoiseSDK:
                 if (named_entity and entry.get("provenance") == "record_lexical"
                         and entry.get("reason") in ("record_text", "empty_results")):
                     if unreadable_named:
-                        from .ep_visibility import resolve_visible_ids
+                        from .ep_visibility import is_id_visible, resolve_visible_ids
 
                         visible = resolve_visible_ids()
-                        if visible is not None and not visible.isdisjoint(unreadable_named):
+                        if any(is_id_visible(key, visible) for key in unreadable_named):
                             _eligibility_failed(label, _trunc, status_trace)
                     # Each window has its own SQL LIMIT. A partial
                     # window plus another partial window proves nothing
@@ -71043,7 +71048,7 @@ class TortoiseSDK:
             except Exception:
                 _eligibility_failed("Point", _trunc, status_trace)
                 return []
-            if not ids or not query:
+            if not ids or (not query and _visible_quotes is None):
                 return ids
             return _filter_scoped_entity_search_ids(
                 graph, "Point", ids, query, _vis_ids,
