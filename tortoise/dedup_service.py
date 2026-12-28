@@ -108,6 +108,8 @@ __all__ = [
     "canonical_fold",
     "check_document_fingerprint",
     "claim_write_lock",
+    "claim_write_locks",
+    "claim_write_locks_scoped",
     "compute_extraction_fingerprint",
     "entity_identity_key",
     "record_claim_seed_ids",
@@ -1224,25 +1226,85 @@ _LOCK_STRIPES = 1024
 _LOCKS: list[threading.RLock] = [threading.RLock() for _ in range(_LOCK_STRIPES)]
 
 
+def _claim_stripe(graph_key: str, point_kind: str, identity: str) -> int:
+    """The stripe index for one (kind scope, identity) pair."""
+    # ``address:`` identities name a caller-supplied point id, which is a
+    # graph address independent of point_kind (public.point's key), so two
+    # writers on the same id under different kinds share a stripe.
+    scope = "" if identity.startswith("address:") else point_kind
+    return hash(f"{graph_key}\x00{scope}\x00{identity}") % _LOCK_STRIPES
+
+
+@contextlib.contextmanager
+def claim_write_locks_scoped(
+        graph_key: str = "",
+        scopes: Iterable[tuple[str, Iterable[str]]] = ()) -> Iterator[None]:
+    """Acquire several (point_kind, identities) scopes in ONE sorted set.
+
+    Multiple separate ``claim_write_locks`` calls share the ``_LOCKS`` stripe
+    namespace and each sorts only its own subset, so a writer acquiring an
+    address scope then a kind scope can cycle with a writer acquiring the same
+    stripes in the opposite group order. Collecting every scope's stripes into
+    one globally sorted acquisition keeps the no-deadlock property across
+    scopes (#17646 review P1).
+    """
+    entries = [(kind, list(ids) or [""])
+               for kind, ids in scopes] or [("", [""])]
+    stripes = sorted({
+        _claim_stripe(graph_key, kind, identity)
+        for kind, ids in entries
+        for identity in ids
+    })
+    for idx in stripes:
+        _LOCKS[idx].acquire()
+    try:
+        yield
+    finally:
+        for idx in reversed(stripes):
+            _LOCKS[idx].release()
+
+
+@contextlib.contextmanager
+def claim_write_locks(graph_key: str = "", point_kind: str = "",
+                      identities: Iterable[str] = ()) -> Iterator[None]:
+    """Serialize the check-then-create window for EVERY identity of one claim.
+
+    #9879 is the defect this closes: two writers resolving the same claim
+    concurrently both miss, both create, and the graph holds two Points for one
+    fact. A write carries up to three identities that can collide — its content
+    hash (always), its caller key, and a caller-supplied id — and two writers
+    naming DIFFERENT identities can still resolve to the SAME Point (a key write
+    and a content write of the same claim). Locking only one of them left that
+    cross-identity pair unserialised (measured: 8/8 rounds minted two Points with
+    an explicit key on writer A and a plain content write on writer B), which is
+    why this helper acquires the stripe of EVERY identity in a deterministic
+    order. The order is sorted by the stripe index so two writers sharing any
+    stripe can never deadlock on each other.
+
+    ⛔ Process-local, stated rather than overstated: this serialises the writers
+    in THIS process. Across processes the backstop is the store's own transaction
+    boundary — on the Postgres record lane ``sdk._create_point`` additionally
+    takes session-level Postgres advisory locks for the same identities and
+    resolves the dedup hit from the record before minting; an embedded
+    deployment is single-process by construction (``_LOCKS`` is module-global).
+    A distributed lock is not claimed for arbitrary third-party stores.
+    """
+    with claim_write_locks_scoped(graph_key, [(point_kind, identities)]):
+        yield
+
+
 @contextlib.contextmanager
 def claim_write_lock(graph_key: str = "", point_kind: str = "",
                      identity: str = "") -> Iterator[None]:
     """Serialize the check-then-create window for ONE claim identity.
 
-    #9879 is the defect this closes: two writers resolving the same claim
-    concurrently both miss, both create, and the graph holds two Points for one
-    fact. The lock is striped (1024 ``RLock``s) so unrelated claims never
-    contend, and it is keyed on ``(graph, kind, identity)`` so two graphs in one
-    process cannot block each other.
-
-    ⛔ Process-local, stated rather than overstated: this serialises the writers
-    in THIS process. Across processes the backstop is the identity itself (a
-    content-addressed id makes the duplicate impossible to create) and the
-    caller's idempotent ``MERGE``; a distributed lock is not claimed here.
+    Thin single-identity wrapper over :func:`claim_write_locks`, kept as the
+    exported primitive every existing caller and test names. The multi-identity
+    door ``sdk._create_point`` uses ``claim_write_locks`` so a key/content or
+    id/content collision shares a stripe; ``address:`` identities are
+    kind-independent because a caller-named id is a graph address.
     """
-    key = f"{graph_key}\x00{point_kind}\x00{identity}"
-    stripe = _LOCKS[hash(key) % _LOCK_STRIPES]
-    with stripe:
+    with claim_write_locks(graph_key, point_kind, (identity,)):
         yield
 
 

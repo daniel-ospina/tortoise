@@ -441,14 +441,19 @@ create user-approved aliases. This worker runs outside `dream.py`.
    same `pointKind`, capped by the policy budget's fan-out; a paraphrase whose
    prior falls outside *that* window is minted, not folded — the fail-safe
    direction — and the miss is visible as a duplicate rather than as silence.
-3. **`claim_write_lock` is process-local.** It serialises the check-then-create
-   window inside one process (`#9879`), and it is WIRED into `._create_point`'s
-   check-then-create window (the wrapper whose key is the claim's identity:
-   the caller's `id`, else its `key`, else the content hash); across processes
-   the backstop is the identity itself (a content-addressed id makes the
-   duplicate impossible) and the caller's idempotent merge. A distributed lock
-   is not claimed. Journal kinds and `dedup=False` writes take no lock — they
-   mint by definition and have no check-then-create window.
+3. **The atomic point write (#9879) is in-process on embedded engines and
+   cross-process on the Postgres record lane.** `dedup_service.claim_write_locks`
+   serialises every identity of a claim (content hash, key, explicit id) in
+   one process, and `sdk._create_point` additionally takes session-level
+   Postgres advisory locks for those identities on a record-armed deployment
+   while resolving the authoritative dedup hit from `public.point` before
+   minting; the PointAdded record commits before the cache fold and the
+   session advisory locks hold across it (released after the fold). An
+   embedded (`db_path`) engine is single-process by construction. A record
+   outage degrades the cross-process guard to the local lock with a WARNING
+   (the record write itself is fail-soft and counted there). Journal kinds and
+   `dedup=False` writes take no lock — they mint by definition and have no
+   check-then-create window.
 4. **Rung 0 is opt-in** (see §3), so the "+0 model calls" indicator is delivered
    to callers that ask for it rather than to every existing capture.
 
