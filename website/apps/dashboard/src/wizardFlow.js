@@ -88,6 +88,81 @@ export const WIZARD_STEPS = Object.freeze([
   },
 ])
 
+// #17566 D8: post-signup attribution screen copy + taxonomy. The 13 options
+// are the exact premise-labs#667 §3 labels in order, mapped to the canonical
+// `attribution_source` values. This screen is NOT a sixth WIZARD_STEPS index:
+// the five step indices 0–4 (and wizardResume's door derivation) stay intact;
+// it is a conditional card shown before the fork step.
+export const WIZARD_ATTRIBUTION_QUESTION = 'How did you first hear about us?'
+export const WIZARD_ATTRIBUTION_HELPER =
+  'This helps us understand where people find Tortoise. One tap — you can skip.'
+export const WIZARD_ATTRIBUTION_QUESTION_VERSION = 'd8_v1'
+export const WIZARD_ATTRIBUTION_FREE_TEXT_MAX = 200
+export const WIZARD_ATTRIBUTION_OTHER_LABEL =
+  'Where? (optional — no personal information, please)'
+export const WIZARD_ATTRIBUTION_CONTINUE_LABEL = 'Continue'
+export const WIZARD_ATTRIBUTION_SKIP_LABEL = 'Skip for now'
+export const WIZARD_ATTRIBUTION_OPTIONS = Object.freeze([
+  { id: 'x', label: 'X / Twitter' },
+  { id: 'linkedin', label: 'LinkedIn' },
+  { id: 'word_of_mouth', label: 'Friend or colleague' },
+  { id: 'search', label: 'Google or other search' },
+  { id: 'github', label: 'GitHub' },
+  { id: 'blog_docs', label: 'Blog or docs' },
+  { id: 'newsletter', label: 'Newsletter or email' },
+  { id: 'community', label: 'Community (Discord, Slack, forum, Reddit, Hacker News, Product Hunt)' },
+  { id: 'event', label: 'Event or conference' },
+  { id: 'ai_assistant', label: 'AI assistant / chatbot answer' },
+  { id: 'podcast_video', label: 'Podcast or video' },
+  { id: 'other', label: 'Other' },
+  { id: 'prefer_not_to_say', label: 'Prefer not to say' },
+])
+
+// #17566: completion projection for the CURRENTLY SELECTED org. Never read
+// the session-latched `onboardingComplete` here: it flips true for one org and
+// stays true, which would suppress D8 for a switched-to pending org.
+export function attributionOrgCompleted({
+  onboarding = null, onboardingOrgId = '', currentOrgId = '',
+} = {}) {
+  if (!onboarding || !currentOrgId) return false
+  if (onboardingOrgId !== currentOrgId) return false
+  return onboarding.status === 'complete' || onboarding.onboarding_complete === true
+}
+
+// #17566: pure eligibility derivation for the D8 screen. It renders only at the
+// pre-fork point of a real selected org whose server status is still pending —
+// never on later steps (2–4), OAuth returns, completed setups, or a status
+// response belonging to a previous org (stale response discarded on switch).
+function attributionPreconditions({ hasOrg, orgId, step, completed, oauthReturn } = {}) {
+  if (!hasOrg) return false
+  if (!orgId) return false
+  if (completed) return false
+  if (oauthReturn) return false
+  return step === 0 || step === 1
+}
+
+export function attributionEligible({
+  hasOrg = false, orgId = '', statusOrgId = '', status = '',
+  step = 0, completed = false, oauthReturn = false,
+} = {}) {
+  if (!attributionPreconditions({ hasOrg, orgId, step, completed, oauthReturn })) return false
+  return statusOrgId === orgId && status === 'pending'
+}
+
+// True while the pre-fork screen is waiting on the selected org's attribution
+// status (not loaded yet, or the loaded status belongs to another org). Main
+// holds the pre-fork area during this window so the fork card never flashes
+// before D8 appears. A failed read resolves to 'unavailable' → false, and the
+// normal wizard renders (a survey must never trap the flow).
+export function attributionAwaitingStatus({
+  hasOrg = false, orgId = '', statusOrgId = '', status = '',
+  step = 0, completed = false, oauthReturn = false,
+} = {}) {
+  if (!attributionPreconditions({ hasOrg, orgId, step, completed, oauthReturn })) return false
+  if (statusOrgId !== orgId) return true
+  return status == null || status === '' || status === 'loading'
+}
+
 // #2912 (PR-gate UX P1): the wizard header and the sr-only step announcement
 // must name the stage the SAME way. Two contexts override the step's own
 // label:

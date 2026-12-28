@@ -915,7 +915,12 @@ def test_every_emitted_prop_key_is_allowlisted():
     # (`transport_wait_bound_abandoned_outcome`), whose props
     # (path/method/status/idempotency_fingerprint) are all already registered,
     # so it is recorded rather than falling outside the guard. 15 + 1 = 16.
-    assert len(calls) == 16, (
+    # #17566 added the 17th-19th: the three D8 attribution mirror events
+    # (`onboarding_attribution_shown`/`_answered`/`_skipped`), each emitted with
+    # a LITERAL props dict so the walk resolves its keys — answered carries
+    # question_version/attribution_source/attribution_detail; all three are
+    # registered in `_ALLOWED_ANALYTICS_PROPS`. 16 + 3 = 19.
+    assert len(calls) == 19, (
         f"emit-site inventory changed — {len(calls)} calls found: {calls}")
     resolved = [c for c in calls if c.keys]
     assert len(resolved) >= 10, (
@@ -948,6 +953,26 @@ def test_every_emitted_prop_key_is_allowlisted():
         "pool (#4015 / #4468)")
     assert any(c.path.name == "mcp_server.py" and c.keys
                for c in calls), "mcp_tool_call emit site did not resolve"
+    # #17566: pin all three D8 attribution mirror sites by event name AND keys,
+    # so a refactor that made any props expression unresolvable fails here
+    # instead of silently dropping its keys from the allowlist check.
+    attribution = {
+        c.event: c.keys for c in calls
+        if c.event in (
+            "onboarding_attribution_shown",
+            "onboarding_attribution_answered",
+            "onboarding_attribution_skipped",
+        )
+    }
+    assert set(attribution) == {
+        "onboarding_attribution_shown",
+        "onboarding_attribution_answered",
+        "onboarding_attribution_skipped",
+    }, "a D8 attribution emit site did not resolve by event name"
+    for event, keys in attribution.items():
+        assert keys, f"{event} emit site props did not resolve"
+    assert {"question_version", "attribution_source", "attribution_detail"} <= (
+        attribution["onboarding_attribution_answered"] or set())
 
     violations = {}
     for call in resolved:
