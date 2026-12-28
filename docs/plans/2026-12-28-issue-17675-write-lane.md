@@ -4,7 +4,7 @@
 # Report write outcomes at the interactive MCP deadline
 
 <!-- issue-scoping: merged scope+plan -->
-### Scope + Plan — #17675
+## Scope + Plan — #17675
 
 1. **Confirmed problem** — At 47da8b70a3d5, both timeout handlers in `tortoise/mcp_server.py:16942-16999` return a bare tool error. All five writes reported in #17675 were found on read-back. Their exact commit times are unknown. Confidence is high. If a refused submission could run, a safe resend would be wrong. The delivery check in `tortoise/monitoring.py:6334-6347` rules that out.
 2. **Alternatives considered** — Share the write outcome calculation and keep each envelope. Returning the entire transport result would change the tool error identity. Copying its rules risks drift.
