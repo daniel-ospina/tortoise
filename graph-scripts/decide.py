@@ -102,8 +102,12 @@ def _load_input(args) -> dict:
                 print("Error: PyYAML is required for YAML input. Run: pip install PyYAML",
                       file=sys.stderr)
                 sys.exit(1)
-            return yaml.safe_load(raw)
-        return json.loads(raw)
+            loaded = yaml.safe_load(raw)
+        else:
+            loaded = json.loads(raw)
+        if isinstance(loaded, dict) and getattr(args, "no_org_criteria", False):
+            loaded["include_org_criteria"] = False
+        return loaded
 
     # Inline mode: read from CLI arguments
     options = json.loads(args.options) if args.options else {}
@@ -123,6 +127,7 @@ def _load_input(args) -> dict:
         "edges": edges,
         "truth_edges": truth_edges,
         "relevance_edges": relevance_edges,
+        **({"include_org_criteria": False} if getattr(args, "no_org_criteria", False) else {}),
     }
 
 
@@ -147,6 +152,7 @@ from tortoise.decide_wiring import (  # noqa: E402
     create_decision_nodes,
     damped_factor_ids,
     participation_roles,
+    prepare_goal_criteria_discovery,
     resolve_or_create_operator,
     select_damp_targets,
     select_decision_option,
@@ -219,12 +225,19 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     """
     ctx = data.get("context", "decide")
     options = data.get("options", {})
-    criteria = data.get("criteria", {})
+    criteria = dict(data.get("criteria") or {})
     findings = data.get("findings", {})
     edges = data.get("edges", [])
     truth_edges = data.get("truth_edges", [])
     relevance_edges = data.get("relevance_edges", [])
     proj = sdk._get_proj()
+
+    # #16784 — Graph-First Criteria Discovery runs before fresh criteria are
+    # invented. Read-only; cleanly abstains when no active Goal Cascade matches,
+    # and honours the explicit soft opt-out for hypothetical scenarios.
+    criteria, discovery = prepare_goal_criteria_discovery(
+        sdk, {**data, "context": data.get("context") or ctx}, criteria, report=print,
+    )
 
     def _entity_exists(eid: str) -> bool:
         try:
@@ -367,7 +380,7 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # CLAIM, so it is a `statement` Point. Nothing here mints an `option`,
     # `criterion` or `evidence` kind (`#14910`: those are roles, not kinds).
     all_points, option_ids, option_status = create_decision_nodes(
-        sdk, options, criteria, findings, report=print)
+        sdk, options, criteria, findings, report=print, discovery=discovery)
 
     def _resolve(name: str) -> str:
         """Resolve a key or point ID to a graph point ID."""
@@ -678,7 +691,8 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
 
     # ── Compute confidence per option ──
     result: dict = {"context": ctx, "operators": operator_rows,
-                    "confidences": {}, "iterations": 0, "converged": None}
+                    "confidences": {}, "iterations": 0, "converged": None,
+                    "criteria_discovery": discovery}
 
     def _option_confidences(ep: dict) -> dict[str, float]:
         # Ranking reads the OPTION ENTITIES (#15147 S5). EP propagates across
@@ -841,6 +855,10 @@ def main():
                    help="Override TORTOISE_DB_URI (docker:// URI)")
     p.add_argument("--context-free", action="store_true",
                    help="Compute confidence via explicit operator factors instead of context isolation")
+    p.add_argument("--no-org-criteria", action="store_true",
+                   help="Soft opt-out (#16784): skip Graph-First discovery of active "
+                        "Goal Cascades/priorities/rules/standards/strategies for a "
+                        "hypothetical decision, with explicit disclosure")
 
     args = p.parse_args()
 
