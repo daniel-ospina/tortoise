@@ -2160,3 +2160,25 @@ def test_canonical_supersession_revival_restores_saved_belief(journal):
     assert props["status"] == "live"
     assert props.get("confidence") == 0.9, props
     assert props.get("supersessionPriorConfidence") is None, props
+
+
+def test_multi_supersede_reference_fold_keeps_original_prior_belief(journal):
+    """The consistency reference fold snapshots the pre-decay belief once per
+    incarnation, so repeated historical hops do not overwrite it."""
+    from tortoise.consistency import check_consistency
+
+    sdk, directory = journal
+    jan = sdk._create_point(
+        "statement", "ref prior jan", id="pt_refprior_jan",
+        validFrom="2026-01-15", confidence=0.9, dedup=False)["id"]
+    mar = sdk._create_point(
+        "statement", "ref prior mar", id="pt_refprior_mar",
+        validFrom="2026-03-15", dedup=False)["id"]
+    jun = sdk._create_point(
+        "statement", "ref prior jun", id="pt_refprior_jun",
+        validFrom="2026-06-15", dedup=False)["id"]
+    _fold(sdk, (jan, mar))
+    _fold(sdk, (mar, jun))
+    result = check_consistency(
+        str(directory / "events.jsonl"), sdk._get_proj())
+    assert result["ok"] is True, result.get("divergent_points")
