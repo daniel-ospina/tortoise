@@ -40,6 +40,7 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import fnmatch
 import ipaddress
@@ -50,7 +51,7 @@ import shutil
 import urllib.parse
 import warnings
 from collections import namedtuple
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 #: The credential env names are ASKED OF THE CLIENT, never re-listed here — see
@@ -3048,10 +3049,25 @@ class _ShebangLauncher:
     required_execs: tuple[tuple[str, bool], ...]
     python_cmd: str
     python_flags: tuple[str, ...]
+    invokes_bridge_main: bool = False
 
 
 def _has_path_sep(value: str) -> bool:
     return "/" in value or (os.sep != "/" and os.sep in value)
+
+
+def _has_trailing_sep(value: str) -> bool:
+    return value.endswith("/") or (os.name == "nt" and value.endswith("\\"))
+
+
+def _anchor_raw_str(raw: str, base: Path | None = None) -> str:
+    """Anchor a raw path string without collapsing `..`, resolving symlinks, or stripping trailing `/`."""
+    if os.path.isabs(raw):
+        return raw
+    anchor = str(base) if base is not None else os.getcwd()
+    if not os.path.isabs(anchor):
+        anchor = os.path.join(os.getcwd(), anchor)
+    return os.path.join(anchor, raw)
 
 
 def _invalid_env_reason(entry: dict) -> str | None:
@@ -3168,14 +3184,16 @@ def _exec_missing_reason(
         if _resolve_on_path(exe, child_env=child_env, probe_cwd=probe_cwd) is None:
             return f"`{exe}` is not on PATH"
         return None
-    raw_exe = Path(exe)
-    if not allow_path_lookup and not raw_exe.is_absolute():
+    if not allow_path_lookup and not os.path.isabs(exe):
         return (f"`{exe}` is not an absolute path "
                 "(POSIX `#!` does not search PATH)")
-    candidate = _anchor_raw(raw_exe, probe_cwd)
-    if not candidate.exists():
+    # ⛔ Validate the raw string BEFORE `Path(...)`: `Path("/bin/python3/")`
+    # strips trailing `/` so it would falsely pass `exists()`/`is_file()` even
+    # though `execve` raises ENOTDIR (#17674 R7).
+    candidate = _anchor_raw_str(exe, probe_cwd)
+    if _has_trailing_sep(candidate) or not os.path.exists(candidate):
         return f"`{exe}` does not exist on this machine"
-    if not candidate.is_file():
+    if not os.path.isfile(candidate):
         return f"`{exe}` is not a regular file"
     if os.name != "nt" and not os.access(candidate, os.X_OK):
         return f"`{exe}` is not executable (missing execute permission)"
@@ -3220,12 +3238,14 @@ def _resolve_stdio_executable(
     child_env: dict[str, str] | None = None,
     probe_cwd: Path | None = None,
 ) -> Path | None:
-    """Resolve a stdio command string without collapsing `..` or dereferencing symlinks."""
+    """Resolve a stdio command string without collapsing `..`, dereferencing symlinks, or stripping trailing `/`."""
     if not command:
         return None
     if _has_path_sep(command):
-        candidate = _anchor_raw(Path(command), probe_cwd)
-        return candidate if candidate.is_file() else None
+        candidate = _anchor_raw_str(command, probe_cwd)
+        if _has_trailing_sep(candidate) or not os.path.isfile(candidate):
+            return None
+        return Path(candidate)
     return _resolve_on_path(command, child_env=child_env, probe_cwd=probe_cwd)
 
 
@@ -3236,21 +3256,26 @@ def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] |
     raw_line2 = second_line[:-1] if second_line.endswith(b"\n") else second_line
     if b"\r" in raw_line2 or b"\x00" in raw_line2:
         return None
-    line2 = raw_line2.decode("utf-8", errors="ignore").strip()
-    if not line2.startswith("'''exec' "):
+    # ⛔ Strict UTF-8 decoding (matching the first-line `#!` parser): lossy
+    # decoding silently stripped invalid bytes inside `"$0"` (e.g. `0xff`),
+    # letting a broken wrapper pass verification (#17674 R7).
+    try:
+        line2 = raw_line2.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    line2 = line2.strip(" \t")
+    m_prefix = re.match(r"^'''exec'[ \t]+(.+)$", line2)
+    if m_prefix is None:
         return None
     # ⛔ Require the shell-expanding double-quoted `"$0"` suffix (optionally
-    # `"$@"`): single-quoted/escaped `'$0'`/`\"\\$0\"` and unquoted forms pass a
-    # literal or space-split filename instead of the script, so the bridge never
-    # runs even though shlex yields the same tokens (#17674 R5/R6).
-    rest = line2[len("'''exec' "):].rstrip()
-    suffix = next((c for c in ('"$0" "$@"', '"$0"') if rest.endswith(c)), None)
-    if suffix is None:
+    # `"$@"`), separated by POSIX shell space/tab whitespace: single-quoted or
+    # unquoted forms pass a literal/split filename, while multiple ASCII spaces
+    # or tabs between `"$0"` and `"$@"` are valid shell syntax (#17674 R5-R7).
+    rest = m_prefix.group(1)
+    m_suffix = re.search(r'[ \t]+"\$0"(?:[ \t]+"\$@")?$', rest)
+    if m_suffix is None:
         return None
-    prefix_raw = rest[:-len(suffix)]
-    if not prefix_raw or prefix_raw[-1] not in (" ", "\t"):
-        return None
-    head = prefix_raw.rstrip()
+    head = rest[:m_suffix.start()].rstrip(" \t")
     if not head:
         return None
     try:
@@ -3263,6 +3288,147 @@ def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] |
     if flags is None:
         return None
     return exec_tokens[0], flags
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    """True for `if __name__ == '__main__':` (either operand order)."""
+    if (not isinstance(test, ast.Compare) or len(test.ops) != 1
+            or len(test.comparators) != 1):
+        return False
+    if not isinstance(test.ops[0], ast.Eq):
+        return False
+    left, right = test.left, test.comparators[0]
+    return (
+        (isinstance(left, ast.Name) and left.id == "__name__"
+         and isinstance(right, ast.Constant) and right.value == "__main__")
+        or (isinstance(right, ast.Name) and right.id == "__name__"
+            and isinstance(left, ast.Constant) and left.value == "__main__")
+    )
+
+
+def _body_invokes_bridge_main(source: bytes) -> bool:
+    """True when `source` parses as valid Python and invokes `tortoise.mcp_bridge:main`.
+
+    Prevents truncated launchers (e.g. `#!<py>\\n` alone, or a pip `'''exec'`
+    wrapper missing its closing line-3 `' '''`) from being promoted to `OK`
+    during live verification (#17674 R7).
+    """
+    if not source or len(source) > _MAX_EXE_MAIN_BYTES:
+        return False
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, TypeError):
+        return False
+
+    main_names: set[str] = set()
+    mod_names: set[str] = set()
+    pkg_names: set[str] = set()
+    sys_names: set[str] = set()
+    exit_names: set[str] = set()
+
+    def _clear(name: str) -> None:
+        main_names.discard(name)
+        mod_names.discard(name)
+        pkg_names.discard(name)
+        sys_names.discard(name)
+        exit_names.discard(name)
+
+    def _is_bridge_call(expr: ast.expr) -> bool:
+        if not isinstance(expr, ast.Call) or expr.args or expr.keywords:
+            return False
+        fn = expr.func
+        if isinstance(fn, ast.Name) and fn.id in main_names:
+            return True
+        if (isinstance(fn, ast.Attribute) and fn.attr == "main"
+                and isinstance(fn.value, ast.Name) and fn.value.id in mod_names):
+            return True
+        return (
+            isinstance(fn, ast.Attribute) and fn.attr == "main"
+            and isinstance(fn.value, ast.Attribute)
+            and fn.value.attr == "mcp_bridge"
+            and isinstance(fn.value.value, ast.Name)
+            and fn.value.value.id in pkg_names
+        )
+
+    def _sys_exit_call(expr: ast.expr) -> ast.Call | None:
+        if not isinstance(expr, ast.Call):
+            return None
+        fn = expr.func
+        if isinstance(fn, ast.Name) and fn.id in exit_names:
+            return expr
+        if (isinstance(fn, ast.Attribute) and fn.attr == "exit"
+                and isinstance(fn.value, ast.Name) and fn.value.id in sys_names):
+            return expr
+        return None
+
+    def _scan(stmts: list[ast.stmt]) -> bool | None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    bound = alias.asname or alias.name.split(".", 1)[0]
+                    _clear(bound)
+                    if alias.name == "tortoise.mcp_bridge":
+                        if alias.asname:
+                            mod_names.add(alias.asname)
+                        else:
+                            pkg_names.add("tortoise")
+                    elif alias.name == "sys":
+                        sys_names.add(alias.asname or "sys")
+            elif isinstance(stmt, ast.ImportFrom) and stmt.level == 0:
+                for alias in stmt.names:
+                    if alias.name == "*":
+                        continue
+                    bound = alias.asname or alias.name
+                    _clear(bound)
+                    if stmt.module == "tortoise.mcp_bridge" and alias.name == "main":
+                        main_names.add(bound)
+                    elif stmt.module == "tortoise" and alias.name == "mcp_bridge":
+                        mod_names.add(bound)
+                    elif stmt.module == "sys" and alias.name == "exit":
+                        exit_names.add(bound)
+            elif isinstance(stmt, ast.Expr):
+                if _is_bridge_call(stmt.value):
+                    return True
+                exit_call = _sys_exit_call(stmt.value)
+                if exit_call is not None:
+                    return (
+                        len(exit_call.args) == 1 and not exit_call.keywords
+                        and _is_bridge_call(exit_call.args[0])
+                    )
+            elif isinstance(stmt, ast.Raise):
+                exc = stmt.exc
+                return (
+                    isinstance(exc, ast.Call)
+                    and isinstance(exc.func, ast.Name)
+                    and exc.func.id == "SystemExit"
+                    and len(exc.args) == 1 and not exc.keywords
+                    and _is_bridge_call(exc.args[0])
+                )
+            elif isinstance(stmt, ast.If):
+                if _is_main_guard(stmt.test):
+                    inner = _scan(stmt.body)
+                    if inner is not None:
+                        return inner
+            elif isinstance(stmt, ast.Assign):
+                if _is_bridge_call(stmt.value):
+                    return True
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        _clear(target.id)
+            elif isinstance(stmt, ast.AnnAssign):
+                if stmt.value is not None and _is_bridge_call(stmt.value):
+                    return True
+                if isinstance(stmt.target, ast.Name):
+                    _clear(stmt.target.id)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                _clear(stmt.name)
+            elif isinstance(stmt, ast.Delete):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        _clear(target.id)
+        return None
+
+    return _scan(tree.body) is True
 
 
 def _ascii_ws_split(text: str) -> list[str]:
@@ -3459,7 +3625,10 @@ def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
         text = chunk.decode("utf-8")
     except UnicodeDecodeError:
         return None
-    return _parse_shebang_line(text, b"", allow_quoted_interpreter=True)
+    launcher = _parse_shebang_line(text, b"", allow_quoted_interpreter=True)
+    if launcher is None:
+        return None
+    return replace(launcher, invokes_bridge_main=_body_invokes_bridge_main(payload))
 
 
 def _shebang_python(
@@ -3470,8 +3639,9 @@ def _shebang_python(
 ) -> _ShebangLauncher | None:
     """Return a `_ShebangLauncher` from a script's `#!` header, or None.
 
-    Reads a POSIX `#!` first line, or the shebang embedded in a pip/distlib
-    Windows `.exe` launcher (#17674).
+    Reads a POSIX `#!` script (checking that its Python body parses and invokes
+    `tortoise.mcp_bridge:main`), or the shebang + `__main__.py` embedded in a
+    pip/distlib Windows `.exe` launcher (#17674).
     """
     resolved = _resolve_stdio_executable(
         command, child_env=child_env, probe_cwd=probe_cwd
@@ -3481,10 +3651,16 @@ def _shebang_python(
     try:
         with resolved.open("rb") as fh:
             first_line = fh.readline(512)
-            second_line = fh.readline(512) if first_line.startswith(b"#!") else b""
+            if first_line.startswith(b"#!"):
+                second_line = fh.readline(4096)
+                remaining_budget = max(0, _MAX_EXE_MAIN_BYTES + 1 - len(first_line) - len(second_line))
+                body_bytes: bytes | None = first_line + second_line + fh.read(remaining_budget)
+            else:
+                second_line = b""
+                body_bytes = None
     except OSError:
         return None
-    if not first_line.startswith(b"#!"):
+    if body_bytes is None:
         return _embedded_exe_shebang(resolved)
     raw_first = first_line[2:-1] if first_line.endswith(b"\n") else first_line[2:]
     # ⛔ POSIX kernels do NOT strip `\r` from `#!` lines (a CRLF shebang fails
@@ -3495,7 +3671,10 @@ def _shebang_python(
         shebang = raw_first.decode("utf-8").strip(" \t")
     except UnicodeDecodeError:
         return None
-    return _parse_shebang_line(shebang, second_line)
+    launcher = _parse_shebang_line(shebang, second_line)
+    if launcher is None:
+        return None
+    return replace(launcher, invokes_bridge_main=_body_invokes_bridge_main(body_bytes))
 
 
 def _looks_like_python(command: str) -> bool:
@@ -4572,7 +4751,9 @@ def _classify(harness: str, *, project_dir: Path | None = None
         child_env = _effective_child_env(entry)
         declared_cwd, probe_cwd = _effective_probe_cwd(entry, project_dir)
         if cmd and _has_path_sep(cmd):
-            cmd_path = _anchor_raw(Path(cmd), probe_cwd)
+            # ⛔ Validate the raw anchored string BEFORE `Path(cmd)` so a
+            # trailing `/` (ENOTDIR on POSIX execve) is never stripped (#17674 R7).
+            cmd_raw = _anchor_raw_str(cmd, probe_cwd)
             fix_msg = (
                 f"install `tortoise-graph` on Python >= "
                 f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
@@ -4582,19 +4763,19 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 f"point the entry at a real interpreter, or re-register it: "
                 f"`tortoise onboard --harness {harness}`"
             )
-            if not cmd_path.exists():
+            if _has_trailing_sep(cmd_raw) or not os.path.exists(cmd_raw):
                 return Verdict(
                     status=COMMAND_MISSING,
                     detail=f"the entry's command `{cmd}` does not exist on this machine",
                     fix=fix_msg,
                     source=source, transport=transport, configs_read=read)
-            if not cmd_path.is_file():
+            if not os.path.isfile(cmd_raw):
                 return Verdict(
                     status=COMMAND_MISSING,
                     detail=f"the entry's command `{cmd}` is not a regular file",
                     fix=fix_msg,
                     source=source, transport=transport, configs_read=read)
-            if os.name != "nt" and not os.access(cmd_path, os.X_OK):
+            if os.name != "nt" and not os.access(cmd_raw, os.X_OK):
                 return Verdict(
                     status=COMMAND_MISSING,
                     detail=(f"the entry's command `{cmd}` is not executable "
@@ -4672,7 +4853,11 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 resolved_py = _resolve_stdio_executable(
                     launcher.python_cmd, child_env=child_env, probe_cwd=probe_cwd
                 )
-                run_py = str(resolved_py) if resolved_py is not None else launcher.python_cmd
+                run_py = (
+                    str(resolved_py) if resolved_py is not None else
+                    _anchor_raw_str(launcher.python_cmd, probe_cwd)
+                    if _has_path_sep(launcher.python_cmd) else launcher.python_cmd
+                )
                 verdict = _check_python_module_import(
                     run_py, "tortoise.mcp_bridge",
                     harness=harness, source=source,
@@ -5428,9 +5613,10 @@ def _unverified_bridge_launcher(harness: str, project_dir: Path | None = None) -
     child_env = _effective_child_env(entry)
     _declared_cwd, probe_cwd = _effective_probe_cwd(entry, project_dir)
     if _is_bridge_command(cmd):
-        return _shebang_python(
+        launcher = _shebang_python(
             cmd, child_env=child_env, probe_cwd=probe_cwd
-        ) is None
+        )
+        return launcher is None or not launcher.invokes_bridge_main
     args = entry.get("args")
     if isinstance(args, list) and "-m" in args and _looks_like_python(cmd):
         m_idx = args.index("-m")
