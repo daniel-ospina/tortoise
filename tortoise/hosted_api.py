@@ -37303,14 +37303,30 @@ def _execute_commit_writes(
             if _idless:
                 # An id-less name stub (minted by the capture wiring
                 # `MERGE (o:Object {name:$name})`) has no id to attach by, so it
-                # keeps main's name-based MERGE over the SAME widened space.
-                proj.g.query(
-                    f"MATCH (p:Point {{id:$pid}}), (o:Object) "
-                    f"WHERE {_space} "
+                # keeps main's name-based MERGE over the SAME widened space —
+                # filtered with `name_space_row_ok` (#17487): the widened space
+                # carries the pre-#17487 fold arm, and a legacy stale
+                # `canonical_name` (`C++` stored as `c`, asked for as `C`) must
+                # not take this point's edge.
+                _idless_rows = proj.g.query(
+                    f"MATCH (o:Object) WHERE {_space} "
                     "AND (o.id IS NULL OR o.id = '') "
-                    "MERGE (p)-[:aboutObject]->(o)",
-                    params={"pid": pid, **_space_params},
-                )
+                    "RETURN ID(o), o.name, o.canonical_name, o.aliases",
+                    params=_space_params).result_set
+                _idless_nids = [
+                    _row[0] for _row in _idless_rows or ()
+                    if _row and name_space_row_ok(
+                        _row[1] if len(_row) > 1 else None,
+                        _row[2] if len(_row) > 2 else None,
+                        _row[3] if len(_row) > 3 else None,
+                        str(name))]
+                if _idless_nids:
+                    proj.g.query(
+                        "MATCH (p:Point {id:$pid}), (o:Object) "
+                        "WHERE ID(o) IN $nids "
+                        "MERGE (p)-[:aboutObject]->(o)",
+                        params={"pid": pid, "nids": _idless_nids},
+                    )
         # #1370: write-time, confidence-gated, fail-closed subject binding —
         # the SAME shared driver the local capture seam calls. Only for a
         # point this commit actually WROTE, and only against the id the write

@@ -6012,3 +6012,79 @@ class TestThe12120ReviewRound25:
                 f"(id-less) Subject holds the ref: {rows}")
         finally:
             sdk.close()
+
+
+def test_hosted_commit_about_entities_skips_an_idless_legacy_collider(tmp_path):
+    """#17487 P2: the hosted id-less `aboutObject` arm filters the legacy arm too.
+
+    `name_key_space_same_entity` carries the pre-#17487 fold spelling, so a point
+    about `C` matches an id-less legacy `C++` row whose stale `canonical_name` is
+    `c`. The hosted commit's id-less attach must filter with
+    `name_space_row_ok` (as the id-bearing holders and the sdk/near_dup sibling
+    sites do) and link only the `C` row.
+    """
+    from tortoise.commit_schema import (
+        GraphState,
+        compute_client_commit_id,
+        plan_commit,
+        validate_payload_dict,
+    )
+    from tortoise.hosted_api import _execute_commit_writes
+    from tortoise.ids import content_hash
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(str(tmp_path / "t.db"))
+    try:
+        g = sdk._get_proj().g
+        for nm in ("C++", "C"):
+            g.query(
+                "MERGE (o:Object {name:$n}) SET o.canonical_name='c', "
+                "o.objectKind='other', o.status='live', "
+                "o.createdAt='2026-01-01T00:00:00Z'", params={"n": nm})
+        pid = "pt_" + content_hash("hosted-about-idless-collider")
+        raw = {
+            "schema_version": "1", "session_id": "s-about-idless",
+            "client_commit_id": "", "captured_at": "2026-09-19T10:00:00Z",
+            "extractor": {"version": "value@1.0.0+abc+def", "mode": "byok",
+                          "calibration_version": "v3"},
+            "summary": "summary", "story_arc": "arc",
+            "provenance_refs": [{"path": "session.md", "spans": ["7-30"]}],
+            "sources": [],
+            "entities": [{"name": "C", "kind": "Project",
+                          "passes_frequency_gate": True}],
+            "points": [{
+                "id": pid, "content": "the C team ships", "pointKind": "statement",
+                "reason": "NEW", "confidence": 0.9, "c_cal": 0.8,
+                "about_entities": ["C"], "source_ref": "session.md",
+                "quote": "", "status": "live", "span_start": 7,
+                "span_end": 30,
+            }],
+            "operators": [],
+            "telemetry": {
+                "extractor": {"version": "value@1.0.0+abc+def", "mode": "byok"},
+                "model": {"provider": "anthropic", "id": "claude-3-7",
+                          "cfg_hash": "h1"},
+                "counts": {"kept": 5, "candidate": 10, "segment": 12,
+                           "window": 3, "empty_windows": 0},
+                "keep_ratio": 0.5, "dedup_hits": 0, "frontier_calls": 1,
+                "llm_cost_usd": 0.02, "extraction_ms": 1234, "retry_count": 0,
+                "last_error_code": None,
+                "confidence_histogram": [0, 0, 0, 0, 0, 0, 0, 1, 2, 2],
+            },
+        }
+        raw["client_commit_id"] = compute_client_commit_id(
+            raw["session_id"], raw["points"], raw["entities"],
+            raw["operators"], raw["summary"], raw["story_arc"], [], [])
+        result, payload = validate_payload_dict(raw)
+        assert result.ok, result.errors
+        plan = plan_commit(payload, GraphState(), record=None)
+        _execute_commit_writes(sdk, payload, plan)
+
+        rows = g.query(
+            "MATCH (p:Point)-[:aboutObject]->(o:Object) "
+            "RETURN o.name, o.id").result_set
+        assert rows, "no aboutObject edge was written"
+        assert all(r[0] == "C" for r in rows), (
+            f"the point about C attached to a legacy collider: {rows}")
+    finally:
+        sdk.close()
