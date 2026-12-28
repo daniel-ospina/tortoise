@@ -322,12 +322,13 @@ class _Plan:
         for older, newer in pairwise(self.order):
             if older != owner:
                 continue
+            top = self.order[-1]
             for _owner, rel, label, key, attrs in targets:
                 yield {
                     "id": f"{older}->{newer}:{rel}:{key}:t17493",
                     "src": older, "tgt": key, "target_label": label,
-                    "edge_type": rel, **attrs,
-                    **({"delete_only": True} if label == "Point" and key == newer else {}),
+                    "edge_type": rel, "dest": top, **attrs,
+                    **({"delete_only": True} if label == "Point" and key == top else {}),
                 }
 
     def commit(self, sdk, proj, direct) -> bool:

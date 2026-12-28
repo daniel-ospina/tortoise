@@ -1720,10 +1720,14 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                     continue
                 # Old-side delete + move eligibility (the delete-leg runs even
                 # when the create leg is skipped, matching the graph replay).
-                # Resolve the owner's FINAL successor: the live 2b transfer
-                # moves the owner's edges to the live top in one hop, not to
-                # an intermediate terminal claim that is itself superseded.
-                dest = _final_point(src)
+                dest = state.point_succ.get(src)
+                _explicit_dest = ev.get("dest")
+                if isinstance(_explicit_dest, str) and _explicit_dest:
+                    # Reconciliation's pending-owner descriptor names the
+                    # live top directly; ordinary hop-by-hop descriptors keep
+                    # the immediate-successor walk so later hops' attributes
+                    # retain precedence.
+                    dest = _explicit_dest
                 create_allowed = (
                     _edge_tgt is not None
                     and dest is not None
