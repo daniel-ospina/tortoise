@@ -1480,6 +1480,14 @@ def text_search(
         if len(others) < len(TIER_PRIORS):
             prior_tiers = sorted(others)
 
+    def _source_windows(row) -> tuple[str, ...]:
+        fields = _hit_properties("source", row[2:])
+        if fields["sourceKind"] not in prior_tiers:
+            return ("wanted",)
+        if fields["kindConceptId"] in (kind_concept_ids or ()):
+            return ("wanted", "prior")
+        return ("prior",)
+
     def _combine_source_tiers(
         primary: tuple[str, tuple[Any, ...]],
         secondary: tuple[str, tuple[Any, ...]] | None,
@@ -1748,13 +1756,7 @@ def text_search(
                             identity = row[2]
                         if identity in seen:
                             continue
-                        windows = ("wanted",)
-                        if prior_tiers:
-                            fields = _hit_properties("source", row[2:])
-                            if fields["sourceKind"] in prior_tiers:
-                                windows = ("prior",)
-                                if fields["kindConceptId"] in (kind_concept_ids or ()):
-                                    windows = ("wanted", "prior")
+                        windows = _source_windows(row) if prior_tiers else ("wanted",)
                         if not any(slots[w] for w in windows):
                             continue
                         for w in windows:
@@ -2098,6 +2100,13 @@ def text_search(
         # a failed close is not a read failure
         with contextlib.suppress(Exception):
             conn.close()
+    if prior_tiers and len({row[0] for row in rows}) < len(rows):
+        # Only Sources have a second window of unverified tiers. If a URL
+        # also has a requested match, let that node supply both score and
+        # properties. Keep the displaced rows for the SQL saturation check.
+        wanted_urls = {row[0] for row in rows if "wanted" in _source_windows(row)}
+        rows = sorted(rows, key=lambda row: row[0] in wanted_urls and "wanted" not in _source_windows(row))
+
     out: list[tuple[str, float]] = []
     for row in rows:
         try:

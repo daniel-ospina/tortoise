@@ -5,7 +5,7 @@ import concurrent.futures
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from threading import Event
 from types import SimpleNamespace
@@ -1096,7 +1096,7 @@ def test_record_searcher_init_failure_warns(monkeypatch, record, caplog):
 
 
 @pytest.fixture
-def cold_sdk(monkeypatch, record, tmp_path):
+def embedded_sdk(monkeypatch, tmp_path):
     from tortoise.embeddings import EmbeddingModel
 
     monkeypatch.setattr(EmbeddingModel, "get", staticmethod(lambda *a, **kw: None))
@@ -1118,6 +1118,11 @@ def cold_sdk(monkeypatch, record, tmp_path):
         yield instance
     finally:
         instance.close()
+
+
+@pytest.fixture
+def cold_sdk(record, embedded_sdk):
+    return embedded_sdk
 
 
 def point_row(pid, content):
@@ -1442,3 +1447,158 @@ def test_shared_key_fills_window_but_scores_once(cold_sdk, rpc_cursor, entity):
     assert [(hit["id"], hit["content"]) for hit in hits] == [("shared", "Harbor charter")]
     assert hits[0]["scores"]["rrf"] == hits[0]["scores"]["fts"] == 0.9
     assert trunc["truncated"] is True
+
+
+@pytest.fixture
+def source_store(monkeypatch, embedded_sdk):
+    """Replay into PostgreSQL and populate the embedded index independently."""
+    from tests.test_9078_record_written_by_production_path import _record_db
+    from tests.test_record_serve_live import (
+        _ensure_record_schema,
+        _new_tenant,
+        _record_app_dsn,
+        _seed,
+    )
+
+    tenant = _new_tenant()
+    with closing(_record_db()) as conn:
+        _ensure_record_schema(conn)
+        _seed(conn, tenant)
+    dsn = _record_app_dsn()
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", dsn)
+    embedded_sdk._bind_record_tenant(*tenant)
+    graph = embedded_sdk._get_proj().g
+
+    def load(records, residents):
+        # Replay merges matching URLs. Seed each node separately before
+        # restoring the shared URL found in older snapshots.
+        events = [dict(type="SourceCreated", ts="2026-12-13T00:00:00Z", **row) | {"url": row["id"]}
+                  for row in records]
+        with closing(pytest.importorskip("psycopg2").connect(dsn)) as conn:
+            record_projection.replay(events, conn, org_id=tenant[0], graph_id=tenant[1])
+            with conn.cursor() as cur:
+                for row in records:
+                    if row["id"] != row["url"]:
+                        cur.execute("UPDATE public.source SET url = %s WHERE org_id = %s "
+                                    "AND graph_id = %s AND node_key = %s", (row["url"], *tenant, row["id"]))
+                        assert cur.rowcount == 1
+            conn.commit()
+        if residents:
+            graph._query("UNWIND $rows AS row CREATE (s:Source) SET s=row", {"rows": residents})
+        embedded_sdk._mark_cache_skipped_write()
+        return embedded_sdk
+
+    return load
+
+
+def source_row(key, tier, text, url=None):
+    return dict(id=key, url=url or key, sourceKind=tier, title=text, _searchText=text)
+
+
+@pytest.mark.parametrize("pool_size", [2, None], ids=["small", "default"])
+def test_promoted_source_survives_full_bm25_window(monkeypatch, source_store, pool_size):
+    from tortoise.retrieval import DEFAULT_POOL_SIZE
+
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+    stale = [source_row(f"stale{i}", "T1", "Coastal shelter") for i in range(pool_size or DEFAULT_POOL_SIZE)]
+    promoted = source_row("promoted", "T0", "Coastal shelter register")
+    residents = [source_row(row["id"], "T0", "Retired") for row in stale]
+    residents.extend([source_row("unrelated", "T0", "Coastal coastal shelter shelter"),
+                      promoted | {"sourceKind": "T1"}])
+    store = source_store([*stale, promoted], residents)
+    ranks = search_engine.run_bm25_query(
+        store._get_proj().g, "coastal shelter", entity_type="source", limit=2)
+    assert [key for key, _ in ranks] == ["unrelated", "promoted"]
+    trace = []
+    hits = store._tortoise_fts_query(
+        "coastal shelter", entity_type="source", kind="T1", limit=2, pool_size=pool_size,
+        _lexical_only=True, leg_trace=trace)
+    assert any(e["reason"] == "record_text" and e["count"] == len(stale) + 1 for e in trace)
+    assert any(e.get("mechanism") == "bm25" and e["reason"] == "ok" for e in trace)
+    assert [(h["id"], h["content"]) for h in hits] == [("promoted", promoted["title"])]
+
+
+@pytest.mark.parametrize("bm25", ["0", "1"])
+@pytest.mark.parametrize("partial", [False, True], ids=["empty", "partial"])
+def test_shared_source_url_selects_requested_tier(monkeypatch, source_store, bm25, partial):
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", bm25)
+    prior = source_row("a-prior", "T0", "Ridge maple", "shared")
+    wanted = source_row("z-wanted", "T1", "Ridge ridge maple", "shared")
+    residents = [source_row("other", "T0", "Ridge maple")] if partial else []
+    store = source_store([prior, wanted], residents)
+    trace, trunc = [], {}
+    hits = store._tortoise_fts_query(
+        "ridge maple", entity_type="source", kind="T1", limit=2,
+        _lexical_only=True, leg_trace=trace, _truncation_out=trunc)
+    assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace)
+    assert [(h["id"], h["content"], h["point_kind"]) for h in hits] == [
+        ("shared", "Ridge ridge maple", "T1")]
+    assert trunc["truncated"] is False
+
+
+@pytest.mark.parametrize("tier,concept", [("T1", None), ("T2", "custom")])
+def test_shared_source_url_keeps_eligible_score_and_rank(monkeypatch, cold_sdk, rpc_cursor, tier, concept):
+    _, cursor = rpc_cursor
+    cursor.fetchall.return_value = [
+        ("shared", 0.9, "prior", "Prior", "T0", None, None, None),
+        ("peer", 0.8, "peer", "Peer", "T1", None, None, None),
+        ("shared", 0.7, "wanted", "Wanted", tier, concept, None, None),
+        ("shared", 0.6, "last", "Last", "T1", None, None, None),
+    ]
+    monkeypatch.setattr(cold_sdk, "_resolve_filter_kind_concept_ids", lambda *a, **kw: ["custom"])
+    cold_sdk._get_proj()
+    cold_sdk._mark_cache_skipped_write()
+    hits = cold_sdk._tortoise_fts_query(
+        "ridge maple", entity_type="source", kind="T1", limit=2, _lexical_only=True)
+    assert [(h["id"], h["content"], h["scores"]["fts"]) for h in hits] == [
+        ("peer", "Peer", 0.8), ("shared", "Wanted", 0.7)]
+
+
+@pytest.mark.parametrize("lookup_fails", [False, True])
+def test_merged_source_window_checks_kinds_before_exact_cap(monkeypatch, cold_sdk, rpc_cursor, lookup_fails):
+    _, cursor = rpc_cursor
+    cursor.fetchall.return_value = [("cold", 0.9, "cold", "Harbor charter", "T1", None, None, None)]
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+    graph = cold_sdk._get_proj().g
+    graph._query("CREATE (:Source {url:'resident', id:'other', sourceKind:'T1', "
+                 "title:'Harbor chart', _searchText:'Harbor chart'})")
+    cold_sdk._mark_cache_skipped_write()
+    if lookup_fails:
+        original = type(graph).ro_query
+        failed = False
+
+        def fail_lookup(self, statement, *args, **kwargs):
+            nonlocal failed
+            if not failed and "n.sourceKind" in statement and "RETURN collect(" in statement:
+                failed = True
+                raise TimeoutError
+            return original(self, statement, *args, **kwargs)
+
+        monkeypatch.setattr(type(graph), "ro_query", fail_lookup)
+    trace, trunc = [], {}
+    hits = cold_sdk._tortoise_fts_query(
+        "harbor charter", entity_type="source", kind="T1", limit=2, pool_size=1,
+        _lexical_only=True, leg_trace=trace, _truncation_out=trunc)
+    assert any(e.get("mechanism") == "bm25" and e["reason"] == "ok" for e in trace)
+    assert [h["id"] for h in hits] == ([] if lookup_fails else ["cold"])
+    assert trunc["truncated"] is True
+    assert any(e["leg"] == "entity_filters" and e["degraded"] for e in trace) is lookup_fails
+
+
+@pytest.mark.parametrize("bm25", ["0", "1"], ids=["off", "empty"])
+def test_shared_source_url_respects_pool_without_rescoring(monkeypatch, cold_sdk, rpc_cursor, bm25):
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", bm25)
+    _, cursor = rpc_cursor
+    cursor.fetchall.return_value = [
+        ("shared", 0.9, "prior", "Prior", "T0", None, None, None),
+        ("peer", 0.8, "peer", "Peer", "T1", None, None, None),
+        ("shared", 0.7, "wanted", "Wanted", "T1", None, None, None),
+        ("promoted", 0.6, "promoted", "Old", "T0", None, None, None),
+    ]
+    graph = cold_sdk._get_proj().g
+    graph._query("CREATE (:Source {url:'promoted', id:'promoted', sourceKind:'T1', "
+                 "title:'Current', _searchText:'Current'})")
+    cold_sdk._mark_cache_skipped_write()
+    hits = cold_sdk._tortoise_fts_query(
+        "ridge maple", entity_type="source", kind="T1", limit=3, pool_size=2, _lexical_only=True)
+    assert [(h["id"], h["content"]) for h in hits] == [("peer", "Peer"), ("shared", "Wanted")]

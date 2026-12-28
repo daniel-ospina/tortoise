@@ -70868,7 +70868,8 @@ class TortoiseSDK:
         # A prior-tier Source is only a nomination until its current kind
         # is verified. It cannot spend a slot in the requested tier's window.
         prior_ids = set()
-        if entity_type == "source" and _has_kind_filter:
+        filtered_sources = entity_type == "source" and _has_kind_filter and bool(_hit_props)
+        if filtered_sources:
             prior_ids = {key for key, props in _hit_props.items()
                          if not _matches_kind_filter(props.get("sourceKind"), props.get(kcid_field))}
 
@@ -70918,8 +70919,11 @@ class TortoiseSDK:
                     rescored = {key for key, _ in _bm25_hits}
                     record_hits = raw_results.get("fts", ())
                     unscored = [row for row in record_hits if row[0] not in rescored]
-                    window = str_limit + len(prior_ids)
-                    _bm25_hits = (unscored + _bm25_hits)[:window]
+                    _bm25_hits = unscored + _bm25_hits
+                    # A Source can change tier. Apply its cap after the
+                    # resident check, even when BM25 scores a nomination.
+                    if not filtered_sources:
+                        _bm25_hits = _bm25_hits[:str_limit]
                 raw_results["fts"] = _bm25_hits
 
         # #8447 (review round 5, P3): the PER-LEG window — how many rows the
@@ -71456,20 +71460,30 @@ class TortoiseSDK:
                 params={"ids": ids}, timeout=_leg_budget_ms,
             ).result_set)
 
-        if prior_ids and raw_results.get("fts"):
-            # The supplemental tier window can only nominate residents. Reject
-            # ineligible IDs before they dilute a real hit's reciprocal rank.
-            prior_ids.intersection_update(key for key, _ in raw_results["fts"])
-            if prior_ids:
+        source_overflow = filtered_sources and len(raw_results.get("fts", ())) > str_limit
+        if (prior_ids or source_overflow) and raw_results.get("fts"):
+            # When the merged window overflows, even a requested-tier row
+            # may have changed kind. Verify the full prefix and tail together.
+            check_ids = {key for key, _ in raw_results["fts"] if source_overflow or key in prior_ids}
+            if check_ids:
                 try:
-                    current = {row[0] for row in resident_kind_rows(list(prior_ids))
+                    rows = resident_kind_rows(list(check_ids))
+                    current = {row[0] for row in rows
                                if _matches_kind_filter(row[1], row[2] if len(row) > 2 else None)}
+                    # Only a genuine resident miss permits a requested cold
+                    # match. Prior nominations require a matching resident.
+                    current |= _hit_props.keys() - prior_ids - {row[0] for row in rows}
                 except Exception:
-                    _logger.warning("Could not verify older Source tiers", exc_info=True)
+                    _logger.warning("Could not verify Source tiers", exc_info=True)
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "entity_filters", ran=False, degraded=True, reason="query_failed", count=0))
                     current = set()
                     _trunc["incomplete"] = True
                 raw_results["fts"] = [(key, score) for key, score in raw_results["fts"]
-                                      if key not in prior_ids or key in current]
+                                      if key not in check_ids or key in current]
+                if source_overflow:
+                    raw_results["fts"] = raw_results["fts"][:str_limit]
 
         # #16914: re-apply per-arm floors before RRF so rows introduced by the
         # additive expansion passes are floored too.
