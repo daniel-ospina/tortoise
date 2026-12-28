@@ -419,13 +419,12 @@ def _stale_reopen_match(
     the later-close graph looks closed and the replay would mint a spurious
     ``-reopened-2`` and flip the Object back open.
     """
-    rows = _issue_transition_rows(proj, base)
+    rows = _lifecycle_rows(proj, base)
     closed_rows = [r for r in rows
                    if r["eventKind"] == "github.issue.closed"]
     if not closed_rows:
         return None
-    latest_close = max(
-        closed_rows, key=lambda r: _transition_suffix_num(r["eventId"]))
+    latest_close = max(closed_rows, key=_row_occurrence_key)
     close_ts = _transition_time(latest_close)
     incoming = str(record.get("observedAt") or record.get("endedAt") or "")
     if not close_ts or not incoming:
@@ -463,25 +462,54 @@ def _event_is_stale_lifecycle(proj: Any, event: ConnectorEvent) -> bool:
         if match is None:
             continue
         base = eid[:match.start()]
-        rows = _issue_transition_rows(proj, base)
-        closed_rows = [r for r in rows
-                       if r["eventKind"] == "github.issue.closed"]
-        if not closed_rows:
+        rows = _lifecycle_rows(proj, base)
+        latest = _latest_lifecycle_row(rows)
+        if latest is None:
             continue
-        latest_close = max(
-            closed_rows, key=lambda r: _transition_suffix_num(r["eventId"]))
-        close_ts = _transition_time(latest_close)
+        latest_ts = _transition_time(latest)
         incoming = str(raw.get("observedAt") or raw.get("endedAt")
                        or event.occurred_at or "")
-        if not close_ts or not incoming:
+        if not latest_ts or not incoming:
             continue
-        ld, rd = _parse_iso(incoming), _parse_iso(close_ts)
+        ld, rd = _parse_iso(incoming), _parse_iso(latest_ts)
         if ld is not None and rd is not None:
             if ld < rd:
                 return True
-        elif str(incoming) < str(close_ts):
+        elif str(incoming) < str(latest_ts):
             return True
     return False
+
+
+def _lifecycle_rows(proj: Any, base: str) -> list[dict[str, Any]]:
+    """All lifecycle occurrences for an issue, including a closed/open
+    ``-created`` record (a first-observed closed issue has no ``-closed``)."""
+    rows = _issue_transition_rows(proj, base)
+    created = _event_node(proj, base + "-created")
+    if (created is not None
+            and str(created.get("eventKind") or "") in (
+                "github.issue.open", "github.issue.closed")):
+        rows.append({
+            "eventId": base + "-created",
+            "eventKind": str(created.get("eventKind") or ""),
+            "endedAt": created.get("endedAt"),
+            "observedAt": created.get("observedAt"),
+        })
+    return rows
+
+
+def _row_occurrence_key(row: Mapping[str, Any]) -> Any:
+    from datetime import UTC, datetime
+    ts = _parse_iso(_transition_time(row)) or datetime.min.replace(tzinfo=UTC)
+    eid = str(row.get("eventId") or "")
+    suffix = eid.rsplit("-", 1)
+    num = int(suffix[1]) if len(suffix) == 2 and suffix[1].isdigit() else 1
+    return (ts, num)
+
+
+def _latest_lifecycle_row(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not rows:
+        return None
+    return max(rows, key=_row_occurrence_key)
 
 
 def _latest_transition_of_kind(

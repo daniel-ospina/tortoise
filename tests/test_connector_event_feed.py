@@ -1955,6 +1955,81 @@ def test_stale_cursor_created_replay_after_close_does_not_drift_object(sdk) -> N
         "RETURN count(e)").result_set[0][0] == 1
 
 
+def test_stale_open_replay_after_first_observed_closed_is_deduped(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="closed", closed_at="2026-07-20T08:00:00Z",
+               updated_at="2026-07-20T08:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    proj = sdk._get_proj()
+    props_before = proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN properties(o)").result_set[0][0]
+    # Replay an earlier open snapshot against a graph whose only close lives on
+    # the -created record: no reopen event, no canonical drift.
+    _connector_row(cp)["sync_cursor"] = {}
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-19T12:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    assert proj.g.query(
+        "MATCH (e:Event) WHERE e.eventId STARTS WITH "
+        "'github-issue-acme/repo1-1-reopened' RETURN count(e)"
+    ).result_set[0][0] == 0
+    props_after = proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN properties(o)").result_set[0][0]
+    assert props_after == props_before
+
+
+def test_stale_closed_snapshot_before_later_reopen_does_not_drift_object(
+    sdk,
+) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    cursor_pre_close = dict(_connector_row(cp)["sync_cursor"])
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-21T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    proj = sdk._get_proj()
+    props_before = proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN properties(o)").result_set[0][0]
+    # Replay a closed snapshot whose updated_at is after the old close but
+    # before the later reopen: it is stale vs the newer reopen transition.
+    _connector_row(cp)["sync_cursor"] = cursor_pre_close
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T09:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    props_after = proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN properties(o)").result_set[0][0]
+    assert props_after == props_before
+    assert proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN o.isClosed, o.pipelineSlot").result_set == [[False, "active"]]
+
+
 def test_same_second_genuine_reopen_after_close_is_not_swallowed(sdk) -> None:
     cp = _cp()
     adapter = _FakeGitHub(issues=[
