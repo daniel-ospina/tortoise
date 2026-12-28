@@ -109,6 +109,23 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
             "According to the U.S. Treasury, Harbor contains Quickstart.")
         if chunk.strip()
     ] == ["According to the U.S. Treasury, Harbor contains Quickstart"]
+    treasury_batch = {
+        "points": [{"content": (
+            "According to the U.S. Treasury, Harbor contains Quickstart."),
+                    "about_entities": []}],
+        "events": [],
+    }
+    assert _states_containment(
+        treasury_batch, {"items": set()}, "Quickstart", "Harbor") == "contains"
+    false_containment_batch = {
+        "points": [{"content": (
+            "Quickstart is part of the U.S. Harbor launched it."),
+                    "about_entities": []}],
+        "events": [],
+    }
+    assert _states_containment(
+        false_containment_batch, {"items": set()},
+        "Quickstart", "Harbor") is None
     assert _tokenise("U.S.A cost") == ["cost"]
     assert _tokenise("U.S.A's") == []
     assert _sentence_tokens("A.B.C. Next") == [["Next"]]

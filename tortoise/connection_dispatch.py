@@ -3239,7 +3239,8 @@ def _cross_kind_pair_supported(
             text = _positive_item_text(item, source_sentences=sent_index)
         if not text:
             continue
-        for chunk, delimiter in _split_sentences(text):
+        for chunk, delimiter in _split_sentences(
+                text, initialism_boundaries=True):
             if "?" in delimiter:
                 continue
             for _clause, tokens in _split_clauses_with_tokens(
@@ -3378,7 +3379,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         )
         if not text:
             continue
-        for chunk, delimiter in _split_sentences(text):
+        for chunk, delimiter in _split_sentences(
+                text, initialism_boundaries=True):
             # An interrogative or negated/hedged/conditional clause states no fact.
             if "?" in delimiter:
                 continue
@@ -4564,7 +4566,8 @@ def _dispatch_part_of(
                             check_containment_cues=False,
                         ):
                             return True
-                        for rchunk, rdelim in _split_sentences(str(text)):
+                        for rchunk, rdelim in _split_sentences(
+                                str(text), initialism_boundaries=True):
                             if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
                                 continue
                             if _item_blocks_cooccurrence_containment(
@@ -4592,7 +4595,8 @@ def _dispatch_part_of(
                         _preparsed=pt,
                     ):
                         return True
-                    for rchunk, rdelim in _split_sentences(pt.turn):
+                    for rchunk, rdelim in _split_sentences(
+                            pt.turn, initialism_boundaries=True):
                         if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
                             continue
                         if _item_blocks_cooccurrence_containment(
@@ -4636,7 +4640,8 @@ def _dispatch_part_of(
                 pos_text = positive_texts.get(idx, "")
                 if not pos_text:
                     continue
-                for chunk, delim in _split_sentences(pos_text):
+                for chunk, delim in _split_sentences(
+                        pos_text, initialism_boundaries=True):
                     if "?" in delim:
                         continue
                     stoks = _raw_token_seq(chunk)
@@ -5805,7 +5810,8 @@ def _dispatch_declared(
                     pos_text = positive_texts.get(idx, "")
                     if not pos_text:
                         continue
-                    for chunk, delimiter in _split_sentences(pos_text):
+                    for chunk, delimiter in _split_sentences(
+                            pos_text, initialism_boundaries=True):
                         if "?" in delimiter:
                             continue
                         for _clause, ctoks in _split_clauses_with_tokens(
