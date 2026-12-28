@@ -1774,28 +1774,29 @@ def test_undated_successor_of_terminal_dated_claim_keeps_settled_window(sdk):
         createdAt="2026-12-28T00:00:00Z", dedup=False,
     )["id"]
     _fold(sdk, (b2, c2))
-    _fold(sdk, (b2, u2))
+    reason = _fold(sdk, (b2, u2), refused=True)
+    assert "inverted window" in reason
     assert _props(sdk, c2)["status"] == "live"
     assert _props(sdk, b2)["validTo"] == "2027-03-01"
 
 
 def test_undated_successor_bound_stays_monotone_across_arrival_orders(sdk):
-    """A dated successor caps an undated predecessor bound in every arrival
-    order, keeping the chain monotone and preserving the declared precision."""
-    for n, order in enumerate((("bc", "bu", "uc"), ("bu", "bc", "uc"))):
-        b = sdk._create_point(
-            "statement", f"Monotone b {n}", id=f"pt_mono_b_{n}",
-            validFrom="2025-06-01", validFromPrecision="month", dedup=False,
+    """An undated successor derives its bound from its own createdAt, capped at
+    the next dated hop, so all arrival orders converge with monotone windows."""
+    for n, order in enumerate(itertools.permutations(("ab", "bu", "uc"))):
+        a = sdk._create_point(
+            "statement", f"Monotone a {n}", id=f"pt_mono_a_{n}",
+            validFrom="2025-01-01", validFromPrecision="month", dedup=False,
+        )["id"]
+        u = sdk._create_point(
+            "statement", f"Monotone u {n}", id=f"pt_mono_u_{n}",
+            createdAt="2025-05-01T00:00:00Z", dedup=False,
         )["id"]
         c = sdk._create_point(
             "statement", f"Monotone c {n}", id=f"pt_mono_c_{n}",
             validFrom="2025-09-01", validFromPrecision="month", dedup=False,
         )["id"]
-        u = sdk._create_point(
-            "statement", f"Monotone u {n}", id=f"pt_mono_u_{n}",
-            createdAt="2026-12-28T00:00:00Z", dedup=False,
-        )["id"]
-        records = {"bc": (b, c), "bu": (b, u), "uc": (u, c)}
+        records = {"ab": (a, c), "bu": (a, u), "uc": (u, c)}
         for key in order:
             old, new = records[key]
             warnings: list[str] = []
@@ -1807,11 +1808,12 @@ def test_undated_successor_bound_stays_monotone_across_arrival_orders(sdk):
                 warn=warnings.append, skipped=skipped,
             )
             assert not warnings and not skipped, (order, key, warnings, skipped)
-        props = _props(sdk, b)
-        assert props["validTo"] == "2025-09-01", (order, props)
-        assert props.get("validToPrecision") == "month", (order, props)
-        assert _props(sdk, c)["status"] == "live"
-        assert sdk.get_historical_knowledge(c, "2025-10-01")["status"] != "ambiguous"
+        props = _props(sdk, a)
+        assert props["validTo"].startswith("2025-05-01"), (order, props)
+        assert _props(sdk, u)["validTo"] == "2025-09-01", order
+        assert _props(sdk, c)["status"] == "live", order
+        assert _props(sdk, a)["status"] == "superseded", order
+        assert sdk.get_historical_knowledge(c, "2025-06-01")["status"] != "ambiguous"
 
     # A dated claim inserted after the undated member keeps bounds monotone.
     b = sdk._create_point(

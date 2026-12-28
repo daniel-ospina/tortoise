@@ -604,13 +604,19 @@ def reconcile_point_supersession(
     def _undated_bound(old, newer):
         from .sdk import _WRITER_CLOCK, _supersede_window_start_source
         from .search_engine import _created_sort_key
+        # Derive from the immediate undated successor's createdAt first so the
+        # same records converge on the same window in every arrival order; a
+        # settled existing bound is only the fallback when that createdAt is
+        # not orderable (the #5360 writer-clock case).
+        resolved = _supersede_window_start_source(
+            None, props[newer].get("createdAt"))
+        if resolved is not _WRITER_CLOCK:
+            return None, resolved
         existing = old.get("validTo")
         if (existing is not None
                 and _created_sort_key(existing)[0] == 0):
             return old.get("validToPrecision"), existing
-        resolved = _supersede_window_start_source(
-            None, props[newer].get("createdAt"))
-        return None, now if resolved is _WRITER_CLOCK else resolved
+        return None, now
 
     pairs = list(pairwise(order))
     computed: list = [None] * len(pairs)
