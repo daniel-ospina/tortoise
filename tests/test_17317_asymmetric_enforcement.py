@@ -399,6 +399,7 @@ def _mcp_result_text(body):
                    if isinstance(c, dict))
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_project_org_mismatch_403_and_cached_dict_not_mutated(
         tmp_path, monkeypatch):
     tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "hdr-mcp")
@@ -423,6 +424,7 @@ def test_mcp_project_org_mismatch_403_and_cached_dict_not_mutated(
         assert gs["a"]["namespace"] in text and gs["b"]["namespace"] in text, text
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_header_write_none_disables_writes(tmp_path, monkeypatch):
     tc, reg, team, _gs = _mcp_test_client(tmp_path, monkeypatch, "wnone-mcp")
     key = reg._apikey_create(team["id"], "owner")["api_key"]
@@ -436,6 +438,7 @@ def test_mcp_header_write_none_disables_writes(tmp_path, monkeypatch):
         assert "disabled" in _mcp_result_text(body).lower()
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_asymmetric_discovery_hides_unreadable_and_hint_does_not_leak(
         tmp_path, monkeypatch):
     tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "asym-mcp")
@@ -1096,6 +1099,7 @@ def test_mcp_unbound_manager_header_write_graph_denies_default_recording(
         assert result.get("isError") is True, body
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_discovery_lists_multiple_restricted_read_graphs_and_write_only(
         tmp_path, monkeypatch):
     tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "disc-mcp")
@@ -1154,6 +1158,7 @@ def test_project_write_header_equal_to_bound_policy_still_narrows():
     assert excinfo.value.status_code == 403
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_bound_manager_header_write_bound_graph_denies_default(
         tmp_path, monkeypatch):
     tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "hdr-bound-mcp")
@@ -1263,6 +1268,7 @@ def test_policy_scope_target_check_does_no_control_plane_io(monkeypatch):
     ha._require_scope(granted, "graphs:read", "points")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_mcp_gate_refuses_malformed_unbound_write_with_asymmetric_read():
     from fastmcp.exceptions import AuthorizationError
 

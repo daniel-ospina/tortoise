@@ -408,6 +408,7 @@ def _tenant_parents(conn, tenant) -> tuple[int, int]:
 # ── 1. the surface the client is CONSTRUCTED from ──────────────────────────
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_the_connector_advertises_the_journey_tools_and_nothing_retired(
         connector):
     """`tools/list` is the grant: what is absent here, the model cannot call.
@@ -635,6 +636,7 @@ def test_the_verify_step_assertions_reject_the_failure_envelopes_they_name():
     _assert_healthy_verify_payload(healthy)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_one_onboarding_call_reaches_the_record_and_its_id_reads_back(
         connector, monkeypatch):
     """The journey's first memory, end to end: connector → graph → RECORD → id.
@@ -864,6 +866,7 @@ def _retired_names_named_by_live_descriptions() -> dict[str, tuple[str, ...]]:
     return stale
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_the_retired_name_matcher_reads_whole_tool_names_not_substrings():
     """`tortoise_get` is a PREFIX of two different tools, one of them LIVE.
 

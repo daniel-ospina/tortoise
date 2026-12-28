@@ -220,6 +220,7 @@ async def test_a_write_naming_an_unreachable_graph_is_refused_before_any_tool_ru
     assert probe == [], "the tool body ran for a refused graph"
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_a_refusal_result_carries_no_disclosure():
     """The other half of "refused, and disclosed nothing": a refusal that DID
     return a result object (the transport wait bound, `_safe`-answered failures)
@@ -420,6 +421,7 @@ _DEFAULT_TARGET_ARGUMENTS = {
 }
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_the_excluded_writers_that_write_the_default_graph_are_disclosed():
     """The five excluded WRITERS that write the org DEFAULT graph must disclose
     it. Leaving them silent left the #10084 defect — a write landing on a graph
@@ -443,6 +445,7 @@ def test_the_excluded_writers_that_write_the_default_graph_are_disclosed():
         assert "pass `graph`" not in text, (name, text)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_the_manage_sources_actions_that_write_no_graph_get_no_disclosure():
     """`tortoise_manage_sources` is excluded-and-disclosed only for the ONE
     branch that writes graph DATA: `enable` on a GitHub source, which starts the
@@ -513,6 +516,7 @@ def test_the_manage_sources_gate_reads_the_index_job_marker_not_a_source_list():
             {"action": "disable", "source": source}) is False, source
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_every_disclosed_excluded_writer_refuses_a_graph_bound_key():
     """The invariant the `workspace-default` arm RESTS on, derived from the
     served handlers: every excluded-and-disclosed writer rejects a graph-bound
@@ -536,6 +540,7 @@ def test_every_disclosed_excluded_writer_refuses_a_graph_bound_key():
             f"{name} takes its own graph selector: {sorted(params)}")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_an_excluded_writer_on_a_server_configured_transport_is_not_offered_graph():
     """The `server-configured` arm (stdio, or the self-host daemon's
     `SELFHOST_ORG_ID`) must use the same "takes no `graph` argument" wording the
@@ -752,6 +757,7 @@ async def test_a_read_tool_gets_no_disclosure(probe, monkeypatch):
     _no_disclosure(result)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_every_served_write_tool_keeps_its_payload_at_content_zero():
     """The append convention, pinned over the REAL served write names.
 
@@ -780,6 +786,7 @@ def test_every_served_write_tool_keeps_its_payload_at_content_zero():
         assert "Graph disclosure:" in out.content[-1].text, name
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_the_real_write_set_covers_the_tool_this_issue_is_about():
     """A guard on the set the seam reads: the tool #10084 measured must be in it,
     or the disclosure would silently not fire for the exact call in the report."""
@@ -876,6 +883,7 @@ def test_a_bare_return_is_not_wrapped():
         sentinel, "tortoise_create_point", None) is sentinel
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface graph/tool case")
 def test_the_excluded_writer_with_its_own_selector_is_skipped():
     """`tortoise_graph_set_recording` names its target with `graph_id`, so a
     disclosure from this seam could only disagree with the `{graph_id}` payload

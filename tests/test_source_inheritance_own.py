@@ -624,6 +624,7 @@ class TestSourceTierAPI:
 
 
 class TestMCPRegistration:
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
     def test_new_tools_registered_and_http_allowed(self):
         """New MCP tools are registered and present in the HTTP allowlist.
 
@@ -812,6 +813,7 @@ class TestReviewGateFixes:
 
 
 class TestMCPAnnotationsContract:
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
     def test_get_source_reliability_has_no_read_only_hint(self):
         """The caching reliability read must NOT be advertised as readOnlyHint.
 
@@ -844,6 +846,7 @@ class TestMCPAnnotationsContract:
             "reliability cache — no readOnlyHint"
         )
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
     def test_assess_and_set_tier_are_destructive_hint(self):
         """The trust write is destructive.
 
