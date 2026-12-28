@@ -405,13 +405,6 @@ def _parse_iso(value: Any) -> Any:
     return dt
 
 
-def _occurrence_le(left: Any, right: Any) -> bool:
-    ld, rd = _parse_iso(left), _parse_iso(right)
-    if ld is not None and rd is not None:
-        return ld <= rd
-    return str(left or "") <= str(right or "")
-
-
 def _transition_time(row: Mapping[str, Any]) -> str:
     return str(row.get("observedAt") or row.get("endedAt") or "")
 
@@ -421,9 +414,9 @@ def _stale_reopen_match(
 ) -> str | None:
     """Reuse an existing open/reopened occurrence for a stale cursor replay.
 
-    A replay from an older cursor carries an open item whose observedAt is at
-    or before a close that already happened later. Without this check the
-    later-close graph looks closed and the replay would mint a spurious
+    A replay from an older cursor carries an open item whose observedAt is
+    strictly before a close that already happened later. Without this check
+    the later-close graph looks closed and the replay would mint a spurious
     ``-reopened-2`` and flip the Object back open.
     """
     rows = _issue_transition_rows(proj, base)
@@ -456,19 +449,37 @@ def _stale_reopen_match(
     return None
 
 
-def _event_is_stale_reopen(proj: Any, event: ConnectorEvent) -> bool:
-    """True when this event is an old reopen replayed after a later close."""
+def _event_is_stale_lifecycle(proj: Any, event: ConnectorEvent) -> bool:
+    """True when this event replays an issue lifecycle occurrence that a later
+    close has already superseded (stale cursor snapshot)."""
     for raw in event.records:
         if not isinstance(raw, Mapping):
             continue
-        if raw.get("eventKind") != "github.issue.reopened":
+        kind = str(raw.get("eventKind") or "")
+        if not kind.startswith("github.issue."):
             continue
         eid = str(raw.get("eventId") or raw.get("id") or "")
-        match = re.search(r"-(closed|reopened)(?:-\d+)?$", eid)
+        match = re.search(r"-(created|closed|reopened)(?:-\d+)?$", eid)
         if match is None:
             continue
         base = eid[:match.start()]
-        if _stale_reopen_match(proj, base, raw) is not None:
+        rows = _issue_transition_rows(proj, base)
+        closed_rows = [r for r in rows
+                       if r["eventKind"] == "github.issue.closed"]
+        if not closed_rows:
+            continue
+        latest_close = max(
+            closed_rows, key=lambda r: _transition_suffix_num(r["eventId"]))
+        close_ts = _transition_time(latest_close)
+        incoming = str(raw.get("observedAt") or raw.get("endedAt")
+                       or event.occurred_at or "")
+        if not close_ts or not incoming:
+            continue
+        ld, rd = _parse_iso(incoming), _parse_iso(close_ts)
+        if ld is not None and rd is not None:
+            if ld < rd:
+                return True
+        elif str(incoming) < str(close_ts):
             return True
     return False
 
@@ -653,7 +664,7 @@ def admit_connector_events(
             withheld_event_ids.append(event_key)
             continue
         submitted += 1
-        stale_replay = _event_is_stale_reopen(proj, event)
+        stale_replay = _event_is_stale_lifecycle(proj, event)
         event_was_created = False
         event_was_existing = False
         event_created_ids: list[str] = []
@@ -661,19 +672,20 @@ def admit_connector_events(
         coordinate = (event.world_coordinate or event.subject
                       or event.event_id or "").strip()
         pre_source_urls: list[str] = []
-        for raw_record in event.records:
-            url = raw_record.get("sourceUrl")
-            if (isinstance(url, str) and url.strip()
-                    and url.strip() not in pre_source_urls
-                    and not _source_exists(proj, url.strip())):
-                pre_source_urls.append(url.strip())
+        if not stale_replay:
+            for raw_record in event.records:
+                url = raw_record.get("sourceUrl")
+                if (isinstance(url, str) and url.strip()
+                        and url.strip() not in pre_source_urls
+                        and not _source_exists(proj, url.strip())):
+                    pre_source_urls.append(url.strip())
         for raw_record in event.records:
             record, existed = _resolve_event_record(proj, raw_record, event)
             record = dict(record)
             label, identity = _record_identity(record)
             if stale_replay and label != "Event":
-                # The stale open item's Object/Subject records must not drift
-                # canonical state or journal; the Event dedups historically.
+                # A stale lifecycle replay's Object/Subject records must not
+                # drift canonical state or journal; the Event dedups.
                 continue
             if label != "Subject":
                 if admission_scope:

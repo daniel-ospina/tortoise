@@ -1920,6 +1920,41 @@ def test_stale_cursor_reopen_replay_after_later_close_is_deduped(sdk) -> None:
     assert props_after == props_before
 
 
+def test_stale_cursor_created_replay_after_close_does_not_drift_object(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    proj = sdk._get_proj()
+    props_before = proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN properties(o)").result_set[0][0]
+    # Replay from an empty pre-creation cursor: the old open item is emitted as
+    # the -created lifecycle event and must not drift Object canonical state.
+    _connector_row(cp)["sync_cursor"] = {}
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-19T12:30:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    props_after = proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN properties(o)").result_set[0][0]
+    assert props_after == props_before
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-created'}) "
+        "RETURN count(e)").result_set[0][0] == 1
+
+
 def test_same_second_genuine_reopen_after_close_is_not_swallowed(sdk) -> None:
     cp = _cp()
     adapter = _FakeGitHub(issues=[
