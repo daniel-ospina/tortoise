@@ -71598,12 +71598,11 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                 if ap._row_is_live(_r, _now):
                     _oauth_live_rows.append((_tbl, _r))
         if req_caps is None and _oauth_live_rows:
-            _token_ceiling = set(ap.actions_from_oauth_scope(
-                _oauth_live_rows[0][1].get("scope")))
-            for _, _tsr in _oauth_live_rows[1:]:
-                _token_ceiling &= set(ap.actions_from_oauth_scope(
+            _live_union: set[str] = set()
+            for _, _tsr in _oauth_live_rows:
+                _live_union |= set(ap.actions_from_oauth_scope(
                     _tsr.get("scope")))
-            new_caps &= _token_ceiling
+            new_caps &= _live_union
     if "graph_scope" in body:
         if body["graph_scope"] is None:
             return "bad_request", "graph_scope must be an object, not null"
@@ -71687,10 +71686,20 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             capabilities=new_caps, graph_scope=new_scope,
             label=agent.get("label") or "", status=new_status)
         for _tbl, _row in _oauth_live_rows:
+            _existing_caps = set(ap.actions_from_oauth_scope(_row.get("scope")))
+            if req_caps is None:
+                # Status/graph-only PATCH never widens or cross-narrows
+                # individual live sessions; only clamp a token if new_caps
+                # shrank below that token's own scope (e.g. role downgrade).
+                _target_caps = _existing_caps & new_caps
+                if _target_caps == _existing_caps:
+                    continue
+            else:
+                _target_caps = new_caps
             _row_offline = "offline_access" in str(
                 _row.get("scope") or "").split()
             _row_scope_text = ap.oauth_scope_for_actions(
-                new_caps, keep_offline=_row_offline)
+                _target_caps, keep_offline=_row_offline)
             _rid = _row.get("id")
             _filters = (
                 [("id", "eq", _rid),

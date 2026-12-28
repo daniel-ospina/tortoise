@@ -1176,12 +1176,15 @@ def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: b
         key = (oid, cid)
         grp = groups.setdefault(key, {"live": False, "rows": [],
                                       "scope": row.get("scope"),
+                                      "live_actions": set(),
                                       "created_at": [], "last_used": []})
         grp["rows"].append(row)
         if _row_is_live(row, now):
             grp["live"] = True
             if row.get("scope"):
                 grp["scope"] = row.get("scope")
+                grp["live_actions"].update(
+                    actions_from_oauth_scope(row.get("scope")))
         grp["created_at"].append(row.get("created_at"))
         if row.get("last_used_at") is not None:
             grp["last_used"].append(row.get("last_used_at"))
@@ -1204,7 +1207,9 @@ def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: b
             except ValueError:
                 caps, gscope = [], empty_graph_scope()
         else:
-            caps = sorted(actions_from_oauth_scope(grp.get("scope")))
+            caps = sorted(
+                grp["live_actions"] if grp["live"]
+                else actions_from_oauth_scope(grp.get("scope")))
             gscope = {"mode": "all"}
         agent_id = (grant or {}).get("agent_id") or agent_id_for(
             kind="oauth", org_id=oid, user_id=user_id, credential_id=cid)

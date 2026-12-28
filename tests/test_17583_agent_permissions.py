@@ -2647,3 +2647,41 @@ def test_large_workspace_over_50_graphs_supports_oauth_and_personal_keys(env):
             "write_scope_mode": "selected",
             "write_graph_ids": all_gids[:MAX_READ_GRAPH_IDS + 1],
         })
+
+
+def test_pause_resume_oauth_agent_preserves_distinct_live_session_scopes(env):
+    api_tc, _, cp, _ = env
+    ro_token = _access_token_fixture("1")
+    rw_token = _access_token_fixture("2")
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=ro_token,
+                      scope="mcp:read offline_access", org_id=ORG_A)
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=rw_token,
+                      scope="mcp:read mcp:write offline_access", org_id=ORG_A)
+    aid = _seed_grant(cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+                      client_id=CLIENT_ID, capabilities=["read", "write"],
+                      graph_scope={"mode": "all"})
+
+    paused = api_tc.patch(f"/v1/me/agents/{aid}", json={"status": "paused"})
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["agent"]["capabilities"] == ["read", "write"]
+    assert oauth.resolve_oauth_access_token(cp, ro_token)["agent_capabilities"] == []
+    assert oauth.resolve_oauth_access_token(cp, rw_token)["agent_capabilities"] == []
+
+    resumed = api_tc.patch(f"/v1/me/agents/{aid}", json={"status": "active"})
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()["agent"]["capabilities"] == ["read", "write"]
+
+    ro_at = next(r for r in cp.tables["oauth_access_tokens"]
+                 if r["token_hash"] == oauth._sha256(ro_token))
+    rw_at = next(r for r in cp.tables["oauth_access_tokens"]
+                 if r["token_hash"] == oauth._sha256(rw_token))
+    ro_rt = next(r for r in cp.tables["oauth_refresh_tokens"]
+                 if r["token_hash"] == oauth._sha256(ro_token + "_refresh"))
+    rw_rt = next(r for r in cp.tables["oauth_refresh_tokens"]
+                 if r["token_hash"] == oauth._sha256(rw_token + "_refresh"))
+    assert set(ro_at["scope"].split()) == {"mcp:read", "offline_access"}
+    assert set(ro_rt["scope"].split()) == {"mcp:read", "offline_access"}
+    assert set(rw_at["scope"].split()) == {"mcp:read", "mcp:write", "offline_access"}
+    assert set(rw_rt["scope"].split()) == {"mcp:read", "mcp:write", "offline_access"}
+    assert oauth.resolve_oauth_access_token(cp, ro_token)["agent_capabilities"] == ["read"]
+    assert oauth.resolve_oauth_access_token(cp, rw_token)["agent_capabilities"] == ["read", "write"]
