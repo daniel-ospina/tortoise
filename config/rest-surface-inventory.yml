@@ -177,9 +177,6 @@ routes:
   - method: POST
     path: /v1/context
     class: tenant
-  - method: POST
-    path: /v1/context
-    class: tenant
   # #3514 (epic #1714 J4): coming-soon demand capture. NEW TENANT SURFACE —
   # declared here deliberately: the POST records a click and the GET is the
   # store's team-scoped read half. Declared rather than exempt because this is
@@ -461,6 +458,9 @@ routes:
   - method: POST
     path: /v1/onboarding/github/disconnect
     class: tenant
+  - method: PUT
+    path: /v1/onboarding/github/repo-routing
+    class: tenant
   - method: GET
     path: /v1/onboarding/github/repos
     class: tenant
@@ -698,19 +698,19 @@ routes:
     path: /v1/sense-making/drift/{entity_id}/writeback
     class: tenant
   - method: PATCH
-    path: /v1/sense-making/entities/{entity_id}
+    path: /v1/sense-making/entities/{entity_id:path}
     class: tenant
   - method: GET
-    path: /v1/sense-making/entities/{entity_id}/history
+    path: /v1/sense-making/entities/{entity_id:path}/history
     class: tenant
   - method: GET
-    path: /v1/sense-making/entities/{entity_id}/neighborhood
+    path: /v1/sense-making/entities/{entity_id:path}/neighborhood
     class: tenant
   - method: POST
-    path: /v1/sense-making/entities/{entity_id}/promote
+    path: /v1/sense-making/entities/{entity_id:path}/promote
     class: tenant
   - method: POST
-    path: /v1/sense-making/entities/{entity_id}/retract
+    path: /v1/sense-making/entities/{entity_id:path}/retract
     class: tenant
   - method: GET
     path: /v1/sense-making/focus-options

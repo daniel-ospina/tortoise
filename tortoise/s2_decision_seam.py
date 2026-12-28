@@ -2165,6 +2165,28 @@ def nli_scores(
                     timeout=timeout, provider=provider, scores=True)
 
 
+def nli_stage1_scorer(*, provider: Provider | str | None = None,
+                      transport: Callable[[dict], Any] | None = None,
+                      batch_size: int = BATCH_MAX,
+                      timeout: float = TIMEOUT):
+    """The optional cheap hosted Stage-1 scorer over :func:`nli_scores`.
+
+    ``#17491`` (AD-2): the Stage-1 NLI triage gate can use the seam's cheap
+    four-way classifier as its Stage-1 backend instead of a local ONNX model.
+    Returns a callable ``(rows) -> (distributions, stats)`` where each row is
+    ``(item_id, text, offered)``; the distribution and the seam's own spend
+    stats (calls / tokens / charge / provider) are returned unchanged so the
+    gate can route bands and the session spend roll-up can attribute the
+    charge to ``dispatch_stage1``.
+    """
+    def score(rows: Sequence[tuple[str, str, Sequence[str]]]):
+        return nli_scores(
+            rows, transport=transport, batch_size=batch_size,
+            timeout=timeout, provider=provider)
+
+    return score
+
+
 def dispatch_decider(
     *,
     descriptions: Mapping[str, str] | None = None,

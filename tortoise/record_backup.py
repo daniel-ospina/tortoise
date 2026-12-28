@@ -151,6 +151,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .config import parse_uri_userinfo
 from .hosted_backup import (
+    _is_locked_delete_error,
     decrypt_backup_stream_with_rotation,
     decrypt_backup_with_rotation,
     encrypt_backup_file,
@@ -1580,8 +1581,15 @@ def prune_record_backups(storage, *, keep: int = RECORD_BACKUP_KEEP) -> list[str
             key = f"{base}/{obj}"
             try:
                 storage.delete(key)
-            except Exception:  # a prune failure must not lose the survivor set
-                log.warning("record-backup prune could not delete %s", key, exc_info=True)
+            except Exception as e:  # a prune failure must not lose the survivor set
+                if _is_locked_delete_error(e):
+                    log.warning(
+                        "record-backup prune: %s is bucket-locked (retention window) — "
+                        "skipping; retried once the lock expires: %s",
+                        key, e,
+                    )
+                else:
+                    log.warning("record-backup prune could not delete %s", key, exc_info=True)
                 break
             deleted.append(key)
     return deleted

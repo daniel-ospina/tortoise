@@ -9946,7 +9946,7 @@ class EPVisibilityMiddleware:
 
         from tortoise.ep_visibility import (
             _request_ep_visibility_frame,
-            _resolve_request_visible_ids_offload,
+            _resolve_request_visibility_offload,
             get_ep_visibility_resolver,
             get_ep_write_hook,
         )
@@ -9974,7 +9974,7 @@ class EPVisibilityMiddleware:
             "headers": headers,
             "state": state,
         }
-        resolved = await _resolve_request_visible_ids_offload(
+        resolved = await _resolve_request_visibility_offload(
             pre_auth_ctx, _offload_ep_visibility
         )
         with _request_ep_visibility_frame(pre_auth_ctx, pre_resolved=resolved):
@@ -9988,6 +9988,12 @@ def _write_refusal(exc: _ep.EPWriteQuarantinedError | _ep.EPWriteDeniedError) ->
     if isinstance(exc, _ep.EPWriteQuarantinedError):
         return JSONResponse(status_code=202, content=exc.as_dict())
     return JSONResponse(status_code=403, content={"detail": "Write denied by policy."})
+
+
+@app.exception_handler(_ep.ActionDeniedError)
+async def _action_denied_handler(request: Request, exc: _ep.ActionDeniedError):
+    """Fail-closed 403 for an action gate denied by the active visibility frame."""
+    return JSONResponse(status_code=403, content={"detail": exc.as_dict()})
 
 
 class McpPathCanonicalizerMiddleware:
@@ -16108,7 +16114,7 @@ async def _bind_http_ep_visibility_async(
     """#17013: resolve off-loop, then bind ContextVars on the request task."""
     from tortoise.ep_visibility import (
         _rebind_authenticated_ep_visibility,
-        _resolve_request_visible_ids_offload,
+        _resolve_request_visibility_offload,
         get_ep_visibility_resolver,
         get_ep_write_hook,
     )
@@ -16116,7 +16122,46 @@ async def _bind_http_ep_visibility_async(
     if get_ep_visibility_resolver() is None and get_ep_write_hook() is None:
         return
     context = _http_ep_visibility_context(org, request)
-    resolved = await _resolve_request_visible_ids_offload(
+    resolved = await _resolve_request_visibility_offload(
+        context, _offload_ep_visibility
+    )
+    _rebind_authenticated_ep_visibility(context, pre_resolved=resolved)
+
+
+async def _bind_user_action_context(
+    user: dict, org_id: str | None, request: Request | None = None,
+) -> None:
+    """Bind authenticated caller visibility for routes auth'd by get_current_user.
+
+    Routes that authenticate with a session user rather than an org credential
+    never pass through get_current_org*/_data_sdk, so their visibility frame
+    would otherwise remain the pre-auth (unauthenticated, org-less) one and an
+    action gate keyed on the authenticated principal could not fire.
+    """
+    from tortoise.ep_visibility import (
+        _rebind_authenticated_ep_visibility,
+        _resolve_request_visibility_offload,
+        get_ep_visibility_resolver,
+        get_ep_write_hook,
+    )
+
+    if get_ep_visibility_resolver() is None and get_ep_write_hook() is None:
+        return
+    context: dict = {
+        "surface": "http",
+        "authenticated": True,
+        "org_id": org_id,
+        "user_id": user.get("user_id") if isinstance(user, dict) else None,
+        "key_id": None,
+        "graph_id": None,
+        "graph_namespace": None,
+        "scopes": None,
+    }
+    if request is not None:
+        url = getattr(request, "url", None)
+        context["path"] = getattr(url, "path", None) if url is not None else None
+        context["method"] = getattr(request, "method", None)
+    resolved = await _resolve_request_visibility_offload(
         context, _offload_ep_visibility
     )
     _rebind_authenticated_ep_visibility(context, pre_resolved=resolved)
@@ -30198,6 +30243,8 @@ async def revoke_api_key(key_id: str, request: Request, org: dict = Depends(get_
     # gating). #2299 (landed): the sibling inline pin checks consolidated
     # into the shared helpers; this #2297 owner/admin gate stays here.
     await _require_owner_admin_if_session(org, permission=Permission.KEYS_REVOKE_ANY)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     if is_supabase_enabled():
         try:
             row = await _cp_offload(
@@ -38517,11 +38564,25 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # was never captured — which is what it is: the user never captured it.
     if is_demo_session_id(session_id):
         raise HTTPException(status_code=404, detail="Session not found")
-    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+    from tortoise.ep_visibility import (
+        is_id_visible,
+        is_raw_source_allowed,
+        resolve_visible_ids,
+    )
 
     _vis = resolve_visible_ids()
     if _vis is not None and not is_id_visible(session_id, _vis):
         raise HTTPException(status_code=404, detail="Session not found")
+    if not is_raw_source_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error_code": "raw_read_denied",
+                "code": "raw_read_denied",
+                "action": "raw_read",
+                "detail": "Raw session transcript requires raw source access",
+            },
+        )
     # #3718: the construction is off the loop (see list_points).
     #
     # CONTRACT, scoped: `#1591` covers a MISSING/BROKEN org graph — a STORE
@@ -40172,8 +40233,13 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
     _require_scope(org, "graphs:write", "delete_session", skip_policy_target=True)
     org = await _resolve_capture_target_org(org, request, require_write=True)
     _require_scope(org, "graphs:write", "delete_session")
-    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+    from tortoise.ep_visibility import (
+        is_id_visible,
+        require_action,
+        resolve_visible_ids,
+    )
 
+    require_action("can_delete")
     _vis = resolve_visible_ids()
     if _vis is not None and not is_id_visible(session_id, _vis):
         raise HTTPException(status_code=404, detail="Session not found")
@@ -44024,6 +44090,8 @@ async def promote_graph(graph_id: str, request: Request, org_id: str,
         missing_scope_detail="Missing team:manage scope",
     )
     await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_internal")
     from tortoise.supabase_control import (
         PromoteDefaultGraphError,
         default_graph_id_for,
@@ -44162,6 +44230,8 @@ async def delete_graph(graph_id: str, org_id: str,
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     # Auth: key with graphs:delete (or legacy full access) — else the
     # caller is a session user whose membership role must hold team.settings.
     await _require_key_scope_or_session_permission(
@@ -46411,7 +46481,8 @@ def _set_invite_email_sent(cp, invitation_id: str) -> None:
 
 
 @app.post("/v1/invites")
-async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # noqa: B008
+async def invite_to_org(body: dict, request: Request = None,
+                        user: dict = Depends(get_current_user)):  # noqa: B008
     """E3 — invite a user to the org (admin/member roles; Team tier)."""
     org_id = (body or {}).get("org_id")
     email = ((body or {}).get("email") or "").strip().lower()
@@ -46420,6 +46491,9 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
         raise HTTPException(status_code=422, detail="org_id and valid email required")
     if role not in ("admin", "member"):
         raise HTTPException(status_code=422, detail="role must be 'admin' or 'member'")
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_internal")
 
     # ── Supabase mode (plan Task 4): invitations table, lookup_hash verify ──
     from tortoise.supabase_control import (
@@ -47724,6 +47798,9 @@ async def resend_invite(invitation_id: str, org_id: str, request: Request,
     )
     await _require_owner_admin(
         user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_internal")
     await _check_invite_resend_rate_limit(request, invitation_id)
 
     if is_supabase_enabled():
@@ -48103,11 +48180,14 @@ async def accept_invite_by_id(invitation_id: str,
 
 
 @app.delete("/v1/invites/pending/{invitation_id}")
-async def decline_invite(invitation_id: str,
+async def decline_invite(invitation_id: str, request: Request = None,
                          user: dict = Depends(get_current_user)):  # noqa: B008
     """#1875: invitee-side decline (email-match authz; idempotent). The
     registry lane also deletes the fake invite-{iid} membership row
     (#1880 ghost cleanup — the third terminal state)."""
+    await _bind_user_action_context(user, None, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise.supabase_control import (
         InvitationError,
         decline_invitation_by_email,
@@ -48167,6 +48247,9 @@ async def rescind_invite(invitation_id: str, org_id: str,
     Soft delete: status → 'revoked'. A revoked invite cannot be accepted
     (E2E-3). Org-scoped: an invitation from another org is a 404.
     """
+    await _bind_user_action_context(user, org_id, None)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise.supabase_control import (
         InvitationError,
         get_control_plane,
@@ -48263,6 +48346,9 @@ async def remove_member(org_id: str, user_id: str, user: dict = Depends(get_curr
     The registry path stays for selfhost."""
     membership = await _require_owner_admin(  # noqa: F841
         user["user_id"], org_id, permission=Permission.MEMBERS_MANAGE)
+    await _bind_user_action_context(user, org_id, None)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -49221,6 +49307,9 @@ async def export_org(
     await _require_owner(
         user["user_id"], org_id, allow_removed=deleted_at,
         permission=Permission.ORG_EXPORT)
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_external")
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -49416,6 +49505,9 @@ async def export_graph(
     await _require_owner(
         user["user_id"], org_id, allow_removed=deleted_at,
         permission=Permission.ORG_EXPORT)
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_share_external")
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
@@ -51032,6 +51124,9 @@ async def delete_org(org_id: str, request: Request,
     await _require_owner(
         user["user_id"], org_id, allow_removed=deleted_at,
         permission=Permission.ORG_DELETE)
+    await _bind_user_action_context(user, org_id, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     if org_node is None:
         raise HTTPException(status_code=404, detail="Organization not found")
 
@@ -51242,6 +51337,9 @@ async def delete_user_account(request: Request,
     (owner ruling 2B): they age out on the existing backup cycle; the erasure
     below removes the auth account and the deletion ledger row.
     """
+    await _bind_user_action_context(user, None, request)
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise.supabase_control import (
         account_deletion_row,
         begin_account_deletion,
@@ -55048,6 +55146,8 @@ async def delete_context_subscription(
     retried forever) — recreate it to resume delivery from the tail.
     """
     _require_scope(org, "graphs:write", "context subscription delete")
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     from tortoise import webhook_delivery as _webhook_delivery
 
     sdk = await _data_sdk_offloaded(org)
@@ -62199,6 +62299,8 @@ async def delete_connector(
         is_supabase_enabled,
     )
     org_id = org["org_id"]
+    from tortoise.ep_visibility import require_action
+    require_action("can_delete")
     if is_supabase_enabled():
         connector_id = _require_uuid_connector_id(connector_id)
         control = get_control_plane()

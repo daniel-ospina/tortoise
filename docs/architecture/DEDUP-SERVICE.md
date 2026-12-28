@@ -223,12 +223,14 @@ honoured, but they are an OPTIMISATION: the re-derivation is what makes
    (`_reordered_content`), and a re-bound value pair is refused (the
    anchor-permutation check). Measured against the whole committed `#5080`
    corpus: **0 of 77** rows are folded by the arm.
-2. **The authored candidate window** is the most recently updated live claims of
-   the same `pointKind`, capped by the policy budget's fan-out. A paraphrase
-   whose prior falls outside it is minted, not folded — the fail-safe direction
-   — and the miss is visible as a duplicate rather than as silence. On a
-   Postgres-backed deployment the claim text is full-text indexed
-   (`record_lexical`) and the FTS/vector leg should seed the window.
+2. **The authored candidate window** is seeded on a Postgres-backed deployment
+   from the record's full-text (`record_lexical`) and dense (`record_vector`)
+   legs, RRF-fused and bounded (`#17490`), so an older cross-source paraphrase
+   outside the recency window is still found. On a record-less embedded graph
+   the portable fallback remains the most recently updated live claims of the
+   same `pointKind`, capped by the policy budget's fan-out; a paraphrase whose
+   prior falls outside *that* window is minted, not folded — the fail-safe
+   direction — and the miss is visible as a duplicate rather than as silence.
 3. **`claim_write_lock` is process-local.** It serialises the check-then-create
    window inside one process (`#9879`), and it is WIRED into `._create_point`'s
    check-then-create window (the wrapper whose key is the claim's identity:
