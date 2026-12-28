@@ -19,7 +19,7 @@ version: 1
 upstream:
   repo: daniel-ospina/tortoise-skills-and-integrations
   branch: main
-  commit: 2ff6a7a6b3873673a29eba35873f6fac35829830
+  commit: f2ebfd6f7b3ebf50bf438d28a2063a6f83d25ea1
 skills:
   how-to-use-tortoise:
     upstream_path: skills/how-to-use-tortoise/SKILL.md
