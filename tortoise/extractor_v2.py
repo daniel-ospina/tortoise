@@ -22954,7 +22954,7 @@ def _ground_model_containment_proposals(
         for e in edu_list if str(e.get("text") or "").strip()
     ]
     surface: Mapping = (
-        {"points": surface_points, "events": []}
+        {"points": surface_points, "events": [], "entities": complete_list.get("entities") or []}
         if surface_points else complete_list)
 
     entity_names: set[str] = set()

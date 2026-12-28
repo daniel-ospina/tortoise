@@ -312,3 +312,155 @@ class TestBatchedMultiPairVerification:
         assert verdict.get("budget_exhausted") is True
         assert verdict["choice"].get("budget_exhausted") is True
         assert out["stats"]["escalate_budget_exhausted"] is True
+
+
+class _ChoiceModel(_BatchModel):
+    def __init__(self, *, decline=False, invalid=False):
+        super().__init__()
+        self.decline = decline
+        self.invalid = invalid
+
+    def complete(self, *, system, user, max_tokens):
+        import json
+
+        self.calls.append({"system": system, "user": user})
+        ids = _sheet_ids(system, user)
+        if not ids:
+            return "none" if self.decline else "Basic"
+        results = []
+        for pos in reversed(ids):
+            if self.invalid and pos == "2" and len(ids) > 1:
+                continue
+            results.append({"id": f"P{pos}", "label": "none" if self.decline else "Basic",
+                            "unit": 1, "quote": "Basic actually includes SSO."})
+        return json.dumps({"results": results})
+
+
+def _question(i):
+    return (f"part_of:SSO:{i}",
+            'Endpoints: ["SSO"]\nSource passage:\n"Basic actually includes SSO."\n"Pro includes SSO."',
+            ["Basic", "Pro", "none"])
+
+
+def test_choice_confirmation_requires_matching_source_span():
+    import json
+
+    iid, text, labels = _question(0)
+    valid = {"id": "P1", "unit": 1, "label": "Basic", "quote": "Basic actually includes SSO."}
+
+    class Reply:
+        def complete(self, **kwargs):
+            return json.dumps({"results": entries})
+
+    for entries in ([valid], [valid, valid], [dict(valid, id="P2")], [dict(valid, unit=2)],
+                    [dict(valid, label="Pro")], [dict(valid, label="unoffered")],
+                    [dict(valid, quote="Basic includes SSO.")], [dict(valid, quote="SSO")],
+                    [dict(valid, quote="Pro includes SSO.", unit=2)]):
+        result = llm_choice.as_confirm(Reply())(iid, text, labels, "Basic")
+        assert result == ("Basic" if entries == [valid] else None), entries
+
+
+def test_choice_batch_equivalence_and_budget_stop():
+    for count in (1, 4, 5, 15, 16, 21):
+        items = [_question(i) for i in range(count)]
+        model = _ChoiceModel()
+        results = llm_choice.as_escalate(model).ask_batch(items)
+        assert len(results) == count
+        assert all(answer == "Basic" and meta["stage2_confirmed"] for answer, meta in results.values())
+        expected = count if count < 5 else (count + 14) // 15
+        assert len(model.calls) == 2 * expected
+        none = _ChoiceModel(decline=True)
+        declined = llm_choice.ask_batch(items, model=none)
+        assert all(answer == "none" for answer, _ in declined.values())
+        assert len(none.calls) == expected
+    partial = _ChoiceModel(invalid=True)
+    answers = llm_choice.confirm_batch([(*q, "Basic") for q in items[:5]], model=partial)
+    assert all(answer == "Basic" for answer, _ in answers.values())
+    assert len(partial.calls) == 2
+    stopped = _ChoiceModel()
+    budget = DocumentBudget(stopped, token_budget=1)
+    results = llm_choice.ask_batch(items, model=budget)
+    assert not stopped.calls and results.model_calls == 1
+    assert all(answer is None and meta["budget_exhausted"] for answer, meta in results.values())
+
+
+def test_worker_context_captured_before_submit():
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import ContextVar
+
+    caller = ContextVar("caller", default="worker")
+    charges = []
+    meter = DocumentBudget(_ChoiceModel(), 20000, lambda *_: charges.append(caller.get()))
+    verify = llm_choice.as_confirm(meter)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert pool.submit(caller.get).result() == "worker"
+        for name in ("first", "second"):
+            token = caller.set(name)
+            try:
+                bound = llm_choice.bind_confirm_budget_context(verify)
+            finally:
+                caller.reset(token)
+            assert pool.submit(bound, *_question(0), "Basic").result() == "Basic"
+            assert pool.submit(caller.get).result() == "worker"
+    assert charges == ["first", "second"]
+    assert meter.remaining == 20000 - 120
+
+
+def test_multi_parent_batch_ids_are_independent():
+    import json
+
+    names = ["Basic", "Pro", "Mini", "Team", "Solo"]
+    for order in (names, names[::-1]):
+        batch = {
+            "entities": [{"name": "SSO", "kind": "product-strategy:feature"},
+                         *[{"name": n, "kind": "product-strategy:product"} for n in order]],
+            "points": [{"content": f"{n} actually includes SSO.", "about_entities": [n, "SSO"]}
+                       for n in order],
+        }
+        requests = {}
+
+        class Parents(_BatchModel):
+            def complete(self, *, system, user, max_tokens, order=order):
+                ids = _sheet_ids(system, user)
+                if "Endpoints:" not in user:
+                    return "neutral"
+                rows = []
+                for pos in reversed(ids):
+                    section = user.split(f"[P{pos}]\n", 1)[1]
+                    name, none = json.loads(section.splitlines()[0].removeprefix("Labels: "))
+                    rows.append({"id": f"P{pos}", "label": name if name in ("Basic", "Pro") else none,
+                                 "unit": order.index(name) + 1, "quote": f"{name} actually includes SSO."})
+                return json.dumps({"results": rows})
+
+        escalate = llm_choice.as_escalate(Parents())
+        ask_batch = escalate.ask_batch
+
+        def record(items, requests=requests, ask_batch=ask_batch):
+            requests.update({iid: labels[0] for iid, _, labels in items if iid.startswith("part_of:")})
+            return ask_batch(items)
+
+        escalate.ask_batch = record
+        out = dispatch_connections(batch, escalate=escalate)
+        assert set(requests.values()) == set(names) and len(requests) == len(names)
+        assert {(r["src"], r["dst"]) for r in out["relations"]} == {("Basic", "SSO"), ("Pro", "SSO")}
+
+
+def test_declared_choice_uses_source_confirmation_even_with_nli_labels():
+    import json
+
+    class Reply(_BatchModel):
+        def complete(self, *, system, user, max_tokens):
+            self.calls.append(user)
+            if not _sheet_ids(system, user):
+                return "contradiction"
+            return json.dumps({"results": [{"id": "P1", "unit": 1, "label": "contradiction",
+                                            "quote": "Café addresses ＡＩ."}]})
+
+    model = Reply()
+    text = 'Endpoints: ["Café","AI"]\nSource passage:\n"Café addresses ＡＩ."'
+    labels = ["entailment", "contradiction", "neutral", "none"]
+    ask = llm_choice.as_escalate(model)
+    assert ask("declared:Café->AI", text, labels) == "contradiction"
+    assert len(model.calls) == 2
+    assert ask("declared:Café->SSO", text.replace('"AI"', '"SSO"'), labels) is None
+    assert len(model.calls) == 4

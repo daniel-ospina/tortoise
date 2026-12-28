@@ -375,7 +375,7 @@ class TestTheTiers:
                                   "events": [], "operators": [],
                                   "relations": []},
                                  entities, declared, decider=decider,
-                                 escalate=None, stats=stats)
+                                 confirm=lambda *args: args[-1], escalate=None, stats=stats)
         assert out and out[0].predicate == "addresses" and out[0].rung == "jev"
 
 
@@ -1622,9 +1622,8 @@ class TestCoMentionIsNotContainment:
             assert part_of and {d["band"] for d in part_of} == {"held"}, part_of
             assert "no document-context evidence" in part_of[0]["evidence"], part_of
 
-        # The contrast: an anchored, correctly-directed containment STATEMENT
-        # still binds (the tier's own wording, "inside it", with 0 shared
-        # items), in either stated direction.
+        # Keep the original grammar corpus. Direct assertions bind offline.
+        # More complex assertions must remain recoverable through verification.
         for part_text in (
             "The newest capability inside it is Quickstart.",
             "Quickstart is part of Harbor.",
@@ -1691,8 +1690,13 @@ class TestCoMentionIsNotContainment:
             "Acme includes Harbor, which contains Quickstart.",
         ):
             found = dispatch_connections(_batch(part_text))
-            assert _edges(found) == {("Harbor", "Quickstart")}, (
-                part_text, found["relations"])
+            if not _edges(found):
+                seen: list[str] = []
+                found = dispatch_connections(
+                    _batch(part_text),
+                    escalate=lambda iid, prompt, labels, seen=seen: seen.append(prompt) or "Harbor")
+                assert len(seen) == 1 and part_text in seen[0], part_text
+            assert _edges(found) == {("Harbor", "Quickstart")}, part_text
         part_of = [d for d in dispatch_connections(_batch(
             "The newest capability inside it is Quickstart."))["decisions"]
             if d["family"] == "part_of"]
@@ -1735,7 +1739,7 @@ class TestCoMentionIsNotContainment:
         # `[candidate, none]` — answered NONE holds truthfully, answered
         # candidate binds through the choice rung, not the band.
         held_none = dispatch_connections(
-            _batch("Quickstart was also mentioned."),
+            _batch("Harbor actually includes Quickstart."),
             decider=StubDecider({("part_of:Quickstart", "any"): [NONE]}))
         assert held_none["relations"] == [], held_none["relations"]
         held_dec = next(d for d in held_none["decisions"]
@@ -1743,8 +1747,9 @@ class TestCoMentionIsNotContainment:
         assert held_dec["band"] == "held", held_dec
         assert held_dec["evidence"] == "the closed choice returned none", held_dec
         answered = dispatch_connections(
-            _batch("Quickstart was also mentioned."),
-            decider=StubDecider({("part_of:Quickstart", "any"): ["Harbor"]}))
+            _batch("Harbor actually includes Quickstart."),
+            decider=StubDecider({("part_of:Quickstart", "any"): ["Harbor"]}),
+            confirm=lambda *args: args[-1])
         assert _edges(answered) == {("Harbor", "Quickstart")}, answered["relations"]
         answered_dec = next(d for d in answered["decisions"]
                             if d["family"] == "part_of")
@@ -2522,7 +2527,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             out_esc = dispatch_connections(
                 candidate_batch, source_turns=[text], escalate=choose)
             assert _edges(out_esc) == set(), (text, out_esc["decisions"])
-            assert seen and text in seen[0], (text, seen)
+            if text == "Basic excludes SSO.":
+                assert not seen
+            else:
+                assert seen and text in seen[0], (text, seen)
 
     @pytest.mark.parametrize("text", [
         "Both Basic and Pro exclude SSO.",
@@ -2767,7 +2775,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         spy = _JsonSpyModel()
         assert llm_choice.ask(
             secret_turn, ["Lumen Core", "Lumen Field", NONE],
-            model=spy, item_id="part_of:AI") == "Lumen Field"
+            model=spy, item_id="part_of:AI", confirm_on_write=False) == "Lumen Field"
         assert spy.saw_json_mode == [False]
         assert model_adapters._should_send_json_mode("return json", "u") is True
 
@@ -2794,7 +2802,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         def boom(_iid: str, _prompt: str, _offered: Any) -> str:
             raise RuntimeError(secret_turn)
 
-        out = dispatch_connections(batch, source_turns=[f"AI {secret_turn}"], escalate=boom)
+        out = dispatch_connections(batch, source_turns=[f"Lumen Field actually includes AI. {secret_turn}"], escalate=boom)
         part_dec = next(d for d in out["decisions"] if d["family"] == "part_of")
         assert part_dec["choice"]["escalation_error"] == "RuntimeError"
         assert "secret-token-999" not in str(part_dec)
@@ -3122,11 +3130,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
                 {"name": "Beta", "kind": "product-strategy:product"},
                 {"name": "SSO", "kind": "product-strategy:feature"},
             ],
-            "points": [{"content": f"SSO note {secret}", "about_entities": ["SSO"]}],
+            "points": [{"content": f"Alpha actually includes SSO. {secret}", "about_entities": ["SSO"]}],
             "events": [], "operators": [], "relations": [],
         }
         out_part = dispatch_connections(
-            part_batch, source_turns=[f"SSO note {secret}"], decider=raising_decider)
+            part_batch, source_turns=[f"Alpha actually includes SSO. {secret}"], decider=raising_decider)
         part_dec = next(d for d in out_part["decisions"] if d["family"] == "part_of")
         assert part_dec["choice"]["error"] == "RuntimeError"
         assert secret not in str(part_dec)
@@ -3229,7 +3237,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         out = dispatch_connections(batch)
         assert _edges(out) == set(), (text, out["decisions"])
 
-    def test_sibling_optionality_preserves_uncontested_binding(self) -> None:
+    def test_sibling_optionality_requires_semantic_scope(self) -> None:
         batch = {
             "entities": [
                 {"name": "Basic", "kind": "product-strategy:product"},
@@ -3252,8 +3260,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             source_turns=["Basic includes SSO, but audit logs are optional."],
             escalate=spy,
         )
-        assert not calls, calls
-        assert _edges(out) == {("Basic", "SSO")}, out["decisions"]
+        assert calls == ["part_of:SSO"]
+        assert not _edges(out)
 
     @pytest.mark.parametrize("text,part,container", [
         ("Y does not include X.", "X", "Y"),
@@ -3880,7 +3888,9 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             return NONE
 
         out = dispatch_connections(batch, source_turns=[text], escalate=spy)
-        assert _edges(out) == set() and len(calls) == 1
+        expected_calls = int(candidate in text and part_name in text and text not in {
+            "Basic prohibits SSO.", "Basic removed SSO."})
+        assert _edges(out) == set() and len(calls) == expected_calls
 
     @pytest.mark.parametrize("unrelated_tags", [["Payroll"], []])
     def test_unrelated_entity_correction_does_not_block_or_leak_into_prompt(
@@ -5636,58 +5646,28 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }, source_turns=[text])
         assert _edges(out) == set(), (text, out["decisions"])
 
-    def test_states_containment_indexed_matches_unindexed_require_named_container(self) -> None:
-        from tortoise.connection_dispatch import (
-            _content_set,
-            _positive_item_text,
-            _states_containment,
-        )
-
-        text = "Basic includes it."
-        embed_list = {
-            "points": [{"content": text, "quote": text, "about_entities": ["Basic", "SSO"]}],
-            "events": [],
-        }
-        part = {"name": "SSO", "items": [0]}
-        positive_texts = {0: _positive_item_text(embed_list["points"][0])}
-        pos_items_by_tok: dict[str, set[int]] = {}
-        for tok in _content_set(text):
-            pos_items_by_tok.setdefault(tok, set()).add(0)
-        anaphor_items = {0}
-        unindexed = _states_containment(
-            embed_list, part, "SSO", "Basic", require_named_container=True,
-        )
-        indexed = _states_containment(
-            embed_list,
-            part,
-            "SSO",
-            "Basic",
-            require_named_container=True,
-            positive_texts=positive_texts,
-            pos_items_by_tok=pos_items_by_tok,
-            anaphor_items=anaphor_items,
-        )
-        assert unindexed == "includes"
-        assert indexed == unindexed
+    def test_unresolved_anaphor_does_not_supply_missing_part(self) -> None:
+        for text in ("Basic includes it.", "Basic and SSO were both mentioned."):
+            batch = _containment_fixture(text)
+            calls = []
+            out = dispatch_connections(
+                batch, escalate=lambda iid, prompt, labels, calls=calls: calls.append(iid) or "Basic")
+            assert not _edges(out) and not _grounded(batch)
+            assert not any(iid.startswith("part_of:") for iid in calls)
 
     @pytest.mark.parametrize("text", [
         "In Basic, SSO is fully included.",
         "Basic includes SSO fully.",
         "Basic actually includes SSO.",
     ])
-    def test_intensifier_fully_still_binds_affirmative_containment(
-        self, text: str,
-    ) -> None:
-        out = dispatch_connections({
-            "entities": [
-                {"name": "Basic", "kind": "product-strategy:product"},
-                {"name": "SSO", "kind": "product-strategy:feature"},
-            ],
-            "points": [{"content": text, "quote": text,
-                        "about_entities": ["Basic", "SSO"]}],
-            "events": [], "operators": [], "relations": [],
-        }, source_turns=[text])
-        assert _edges(out) == {("Basic", "SSO")}, (text, out["decisions"])
+    def test_d3_modified_containment_requires_choice(self, text: str) -> None:
+        batch = _containment_fixture(text)
+        assert not _grounded(batch)
+        assert not _edges(dispatch_connections(batch, source_turns=[text]))
+        prompts: list[str] = []
+        dispatch_connections(batch, source_turns=[text],
+                             escalate=lambda iid, prompt, labels: prompts.append(prompt) or NONE)
+        assert len(prompts) == 1 and text in prompts[0]
 
     @pytest.mark.parametrize("text", [
         "Basic includes SSO, and SSO includes Basic.",
@@ -5805,3 +5785,141 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
                             "kind": "product-strategy:product"}]
         assert _store_container_candidates(
             product, containment_declarations(), stored_products) == []
+
+
+def _containment_fixture(intro="Basic includes SSO.", part="SSO", *, payroll=False):
+    entities = [{"name": "Basic", "kind": "product-strategy:product"},
+                {"name": part, "kind": "product-strategy:feature"}]
+    if payroll:
+        entities.append({"name": "Payroll", "kind": "product-strategy:feature"})
+    return {"entities": entities, "points": [
+        {"content": intro, "quote": intro, "about_entities": ["Basic", part]}]}
+
+
+def _grounded(batch, part="SSO"):
+    return containment_proposal_grounding(
+        batch, src="Basic", dst=part, predicate="hasPart",
+        src_kind="product-strategy:product", dst_kind="product-strategy:feature")["grounded"]
+
+
+@pytest.mark.parametrize("raw", [True, False])
+@pytest.mark.parametrize("declared", [True, False])
+@pytest.mark.parametrize("leak", ["SSO is not included and Payroll closes Friday.",
+                                  "Basic excludes it. Payroll closes Friday."])
+def test_anchored_supporting_turn_isolation(raw, declared, leak):
+    intro = "Basic addresses SSO." if declared else "Basic includes SSO."
+    batch = _containment_fixture(intro, payroll=True)
+    if declared:
+        batch["entities"][0]["kind"] = "product-strategy:feature"
+        batch["entities"][1]["kind"] = "product-strategy:customerSegment"
+    quote = leak.split(". ")[0] + "." if ". " in leak and raw else leak
+    batch["points"].append({"content": quote, "quote": quote, "about_entities": ["SSO"]})
+    seen = []
+    out = dispatch_connections(
+        batch, source_turns=[intro, leak] if raw else None,
+        escalate=lambda iid, prompt, labels: seen.append((iid, prompt)) or labels[0])
+    assert not out["warnings"]
+    assert ("Basic", "SSO") not in _edges(out)
+    assert not [iid for iid, _ in seen if iid.startswith(("part_of:SSO", "declared:Basic->SSO"))]
+
+
+def test_registered_coordinated_parts_remain_supported():
+    text = "Basic includes SSO and Payroll."
+    batch = _containment_fixture(text, payroll=True)
+    batch["points"][0]["about_entities"].append("Payroll")
+    expected = {("Basic", "SSO"), ("Basic", "Payroll")}
+    for raw in (None, [text]):
+        assert _edges(dispatch_connections(batch, source_turns=raw)) == expected
+    assert all(_grounded(batch, part) for _, part in expected)
+
+
+@pytest.mark.parametrize("field", ["quote", "content"])
+@pytest.mark.parametrize("part", ["SSO", "Basic's SSO"])
+def test_tagged_header_precedes_candidate_match(field, part):
+    for text, expected in [("Basic: It is not included.", False),
+                           ("Basic: It requires payment.", False),
+                           ("Basic: Not included.", False),
+                           ("Basic: Requires payment.", False),
+                           ("Basic: Latency is 20 ms.", True)]:
+        batch = _containment_fixture("Basic includes SSO." if part == "SSO" else
+                                     "Basic's SSO is passwordless.", part)
+        batch["points"].append({field: text, "about_entities": ["Basic"]})
+        assert _grounded(batch, part) is expected
+        assert bool(_edges(dispatch_connections(batch))) is expected
+
+
+@pytest.mark.parametrize("follow", ["It is not included although Payroll is.",
+                                    "It is not included because Payroll is separate."])
+def test_subordinator_denial_cannot_restore_affirmation(follow):
+    for payroll in (True, False):
+        batch = _containment_fixture(payroll=payroll)
+        batch["points"].append({"content": follow})
+        seen = []
+        assert not _grounded(batch)
+        assert not _edges(dispatch_connections(batch))
+        dispatch_connections(batch, source_turns=["Basic includes SSO.", follow],
+                             escalate=lambda iid, prompt, labels, seen=seen: seen.append(prompt) or NONE)
+        assert (seen == []) if payroll else any(follow in p for p in seen)
+
+
+@pytest.mark.parametrize("part", ["SSO", "Basic's SSO"])
+@pytest.mark.parametrize("quantity", ["0", "٠", "０", "2", "10", "0.5", "0_SSO"])
+def test_zero_quantity_grounding_dispatch_parity(quantity, part):
+    expected = quantity not in {"0", "٠", "０"}
+    intro = "Basic includes SSO." if part == "SSO" else "Basic's SSO is passwordless."
+    follow = f"It includes {quantity} licenses."
+    for tags in ([part], ["Basic"], [], None):
+        batch = _containment_fixture(intro if tags is not None else f"{intro} {follow}", part)
+        if tags is not None:
+            batch["points"].append({"content": follow, "about_entities": tags})
+        assert _grounded(batch, part) is expected, tags
+        assert bool(_edges(dispatch_connections(batch))) is expected, tags
+
+
+def test_edu_grounding_keeps_registered_entities():
+    from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+    batch = _containment_fixture(payroll=True)
+    batch["relations"] = [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]
+    edus = [{"text": "Basic includes SSO."}, {"text": "It is not included although Payroll is."}]
+    _, kept = _ground_model_containment_proposals(batch, edus[:1])
+    assert kept["containment_kept"] == 1
+    gated, receipt = _ground_model_containment_proposals(batch, edus)
+    assert not gated["relations"] and receipt["containment_refused"] == 1
+
+
+def test_unmarked_decider_cannot_authorize_relation_writes():
+    from tortoise.connection_dispatch import _ask, _ask_many
+
+    for iid, label in (("part_of:SSO", "Basic"), ("declared:Basic->SSO", "addresses")):
+        decider = StubDecider({(iid, "any"): [label]})
+        text = "Basic actually includes SSO."
+        offered = [label, NONE]
+        question = {"item_id": iid, "text": text, "offered": offered}
+        for answer, rung, meta in (
+            _ask(iid, text, offered, decider=decider, escalate=None),
+            *_ask_many([question], decider=decider, escalate=None, confirm=None),
+        ):
+            assert answer is None and rung == "held" and meta["unconfirmed_write_held"]
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_independent_parent_assertions_in_one_item(split):
+    for text in ("Basic actually includes SSO. Pro actually includes SSO.",
+                 "Pro actually includes SSO. Basic actually includes SSO."):
+        batch = _containment_fixture(text)
+        batch["entities"].append({"name": "Pro", "kind": "product-strategy:product"})
+        batch["points"][0]["about_entities"].append("Pro")
+        turns = None
+        if split:
+            del batch["points"][0]["quote"]
+            turns = [sentence + "." for sentence in text.rstrip(".").split(". ")]
+        calls = {}
+
+        def choose(iid, prompt, offered, calls=calls):
+            calls[iid] = offered[0]
+            return offered[0]
+
+        assert not _edges(dispatch_connections(batch, source_turns=turns))
+        assert _edges(dispatch_connections(batch, source_turns=turns, escalate=choose)) == {("Basic", "SSO"), ("Pro", "SSO")}
+        assert len(calls) == 2 and set(calls.values()) == {"Basic", "Pro"}
