@@ -1660,3 +1660,78 @@ def test_redundant_undated_supersession_orders_converge(sdk):
         assert _corrects_edges(sdk, [a, u, c]) == {
             (c, u), (u, a),
         }, arrival
+
+
+
+def test_all_undated_redundant_supersessions_converge(sdk):
+    """All-undated transitive supersessions must converge to the same chain
+    regardless of which order the records arrive in."""
+    for n, arrival in enumerate((
+            ("au", "uc", "ac"), ("ac", "au", "uc"), ("ac", "uc", "au"))):
+        a = sdk._create_point(
+            "statement", f"All undated a {n}",
+            id=f"pt_all_undated_a_{n}", dedup=False,
+        )["id"]
+        u = sdk._create_point(
+            "statement", f"All undated u {n}",
+            id=f"pt_all_undated_u_{n}", dedup=False,
+        )["id"]
+        c = sdk._create_point(
+            "statement", f"All undated c {n}",
+            id=f"pt_all_undated_c_{n}", dedup=False,
+        )["id"]
+        records = {"au": (a, u), "uc": (u, c), "ac": (a, c)}
+        for key in arrival:
+            old, new = records[key]
+            warnings: list[str] = []
+            skipped: list[dict] = []
+            apply_supersessions(
+                sdk._get_proj(), sdk,
+                [{"superseded": old, "supersedes_by": new}],
+                session_id="session-all-undated-redundant",
+                warn=warnings.append, skipped=skipped,
+            )
+            assert not warnings and not skipped, (arrival, key, warnings, skipped)
+        assert _props(sdk, c)["status"] == "live", arrival
+        assert _props(sdk, u)["status"] == "superseded", arrival
+        assert _props(sdk, a)["status"] == "superseded", arrival
+        assert _corrects_edges(sdk, [a, u, c]) == {
+            (c, u), (u, a),
+        }, arrival
+
+
+@pytest.mark.parametrize("successor_dated", [False, True])
+def test_unknown_valid_to_precision_is_not_overwritten(sdk, successor_dated):
+    """A point whose end was explicitly declared undatable keeps validTo=None
+    and validToPrecision='unknown' through later reconciliation."""
+    old = sdk._create_point(
+        "statement", f"Unknown end old {successor_dated}",
+        id=f"pt_unknown_end_old_{successor_dated}",
+        validFrom="2026-01-15", dedup=False,
+    )["id"]
+    kw = {"validFrom": "2026-02-01"} if successor_dated else {}
+    new = sdk._create_point(
+        "statement", f"Unknown end new {successor_dated}",
+        id=f"pt_unknown_end_new_{successor_dated}",
+        dedup=False, **kw,
+    )["id"]
+    sdk._supersede_point(old, new, valid_to_precision="unknown")
+    assert _props(sdk, old).get("validTo") is None
+    assert _props(sdk, old)["validToPrecision"] == "unknown"
+    x = sdk._create_point(
+        "statement", f"Unknown end x {successor_dated}",
+        id=f"pt_unknown_end_x_{successor_dated}",
+        validFrom="2026-03-15", dedup=False,
+    )["id"]
+    warnings: list[str] = []
+    skipped: list[dict] = []
+    apply_supersessions(
+        sdk._get_proj(), sdk,
+        [{"superseded": old, "supersedes_by": x}],
+        session_id="session-unknown-end",
+        warn=warnings.append, skipped=skipped,
+    )
+    assert not warnings and not skipped, (warnings, skipped)
+    props = _props(sdk, old)
+    assert props.get("validTo") is None
+    assert props["validToPrecision"] == "unknown"

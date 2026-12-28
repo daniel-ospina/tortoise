@@ -553,6 +553,11 @@ def reconcile_point_supersession(
         indeg[newer] += 1
     if old_id in new_comp:
         comp_rank = {pid: 0 for pid in ids}
+    elif old_t is None and new_t is None:
+        # All-undated boundary: let the arriving successor's component follow
+        # the explicit predecessor edge rather than sitting behind the
+        # predecessor component's other undated successors.
+        comp_rank = {pid: (1 if pid in old_comp else 0) for pid in ids}
     else:
         comp_rank = {pid: (0 if pid in old_comp else 1) for pid in ids}
 
@@ -589,7 +594,12 @@ def reconcile_point_supersession(
     for older, newer in pairwise(order):
         old = props[older]
         clock = times[newer]
-        if clock:
+        if old.get("validToPrecision") == "unknown":
+            # #2350/#9202: an explicitly undatable end stays undated; never
+            # replace it with a fabricated clock bound.
+            precision = "unknown"
+            bound = None
+        elif clock:
             precision = clock["precision"]
             bound = clock["value"]
         else:
