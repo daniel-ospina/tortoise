@@ -2823,7 +2823,12 @@ def run_volunteer_pipeline(
         if prefetched_ont_links is not None:
             ont_links_by_id = prefetched_ont_links
         else:
-            ont_links_by_id = _fetch_ontology_links(proj, selected, visible_ids=vis)
+            _left = _remaining_budget_ms()
+            if _left is not None and _left < _ONTOLOGY_MIN_BUDGET_MS:
+                ont_links_by_id = {}
+            else:
+                ont_links_by_id = _fetch_ontology_links(
+                    proj, selected, visible_ids=vis)
         neighborhoods: dict[str, dict] = {}
         for cand in selected:
             neighborhoods[cand["id"]] = neighborhood(
