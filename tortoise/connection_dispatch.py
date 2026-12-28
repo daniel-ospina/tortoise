@@ -877,8 +877,11 @@ def _raw_token_seq(text: object) -> list[str]:
 #: walks it from BOTH dispatch arms (`_dispatch_part_of` and `_dispatch_declared`), so a
 #: one-shot was drained by the first and the second saw nothing — measured, the same edge
 #: set gave `{('a','b','related')}` on the first read and `set()` on the second, and
-#: `emitted` is what stops an edge the narrative already stated being re-proposed.
-_BATCH_SECTIONS = ("points", "events", "relations")
+#: `emitted` is what stops an edge the narrative already stated being re-proposed. ⛔
+#: `entities` IS here: the shared assessment reads it from BOTH the containment proofs
+#: and the declared/scoped passage, so a one-shot dropped the second edge silently
+#: (measured: two edges as a list, one as a generator, no warning).
+_BATCH_SECTIONS = ("entities", "points", "events", "relations")
 
 
 def _materialised_sections(embed_list: Mapping) -> Mapping:
@@ -897,9 +900,10 @@ def _materialised_sections(embed_list: Mapping) -> Mapping:
     something to materialise.
 
     ⛔ "EVERY ONE-SHOT" MEANS EVERY SECTION IN :data:`_BATCH_SECTIONS`, and that tuple is
-    the claim: it lists the sections THIS function reads more than once (`points`,
-    `events`, and `relations` through :func:`_existing_edges`). A section read once needs
-    no entry, and listing one would claim a read that does not happen.
+    the claim: it lists the sections THIS function reads more than once (`entities` from
+    the containment proofs and the declared passage, `points`/`events` through
+    :func:`_batch_items`, and `relations` through :func:`_existing_edges`). A section read
+    once needs no entry, and listing one would claim a read that does not happen.
 
     ⛔ THE TEST IS "NOT ALREADY MATERIALISED", NOT "IS AN Iterator" (#16005 review, second
     round). An object whose ``__iter__`` returns one already-started iterator has no
