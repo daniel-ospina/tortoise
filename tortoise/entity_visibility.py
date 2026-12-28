@@ -23,12 +23,21 @@ from typing import Any
 
 ALIAS_SOURCE_PROP = "aliasSources"
 EXTERNAL_ID_SOURCE_PROP = "externalIdSources"
+CANONICAL_SOURCE_PROP = "canonicalSources"
 ENTITY_PROVENANCE_PROPS: frozenset[str] = frozenset({
     ALIAS_SOURCE_PROP,
     EXTERNAL_ID_SOURCE_PROP,
+    CANONICAL_SOURCE_PROP,
     "alias_sources",
     "external_id_sources",
+    "canonical_sources",
 })
+CANONICAL_BINDING_PROPS: tuple[str, ...] = (
+    "canonicalSystem", "canonical_system", "externalId", "external_id",
+    "lastSyncedAt", "last_synced_at", "officialState", "official_state",
+    "propertyAuthority", "canonicalFieldSchema", "driftHealthCards",
+)
+
 _MERGE_HISTORY_PROPS: tuple[str, ...] = (
     "merge_history", "mergeHistory", "_mergeHistory",
 )
@@ -43,6 +52,7 @@ _PROVENANCE_WRITE_SCOPE: ContextVar[bool] = ContextVar(
 ENTITY_PROVENANCE_WRITE_PROPS: frozenset[str] = frozenset({
     "aliasSources", "alias_sources",
     "externalIdSources", "external_id_sources",
+    "canonicalSources", "canonical_sources",
     "merge_history", "mergeHistory", "_mergeHistory",
     "merge_receipt", "mergeReceipt", "_mergeReceipt",
     "_merge_history", "_merge_receipt",
@@ -197,6 +207,60 @@ def external_id_source_map(raw: object) -> dict[tuple[str, str], list[str]]:
         key = _external_id_key(rec["provider"], rec["id"])
         out[key] = list(rec.get("sources") or [])
     return out
+
+
+def _canonical_source_key(system: object, external_id: object) -> tuple[str, str]:
+    return (str(system or "").strip().casefold(), str(external_id or "").strip())
+
+
+def parse_canonical_sources(raw: object) -> list[dict[str, Any]]:
+    """Decode ``canonicalSources`` (JSON list of ``{system, id, sources}``)."""
+    parsed = _load_json(raw)
+    records: list[dict[str, Any]] = []
+    if isinstance(parsed, Mapping):
+        for key, sources in parsed.items():
+            if isinstance(key, str) and "|" in key:
+                system, external_id = key.split("|", 1)
+                records.append({
+                    "system": system,
+                    "id": external_id,
+                    "sources": _as_str_list(sources),
+                })
+        return records
+    if not isinstance(parsed, list):
+        return records
+    for item in parsed:
+        if not isinstance(item, Mapping):
+            continue
+        system = item.get("system") or item.get("provider")
+        external_id = item.get("id")
+        if not isinstance(system, str) or not isinstance(external_id, str):
+            continue
+        records.append({
+            "system": system,
+            "id": external_id,
+            "sources": _as_str_list(item.get("sources") or item.get("scope_ids")),
+        })
+    return records
+
+
+def canonical_source_map(raw: object) -> dict[tuple[str, str], list[str]]:
+    out: dict[tuple[str, str], list[str]] = {}
+    for rec in parse_canonical_sources(raw):
+        key = _canonical_source_key(rec["system"], rec["id"])
+        out[key] = list(rec.get("sources") or [])
+    return out
+
+
+def encode_canonical_sources(records: Sequence[Mapping[str, Any]]) -> str:
+    return _json_scalar([
+        {
+            "system": rec.get("system"),
+            "id": rec.get("id"),
+            "sources": list(rec.get("sources") or []),
+        }
+        for rec in records
+    ])
 
 
 def merge_alias_source_map(
@@ -439,6 +503,7 @@ def filter_scoped_merge_receipt(
             if sv and sources_visible(sv, visible):
                 kept_ext.append(dict(rec))
         out["added_external_ids"] = kept_ext
+    out.pop("added_accepted_mentions", None)
     if isinstance(out.get("repointed_dependents"), list):
         out["repointed_dependents"] = [
             d for d in out["repointed_dependents"]
@@ -467,10 +532,18 @@ def write_scope_ids_for_entity(
     label: str | None,
     node_id: str | None,
     source_url: str | None = None,
+    source_urls: Sequence[str] | None = None,
 ) -> list[str]:
     """Resolve the source identities that anchor an entity's own write (#17495)."""
     ids: set[str] = set()
+    urls: list[str] = []
     if source_url:
+        urls.append(source_url)
+    if source_urls:
+        for u in source_urls:
+            if isinstance(u, str) and u:
+                urls.append(u)
+    for source_url in urls:
         resolved = False
         try:
             rows = graph.ro_query(
@@ -510,8 +583,9 @@ def stamp_entity_provenance_props(
     props: Mapping[str, Any],
     existing_props: Mapping[str, Any] | None = None,
     source_url: str | None = None,
+    source_urls: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Stamp alias/external-id provenance on an entity create/update write.
+    """Stamp alias/external-id/canonical provenance on an entity write.
 
     Preserves stored provenance for already-known entries; new entries take the
     entity's current source scope (or the entity id when it has no source
@@ -519,11 +593,27 @@ def stamp_entity_provenance_props(
     ``internal_entity_provenance_write_scope`` and providing explicit maps.
     """
     out = dict(props)
-    if ALIAS_SOURCE_PROP in out or EXTERNAL_ID_SOURCE_PROP in out:
-        return out
-    if "aliases" not in out and "externalIds" not in out:
-        return out
     existing = dict(existing_props or {})
+    _alias_ext_pending = (
+        ("aliases" in out or "externalIds" in out)
+        and ALIAS_SOURCE_PROP not in out and EXTERNAL_ID_SOURCE_PROP not in out
+    )
+    _sys = (
+        out.get("canonicalSystem") or out.get("canonical_system")
+        or existing.get("canonicalSystem") or existing.get("canonical_system")
+    )
+    _ext = (
+        out.get("externalId") or out.get("external_id")
+        or existing.get("externalId") or existing.get("external_id")
+    )
+    _canonical_pending = bool(
+        any(k in out for k in CANONICAL_BINDING_PROPS)
+        and isinstance(_sys, str) and _sys.strip()
+        and isinstance(_ext, str) and _ext.strip()
+        and CANONICAL_SOURCE_PROP not in out
+    )
+    if not _alias_ext_pending and not _canonical_pending:
+        return out
     existing_alias_map = alias_source_map(existing.get(ALIAS_SOURCE_PROP))
     existing_ext_map = external_id_source_map(existing.get(EXTERNAL_ID_SOURCE_PROP))
     # Preserve absence of provenance: an entry that already exists without a
@@ -549,8 +639,9 @@ def stamp_entity_provenance_props(
     } if isinstance(_raw_existing_ext, (list, tuple)) else set()
     scope_ids = write_scope_ids_for_entity(
         graph, label=label, node_id=node_id, source_url=source_url,
+        source_urls=source_urls,
     )
-    if "aliases" in out:
+    if _alias_ext_pending and "aliases" in out:
         raw_aliases = out.get("aliases")
         if isinstance(raw_aliases, str):
             aliases = [raw_aliases] if raw_aliases else []
@@ -570,7 +661,7 @@ def stamp_entity_provenance_props(
             out[ALIAS_SOURCE_PROP] = encode_alias_sources(merged)
         else:
             out.pop(ALIAS_SOURCE_PROP, None)
-    if "externalIds" in out:
+    if _alias_ext_pending and "externalIds" in out:
         raw_ext = out.get("externalIds")
         parsed_ext = _load_json(raw_ext) if isinstance(raw_ext, str) else raw_ext
         records = (
@@ -598,6 +689,32 @@ def stamp_entity_provenance_props(
             out[EXTERNAL_ID_SOURCE_PROP] = encode_external_id_sources(merged_ext)
         else:
             out.pop(EXTERNAL_ID_SOURCE_PROP, None)
+    if _canonical_pending:
+        system = str(_sys).strip()
+        external_id = str(_ext).strip()
+        key = _canonical_source_key(system, external_id)
+        existing_canon = canonical_source_map(existing.get(CANONICAL_SOURCE_PROP))
+        prior_sys = existing.get("canonicalSystem") or existing.get("canonical_system")
+        prior_ext = existing.get("externalId") or existing.get("external_id")
+        prior_same = (
+            isinstance(prior_sys, str) and prior_sys.strip()
+            and isinstance(prior_ext, str) and prior_ext.strip()
+            and _canonical_source_key(prior_sys, prior_ext) == key
+        )
+        if key in existing_canon:
+            sources = existing_canon[key]
+        elif prior_same:
+            # Preserve absence of provenance: never backfill a legacy binding
+            # even when canonicalSources exists for another/stale key.
+            sources = []
+        else:
+            sources = scope_ids
+        if sources:
+            out[CANONICAL_SOURCE_PROP] = encode_canonical_sources([
+                {"system": system, "id": external_id, "sources": sources},
+            ])
+        else:
+            out.pop(CANONICAL_SOURCE_PROP, None)
     return out
 
 
@@ -711,7 +828,6 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
     for _lk in (
         "temporal_target_ids", "temporalTargetIds",
         "dedup_target_ids", "dedupTargetIds",
-        "never_merge_with", "neverMergeWith",
     ):
         if _lk not in out:
             continue
@@ -731,6 +847,7 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
         "dedup_reviewed", "temporal_reviewed", "reviewed",
         "dedup_candidate", "dedup_method", "dedup_similarity",
         "temporal_candidate", "temporal_replacement",
+        "acceptedMentionKinds", "accepted_mention_kinds",
     ):
         out.pop(_mk, None)
     if "dedup_rejected_targets" in out:
@@ -743,18 +860,130 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
                 out.pop("dedup_rejected_targets", None)
         else:
             out.pop("dedup_rejected_targets", None)
+    for _nmk in ("never_merge_with", "neverMergeWith"):
+        if _nmk not in out:
+            continue
+        raw = out.get(_nmk)
+        if isinstance(raw, str):
+            parsed = _load_json(raw)
+            raw = parsed if isinstance(parsed, list) else []
+        if isinstance(raw, (list, tuple, set, frozenset)):
+            kept = [
+                (t if isinstance(t, str) else str(t))
+                for t in raw
+                if t is not None and _visible_id(t if isinstance(t, str) else str(t))
+            ]
+            if kept:
+                out[_nmk] = kept
+            else:
+                out.pop(_nmk, None)
+        else:
+            out.pop(_nmk, None)
+
+
+_CANONICAL_SPECIFIC_PROPS: tuple[str, ...] = (
+    "canonicalSystem", "canonical_system",
+    "lastSyncedAt", "last_synced_at",
+    "officialState", "official_state",
+    "propertyAuthority", "canonicalFieldSchema", "driftHealthCards",
+)
+
+
+_CANONICAL_PAIRED_SPELLINGS: tuple[tuple[str, str, bool], ...] = (
+    ("canonicalSystem", "canonical_system", True),
+    ("externalId", "external_id", False),
+    ("lastSyncedAt", "last_synced_at", False),
+    ("officialState", "official_state", False),
+)
+
+
+def _canonical_paired_conflict(out: Mapping[str, Any]) -> bool:
+    for camel, snake, casefold in _CANONICAL_PAIRED_SPELLINGS:
+        vals = []
+        for key in (camel, snake):
+            if key in out and out.get(key) is not None:
+                raw = str(out.get(key)).strip()
+                vals.append(raw.lower() if casefold else raw)
+        if len(vals) > 1 and len(set(vals)) > 1:
+            return True
+    return False
+
+
+def _filter_canonical_binding(out: dict[str, Any], visible: frozenset[str]) -> None:
+    if _canonical_paired_conflict(out):
+        for key in CANONICAL_BINDING_PROPS:
+            out.pop(key, None)
+        out.pop(CANONICAL_SOURCE_PROP, None)
+        return
+    if not any(k in out for k in _CANONICAL_SPECIFIC_PROPS):
+        # Scalar externalId is a canonical binding coordinate: require visible
+        # provenance for it (fail closed when absent/empty/unparseable).
+        ext_keys = [k for k in ("externalId", "external_id") if k in out]
+        if ext_keys:
+            ext_val = out.get("externalId") or out.get("external_id")
+            cmap = canonical_source_map(out.get(CANONICAL_SOURCE_PROP))
+            matching = [
+                srcs for (_sys, eid), srcs in cmap.items()
+                if eid == str(ext_val)
+            ]
+            if not any(sources_visible(sv, visible) for sv in matching):
+                for k in ext_keys:
+                    out.pop(k, None)
+        out.pop(CANONICAL_SOURCE_PROP, None)
+        return
+    if not any(k in out for k in CANONICAL_BINDING_PROPS):
+        out.pop(CANONICAL_SOURCE_PROP, None)
+        return
+    system = out.get("canonicalSystem") or out.get("canonical_system")
+    external_id = out.get("externalId") or out.get("external_id")
+    sources: list[str] = []
+    if (isinstance(system, str) and system.strip()
+            and isinstance(external_id, str) and external_id.strip()):
+        sources = canonical_source_map(out.get(CANONICAL_SOURCE_PROP)).get(
+            _canonical_source_key(system, external_id), [],
+        )
+    if not (sources and sources_visible(sources, visible)):
+        for key in CANONICAL_BINDING_PROPS:
+            out.pop(key, None)
+        out.pop(CANONICAL_SOURCE_PROP, None)
+        return
+    cards_raw = out.get("driftHealthCards")
+    if cards_raw is not None:
+        parsed_cards = _load_json(cards_raw)
+        kept_cards: list[dict[str, Any]] = []
+        if isinstance(parsed_cards, list):
+            for card in parsed_cards:
+                if not isinstance(card, Mapping):
+                    continue
+                eid = card.get("entity_id")
+                if not (isinstance(eid, str) and eid and eid in visible):
+                    continue
+                cext = card.get("external_id")
+                if not (isinstance(cext, str) and cext
+                        and cext == str(external_id)):
+                    continue
+                csys = card.get("system")
+                if not (isinstance(csys, str) and csys.strip()
+                        and csys.strip().lower() == str(system).strip().lower()):
+                    continue
+                kept_cards.append(dict(card))
+        if kept_cards:
+            out["driftHealthCards"] = _json_scalar(kept_cards)
+        else:
+            out.pop("driftHealthCards", None)
 
 
 _ENTITY_SHAPE_KEYS = (
     "aliasSources", "externalIdSources", "alias_sources",
     "external_id_sources", "aliases", "externalIds",
+    "acceptedMentionKinds", "accepted_mention_kinds",
     "merge_history", "mergeHistory", "_mergeHistory",
     "merge_receipt", "mergeReceipt", "_mergeReceipt",
     "canonical_name", "objectKind", "subjectKind",
     "resolved_from", "resolvedFrom", "superseded_by", "supersededBy",
     "dedup_reviewed", "dedup_target_id", "dedup_rejected_targets",
     "temporal_target_id", "temporal_target_ids", "temporal_reviewed",
-    "never_merge_with",
+    "never_merge_with", *CANONICAL_BINDING_PROPS, CANONICAL_SOURCE_PROP,
 )
 _NON_ENTITY_SHAPE_KEYS = (
     "pointKind", "eventKind", "sourceKind", "documentKind", "op_type",
@@ -798,6 +1027,7 @@ def filter_scoped_entity_payload(
         key in out
         for key in (
             "aliases", "externalIds", "_aliasText",
+            "acceptedMentionKinds", "accepted_mention_kinds",
             *_MERGE_HISTORY_PROPS, *_MERGE_RECEIPT_PROPS,
             "resolved_from", "resolvedFrom", "mergedInto", "merged_into",
             "supersededBy", "superseded_by",
@@ -809,7 +1039,8 @@ def filter_scoped_entity_payload(
             "temporal_target_id", "temporalTargetId",
             "temporal_target_ids", "temporalTargetIds",
             "temporal_reviewed", "temporal_candidate",
-            "temporal_replacement", "reviewed",
+            "temporal_replacement", "reviewed", "never_merge_with",
+            *CANONICAL_BINDING_PROPS,
             *ENTITY_PROVENANCE_PROPS,
         )
     ):
@@ -828,9 +1059,31 @@ def filter_scoped_entity_payload(
         _filter_external_ids(out, visible)
         _filter_merge_records(out, visible)
         _filter_identity_refs(out, visible)
+        _filter_canonical_binding(out, visible)
     for key in ENTITY_PROVENANCE_PROPS:
         out.pop(key, None)
     return out
+
+
+def _resolve_scope_node_gid(
+    graph: Any, *, label: str, node_id: str,
+) -> int | None:
+    """Resolve the exact node by primary id, then label secondary key."""
+    secondary = {"Event": ("eventId",), "Source": ("url",)}.get(label, ())
+    for key in ("id", *secondary):
+        try:
+            rows = graph.ro_query(
+                f"MATCH (n:{label} {{{key}: $nid}}) RETURN id(n) LIMIT 1",
+                params={"nid": node_id},
+            ).result_set
+        except Exception:
+            return None
+        if rows and rows[0] and rows[0][0] is not None:
+            try:
+                return int(rows[0][0])
+            except (TypeError, ValueError):
+                return None
+    return None
 
 
 def collect_entity_scope_ids(
@@ -857,41 +1110,65 @@ def collect_entity_scope_ids(
     if not label:
         return sorted(ids)
     rel_list = ", ".join(f"'{r}'" for r in _PROVENANCE_REL_TYPES)
+    gid = _resolve_scope_node_gid(graph, label=label, node_id=node_id)
+    if gid is not None:
+        self_q = "MATCH (n) WHERE id(n) = $gid RETURN n.id, n.url, n.eventId"
+        rel_q = (
+            f"MATCH (n)-[r]-(m) WHERE id(n) = $gid "
+            f"AND (m:Source OR m:Document OR m:Session OR type(r) IN [{rel_list}]) "
+            "RETURN DISTINCT coalesce(m.id, m.eventId, m.url)"
+        )
+        extract_q = (
+            "MATCH (n)<-[r]-(m) WHERE id(n) = $gid "
+            "AND m.extractedFrom IS NOT NULL RETURN DISTINCT m.extractedFrom"
+        )
+        chain_q = (
+            "MATCH (n)-[r]-(m)-[:extractedFrom]-(s:Source) "
+            "WHERE id(n) = $gid RETURN DISTINCT coalesce(s.id, s.eventId, s.url)"
+        )
+        params: dict[str, Any] = {"gid": gid}
+    else:
+        nmatch = (
+            f"MATCH (n:{label}) "
+            "WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid)"
+        )
+        self_q = nmatch + " RETURN n.id, n.url, n.eventId"
+        rel_q = (
+            f"MATCH (n:{label})-[r]-(m) "
+            "WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
+            f"AND (m:Source OR m:Document OR m:Session OR type(r) IN [{rel_list}]) "
+            "RETURN DISTINCT coalesce(m.id, m.eventId, m.url)"
+        )
+        extract_q = (
+            f"MATCH (n:{label})<-[r]-(m) "
+            "WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
+            "AND m.extractedFrom IS NOT NULL RETURN DISTINCT m.extractedFrom"
+        )
+        chain_q = (
+            f"MATCH (n:{label})-[r]-(m)-[:extractedFrom]-(s:Source) "
+            "WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
+            "RETURN DISTINCT coalesce(s.id, s.eventId, s.url)"
+        )
+        params = {"nid": node_id}
     try:
-        rows = graph.ro_query(
-            f"MATCH (n:{label} {{id: $nid}})-[r]-(m) "
-            f"WHERE m:Source OR m:Document OR m:Session OR type(r) IN [{rel_list}] "
-            "RETURN DISTINCT coalesce(m.id, m.eventId, m.url)",
-            params={"nid": node_id},
-        ).result_set
+        for row in graph.ro_query(self_q, params=params).result_set or ():
+            for val in row or ():
+                if isinstance(val, str) and val:
+                    ids.add(val)
+        for row in graph.ro_query(rel_q, params=params).result_set or ():
+            if row and isinstance(row[0], str) and row[0]:
+                ids.add(row[0])
     except Exception:
         return []
-    for row in rows or ():
-        if row and isinstance(row[0], str) and row[0]:
-            ids.add(row[0])
     # Extraction links the contributing source to the entity through a Point
     # (`(Point)-[:aboutObject]->(entity)` and `(Point)-[:extractedFrom]->(Source)`),
     # not a direct entity-Source edge. Follow that chain so a private capture's
     # alias/externalId enrichment is attributed to the real source (#17495).
     try:
-        rows = graph.ro_query(
-            f"MATCH (n:{label} {{id: $nid}})<-[r]-(m) "
-            "WHERE m.extractedFrom IS NOT NULL "
-            "RETURN DISTINCT m.extractedFrom",
-            params={"nid": node_id},
-        ).result_set
-        for row in rows or ():
+        for row in graph.ro_query(extract_q, params=params).result_set or ():
             if row and isinstance(row[0], str) and row[0]:
                 ids.add(row[0])
-    except Exception:
-        return []
-    try:
-        rows = graph.ro_query(
-            f"MATCH (n:{label} {{id: $nid}})-[r]-(m)-[:extractedFrom]-(s:Source) "
-            "RETURN DISTINCT coalesce(s.id, s.eventId, s.url)",
-            params={"nid": node_id},
-        ).result_set
-        for row in rows or ():
+        for row in graph.ro_query(chain_q, params=params).result_set or ():
             if row and isinstance(row[0], str) and row[0]:
                 ids.add(row[0])
     except Exception:
