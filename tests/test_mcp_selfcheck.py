@@ -5470,3 +5470,127 @@ def test_relative_project_dir_does_not_double_prefix_nested_venv_lookup(
         assert verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, (
             cmd, verdict.line()
         )
+
+
+def test_symlink_followed_by_parent_dotdot_resolves_via_os_not_lexically(
+        project, tmp_path, monkeypatch):
+    """#17674 R5 F1: `current/../bin` follows `current -> releases/v2` before `..`."""
+    import os
+    import venv
+
+    empty_venv = tmp_path / "sym-empty-venv"
+    venv.create(empty_venv, with_pip=False, symlinks=True)
+    empty_py = empty_venv / "bin" / "python"
+
+    # Layout:
+    #   project/releases/v2/         (real target of symlink `current`)
+    #   project/current -> releases/v2
+    #   project/bin/tortoise-mcp-bridge          (WORKING launcher -> lexical wrong target)
+    #   project/releases/bin/tortoise-mcp-bridge (BROKEN empty-venv launcher -> real OS target)
+    (project / "releases" / "v2").mkdir(parents=True)
+    (project / "current").symlink_to(project / "releases" / "v2")
+
+    (project / "bin").mkdir()
+    good_launcher = project / "bin" / "tortoise-mcp-bridge"
+    good_launcher.write_text(f"#!{sys.executable}\n", encoding="utf-8")
+    good_launcher.chmod(0o755)
+
+    (project / "releases" / "bin").mkdir()
+    bad_launcher = project / "releases" / "bin" / "tortoise-mcp-bridge"
+    bad_launcher.write_text(f"#!{empty_py}\n", encoding="utf-8")
+    bad_launcher.chmod(0o755)
+
+    monkeypatch.chdir(project)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+
+    # 1. Explicit relative command `current/../bin/tortoise-mcp-bridge`.
+    _write_config(project, {
+        "type": "stdio",
+        "command": "current/../bin/tortoise-mcp-bridge",
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_explicit = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_explicit.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, v_explicit.line()
+
+    # 2. Bare command resolved via `PATH=current/../bin`.
+    _write_config(project, {
+        "type": "stdio",
+        "command": "tortoise-mcp-bridge",
+        "args": [],
+        "env": {
+            "PATH": f"current/../bin{os.pathsep}{os.environ.get('PATH', '')}",
+            "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/",
+        },
+    })
+    v_path = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_path.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, v_path.line()
+
+    # 3. `cwd="current/.."` with relative command `bin/tortoise-mcp-bridge`.
+    _write_config(project, {
+        "type": "stdio",
+        "command": "bin/tortoise-mcp-bridge",
+        "args": [],
+        "cwd": "current/..",
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_cwd = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_cwd.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, v_cwd.line()
+
+
+def test_damaged_pe_zip_member_and_incomplete_pip_exec_wrapper_abstain(
+        project, tmp_path, monkeypatch):
+    """#17674 R5 F2/F3: unreadable PE ZIP local header and missing `$0` pip wrapper abstain."""
+    import io
+    import os
+    import zipfile
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        zf.writestr("__main__.py", "from tortoise.mcp_bridge import main\nmain()\n")
+    damaged_zip = b"X" + zip_buf.getvalue()[1:]  # corrupt local file header magic, EOCD intact
+    pe_header = b"MZ\x90\x00" + b"\x00" * 64 + b'#!"' + str(sys.executable).encode() + b'"\n'
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+
+        # 1. PE `.exe` with damaged ZIP local header -> abstain (exit 3), no AGENTS.md.
+        bad_exe = tmp_path / "damaged" / "tortoise-mcp-bridge.exe"
+        bad_exe.parent.mkdir()
+        bad_exe.write_bytes(pe_header + damaged_zip)
+        bad_exe.chmod(0o755)
+        res_exe = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(bad_exe), hooks=False
+        )
+        assert not res_exe.ok
+        assert res_exe.verdict is not None
+        assert res_exe.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, (
+            res_exe.verdict.line()
+        )
+        assert not (project / "AGENTS.md").exists()
+
+        # 2. pip `#!/bin/sh` wrapper omitting `"$0" "$@"` -> abstain (exit 3), no AGENTS.md.
+        bin_dir = tmp_path / "incomplete-sh-bin"
+        bin_dir.mkdir()
+        bad_sh = bin_dir / "tortoise-mcp-bridge"
+        bad_sh.write_text(
+            f"#!/bin/sh\n'''exec' \"{sys.executable}\"\n' '''\n",
+            encoding="utf-8",
+        )
+        bad_sh.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+        res_sh = harness_onboard.onboard("pi", project_dir=project, hooks=False)
+        assert not res_sh.ok
+        assert res_sh.verdict is not None
+        assert res_sh.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, (
+            res_sh.verdict.line()
+        )
+        assert not (project / "AGENTS.md").exists()
+    finally:
+        server.shutdown()
+        server.server_close()

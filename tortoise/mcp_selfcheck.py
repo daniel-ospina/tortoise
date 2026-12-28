@@ -3087,27 +3087,47 @@ def _effective_child_env(entry: dict) -> dict[str, str]:
     return env
 
 
-def _effective_probe_cwd(entry: dict, project_dir: Path | None) -> tuple[Path | None, Path | None]:
-    """Return ``(declared_cwd_path, probe_cwd)`` as absolute paths (#17674 R3/R4).
+#: Maximum `__main__.py` size accepted inside a Windows PE+ZIP console launcher.
+_MAX_EXE_MAIN_BYTES = 1 << 20
 
-    Uses `os.path.abspath` (preserving symlinks) so relative `--dir` values like
-    `dir="nested"` never double-prefix relative `command`/`PATH` lookups when
-    passed to `subprocess.run(..., cwd=probe_cwd)`.
+
+def _anchor_dir(path: Path, base: Path | None = None) -> Path:
+    """Resolve a directory path to an absolute OS path without lexical `..` folding.
+
+    `Path.resolve()` follows symlinks before `..` (matching POSIX `chdir`/`open`),
+    unlike `os.path.abspath()` which lexically collapses `symlink/..` (#17674 R5).
     """
-    base_project = (
-        Path(os.path.abspath(project_dir)) if project_dir is not None else None
-    )
+    raw = path if path.is_absolute() else ((base if base is not None else Path.cwd()) / path)
+    try:
+        return raw.resolve()
+    except OSError:
+        return Path(os.path.abspath(raw))
+
+
+def _anchor_executable(path: Path, base: Path | None = None) -> Path:
+    """Anchor an executable path, following directory symlinks while preserving the final symlink.
+
+    Resolving `raw.parent` follows `symlink/..` accurately while keeping the
+    final filename untouched so a venv's `bin/python` symlink retains `pyvenv.cfg`
+    detection (#17674 R4/R5).
+    """
+    raw = path if path.is_absolute() else ((base if base is not None else Path.cwd()) / path)
+    if raw.name in ("", ".", ".."):
+        return _anchor_dir(raw)
+    try:
+        return raw.parent.resolve() / raw.name
+    except OSError:
+        return Path(os.path.abspath(raw))
+
+
+def _effective_probe_cwd(entry: dict, project_dir: Path | None) -> tuple[Path | None, Path | None]:
+    """Return ``(declared_cwd_path, probe_cwd)`` as absolute OS paths (#17674 R3/R4/R5)."""
+    base_project = _anchor_dir(Path(project_dir)) if project_dir is not None else None
     raw_cwd = entry.get("cwd")
     cwd_str = _expand(raw_cwd)[0] if isinstance(raw_cwd, str) and raw_cwd else ""
     declared: Path | None = None
     if cwd_str:
-        cpath = Path(cwd_str)
-        if cpath.is_absolute():
-            declared = Path(os.path.abspath(cpath))
-        elif base_project is not None:
-            declared = Path(os.path.abspath(base_project / cpath))
-        else:
-            declared = Path(os.path.abspath(cpath))
+        declared = _anchor_dir(Path(cwd_str), base_project)
     if declared is not None and declared.exists():
         return declared, declared
     return declared, base_project
@@ -3121,7 +3141,8 @@ def _resolve_on_path(
 ) -> Path | None:
     """Resolve a bare command name using `child_env['PATH']` relative to `probe_cwd`.
 
-    Returns an absolute path (`os.path.abspath`, preserving venv symlinks).
+    Resolves directory symlinks before `..` while preserving the final file's
+    own symlink (#17674 R4/R5).
     """
     if not name:
         return None
@@ -3129,17 +3150,14 @@ def _resolve_on_path(
         path_val = (child_env.get("PATH") if child_env is not None
                     else os.environ.get("PATH"))
         found = shutil.which(name, path=path_val)
-        return Path(os.path.abspath(found)) if found else None
+        return _anchor_executable(Path(found)) if found else None
     path_str = (child_env.get("PATH") if child_env is not None
                 else os.environ.get("PATH")) or ""
-    base_cwd = (
-        Path(os.path.abspath(probe_cwd)) if probe_cwd is not None
-        else Path(os.path.abspath(Path.cwd()))
-    )
+    base_cwd = _anchor_dir(probe_cwd) if probe_cwd is not None else _anchor_dir(Path.cwd())
     for raw_dir in path_str.split(os.pathsep):
         entry_dir = Path(raw_dir) if raw_dir else Path(".")
-        search_dir = entry_dir if entry_dir.is_absolute() else (base_cwd / entry_dir)
-        candidate = Path(os.path.abspath(search_dir / name))
+        search_dir = _anchor_dir(entry_dir, base_cwd)
+        candidate = search_dir / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
@@ -3159,12 +3177,11 @@ def _exec_missing_reason(
         if _resolve_on_path(exe, child_env=child_env, probe_cwd=probe_cwd) is None:
             return f"`{exe}` is not on PATH"
         return None
-    candidate = Path(exe)
-    if not allow_path_lookup and not candidate.is_absolute():
+    raw_exe = Path(exe)
+    if not allow_path_lookup and not raw_exe.is_absolute():
         return (f"`{exe}` is not an absolute path "
                 "(POSIX `#!` does not search PATH)")
-    if not candidate.is_absolute() and probe_cwd is not None:
-        candidate = probe_cwd / candidate
+    candidate = _anchor_executable(raw_exe, probe_cwd)
     if not candidate.exists():
         return f"`{exe}` does not exist on this machine"
     if not candidate.is_file():
@@ -3212,25 +3229,17 @@ def _resolve_stdio_executable(
     child_env: dict[str, str] | None = None,
     probe_cwd: Path | None = None,
 ) -> Path | None:
-    """Resolve a stdio command string to its absolute executable path (preserving symlinks)."""
+    """Resolve a stdio command string to its absolute executable path (preserving final symlink)."""
     if not command:
         return None
     if _has_path_sep(command):
-        candidate = Path(command)
-        if not candidate.is_absolute():
-            base = (
-                Path(os.path.abspath(probe_cwd)) if probe_cwd is not None
-                else Path(os.path.abspath(Path.cwd()))
-            )
-            candidate = Path(os.path.abspath(base / candidate))
-        else:
-            candidate = Path(os.path.abspath(candidate))
+        candidate = _anchor_executable(Path(command), probe_cwd)
         return candidate if candidate.is_file() else None
     return _resolve_on_path(command, child_env=child_env, probe_cwd=probe_cwd)
 
 
 def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] | None:
-    """Parse pip/uv's `'''exec' '<python>' [flags...] \"$0\" \"$@\"` line-2 wrapper."""
+    """Parse pip/uv's `'''exec' '<python>' [flags...] \"$0\" [\"$@\"]` line-2 wrapper."""
     import shlex
 
     raw_line2 = second_line[:-1] if second_line.endswith(b"\n") else second_line
@@ -3245,11 +3254,20 @@ def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] |
         return None
     if not exec_tokens or not _looks_like_python(exec_tokens[0]):
         return None
+    # ⛔ Require the script-forwarding `"$0"` suffix (with optional `"$@"`):
+    # `'''exec' "PY"` without `"$0"` starts bare Python and exits on EOF without
+    # ever running the bridge (#17674 R5).
     raw_flags: list[str] = []
-    for tok in exec_tokens[1:]:
-        if tok in ("$0", "$@"):
+    suffix_idx: int | None = None
+    for idx, tok in enumerate(exec_tokens[1:], start=1):
+        if tok == "$0":
+            suffix_idx = idx
             break
         raw_flags.append(tok)
+    if suffix_idx is None:
+        return None
+    if exec_tokens[suffix_idx:] not in (["$0"], ["$0", "$@"]):
+        return None
     flags = _extract_python_flags(raw_flags)
     if flags is None:
         return None
@@ -3402,11 +3420,13 @@ def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
 
     On Windows a console script is a PE (`MZ`) stub, immediately followed by
     its `#!<python>` line, immediately followed by a valid ZIP archive
-    containing `__main__.py`. Anchoring to the real ZIP payload and
-    `__main__.py` ensures truncated stubs or incidental `#!` bytes abstain
-    instead of passing live checks (#17674 R2/R4).
+    containing a readable `__main__.py`. Anchoring to the real ZIP payload and
+    verifying `__main__.py` can be opened and read ensures truncated stubs,
+    damaged local file headers, or incidental `#!` bytes abstain instead of
+    passing live checks (#17674 R2/R4/R5).
     """
     import zipfile
+    import zlib
 
     if resolved.suffix.lower() != ".exe":
         return None
@@ -3416,7 +3436,12 @@ def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
                 return None
         with zipfile.ZipFile(resolved, "r") as zf:
             infos = zf.infolist()
-            if not infos or not any(i.filename == "__main__.py" for i in infos):
+            main_info = next((i for i in infos if i.filename == "__main__.py"), None)
+            if main_info is None or main_info.file_size > _MAX_EXE_MAIN_BYTES:
+                return None
+            with zf.open(main_info, "r") as member:
+                payload = member.read(_MAX_EXE_MAIN_BYTES + 1)
+            if len(payload) > _MAX_EXE_MAIN_BYTES or len(payload) != main_info.file_size:
                 return None
             zip_start = min(i.header_offset for i in infos)
         if zip_start <= 2:
@@ -3425,7 +3450,8 @@ def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
         with resolved.open("rb") as fh:
             fh.seek(window_start)
             prefix = fh.read(zip_start - window_start)
-    except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile):
+    except (OSError, EOFError, RuntimeError, zlib.error,
+            zipfile.BadZipFile, zipfile.LargeZipFile):
         return None
     if not prefix.endswith(b"\n"):
         return None
@@ -4555,9 +4581,7 @@ def _classify(harness: str, *, project_dir: Path | None = None
         child_env = _effective_child_env(entry)
         declared_cwd, probe_cwd = _effective_probe_cwd(entry, project_dir)
         if cmd and _has_path_sep(cmd):
-            cmd_path = Path(cmd)
-            if not cmd_path.is_absolute() and probe_cwd is not None:
-                cmd_path = probe_cwd / cmd_path
+            cmd_path = _anchor_executable(Path(cmd), probe_cwd)
             fix_msg = (
                 f"install `tortoise-graph` on Python >= "
                 f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
