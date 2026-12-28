@@ -15524,9 +15524,8 @@ class _RetiredToolTransform(Transform):
     """Serve retired names on `get_tool` (with a warning) without advertising them.
 
     `list_tools` strips them so the advertised surface shrinks; `get_tool` falls
-    back to the shim when no live tool owns the name. Registered unconditionally,
-    even with zero retired names, so the gate reads the transform set from the
-    source and a name can never be retired without the gate noticing.
+    back to the shim when no live tool owns the name. The v2 clean break registers
+    no shims; this class remains as the retired-name shape for the surface gate.
     """
 
     def __init__(self, shims: dict[str, Any]) -> None:

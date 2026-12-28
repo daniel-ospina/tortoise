@@ -603,7 +603,7 @@ scheme.**
 
 ### 7.1 The measurement (live, 2026-12-04)
 
-`tortoise_read_tool(name="graph_overview", ...)(section='graphs')` on the hosted MCP (server 3.4.6)
+`tortoise_read_tool(name="graph_overview", arguments={"section": "graphs"})` on the hosted MCP (server 3.4.6)
 returned **five** names for the org `3326a01ea34ae595d84de5d8f9` — and **no bare
 `g_…` name among them**:
 

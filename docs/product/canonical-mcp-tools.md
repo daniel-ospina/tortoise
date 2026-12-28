@@ -42,7 +42,7 @@ read-only `rank_options`, `#16596` visibility redaction, and `#329` CLI-only
 `index`/`mine` are preserved.
 status: approved · principal: daniel-ospina · issue #17543 · decisions AD-6, AD-6b, AD-6e, AD-6g, AD-6h · date: 2026-12-27.
 
-# Canonical MCP tool list — 23 proposed tools (the beta target is 29 since the 2026-12-08 merge of the 2026-12-04 #15147 amendment and the 2026-12-07 #15195 amendment; it was 27 at the 2026-10-17 #3540 amendment, and 26 before that)
+# Canonical MCP tool list — 8 core tools (historical: 23 proposed tools; the pre-v2 beta target was 29 after the 2026-12-08 merge of the 2026-12-04 #15147 amendment and the 2026-12-07 #15195 amendment, 27 at the 2026-10-17 #3540 amendment, 26 before that)
 
 **Owner-approved 2026-09-18.** This is the target MCP surface. Everything not on this
 list is retired, folded into a member below, or archived. The surface is frozen in both

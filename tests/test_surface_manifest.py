@@ -200,8 +200,8 @@ def test_an_exemption_cannot_outlive_the_fact_it_records(tmp_path):
     became exactly that in #11609 lane P1: `tortoise_create_point` carried the
     `sdk_method: create_point` binding, so when the door retired nothing bound the
     method any more and `exemption: True` stopped being a lie. The guard was right
-    to stay silent — the TEST was reading a fact that had expired. `create_entity`
-    is bound by the live `tortoise_create_entity`, so the property still holds.
+    to stay silent — the TEST was reading a fact that had expired. `search_knowledge`
+    is bound by the live v2 `tortoise_search`, so the property still holds.
     """
     doc = _manifest()
     target = next(r for r in doc["rows"] if r.get("method") == "search_knowledge")
@@ -697,7 +697,7 @@ def test_the_owner_facing_docs_present_tense_counts_are_the_derived_ones():
         "the __all__ row's 'today' count": (
             r"(\d+) today — `tools/surface-guard\.py` is the live count"
         ),
-        "the beta-sdk-surface row's 'over N'": r"42 methods\*\* over (\d+)",
+        "the beta-sdk-surface row's approved surface": r"37 entries \((\d+) methods \+ the Tortoise entry point\)",
         "the canonical-sdk-methods row's inventory": r"inventory of all (\d+)",
     }
     for phrasing, pattern in sdk_phrasings.items():
@@ -1124,7 +1124,7 @@ def test_the_retired_block_matches_the_declaration():
     assert not (live & set(declared))
 
 
-def test_the_guard_reds_when_a_retired_name_stops_resolving(monkeypatch, capsys):
+def test_v2_clean_break_has_no_retired_shim_transform(monkeypatch, capsys):
     """#3883's core contract: a retired name that no longer resolves is a SILENT
     removal — the exact failure the mechanism exists to prevent."""
     from tortoise import mcp_server

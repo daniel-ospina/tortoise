@@ -2269,20 +2269,8 @@ def get_write_tool_names() -> frozenset[str]:
     and the read-velocity meter both consume, so a rename or a merge cannot leave
     the permission behind (#4170).
 
-    Covers the SERVED set (#3883): a retired name still answers through the
-    warning shim, so a write served under a retired name must not be recorded as
-    a read. FOUR retired shims ARE writers (`tortoise_ingest_corpus`,
-    `tortoise_index_sessions`, and the two #3540 onboarding retirements
-    `tortoise_onboarding_github_index` / `tortoise_onboarding_session_recording`),
-    so the served census exceeds the live census — the derivation over
-    the served set is what keeps them counted, and it stops the census from
-    silently shrinking when a live writer is retired.
-
-    Both censuses moved 48/44 -> 45/41 in #4282 Phase 3.2, which deleted the
-    three SERVED writers `tortoise_onboarding_github_connect` (admin),
-    `tortoise_onboarding_seed` and `tortoise_onboarding_demo_create` (write).
-    The four-shim / live gap is unchanged by that: the two #3540 retirements
-    are still members of the four shims, so 45 - 41 = 4 still holds."""
+    Covers the LIVE v2 core registry plus the deferred write/destructive/admin
+    tools; the pre-v2 #3883 warning shims are retired (0 retired-forward names)."""
     names = {t.name for t in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY) if t.writes}
     try:
         from tortoise.mcp_v2 import deferred_risk_map
@@ -2876,13 +2864,9 @@ GROUP_BY_NAME: dict[str, str] = {
 }
 
 
-# ── Retired names (#3883 / #3863) ─────────────────────────────────────────
-# A name in this mapping is RETIRED: it is not in TOOL_REGISTRY, so it is not
-# registered as an MCP tool and never appears in `tools/list`. It is NOT gone —
-# `_RetiredToolTransform` in mcp_server.py resolves it on `get_tool` and serves
-# a shim that answers exactly as the live tool did AND warns the caller, naming
-# the replacement. That is the #3836 (b) decision: a retired name keeps working
-# and tells us who still calls it.
+# ── Removed pre-v2 names (#17543 clean break) ─────────────────────────────
+# Removed names are not in TOOL_REGISTRY and return an actionable TOOL REMOVED
+# error via `_MCPV2Transform`; the #3883 warning shims are retired (0 rows).
 #
 # The handler FUNCTION (mcp_server.py) and the SDK METHOD (sdk.py) both stay: the
 # consolidating tool calls the function internally, so retiring the NAME loses no

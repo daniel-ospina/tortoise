@@ -375,3 +375,22 @@ def test_conclude_decision_fails_closed_when_prior_menu_unreadable(monkeypatch):
     out = mcp_v2.conclude_decision("d1", "o1")
     assert isinstance(out, dict) and "menu read unavailable" in str(out)
     assert calls == []
+
+
+def test_registry_and_live_surface_match_and_all_targets_resolve():
+    """Replacement for the retired pre-v2 surface-resolution guard."""
+    import asyncio
+
+    from tortoise import mcp_server as m
+    from tortoise import mcp_v2
+    from tortoise.tool_registry import TOOL_REGISTRY
+
+    tools = asyncio.run(m.mcp.list_tools())
+    assert {t.name for t in tools} == {t.name for t in TOOL_REGISTRY}
+    assert {t.name for t in TOOL_REGISTRY} == set(mcp_v2.CORE_TOOLS)
+    for name in mcp_v2.CORE_TOOLS:
+        handler = mcp_v2.CORE_HANDLERS[name]
+        assert callable(handler), name
+    for name, spec in mcp_v2.DEFERRED_TOOLS.items():
+        assert spec.handler is None or callable(spec.handler), name
+        assert spec.toolset in mcp_v2.TOOLSETS, name
