@@ -1359,7 +1359,9 @@ class TestADenialInAnotherClause15665:
         out = dispatch_connections(
             batch(self.OLD, self.REPLACEMENT, entity="support"),
             escalate=stub_label("replacement", calls=calls))
-        assert calls, "a denial in another clause decided the pair before the model"
+        nli_calls = [c for c in calls if str(c["item_id"]).startswith("nli:")]
+        assert nli_calls, "a denial in another clause decided the pair before the model"
+        assert "There is no other tier." in nli_calls[0]["text"], nli_calls[0]
         assert out["nand"][0]["verdict"] == NLI_SUPERSEDE, out["nand"][0]
         assert out["supersede_pairs"], "the replacement was not recorded"
         assert [o for o in out["operators"] if o["op_type"] == "NAND"] == []
