@@ -442,8 +442,8 @@ _THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 #: followed by a sentence period (``Option A.``) is NOT an initialism and
 #: stays a token.
 _INITIALISM_PATTERN = (
-    r"\b(?:[A-Za-z]\.){2,}(?:['\u2019\u2018\u02bc]s)?(?![A-Za-z0-9])"
-    r"|\b(?:[A-Za-z]\.)+[A-Za-z](?:['\u2019\u2018\u02bc]s)?\b"
+    r"\b(?:[A-Za-z]\.){2,}(?:['\u2019\u2018\u02bc][sS])?(?![A-Za-z0-9])"
+    r"|\b(?:[A-Za-z]\.)+[A-Za-z](?:['\u2019\u2018\u02bc][sS])?\b"
 )
 _DOTTED_INITIALISM_RE = re.compile(_INITIALISM_PATTERN)
 
@@ -779,7 +779,10 @@ _CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]*")
 
 def _cased_tokens(text: object) -> list[str]:
     """Punctuation-dropping, function-word-keeping, CASE-KEEPING tokens."""
-    return _CASED_TOKEN_RE.findall(_normalise_token_text(str(text or "")))
+    s = _normalise_token_text(str(text or ""))
+    if not s.isascii() and _APOSTROPHE_RE.search(s):
+        s = s.translate(_APOSTROPHES)
+    return _CASED_TOKEN_RE.findall(s)
 
 
 def _sentence_tokens(text: object) -> list[list[str]]:
@@ -2837,7 +2840,7 @@ _SENT_PROTECT_RE = re.compile(
 _SENT_SPLIT_RE = re.compile(r"([.!?;]+|\n+)")
 #: An uppercase sentence opener after an initialism's trailing period.
 _INITIALISM_OPENER_RE = re.compile(
-    r"[ \t]*[\"'\u201d\u2019)\]]*[ \t]*[\(\[]?[A-Z]")
+    r"[ \t]*[\"'\u201c\u201d\u2018\u2019)\]]*[ \t]*[\(\[]?[A-Z]")
 
 
 def _replace_protected_dot(match: re.Match[str]) -> str:

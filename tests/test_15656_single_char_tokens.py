@@ -82,6 +82,9 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
         "the", "policy", "contains", "quickstart"]
     assert _tokenise("The U.S's policy contains Quickstart.") == [
         "the", "policy", "contains", "quickstart"]
+    assert _tokenise("The U.S.'S policy contains Quickstart.") == [
+        "the", "policy", "contains", "quickstart"]
+    assert _cased_tokens("Harbor\u2019s features") == ["Harbor's", "features"]
     assert _tokenise("The U.S.\u2018s policy contains Quickstart.") == [
         "the", "policy", "contains", "quickstart"]
     assert _tokenise("The U.S.\u02bcs policy contains Quickstart.") == [
@@ -119,6 +122,11 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
     ) == [
         ["We", "benchmarked", "Acme", "Inc"],
         ["Platform", "teams", "shipped", "hot-region", "compaction"]]
+    for quote in ("\u201c", "\u2018"):
+        assert _sentence_tokens(
+            f"We benchmarked Acme, Inc. {quote}Platform teams shipped it.{quote}"
+        ) == [["We", "benchmarked", "Acme", "Inc"],
+              ["Platform", "teams", "shipped", "it"]]
 
 
 def test_preposition_before_a_multi_token_container_is_not_a_subject() -> None:
