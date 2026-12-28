@@ -2505,7 +2505,7 @@ class MemoryStorage:
 # window, so the prune (which deletes day-bucket losers from ~25h old) must
 # tolerate locked objects — skip + log + retry on a later run — never abort
 # the pool (#2319; the #2304 purge path was already best-effort per object).
-_LOCK_PREFIX = "backups/"  # the ONLY prefix ever locked — never ops/*
+_LOCK_PREFIX = "backups/"  # verified prefix; record-backups/ is locked too (#9746), ops/* and quarantine/* never
 _LOCK_CF_API = "https://api.cloudflare.com/client/v4"
 _LOCK_READ_TIMEOUT_S = 6.0
 

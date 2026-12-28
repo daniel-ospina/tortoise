@@ -45,10 +45,27 @@ leak through the queue. Zero new MCP tools, zero public SDK surface changes.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from .canonical_normalize import (
+    NormalizedMoney,
+    as_official_period_key,
+    compare_money,
+    extract_money_mentions,
+    normalize_currency,
+    normalize_period_hint,
+    parse_money,
+    parse_utc,
+    period_hints_compatible,
+)
+from .canonical_schema import (
+    decode_json_prop,
+    unresolved_authority_properties,
+)
 from .env_truthy import TRUTHY
 from .ep_visibility import (
     INTERNAL_DRIFT_VISIBILITY_PROPS as DRIFT_STATE_PROPS,
@@ -191,20 +208,8 @@ def _now_iso() -> str:
 
 
 def _parse_ts(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-    if not isinstance(value, str):
-        return None
-    raw = value.strip()
-    if not raw:
-        return None
-    if raw.endswith("Z"):
-        raw = raw[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    """Parse a timestamp into aware UTC (offset spellings normalize to one instant)."""
+    return parse_utc(value)
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -359,44 +364,1135 @@ def _is_truthy(value: Any) -> bool:
     return False
 
 
+# ── Cost-bounded semantic triage seam (AD-2) ─────────────────────────────────
+# Provider-agnostic, injectable semantic classifier (no model call by default;
+# OSS core stays deterministic). Triage is bounded per entity evaluation and
+# cached per (signal, official-state) pair so no unbounded LLM call is made per
+# signal pair. Deterministic structured/prose checks always run first.
+_SEMANTIC_TRIAGE: dict[str, Any] = {"fn": None, "max_calls": 2, "cache": {}}
+_SEMANTIC_TRIAGE_DEFAULT_MAX = 2
+_SEMANTIC_TRIAGE_CACHE_MAX = 256
+
+
+def register_semantic_triage(fn: Any, *, max_calls: int = _SEMANTIC_TRIAGE_DEFAULT_MAX) -> None:
+    """Register the bounded semantic prose-vs-official-state triage seam.
+
+    ``fn(payload)`` receives ``{signal_text, official_state, binding, entity_id}``
+    and returns a mapping with ``verdict`` (``contradicts`` | ``confirms`` |
+    ``neutral``), optional ``reason`` and ``evidence``. Raising is contained.
+    """
+    if fn is not None and not callable(fn):
+        raise TypeError("semantic triage seam must be callable")
+    _SEMANTIC_TRIAGE["fn"] = fn
+    _SEMANTIC_TRIAGE["max_calls"] = max(0, int(max_calls))
+    _SEMANTIC_TRIAGE["cache"] = {}
+
+
+def unregister_semantic_triage() -> None:
+    _SEMANTIC_TRIAGE["fn"] = None
+    _SEMANTIC_TRIAGE["max_calls"] = _SEMANTIC_TRIAGE_DEFAULT_MAX
+    _SEMANTIC_TRIAGE["cache"] = {}
+
+
+def reset_semantic_triage() -> None:
+    unregister_semantic_triage()
+
+
+def _new_triage_budget() -> dict[str, Any]:
+    return {
+        "limit": int(_SEMANTIC_TRIAGE.get("max_calls") or 0),
+        "used": 0,
+        "cache": {},
+    }
+
+
+_PROSE_TEXT_KEYS = (
+    "name", "content", "title", "statement", "description", "text",
+    "body", "summary", "notes", "quote", "message",
+)
+
+
+_STAGE_ALIASES: dict[str, str] = {
+    "closed won": "won",
+    "closed_won": "won",
+    "closed-won": "won",
+    "won": "won",
+    "closed lost": "lost",
+    "closed_lost": "lost",
+    "closed-lost": "lost",
+    "lost": "lost",
+    "churn": "churned",
+    "churned": "churned",
+    "paused": "paused",
+    "on hold": "paused",
+    "signed": "won",
+    "contract signed": "won",
+    "signed contract": "won",
+}
+
+_NEGATIVE_OFFICIAL_STAGES = {
+    "closed", "lost", "churned", "paused", "cancelled", "canceled",
+    "terminated", "inactive", "dead",
+}
+
+
+_OFFICIAL_MONEY_KEYS = (
+    "amount", "arr", "mrr", "annualRecurringRevenue", "annual_recurring_revenue",
+    "monthlyRecurringRevenue", "monthly_recurring_revenue", "dealValue",
+    "deal_value", "contractValue", "contract_value", "acv", "tcv", "value",
+    "revenue",
+)
+
+_OFFICIAL_DATE_KEYS = (
+    "renewalDate", "renewal_date", "contractEnd", "contract_end",
+    "expiresAt", "expires_at", "closeDate", "close_date", "endDate",
+    "end_date", "renewal",
+)
+
+_CHURN_EVENT_RE = re.compile(
+    r"\b(?:"
+    r"(?:customer|client|account|deal|they)\s+"
+    r"(?:(?:has|have|is|was|already)\s+)?churn(?:ed|ing)"
+    r"|no longer a customer"
+    r"|(?:customer|client|account|deal|they)\s+"
+    r"(?:won'?t|will not|is not|isn't|has not|hasn't|not)\s+"
+    r"(?:be\s+)?renew(?:ing)?"
+    r"|deal\s+(?:fell through|died|is dead|lost)"
+    r"|walked away from the deal"
+    r")\b",
+    re.IGNORECASE,
+)
+_PAUSE_OBJECT_PHRASES = (
+    r"deal|contract|renewal|account|subscription|agreement|opportunity|"
+    r"proposal|order|purchase"
+)
+_PAUSE_VERBS = (
+    r"paused?|pausing|cancell?ed|cancel(?:l)?ing|terminated|terminating|"
+    r"shelved|deferred|postponed"
+)
+_AFTER_PAUSE_OBJECT = (
+    r"(?![\w-])(?=\s*(?:$|[.,;:!?]|\b(?:until|to|for|by|on|in|after|"
+    r"because|due|since|as|and|but|now|again)\b))"
+)
+_PAUSE_RE = re.compile(
+    rf"(?:"
+    rf"\b(?:{_PAUSE_VERBS})\s+(?:the\s+|our\s+|their\s+|this\s+|a\s+|its\s+)?"
+    rf"(?:{_PAUSE_OBJECT_PHRASES}){_AFTER_PAUSE_OBJECT}"
+    rf"|\b(?:{_PAUSE_OBJECT_PHRASES})\s+"
+    rf"(?:is|was|are|were|now|got|has been|have been|been)\s+"
+    rf"(?:{_PAUSE_VERBS})\b"
+    rf"|\b(?:{_PAUSE_OBJECT_PHRASES})\s+(?:is\s+|was\s+)?(?:now\s+)?on hold\b"
+    rf"|\bput\s+(?:the\s+|it\s+|this\s+|our\s+|their\s+)?"
+    rf"(?:{_PAUSE_OBJECT_PHRASES})\s+on hold\b"
+    rf")",
+    re.IGNORECASE,
+)
+#: Official-state stage values that identify a customer/deal relationship.
+#: Churn/pause/timeline prose is only a contradiction against such a binding —
+#: generic statuses (e.g. a GitHub issue's ``open``) do not make ordinary
+#: engineering prose a churn event.
+_DEAL_LIKE_STAGES = {
+    "discovery", "qualified", "proposal", "negotiation", "contract",
+    "signed", "onboarding", "customer", "trial", "demo", "committed",
+    "won", "lost", "active",
+} | _NEGATIVE_OFFICIAL_STAGES
+_LOST_STAGE_RE = re.compile(
+    r"\b(closed[\s_-]*lost|lost the deal|deal lost|deal is lost)\b",
+    re.IGNORECASE,
+)
+_WON_STAGE_RE = re.compile(
+    r"\b(closed[\s_-]*won|won the deal|signed the contract|contract signed)\b",
+    re.IGNORECASE,
+)
+_STATUS_CLAIM_SUBJECT_RE = (
+    r"(?:the|this|that|an?|our|its)\s+"
+    r"(?:issue|ticket|bug|task|item|work item|deal|contract|account|status|case)"
+)
+_STATUS_TRAILER_RE = (
+    r"(?=\s*(?:$|[.,;:!?]|\b(?:upstream|as\s+duplicate|by|after|before|"
+    r"today|now|already|and|but|so|yesterday|tomorrow|earlier|recently|"
+    r"last|next|this|week|month|year|day|on|in|at|because|since|due|"
+    r"when|if|again|once|permanently|automatically)\b))"
+)
+_CLOSED_PROSE_RE = re.compile(
+    rf"(?:"
+    rf"\b{_STATUS_CLAIM_SUBJECT_RE}\b[^.\n]{{0,30}}"
+    rf"\b(?:was|is|now|got|been|has been|marked|reported|confirmed)\s+"
+    rf"(?:as\s+)?closed(?![\w-]){_STATUS_TRAILER_RE}"
+    rf"|\bclosed upstream\b"
+    rf"|\bmarked (?:as )?closed(?![\w-])"
+    rf")",
+    re.IGNORECASE,
+)
+_REOPENED_PROSE_RE = re.compile(
+    rf"(?:"
+    rf"\b{_STATUS_CLAIM_SUBJECT_RE}\b[^.\n]{{0,30}}"
+    rf"\b(?:was|is|now|got|been|has been|marked|reported|confirmed)\s+"
+    rf"(?:as\s+)?reopened(?![\w-])"
+    rf"|\b(?:was|is|now|got|been|has been)\s+reopened(?![\w-])"
+    rf")",
+    re.IGNORECASE,
+)
+_STAGE_CUE_RE = re.compile(
+    r"\b(?:(?:deal\s+)?stage\s+(?:is\s+now|is|now|was|moved\s+to|"
+    r"changed\s+to|set\s+to|advanced\s+to|pushed\s+to)|"
+    r"(?:deal|opportunity|contract|account|pipeline)\s+"
+    r"(?:moved\s+to|changed\s+to|set\s+to|advanced\s+to|pushed\s+to|"
+    r"now\s+in|now\s+at))"
+    r"\b[\s:\-]*",
+    re.IGNORECASE,
+)
+_STAGE_REMAINDER_RE = re.compile(r"([A-Za-z][A-Za-z _-]{0,60})")
+_KNOWN_STAGE_PHRASES = (
+    "closed won", "closed lost", "contract sent", "on hold",
+    "in negotiation", "legal review", "contract review", "verbal commit",
+)
+
+
+def _match_stage_mention(remainder: str, stage_values: list[str]) -> str | None:
+    """Match a bounded known/official stage phrase at the start of remainder."""
+    raw = remainder.strip().lower()
+    raw = re.sub(r"^(?:the|a|an)\s+", "", raw)
+    norm = " ".join(raw.replace("_", " ").replace("-", " ").split())
+    pairs: set[tuple[str, str]] = set()
+    for phrase in _KNOWN_STAGE_PHRASES:
+        pairs.add((phrase, _norm_stage(phrase)))
+    for word in _KNOWN_STAGE_WORDS:
+        pairs.add((word, _norm_stage(word)))
+    for official in stage_values:
+        pairs.add((official, official))
+        if official == "won":
+            pairs.add(("closed won", "won"))
+        if official == "lost":
+            pairs.add(("closed lost", "lost"))
+    for phrase_norm, stage_value in sorted(
+        pairs, key=lambda pair: len(pair[0]), reverse=True
+    ):
+        if phrase_norm and (
+            norm == phrase_norm
+            or re.match(rf"{re.escape(phrase_norm)}(?:\s|$)", norm)
+        ):
+            return stage_value
+    return None
+
+_RENEWAL_CUE_RE = re.compile(
+    r"\b(?:renewal(?:\s+date)?|renews?|contract\s+(?:end|expires?|expiration)|"
+    r"expires?|expected\s+close(?:\s+date)?|close\s+date|"
+    r"closes\s+(?:on|in|by)|closing\s+(?:on|in|by|date)|close\s+(?:on|by|in))\b",
+    re.IGNORECASE,
+)
+#: Words that may sit between a date cue and its date without turning the
+#: sentence into an unrelated mention (no content nouns like "call"/"pricing").
+_DATE_CLAIM_GAP_RE = re.compile(
+    r"^[\s:=\-–—,]*"
+    r"(?:(?:the|a|an|our|their|its|this|that|it|they|we|i|you|date|day|is|was|are|were|be|"
+    r"been|being|has|have|had|will|would|now|currently|still|already|"
+    r"due|expected|set|scheduled|planned|tentative|moved|changed|pushed|"
+    r"slides?|slips?|shifted|postponed|deferred|rescheduled|renewed|"
+    r"expires?|ends?|closes?|closing|falls?|coming|lands?|happens?|"
+    r"occurs?|to|on|by|in|at|from|into|until|for|of|around|then|"
+    r"and|again)\b[\s,]*)*$",
+    re.IGNORECASE,
+)
+_DATE_LIKE_STAGE_RE = re.compile(
+    r"^(?:q[1-4](?:\s+20\d{2})?|fy\s*20\d{2}|20\d{2}|\d{4}-\d{2}(?:-\d{2})?|"
+    r"(?:jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|"
+    r"aug|august|sep|sept|september|oct|october|nov|november|dec|december)"
+    r"(?:\s+20\d{2})?)$",
+    re.IGNORECASE,
+)
+_KNOWN_STAGE_WORDS = (
+    "discovery", "qualified", "proposal", "negotiation", "contract",
+    "closed", "won", "lost", "signed", "onboarding", "customer",
+    "churned", "paused", "active", "open", "review", "demo", "trial",
+    "committed", "pending", "assigned", "resolved", "verified", "doing",
+)
+
+
+def _norm_stage(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip().lower().replace("-", " ").replace("_", " ")
+    raw = " ".join(raw.split())
+    return _STAGE_ALIASES.get(raw, raw)
+
+
+_STAGE_QUALIFIER_PREFIXES = (
+    "in ", "under ", "at ", "on ", "pending ", "awaiting ",
+    "waiting on ", "waiting for ", "for ",
+)
+
+
+def _stage_equivalent(mentioned: str, official: str) -> bool:
+    """Whether two normalized stage phrases denote the same stage.
+
+    Handles leading qualifiers ("In Negotiation" vs "Negotiation", "Under
+    Review" vs "Review") and signed-as-won synonyms without false alerts.
+    """
+    if not mentioned or not official:
+        return False
+
+    def _strip_qualifiers(value: str) -> str:
+        out = value.strip()
+        changed = True
+        while changed:
+            changed = False
+            for prefix in _STAGE_QUALIFIER_PREFIXES:
+                if out.startswith(prefix):
+                    out = out[len(prefix):].strip()
+                    changed = True
+        return out
+
+    m, o = _strip_qualifiers(mentioned), _strip_qualifiers(official)
+    if m == o or m.startswith(o) or o.startswith(m):
+        return True
+    if re.search(rf"\b{re.escape(m)}\b", o) or re.search(rf"\b{re.escape(o)}\b", m):
+        return True
+    return (
+        (m == "won" and ("signed" in o.split() or o.startswith("signed")))
+        or (o == "won" and ("signed" in m.split() or m.startswith("signed")))
+    )
+
+
+def _official_stage_values(official_state: Any) -> list[str]:
+    vals: list[str] = []
+    if isinstance(official_state, Mapping):
+        for key in (
+            "stage", "dealStage", "deal_stage", "pipelineStage",
+            "pipeline_stage", "status", "state",
+        ):
+            val = official_state.get(key)
+            if isinstance(val, str) and val.strip():
+                norm = _norm_stage(val)
+                if norm and norm not in vals:
+                    vals.append(norm)
+    elif isinstance(official_state, str) and official_state.strip():
+        norm = _norm_stage(official_state)
+        if norm:
+            vals.append(norm)
+    return vals
+
+
+_GENERIC_OFFICIAL_STATUSES = frozenset({
+    "open", "closed", "active", "inactive", "pending", "in progress",
+    "resolved", "done", "complete", "completed",
+})
+
+
+def _official_stage_values_for_cue(official_state: Any) -> list[str]:
+    """Stage values for prose stage-cue comparison (never a generic status)."""
+    vals: list[str] = []
+    if isinstance(official_state, Mapping):
+        for key in (
+            "stage", "dealStage", "deal_stage", "pipelineStage",
+            "pipeline_stage",
+        ):
+            val = official_state.get(key)
+            if isinstance(val, str) and val.strip():
+                norm = _norm_stage(val)
+                if norm and norm not in vals:
+                    vals.append(norm)
+        if not vals:
+            for key in ("status", "state"):
+                val = official_state.get(key)
+                if isinstance(val, str) and val.strip():
+                    norm = _norm_stage(val)
+                    if (
+                        norm
+                        and norm not in _GENERIC_OFFICIAL_STATUSES
+                        and norm not in vals
+                    ):
+                        vals.append(norm)
+    elif isinstance(official_state, str) and official_state.strip():
+        norm = _norm_stage(official_state)
+        if norm and norm not in _GENERIC_OFFICIAL_STATUSES:
+            vals.append(norm)
+    return vals
+
+
+def _official_primary_status(official_state: Any) -> str | None:
+    if isinstance(official_state, Mapping):
+        raw_status = official_state.get("status") or official_state.get("state")
+        if isinstance(raw_status, str) and raw_status.strip():
+            return raw_status.strip().lower()
+    elif isinstance(official_state, str) and official_state.strip():
+        return official_state.strip().lower()
+    return None
+
+
+def _negated_status_word(text: str, match: Any, word: str) -> bool:
+    """True when the matched status word is negated in its own clause."""
+    idx = match.group(0).lower().rfind(word.lower())
+    if idx < 0:
+        return False
+    verb_pos = match.start() + idx
+    prefix = text[max(0, verb_pos - 80):verb_pos]
+    prefix = _PARENTHETICAL_RE.sub(" ", prefix)
+    prefix = _NOT_YET_RE.sub("not yet", prefix)
+    clause = _CLAUSE_BREAK_RE.split(prefix)[-1]
+    return bool(
+        _NEGATION_RE.search(clause) or _NO_EVIDENCE_RE.search(clause)
+    )
+
+
+def _is_renewal_date_postponement(text: str, match: Any) -> bool:
+    """postponed/deferred in a renewal-date clause is a date shift, not churn.
+
+    Uses the shared clause-break separators (comma, semicolon, period, and
+    conjunctions) so a comma/`and` clause carrying a real deal postponement is
+    not masked by a separate renewal-date clause in the same sentence.
+    """
+    if not re.search(r"\b(?:deferred|postponed)\b", match.group(0), re.IGNORECASE):
+        return False
+    before = list(_CLAUSE_BREAK_RE.finditer(text, 0, match.start()))
+    start = before[-1].end() if before else 0
+    after = _CLAUSE_BREAK_RE.search(text, match.end())
+    end = after.start() if after else len(text)
+    clause = text[start:end]
+    cue_in_clause = _RENEWAL_CUE_RE.search(clause) is not None
+    for cue in _RENEWAL_CUE_RE.finditer(clause):
+        window = clause[cue.end(): cue.end() + 70]
+        if normalize_period_hint(window) or re.search(r"\b[Qq][1-4]\b", window):
+            return True
+    if not cue_in_clause:
+        return False
+    # A renewal postponement's new date often continues after and/comma:
+    # "Renewal was postponed and moved to Q1 2027" / "..., and the new date is
+    # Q1 2027". Only a date-continuation phrase counts; an unrelated clause
+    # ("the deal was postponed to Q4 2026") has no renewal cue in its clause.
+    tail = text[after.end(): after.end() + 80] if after else ""
+    if not re.match(
+        r"\s*(?:and\s+|then\s+|so\s+)?(?:moved\s+to|is\s+now|now\b|"
+        r"the\s+new\s+date\s+is|new\s+date\s+is|the\s+date\s+is|date\s+is|"
+        r"to\b)",
+        tail,
+        re.IGNORECASE,
+    ):
+        return False
+    return bool(
+        normalize_period_hint(tail) or re.search(r"\b[Qq][1-4]\b", tail)
+    )
+
+
+_NEGATION_RE = re.compile(
+    r"\b(?:not|never|nor|no\s+longer|isn't|isnt|aren't|arent|wasn't|wasnt|"
+    r"weren't|werent|hasn't|hasnt|haven't|havent|hadn't|hadnt|won't|wont|"
+    r"cannot|can't|cant)\b|n't\b",
+    re.IGNORECASE,
+)
+_CLAUSE_BREAK_RE = re.compile(
+    r"[.,;\n]|\b(?:but|however|and|then|so)\b|(?<!not\s)\byet\b",
+    re.IGNORECASE,
+)
+_PARENTHETICAL_RE = re.compile(
+    r",\s*(?:to\s+date|in\s+fact|so\s+far|actually|really|at\s+all|"
+    r"however|though|still|as\s+of\s+now|by\s+then)\s*,",
+    re.IGNORECASE,
+)
+# "hasn't yet"/"wasn't yet" must read as "not yet" so the yet clause
+# boundary's (?<!not\s) lookbehind does not split the negation from the verb.
+_NOT_YET_RE = re.compile(
+    r"\b(?:\w+n't|not|never)\s+yet\b", re.IGNORECASE,
+)
+_NO_EVIDENCE_RE = re.compile(
+    r"\bno\s+(?:indications?|signs?|evidence|reasons?|signals?|hints?|"
+    r"suggestions?|proofs?|mentions?|words?)\b",
+    re.IGNORECASE,
+)
+_MONTH_DAY_DATE_RE = (
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+    r"\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d{2}"
+)
+_DATE_CANDIDATE_RE = re.compile(
+    r"\b20\d{2}-\d{2}-\d{2}(?!\d)"
+    r"|\b20\d{2}-\d{2}(?!\d)"
+    r"|\b20\d{2}\s*[-/ ]?\s*[Qq][1-4]\b"
+    r"|\b[Qq][1-4]\s*(?:of\s+)?(?:FY\s*)?20\d{2}\b"
+    rf"|\b{_MONTH_DAY_DATE_RE}\b"
+    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+    r"\s+20\d{2}\b",
+    re.IGNORECASE,
+)
+_DATE_START_RE = re.compile(
+    r"(?:20\d{2}-\d{2}(?:-\d{2})?|20\d{2}\s*[-/ ]?\s*[Qq][1-4]|"
+    r"[Qq][1-4]\s*(?:of\s+)?(?:FY\s*)?20\d{2}|"
+    rf"{_MONTH_DAY_DATE_RE}|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+20\d{2})",
+    re.IGNORECASE,
+)
+_DATE_CLAIM_CONT_RE = re.compile(
+    r"(?:(?:it|they|that|this|the\s+date)\s+)?"
+    r"(?:is|was|are|were|be|will\s+be|now\s+is)\b",
+    re.IGNORECASE,
+)
+_DATE_NEGATION_GAP_RE = re.compile(
+    r"^\s*(?:(?:moved?|moves|due|set|scheduled|pushed|shifted|changed|"
+    r"until|before|to|on|in|for|at|by|is|be|been|was|were|now|yet|still)\s*){0,5}$",
+    re.IGNORECASE,
+)
+
+
+def _match_is_negated(text: str, start: int, *, window: int = 80) -> bool:
+    """True when a negation precedes a match inside the same clause."""
+    prefix = text[max(0, start - window): start]
+    prefix = _PARENTHETICAL_RE.sub(" ", prefix)
+    prefix = _NOT_YET_RE.sub("not yet", prefix)
+    prefix = _CLAUSE_BREAK_RE.split(prefix)[-1]
+    return bool(_NEGATION_RE.search(prefix) or _NO_EVIDENCE_RE.search(prefix))
+
+
+def _first_unnegated_match(
+    pattern: re.Pattern[str], text: str,
+) -> re.Match[str] | None:
+    for match in pattern.finditer(text):
+        if not _match_is_negated(text, match.start()):
+            return match
+    return None
+
+
+def _starts_date_claim(rest: str) -> bool:
+    """Whether text after a boundary opens a date claim (not a new subject)."""
+    rest = rest.lstrip()
+    if not rest:
+        return False
+    if _DATE_START_RE.match(rest):
+        return True
+    m = _DATE_CLAIM_CONT_RE.match(rest)
+    if not m:
+        return False
+    tail = rest[m.end():].lstrip()
+    if _DATE_START_RE.match(tail):
+        return True
+    # Allow a short predicate (e.g. "is due 2027-01-15").
+    return bool(
+        re.match(r"(?:due|set|scheduled|moved|shifted)\b[^,.;\n]{0,16}", tail)
+        and _DATE_START_RE.search(tail[:26])
+    )
+
+
+def _clip_date_window(window: str) -> str:
+    """Clip a date-cue window at a clause boundary (not a date correction)."""
+    cuts: list[int] = []
+    cut = re.search(r"(?:[;\n]|\.\s)", window)
+    if cut is not None:
+        cuts.append(cut.start())
+    for comma in re.finditer(r",", window):
+        before = window[: comma.start()]
+        after = window[comma.end():]
+        # A "Month Day, Year" date comma is not a clause boundary.
+        if re.search(
+            r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+            r"\.?\s+\d{1,2}(?:st|nd|rd|th)?$",
+            before, re.IGNORECASE,
+        ) and re.match(r"\s*20\d{2}\b", after):
+            continue
+        rest = after
+        if not _starts_date_claim(rest):
+            cuts.append(comma.start())
+    for conj in re.finditer(r"\b(?:but|however|and)\b", window, re.I):
+        if not _starts_date_claim(window[conj.end():]):
+            cuts.append(conj.start())
+    return window[: min(cuts)] if cuts else window
+
+
+def _date_claim_hints(window: str) -> list[str]:
+    """Return normalized date hints in a clipped window, skipping negated ones."""
+    out: list[str] = []
+    for match in _DATE_CANDIDATE_RE.finditer(window):
+        lead = window[: match.start()]
+        # Only the text since the last clause boundary may sit between the cue
+        # and this date (e.g. "not X but Y" claims Y, not the gap from the cue).
+        gap = re.split(
+            r"(?:[.;,]\s*|\b(?:but|and|then|so|yet|however)\b)",
+            lead,
+            flags=re.IGNORECASE,
+        )[-1]
+        if not _DATE_CLAIM_GAP_RE.fullmatch(gap):
+            # The cue is followed by content words (e.g. "renewal call
+            # scheduled for") — it is not a date claim.
+            continue
+        prefix = window[max(0, match.start() - 40): match.start()]
+        prefix = re.split(r"[.;\n]", prefix)[-1]
+        neg = None
+        for neg_match in _NEGATION_RE.finditer(prefix):
+            neg = neg_match
+        if neg is not None:
+            gap = prefix[neg.end():]
+            if _DATE_NEGATION_GAP_RE.fullmatch(gap):
+                continue
+        hint = normalize_period_hint(match.group(0))
+        if hint and hint not in out:
+            out.append(hint)
+    return out
+
+
+def _prose_text(sig_props: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    seen: set[str] = set()
+    for key in _PROSE_TEXT_KEYS:
+        val = sig_props.get(key)
+        if isinstance(val, str) and val.strip() and val.strip() not in seen:
+            seen.add(val.strip())
+            parts.append(val.strip())
+    return " ".join(parts)
+
+
+def _official_money_targets(official_state: Any) -> list[tuple[str, NormalizedMoney]]:
+    if not isinstance(official_state, Mapping):
+        return []
+    currency_default = normalize_currency(official_state.get("currency"))
+    targets: list[tuple[str, NormalizedMoney]] = []
+    for key in _OFFICIAL_MONEY_KEYS:
+        if key not in official_state:
+            continue
+        val = official_state.get(key)
+        if val is None or isinstance(val, bool):
+            continue
+        period = as_official_period_key(key)
+        if isinstance(val, str):
+            parsed = parse_money(
+                val, default_currency=currency_default, default_period=period
+            )
+            if parsed is None or not parsed.amount.is_finite():
+                continue
+            targets.append((key, parsed))
+            continue
+        if isinstance(val, (int, float)):
+            try:
+                amount = Decimal(str(val))
+            except InvalidOperation:
+                continue
+            if not amount.is_finite():
+                continue
+            cur = currency_default or "USD"
+            targets.append((
+                key,
+                NormalizedMoney(
+                    amount=amount,
+                    currency=cur,
+                    period=period,
+                    verbatim=str(val),
+                ),
+            ))
+    return targets
+
+
+def _cue_is_proximity_phrase(text: str, match: re.Match[str]) -> bool:
+    """True for proximity idioms like "close to closing in Q1" (not a claim)."""
+    prefix = text[max(0, match.start() - 24): match.start()]
+    return bool(
+        re.search(
+            r"\bclose\s+to\s+(?:(?:a|an|the|being|our|their)\s+)?$",
+            prefix,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _official_date_targets(official_state: Any) -> list[tuple[str, str]]:
+    if not isinstance(official_state, Mapping):
+        return []
+    out: list[tuple[str, str]] = []
+    for key in _OFFICIAL_DATE_KEYS:
+        if key not in official_state:
+            continue
+        val = official_state.get(key)
+        if not isinstance(val, str) or not val.strip():
+            continue
+        hint = normalize_period_hint(val)
+        if hint:
+            out.append((key, hint))
+    return out
+
+
+def _is_deal_like_official_state(official_state: Any) -> bool:
+    """True when the official state describes a customer/deal lifecycle."""
+    if _official_money_targets(official_state):
+        return True
+    if _official_date_targets(official_state):
+        return True
+    return any(
+        stage in _DEAL_LIKE_STAGES
+        for stage in _official_stage_values(official_state)
+    )
+
+
+def _semantic_triage_result(
+    payload: Mapping[str, Any],
+    budget: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    fn = _SEMANTIC_TRIAGE.get("fn")
+    if fn is None:
+        return None
+    if budget is None:
+        budget = _new_triage_budget()
+    cache = budget.setdefault("cache", {})
+    cache_key = json.dumps(
+        [payload.get("signal_text"), payload.get("official_state"),
+         payload.get("binding"), payload.get("entity_id")],
+        sort_keys=True, separators=(",", ":"), default=str,
+    )
+    if cache_key in cache:
+        return cache[cache_key]
+    global_cache = _SEMANTIC_TRIAGE.setdefault("cache", {})
+    if cache_key in global_cache:
+        return global_cache[cache_key]
+    if int(budget.get("used", 0)) >= int(budget.get("limit", 0)):
+        return None
+    budget["used"] = int(budget.get("used", 0)) + 1
+    try:
+        raw = fn(dict(payload))
+    except Exception as exc:  # bounded seam never breaks drift evaluation
+        result = {"verdict": "neutral", "reason": f"semantic_triage_error:{type(exc).__name__}"}
+    else:
+        if not isinstance(raw, Mapping):
+            result = {"verdict": "neutral", "reason": "semantic_triage_invalid"}
+        else:
+            verdict = str(raw.get("verdict") or "neutral").strip().lower()
+            if verdict not in ("contradicts", "confirms", "neutral"):
+                verdict = "neutral"
+            result = {
+                "verdict": verdict,
+                "reason": str(raw.get("reason") or "semantic_triage"),
+                "evidence": (
+                    dict(raw.get("evidence")) if isinstance(raw.get("evidence"), Mapping)
+                    else {}
+                ),
+            }
+    cache[cache_key] = result
+    if len(global_cache) >= _SEMANTIC_TRIAGE_CACHE_MAX:
+        global_cache.pop(next(iter(global_cache)), None)
+    global_cache[cache_key] = result
+    return result
+
+
+def classify_signal_against_official(
+    sig_props: Mapping[str, Any],
+    official_state: Any,
+    binding: Mapping[str, Any],
+    entity_id: str,
+    *,
+    triage_budget: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Classify one signal as ``contradicts`` | ``confirms`` | ``neutral``.
+
+    Structured checks run first (explicit flags, binding reference, status
+    observation), then deterministic prose-vs-official-state checks with
+    money/period/currency/date/timezone normalization. A registered semantic
+    triage seam is consulted only when deterministic checks are neutral, and at
+    most ``triage_budget['limit']`` times per entity evaluation (AD-2).
+    """
+    reasons: list[str] = []
+    evidence: dict[str, Any] = {}
+    normalization: dict[str, Any] = {}
+    verdicts: list[str] = []
+
+    def _record(kind: str, reason: str, ev: Mapping[str, Any] | None = None) -> None:
+        verdicts.append(kind)
+        if reason not in reasons:
+            reasons.append(reason)
+        if ev:
+            evidence.update(ev)
+
+    for flag in _CONTRADICTS_FLAGS:
+        if _is_truthy(sig_props.get(flag)):
+            _record("contradicts", "structured_flag", {"flag": flag})
+    ref = sig_props.get("contradicts")
+    if isinstance(ref, str) and ref.strip():
+        ref_clean = ref.strip()
+        # A bare system name is deliberately NOT a target: naming only the
+        # system would contradict every entity bound to it.
+        binding_targets = {
+            str(binding.get("external_id") or ""),
+            str(entity_id or ""),
+            f"{binding.get('system_name')}:{binding.get('external_id')}",
+            f"{binding.get('system_key')}:{binding.get('external_id')}",
+        }
+        binding_targets.discard("")
+        if ref_clean in binding_targets:
+            _record("contradicts", "binding_reference", {"contradicts": ref_clean})
+
+    official_status = _official_primary_status(official_state)
+    if official_status is not None:
+        for key in _STATUS_OBSERVATION_KEYS:
+            val = sig_props.get(key)
+            if not (isinstance(val, str) and val.strip()):
+                continue
+            observed = val.strip().lower()
+            if observed != official_status:
+                _record(
+                    "contradicts",
+                    "status_observation_mismatch",
+                    {"observed_status": observed, "official_status": official_status},
+                )
+            else:
+                _record(
+                    "confirms",
+                    "status_observation_match",
+                    {"observed_status": observed, "official_status": official_status},
+                )
+
+    # ── Prose checks (deterministic, never a model call) ──────────────────
+    text = _prose_text(sig_props)
+    if text:
+        stage_values = _official_stage_values(official_state)
+        # Mixed official state (``status: active`` + ``stage: on hold`` / ``closed
+        # lost``): a negative stage/status value means pause/churn prose AGREES
+        # with official state rather than contradicting it — EXCEPT a positive
+        # closing stage (Closed Won), where the lifecycle word "closed" is not
+        # negative and fresh churn/pause prose is genuine drift.
+        positive_closing = any(
+            v == "won" or v.startswith("signed") for v in stage_values
+        )
+        official_negative = any(
+            v in _NEGATIVE_OFFICIAL_STAGES
+            and not (v == "closed" and positive_closing)
+            for v in stage_values
+        ) and not positive_closing
+        active_like = bool(stage_values) and not official_negative
+
+        # 1. Churn / pause / cancel prose. Only a deal-like official state can
+        # be contradicted by churn/pause wording, and the deterministic patterns
+        # require an explicit lifecycle-event phrasing (fuzzy inference is the
+        # semantic-triage seam's job).
+        deal_like = _is_deal_like_official_state(official_state)
+        churn_match = (
+            _first_unnegated_match(_CHURN_EVENT_RE, text) if deal_like else None
+        )
+        pause_match = (
+            _first_unnegated_match(_PAUSE_RE, text) if deal_like else None
+        )
+        if pause_match and _is_renewal_date_postponement(text, pause_match):
+            pause_match = None
+        if churn_match or pause_match:
+            matched = (churn_match or pause_match).group(0)
+            if active_like or not stage_values:
+                _record(
+                    "contradicts",
+                    "prose_churn_or_pause",
+                    {"matched": matched, "official_stages": stage_values},
+                )
+            elif official_negative:
+                _record(
+                    "confirms",
+                    "prose_churn_or_pause_match",
+                    {"matched": matched, "official_stages": stage_values},
+                )
+
+        # 1b. Status prose (closed/reopened) against official open/closed state.
+        closed_prose = _first_unnegated_match(_CLOSED_PROSE_RE, text)
+        if closed_prose and _negated_status_word(text, closed_prose, "closed"):
+            closed_prose = None
+        reopened_prose = _first_unnegated_match(_REOPENED_PROSE_RE, text)
+        if reopened_prose and _negated_status_word(text, reopened_prose, "reopened"):
+            reopened_prose = None
+        if closed_prose or reopened_prose:
+            says_closed = bool(closed_prose) and not reopened_prose
+            says_reopened = bool(reopened_prose) and not closed_prose
+            open_like = (
+                "open", "active", "in_progress", "in progress", "pending"
+            )
+            if official_status in open_like:
+                if says_closed:
+                    _record(
+                        "contradicts",
+                        "prose_status_contradiction",
+                        {
+                            "matched": closed_prose.group(0),
+                            "official_status": official_status,
+                            "observed": "closed",
+                        },
+                    )
+                elif says_reopened:
+                    _record(
+                        "confirms",
+                        "prose_status_match",
+                        {
+                            "matched": reopened_prose.group(0),
+                            "official_status": official_status,
+                            "observed": "reopened",
+                        },
+                    )
+            elif official_status == "closed":
+                if says_closed:
+                    _record(
+                        "confirms",
+                        "prose_status_match",
+                        {
+                            "matched": closed_prose.group(0),
+                            "official_status": official_status,
+                        },
+                    )
+                elif says_reopened:
+                    _record(
+                        "contradicts",
+                        "prose_status_contradiction",
+                        {
+                            "matched": reopened_prose.group(0),
+                            "official_status": official_status,
+                            "observed": "reopened",
+                        },
+                    )
+
+        # 2. Explicit closed-lost / closed-won stage prose.
+        lost_match = _first_unnegated_match(_LOST_STAGE_RE, text)
+        won_match = _first_unnegated_match(_WON_STAGE_RE, text)
+        if lost_match or won_match:
+            target = "lost" if lost_match else "won"
+            matched = (lost_match or won_match).group(0)
+            explicit_stages = _official_stage_values_for_cue(official_state)
+            if any(
+                _stage_equivalent(target, official)
+                for official in explicit_stages
+            ):
+                _record(
+                    "confirms",
+                    "prose_stage_match",
+                    {"matched": matched, "official_stages": stage_values},
+                )
+            elif explicit_stages:
+                _record(
+                    "contradicts",
+                    "prose_stage_contradiction",
+                    {"matched": matched, "expected": target,
+                     "official_stages": stage_values},
+                )
+            elif official_status == "closed":
+                # Generic closed status is consistent with closed-won/lost.
+                _record(
+                    "confirms",
+                    "prose_stage_match",
+                    {"matched": matched, "official_stages": stage_values},
+                )
+            # A generic status (e.g. "open") is NOT a stage: without an
+            # explicit official stage, closed-won/lost prose is not a
+            # contradiction (it may be an unrelated note like a churn analysis).
+
+        stage_cue = _first_unnegated_match(_STAGE_CUE_RE, text)
+        if stage_cue:
+            cue_stage_values = _official_stage_values_for_cue(official_state)
+            remainder_match = _STAGE_REMAINDER_RE.match(
+                text[stage_cue.end(): stage_cue.end() + 61]
+            )
+            mentioned_raw = (
+                remainder_match.group(1).strip(" .'\"")
+                if remainder_match else ""
+            )
+            looks_like_date = bool(
+                normalize_period_hint(mentioned_raw)
+                or _DATE_LIKE_STAGE_RE.match(mentioned_raw.strip())
+                or re.search(r"\d", mentioned_raw)
+            )
+            mentioned = (
+                None if looks_like_date
+                else _match_stage_mention(mentioned_raw, cue_stage_values)
+            )
+            if mentioned and cue_stage_values:
+                if any(
+                    _stage_equivalent(mentioned, official)
+                    for official in cue_stage_values
+                ):
+                    _record(
+                        "confirms",
+                        "prose_stage_match",
+                        {"matched": mentioned_raw, "stage": mentioned,
+                         "official_stages": cue_stage_values},
+                    )
+                else:
+                    _record(
+                        "contradicts",
+                        "prose_stage_contradiction",
+                        {"matched": mentioned_raw, "stage": mentioned,
+                         "official_stages": cue_stage_values},
+                    )
+
+        # 3. Money prose vs official monetary values (unit/period/currency).
+        # Negated mentions ("not $40k", "did not agree to $40k") are not claims.
+        prose_amounts = [
+            m for m in extract_money_mentions(text)
+            if not _match_is_negated(text, m.start)
+        ]
+        if prose_amounts:
+            money_targets = _official_money_targets(official_state)
+            normalization["prose_amounts"] = [m.to_dict() for m in prose_amounts]
+            normalization["official_amounts"] = [
+                {"field": key, **money.to_dict()} for key, money in money_targets
+            ]
+            if money_targets:
+                any_equivalent = False
+                contradicting: list[dict[str, Any]] = []
+                incomparable_reasons: list[str] = []
+                for mention in prose_amounts:
+                    for field_name, official_money in money_targets:
+                        cmp = compare_money(mention, official_money)
+                        cmp_dict = cmp.to_dict()
+                        cmp_dict["official_field"] = field_name
+                        if cmp.status == "equivalent":
+                            any_equivalent = True
+                            normalization["amount_comparison"] = cmp_dict
+                        elif cmp.status == "contradicts":
+                            contradicting.append(cmp_dict)
+                        else:
+                            if cmp.reason not in incomparable_reasons:
+                                incomparable_reasons.append(cmp.reason)
+                if contradicting:
+                    # A contradicting mention is never masked by another mention
+                    # that happens to match (e.g. "from $50k to $40k").
+                    normalization["amount_comparison"] = contradicting[0]
+                    _record(
+                        "contradicts",
+                        "amount_contradiction",
+                        {"amount_comparison": contradicting[0]},
+                    )
+                elif any_equivalent:
+                    _record(
+                        "confirms",
+                        "amount_normalized_equivalent",
+                        {"amount_comparison": normalization.get("amount_comparison")},
+                    )
+                elif incomparable_reasons:
+                    for reason in incomparable_reasons:
+                        if reason not in reasons:
+                            reasons.append(reason)
+                else:
+                    _record(
+                        "confirms",
+                        "amount_normalized_equivalent",
+                        {"amount_comparison": normalization.get("amount_comparison")},
+                    )
+
+        # 4. Renewal / close date prose vs official dates.
+        date_cues = list(_RENEWAL_CUE_RE.finditer(text))
+        if date_cues:
+            cue_hints: list[tuple[str, str]] = []
+            for idx, match in enumerate(date_cues):
+                if _cue_is_proximity_phrase(text, match):
+                    continue
+                cue_text = match.group(0).lower()
+                if "close" in cue_text or cue_text.startswith("clos"):
+                    cue_kind = "close"
+                elif "renew" in cue_text:
+                    cue_kind = "renewal"
+                else:
+                    cue_kind = "expiry"
+                next_start = (
+                    date_cues[idx + 1].start()
+                    if idx + 1 < len(date_cues) else len(text)
+                )
+                window = text[match.end(): min(match.end() + 70, next_start)]
+                window = _clip_date_window(window)
+                hints = _date_claim_hints(window)
+                for hint in hints[:1]:
+                    cue_hints.append((cue_kind, hint))
+            prose_hints: list[str] = []
+            for _cue_kind, hint in cue_hints:
+                if hint not in prose_hints:
+                    prose_hints.append(hint)
+            official_dates = _official_date_targets(official_state)
+            if prose_hints:
+                normalization["prose_dates"] = prose_hints
+                normalization["official_dates"] = [
+                    {"field": key, "value": hint} for key, hint in official_dates
+                ]
+                if official_dates:
+                    matched_any = False
+                    contradicted_any = False
+                    contradiction_evidence: dict[str, Any] | None = None
+                    def _date_field_kind(key: str) -> str:
+                        low = key.lower()
+                        if "close" in low:
+                            return "close"
+                        if "renew" in low:
+                            return "renewal"
+                        return "expiry"
+
+                    for cue_kind, hint in cue_hints:
+                        # Scope to the SAME field kind: renewal vs expiry/
+                        # contract-end vs closeDate never contradict each other.
+                        scoped_targets = [
+                            (key, official_hint)
+                            for key, official_hint in official_dates
+                            if _date_field_kind(key) == cue_kind
+                        ]
+                        for key, official_hint in scoped_targets:
+                            compatible = period_hints_compatible(hint, official_hint)
+                            if compatible is True:
+                                matched_any = True
+                            elif compatible is False:
+                                contradicted_any = True
+                                if contradiction_evidence is None:
+                                    contradiction_evidence = {
+                                        "prose_hint": hint,
+                                        "cue": cue_kind,
+                                        "official_field": key,
+                                        "official_date": official_hint,
+                                    }
+                    if contradicted_any:
+                        _record(
+                            "contradicts",
+                            "renewal_date_contradiction",
+                            {
+                                "prose_dates": prose_hints,
+                                "official_dates": official_dates,
+                                "comparison": contradiction_evidence,
+                            },
+                        )
+                    elif matched_any:
+                        _record(
+                            "confirms",
+                            "renewal_date_match",
+                            {"prose_dates": prose_hints, "official_dates": official_dates},
+                        )
+
+    if "contradicts" in verdicts:
+        verdict = "contradicts"
+    elif "confirms" in verdicts:
+        verdict = "confirms"
+    else:
+        verdict = "neutral"
+
+    triage_used = False
+    if verdict == "neutral" and text and _SEMANTIC_TRIAGE.get("fn") is not None:
+        result = _semantic_triage_result(
+            {
+                "signal_text": text,
+                "official_state": official_state,
+                "binding": dict(binding or {}),
+                "entity_id": entity_id,
+            },
+            triage_budget,
+        )
+        if result is not None:
+            triage_used = True
+            verdict = result["verdict"]
+            if result.get("reason") and result["reason"] not in reasons:
+                reasons.append(result["reason"])
+            if result.get("evidence"):
+                evidence["semantic_triage"] = result["evidence"]
+
+    return {
+        "verdict": verdict,
+        "reasons": reasons,
+        "evidence": evidence,
+        "normalization": normalization,
+        "semantic_triage_called": triage_used,
+        "source": (
+            "semantic_triage" if triage_used
+            else ("prose" if text else "structured")
+        ),
+    }
+
+
 def _signal_contradicts_official(
     sig_props: Mapping[str, Any],
     official_state: Any,
     binding: Mapping[str, Any],
     entity_id: str,
 ) -> bool:
-    """Deterministic structured contradiction check (no LLM, provider-agnostic)."""
-    for flag in _CONTRADICTS_FLAGS:
-        if _is_truthy(sig_props.get(flag)):
-            return True
-    ref = sig_props.get("contradicts")
-    if isinstance(ref, str) and ref.strip():
-        ref_clean = ref.strip()
-        # A bare system name is deliberately NOT a target: naming only the
-        # system would contradict every entity bound to it.
-        targets = {
-            str(binding.get("external_id") or ""),
-            str(entity_id or ""),
-            f"{binding.get('system_name')}:{binding.get('external_id')}",
-            f"{binding.get('system_key')}:{binding.get('external_id')}",
-        }
-        targets.discard("")
-        if ref_clean in targets:
-            return True
-
-    official_status: str | None = None
-    if isinstance(official_state, Mapping):
-        raw_status = official_state.get("status") or official_state.get("state")
-        if isinstance(raw_status, str) and raw_status.strip():
-            official_status = raw_status.strip().lower()
-    elif isinstance(official_state, str) and official_state.strip():
-        official_status = official_state.strip().lower()
-    if official_status is not None:
-        for key in _STATUS_OBSERVATION_KEYS:
-            val = sig_props.get(key)
-            if isinstance(val, str) and val.strip() and val.strip().lower() != official_status:
-                return True
-    return False
+    """Deterministic structured + normalized prose contradiction check (no LLM)."""
+    return classify_signal_against_official(
+        sig_props, official_state, binding, entity_id
+    )["verdict"] == "contradicts"
 
 
 # Bitemporal clock precedence (event time over ingestion time): a signal's own
@@ -691,6 +1787,12 @@ def evaluate_entity_drift(
     last_synced_iso = binding["last_synced_at"]
     last_synced_dt = _parse_ts(last_synced_iso)
 
+    # One bounded semantic-triage budget per entity evaluation (AD-2): no
+    # unbounded LLM call per signal pair, and deterministic checks always run
+    # first. Absent a registered seam this stays zero-cost.
+    triage_budget = (
+        _new_triage_budget() if _SEMANTIC_TRIAGE.get("fn") is not None else None
+    )
     contradicting: list[dict[str, Any]] = []
     for sig in signals:
         sig_id = str(sig.get("id") or "")
@@ -699,17 +1801,19 @@ def evaluate_entity_drift(
         if not _is_visible_to_caller(sig_id, visibility=visibility, vis_set=vis_set):
             continue
         props = sig.get("props") if isinstance(sig.get("props"), Mapping) else {}
-        if not _signal_contradicts_official(
-            props, binding.get("official_state"), binding, entity_id
-        ):
-            continue
         sig_ts = _parse_ts(sig.get("observed_at"))
-        # Fresher-than-sync gate: a signal observed at or before the last sync
-        # is already incorporated into that sync and cannot drive drift. A
-        # signal with no parseable observation time cannot be shown to be
-        # fresher than the sync either, so it is excluded (never treated as
-        # "now").
+        # Fresher-than-sync gate runs BEFORE classification so a stale signal
+        # never spends the bounded semantic-triage budget.
         if last_synced_dt is not None and (sig_ts is None or sig_ts <= last_synced_dt):
+            continue
+        classification = classify_signal_against_official(
+            props,
+            binding.get("official_state"),
+            binding,
+            entity_id,
+            triage_budget=triage_budget,
+        )
+        if classification["verdict"] != "contradicts":
             continue
         if sig_ts is not None:
             age_days: float | None = max(
@@ -731,6 +1835,10 @@ def evaluate_entity_drift(
             "age_days": round(age_days, 4) if age_days is not None else None,
             "recency": round(recency, 6),
             "weight": round(weight, 6),
+            "classification": classification["verdict"],
+            "reasons": list(classification.get("reasons") or []),
+            "evidence": dict(classification.get("evidence") or {}),
+            "normalization": dict(classification.get("normalization") or {}),
         })
 
     contradicting.sort(key=lambda s: (-float(s["weight"]), s["id"]))
@@ -793,6 +1901,13 @@ def evaluate_entity_drift(
         "has_drift": has_drift,
         "headline": f"Out of sync with {binding['system_name']}",
         "official_state_preserved": True,
+        "property_authority": decode_json_prop(node_props.get("propertyAuthority"), {}) or {},
+        "unresolved_authority": unresolved_authority_properties(
+            node_props.get("propertyAuthority")
+        ),
+        "semantic_triage_calls": (
+            int(triage_budget.get("used", 0)) if triage_budget is not None else 0
+        ),
     }
 
 
@@ -984,6 +2099,7 @@ def list_drift_queue(
     ).result_set
 
     items: list[dict[str, Any]] = []
+    health_cards: list[dict[str, Any]] = []
     for eid, labels, raw_props in rows:
         if not eid:
             continue
@@ -993,6 +2109,11 @@ def list_drift_queue(
         props = dict(raw_props or {})
         if canonical_binding_from_props(props) is None:
             continue
+        cards = decode_json_prop(props.get("driftHealthCards"), []) or []
+        if isinstance(cards, list):
+            for card in cards:
+                if isinstance(card, Mapping):
+                    health_cards.append(dict(card))
         labels_list = list(labels or [])
         signals = fetch_entity_signals(
             proj, eid_str, visibility=visibility, visible_ids=visible_ids
@@ -1040,12 +2161,19 @@ def list_drift_queue(
             str(r.get("entity_id") or ""),
         )
     )
+    health_cards.sort(
+        key=lambda c: (str(c.get("detected_at") or ""), str(c.get("id") or "")),
+        reverse=True,
+    )
     total = len(items)
     return {
         "items": items[:cap],
         "total": total,
         "count": len(items[:cap]),
         "ranking": ["severity", "importance", "recency"],
+        # Bounded like `items`: never serialize an unbounded card collection
+        # scaling with every visible canonical entity.
+        "health_cards": health_cards[:cap],
     }
 
 
@@ -1404,6 +2532,7 @@ __all__ = [
     "DRIFT_ACTION_PROPS",
     "canonical_binding_from_props",
     "canonical_system_display",
+    "classify_signal_against_official",
     "dismiss_drift",
     "encode_official_state",
     "evaluate_entity_drift",
@@ -1412,12 +2541,15 @@ __all__ = [
     "perform_drift_writeback",
     "read_visible_drift_state",
     "register_canonical_system",
+    "register_semantic_triage",
     "register_writeback_adapter",
     "registered_canonical_systems",
     "reset_canonical_systems",
+    "reset_semantic_triage",
     "reset_writeback_adapters",
     "restore_drift",
     "set_drift_snooze",
     "unregister_canonical_system",
+    "unregister_semantic_triage",
     "unregister_writeback_adapter",
 ]

@@ -330,7 +330,7 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
                 "object", "Record Only Obj", objectKind="core:product")
             rec_only_id = rec_only_obj["node"]["id"]
             ev = sdk.create_entity(
-                "event", "denied", eventKind="decision",
+                "event", "denied", eventKind="decision", status="live",
                 about_entities=[
                     "Denied Co", "Denied Obj", "Dup Subj",
                     "Rec Variant", rec_cand_id,

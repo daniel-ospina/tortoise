@@ -1585,6 +1585,23 @@ def _s3_dispatch_jev_enabled() -> bool:
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
 
 
+def _s3_dispatch_stage1_enabled() -> bool:
+    """``#17491`` (AD-2): arm the calibrated Stage-1 NLI triage gate.
+
+    DEFAULT ON: the gate sits in front of the frontier escalation rung and
+    auto-passes high-confidence non-writes without a paid call, while routing
+    confident mutating proposals straight to Stage-2 confirm and uncertain
+    pairs to batched Stage-2 triage. Resolved through :func:`env_flag` (#4097):
+    unset/blank/garbage → ON; explicit falsy spelling → OFF (restores the
+    pre-#17491 shape); explicit truthy → ON.
+
+    It is only constructed when a model rung (``_s3_decider`` or
+    ``_s3_escalate``) is armed — with both rungs off the dispatch stays
+    band-only and every ambiguous pair is ``held``.
+    """
+    return env_flag("TORTOISE_S3_DISPATCH_STAGE1", True)
+
+
 def _s3_dispatch_escalate_enabled() -> bool:
     """``#15629``: arm the dispatch's ``escalate`` rung — the caller's own model.
 
@@ -22804,6 +22821,12 @@ def _veto_declared_nand_rows(
     it is not in the declined set. ``None`` keeps the unqualified reading (every
     non-writing verdict is declined), which is the pre-existing contract.
 
+    A ``#17491`` Stage-1 gate verdict carries a ``stage1`` record (auto-pass or a
+    staged proposal): the triage DID decide that pair without asking the LLM, so
+    those verdicts are included in the declined set even though the escalate
+    wrapper never saw them. Without this a declared NAND on a pair the cheap gate
+    auto-passed would bypass the cross-arm veto.
+
     Returns the number of rows refused (0 when the triage declined nothing). Every
     refusal is named through ``warn``, never skipped silently. Never raises: a veto
     that cannot run reports itself rather than blocking the capture.
@@ -22818,8 +22841,9 @@ def _veto_declared_nand_rows(
                 if isinstance(v, Mapping)
                 and _fold_nli_pair_text(v.get("a"))
                 and _fold_nli_pair_text(v.get("b"))
-                and frozenset((_fold_nli_pair_text(v.get("a")),
-                               _fold_nli_pair_text(v.get("b")))) in assessed
+                and (frozenset((_fold_nli_pair_text(v.get("a")),
+                                _fold_nli_pair_text(v.get("b")))) in assessed
+                     or isinstance(v.get("stage1"), Mapping))
             ]
         declined = held_pairs(verdicts)
         if not declined or not isinstance(complete_list, dict):
@@ -24573,6 +24597,24 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     "or unavailable) — non-mutating NLI pairs still resolve on Jev, "
                     "and every proposed contradiction/replacement is held rather "
                     "than written unconfirmed (#14198/#15834)")
+            # `#17491` (AD-2): the calibrated cheap Stage-1 NLI triage gate in
+            # front of the frontier escalate rung. Constructed only when a model
+            # rung is armed so the explicit `TORTOISE_S3_DISPATCH_ESCALATE=0`
+            # escape hatch still restores the band-only held shape. The gate
+            # never raises: a missing optional ONNX runtime/model artifact falls
+            # back to the disclosed deterministic classifier.
+            _s3_stage1 = None
+            if _s3_dispatch_stage1_enabled() and (
+                    _s3_decider is not None or _s3_escalate is not None):
+                try:
+                    from tortoise.stage1_nli_gate import build_stage1_gate
+
+                    _s3_stage1 = build_stage1_gate()
+                except Exception as _s1_exc:
+                    _arm_warnings.append(
+                        "connection dispatch: the Stage-1 NLI triage gate could "
+                        f"not be built ({type(_s1_exc).__name__}: {_s1_exc}) — "
+                        "pairs go directly to batched Stage-2 escalation")
             _source_turns = (
                 [
                     str(edu.get("text") or "")
@@ -24584,7 +24626,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             _cd = dispatch_connections(
                 complete_list, decider=_s3_decider, escalate=_s3_escalate,
                 store_entities=_store_parents or None,
-                source_turns=_source_turns)
+                source_turns=_source_turns, stage1=_s3_stage1)
             if _s3_escalate_stats:
                 _cd_stats = _cd.setdefault("stats", {})
                 _cd_stats["cost_usd"] = (
@@ -26564,9 +26606,19 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
     (``dispatch_jev`` / ``dispatch_escalate``), so the dispatch's money is visible per
     rung beside every other stage rather than as one opaque number.
     """
-    for stage, raw in (("dispatch_escalate", dict(escalate_stats or {})),
-                       ("dispatch_jev", dict((cd_stats or {}).get("jev") or {}))):
+    for stage, raw in (
+        ("dispatch_escalate", dict(escalate_stats or {})),
+        ("dispatch_jev", dict((cd_stats or {}).get("jev") or {})),
+        # `#17491` (AD-2): a paid Stage-1 backend (the seam classifier) is a
+        # real LLM call and belongs in `stats["llm"]` like the other two rungs;
+        # local deterministic/ONNX inference is free and reports `local: true`
+        # with `calls: 0`, so it is not priced as an API call.
+        ("dispatch_stage1", dict((cd_stats or {}).get("stage1") or {})),
+    ):
         if not isinstance(raw, Mapping):
+            continue
+        if stage == "dispatch_stage1" and (
+                raw.get("local") is True or not raw.get("enabled", True)):
             continue
         # ⛔ ATTEMPTS, not only successes (`#15701` review): `llm_choice` counts an
         # attempt BEFORE the call precisely so a broken credential is not rendered as
