@@ -426,9 +426,21 @@ def _main_hook_checkout(source: Path) -> Path | None:
     env = os.environ.copy()
     for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
         env.pop(key, None)
+    git = ["git", "-C", str(source)]
     try:
+        git_dir_output = subprocess.run(
+            [*git, "rev-parse", "--absolute-git-dir"],
+            env=env, capture_output=True, check=True, timeout=3,
+        ).stdout
+        git_dir = Path(os.fsdecode(git_dir_output.removesuffix(b"\n")))
+        if not git_dir.is_absolute():
+            return None
+        # Standalone checkouts can also use a .git file, for example after
+        # git init --separate-git-dir. Their package stays at the source.
+        if not (git_dir / "commondir").is_file():
+            return source
         output = subprocess.run(
-            ["git", "-C", str(source), "worktree", "list", "--porcelain", "-z"],
+            [*git, "worktree", "list", "--porcelain", "-z"],
             env=env, capture_output=True, check=True, timeout=3,
         ).stdout
     except (OSError, subprocess.SubprocessError):

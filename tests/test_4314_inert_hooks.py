@@ -91,6 +91,23 @@ def test_hook_source_record_survives_linked_worktree_removal(
         assert "Cannot record a durable hook source" in caplog.text
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
+def test_hook_source_record_for_standalone_checkout_with_separate_git_dir(
+    tmp_path, monkeypatch,
+):
+    source = _module_dir(tmp_path / "checkout")
+    subprocess.run(
+        ["git", "init", "--separate-git-dir", str(tmp_path / "metadata"), str(source)],
+        check=True,
+    )
+    monkeypatch.setattr(hi, "__file__", str(source / "tortoise" / "hook_install.py"))
+    home = tmp_path / "home"
+
+    hi._record_hook_src_dir(home)
+
+    assert (home / hi.HOOK_SRC_DIR_RELPATH).read_text(encoding="utf-8") == f"{source}\n"
+
+
 def _write_claude_transcript(path: Path) -> Path:
     """One parseable Claude turn, so the hook reaches module resolution."""
     path.write_text(
