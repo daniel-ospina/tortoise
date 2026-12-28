@@ -866,8 +866,9 @@ class GitHubConnector:
         states = dict(cur.get("states") or {})
         check_run_seen = dict(cur.get("check_run_seen") or {})
         watched_shas = [str(s) for s in (cur.get("check_run_shas") or []) if s]
-        check_run_watermark = str(cur.get("check_run_watermark") or "")
-        check_run_baseline_done = bool(cur.get("check_run_baseline_done"))
+        baseline_initialized = bool(cur.get("check_run_baseline_initialized"))
+        pending_baseline = list(cur.get("check_run_pending_baseline_shas") or [])
+        baselined_shas = list(cur.get("check_run_baselined_shas") or [])
         scan_offset = int(cur.get("check_run_scan_offset") or 0)
 
         def _touch(mapping: dict, key: str, value) -> None:
@@ -970,9 +971,18 @@ class GitHubConnector:
                 if head_by_pr else []
             )
             watched_shas = watched_shas[:100]
+            pending_set = set(pending_baseline)
+            baselined_set = set(baselined_shas)
+            if not baseline_initialized:
+                # The connector's first readable poll marks every then-known
+                # head SHA as pending baseline; their historical completions
+                # are suppressed on each SHA's first scan. A SHA that appears
+                # AFTER this point is genuinely new and emits immediately.
+                pending_set = set(watched_shas)
+                baselined_set = set()
+                baseline_initialized = True
             # Bound sequential gh api calls: always scan the 5 most recent
-            # heads plus a rotating 5 from the rest; all 100 are eventually
-            # scanned (and a webhook nudge recovers the recent PR immediately).
+            # heads plus a rotating 5 from the rest.
             n = len(watched_shas)
             primary = watched_shas[:min(5, n)]
             rest = watched_shas[5:]
@@ -986,8 +996,8 @@ class GitHubConnector:
                 scan_offset = (start + take) % len(rest)
             else:
                 scan_offset = 0
-            max_completed = check_run_watermark
             for sha in scan_shas:
+                is_pending_baseline = sha in pending_set
                 for check_run in self._fetch_check_runs(
                     repo, sha, credential=token,
                 ):
@@ -996,28 +1006,14 @@ class GitHubConnector:
                         continue
                     cr_id = str(check_run.get("id") or "")
                     conclusion = str(ev.get("conclusion") or "")
-                    completed_at = str(
-                        ev.get("endedAt")
-                        or check_run.get("completed_at") or "")
                     seen_key = f"{sha}:{cr_id}:{conclusion}"
-                    if not check_run_baseline_done:
-                        # Connector's first poll establishes the completion
-                        # watermark instead of dumping historical CI runs.
-                        _touch(check_run_seen, seen_key, conclusion)
-                        if completed_at > max_completed:
-                            max_completed = completed_at
-                        continue
-                    # Strict `<`: a check run in the same completed_at second
-                    # as the watermark is a new occurrence (seen_key dedups the
-                    # ones already emitted).
-                    if (completed_at and check_run_watermark
-                            and completed_at < check_run_watermark):
-                        continue
                     if seen_key in check_run_seen:
                         continue
                     _touch(check_run_seen, seen_key, conclusion)
-                    if completed_at > max_completed:
-                        max_completed = completed_at
+                    if is_pending_baseline:
+                        # Historical completion on a SHA first observed at the
+                        # connector baseline: record seen, do not emit.
+                        continue
                     events.append(ConnectorEvent(
                         provider="github",
                         event_id=str(ev["eventId"]),
@@ -1030,8 +1026,10 @@ class GitHubConnector:
                         signature=f"{conclusion}|"
                                   f"{check_run.get('completed_at') or ''}",
                     ))
-            check_run_watermark = max_completed
-            check_run_baseline_done = True
+                pending_set.discard(sha)
+                baselined_set.add(sha)
+            pending_baseline = list(pending_set)[:100]
+            baselined_shas = list(baselined_set)[-500:]
         else:
             scan_offset = int(cur.get("check_run_scan_offset") or 0)
 
@@ -1048,8 +1046,9 @@ class GitHubConnector:
             "states": states,
             "check_run_shas": watched_shas,
             "check_run_seen": check_run_seen,
-            "check_run_watermark": check_run_watermark,
-            "check_run_baseline_done": check_run_baseline_done,
+            "check_run_baseline_initialized": baseline_initialized,
+            "check_run_pending_baseline_shas": pending_baseline,
+            "check_run_baselined_shas": baselined_shas,
             "check_run_scan_offset": scan_offset,
         }
         return ConnectorEventBatch(

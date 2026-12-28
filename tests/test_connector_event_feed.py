@@ -356,7 +356,8 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     baseline = worker.run_one(T0)
     assert baseline is not None and baseline.status == "done"
     baseline_cursor = dict(_connector_row(cp)["sync_cursor"])
-    assert baseline_cursor["check_run_baseline_done"] is True
+    assert baseline_cursor["check_run_baseline_initialized"] is True
+    assert "abc123" in baseline_cursor["check_run_baselined_shas"]
     proj = sdk._get_proj()
     assert proj.g.query(
         "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9000-success'}) "
@@ -387,8 +388,9 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     replay_cursor["check_run_seen"] = {
         "abc123:9000:success": "success",
     }
-    replay_cursor["check_run_watermark"] = ""
-    replay_cursor["check_run_baseline_done"] = True
+    replay_cursor["check_run_baseline_initialized"] = True
+    replay_cursor["check_run_baselined_shas"] = ["abc123"]
+    replay_cursor["check_run_pending_baseline_shas"] = []
     _connector_row(cp)["sync_cursor"] = replay_cursor
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
     replay = worker.run_one(T0)
@@ -490,6 +492,21 @@ def test_event_feed_dedupes_against_existing_indexer_nodes(sdk) -> None:
     assert outcome.events_created == 0
     assert outcome.events_deduped >= 1
     assert _node_counts(proj) == counts_before
+    # The feed-deduped indexer nodes are now erasure-sweepable (incl. the
+    # pre-existing Event and its Source).
+    from tortoise.connectors.analytic_base import _sweep_coordinate_entities
+    swept_ids = {nid for nid, _p in
+                 _sweep_coordinate_entities(sdk, "issue:acme/repo1#1")}
+    assert {
+        "github-issue-acme/repo1-1",
+        "github-issue-acme/repo1-1-created",
+        "github-user:alice",
+    } <= swept_ids
+    source_id = proj.g.query(
+        "MATCH (s:Source) WHERE s.url = $url RETURN s.id",
+        params={"url": f"https://github.com/{REPO}/issues/1"},
+    ).result_set[0][0]
+    assert str(source_id) in swept_ids
 
     # Now the close transition arrives: only the new `-closed` Event is added;
     # Object/Source/Subject are deduplicated by identity.
@@ -687,7 +704,7 @@ def test_linear_and_slack_adapters_use_the_same_seam(sdk) -> None:
     assert _node_counts(proj) == counts
 
 
-def test_github_connector_exposes_event_adapter_interface() -> None:
+def test_github_connector_exposes_event_adapter_interface(monkeypatch) -> None:
     gh = _FakeGitHub()
     assert gh.provider == "github"
     # Ping and unknown event types are acknowledged without a re-diff job.
@@ -706,9 +723,12 @@ def test_github_connector_exposes_event_adapter_interface() -> None:
     # Signature verification fails closed when no secret exists at all, and
     # rejects tampering when a secret is configured.
     body = b'{"action":"closed"}'
+    monkeypatch.delenv("GITHUB_WEBHOOK_SECRET", raising=False)
     no_secret = GitHubConnector(config={"repo": REPO})
     no_secret.webhook_secret = ""
-    assert no_secret.verify_webhook(headers={}, body=body, secret=None) is False
+    assert no_secret.verify_webhook(
+        headers={"X-Hub-Signature-256": "sha256=" + "0" * 64},
+        body=body, secret=None) is False
     sig = _sign("test-secret", body)
     assert gh.verify_webhook(
         headers={"X-Hub-Signature-256": sig}, body=body) is True
@@ -1482,3 +1502,108 @@ def test_ingress_prefers_connector_credential_secret_over_env(
     global_delivery = _deliver("global-secret", "global-bad")
     assert global_delivery["status_code"] == 403
     assert global_delivery["enqueued"] is False
+
+
+def test_lost_state_second_close_overwrite_guard(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-21T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    # Lose states before the second close: conversion path must mint
+    # `-closed-2` and leave the first `-closed` node untouched.
+    cursor = dict(_connector_row(cp)["sync_cursor"])
+    cursor["states"] = {}
+    _connector_row(cp)["sync_cursor"] = cursor
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-22T08:00:00Z",
+        updated_at="2026-07-22T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    proj = sdk._get_proj()
+    rows = {
+        str(r[0]): r[1] for r in proj.g.query(
+            "MATCH (e:Event) WHERE e.eventId IN "
+            "['github-issue-acme/repo1-1-closed', "
+            "'github-issue-acme/repo1-1-closed-2'] "
+            "RETURN e.eventId, e.endedAt").result_set
+    }
+    assert rows == {
+        "github-issue-acme/repo1-1-closed": "2026-07-20T08:00:00Z",
+        "github-issue-acme/repo1-1-closed-2": "2026-07-22T08:00:00Z",
+    }
+
+
+def test_out_of_order_check_run_completion_is_not_dropped(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(
+        issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
+        head_shas={7: "abc123"},
+        check_runs={"abc123": []},
+    )
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.check_runs["abc123"] = [{
+        "id": 9200, "name": "job-late", "status": "completed",
+        "conclusion": "success", "completed_at": "2026-07-20T09:00:00Z",
+        "html_url": "https://github.com/acme/repo1/runs/9200",
+    }]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).events_created == 1
+    # A late-delivered completion with an EARLIER completed_at must still emit.
+    adapter.check_runs["abc123"].append({
+        "id": 9201, "name": "job-early", "status": "completed",
+        "conclusion": "failure", "completed_at": "2026-07-20T08:30:00Z",
+        "html_url": "https://github.com/acme/repo1/runs/9201",
+    })
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    late = worker.run_one(T0)
+    assert late is not None and late.status == "done"
+    assert late.events_created == 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9201-failure'}) "
+        "RETURN count(e)").result_set[0][0] == 1
+
+
+def test_historical_check_runs_beyond_first_scan_window_are_baselined(
+    sdk,
+) -> None:
+    cp = _cp()
+    head_shas = {7: "sha0", **{100 + i: f"sha{i + 1}" for i in range(11)}}
+    # 12 SHAs: first poll scans 10; sha11's historical run must still be
+    # suppressed when its pending-baseline scan happens on a later poll.
+    adapter = _FakeGitHub(
+        issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
+        head_shas=head_shas,
+        check_runs={"sha11": [{
+            "id": 9300, "name": "old-job", "status": "completed",
+            "conclusion": "success", "completed_at": "2026-07-20T07:00:00Z",
+            "html_url": "https://github.com/acme/repo1/runs/9300",
+        }]},
+    )
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    third = worker.run_one(T0)
+    assert third is not None and third.status == "done"
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9300-success'}) "
+        "RETURN count(e)").result_set[0][0] == 0

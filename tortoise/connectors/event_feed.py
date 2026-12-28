@@ -47,6 +47,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -61,6 +62,7 @@ __all__ = [
     "admit_connector_events",
     "build_connector_event_worker",
     "event_record_identities",
+    "event_source_urls",
 ]
 
 _logger = logging.getLogger(__name__)
@@ -214,6 +216,16 @@ def event_record_identities(event: ConnectorEvent) -> tuple[str, ...]:
         _label, identity = _record_identity(record)
         if identity:
             out.append(identity)
+    return tuple(out)
+
+
+def event_source_urls(event: ConnectorEvent) -> tuple[str, ...]:
+    """Source URLs an event's records may implicitly materialize/use."""
+    out: list[str] = []
+    for record in event.records:
+        url = record.get("sourceUrl")
+        if isinstance(url, str) and url.strip() and url.strip() not in out:
+            out.append(url.strip())
     return tuple(out)
 
 
@@ -451,14 +463,11 @@ def _resolve_event_record(
 
     if event_kind not in _ISSUE_TRANSITION_KINDS:
         return rec, True
-    if "-closed" in eid:
-        base = eid.rsplit("-closed", 1)[0]
-        suffix = "-closed"
-    elif "-reopened" in eid:
-        base = eid.rsplit("-reopened", 1)[0]
-        suffix = "-reopened"
-    else:
+    match = re.search(r"-(closed|reopened)(?:-\d+)?$", eid)
+    if match is None:
         return rec, True
+    base = eid[:match.start()]
+    suffix = "-" + match.group(1)
     desired = "closed" if event_kind == "github.issue.closed" else "open"
     latest = _latest_issue_transition(proj, base)
     if latest is not None:
@@ -475,16 +484,14 @@ def _resolve_event_record(
     first_candidate = base + suffix
     if _event_node(proj, first_candidate) is None:
         rec["eventId"] = first_candidate
-        if rec.get("id") != first_candidate:
-            rec["id"] = first_candidate
+        rec["id"] = first_candidate
         return rec, False
     suffix_n = 2
     while True:
         candidate = f"{first_candidate}-{suffix_n}"
         if _event_node(proj, candidate) is None:
             rec["eventId"] = candidate
-            if rec.get("id") != first_candidate:
-                rec["id"] = candidate
+            rec["id"] = candidate
             return rec, False
         suffix_n += 1
 
@@ -563,16 +570,45 @@ def admit_connector_events(
                      or str(record.get("eventKind") or "")
                      in _ISSUE_TRANSITION_KINDS)
             )
+            if frozen_history:
+                # Preserve the historical occurrence's content; only the
+                # erasure-scope props may be stamped onto a pre-existing node.
+                existing_props = _node_props(proj, "Event", identity) or {}
+                if existing_props.get("eventKind"):
+                    record["eventKind"] = existing_props["eventKind"]
+                if "endedAt" in existing_props:
+                    record["endedAt"] = existing_props.get("endedAt")
+                if existing_props.get("observedAt") is not None:
+                    record["observedAt"] = existing_props["observedAt"]
+                else:
+                    record.pop("observedAt", None)
+            existing_scope = (_node_props(proj, "Event", identity)
+                              if existed and label == "Event" else None) or {}
+            scope_missing = (
+                existed and label == "Event" and bool(
+                    admission_scope or coordinate)
+                and any(
+                    existing_scope.get(k) != v
+                    for k, v in {
+                        **(admission_scope or {}),
+                        **({"externalCoordinate": coordinate}
+                           if coordinate else {}),
+                    }.items()
+                )
+            )
             changed = (_record_changed(proj, record, label, identity)
                        if existed else True)
-            if existed and changed and identity and not frozen_history:
+            if (existed and (changed or scope_missing) and identity
+                    and (not frozen_history or scope_missing)):
                 event_touched_ids.append(identity)
                 if ledger_record is not None:
                     ledger_record(coordinate, identity)
             if not existed and identity and ledger_record is not None:
                 ledger_record(coordinate, identity)
-            if not frozen_history:
-                apply_and_journal(proj, record, journal=(not existed) or changed)
+            if not frozen_history or scope_missing:
+                apply_and_journal(
+                    proj, record,
+                    journal=(not existed) or changed or scope_missing)
             if existed:
                 records_deduped += 1
             else:

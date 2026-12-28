@@ -75,6 +75,7 @@ from tortoise.connectors.event_feed import (
     EventAdmissionReport,
     admit_connector_events,
     event_record_identities,
+    event_source_urls,
 )
 
 __all__ = [
@@ -1470,11 +1471,21 @@ class ConnectorSyncWorker:
         # protected from deletion (their ledger row is still dropped so a later
         # retry cannot delete the peer's node either).
         protected_ids: set[str] = set()
+        proj = sdk._get_proj()
         for event in events:
             key = event.event_id or event.subject
             if key in post_set or key in reported_withheld:
                 continue
             protected_ids.update(event_record_identities(event))
+            urls = event_source_urls(event)
+            if urls:
+                rows = proj.g.query(
+                    "MATCH (s:Source) WHERE s.url IN $urls RETURN s.id",
+                    params={"urls": list(urls)},
+                ).result_set
+                for row in rows:
+                    if row and row[0]:
+                        protected_ids.add(str(row[0]))
         created_by_event = dict(report.created_record_ids_by_event)
         touched_by_event = dict(report.touched_record_ids_by_event)
         blocked_ids: list[str] = []
