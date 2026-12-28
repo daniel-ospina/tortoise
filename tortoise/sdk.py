@@ -22027,7 +22027,7 @@ class TortoiseSDK:
             "properties": props,
         }]
 
-    def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str) -> bool:
+    def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *, force: bool = False) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
         _want_rel = "access" if edge_type == "uses" else edge_type
         pg_scope = self._pg_record_scope()
@@ -22043,7 +22043,7 @@ class TortoiseSDK:
                 )
                 return bool(cur.fetchone())
         if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+                or (not force and not self._has_unprojected_jsonl_writes())):
             return False
         snap = self._journal_truth_snapshot()
         id_targets = snap.get("id_targets") or {}
@@ -23341,11 +23341,11 @@ class TortoiseSDK:
         return _operator_slots_to_priced(rows), bare
 
     def _mechanism_population_jsonl(
-        self, ids: set[str],
+        self, ids: set[str], *, force: bool = False,
     ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
         """JSONL truth-store replay for ``_mechanism_population_in_record`` (#16385)."""
         if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+                or (not force and not self._has_unprojected_jsonl_writes())):
             return {}, []
         import json as _json
 
@@ -41546,6 +41546,13 @@ class TortoiseSDK:
         # node properties (#16385).
         event_point = dict(_intended)
         event_point["operator"] = {"op_type": op_type, "inputs": list(inputs)}
+        # Pin the allocated id before the record can commit independently
+        # of its graph projection. An intent alone is never proof of commit.
+        from .projection.edges import _link_checkpoint
+
+        checkpoint = _link_checkpoint.get()
+        if checkpoint and len(inputs) == 2 and checkpoint.matches(proj, *inputs):
+            checkpoint.save_intent(point=event_point)
         _record_committed = self._emit_event("OperatorAdded", {
             "id": pid, "op_type": op_type, "source_id": source_id,
             "target_ids": list(target_ids),
@@ -52686,6 +52693,13 @@ class TortoiseSDK:
         rel_type = op_type  # IMPL / NAND
         created = not self._probe_direct_edge_exists(
             proj, label_src, label_tgt, rel_type, source_id, target_id)
+        from .projection.edges import _link_checkpoint
+
+        checkpoint = _link_checkpoint.get()
+        if checkpoint and not checkpoint.matches(proj, source_id, target_id):
+            checkpoint = None
+        if checkpoint and not created:
+            raise ValueError("existing direct edge")
         attrs = {"direction": direction}
         if confidence is not None:
             attrs["confidence"] = float(confidence)
@@ -52695,6 +52709,14 @@ class TortoiseSDK:
             attrs["label"] = label
         if batch_id is not None:
             attrs["batch_id"] = batch_id
+
+        if checkpoint:
+            from uuid import uuid4
+
+            # DirectEdgeCreated has no operator id. Its existing batch column
+            # binds this particular attempt across the record and projection.
+            batch_id = attrs["batch_id"] = str(uuid4())
+            checkpoint.save_intent(direct=attrs, edge_type=rel_type)
 
         # #16385 — RECORD-FIRST: commit DirectEdgeCreated BEFORE touching FalkorDB.
         _record_committed = self._emit_event(
@@ -52729,17 +52751,23 @@ class TortoiseSDK:
                 getattr(_cache_denial, "detail", _cache_denial))
         else:
             try:
+                merge = f"MERGE (a)-[r:{rel_type}]->(b)"
+                edge_params: dict[str, Any] = {"src": source_id, "tgt": target_id}
+                if checkpoint:
+                    # Keep the domain verb and its creation receipt atomic.
+                    merge += " ON CREATE SET r.batch_id = $batch WITH r WHERE r.batch_id = $batch SET r += $attrs"
+                    edge_params |= {"batch": batch_id, "attrs": attrs}
                 proj.g.query(
                     f"MATCH (a:{label_src} {{id:$src}}), (b:{label_tgt} {{id:$tgt}}) "
-                    f"MERGE (a)-[r:{rel_type}]->(b)",
-                    params={"src": source_id, "tgt": target_id},
+                    f"{merge}", params=edge_params,
                 )
-                proj.g.query(
-                    f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->"
-                    f"(b:{label_tgt} {{id:$tgt}}) "
-                    f"SET r += $attrs",
-                    params={"src": source_id, "tgt": target_id, "attrs": attrs},
-                )
+                if not checkpoint:
+                    proj.g.query(
+                        f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->"
+                        f"(b:{label_tgt} {{id:$tgt}}) "
+                        f"SET r += $attrs",
+                        params={"src": source_id, "tgt": target_id, "attrs": attrs},
+                    )
                 if created and promote_source:
                     proj.g.query(
                         "MATCH (s:Point {id:$id}) "
@@ -93867,6 +93895,14 @@ class TortoiseSDK:
             # path whenever a truth store is configured.
             if _created or not _has_truth_store:
                 return _created
+        # A structural worker link needs the edge and ON CREATE proof in
+        # one statement. Leave this proposal retryable if only the record
+        # is available. Other callers retain record-only fallback.
+        from .projection.edges import _link_checkpoint
+
+        checkpoint = _link_checkpoint.get()
+        if checkpoint and checkpoint.matches(proj, from_id, to_id):
+            raise RuntimeError("structural projection unavailable")
         from .projection.edges import (
             _VALID_EDGE_PREDICATES,
             _record_addressable,

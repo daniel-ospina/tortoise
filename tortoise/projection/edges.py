@@ -1,9 +1,12 @@
 """Edge creation and linking methods for FalkorProjection."""
 from __future__ import annotations
 
+import json
 import logging
 import weakref
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from operator import methodcaller
 from typing import Any
@@ -31,6 +34,39 @@ from tortoise.source_identity import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _LinkCheckpoint:
+    """Only the scoped worker write may attach its recovery record."""
+
+    projection: Any
+    key: str
+    data: dict[str, Any]
+
+    def matches(self, projection: Any, src: str, dst: str) -> bool:
+        return (self.projection is projection and self.data["from_id"] == src
+                and self.data["to_id"] == dst)
+
+    def on_create(self, merge: str, params: dict[str, Any]) -> str:
+        # A match, including a concurrent human write, confers no authorship.
+        params |= {"key": self.key, "data": json.dumps(self.data)}
+        return ("MERGE (w:ConsolidationWatermark {id:$key}) "
+                + merge + " ON CREATE SET w.progressJson = $data ")
+
+    def save_intent(self, **payload: Any) -> None:
+        from tortoise.projection_eviction import _graph_query
+
+        self.data.update(payload)
+        _graph_query(
+            self.projection.g,
+            "MERGE (w:ConsolidationWatermark {id:$key}) SET w.progressJson = $data",
+            {"key": self.key, "data": json.dumps(self.data)},
+        )
+
+
+_link_checkpoint: ContextVar[_LinkCheckpoint | None] = ContextVar("link_checkpoint", default=None)
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()  # noqa: UP017
@@ -3924,11 +3960,16 @@ class _EdgeHandlers:
         with _structural_edge_write_scope():
             for s in sources:
                 for t in targets:
+                    merge = f"MERGE (s)-[:{predicate}]->(t) "
+                    params = {"sv": s["value"], "tv": t["value"]}
+                    checkpoint = _link_checkpoint.get()
+                    if checkpoint and checkpoint.matches(self, s["value"], t["value"]):
+                        merge = checkpoint.on_create(merge, params)
                     r = self.g.query(
                         f"MATCH (s:{s['label']} {{{s['key']}:$sv}}) "
                         f"MATCH (t:{t['label']} {{{t['key']}:$tv}}) "
-                        f"MERGE (s)-[:{predicate}]->(t) RETURN count(*) > 0",
-                        params={"sv": s["value"], "tv": t["value"]},
+                        f"{merge}RETURN count(*) > 0",
+                        params=params,
                     )
                     if r.result_set and r.result_set[0][0]:
                         created = True

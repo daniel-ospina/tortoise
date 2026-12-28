@@ -1,0 +1,575 @@
+"""#17659 — verify effects and their receipts across an embedded DB restart."""
+from __future__ import annotations
+
+from contextlib import closing
+
+import pytest
+
+from tortoise import memory_consolidation as worker
+from tortoise.sdk import TortoiseSDK
+
+
+def _open(tmp_path, *, journal=True):
+    return closing(TortoiseSDK(
+        str(tmp_path / "recovery.db"), namespace="worker17659",
+        event_log_path=str(tmp_path / "events.jsonl") if journal else None,
+    ))
+
+
+def _claims(sdk, *, duplicate=False, other=False):
+    ids = []
+    for url, kind, seconds in [
+        ("https://github.test/1", "github_issue", 10),
+        ("https://meeting.test/2", "meeting_transcript", 30),
+    ]:
+        sdk.register_source(url, kind)
+        text = f"Pine API timeout is {seconds} seconds."
+        if duplicate or other:
+            text = f"Kestrel queue depth limit is {100 if duplicate else seconds} messages per minute."
+        ids.append(sdk.create_entity(
+            "point", text, pointKind="statement", confidence=0.5, extractedFrom=url,
+            props={"dedup": False},
+        )["node"]["id"])
+    return ids
+
+
+def _seed(sdk, kind):
+    if kind == "refutes":
+        return _claims(sdk)
+    product = sdk.create_entity(
+        "object", "Acme Billing Cloud",
+        objectKind="product-strategy:product" if kind == "addresses" else "product",
+    )["node"]["id"]
+    if kind == "addresses":
+        goal = sdk.create_entity("object", "Acme Billing Delays", objectKind="core:goal")["node"]["id"]
+        return product, goal
+    if kind == "serves":
+        market = sdk.create_entity("object", "Acme Billing Teams", objectKind="segment")["node"]["id"]
+        return product, market
+    claim = sdk.create_entity(
+        "point", "Acme Billing Cloud automates billing.", pointKind="statement",
+        status="live", confidence=0.82,
+    )["node"]["id"]
+    return claim, product
+
+
+def _queue(sdk, kind, a, b):
+    action, payload = {
+        "aboutObject": ("link_claim", {"claim_id": a, "target_id": b}),
+        "addresses": ("spine_bridge", {"from_id": a, "to_id": b, "predicate": kind}),
+        "serves": ("spine_bridge", {"from_id": a, "to_id": b, "predicate": kind}),
+        "refutes": (worker.RECONCILIATION_CLARIFY_KIND, {"claim_a_id": a, "claim_b_id": b}),
+    }[kind]
+    worker._upsert_clarify_item(
+        sdk._get_proj(), item_id="approval", kind=action, summary="link",
+        confidence=0.9, impact=0.9, voi_score=0.1, entity_ids=[a, b], source_ids=[],
+        payload=payload, pattern_key=action, now_iso="2026-12-28T00:00:00+00:00",
+    )
+
+
+def _citations(sdk):
+    return sorted(row[0] for row in sdk._get_proj().g.ro_query(
+        "MATCH (n)-[:references]->(s:Source {url:$url}) RETURN n.id",
+        params={"url": worker.CONSOLIDATION_AGENT_SOURCE_URL},
+    ).result_set)
+
+
+def _effect(sdk, kind, a, b):
+    g = sdk._get_proj().g
+    if kind == "aboutObject":
+        rows = g.ro_query(
+            "MATCH (p:Point {id:$a})-[:aboutObject]->(o:Object {id:$b}) RETURN p.id",
+            params={"a": a, "b": b},
+        ).result_set
+        assert rows == [[a]]
+        return [a]
+    if kind == "addresses":
+        assert g.ro_query(
+            "MATCH (:Object {id:$a})-[r:IMPL]->(:Object {id:$b}) RETURN r.label",
+            params={"a": a, "b": b},
+        ).result_set == [["addresses"]]
+        return [a]
+    rel = "NAND" if kind == "refutes" else "IMPL"
+    assert g.ro_query("MATCH (op:Point {is_operator:true}) RETURN count(op)").result_set == [[1]]
+    rows = g.ro_query(
+        f"MATCH (op:Point)-[e:{rel}]->(n) RETURN op.id, n.id, e.idx",
+    ).result_set
+    assert sorted(row[1] for row in rows) == sorted([a, b])
+    assert rows[0][0] == rows[1][0]
+    reverse = g.ro_query("MATCH (n)-[r:INPUT]->(op:Point) RETURN op.id, n.id, r.idx").result_set
+    assert sorted(reverse) == sorted(rows)
+    assert sorted(row[2] for row in rows) == [0, 1]
+    if kind == "serves":
+        assert sorted((idx, nid) for _, nid, idx in rows) == [(0, a), (1, b)]
+    return sorted([a, b, rows[0][0]]) if kind == "refutes" else [a]
+
+
+@pytest.mark.parametrize("approve", [False, True], ids=["cycle", "approval"])
+@pytest.mark.parametrize(("kind", "after"), [
+    ("aboutObject", 0), ("serves", 0), ("addresses", 0), ("refutes", 0), ("refutes", 1), ("refutes", 2),
+])
+def test_citation_retry_after_reopen(tmp_path, monkeypatch, kind, after, approve):
+    def run(sdk):
+        if approve:
+            return worker.batch_accept_clarify_items(sdk, item_ids=["approval"])
+        return worker.run_consolidation_cycle(sdk)
+
+    cite = worker._cite_agent_source
+
+    def interrupt(sdk, *args, **kwargs):
+        if len(_citations(sdk)) == after:
+            raise RuntimeError("citation failed")
+        cite(sdk, *args, **kwargs)
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        if approve:
+            _queue(sdk, kind, a, b)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", interrupt)
+            first = run(sdk)
+        expected = _effect(sdk, kind, a, b)
+        operators = sdk._get_proj().g.ro_query("MATCH (op:Point {is_operator:true}) RETURN op.id").result_set
+        assert len(_citations(sdk)) == after
+    with _open(tmp_path) as sdk:
+        assert _effect(sdk, kind, a, b) == expected
+        worker.run_consolidation_cycle(sdk, dry_run=True)
+        assert len(_citations(sdk)) == after
+        if approve:
+            def deny(item):
+                raise PermissionError
+
+            with pytest.raises(PermissionError):
+                worker.batch_accept_clarify_items(sdk, authorize=deny)
+            assert len(_citations(sdk)) == after
+            assert worker.list_clarify_queue(sdk)["count"] == 1
+        retry = run(sdk)
+        assert _citations(sdk) == expected
+        run(sdk)
+        assert _effect(sdk, kind, a, b) == expected
+        assert _citations(sdk) == expected
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (op:Point {is_operator:true}) RETURN op.id"
+        ).result_set == operators
+        assert retry["status"] == "complete"
+        assert retry["proposals_written"] == 0
+        assert first["status"] == "incomplete"
+        assert first["proposals_written"] == 1
+        assert first["proposals_cited"] == 0
+        receipt = first["receipts"][0]
+        assert receipt["committed"] and receipt["citations_completed"] == after
+        assert receipt["write_error"]
+        if approve:
+            assert first["skipped_ids"] == retry["accepted_ids"] == ["approval"]
+        elif kind == "refutes":
+            assert first["nands_written"] == 1
+            assert first["reconciliation"]["assessments"][0]["write_error"]
+
+
+@pytest.mark.parametrize("failure", ["raise", "empty", "refusal", "structural"])
+def test_refusal_spends_budget_but_writes_nothing(tmp_path, monkeypatch, failure):
+    calls = []
+
+    def refuse(*args, **kwargs):
+        calls.append(args)
+        if failure == "raise":
+            raise RuntimeError("refused")
+        return {} if failure == "empty" else {"created": False}
+
+    with _open(tmp_path) as sdk:
+        structural = failure == "structural"
+        a, b = _seed(sdk, "aboutObject" if structural else "refutes")
+        if not structural:
+            _claims(sdk, other=True)
+        budget = worker.ConsolidationBudget(max_proposals=1)
+        assert worker.run_consolidation_cycle(sdk, dry_run=True, budget=budget)["proposals_written"] == 1
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "link_entities", refuse)
+            first = worker.run_consolidation_cycle(sdk, budget=budget)
+        assert not _citations(sdk)
+        assert len(calls) == 1
+        assert first["proposals"] == []
+        assert first["proposals_written"] == first["nands_written"] == 0
+        assert first["proposal_write_failures"] == 1
+        assert first["status"] == "incomplete" and first["receipts"][0]["write_error"]
+        if not structural:
+            assert first["budget_capped"] and first["reconciliation"]["nand_write_failures"] == 1
+            assert not sdk._get_proj().g.ro_query("MATCH (op)-[:NAND]->() RETURN op").result_set
+        retry = worker.run_consolidation_cycle(sdk)
+        if not structural:
+            _, a, b = calls[0]
+            rows = sdk._get_proj().g.ro_query(
+                "MATCH (op:Point)-[:NAND]->(:Point {id:$a}), (op)-[:NAND]->(:Point {id:$b}) "
+                "RETURN op.id", params={"a": a, "b": b},
+            ).result_set
+            assert len(rows) == 1 and {a, b, rows[0][0]} <= set(_citations(sdk))
+            count = sdk._get_proj().g.ro_query(
+                "MATCH (op:Point)-[:NAND]->() RETURN count(DISTINCT op)"
+            ).result_set[0][0]
+            assert retry["nands_written"] == retry["proposals_written"] == count
+        else:
+            assert retry["proposals_written"] == 1
+            assert _citations(sdk) == _effect(sdk, "aboutObject", a, b)
+
+
+@pytest.mark.parametrize("kind", ["aboutObject", "serves", "addresses", "refutes"])
+def test_existing_human_link_is_never_claimed(tmp_path, kind):
+    with _open(tmp_path, journal=False) as sdk:
+        a, b = _seed(sdk, kind)
+        _queue(sdk, kind, a, b)
+        sdk.link_entities(kind, a, b)
+        expected = _effect(sdk, kind, a, b)
+        result = worker.batch_accept_clarify_items(sdk)
+        assert not _citations(sdk)
+        assert result["proposals_written"] == 0
+    with _open(tmp_path, journal=False) as sdk:
+        worker.run_consolidation_cycle(sdk)
+        assert _effect(sdk, kind, a, b) == expected
+        assert not _citations(sdk)
+
+
+def test_interrupted_fold_reports_evidence_before_marker(tmp_path, monkeypatch):
+    def interrupt(*args, **kwargs):
+        raise RuntimeError("marker unavailable")
+
+    with _open(tmp_path) as sdk:
+        _claims(sdk, duplicate=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "_update_point", interrupt)
+            first = worker.run_consolidation_cycle(sdk)
+        fold, = first["reconciliation"]["folds"]
+        assert len(worker._point_source_urls(sdk._get_proj(), fold["survivor_id"])) == 2
+    with _open(tmp_path) as sdk:
+        retry = worker.run_retrospective_reconciliation(sdk)
+        assert retry["duplicates_folded"] == 1
+        assert worker._point_source_urls(sdk._get_proj(), fold["survivor_id"]) == [
+            "https://github.test/1", "https://meeting.test/2",
+        ]
+        assert sdk._get_point(fold["folded_id"])["dedup_target_id"] == fold["survivor_id"]
+        assert worker.run_retrospective_reconciliation(sdk)["duplicates_folded"] == 0
+        assert first["duplicates_folded"] == 0 and first["proposals_written"] == 1
+        assert len(fold["sources_attached"]) == 1
+        assert first["status"] == first["reconciliation"]["status"] == "incomplete"
+
+
+@pytest.mark.parametrize("edges", [-1, 0, 1])
+def test_recover_original_operator_mid_write(tmp_path, monkeypatch, edges):
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        write = sdk._graph_write_with_retry
+        emit = sdk._emit_event
+        ids = []
+
+        def record(event, *args, **kwargs):
+            if event == "OperatorAdded":
+                ids.append(kwargs["point"]["id"])
+            return emit(event, *args, **kwargs)
+
+        def interrupt(fn, *, what, **kwargs):
+            if ids and what.startswith("create_operator"):
+                rows = sdk._get_proj().g.ro_query(
+                    "MATCH (op:Point {id:$id}) OPTIONAL MATCH (op)-[r:NAND]->() RETURN op.id, count(r)",
+                    params={"id": ids[0]},
+                ).result_set
+                if (rows[0][1] if rows else -1) == edges:
+                    raise RuntimeError("interrupted operator projection")
+            return write(fn, what=what, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "_emit_event", record)
+            patch.setattr(sdk, "_graph_write_with_retry", interrupt)
+            first = worker.run_retrospective_reconciliation(sdk)
+        assert len(ids) == 1 and first["assessments"][0]["write_error"]
+    with _open(tmp_path) as sdk:
+        worker.run_retrospective_reconciliation(sdk)
+        assert _effect(sdk, "refutes", a, b) == sorted([a, b, *ids])
+        assert _citations(sdk) == sorted([a, b, *ids])
+        assert first["status"] == "incomplete" and first["nands_written"] == 1
+
+
+def test_approval_status_retry_does_not_repeat_nand(tmp_path, monkeypatch):
+    query = worker._graph_query
+
+    def interrupt(g, cypher, params=None):
+        if "c.status = 'accepted'" in cypher:
+            raise RuntimeError("status update failed")
+        return query(g, cypher, params)
+
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        _queue(sdk, "refutes", a, b)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_graph_query", interrupt)
+            first = worker.batch_accept_clarify_items(sdk)
+        expected = _effect(sdk, "refutes", a, b)
+    with _open(tmp_path) as sdk:
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert _effect(sdk, "refutes", a, b) == _citations(sdk) == expected
+        assert first["status"] == "incomplete" and first["proposals_written"] == 1
+        assert retry["accepted_ids"] == ["approval"]
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_only_committed_operators_can_resume(tmp_path, monkeypatch, deferred):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        worker.ensure_consolidation_source(sdk)
+        emit = sdk._emit_event
+        ids = []
+
+        def record(event, *args, **kwargs):
+            if event == "OperatorAdded":
+                ids.append(kwargs["point"]["id"])
+                if not deferred:
+                    return False
+            return emit(event, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            if deferred:
+                patch.setattr("tortoise.sdk._published_cache_fold_denial", lambda: denial if ids else None)
+            patch.setattr(sdk, "_emit_event", record)
+            first = worker.run_retrospective_reconciliation(sdk)
+            if deferred:
+                with cache_fold_denial_scope(denial):
+                    worker.run_retrospective_reconciliation(sdk)
+        assert len(ids) == 1
+        assert not _citations(sdk)
+        assert not sdk._get_proj().g.ro_query("MATCH (op:Point {is_operator:true}) RETURN op").result_set
+    with _open(tmp_path) as sdk:
+        worker.run_retrospective_reconciliation(sdk)
+        expected = _effect(sdk, "refutes", a, b)
+        assert (ids[0] in expected) == deferred
+        assert _citations(sdk) == expected
+        assert first["status"] == "incomplete" and first["nands_written"] == int(deferred)
+
+
+@pytest.mark.parametrize("kind", ["aboutObject", "serves", "addresses", "refutes"])
+def test_exception_after_link_commit(tmp_path, monkeypatch, kind):
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        write = sdk.link_entities
+
+        def interrupt(*args, **kwargs):
+            write(*args, **kwargs)
+            raise RuntimeError("lost link response")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "link_entities", interrupt)
+            first = worker.run_consolidation_cycle(sdk)
+        assert first["proposals_written"] == 1 and first["status"] == "incomplete"
+        expected = _effect(sdk, kind, a, b)
+    with _open(tmp_path) as sdk:
+        retry = worker.run_consolidation_cycle(sdk)
+        assert _effect(sdk, kind, a, b) == _citations(sdk) == expected
+        assert retry["proposals_written"] == 0 and retry["proposals_cited"] == 1
+
+
+def test_merge_approval_lost_response(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        for name in ("Acme Billing Cloud", "Acme Billing Cloud Platform"):
+            sdk.create_entity("object", name, objectKind="product")
+        item, = worker.run_consolidation_cycle(sdk)["clarify_items"]
+        approve = sdk.approve_merge
+
+        def interrupt(*args, **kwargs):
+            approve(*args, **kwargs)
+            raise RuntimeError("lost merge response")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "approve_merge", interrupt)
+            first = worker.batch_accept_clarify_items(sdk, item_ids=[item["id"]])
+        assert first["skipped_ids"] == [item["id"]]
+        assert first["status"] == "incomplete" and first["proposals_written"] == 1
+    with _open(tmp_path) as sdk:
+        retry = worker.batch_accept_clarify_items(sdk, item_ids=[item["id"]])
+        assert retry["accepted_ids"] == [item["id"]] and retry["proposals_written"] == 0
+        assert retry["results"][0]["result"]["already_reviewed"]
+
+
+def test_interrupted_fold_after_marker(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        _claims(sdk, duplicate=True)
+        update = sdk._update_point
+
+        def interrupt(*args, **kwargs):
+            update(*args, **kwargs)
+            raise RuntimeError("lost marker response")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "_update_point", interrupt)
+            first = worker.run_consolidation_cycle(sdk)
+        assert first["status"] == "incomplete"
+        assert first["duplicates_folded"] == first["proposals_written"] == 1
+    with _open(tmp_path) as sdk:
+        assert worker.run_consolidation_cycle(sdk)["duplicates_folded"] == 0
+
+
+def test_citation_recovery_independent_of_pair_scan(tmp_path, monkeypatch):
+    budget = worker.ConsolidationBudget(max_reconciliation_pairs=0)
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "aboutObject")
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
+            first = worker.run_consolidation_cycle(sdk, budget=budget)
+        assert first["status"] == "incomplete" and first["proposals_written"] == 1
+    with _open(tmp_path) as sdk:
+        retry = worker.run_consolidation_cycle(sdk, budget=budget)
+        assert _effect(sdk, "aboutObject", a, b) == _citations(sdk)
+        assert retry["proposals_cited"] == 1 and retry["proposals_written"] == 0
+
+
+def test_merge_approval_rejects_a_different_survivor(tmp_path):
+    with _open(tmp_path) as sdk:
+        for name in ("Acme Billing Cloud", "Acme Billing Cloud Platform"):
+            sdk.create_entity("object", name, objectKind="product")
+        item, = worker.run_consolidation_cycle(sdk)["clarify_items"]
+        other = sdk.create_entity("object", "Acme Payments", objectKind="product")["node"]["id"]
+        candidate = item["payload"]["candidate_id"]
+        assert sdk.approve_merge(candidate, target_id=other)["survived_id"] == other
+        result = worker.batch_accept_clarify_items(sdk, item_ids=[item["id"]])
+        assert result["accepted_ids"] == [] and result["skipped_ids"] == [item["id"]]
+        assert result["status"] == "incomplete" and result["proposals_written"] == 0
+        assert not result["receipts"][0]["committed"]
+
+
+@pytest.mark.parametrize("mode", ["after_event", "deferred", "structural_denial"])
+def test_record_first_bridge(tmp_path, monkeypatch, mode):
+    import json
+
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+    kind = "aboutObject" if mode == "structural_denial" else "addresses"
+
+    def events(sdk):
+        return [e for raw in sdk._iter_journal_lines()
+                if (e := json.loads(raw)).get("type") == "DirectEdgeCreated"
+                and e.get("src") == a and e.get("tgt") == b]
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        worker.ensure_consolidation_source(sdk)
+        emit = sdk._emit_event
+
+        def interrupt(event, *args, **kwargs):
+            result = emit(event, *args, **kwargs)
+            if event == "DirectEdgeCreated" and result:
+                raise RuntimeError("interrupted after event")
+            return result
+
+        with monkeypatch.context() as patch:
+            if mode == "after_event":
+                patch.setattr(sdk, "_emit_event", interrupt)
+            else:
+                patch.setattr("tortoise.sdk._published_cache_fold_denial", lambda: denial)
+            first = worker.run_consolidation_cycle(sdk, budget=worker.ConsolidationBudget(max_proposals=1))
+        assert first["status"] == "incomplete" and not _citations(sdk)
+        assert first["proposals_written"] == len(events(sdk)) == int(kind == "addresses")
+    with _open(tmp_path) as sdk:
+        retry = worker.run_consolidation_cycle(sdk)
+        assert retry["status"] == "complete"
+        assert retry["proposals_written"] == int(kind == "aboutObject")
+        assert _effect(sdk, kind, a, b) == _citations(sdk)
+        assert len(events(sdk)) == 1
+
+
+@pytest.mark.parametrize("kind", ["aboutObject", "refutes", "serves", "addresses"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_unprojected_human_link_is_not_a_worker_write(tmp_path, monkeypatch, kind, interrupted):
+    import json
+
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+
+    def records(sdk):
+        return [e for raw in sdk._iter_journal_lines()
+                if (e := json.loads(raw)).get("type") in ("DirectEdgeCreated", "OperatorAdded")]
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        emit = sdk._emit_event
+
+        def interrupt(event, *args, **kwargs):
+            result = emit(event, *args, **kwargs)
+            if event in ("DirectEdgeCreated", "OperatorAdded") and result:
+                raise RuntimeError("interrupted before skip flag")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr("tortoise.sdk._published_cache_fold_denial", lambda: denial)
+            if interrupted:
+                patch.setattr(sdk, "_emit_event", interrupt)
+                with pytest.raises(RuntimeError, match="interrupted before skip flag"):
+                    sdk.link_entities(kind, a, b)
+            else:
+                sdk.link_entities(kind, a, b)
+        human, = records(sdk)
+    with _open(tmp_path) as sdk:
+        result = worker.run_consolidation_cycle(sdk)
+        assert result["proposals_written"] == 0 and not _citations(sdk)
+        assert records(sdk) == [human]
+
+
+@pytest.mark.parametrize("event_type", ["PointAdded", "PointRevised"])
+def test_fold_response_lost_before_projection(tmp_path, monkeypatch, event_type):
+    with _open(tmp_path) as sdk:
+        _claims(sdk, duplicate=True)
+        emit = sdk._emit_event
+        committed = []
+
+        def interrupt(event, *args, **kwargs):
+            result = emit(event, *args, **kwargs)
+            if event == event_type and result:
+                committed.append(event)
+                raise RuntimeError("lost fold response")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "_emit_event", interrupt)
+            first = worker.run_retrospective_reconciliation(sdk)
+        assert committed == [event_type]
+        assert first["status"] == "incomplete" and first["proposals_written"] == 1
+        assert len(first["folds"][0]["sources_attached"]) == 1
+        assert first["duplicates_folded"] == int(event_type == "PointRevised")
+    with _open(tmp_path) as sdk:
+        worker.run_retrospective_reconciliation(sdk)
+        fold, = first["folds"]
+        assert sdk._get_point(fold["folded_id"])["dedup_target_id"] == fold["survivor_id"]
+        assert len(worker._point_source_urls(sdk._get_proj(), fold["survivor_id"])) == 2
+
+
+def test_sibling_targets_are_not_a_bridge(tmp_path):
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "serves")
+        source = sdk.create_entity("object", "Supplier", objectKind="product")["node"]["id"]
+        sdk._create_operator("IMPL", source, [a, b], direction="->")
+        assert not worker._operator_object_bridges(sdk._get_proj(), {a, b})
+        _queue(sdk, "serves", a, b)
+        result = worker.batch_accept_clarify_items(sdk)
+        assert result["accepted_ids"] == ["approval"]
+        assert len(worker._operator_object_bridges(sdk._get_proj(), {a, b})) == 1
+        assert _citations(sdk) == [a]
+
+
+def test_recover_before_agent_source_is_projected(tmp_path, monkeypatch):
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        with monkeypatch.context() as patch:
+            patch.setattr("tortoise.sdk._published_cache_fold_denial", lambda: denial)
+            first = worker.run_retrospective_reconciliation(sdk)
+        assert first["nands_written"] == 1 and first["status"] == "incomplete"
+        assert not _citations(sdk)
+    with _open(tmp_path) as sdk:
+        retry = worker.run_retrospective_reconciliation(sdk)
+        assert retry["status"] == "complete" and retry["proposals_written"] == 0
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (s:Source {url:$url}) RETURN s.id", params={"url": worker.CONSOLIDATION_AGENT_SOURCE_URL},
+        ).result_set == [[first["agent_source_id"]]]
