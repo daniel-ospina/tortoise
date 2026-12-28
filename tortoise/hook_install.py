@@ -453,19 +453,25 @@ def _main_hook_checkout(source: Path) -> Path | None:
     main = Path(os.fsdecode(first[0][len(b"worktree "):]))
     if not main.is_absolute():
         return None
-    if main == git_dir.parent.parent:
-        # With separate Git metadata, Git can list the metadata directory
-        # itself. An explicit core.worktree identifies its real checkout.
-        try:
-            configured = subprocess.run(
-                ["git", "--git-dir", str(main), "config", "--local", "--path",
-                 "--get", "core.worktree"],
+    # Separate Git metadata can make the first entry name the metadata
+    # directory or its parent. Read core.worktree from the shared config.
+    try:
+        configured = subprocess.run(
+            [*git, "config", "--local", "--path", "--get", "core.worktree"],
+            env=env, capture_output=True, timeout=3,
+        )
+        if configured.returncode not in (0, 1):
+            return None
+        if configured.returncode == 0:
+            common = subprocess.run(
+                [*git, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                 env=env, capture_output=True, check=True, timeout=3,
             ).stdout
-        except (OSError, subprocess.SubprocessError):
-            return None
-        main = (main / os.fsdecode(configured.removesuffix(b"\n"))).resolve()
-    if (main / "tortoise" / "__init__.py").is_file():
+            common_dir = Path(os.fsdecode(common.removesuffix(b"\n")))
+            main = (common_dir / os.fsdecode(configured.stdout.removesuffix(b"\n"))).resolve()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if main != source and (main / "tortoise" / "__init__.py").is_file():
         return main
     return None
 

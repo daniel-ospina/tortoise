@@ -53,20 +53,26 @@ def _module_dir(root: Path) -> Path:
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="requires git")
-@pytest.mark.parametrize("layout", ["main", "main_without_package", "bare", "separate"])
+@pytest.mark.parametrize(
+    "layout", ["main", "main_without_package", "bare", "separate", "separate_dotgit"],
+)
 def test_hook_source_record_survives_linked_worktree_removal(
     tmp_path, monkeypatch, caplog, layout,
 ):
     main = _module_dir(tmp_path / "main\tcheckout")
     linked = tmp_path / "linked checkout"
     home = tmp_path / "home"
-    if layout == "separate":
+    if layout in ("separate", "separate_dotgit"):
         metadata = tmp_path / "metadata"
+        if layout == "separate_dotgit":
+            metadata.mkdir()
+            metadata = metadata / ".git"
         subprocess.run(
             ["git", "init", "--separate-git-dir", str(metadata), str(main)], check=True,
         )
         subprocess.run(
-            ["git", "--git-dir", str(metadata), "config", "core.worktree", str(main)],
+            ["git", "--git-dir", str(metadata), "config", "core.worktree",
+             os.path.relpath(main, metadata)],
             check=True,
         )
     else:
@@ -89,7 +95,7 @@ def test_hook_source_record_survives_linked_worktree_removal(
     monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
     record = home / hi.HOOK_SRC_DIR_RELPATH
     record.parent.mkdir(parents=True)
-    has_main = layout in ("main", "separate")
+    has_main = layout != "bare" and layout != "main_without_package"
     previous = linked if has_main else _module_dir(tmp_path / "previous")
     record.write_text(f"{previous}\n", encoding="utf-8")
     if layout == "main_without_package":
