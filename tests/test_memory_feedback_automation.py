@@ -564,3 +564,19 @@ def test_cli_sweep_subcommand_invokes_run_feedback_sweep_and_commits(monkeypatch
     assert captured["max_judge_calls"] == 7
     out = json.loads(capsys.readouterr().out)
     assert out["gated"] is False
+
+
+def test_retention_workflow_runs_on_ipv6_self_hosted_x64_without_pr_trigger():
+    """memory-feedback-retention.yml connects to Supabase's IPv6-only direct
+    Postgres host via TORTOISE_RECORD_BACKUP_DSN, so it must target the
+    IPv6-capable self-hosted-x64 pool and never trigger on pull_request (#17224)."""
+    from pathlib import Path
+
+    import yaml
+
+    wf_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "memory-feedback-retention.yml"
+    doc = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    triggers = doc.get("on") or doc.get(True) or {}
+    assert "pull_request" not in triggers and "pull_request_target" not in triggers
+    assert "schedule" in triggers and "workflow_dispatch" in triggers
+    assert doc["jobs"]["purge"]["runs-on"] == ["self-hosted", "self-hosted-x64"]
