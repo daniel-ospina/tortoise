@@ -127,6 +127,7 @@ from .entity_visibility import (
     encode_external_id_sources,
     external_id_source_map,
     filter_scoped_entity_payload,
+    filter_scoped_merge_guard,
     filter_scoped_merge_receipt,
     internal_entity_provenance_write_scope,
     merge_alias_source_map,
@@ -2769,6 +2770,13 @@ def reverse_entity_merge(
         "rejected_pair": [rec_survivor_id, rec_merged_id],
     }
     if _vis is not None:
+        _result["never_merge_guard"] = filter_scoped_merge_guard(
+            guard, _vis,
+        ) or {
+            "guarded": False,
+            "pair": [],
+            "never_merge_with": {},
+        }
         _alias_map = alias_source_map(survivor_alias_sources_raw)
         _ext_map = external_id_source_map(survivor_ext_sources_raw)
         _result["removed_aliases"] = [

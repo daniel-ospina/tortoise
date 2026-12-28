@@ -21106,6 +21106,8 @@ class TortoiseSDK:
                 alias_key,
                 alias_source_map,
                 external_id_source_map,
+                filter_merge_guard_fields,
+                filter_scoped_merge_guard,
                 filter_scoped_merge_receipt,
                 sources_visible,
             )
@@ -21153,6 +21155,15 @@ class TortoiseSDK:
                             k: v for k, v in edge.items() if k != "edge_props"
                         })
                     out["repointed_edges"] = kept_edges
+                filter_merge_guard_fields(out, frozenset(_vis))
+                if "never_merge_guard" in out:
+                    _clean_guard = filter_scoped_merge_guard(
+                        out.get("never_merge_guard"), _vis,
+                    )
+                    if _clean_guard is None:
+                        out.pop("never_merge_guard", None)
+                    else:
+                        out["never_merge_guard"] = _clean_guard
                 return out
             return None
 

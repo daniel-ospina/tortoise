@@ -3061,3 +3061,160 @@ def test_17495_round22_point_merge_alias_provenance(mixed_env):
     with ep_visibility_scope(frozenset({str(surv)})):
         assert "Visible candidate wording R22" not in json.dumps(
             sdk._get_point(surv), default=str)
+
+
+def test_17495_round23_never_merge_guard_and_receipt_scope_isolation(
+    mixed_env, monkeypatch,
+):
+    """Round-23: never-merge guards and merge receipts withhold hidden ids."""
+    from tortoise.entity_hold import write_never_merge_guard
+    from tortoise.entity_visibility import filter_scoped_entity_payload
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+
+    # ── Keep Separate guard leaves a hidden id in the visible entity ──
+    host = sdk.create_entity(
+        "object", "R23 Visible Guard Host", objectKind="core:company",
+    )["node"]
+    host_id = str(host["id"])
+    hidden_partner = sdk.create_entity(
+        "object", "R23 Hidden Guard Partner", objectKind="core:company",
+    )["node"]
+    hidden_partner_id = str(hidden_partner["id"])
+    _link_source_to_entity(sdk, env["public_url"], host_id)
+    _link_source_to_entity(sdk, env["private_url"], hidden_partner_id)
+    vis_host = frozenset({host_id} | env["public_src_ids"])
+
+    guard_res = write_never_merge_guard(
+        sdk, host_id, hidden_partner_id, reason="keep_separate",
+    )
+    assert hidden_partner_id in json.dumps(guard_res, default=str)
+    assert hidden_partner_id in json.dumps(
+        _raw_props(sdk, "Object", host_id), default=str)
+
+    with ep_visibility_scope(vis_host):
+        host_read = sdk.get_entity(host_id)
+        assert hidden_partner_id not in json.dumps(host_read, default=str)
+        assert "never_merge_with" not in host_read
+        direct = filter_scoped_entity_payload(
+            {"id": host_id,
+             "never_merge_with": [hidden_partner_id, host_id]},
+            visible_ids=vis_host,
+        )
+        assert direct.get("never_merge_with") == [host_id]
+
+        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+        mode_tok = mcp_server._transport_mode.set("stdio")
+        try:
+            mcp_host = mcp_server.tortoise_get_entity(host_id)
+            assert hidden_partner_id not in json.dumps(mcp_host, default=str)
+            assert "never_merge_with" not in mcp_host
+        finally:
+            mcp_server._transport_mode.reset(mode_tok)
+
+    # REST object read goes through the same filter.
+    prev_resolver = epv.get_ep_visibility_resolver()
+
+    class _Resolver:
+        def __init__(self, allowed):
+            self.allowed = allowed
+
+        def __call__(self, _ctx):
+            return frozenset(self.allowed)
+
+    epv.set_ep_visibility_resolver(_Resolver(vis_host))
+    try:
+        r_host = env["client"].get(f"/v1/objects/{host_id}")
+        assert r_host.status_code == 200, r_host.text
+        assert hidden_partner_id not in r_host.text
+    finally:
+        epv.set_ep_visibility_resolver(prev_resolver)
+
+    # ── Visible merge inherits a candidate guard against hidden entities ──
+    surv = sdk.create_entity(
+        "object", "R23 Visible Survivor", objectKind="core:company",
+    )["node"]
+    surv_id = str(surv["id"])
+    cand = sdk.create_entity(
+        "object", "R23 Visible Candidate", objectKind="core:company",
+    )["node"]
+    cand_id = str(cand["id"])
+    vis_partner = sdk.create_entity(
+        "object", "R23 Visible Partner", objectKind="core:company",
+    )["node"]
+    vis_partner_id = str(vis_partner["id"])
+    hidden_prior_id = "obj-r23-hidden-prior-17495"
+    for eid in (surv_id, cand_id, vis_partner_id):
+        _link_source_to_entity(sdk, env["public_url"], eid)
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name='R23 Hidden Prior', "
+        "n.canonical_name='r23 hidden prior', n.objectKind='core:company', "
+        "n.status='live', n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": hidden_prior_id},
+    )
+    _link_source_to_entity(sdk, env["private_url"], hidden_prior_id)
+    write_never_merge_guard(sdk, cand_id, hidden_partner_id)
+    write_never_merge_guard(sdk, cand_id, vis_partner_id)
+    write_never_merge_guard(sdk, surv_id, hidden_prior_id)
+    # Hidden ids also ride the guard partners' prior lists.
+    _graph_query(
+        g,
+        "MATCH (n:Object) WHERE n.id IN [$a, $b] "
+        "SET n.never_merge_with=[$cand, $prior]",
+        {"a": hidden_partner_id, "b": vis_partner_id,
+         "cand": cand_id, "prior": hidden_prior_id},
+    )
+    owner_merge = apply_entity_merge(
+        sdk, cand_id, surv_id, method="exact", similarity=1.0,
+    )
+    owner_receipt = owner_merge["merge_receipt"]
+    owner_receipt_dump = json.dumps(owner_receipt, default=str)
+    assert hidden_partner_id in owner_receipt_dump
+    assert hidden_prior_id in owner_receipt_dump
+    assert hidden_partner_id in json.dumps(
+        _raw_props(sdk, "Object", surv_id), default=str)
+
+    vis_merge = frozenset(
+        {surv_id, cand_id, vis_partner_id} | env["public_src_ids"]
+    )
+    with ep_visibility_scope(vis_merge):
+        scoped_receipt = get_merge_receipt(g, merged_id=cand_id)
+        assert scoped_receipt is not None
+        scoped_dump = json.dumps(scoped_receipt, default=str)
+        assert hidden_partner_id not in scoped_dump
+        assert hidden_prior_id not in scoped_dump
+        assert scoped_receipt.get("propagated_guard_ids") == [vis_partner_id]
+        assert scoped_receipt.get("prior_survivor_never_merge") == []
+        assert scoped_receipt.get("guard_partner_prior") == [{
+            "id": vis_partner_id,
+            "prior_never_merge_with": [cand_id],
+        }]
+
+        surv_read = sdk.get_entity(surv_id)
+        surv_dump = json.dumps(surv_read, default=str)
+        assert hidden_partner_id not in surv_dump
+        assert hidden_prior_id not in surv_dump
+        assert surv_read.get("never_merge_with") == [vis_partner_id]
+
+        events_dump = json.dumps(
+            sdk.poll_events(limit=300)["events"], default=str,
+        )
+        assert hidden_partner_id not in events_dump
+        assert hidden_prior_id not in events_dump
+
+        rev = reverse_entity_merge(sdk, merged_id=cand_id)
+        assert rev["reversed"]
+        rev_dump = json.dumps(rev, default=str)
+        assert hidden_partner_id not in rev_dump
+        assert hidden_prior_id not in rev_dump
+        rev_guard = rev["never_merge_guard"]
+        assert hidden_partner_id not in rev_guard.get(
+            "never_merge_with", {}).get(surv_id, [])
+        assert hidden_prior_id not in rev_guard.get(
+            "never_merge_with", {}).get(surv_id, [])
+
+    owner_after = get_merge_receipt(g, merged_id=cand_id)
+    assert hidden_partner_id in json.dumps(owner_after, default=str)

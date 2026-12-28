@@ -338,6 +338,62 @@ def receipt_visible(
     return sources_visible(scope, visible_ids)
 
 
+def filter_merge_guard_fields(
+    out: dict[str, Any],
+    visible: frozenset[str],
+) -> None:
+    """Withhold hidden entity ids from never-merge guard fields (#17495)."""
+    for key in ("prior_survivor_never_merge", "propagated_guard_ids"):
+        if isinstance(out.get(key), list):
+            out[key] = [
+                gid for gid in out[key]
+                if isinstance(gid, str) and gid in visible
+            ]
+    if isinstance(out.get("guard_partner_prior"), list):
+        kept: list[dict[str, Any]] = []
+        for entry in out["guard_partner_prior"]:
+            if not isinstance(entry, Mapping):
+                continue
+            gid = entry.get("id")
+            if not (isinstance(gid, str) and gid in visible):
+                continue
+            clean_entry = dict(entry)
+            if isinstance(clean_entry.get("prior_never_merge_with"), list):
+                clean_entry["prior_never_merge_with"] = [
+                    g for g in clean_entry["prior_never_merge_with"]
+                    if isinstance(g, str) and g in visible
+                ]
+            kept.append(clean_entry)
+        out["guard_partner_prior"] = kept
+
+
+def filter_scoped_merge_guard(
+    guard: object,
+    visible_ids: Collection[str],
+) -> dict[str, Any] | None:
+    """Filter a never-merge guard result for a scoped caller (#17495)."""
+    if not isinstance(guard, Mapping):
+        return None
+    visible = (
+        visible_ids if isinstance(visible_ids, frozenset)
+        else frozenset(visible_ids)
+    )
+    out = dict(guard)
+    if isinstance(out.get("pair"), list):
+        out["pair"] = [
+            gid for gid in out["pair"]
+            if isinstance(gid, str) and gid in visible
+        ]
+    stored = out.get("never_merge_with")
+    if isinstance(stored, Mapping):
+        out["never_merge_with"] = {
+            k: [g for g in (ids or []) if isinstance(g, str) and g in visible]
+            for k, ids in stored.items()
+            if isinstance(k, str) and k in visible
+        }
+    return out
+
+
 def filter_scoped_merge_receipt(
     receipt: object,
     visible_ids: Collection[str],
@@ -348,8 +404,8 @@ def filter_scoped_merge_receipt(
     """Filter a merge receipt for a scoped caller (#17495).
 
     Requires both endpoints + sourceScope visible, then withholds aliases,
-    external ids, dependents and repointed-edge peers that are not visible
-    (fail closed when their provenance is absent).
+    external ids, dependents, guard fields and repointed-edge peers that are
+    not visible (fail closed when their provenance is absent).
     """
     if not isinstance(receipt, Mapping):
         return None
@@ -399,6 +455,7 @@ def filter_scoped_merge_receipt(
             clean_edge = {k: v for k, v in edge.items() if k != "edge_props"}
             kept_edges.append(clean_edge)
         out["repointed_edges"] = kept_edges
+    filter_merge_guard_fields(out, visible)
     for key in _RECEIPT_SCOPE_KEYS:
         out.pop(key, None)
     return out
@@ -654,6 +711,7 @@ def _filter_identity_refs(out: dict[str, Any], visible: frozenset[str]) -> None:
     for _lk in (
         "temporal_target_ids", "temporalTargetIds",
         "dedup_target_ids", "dedupTargetIds",
+        "never_merge_with", "neverMergeWith",
     ):
         if _lk not in out:
             continue
@@ -696,6 +754,7 @@ _ENTITY_SHAPE_KEYS = (
     "resolved_from", "resolvedFrom", "superseded_by", "supersededBy",
     "dedup_reviewed", "dedup_target_id", "dedup_rejected_targets",
     "temporal_target_id", "temporal_target_ids", "temporal_reviewed",
+    "never_merge_with",
 )
 _NON_ENTITY_SHAPE_KEYS = (
     "pointKind", "eventKind", "sourceKind", "documentKind", "op_type",
@@ -744,6 +803,7 @@ def filter_scoped_entity_payload(
             "supersededBy", "superseded_by",
             "dedup_target_id", "dedupTargetId",
             "dedup_target_ids", "dedupTargetIds",
+            "never_merge_with", "neverMergeWith",
             "dedup_rejected_targets", "dedup_reviewed",
             "dedup_candidate", "dedup_method", "dedup_similarity",
             "temporal_target_id", "temporalTargetId",
