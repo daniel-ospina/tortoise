@@ -12498,6 +12498,14 @@ surfaces:
   # #17514: hermetic record/backup/entrypoint transport-TLS gate matrix
   # (core fallback; dual-registered with `api` for the `__main__.py` seam).
   - test_transport_tls_fail_closed.py
+  # #17570/#17578: update_knowledge projection sync suite; subjects are
+  # `tortoise/sdk.py`/`record_serve.py`/`projection/__init__.py` (all `core`).
+  - test_17570_update_knowledge_projection_sync.py
+  # Declared so their `durations` rows are classified (they were derived into
+  # `core` at read time only; main's #17608/#17610 added the files unrowed).
+  - test_17490_reconciliation.py
+  - test_17491_stage1_nli_triage_funnel.py
+  - test_11713_phase2_kind_check.py
   ep:
   # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
   # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
