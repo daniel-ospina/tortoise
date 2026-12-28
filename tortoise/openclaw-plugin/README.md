@@ -95,7 +95,9 @@ turn). A local-command timeout or spawn failure is no longer silent: it writes
 an `install-inert` breadcrumb to
 `$HOME/.tortoise/capture-errors/openclaw-install.json` (or
 `$(dirname $TORTOISE_IMPORT_RECEIPT_DIR)/capture-errors/` when that override is
-set) and logs the reason to stderr (`#4314`, `#8959`).
+set) and logs the reason to stderr (`#4314`, `#8959`). If both transports are
+configured, the local `command` path is selected; unset `command` /
+`$TORTOISE_COMMAND` to use the hosted path.
 
 ## Test
 
@@ -107,7 +109,8 @@ node --test tortoise/openclaw-plugin/index.test.mjs
 spool parser, and the hosted body (validated with the server's own
 `VolunteerContextRequest`) against it.
 
-`tortoise-hook-version` is the install-contract generation (version 2: the
-hosted contract + continuity). Re-install after an upgrade —
+`tortoise-hook-version` is the install-contract generation (version 5: the
+hosted contract + continuity, plus the local-failure breadcrumb). Re-install
+after an upgrade —
 `tortoise session verify --harness openclaw` / `tortoise doctor` report an
 older installed copy as stale.

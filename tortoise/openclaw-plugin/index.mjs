@@ -49,7 +49,7 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 
 export const PLUGIN_ID = "tortoise";
 export const DEFAULT_TIMEOUT_MS = 800;
@@ -162,17 +162,17 @@ function positiveInt(value, fallback) {
  * receipt dir is ``$TORTOISE_IMPORT_RECEIPT_DIR`` or
  * ``$HOME/.tortoise/import-receipts``.
  */
-export function installInertBreadcrumbPath(env = process.env, home = homedir()) {
+export function installInertBreadcrumbPath(env = process.env, home) {
   const override = env?.TORTOISE_IMPORT_RECEIPT_DIR;
-  const baseHome = env?.HOME && env.HOME.trim() ? env.HOME.trim() : home || "/nonexistent";
+  const baseHome = env?.HOME && env.HOME.trim() ? env.HOME.trim() : home || homedir();
   const receiptDir = override && override.trim()
-    ? override.trim()
+    ? normalize(override.trim())
     : join(baseHome, ".tortoise", "import-receipts");
   return join(dirname(receiptDir), "capture-errors", "openclaw-install.json");
 }
 
 /** Write the best-effort #4314 breadcrumb; never throws into the turn. */
-export function recordInstallInert(detail, env = process.env, home = homedir()) {
+export function recordInstallInert(detail, env = process.env, home) {
   try {
     const crumb = installInertBreadcrumbPath(env, home);
     mkdirSync(dirname(crumb), { recursive: true });
@@ -629,10 +629,7 @@ function parseCommandOutput(stdout) {
 
 function localCommandFailureDetail(error, timeoutMs) {
   const msg = String(error?.message || "");
-  const timedOut =
-    error?.killed === true ||
-    error?.code === "ETIMEDOUT" ||
-    /\btimed?\s*out\b/i.test(msg);
+  const timedOut = error?.killed === true || error?.code === "ETIMEDOUT";
   if (timedOut) {
     return `local reflex command timed out after ${timeoutMs} ms and injected nothing — raise timeoutMs for the local command path or use the hosted apiKey`;
   }

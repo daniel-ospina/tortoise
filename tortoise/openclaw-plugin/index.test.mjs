@@ -87,6 +87,10 @@ test("install-inert breadcrumb slot mirrors hook_install (#4314/#8959)", () => {
     installInertBreadcrumbPath({ TORTOISE_IMPORT_RECEIPT_DIR: "/var/x/receipts" }, "/home/u"),
     "/var/x/capture-errors/openclaw-install.json",
   );
+  assert.equal(
+    installInertBreadcrumbPath({ TORTOISE_IMPORT_RECEIPT_DIR: "/var/x/receipts/." }, "/home/u"),
+    "/var/x/capture-errors/openclaw-install.json",
+  );
 });
 
 test("spoolFile: ONE file per session, filesystem-safe and collision-proof", () => {
@@ -191,7 +195,7 @@ test("local reflex timeout/failure leaves an install-inert breadcrumb (#4314/#89
     assert.match(record.recorded_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
 
     const bad = join(dir, "bad.sh");
-    writeFileSync(bad, "#!/bin/sh\nexit 3\n");
+    writeFileSync(bad, "#!/bin/sh\necho 'connection timed out' >&2\nexit 3\n");
     chmodSync(bad, 0o755);
     const api2 = fakeApi({ command: bad, timeoutMs: 1000 });
     register(api2);
@@ -202,6 +206,7 @@ test("local reflex timeout/failure leaves an install-inert breadcrumb (#4314/#89
     record = JSON.parse(readFileSync(crumb, "utf8"));
     assert.match(record.detail, /failed/);
     assert.match(record.detail, /3/);
+    assert.doesNotMatch(record.detail, /timed out/);
   } finally {
     if (prevReceipt === undefined) delete process.env.TORTOISE_IMPORT_RECEIPT_DIR;
     else process.env.TORTOISE_IMPORT_RECEIPT_DIR = prevReceipt;
