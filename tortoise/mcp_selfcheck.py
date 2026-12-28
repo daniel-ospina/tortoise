@@ -3018,8 +3018,10 @@ _SAFE_PY_BOOL_FLAGS = frozenset("BEIOPSbdqsuv")
 #: CPython short flags that take one value argument (attached or separate).
 _SAFE_PY_VALUE_FLAGS = frozenset("WX")
 
-#: `env(1)` flags that split shebang arguments without mutating the environment.
-_SAFE_ENV_FLAGS = frozenset({"-S", "--split-string"})
+#: `env(1)` flag that splits shebang arguments without mutating the environment.
+#: Only portable `-S` is accepted: GNU `--split-string` is rejected by BSD/macOS
+#: `/usr/bin/env` (#17674 R4).
+_SAFE_ENV_FLAGS = frozenset({"-S"})
 
 _NO_MODULE_NAMED_RE = re.compile(
     r"no module named\s+['\"]?([a-zA-Z0-9_.]+)['\"]?", re.IGNORECASE
@@ -3052,6 +3054,27 @@ def _has_path_sep(value: str) -> bool:
     return "/" in value or (os.sep != "/" and os.sep in value)
 
 
+def _invalid_env_reason(entry: dict) -> str | None:
+    """Return why `entry['env']` cannot be passed to a child process, or None when valid.
+
+    Never includes env values in the returned message so secrets cannot leak
+    into diagnostics (#17674 R4).
+    """
+    raw_env = entry.get("env")
+    if not isinstance(raw_env, dict):
+        return None
+    for key, value in raw_env.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        if not key or "=" in key or "\x00" in key:
+            return (f"env variable name {key!r} is illegal "
+                    "(must be non-empty without `=` or NUL)")
+        expanded, _unset = _expand(value)
+        if "\x00" in expanded:
+            return f"env variable `{key}` contains an embedded NUL byte"
+    return None
+
+
 def _effective_child_env(entry: dict) -> dict[str, str]:
     """Return `os.environ` overlaid with expanded string entries from `entry['env']` (#17674 R3)."""
     env = dict(os.environ)
@@ -3065,23 +3088,29 @@ def _effective_child_env(entry: dict) -> dict[str, str]:
 
 
 def _effective_probe_cwd(entry: dict, project_dir: Path | None) -> tuple[Path | None, Path | None]:
-    """Return ``(declared_cwd_path, probe_cwd)`` for a stdio entry (#17674 R3).
+    """Return ``(declared_cwd_path, probe_cwd)`` as absolute paths (#17674 R3/R4).
 
-    `declared_cwd_path` is the resolved `entry['cwd']` path when declared (else
-    `None`), and `probe_cwd` is the working directory used for command lookup
-    and import probes (`declared_cwd_path` when it exists, else `project_dir`).
+    Uses `os.path.abspath` (preserving symlinks) so relative `--dir` values like
+    `dir="nested"` never double-prefix relative `command`/`PATH` lookups when
+    passed to `subprocess.run(..., cwd=probe_cwd)`.
     """
+    base_project = (
+        Path(os.path.abspath(project_dir)) if project_dir is not None else None
+    )
     raw_cwd = entry.get("cwd")
     cwd_str = _expand(raw_cwd)[0] if isinstance(raw_cwd, str) and raw_cwd else ""
     declared: Path | None = None
     if cwd_str:
         cpath = Path(cwd_str)
-        declared = cpath if cpath.is_absolute() or project_dir is None else (
-            Path(project_dir) / cpath
-        )
+        if cpath.is_absolute():
+            declared = Path(os.path.abspath(cpath))
+        elif base_project is not None:
+            declared = Path(os.path.abspath(base_project / cpath))
+        else:
+            declared = Path(os.path.abspath(cpath))
     if declared is not None and declared.exists():
         return declared, declared
-    return declared, (Path(project_dir) if project_dir is not None else None)
+    return declared, base_project
 
 
 def _resolve_on_path(
@@ -3090,21 +3119,27 @@ def _resolve_on_path(
     child_env: dict[str, str] | None = None,
     probe_cwd: Path | None = None,
 ) -> Path | None:
-    """Resolve a bare command name using `child_env['PATH']` relative to `probe_cwd`."""
+    """Resolve a bare command name using `child_env['PATH']` relative to `probe_cwd`.
+
+    Returns an absolute path (`os.path.abspath`, preserving venv symlinks).
+    """
     if not name:
         return None
     if os.name == "nt":
         path_val = (child_env.get("PATH") if child_env is not None
                     else os.environ.get("PATH"))
         found = shutil.which(name, path=path_val)
-        return Path(found) if found else None
+        return Path(os.path.abspath(found)) if found else None
     path_str = (child_env.get("PATH") if child_env is not None
                 else os.environ.get("PATH")) or ""
-    base_cwd = probe_cwd if probe_cwd is not None else Path.cwd()
+    base_cwd = (
+        Path(os.path.abspath(probe_cwd)) if probe_cwd is not None
+        else Path(os.path.abspath(Path.cwd()))
+    )
     for raw_dir in path_str.split(os.pathsep):
         entry_dir = Path(raw_dir) if raw_dir else Path(".")
         search_dir = entry_dir if entry_dir.is_absolute() else (base_cwd / entry_dir)
-        candidate = search_dir / name
+        candidate = Path(os.path.abspath(search_dir / name))
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
@@ -3177,13 +3212,19 @@ def _resolve_stdio_executable(
     child_env: dict[str, str] | None = None,
     probe_cwd: Path | None = None,
 ) -> Path | None:
-    """Resolve a stdio command string to its executable file on disk, or None."""
+    """Resolve a stdio command string to its absolute executable path (preserving symlinks)."""
     if not command:
         return None
     if _has_path_sep(command):
         candidate = Path(command)
-        if not candidate.is_absolute() and probe_cwd is not None:
-            candidate = probe_cwd / candidate
+        if not candidate.is_absolute():
+            base = (
+                Path(os.path.abspath(probe_cwd)) if probe_cwd is not None
+                else Path(os.path.abspath(Path.cwd()))
+            )
+            candidate = Path(os.path.abspath(base / candidate))
+        else:
+            candidate = Path(os.path.abspath(candidate))
         return candidate if candidate.is_file() else None
     return _resolve_on_path(command, child_env=child_env, probe_cwd=probe_cwd)
 
@@ -3215,6 +3256,11 @@ def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] |
     return exec_tokens[0], flags
 
 
+def _ascii_ws_split(text: str) -> list[str]:
+    """Split strictly on POSIX kernel `#!` whitespace (ASCII space/tab), never Unicode whitespace."""
+    return [tok for tok in re.split(r"[ \t]+", text.strip(" \t")) if tok]
+
+
 def _parse_shebang_line(
     shebang: str,
     second_line: bytes,
@@ -3232,6 +3278,11 @@ def _parse_shebang_line(
     """
     import shlex
 
+    # ⛔ Kernel `#!` tokenization splits ONLY on ASCII space and tab; Unicode
+    # whitespace such as U+00A0 (NBSP) or control chars stay part of the path
+    # and fail execve with ENOENT (#17674 R4).
+    if any(ch.isspace() and ch not in (" ", "\t") for ch in shebang):
+        return None
     shebang = shebang.strip(" \t")
     if not shebang:
         return None
@@ -3239,10 +3290,10 @@ def _parse_shebang_line(
         end = shebang.find('"', 1)
         if end < 0:
             return None
-        rest = shebang[end + 1:].strip()
-        tokens = [shebang[1:end], *rest.split()] if rest else [shebang[1:end]]
+        rest = shebang[end + 1:].strip(" \t")
+        tokens = [shebang[1:end], *_ascii_ws_split(rest)] if rest else [shebang[1:end]]
     else:
-        tokens = shebang.split()
+        tokens = _ascii_ws_split(shebang)
     if not tokens:
         return None
     outer = tokens[0]
@@ -3349,43 +3400,49 @@ def _parse_shebang_line(
 def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
     """Extract the shebang embedded in a pip/distlib Windows `.exe` launcher.
 
-    On Windows a console script is a PE launcher followed by its `#!<python>`
-    line and a zip payload; there is no `#!` at byte 0, so requiring a shebang
-    first line would abstain on every legitimate `.exe` (#17674 R2).
+    On Windows a console script is a PE (`MZ`) stub, immediately followed by
+    its `#!<python>` line, immediately followed by a valid ZIP archive
+    containing `__main__.py`. Anchoring to the real ZIP payload and
+    `__main__.py` ensures truncated stubs or incidental `#!` bytes abstain
+    instead of passing live checks (#17674 R2/R4).
     """
+    import zipfile
+
     if resolved.suffix.lower() != ".exe":
         return None
     try:
         with resolved.open("rb") as fh:
             if fh.read(2) != b"MZ":
                 return None
-            fh.seek(0)
-            data = fh.read(1 << 20)
-    except OSError:
-        return None
-    # The shebang is appended directly after the PE stub (no guaranteed newline
-    # before it), so scan for `#!` occurrences rather than line starts.
-    start = 0
-    while True:
-        idx = data.find(b"#!", start)
-        if idx < 0:
+        with zipfile.ZipFile(resolved, "r") as zf:
+            infos = zf.infolist()
+            if not infos or not any(i.filename == "__main__.py" for i in infos):
+                return None
+            zip_start = min(i.header_offset for i in infos)
+        if zip_start <= 2:
             return None
-        start = idx + 2
-        end = data.find(b"\n", idx)
-        if end < 0 or end - idx > 514:
-            continue
-        chunk = data[idx + 2:end].rstrip(b"\r")
-        try:
-            text = chunk.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-        if "\x00" in text:
-            continue
-        parsed = _parse_shebang_line(
-            text, b"", allow_quoted_interpreter=True
-        )
-        if parsed is not None:
-            return parsed
+        window_start = max(0, zip_start - 516)
+        with resolved.open("rb") as fh:
+            fh.seek(window_start)
+            prefix = fh.read(zip_start - window_start)
+    except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile):
+        return None
+    if not prefix.endswith(b"\n"):
+        return None
+    line_end = len(prefix) - 1
+    if line_end > 0 and prefix[line_end - 1:line_end] == b"\r":
+        line_end -= 1
+    idx = prefix.rfind(b"#!", 0, line_end)
+    if idx < 0:
+        return None
+    chunk = prefix[idx + 2:line_end]
+    if b"\n" in chunk or b"\r" in chunk or b"\x00" in chunk:
+        return None
+    try:
+        text = chunk.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return _parse_shebang_line(text, b"", allow_quoted_interpreter=True)
 
 
 def _shebang_python(
@@ -3507,7 +3564,7 @@ def _missing_module(command: str, module: str, *,
             cwd=str(probe_cwd) if probe_cwd is not None else None,
             env=probe_env,
             capture_output=True, text=True, timeout=20, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return f"the interpreter could not be run ({type(exc).__name__})"
     if proc.returncode == 0:
         return ""
@@ -3592,7 +3649,7 @@ def _probe_python_environment(
             cwd=str(probe_cwd) if probe_cwd is not None else None,
             env=probe_env,
             capture_output=True, text=True, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None, None
     if proc.returncode != 0:
         return None, None
@@ -4478,6 +4535,15 @@ def _classify(harness: str, *, project_dir: Path | None = None
         # remaining expansion is a value the entry can actually be built with.
         raw_cmd = entry.get("command") or ""
         cmd = _expand(raw_cmd)[0] if raw_cmd else raw_cmd
+        bad_env = _invalid_env_reason(entry)
+        if bad_env is not None:
+            return Verdict(
+                status=COMMAND_MISSING,
+                detail=(f"the entry's `env` cannot be passed to a child "
+                        f"process: {bad_env}"),
+                fix=(f"fix the invalid `env` entry in {source}, or "
+                     f"re-register it: `tortoise onboard --harness {harness}`"),
+                source=source, transport=transport, configs_read=read)
         child_env = _effective_child_env(entry)
         declared_cwd, probe_cwd = _effective_probe_cwd(entry, project_dir)
         if cmd and _has_path_sep(cmd):

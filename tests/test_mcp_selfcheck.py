@@ -5021,7 +5021,15 @@ def test_shebang_kernel_argument_semantics_reject_multi_token_launchers(
 
 def test_windows_pe_console_script_launcher_is_verified_not_abstained(
         project, tmp_path, monkeypatch):
-    """#17674 R2 F2: pip/distlib Windows `.exe` launcher's embedded shebang is verified."""
+    """#17674 R2/R4: valid Windows PE+ZIP `.exe` verifies; truncated `.exe` abstains."""
+    import io
+    import zipfile
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        zf.writestr("__main__.py", "from tortoise.mcp_bridge import main\nmain()\n")
+    pe_header = b"MZ\x90\x00" + b"\x00" * 64 + b'#!"' + str(sys.executable).encode() + b'"\n'
+
     server = HTTPServer(("127.0.0.1", 0), _Ok)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -5029,19 +5037,31 @@ def test_windows_pe_console_script_launcher_is_verified_not_abstained(
         monkeypatch.setenv("TORTOISE_MCP_URL",
                            f"http://127.0.0.1:{server.server_port}/mcp")
         monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
-        exe = tmp_path / "tortoise-mcp-bridge.exe"
-        exe.write_bytes(
-            b"MZ\x90\x00" + b"\x00" * 64
-            + b"#!\"" + str(sys.executable).encode() + b"\"\n"
-            + b"PK\x03\x04\x00\x00"
-        )
-        exe.chmod(0o755)
 
+        # 1. Truncated `.exe` (no ZIP payload) MUST abstain and not write AGENTS.md.
+        trunc_exe = tmp_path / "trunc" / "tortoise-mcp-bridge.exe"
+        trunc_exe.parent.mkdir()
+        trunc_exe.write_bytes(pe_header)
+        trunc_exe.chmod(0o755)
+        res_trunc = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(trunc_exe), hooks=False
+        )
+        assert not res_trunc.ok
+        assert res_trunc.verdict is not None
+        assert res_trunc.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, (
+            res_trunc.verdict.line()
+        )
+        assert not (project / "AGENTS.md").exists()
+
+        # 2. Complete PE + shebang + ZIP containing `__main__.py` verifies OK.
+        exe = tmp_path / "full" / "tortoise-mcp-bridge.exe"
+        exe.parent.mkdir()
+        exe.write_bytes(pe_header + zip_buf.getvalue())
+        exe.chmod(0o755)
         res = harness_onboard.onboard(
             "pi", project_dir=project, python=str(exe), hooks=False
         )
         assert res.ok, res.verdict.line() if res.verdict else "no verdict"
-        assert res.verdict is not None and res.verdict.status == mcp_selfcheck.OK
         assert (project / "AGENTS.md").exists()
     finally:
         server.shutdown()
@@ -5347,6 +5367,8 @@ def test_crlf_spaced_direct_shebang_and_trailing_env_flag_abstain_on_live_check(
             f"#!{sys.executable}\r\n".encode(),
             f"#!{spaced_py}\n".encode(),
             f"#!/usr/bin/env {sys.executable} -S\n".encode(),
+            f"#!/usr/bin/env --split-string {sys.executable} -B\n".encode(),
+            f"#!{sys.executable}".encode() + b"\xc2\xa0\n",
         )):
             bin_dir = tmp_path / f"abstain-bin-{idx}"
             bin_dir.mkdir()
@@ -5365,3 +5387,58 @@ def test_crlf_spaced_direct_shebang_and_trailing_env_flag_abstain_on_live_check(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_invalid_entry_env_returns_named_failure_without_leaking_values(project):
+    """#17674 R4 F3: illegal env name or NUL byte returns `command-missing`, never ValueError."""
+    secret_val = "tt_super_secret_val_17674"
+    for bad_env, expected_detail in (
+        ({"A=B": secret_val}, "illegal"),
+        ({"FOO": f"{secret_val}\x00tail"}, "NUL byte"),
+    ):
+        _write_config(project, {
+            "type": "stdio",
+            "command": sys.executable,
+            "args": ["-m", "tortoise.mcp_bridge"],
+            "env": bad_env,
+        })
+        verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+        assert verdict.status == mcp_selfcheck.COMMAND_MISSING, (bad_env, verdict.line())
+        assert expected_detail in verdict.detail, (bad_env, verdict.detail)
+        assert secret_val not in verdict.line(), "env values must never appear in diagnostics"
+
+
+def test_relative_project_dir_does_not_double_prefix_nested_venv_lookup(
+        tmp_path, monkeypatch):
+    """#17674 R4 F4: relative `project_dir='nested'` probes outer venv, not `nested/nested`."""
+    import venv
+
+    outer = tmp_path / "nested"
+    inner = outer / "nested"
+    outer.mkdir()
+    (outer / ".git").mkdir()
+    venv.create(outer, with_pip=False, symlinks=True)
+    venv.create(inner, with_pip=False, symlinks=True)
+    inner_site = next((inner / "lib").glob("python*/site-packages"))
+    (inner_site / "tortoise").mkdir(parents=True)
+    (inner_site / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    (inner_site / "tortoise" / "mcp_bridge.py").write_text(
+        "def main(): return 0\n", encoding="utf-8"
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    for cmd in ("bin/python", "python"):
+        _write_config(outer, {
+            "type": "stdio",
+            "command": cmd,
+            "args": ["-m", "tortoise.mcp_bridge"],
+            "env": {
+                "PATH": "bin",
+                "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/",
+            },
+        })
+        verdict = mcp_selfcheck.classify("pi", project_dir=Path("nested"))
+        assert verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, (
+            cmd, verdict.line()
+        )
