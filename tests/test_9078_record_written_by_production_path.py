@@ -619,6 +619,9 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # verifying all five replacement halfvec HNSW indexes are valid.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261227015000_record_drop_legacy_float32_hnsw.sql", None),
+    # #17582 — upgrade the lexical RPCs after older steps reinstall legacy overloads.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261228020000_record_lexical_space_prefilter.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
