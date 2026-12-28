@@ -112,7 +112,7 @@ def test_overdue_needs_full_window_past_due_and_anchors_never_scheduled(
     assert overdue_ids == ["g_b", "g_c", "g_p"]
     assert all(e["owner"] == cs.DEFAULT_OWNER for e in later["overdue"])
     assert all(e["next_retry_at"] for e in later["overdue"])
-    assert all("g_a" != e["graph_id"] for e in later["overdue"])
+    assert all(e["graph_id"] != "g_a" for e in later["overdue"])
     # Durably anchored at T0, so the promoted graph's overdue instant is
     # T0+window — never derived from its old created_at.
     assert _anchor(cp, "g_p")["first_seen_at"] == T0.isoformat()
