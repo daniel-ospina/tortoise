@@ -6258,3 +6258,29 @@ def test_pip_double_quoted_dollar_abstains_while_uv_single_quoted_dollar_verifie
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_corrupt_pe_zip_central_directory_abstains(project, tmp_path):
+    """#17674: corrupt ZIP central directory/deflate errors abstain instead of crashing."""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("__main__.py",
+                    "from tortoise.mcp_bridge import main\nmain()\n")
+    corrupt = bytearray(buf.getvalue())
+    corrupt[157] ^= 0xFF
+    header = (b"MZ\x90\x00" + b"\x00" * 64 + b'#!"'
+              + str(sys.executable).encode() + b'"\n')
+    exe = project / "tortoise-mcp-bridge.exe"
+    exe.write_bytes(header + bytes(corrupt))
+    exe.chmod(0o755)
+    _write_config(project, {
+        "type": "stdio",
+        "command": str(exe),
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()

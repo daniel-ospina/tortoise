@@ -3823,7 +3823,6 @@ def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
     """
     import io
     import zipfile
-    import zlib
 
     if resolved.suffix.lower() != ".exe":
         return None
@@ -3884,8 +3883,9 @@ def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
             return None
         window_start = max(0, zip_start - 516)
         prefix = data[window_start:zip_start]
-    except (OSError, EOFError, RuntimeError, UnicodeError, zlib.error,
-            zipfile.BadZipFile, zipfile.LargeZipFile):
+    except Exception:
+        # Malformed/unsupported launcher archive (bad central directory,
+        # LZMA/deflate payload, PE resource parse) must abstain, never crash.
         return None
     if not prefix.endswith(b"\n"):
         return None
