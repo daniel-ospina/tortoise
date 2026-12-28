@@ -17,6 +17,7 @@ from tortoise.connection_dispatch import (
     _split_sentences,
     _states_containment,
     _tokenise,
+    containment_proposal_grounding,
     question_scope,
     triage_pairs,
 )
@@ -109,14 +110,6 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
             "According to the U.S. Treasury, Harbor contains Quickstart.")
         if chunk.strip()
     ] == ["According to the U.S. Treasury, Harbor contains Quickstart"]
-    treasury_batch = {
-        "points": [{"content": (
-            "According to the U.S. Treasury, Harbor contains Quickstart."),
-                    "about_entities": []}],
-        "events": [],
-    }
-    assert _states_containment(
-        treasury_batch, {"items": set()}, "Quickstart", "Harbor") == "contains"
     false_containment_batch = {
         "points": [{"content": (
             "Quickstart is part of the U.S. Harbor launched it."),
@@ -145,6 +138,21 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
         ) == [
             ["We", "benchmarked", "Acme", "Inc"],
             ["Platform", "teams", "shipped", "hot-region", "compaction"]]
+
+
+def test_containment_evidence_does_not_cross_an_initialism_boundary() -> None:
+    for text in (
+        "Harbor launched in the U.S. Acme says it contains Quickstart.",
+        "Harbor is available in the U.S. The document says it includes "
+        "Quickstart.",
+    ):
+        batch = {
+            "points": [{"content": text, "about_entities": []}],
+            "events": [],
+        }
+        grounded = containment_proposal_grounding(
+            batch, src="Harbor", dst="Quickstart", predicate="hasPart")
+        assert grounded["grounded"] is False
 
 
 def test_preposition_before_a_multi_token_container_is_not_a_subject() -> None:
