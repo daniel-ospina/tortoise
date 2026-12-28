@@ -3734,16 +3734,24 @@ def _check_python_module_import(
                 f"outdated install)"
             )
         extra = f"; {'; '.join(notes)}" if notes else ""
+        if module_name == "tortoise.mcp_bridge":
+            fix_msg = (
+                f"install `tortoise-graph` (NOT PyPI `tortoise`) on Python >= "
+                f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                f"(`pip install tortoise-graph`), then use the "
+                f"distribution-unique `tortoise-mcp-bridge` console script "
+                f"(`tortoise onboard --harness {harness}`)")
+        else:
+            fix_msg = (
+                f"install tortoise for `{python_cmd}`, or pin this box's "
+                f"interpreter: `tortoise onboard --harness {harness}` from "
+                f"the environment that has it")
         return Verdict(
             status=PYTHON_LACKS_TORTOISE,
             detail=(f"{label} cannot run: {missing} "
                     f"— the command exists, so a spawn SUCCEEDS and "
                     f"the import fails inside the child{extra}"),
-            fix=(f"install `tortoise-graph` (NOT PyPI `tortoise`) on Python >= "
-                 f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
-                 f"(`pip install tortoise-graph`), then use the "
-                 f"distribution-unique `tortoise-mcp-bridge` console script "
-                 f"(`tortoise onboard --harness {harness}`)"),
+            fix=fix_msg,
             source=source, transport=transport, configs_read=configs_read)
     # ⛔ NOT EVERY IMPORT FAILURE IS A MISSING MODULE. `python -c
     # "import tortoise.mcp_server"` on an interpreter that HAS

@@ -4708,6 +4708,33 @@ def test_python_lacks_tortoise_names_version_and_pypi_tortoise_collision(
     assert "/fake/py39/site-packages/tortoise/__init__.py" in verdict.detail, verdict.detail
     assert "tortoise-graph" in verdict.fix and "tortoise-mcp-bridge" in verdict.fix, verdict.fix
 
+    # A legacy `-m` entry for another Tortoise module (e.g. `tortoise.mcp_server`)
+    # must get an interpreter/install remedy, not the hosted bridge console script.
+    srv_bin = tmp_path / "srv-bin"
+    srv_bin.mkdir()
+    server_py = srv_bin / "python3"
+    server_py.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "-c" ]; then\n'
+        "  echo \"ModuleNotFoundError: No module named 'tortoise.mcp_server'\" >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "printf '%s\\n' '{\"version\": [3, 9, 6], \"tortoise_file\": \"/fake/py39/site-packages/tortoise/__init__.py\"}'\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    server_py.chmod(0o755)
+    _write_config(project, {
+        "type": "stdio",
+        "command": str(server_py),
+        "args": ["-m", "tortoise.mcp_server"],
+        "env": {"TORTOISE_DB_URI": "docker://localhost:6379"},
+    })
+    local_verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert local_verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, local_verdict.line()
+    assert "install tortoise" in local_verdict.fix, local_verdict.fix
+    assert "tortoise-mcp-bridge" not in local_verdict.fix, local_verdict.fix
+
 
 def test_bridge_console_script_with_missing_or_broken_shebang_is_diagnosed(
         project, tmp_path, monkeypatch):
@@ -4981,6 +5008,7 @@ def test_shebang_kernel_argument_semantics_reject_multi_token_launchers(
         for idx, header in enumerate((
             f"#!{sys.executable} -u -B\n",
             "#!/usr/bin/env python3 -u\n",
+            "#!/usr/bin/env python3 -S\n",
         )):
             bin_bad = tmp_path / f"bad-shebang-{idx}"
             bin_bad.mkdir()
