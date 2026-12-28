@@ -3615,7 +3615,9 @@ def _run_production_pass(
                 report.removed or report.compacted_fulltext_labels or report.delete_unverified
                 or refused or "plateau" in reason
             ) else _logger.info
-            log("projection eviction %s/%s: %s", org_id, name, report.as_dict())
+            # Omit org_id from clear-text logs (CodeQL py/clear-text-logging-sensitive-data;
+            # mirrors tortoise/quota.py). Graph name identifies the swept tenant graph.
+            log("projection eviction %s: %s", name, report.as_dict())
             if report.delete_unverified or report.after_mb is None:
                 break
             # A held prefix must not hide either the tail of the current
