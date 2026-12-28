@@ -223,6 +223,12 @@ def hosted_16501(tmp_path, monkeypatch):
         audit_events.append({"org_id": org_id, "operation": operation, **kwargs})
 
     monkeypatch.setattr(ha_mod, "_async_audit", _cap_audit)
+    from datetime import UTC, datetime
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid,
+                     "last_sign_in_at": datetime.now(UTC).isoformat()},
+    )
     app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
 
     with patched_tortoise_sdk(db_path), verdict_client(app) as tc:

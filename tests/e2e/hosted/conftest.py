@@ -148,6 +148,7 @@ class _JWKSKeys:
             "aud": "authenticated",
             "sub": user_id,
             "email": email or f"{user_id[:12]}@e2e.premise-labs.dev",
+            "auth_time": now,
             "iat": now,
             "exp": now + ttl_s,
         }
