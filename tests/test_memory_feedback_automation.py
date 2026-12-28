@@ -585,11 +585,17 @@ def test_pending_selectors_require_captured_transcript_evidence():
         assert "public.point AS p" in sql
         assert "public.point AS p2" in sql
         assert "p.is_episodic IS TRUE" in sql
+        assert "p.content IS NOT NULL" in sql
+        assert "p.content ~ '[^[:space:]]'" in sql
         assert "char_length(e.session_id) + 3) ~ '^[0-9]+$'" in sql
-        assert "pg_catalog.btrim(n.narrative) <> ''" in sql
+        assert "n.narrative ~ '[^[:space:]]'" in sql
         assert "s.node_key = e.session_id" in sql
         assert "pg_catalog.md5(s.props->>'parent_session_id')" in sql
+        assert "s.props->>'parent_session_id' = e.session_id" in sql
         assert "pg_catalog.md5(s.props->>'source')" in sql
+        assert "s.props->>'source' = e.session_id" in sql
+        assert "ORDER BY s.created_at ASC NULLS LAST, s.id ASC" in sql
+        assert "LIMIT 200" in sql
         assert "t3-antigravity-" in sql and "t3-codex-" in sql
         assert params == ("org_1", "g_1", 7, 25)
 

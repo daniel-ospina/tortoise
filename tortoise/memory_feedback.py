@@ -1081,7 +1081,9 @@ def _turn_evidence_sql(point_alias: str, session_expr: str) -> str:
         f"      AND {point_alias}.node_key >= {session_expr} || '_t' "
         f"      AND {point_alias}.node_key < {session_expr} || '_u' "
         f"      AND pg_catalog.substring({point_alias}.node_key, "
-        f"            pg_catalog.char_length({session_expr}) + 3) ~ '^[0-9]+$'"
+        f"            pg_catalog.char_length({session_expr}) + 3) ~ '^[0-9]+$' "
+        f"      AND {point_alias}.content IS NOT NULL "
+        f"      AND {point_alias}.content ~ '[^[:space:]]'"
         ")"
     )
 
@@ -1099,8 +1101,9 @@ def _captured_evidence_sql() -> str:
     of those readable transcripts.
     """
     source_arms = " OR ".join(
-        f"pg_catalog.md5(s.props->>'source') = "
-        f"pg_catalog.md5('{prefix}' || e.session_id)"
+        f"(pg_catalog.md5(s.props->>'source') = "
+        f"pg_catalog.md5('{prefix}' || e.session_id) "
+        f"AND s.props->>'source' = '{prefix}' || e.session_id)"
         for prefix in _PARENT_SOURCE_PREFIXES
     )
     return (
@@ -1109,24 +1112,30 @@ def _captured_evidence_sql() -> str:
         "          WHERE n.org_id = e.org_id AND n.graph_id = e.graph_id "
         "            AND n.session_id = e.session_id "
         "            AND n.narrative IS NOT NULL "
-        "            AND pg_catalog.btrim(n.narrative) <> '')"
+        "            AND n.narrative ~ '[^[:space:]]')"
         "      OR " + _turn_evidence_sql("p", "e.session_id") +
-        "      OR EXISTS (SELECT 1 FROM public.session AS s "
+        "      OR EXISTS (SELECT 1 FROM ("
+        "          SELECT s.id FROM public.session AS s "
         "          WHERE s.org_id = e.org_id AND s.graph_id = e.graph_id "
         "            AND (s.node_key = e.session_id "
-        "                 OR pg_catalog.md5(s.props->>'parent_session_id') = "
-        "                    pg_catalog.md5(e.session_id) "
-        "                 OR pg_catalog.md5(s.props->>'source') = "
-        "                    pg_catalog.md5(e.session_id) "
+        "                 OR (pg_catalog.md5(s.props->>'parent_session_id') = "
+        "                     pg_catalog.md5(e.session_id) "
+        "                     AND s.props->>'parent_session_id' = e.session_id) "
+        "                 OR (pg_catalog.md5(s.props->>'source') = "
+        "                     pg_catalog.md5(e.session_id) "
+        "                     AND s.props->>'source' = e.session_id) "
         f"                 OR {source_arms}) "
-        "            AND ("
-        "              EXISTS (SELECT 1 FROM public.session_narrative AS n2 "
-        "                  WHERE n2.org_id = s.org_id AND n2.graph_id = s.graph_id "
-        "                    AND n2.session_id = s.id "
-        "                    AND n2.narrative IS NOT NULL "
-        "                    AND pg_catalog.btrim(n2.narrative) <> '') "
-        "              OR " + _turn_evidence_sql("p2", "s.id") +
-        "            ))"
+        "          ORDER BY s.created_at ASC NULLS LAST, s.id ASC "
+        "          LIMIT 200"
+        "      ) AS s "
+        "      WHERE ("
+        "          EXISTS (SELECT 1 FROM public.session_narrative AS n2 "
+        "              WHERE n2.org_id = e.org_id AND n2.graph_id = e.graph_id "
+        "                AND n2.session_id = s.id "
+        "                AND n2.narrative IS NOT NULL "
+        "                AND n2.narrative ~ '[^[:space:]]') "
+        "          OR " + _turn_evidence_sql("p2", "s.id") +
+        "      ))"
         "  ) "
     )
 

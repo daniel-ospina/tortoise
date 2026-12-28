@@ -1971,7 +1971,7 @@ def run_volunteer_pipeline(
     search = _search_fn if _search_fn is not None else _default_search
     try:
         _left = _remaining_budget_ms()
-        if _left is not None and _left <= 0.0:
+        if _left is not None and _left < 100.0:
             return degraded_response(DEGRADED_TIMEOUT)
         # ── Stage 3: resolve (bounded pool; two arms) ──────────────────────
         # Current-view arm excludes the canonical terminal set (see
@@ -2038,11 +2038,9 @@ def run_volunteer_pipeline(
             _embed_budget_s: float | None = None
             _left = _remaining_budget_ms()
             if _left is not None:
-                if _left < 100.0:
-                    return
                 _embed_budget_s = max(
-                    0.05, min(VOLUNTEER_QUERY_EMBED_BUDGET_S,
-                              (_left - 150.0) / 1000.0),
+                    0.01, min(VOLUNTEER_QUERY_EMBED_BUDGET_S,
+                              (_left - 80.0) / 1000.0),
                 )
             _preencode_shared_query_vec_once(
                 stage["query_text"],
@@ -2124,6 +2122,9 @@ def run_volunteer_pipeline(
                     leg_budget,
                 )
             _preencode_shared_query_vec()
+            _left = _remaining_budget_ms()
+            if _left is not None and _left < 50.0:
+                return degraded_response(DEGRADED_TIMEOUT)
             with ThreadPoolExecutor(max_workers=3) as _pool:
                 def _run_point_leg() -> list[dict]:
                     return [

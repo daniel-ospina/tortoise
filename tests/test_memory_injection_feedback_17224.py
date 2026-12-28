@@ -1464,13 +1464,14 @@ def test_live_pending_selectors_skip_uncaptured_and_blank_narrative_sessions(
     org_id, graph_id = _seed_tenant(admin, "pendingevid")
     direct = f"direct-{uuid.uuid4().hex[:10]}"
     blank = f"blank-{uuid.uuid4().hex[:10]}"
+    ws_blank = f"ws-{uuid.uuid4().hex[:10]}"
     uncaptured = f"uncaptured-{uuid.uuid4().hex[:10]}"
     raw_parent = f"raw-{uuid.uuid4().hex[:10]}"
     child = f"child-{uuid.uuid4().hex[:10]}"
     try:
         with app.cursor() as cur:
             cur.execute("SELECT set_config('app.current_org_id', %s, true)", (org_id,))
-        for sid in (direct, blank, uncaptured, raw_parent):
+        for sid in (direct, blank, ws_blank, uncaptured, raw_parent):
             ev_id = mf.write_injection_event(
                 app, org_id=org_id, graph_id=graph_id, surface="turn_recall",
                 surfaced_ids=["point/pt_x"], session_id=sid, turn_index=1,
@@ -1483,9 +1484,11 @@ def test_live_pending_selectors_skip_uncaptured_and_blank_narrative_sessions(
                 "(org_id, graph_id, session_id, narrative, turn_count) VALUES "
                 "(%s, %s, %s, '[assistant] direct transcript', 1), "
                 "(%s, %s, %s, '   ', 1), "
+                "(%s, %s, %s, E' \\n\\t', 1), "
                 "(%s, %s, %s, '[user] child prompt\n[assistant] child reply', 2)",
                 (org_id, graph_id, direct,
                  org_id, graph_id, blank,
+                 org_id, graph_id, ws_blank,
                  org_id, graph_id, child))
             cur.execute(
                 "INSERT INTO public.node_identity "
@@ -1506,11 +1509,14 @@ def test_live_pending_selectors_skip_uncaptured_and_blank_narrative_sessions(
             assert direct in sids
             assert raw_parent in sids
             assert blank not in sids
+            assert ws_blank not in sids
             assert uncaptured not in sids
         app.rollback()
     finally:
-        with app.cursor() as cur:
-            cur.execute("SELECT set_config('app.current_org_id', %s, true)", (org_id,))
-        app.commit()
-        app.close()
+        with contextlib.suppress(Exception):
+            app.rollback()
+        with contextlib.suppress(Exception):
+            app.close()
+        with admin.cursor() as cur:
+            cur.execute("DELETE FROM public.graphs WHERE org_id=%s", (org_id,))
         admin.close()

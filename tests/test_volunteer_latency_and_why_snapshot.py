@@ -252,23 +252,24 @@ def test_why_assemble_parallel_hinted_probes_on_remote(monkeypatch):
 
 
 def test_pipeline_deadline_degrades_immediately_when_expired(monkeypatch):
-    """An expired request budget returns degraded timeout without starting
-    retrieval, releasing the bounded worker instead of running past the route
-    ceiling."""
+    """An expired or sub-embed-budget request returns degraded timeout without
+    starting retrieval, releasing the bounded worker instead of running past the
+    route ceiling with unclamped leg-level embeds."""
     called: list[int] = []
 
     def _fake_search(*a, **kw):
         called.append(1)
         return []
 
-    with volunteer.pipeline_deadline_scope(0.0):
-        out = volunteer.run_volunteer_pipeline(
-            SimpleNamespace(_is_embedded=False, g=SimpleNamespace()),
-            [{"role": "user", "content": "What changed in the release plan?"}],
-            _search_fn=_fake_search,
-        )
-    assert out["degraded_reason"] == volunteer.DEGRADED_TIMEOUT
-    assert out["pointers"] == []
+    for seconds in (0.0, 0.05):
+        with volunteer.pipeline_deadline_scope(seconds):
+            out = volunteer.run_volunteer_pipeline(
+                SimpleNamespace(_is_embedded=False, g=SimpleNamespace()),
+                [{"role": "user", "content": "What changed in the release plan?"}],
+                _search_fn=_fake_search,
+            )
+        assert out["degraded_reason"] == volunteer.DEGRADED_TIMEOUT
+        assert out["pointers"] == []
     assert called == []
 
 
@@ -337,7 +338,7 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
     assert [p["id"] for p in out["pointers"]] == ["pt_1"]
     point_legs = seen_kwargs["point"]
     assert point_legs and point_legs[0].get("_elevated_timeout_ms") == 250
-    assert embed_budgets == [0.25]
+    assert embed_budgets == [0.32]
     assert ont_calls == []
 
 
