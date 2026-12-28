@@ -1565,7 +1565,8 @@ def test_export_reauth_fresh_fails_closed_and_honours_window():
     naive = (now - timedelta(seconds=10)).replace(tzinfo=None)
     assert sa.reauth_fresh(naive, now=now) is False
     assert sa.reauth_fresh(naive.isoformat(), now=now) is False
-    assert sa.reauth_fresh(now.isoformat(), now=naive) is False
+    naive_ahead = (now + timedelta(seconds=10)).replace(tzinfo=None)
+    assert sa.reauth_fresh(now.isoformat(), now=naive_ahead) is False
 
 
 def test_verify_session_jwt_surfaces_reauth_at_alias(monkeypatch):
