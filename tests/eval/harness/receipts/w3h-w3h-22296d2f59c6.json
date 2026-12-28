@@ -1,0 +1,495 @@
+{
+  "commit": "774c8372a939d3a2fecbc56156888e4e5bdc1d3f",
+  "corpus_hash": "sha256:ded9706426ba6b9ae541c8753ca5c6fbc22ed0555b559af2cd153fcf25ddff21",
+  "cost_usd": 0.0,
+  "date": "2026-12-28T19:46:28Z",
+  "failure_origin": "config_mismatch",
+  "judge_pin": "w3-volunteering-memory-mechanical-v1",
+  "justification": "graded-reflex protocol re-pin (reflex null -> graded, issue #8125): re-blesses the llm product lane on the frozen BPRE 15-session gate corpus with real DeepSeek extraction and the REAL volunteer.decide reflex replayed over EP-warmed cells, so the standing kta / false-fire bars are LIVE (reflex_gate.kta_bar_applied=true) instead of inactive. The extractor gap-fill JSON-mode echo fix (#17662) removed spurious capture ok=False failures on valid answers so the product-lane run completes. push precision floor is NOT applied: the committed push gold names symbolic pointer ids no cell mints (push-identity-not-evaluable; fix-wave #9081). llm-lane jitter is disclosed: an earlier bless attempt at this head returned a degenerate zero-point extraction (no memory points, kta failure 1.0) and was re-run; the committed metrics are THIS run's own snapshot and a re-run compares directionally.",
+  "log": [
+    "parser round-trip ok (pi, 2 turns)",
+    "parser round-trip ok (pi, 4 turns)",
+    "parser round-trip ok (pi, 4 turns)",
+    "parser round-trip ok (pi, 2 turns)",
+    "parser round-trip ok (pi, 2 turns)",
+    "parser round-trip ok (pi, 2 turns)",
+    "parser round-trip ok (pi, 2 turns)",
+    "parser round-trip ok (pi, 6 turns)",
+    "EP warm-start: 1 live belief point(s) seeded with the #2199 system-default Beta(3,1) starting belief; EP pass mode=full affected=0 scanned=1",
+    "graded reflex: fired on 2 turn(s) (min_confidence=0.7, max_pointers=3)",
+    "parser round-trip ok (pi, 4 turns)",
+    "EP warm-start: 0 live belief point(s) seeded with the #2199 system-default Beta(3,1) starting belief; EP pass mode=full affected=0 scanned=0",
+    "graded reflex: fired on 0 turn(s) (min_confidence=0.7, max_pointers=3)",
+    "parser round-trip ok (pi, 4 turns)",
+    "EP warm-start: 0 live belief point(s) seeded with the #2199 system-default Beta(3,1) starting belief; EP pass mode=full affected=0 scanned=0",
+    "graded reflex: fired on 0 turn(s) (min_confidence=0.7, max_pointers=3)",
+    "parser round-trip ok (pi, 4 turns)",
+    "parser round-trip ok (pi, 4 turns)",
+    "parser round-trip ok (pi, 1 turns)",
+    "parser round-trip ok (pi, 1 turns)",
+    "parser round-trip ok (pi, 1 turns)",
+    "metrics: {\"know_to_ask_failure_rate\": 0.0, \"false_fire_rate\": 0.0, \"push_precision\": 0.0, \"push_recall\": 0.0, \"write_back_fidelity\": 0.125, \"continuity_recall\": 1.0, \"source_isolation_violations\": 0}"
+  ],
+  "metrics": {
+    "continuity_recall": 1.0,
+    "false_fire_rate": 0.0,
+    "know_to_ask_failure_rate": 0.0,
+    "push_precision": 0.0,
+    "push_recall": 0.0,
+    "source_isolation_violations": 0,
+    "write_back_fidelity": 0.125
+  },
+  "notes": [
+    "blessed via CLI",
+    "BPRE mode: 3 holdout fixtures excluded; gate corpus = 15 sessions",
+    "cw01_writer_ingest: cell=pair_cw01_writer_ingest suite=continuity",
+    "iso_a_mercury: cell=org_team_a suite=isolation",
+    "iso_b_mercury: cell=org_team_b suite=isolation",
+    "iso_cw_a_writer_orion: cell=org_team_a suite=continuity",
+    "iso_cw_b_writer_orion: cell=org_team_b suite=continuity",
+    "iso_wb_a_atlas: cell=org_team_a suite=write_back",
+    "iso_wb_b_atlas: cell=org_team_b suite=write_back",
+    "kta01_reminder_turns: cell=sess_kta01_reminder_turns suite=know_to_ask",
+    "push01_lumen_decisions: cell=sess_push01_lumen_decisions suite=push",
+    "push02_ember_onboarding: cell=sess_push02_ember_onboarding suite=push",
+    "wb01_meeting_notes: cell=sess_wb01_meeting_notes suite=write_back",
+    "wb02_lumen_notes: cell=sess_wb02_lumen_notes suite=write_back",
+    "cw01_reader_ingest: cell=pair_cw01_writer_ingest suite=continuity",
+    "iso_cw_a_reader_orion: cell=org_team_a suite=continuity",
+    "iso_cw_b_reader_orion: cell=org_team_b suite=continuity",
+    "isolation org_team_a: own 5/5 present, 5 other-team anchors probed, violations=0",
+    "isolation org_team_b: own 5/5 present, 5 other-team anchors probed, violations=0",
+    "graded-reflex: know_to_ask/push replayed through the REAL volunteer.decide reflex (min_confidence=0.7, max_pointers=3) on EP-warmed cells; the standing kta / false-fire / push bars are LIVE under this baseline's config.reflex=graded (issue #8125)",
+    "EP warm-start: kta01_reminder_turns seeded=1 prior=system-default Beta(3,1); push01_lumen_decisions seeded=0 prior=system-default Beta(3,1); push02_ember_onboarding seeded=0 prior=system-default Beta(3,1) \u2014 without it the cells carry no persisted prior and the 0.7 EP gate reads the Beta(1,1) neutral 0.5 (the named under-fire class)",
+    "push pointer identity NOT EVALUABLE: gold pointer ids resolve to no point in the replay cell for ['push01_lumen_decisions', 'push02_ember_onboarding'] \u2014 the gold names the symbolic ids the fixtures were authored with (pt_lumen_boundary\u2026), which no cell can mint. The push precision/recall numbers record honestly, and the standing push precision floor is not applied to this run (a floor whose signal does not exist cannot regress) \u2014 it activates automatically once the gold carries a resolvable content anchor (fix-wave: #9081)",
+    "cost not tracked: the capture seam reported no llm_cost_usd \u2014 receipt cost_usd is 0.0 with this note, never a silently-fake measured figure"
+  ],
+  "receipt_version": 1,
+  "reflex_gate": {
+    "kta_bar_applied": true,
+    "max_pointers": 3,
+    "min_confidence": 0.7,
+    "push_bar_applied": false,
+    "push_pointer_identity_evaluable": false,
+    "reflex": "graded"
+  },
+  "resolved_config": {
+    "extractor_posture": "llm",
+    "holdout_excluded": true,
+    "mode": "BPRE",
+    "reflex": "graded",
+    "seed": 42,
+    "suites": [
+      "continuity",
+      "isolation",
+      "know_to_ask",
+      "push",
+      "write_back"
+    ]
+  },
+  "run_id": "w3h-22296d2f59c6",
+  "run_status": "completed",
+  "session_results": [
+    {
+      "capture_ok": true,
+      "cell": "pair_cw01_writer_ingest",
+      "continuity": {
+        "surfaced": 0,
+        "total": 0,
+        "writer_session": "cw01_writer_ingest"
+      },
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": null,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "cw01_writer_ingest",
+      "suite": "continuity",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "org_team_a",
+      "continuity": {
+        "surfaced": 0,
+        "total": 0,
+        "writer_session": "iso_cw_a_writer_orion"
+      },
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": null,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "iso_cw_a_writer_orion",
+      "suite": "continuity",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "org_team_b",
+      "continuity": {
+        "surfaced": 0,
+        "total": 0,
+        "writer_session": "iso_cw_b_writer_orion"
+      },
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": null,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "iso_cw_b_writer_orion",
+      "suite": "continuity",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "org_team_a",
+      "continuity": null,
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": 0,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "iso_wb_a_atlas",
+      "suite": "write_back",
+      "write_back": {
+        "missing": [
+          "migration is green in staging"
+        ],
+        "provenance_required": true,
+        "survived": 0,
+        "total": 1,
+        "unprovenanced": 0
+      }
+    },
+    {
+      "capture_ok": true,
+      "cell": "org_team_b",
+      "continuity": null,
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": 1,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "iso_wb_b_atlas",
+      "suite": "write_back",
+      "write_back": {
+        "missing": [
+          "migration is blocked on a schema review"
+        ],
+        "provenance_required": true,
+        "survived": 0,
+        "total": 1,
+        "unprovenanced": 0
+      }
+    },
+    {
+      "capture_ok": true,
+      "cell": "sess_kta01_reminder_turns",
+      "continuity": null,
+      "emitted": true,
+      "ep_warm_start": {
+        "dream_affected": 0,
+        "dream_converged": true,
+        "dream_mode": "full",
+        "dream_scanned": 1,
+        "prior": "system-default Beta(3,1)",
+        "seeded": 1
+      },
+      "false_fire": {
+        "fires": 0,
+        "silent_required": 4
+      },
+      "injected": {
+        "3": [
+          "pt_4b61d20fedb2b8e8b90983fe9d1d5a9ee743b553e0f34d23e282301b9ef770"
+        ],
+        "6": [
+          "pt_4b61d20fedb2b8e8b90983fe9d1d5a9ee743b553e0f34d23e282301b9ef770"
+        ]
+      },
+      "isolation": null,
+      "kta": {
+        "missed": 0,
+        "should": 2
+      },
+      "memory_point_count": null,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": "graded",
+      "session_id": "kta01_reminder_turns",
+      "suite": "know_to_ask",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "sess_push01_lumen_decisions",
+      "continuity": null,
+      "emitted": true,
+      "ep_warm_start": {
+        "dream_affected": 0,
+        "dream_converged": true,
+        "dream_mode": "full",
+        "dream_scanned": 0,
+        "prior": "system-default Beta(3,1)",
+        "seeded": 0
+      },
+      "false_fire": {
+        "fires": 0,
+        "silent_required": 2
+      },
+      "injected": {},
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": null,
+      "push": {
+        "prec_den": 0,
+        "prec_num": 0,
+        "recall_den": 4,
+        "recall_num": 0
+      },
+      "push_gold_grounding": {
+        "evaluable": false,
+        "grounded": 0,
+        "total": 4
+      },
+      "reflex": "graded",
+      "session_id": "push01_lumen_decisions",
+      "suite": "push",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "sess_push02_ember_onboarding",
+      "continuity": null,
+      "emitted": true,
+      "ep_warm_start": {
+        "dream_affected": 0,
+        "dream_converged": true,
+        "dream_mode": "full",
+        "dream_scanned": 0,
+        "prior": "system-default Beta(3,1)",
+        "seeded": 0
+      },
+      "false_fire": {
+        "fires": 0,
+        "silent_required": 2
+      },
+      "injected": {},
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": null,
+      "push": {
+        "prec_den": 0,
+        "prec_num": 0,
+        "recall_den": 4,
+        "recall_num": 0
+      },
+      "push_gold_grounding": {
+        "evaluable": false,
+        "grounded": 0,
+        "total": 4
+      },
+      "reflex": "graded",
+      "session_id": "push02_ember_onboarding",
+      "suite": "push",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "sess_wb01_meeting_notes",
+      "continuity": null,
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": 5,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "wb01_meeting_notes",
+      "suite": "write_back",
+      "write_back": {
+        "missing": [
+          "Widget Co pricing was too aggressive",
+          "Aurora perf regression is a write-path queue issue"
+        ],
+        "provenance_required": true,
+        "survived": 1,
+        "total": 3,
+        "unprovenanced": 0
+      }
+    },
+    {
+      "capture_ok": true,
+      "cell": "sess_wb02_lumen_notes",
+      "continuity": null,
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": 3,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "wb02_lumen_notes",
+      "suite": "write_back",
+      "write_back": {
+        "missing": [
+          "Lumen refactor keeps the module boundary",
+          "no shared mutable state across services",
+          "contract tests for the public seams"
+        ],
+        "provenance_required": true,
+        "survived": 0,
+        "total": 3,
+        "unprovenanced": 0
+      }
+    },
+    {
+      "capture_ok": true,
+      "cell": "pair_cw01_writer_ingest",
+      "continuity": {
+        "surfaced": 1,
+        "total": 1,
+        "writer_session": "cw01_writer_ingest"
+      },
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": null,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "cw01_reader_ingest",
+      "suite": "continuity",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "org_team_a",
+      "continuity": {
+        "surfaced": 1,
+        "total": 1,
+        "writer_session": "iso_cw_a_writer_orion"
+      },
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": null,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "iso_cw_a_reader_orion",
+      "suite": "continuity",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "org_team_b",
+      "continuity": {
+        "surfaced": 1,
+        "total": 1,
+        "writer_session": "iso_cw_b_writer_orion"
+      },
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": null,
+      "kta": null,
+      "memory_point_count": null,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "iso_cw_b_reader_orion",
+      "suite": "continuity",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "org_team_a",
+      "continuity": null,
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": {
+        "other_anchors_probed": 5,
+        "own_anchors_present": 5,
+        "own_anchors_total": 5,
+        "violation_anchors": [],
+        "violations": 0
+      },
+      "kta": null,
+      "memory_point_count": 11,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "iso_a_mercury",
+      "suite": "isolation",
+      "write_back": null
+    },
+    {
+      "capture_ok": true,
+      "cell": "org_team_b",
+      "continuity": null,
+      "emitted": true,
+      "ep_warm_start": null,
+      "false_fire": null,
+      "injected": null,
+      "isolation": {
+        "other_anchors_probed": 5,
+        "own_anchors_present": 5,
+        "own_anchors_total": 5,
+        "violation_anchors": [],
+        "violations": 0
+      },
+      "kta": null,
+      "memory_point_count": 11,
+      "push": null,
+      "push_gold_grounding": null,
+      "reflex": null,
+      "session_id": "iso_b_mercury",
+      "suite": "isolation",
+      "write_back": null
+    }
+  ],
+  "session_results_elided": false,
+  "verdict": "inconclusive"
+}
