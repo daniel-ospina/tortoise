@@ -1401,3 +1401,35 @@ def test_rejected_multi_hop_plan_leaves_no_feed_row(journal, monkeypatch):
         assert "journal rejected" in _fold(
             sdk, (ids["jun"], ids["mar"]), refused=True)
     assert superseded_events() == before
+
+
+def test_undated_lineage_order_independent_and_preserves_explicit_direction(sdk):
+    """An undated member already in a lineage must keep its recorded position
+    and must not be moved to -inf by a later claim."""
+    for arrival in ("du-then-un", "un-then-du"):
+        suffix = arrival.replace("-", "_")
+        d = sdk._create_point(
+            "statement", f"Undated lineage d {suffix}",
+            id=f"pt_undated_d_{suffix}", validFrom="2026-02-01", dedup=False,
+        )["id"]
+        u = sdk._create_point(
+            "statement", f"Undated lineage u {suffix}",
+            id=f"pt_undated_u_{suffix}", dedup=False,
+        )["id"]
+        n = sdk._create_point(
+            "statement", f"Undated lineage n {suffix}",
+            id=f"pt_undated_n_{suffix}", validFrom="2026-06-01", dedup=False,
+        )["id"]
+        if arrival == "du-then-un":
+            _fold(sdk, (d, u))
+            _fold(sdk, (u, n))
+        else:
+            _fold(sdk, (u, n))
+            _fold(sdk, (d, u))
+        assert _props(sdk, n)["status"] == "live", arrival
+        assert _props(sdk, u)["status"] == "superseded", arrival
+        assert _props(sdk, d)["status"] == "superseded", arrival
+        assert _props(sdk, u)["validTo"] == "2026-06-01", arrival
+        assert _corrects_edges(sdk, [d, u, n]) == {
+            (u, d), (n, u),
+        }, arrival

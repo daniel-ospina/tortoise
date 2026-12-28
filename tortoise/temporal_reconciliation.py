@@ -505,19 +505,23 @@ def reconcile_point_supersession(
         props[pid] = node
     times = {pid: evidence_instant(proj, pid, props[pid]) for pid in ids}
     edges = _intra_corrects_edges(proj, ids)
-    if times[new_id] is None:
+    if times[new_id] is None and not edges:
+        # A fresh undated pair keeps the canonical undated path (createdAt
+        # bound); an undated member already in a recorded chain still merges.
         return None
     def instant(pid):
         ev = times[pid]
         return ev["epoch"] if ev else float("-inf")
 
+    boundary_undated = times[old_id] is None or times[new_id] is None
     node_ids = set(ids)
     old_comp = _component_ids(old_id, node_ids, edges)
     new_comp = _component_ids(new_id, node_ids, edges)
     if old_id in new_comp:
         # Already connected in the recorded lineage: topological order carries it.
         order = _existing_chain_order(ids, edges)
-        order.sort(key=instant)
+        if not boundary_undated:
+            order.sort(key=instant)
     else:
         # The arriving pair joins two recorded components. Order each by
         # evidence time (preserving its recorded direction at equal instants),
@@ -525,21 +529,26 @@ def reconcile_point_supersession(
         # the successor's, so the record's explicit old->new direction holds.
         old_order = _existing_chain_order(
             sorted(old_comp), {e for e in edges if e[0] in old_comp and e[1] in old_comp})
-        old_order.sort(key=instant)
         new_order = _existing_chain_order(
             sorted(new_comp), {e for e in edges if e[0] in new_comp and e[1] in new_comp})
-        new_order.sort(key=instant)
-        order = []
-        i = j = 0
-        while i < len(old_order) and j < len(new_order):
-            if instant(old_order[i]) <= instant(new_order[j]):
-                order.append(old_order[i])
-                i += 1
-            else:
-                order.append(new_order[j])
-                j += 1
-        order.extend(old_order[i:])
-        order.extend(new_order[j:])
+        if boundary_undated:
+            # Undated claims carry no timestamp to sort by; keep each recorded
+            # component's own direction and put the explicit predecessor first.
+            order = [*old_order, *new_order]
+        else:
+            old_order.sort(key=instant)
+            new_order.sort(key=instant)
+            order = []
+            i = j = 0
+            while i < len(old_order) and j < len(new_order):
+                if instant(old_order[i]) <= instant(new_order[j]):
+                    order.append(old_order[i])
+                    i += 1
+                else:
+                    order.append(new_order[j])
+                    j += 1
+            order.extend(old_order[i:])
+            order.extend(new_order[j:])
     top = order[-1]
     if _is_terminal(props[top]):
         raise ValueError("no live winner in correction history")
