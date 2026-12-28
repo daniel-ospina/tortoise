@@ -24467,9 +24467,7 @@ class TortoiseSDK:
             and bool(point.get(EVIDENCE_FOLD_KEY)))
         if (type_ in _GRAPH_EVENT_TYPES or (
                 type_ == "PointRevised" and _change_feed_enabled())
-                ) and not _is_fold_record and not (
-                    type_ == "PointSuperseded" and _has_pending_cache_fold_denial()
-                ):
+                ) and not _is_fold_record:
             # #2600: copy FIRST — a caller-reused payload dict must never
             # gain an unexpected key from the actor merge below; then merge
             # the ContextVar actor (set by mcp_auth middleware / hosted

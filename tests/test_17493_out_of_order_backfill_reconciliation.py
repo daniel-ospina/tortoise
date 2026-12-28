@@ -852,6 +852,24 @@ def test_unscoped_published_cache_denial_blocks_cache_fold(journal):
     }
 
 
+def test_point_superseded_change_feed_event_survives_cache_denial(journal):
+    """A denied cache fold must not drop the durable PointSuperseded change-feed
+    row; record-only/mirror cutover rungs lose the event permanently if it is
+    suppressed before append_event picks its home."""
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+
+    sdk, _directory = journal
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+    denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
+    with cache_fold_denial_scope(denial):
+        _fold(sdk, (ids["jun"], ids["mar"]))
+    rows = sdk._get_proj().g.query(
+        "MATCH (e:GraphEvent) WHERE e.type = 'PointSuperseded' RETURN count(e)",
+    ).result_set
+    assert rows and rows[0][0] >= 1
+
+
 def test_unscoped_denial_survives_an_aborted_reconciliation_record(journal, monkeypatch):
     """An unscoped published denial must hold across an aborted record and the
     next record in the same apply_supersessions batch, and be disclosed."""
