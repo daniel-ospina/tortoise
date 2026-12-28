@@ -3980,12 +3980,28 @@ def test_refresh_durations_zero_key_projection_is_unknown(tmp_path: Path) -> Non
     assert path.read_text() == before, "a zero-key read must never write"
 
 
-def test_refresh_durations_rejects_a_collector_key_absent_from_the_manifest(
-    tmp_path: Path,
+def test_refresh_durations_adds_a_derived_core_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The refusal that must SURVIVE: `test_brand_new.py` is registered in neither
-    # the `surfaces:` block nor the `durations:` map, so the refresh has nothing
-    # to agree with. Registering the file is the fix, never an invented row.
+    """#17652: a new test needs a duration before it has any declared row."""
+    import ci_selection as cs
+
+    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
+    (tmp_path / "test_brand_new.py").touch()
+    path = _bridge_manifest(tmp_path)
+    assert ci_timing.refresh_durations(path, {"test_brand_new.py": 3.0}, "T") == 0
+    refreshed = yaml.safe_load(path.read_text())
+    assert refreshed["durations"]["test_brand_new.py"] == 3.0
+    assert refreshed["surfaces"] == yaml.safe_load(BRIDGE_MANIFEST)["surfaces"]
+
+
+def test_refresh_durations_rejects_a_collector_key_absent_from_the_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A collector key absent from both the manifest and disk is still unknown.
+    import ci_selection as cs
+
+    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
     path = _bridge_manifest(tmp_path)
     before = path.read_text()
     assert ci_timing.refresh_durations(
@@ -4221,11 +4237,16 @@ def test_durations_bridge_render_output_is_always_re_locatable(tmp_path: Path) -
     assert set(located) == set(parsed)
 
 
-def test_durations_bridge_refuses_an_append_key_the_locator_cannot_re_read() -> None:
+def test_durations_bridge_refuses_an_append_key_the_locator_cannot_re_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """F1 — `a b.py` is a valid YAML surface member (so it resolves and the ADD
     path is reached) but a key with whitespace cannot be rendered as a locatable
     `durations:` row. Writing it made the NEXT refresh die on `malformed line
     inside the durations block` — a write the writer itself could not read."""
+    import ci_selection as cs
+
+    monkeypatch.setattr(cs, "TESTS_DIR", tmp_path)
     manifest = "surfaces:\n  core:\n    - a b.py\ndurations:\n  a.py: 1.0\n"
     assert ci_timing._classified_test_keys(manifest) == {"a b.py", "a.py"}
     with pytest.raises(ci_timing.DurationsBridgeError, match="a b\\.py"):
