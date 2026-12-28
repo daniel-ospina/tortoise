@@ -199,7 +199,9 @@ def cold_search_props_readable(label: str, props: object) -> bool:
         if not isinstance(sources, list) or not sources or not all(isinstance(s, str) and s.strip() for s in sources):
             return False
         keys.add(alias_key(alias))
-    return len(keys) == len(parsed) and all(alias_key(a) in keys for a in aliases)
+    # A merge can keep older aliases without adding provenance for them.
+    # The payload filter withholds those spellings individually (#17495).
+    return len(keys) == len(parsed) and (not aliases or any(alias_key(a) in keys for a in aliases))
 
 
 def parse_external_id_sources(raw: object) -> list[dict[str, Any]]:

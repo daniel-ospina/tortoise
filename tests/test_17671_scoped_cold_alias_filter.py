@@ -203,6 +203,28 @@ def test_empty_point_body_can_match_a_visible_alias(monkeypatch, cold_sdk):
 
 
 @pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
+def test_sparse_merge_provenance_only_withholds_unattributed_alias(label):
+    # A merge stamps the candidate wording but may inherit an older alias
+    # without a source. Both spellings remain indexed (#17495).
+    field = "content" if label == "Point" else "name"
+    props = {
+        field: "Public target", **_aliases("Public candidate", "public"),
+        "aliases": ["Public candidate", "Hidden spelling"],
+        "_aliasText": "Public candidate Hidden spelling",
+    }
+    graph = SimpleNamespace(ro_query=lambda *a, **kw: SimpleNamespace(result_set=[[[["resident", props]]]]))
+    ids = ["resident", "cold"]
+    for query, expected in (("target", ids), ("candidate", ids), ("hidden", [])):
+        trace, trunc = [], {}
+        hits = sdk._filter_scoped_entity_search_ids(
+            graph, label, ids, query, {*ids, "public"}, load_cold_props=lambda keys: {"cold": props},
+            trunc=trunc, status_trace=trace,
+        )
+        assert hits == expected
+        assert not trace and not trunc
+
+
+@pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
 @pytest.mark.parametrize("bad", [
     None, {}, 42, {"unrelated": True}, {"name": "Port", "content": "Port", "_aliasText": "Harbor"},
     _alias_record(aliasSources="unreadable"),
