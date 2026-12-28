@@ -425,7 +425,18 @@ _STOPWORDS: frozenset[str] = frozenset({
     "you", "your", "i", "my", "me", "us", "same", "both", "also", "very",
 })
 
-_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]+")
+_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]*")
+
+#: Group separators inside a number are REMOVED before tokenisation so ``2,000``
+#: and ``2000`` yield the same token, and a grouped number is not split into two
+#: tokens (#15656). A comma is a separator only when 3 digits follow it.
+_THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+
+#: Single-letter dotted abbreviations (``e.g.``, ``i.e.``, initialisms) contribute
+#: no tokens: with one-character tokens retained (#15656), their stray letters
+#: would otherwise enter the raw sequence and read as words between a subject
+#: and its cue.
+_DOTTED_INITIALISM_RE = re.compile(r"\b(?:[a-z]\.){2,}")
 
 #: Contracted forms expanded at TOKENISATION — before ANY cue reader sees the tokens
 #: (#15645 class (vi), the reported harm). *"…hasn't changed in substance but now covers
@@ -736,6 +747,8 @@ def _tokenise(text: object) -> list[str]:
     s = str(text or "").casefold()
     if not s.isascii() and _APOSTROPHE_RE.search(s):
         s = s.translate(_APOSTROPHES)
+    s = _THOUSANDS_GROUP_RE.sub("", s)
+    s = _DOTTED_INITIALISM_RE.sub(" ", s)
     out: list[str] = []
     for token in _TOKEN_RE.findall(s):
         out.extend(_expand_contraction(token))
@@ -3418,11 +3431,12 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         continue
                     container_before = any(
                         0 <= index - j <= 8
-                        and not _contrast_before(tokens, j)
-                        and not _has_complementizer_before(tokens, j)
+                        and not _contrast_before(tokens, j_start)
+                        and not _has_complementizer_before(tokens, j_start)
                         and _subject_span_ok(tokens, index, j,
                                               container_tokens)
-                        for j in container_at)
+                        for j_start, j in zip(container_at, container_end_at,
+                                              strict=True))
                     if not container_before:
                         continue
                     for j in part_at:
