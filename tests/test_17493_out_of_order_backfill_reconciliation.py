@@ -1865,6 +1865,43 @@ def test_revival_patch_survives_source_date_validfrom_patch(sdk):
     assert _props(sdk, x)["status"] == "superseded"
 
 
+def test_revival_cycle_replay_prunes_corrects_and_keeps_moved_edges(journal):
+    """A revival that reverses a recorded supersede must replay to the same
+    acyclic CORRECTS chain and carry its explicit-destination moved edge."""
+    sdk, directory = journal
+    sdk.create_entity(
+        "object", "Revival Descriptor Target", objectKind="core:Project")
+    b = sdk._create_point(
+        "statement", "Revival cycle newer claim", id="pt_revcycle_b",
+        validFrom="2026-02-15", dedup=False,
+    )["id"]
+    x = sdk._create_point(
+        "statement", "Revival cycle older claim", id="pt_revcycle_x",
+        aboutEntities=["Revival Descriptor Target"], dedup=False,
+    )["id"]
+    _fold(sdk, (b, x))
+    _fold(sdk, (x, b))
+
+    def counts():
+        g = sdk._get_proj().g
+        return {
+            pid: g.query(
+                "MATCH (:Point {id:$p})-[:aboutObject]->(:Object) "
+                "RETURN count(*)",
+                params={"p": pid},
+            ).result_set[0][0]
+            for pid in (b, x)
+        }
+
+    assert _props(sdk, b)["status"] == "live"
+    assert _props(sdk, x)["status"] == "superseded"
+    assert _corrects_edges(sdk, [b, x]) == {(b, x)}
+    assert counts() == {b: 1, x: 0}
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    assert _corrects_edges(sdk, [b, x]) == {(b, x)}
+    assert counts() == {b: 1, x: 0}
+
+
 def test_structural_descriptors_only_for_transferred_owner(journal):
     """A structural descriptor must be emitted only for the pending owner that
     live actually transfers, never for edges resident on other lineage nodes."""

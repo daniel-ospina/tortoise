@@ -5820,6 +5820,14 @@ class _EntityHandlers:
         # ``result_set`` even when the MERGE CREATES the edge, so the merged-1
         # contract below would always report 0 (a swallowed signal for any
         # caller that reports a dropped edge).
+        # #17493: a revival can legitimately reverse a recorded supersede
+        # direction; drop the opposite edge so replay never forms a CORRECTS
+        # cycle beside the new chronological edge.
+        self.g.query(
+            "MATCH (a:Point {id:$old_id})-[r:CORRECTS]->(b:Point {id:$new_id}) "
+            "DELETE r",
+            params={"new_id": new_id, "old_id": old_id},
+        )
         result = self.g.query(
             "MATCH (a:Point {id:$new_id}), (b:Point {id:$old_id}) "
             "MERGE (a)-[:CORRECTS]->(b) RETURN a.id LIMIT 1",

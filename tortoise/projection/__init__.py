@@ -22370,12 +22370,13 @@ class FalkorProjection(
                     if key in structural_seen:
                         continue
                     structural_seen.add(key)
-                    src_f = _final(src)
-                    if src_f == src:
-                        continue
                     _dest = pl.get("dest")
                     if not _dest:
                         continue
+                    if not pl.get("dest_explicit"):
+                        src_f = _final(src)
+                        if src_f == src:
+                            continue
                     if (pl.get("resolve_label_kind") == "Point"
                             and resolved.get("logical") == _dest):
                         continue
