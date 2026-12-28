@@ -844,7 +844,7 @@ class ConnectorSyncWorker:
                     credential=credential,
                 )
             except StaleSyncGenerationError:
-                raise
+                raise StaleSyncGenerationError("stale_config_generation") from None
             except SyncPermanentError:
                 raise SyncPermanentError("adapter_poll_failed") from None
             except SyncRetryableError:
@@ -1145,8 +1145,9 @@ class ConnectorSyncWorker:
                 table="connectors",
                 column="credential_enc",
             )
-        except Exception:
-            raise SyncPermanentError("credential_decrypt_failed") from None
+        except Exception as exc:
+            raise SyncPermanentError(
+                f"credential_decrypt_failed: {type(exc).__name__}") from None
 
     def _sdk_for(self, connector: Mapping[str, Any]) -> Any:
         if self._sdk_factory is not None:
