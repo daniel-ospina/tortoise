@@ -567,13 +567,15 @@ def tortoise_get(id_or_url: str = "", include_evidence: bool = False,
                        or out.get("url") or target)
         # Compact clarify nudge + drift summary (best effort; read-only)
         try:
+            from tortoise.ep_visibility import resolve_visible_ids
             from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_graph_id, _current_org_id
             from tortoise.memory_consolidation import top_clarify_nudge_for_entity
             org_id = _current_org_id.get()
             graph_id = _current_graph_id.get()
             hosted = bool(org_id and org_id != SELFHOST_ORG_ID)
             nudge = top_clarify_nudge_for_entity(
-                sdk, resolved_id, graph_id=graph_id, hosted=hosted)
+                sdk, resolved_id, visibility=resolve_visible_ids(),
+                graph_id=graph_id, hosted=hosted)
             if nudge:
                 out["clarify_nudge"] = {
                     "id": nudge.get("id"), "kind": nudge.get("kind"),
@@ -2254,8 +2256,8 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_create_event": "tortoise_admin_tool(name='create_entity', arguments={'type':'event', ...})",
     "tortoise_create_object": "tortoise_admin_tool(name='create_entity', arguments={'type':'object', ...})",
     "tortoise_create_subject": "tortoise_admin_tool(name='create_entity', arguments={'type':'subject', ...})",
-    "tortoise_diary_read": "the SDK (diary browse; no v2 MCP browse for diary)",
-    "tortoise_diary_write": "tortoise_admin_tool(name='create_entity', arguments={'type': 'point', ...})",
+    "tortoise_diary_read": "tortoise_search(query=None, kind='diary', agent=...)",
+    "tortoise_diary_write": "the SDK (diary write)",
     "tortoise_entity_profile": "tortoise_get(id_or_url, include_evidence=True)",
     "tortoise_events_poll": "the SDK (poll_events) or REST",
     "tortoise_expand_relationships": "tortoise_explore(node_id_or_query, ...)",
@@ -2291,7 +2293,7 @@ _REMOVED_MAP: dict[str, str] = {
     "tortoise_session_context": "the SDK (session context)",
     "tortoise_set_point_baseline": "the SDK update_knowledge (no v2 MCP field)",
     "tortoise_set_source_tier": "tortoise_admin_tool(name='set_source_trust', ...)",
-    "tortoise_stale": "tortoise_read_tool(name='graph_overview', arguments={'section': 'structure_check'}) or tortoise_search",
+    "tortoise_stale": "tortoise_search or the SDK",
     "tortoise_status": "tortoise_read_tool(name='graph_overview', arguments={'section':'structure_check'})",
     "tortoise_suggest_entry_points": "tortoise_search or tortoise_read_tool(name='find_knowledge_gaps', ...)",
     "tortoise_taxonomy": "tortoise_read_tool(name='graph_overview', arguments={'section':'taxonomy'})",

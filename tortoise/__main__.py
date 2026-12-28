@@ -8005,7 +8005,7 @@ def _cmd_install_antigravity(args) -> int:
     print(
         "Antigravity reads the entry and the hooks when a conversation "
         "starts. Restart Antigravity (or open a new conversation), then call "
-        "tortoise_graph_overview(section=\"health\") (Antigravity lazy-loads "
+        "tortoise_read_tool(name=\"graph_overview\", ...) (Antigravity lazy-loads "
         "MCP tools: use call_mcp_tool with ServerName \"tortoise\"). If the "
         "first connection opens Tortoise's sign-in page, sign in, pick the "
         "Organization you are onboarding, then Authorize. View MCP servers in "
@@ -16962,8 +16962,8 @@ def _onboard_ready_lines() -> list[str]:
     return [
         "",
         "Tortoise is ready. Agents can now:",
-        "  • Query the graph via tortoise_search_knowledge()",
-        "  • File decisions with tortoise_write_question() or claims with tortoise_create_entity()",
+        "  • Query the graph via tortoise_search()",
+        "  • File decisions/claims via tortoise_admin_tool(name=\"create_entity\", ...)",
         f"  • Auto-capture via {_pi_capture_extension_name()} extension",
         "",
         "Next: tortoise serve    — start MCP server for agents",
@@ -18162,7 +18162,7 @@ def _print_harness_instructions(harness: str, *, hosted_url: str | None = None) 
         print('  `{"volunteer": {"display": true}}` in '
               "~/.pi/agent/tortoise-config.json).")
         print(f"  {_PI_RESTART_GUIDANCE}")
-        print("  Call tortoise_graph_overview() or the Tortoise MCP tools when you want to")
+        print("  Call tortoise_read_tool(name=\"graph_overview\") or the Tortoise MCP tools when you want to")
         print("  query the graph yourself.")
         if mcp_http_url:
             _pi_hosted = {
@@ -18223,8 +18223,8 @@ def _print_harness_instructions(harness: str, *, hosted_url: str | None = None) 
             print("  Add tortoise MCP to your .mcp.json (type: stdio is required):")
             print("    " + _json.dumps(_harness_stdio_config("cursor"), indent=4).replace("\n", "\n    "))
         print("  Create .cursor/rules/tortoise.mdc with agent instructions:")
-        print("    When working on issues, call tortoise_search_knowledge() to find")
-        print("    related context. File decisions with tortoise_create_entity().")
+        print("    When working on issues, call tortoise_search() to find")
+        print("    related context. File decisions via tortoise_admin_tool(name=\"create_entity\", ...).")
 
 
 def _default_memory_filter(role: str) -> dict:
@@ -18487,7 +18487,7 @@ def _cmd_index_github(args):
           f"{unreadable} unreadable, {errors} errors")
     if indexed > 0:
         print(f"  Log: {log_path}")
-        print(f"  Graph: query with tortoise_search_knowledge()")  # noqa: F541
+        print(f"  Graph: query with tortoise_search()")  # noqa: F541
 
     # Cleanup (only if we cloned)
     if tmpdir:

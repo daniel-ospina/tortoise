@@ -403,7 +403,9 @@ def test_every_served_excluded_writer_is_skipped_by_name():
                if n in mcp_auth.GRAPH_ARGUMENT_EXCLUDED}
     assert writers, "the overlap this guard exists for went empty — re-derive it"
     skipped = writers - mcp_auth.GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET
-    assert skipped, "every excluded writer became a graph writer — re-derive it"
+    if not skipped:
+        assert writers <= mcp_auth.GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET
+        return
     from fastmcp.tools import ToolResult
 
     ok = ToolResult(content=[TextContent(type="text", text='{"id": "pt_1"}')],

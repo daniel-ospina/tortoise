@@ -813,7 +813,7 @@ _WAIT_BOUND_COUNTED_KEY = "_wait_bound_counted"
 #: Separately named tools (including recall) keep their work live even
 #: when they reach the same collector.
 _QUERY_REFUSAL_TOOLS = frozenset({
-    "tortoise_search_knowledge", "tortoise_issue_insight",
+    "tortoise_search_knowledge", "tortoise_issue_insight", "tortoise_search",
 })
 
 
@@ -3395,6 +3395,8 @@ def _excluded_writer_writes_the_default_graph(
         return False
     if name == "tortoise_manage_sources":
         return _manage_sources_call_indexes_into_the_default_graph(arguments)
+    if name == "configure_workspace_source":
+        return True
     return True
 
 
@@ -16098,6 +16100,11 @@ _UI_ENRICHED_TOOLS = frozenset({
     "tortoise_search_knowledge",
     "tortoise_graph_overview",
     "tortoise_supersede_knowledge",
+    "tortoise_get",
+    "tortoise_search",
+    "tortoise_read_tool",
+    "tortoise_write_tool",
+    "tortoise_admin_tool",
 })
 
 _MCP_WORK_BARE_KINDS = frozenset({
@@ -16244,6 +16251,34 @@ def _drift_ui_summary(state: dict[str, Any] | None) -> dict[str, Any] | None:
         "last_synced_at": state.get("last_synced_at"),
         "signal_count": len(state.get("contradicting_signals") or ()),
     }
+
+
+def _ui_enrichment_target(
+    name: str, arguments: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Normalize v2 core/deferred names onto the legacy enrichment branches."""
+    args = arguments if isinstance(arguments, dict) else {}
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+        inner = args.get("name")
+        inner_args = args.get("arguments")
+        if isinstance(inner, str):
+            mapping = {
+                "rank_options": "tortoise_rank_options",
+                "create_entity": "tortoise_create_entity",
+                "write_question": "tortoise_write_question",
+                "file_decision": "tortoise_write_question",
+                "record_decision": "tortoise_record_decision",
+                "conclude_decision": "tortoise_record_decision",
+                "graph_overview": "tortoise_graph_overview",
+                "supersede_entity": "tortoise_supersede_knowledge",
+            }
+            return mapping.get(inner, inner), (
+                inner_args if isinstance(inner_args, dict) else None)
+    if name == "tortoise_get":
+        return "tortoise_get_entity", args
+    if name == "tortoise_search":
+        return "tortoise_search_knowledge", args
+    return name, arguments
 
 
 def _build_ui_enrichment_sync(
@@ -16747,11 +16782,16 @@ async def _dispatch_with_ui_enrichment_inner(
 ):
     from tortoise.mcp_auth import org_sdk_memo
 
+    _direction_arg = None
+    if name == "tortoise_link_entities" and isinstance(arguments, dict):
+        _direction_arg = arguments.get("direction")
+    elif (name == "tortoise_write_tool" and isinstance(arguments, dict)
+          and arguments.get("name") == "link_entities"
+          and isinstance(arguments.get("arguments"), dict)):
+        _direction_arg = arguments["arguments"].get("direction")
     _dir_tok = (
-        _LINK_ENTITIES_RAW_DIRECTION.set(
-            arguments.get("direction") if isinstance(arguments, dict) else None
-        )
-        if name == "tortoise_link_entities"
+        _LINK_ENTITIES_RAW_DIRECTION.set(_direction_arg)
+        if _direction_arg is not None or name in ("tortoise_link_entities", "tortoise_write_tool")
         else None
     )
     try:
@@ -16761,7 +16801,8 @@ async def _dispatch_with_ui_enrichment_inner(
     finally:
         if _dir_tok is not None:
             _LINK_ENTITIES_RAW_DIRECTION.reset(_dir_tok)
-    if name not in _UI_ENRICHED_TOOLS:
+    _ui_name, _ui_args = _ui_enrichment_target(name, arguments)
+    if _ui_name not in _UI_ENRICHED_TOOLS:
         return res
     if not isinstance(res, ToolResult) or type(res).__name__ == "InputRequiredToolResult":
         return res
@@ -16783,7 +16824,7 @@ async def _dispatch_with_ui_enrichment_inner(
         return res
     if _returned_safe_failure(payload) is not None:
         return res
-    if name == "tortoise_get_entity" and "result" in payload and isinstance(payload["result"], list):
+    if _ui_name == "tortoise_get_entity" and "result" in payload and isinstance(payload["result"], list):
         return res
 
     _enrich_timeout = 2.0
@@ -16799,7 +16840,7 @@ async def _dispatch_with_ui_enrichment_inner(
 
         ui_meta, ws_url = await _mon.run_control_plane_call(
             _mon.confine_context(
-                lambda: _build_ui_enrichment_sync(name, arguments, payload)
+                lambda: _build_ui_enrichment_sync(_ui_name, _ui_args, payload)
             ),
             op=f"mcp.ui_enrich.{name}",
             pool="read",

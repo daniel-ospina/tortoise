@@ -2396,6 +2396,7 @@ def get_tool_by_name() -> dict[str, ToolDefinition]:
 #: (`test_every_disclosed_excluded_writer_refuses_a_graph_bound_key`), not
 #: assumed here.
 GRAPH_ARGUMENT_EXCLUDED_DEFAULT_TARGET: frozenset[str] = frozenset({
+    "configure_workspace_source",
     "tortoise_manage_sources",
     "tortoise_onboarding_github_index",
 })
