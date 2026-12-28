@@ -659,6 +659,18 @@ def reconcile_point_supersession(
         from .live import VACUITY_BELIEF
         top_decayed_belief = all(
             props[top].get(k) == v for k, v in VACUITY_BELIEF.items())
+        _saved_belief_keys = (
+            "supersessionPriorConfidence",
+            "supersessionPriorAlpha",
+            "supersessionPriorBeta",
+        )
+        _has_saved_belief = any(
+            k in props[top] for k in _saved_belief_keys)
+        _saved_belief = {
+            "confidence": props[top].get("supersessionPriorConfidence"),
+            "posterior_alpha": props[top].get("supersessionPriorAlpha"),
+            "posterior_beta": props[top].get("supersessionPriorBeta"),
+        }
         # Treat the revived top as having no outgoing decision when computing
         # its incoming transition fields, so its surviving state matches an
         # order where it had never been superseded.
@@ -668,7 +680,8 @@ def reconcile_point_supersession(
                 "supersessionConfidence", "supersessionRatio",
                 "supersessionSources", "supersessionVerifications",
                 "supersessionPriorStatus", "supersessionLockedIn",
-                "supersessionLockedInBy", "supersessionUpdatedAt"):
+                "supersessionLockedInBy", "supersessionUpdatedAt",
+                *_saved_belief_keys):
             props[top].pop(_stale_key, None)
         # A revived live top must not keep the stale outgoing supersession
         # decision fields from when it was superseded.
@@ -691,8 +704,13 @@ def reconcile_point_supersession(
             "supersessionLockedIn": None,
             "supersessionLockedInBy": None,
             "supersessionUpdatedAt": None,
+            "supersessionPriorConfidence": None,
+            "supersessionPriorAlpha": None,
+            "supersessionPriorBeta": None,
         }
-        if top_decayed_belief:
+        if _has_saved_belief:
+            patches[top].update(_saved_belief)
+        elif top_decayed_belief:
             for _belief_key in VACUITY_BELIEF:
                 patches[top][_belief_key] = None
     for pid, ev in times.items():
@@ -793,6 +811,12 @@ def reconcile_point_supersession(
                 raise ValueError(claim_class.supersede_refusal(old_id=older, new_id=newer))
             if old.get("supersessionLockedIn") and older not in pending:
                 raise ValueError("cannot rewrite a locked transition")
+            if older in pending:
+                patches.setdefault(older, {}).update({
+                    "supersessionPriorConfidence": old.get("confidence"),
+                    "supersessionPriorAlpha": old.get("posterior_alpha"),
+                    "supersessionPriorBeta": old.get("posterior_beta"),
+                })
             outgoing, incoming = _transition(proj, older, newer, props, now)
             if outgoing["supersessionBand"] != BAND_SETTLED:
                 if older not in pending:

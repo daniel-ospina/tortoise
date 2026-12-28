@@ -1962,10 +1962,22 @@ def test_four_claim_redundant_orders_converge():
                     session_id="session-perm", warn=warnings.append,
                     skipped=skipped)
                 assert not warnings and not skipped, (order, key, warnings, skipped)
+            node_states = tuple(
+                (pid, _props(client, pid).get("status"),
+                 _props(client, pid).get("validTo"),
+                 _props(client, pid).get("validToPrecision"),
+                 _props(client, pid).get("supersessionRatio"),
+                 _props(client, pid).get("supersessionLockedIn"),
+                 _props(client, pid).get("supersessionPriorStatus"),
+                 _props(client, pid).get("confidence"),
+                 _props(client, pid).get("outdated"))
+                for pid in sorted((a, u1, u2, c))
+            )
             return (
                 _props(client, a)["validTo"],
                 _corrects_edges(client, [a, u1, u2, c]),
                 _props(client, c)["status"],
+                node_states,
             )
         finally:
             client.close()
@@ -2070,3 +2082,54 @@ def test_supersession_transition_uses_actual_old_status_and_lock(sdk):
     assert old_props.get("supersessionLockedIn") is False
     assert old_props.get("supersessionLockedInBy") is None
     assert new_props.get("supersessionLockedIn") is False
+
+
+def test_revived_top_restores_pre_supersession_belief():
+    """A revived live top restores its saved pre-supersession belief instead of
+    keeping revoked vacuity decay, across every arrival order."""
+    def run_order(order):
+        directory = tempfile.mkdtemp(prefix="tortoise_17493_belief_")
+        client = TortoiseSDK(os.path.join(directory, "test.db"))
+        try:
+            proj = client._get_proj()
+            c = client._create_point(
+                "statement", "belief c", id="pt_belief_c",
+                createdAt="2025-01-01T00:00:00Z", confidence=0.9,
+                dedup=False)["id"]
+            u = client._create_point(
+                "statement", "belief u", id="pt_belief_u",
+                createdAt="2025-02-01T00:00:00Z", dedup=False)["id"]
+            a = client._create_point(
+                "statement", "belief a", id="pt_belief_a",
+                createdAt="2025-03-01T00:00:00Z", dedup=False)["id"]
+            records = {"au": (a, u), "ac": (a, c), "uc": (u, c)}
+            for key in order:
+                old, new = records[key]
+                warnings, skipped = [], []
+                apply_supersessions(
+                    proj, client,
+                    [{"superseded": old, "supersedes_by": new}],
+                    session_id="session-belief", warn=warnings.append,
+                    skipped=skipped)
+                assert not warnings and not skipped, (order, key, warnings, skipped)
+            props = _props(client, c)
+            assert props["status"] == "live", (order, props)
+            assert props.get("confidence") == 0.9, (order, props)
+            assert props.get("supersessionPriorConfidence") is None, (order, props)
+            return (
+                props.get("confidence"),
+                props.get("posterior_alpha"),
+                props.get("posterior_beta"),
+                props.get("outdated"),
+            )
+        finally:
+            client.close()
+            shutil.rmtree(directory, ignore_errors=True)
+
+    reference = None
+    for order in itertools.permutations(("au", "ac", "uc")):
+        state = run_order(order)
+        if reference is None:
+            reference = state
+        assert state == reference, (order, state, reference)
+    assert reference[0] == 0.9
