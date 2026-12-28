@@ -189,8 +189,8 @@ def _env(base: Path, **extra: str) -> dict[str, str]:
     version-pin carve-out under every arm in this file and make the drop arm pass on the real host
     for the wrong reason. An empty value reads as `off`, which is the installer's default.
     """
-    env = dict(os.environ)
-    env.update(_NEUTRAL_HEADROOM)
+    env = {**os.environ, **_NEUTRAL_HEADROOM}
+    env.pop("CI_RUNNER_SERVICE_USER", None)
     env.update(
         {"CI_RUNNER_REPO": "daniel-ospina/tortoise", "CI_RUNNER_BASE": str(base), "CI_RUNNER_OS_LABEL": ""}
     )
@@ -249,11 +249,11 @@ def test_labels_answer_regardless_of_arch_but_install_refuses_a_foreign_one(tmp_
     assert labels.returncode == 0, f"--print-labels must not be gated by the arch guard: {labels.stderr}"
     assert labels.stdout.strip() == "self-hosted-x64,ubuntu-latest"
 
-    refused = _run("--count", "1", "--dry-run", env=_env(tmp_path, CI_RUNNER_ARCH="aarch64", CI_RUNNER_NCPU="16"))
+    refused = _run("--count", "1", "--dry-run", env=_dry_run_env(tmp_path, CI_RUNNER_ARCH="aarch64"))
     assert refused.returncode == 2, f"a non-x86_64 install must be refused: {refused.stderr}"
     assert "REFUSED" in refused.stderr and "x86_64" in refused.stderr, refused.stderr
 
-    allowed = _run("--count", "1", "--dry-run", env=_env(tmp_path, CI_RUNNER_ARCH="x86_64", CI_RUNNER_NCPU="16"))
+    allowed = _run("--count", "1", "--dry-run", env=_dry_run_env(tmp_path))
     assert allowed.returncode == 0, allowed.stderr
 
 
@@ -267,7 +267,7 @@ def test_count_is_refused_when_it_would_starve_the_agent_lanes(tmp_path: Path):
     """
     r = _run(
         "--count", "4", "--dry-run",
-        env=_env(tmp_path, CI_RUNNER_NCPU="8", CI_RUNNER_ARCH="x86_64"),
+        env=_dry_run_env(tmp_path, CI_RUNNER_NCPU="8"),
     )
     assert r.returncode == 2, f"count=4 on 8 cores must be refused: {r.stderr}"
     assert "REFUSED" in r.stderr and "cpu headroom" in r.stderr, r.stderr
@@ -277,7 +277,7 @@ def test_count_is_refused_when_it_would_starve_the_agent_lanes(tmp_path: Path):
 
     ok = _run(
         "--count", "4", "--dry-run",
-        env=_env(tmp_path, CI_RUNNER_NCPU="16", CI_RUNNER_ARCH="x86_64"),
+        env=_dry_run_env(tmp_path),
     )
     assert ok.returncode == 0, f"count=4 on 16 cores must be allowed: {ok.stderr}"
 
@@ -2323,15 +2323,25 @@ def test_label_coverage_reads_a_quoted_labels_key_and_refuses_an_unclosed_collec
 # ── 4. dry run = plan only ──────────────────────────────────────────────────────────────────
 def test_dry_run_decides_nothing_and_calls_nothing(tmp_path: Path):
     """A plan is the operator's step: no token, no download, no registration, no label read."""
-    r = _run(
-        "--count", "1", "--dry-run",
-        env=_env(tmp_path, CI_RUNNER_NCPU="16", CI_RUNNER_ARCH="x86_64"),
-    )
+    r = _run("--count", "1", "--dry-run", env=_dry_run_env(tmp_path))
     out = r.stdout + r.stderr
     assert r.returncode == 0, f"a hermetic dry run must succeed: {r.stderr}"
     assert "dry-run: would" in out, out
     for forbidden in ("registration-token", "remove-token", "downloading", "sha256 verified"):
         assert forbidden not in out, f"a dry run reached {forbidden!r}: {out}"
+
+
+def test_dry_run_as_ci_runner_requires_a_distinct_service_account(tmp_path: Path):
+    """The pool login can plan a dedicated install, but must still be refused the default."""
+    env = _dry_run_env(tmp_path)
+    planned = _run("--count", "1", "--dry-run", env=env)
+    assert planned.returncode == 0, planned.stderr
+    assert "service user: dedicated-runner (login user: ci-runner)" in planned.stderr, planned.stderr
+
+    del env["CI_RUNNER_SERVICE_USER"]
+    refused = _run("--count", "1", "--dry-run", env=env)
+    assert refused.returncode == 2, refused.stderr
+    assert "REFUSED: the service user is the invoking login user ('ci-runner')" in refused.stderr, refused.stderr
 
 
 # ── 5. COUNT is validated for every mode ────────────────────────────────────────────────────
@@ -2357,6 +2367,19 @@ def _stub_tool(bin_dir: Path, name: str, body: str) -> None:
     p = bin_dir / name
     p.write_text(f"#!/usr/bin/env bash\n{body}\n")
     p.chmod(0o755)
+
+
+def _dry_run_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    """Simulate a pool runner, where the login matches the default service account (#17165)."""
+    bin_dir = tmp_path / "identity-bin"
+    _stub_tool(bin_dir, "id", 'case "$*" in -un) echo ci-runner ;; "-u ci-runner") echo 4242 ;; *) exit 1 ;; esac')
+    sizing = {"CI_RUNNER_ARCH": "x86_64", "CI_RUNNER_NCPU": "16", **extra}
+    return _env(
+        tmp_path,
+        PATH=f"{bin_dir}:{os.environ['PATH']}",
+        CI_RUNNER_SERVICE_USER="dedicated-runner",
+        **sizing,
+    )
 
 
 #: GNU `install`'s `-D` (create the destination's parents) has no BSD equivalent, and BSD/macOS
@@ -2704,7 +2727,7 @@ def test_the_arch_refusal_governs_install_but_not_uninstall(tmp_path: Path):
     # INSTALL is still refused on the foreign arch, before any download or registration
     refused = _run(
         "--count", "1", "--dry-run",
-        env=_env(tmp_path, CI_RUNNER_ARCH="aarch64", CI_RUNNER_NCPU="16"),
+        env=_dry_run_env(tmp_path, CI_RUNNER_ARCH="aarch64"),
     )
     assert refused.returncode == 2, f"a non-x86_64 INSTALL must still be refused: {refused.stderr}"
     assert "x86_64 hosts" in refused.stderr, refused.stderr
@@ -2731,7 +2754,7 @@ def test_unreadable_bounds_are_refused_and_unlimited_forks_is_a_reading(tmp_path
     """A bound nobody can read is refused; `ulimit -u` = `unlimited` IS readable (it is infinity)."""
     unbounded = _run(
         "--count", "1", "--dry-run",
-        env=_env(tmp_path, CI_RUNNER_ARCH="x86_64", CI_RUNNER_NCPU="16", CI_RUNNER_FORK_CAP="unlimited"),
+        env=_dry_run_env(tmp_path, CI_RUNNER_FORK_CAP="unlimited"),
     )
     assert unbounded.returncode == 0, unbounded.stderr
     assert "forks unbounded" in unbounded.stderr, (
@@ -2743,7 +2766,7 @@ def test_unreadable_bounds_are_refused_and_unlimited_forks_is_a_reading(tmp_path
     for cap in ("garbage", "unknown", "12k"):
         r = _run(
             "--count", "1", "--dry-run",
-            env=_env(tmp_path, CI_RUNNER_ARCH="x86_64", CI_RUNNER_NCPU="16", CI_RUNNER_FORK_CAP=cap),
+            env=_dry_run_env(tmp_path, CI_RUNNER_FORK_CAP=cap),
         )
         assert r.returncode == 2, f"CI_RUNNER_FORK_CAP={cap!r} must be refused: {r.returncode} {r.stderr}"
         assert "cannot read the fork cap" in r.stderr, r.stderr
@@ -2751,7 +2774,7 @@ def test_unreadable_bounds_are_refused_and_unlimited_forks_is_a_reading(tmp_path
     # a garbage sizing override is a usage error, never silently $(( )) -> 0
     r = _run(
         "--count", "1", "--dry-run",
-        env=_env(tmp_path, CI_RUNNER_ARCH="x86_64", CI_RUNNER_NCPU="16", CI_RUNNER_CORES_PER_RUNNER="two"),
+        env=_dry_run_env(tmp_path, CI_RUNNER_CORES_PER_RUNNER="two"),
     )
     assert r.returncode == 1, r.stderr
     assert "CORES_PER_RUNNER must be a non-negative integer" in r.stderr, r.stderr
@@ -2763,7 +2786,7 @@ def test_unreadable_bounds_are_refused_and_unlimited_forks_is_a_reading(tmp_path
     # units, 2 for the two host readings) is only true while both readings behave that way.
     r = _run(
         "--count", "1", "--dry-run",
-        env=_env(tmp_path, CI_RUNNER_ARCH="x86_64", CI_RUNNER_NCPU="two"),
+        env=_dry_run_env(tmp_path, CI_RUNNER_NCPU="two"),
     )
     assert r.returncode == 2, f"an unreadable core count must be refused as a guard: {r.returncode} {r.stderr}"
     assert "cannot read the core count" in r.stderr, r.stderr
@@ -2783,7 +2806,7 @@ def test_exit_codes_and_help_distinguish_refusal_from_operation_failure(tmp_path
     assert no_tools.returncode == 3, f"a missing tool must exit 3, got {no_tools.returncode}: {no_tools.stderr}"
     assert "not on PATH" in no_tools.stderr, no_tools.stderr
 
-    refused = _run("--count", "1", "--dry-run", env=_env(tmp_path, CI_RUNNER_ARCH="aarch64"))
+    refused = _run("--count", "1", "--dry-run", env=_dry_run_env(tmp_path, CI_RUNNER_ARCH="aarch64"))
     assert refused.returncode == 2, refused.stderr
 
     help_out = _run("--help", env=_env(tmp_path)).stdout
@@ -7597,7 +7620,8 @@ def test_the_login_user_is_refused_unless_it_is_named_explicitly(tmp_path: Path)
         f"installing as the login user must be a GUARD refusal (2), got {refused.returncode}: "
         f"{refused.stderr}"
     )
-    assert me in refused.stderr and "pool jobs would run as the account" in refused.stderr, refused.stderr
+    assert f"REFUSED: the service user is the invoking login user ('{me}')" in refused.stderr, refused.stderr
+    assert "pool jobs would run as the account" in refused.stderr, refused.stderr
 
     allowed = _run("--count", "1", "--dry-run", "--user", me, "--allow-login-user", env=env)
     assert allowed.returncode == 0, allowed.stderr
