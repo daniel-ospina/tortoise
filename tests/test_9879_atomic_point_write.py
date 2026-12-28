@@ -349,23 +349,20 @@ class _FakeCursor:
             return
         if "FROM public.point" in s and "node_key" in s:
             norm = " ".join(s.split())
-            _org, graph_id, node_key, point_kind = params
-            if "AND point_kind = %s" not in norm:
+            where_part = norm.split("WHERE", 1)[1]
+            if any(tok in where_part
+                   for tok in ("point_kind", "is_operator", "op_type")):
                 raise AssertionError(
-                    "explicit-id record lookup must scope by point_kind")
+                    "explicit-id lookup must address the row by its primary "
+                    f"key alone, not filter kind/operator: {where_part!r}")
+            _org, graph_id, node_key = params
             row = self.store.row_raw(node_key)
-            if row is not None:
-                bad_graph_kind = (row.get("graph_id") != graph_id
-                                  or row.get("point_kind") != point_kind)
-                bad_operator = (
-                    ("(is_operator IS NULL OR is_operator = false)" in norm
-                     and bool(row.get("is_operator")))
-                    or ("(op_type IS NULL OR is_operator = false)" in norm
-                        and bool(row.get("op_type")))
-                )
-                if bad_graph_kind or bad_operator:
-                    row = None
-            self._row = ((row["node_key"], row.get("content"))
+            if row is not None and row.get("graph_id") != graph_id:
+                row = None
+            self._row = ((row["node_key"], row.get("content"),
+                          row.get("point_kind"),
+                          bool(row.get("is_operator")),
+                          row.get("op_type"))
                          if row else None)
             return
         if "FROM public.relation" in s:
@@ -422,8 +419,18 @@ class _FakeConn:
         if self.store.fail_next_commit:
             self.store.fail_next_commit = False
             raise RuntimeError("simulated record commit failure")
+        # Mirror public.point's PRIMARY KEY (org_id, graph_id, node_key) and
+        # the record write's ON CONFLICT upsert: a duplicate address replaces
+        # the row, it never appends a second one.
         with self.store._cv:
-            self.store.rows.extend(self.pending_rows)
+            for row in self.pending_rows:
+                for i, existing in enumerate(self.store.rows):
+                    if (existing["graph_id"] == row["graph_id"]
+                            and existing["node_key"] == row["node_key"]):
+                        self.store.rows[i] = row
+                        break
+                else:
+                    self.store.rows.append(row)
         self.pending_rows.clear()
         self.commits += 1
 
@@ -904,30 +911,44 @@ def test_record_guard_hit_repairs_cache_miss(tmp_path, monkeypatch):
         sdk.close()
 
 
-@pytest.mark.parametrize("bad_row", [
-    {"point_kind": "decision", "is_operator": False, "op_type": None},
-    {"point_kind": "statement", "is_operator": True, "op_type": "IMPL"},
+@pytest.mark.parametrize("occupied", [
+    {"content": "a different claim", "point_kind": "statement",
+     "is_operator": False, "op_type": None},
+    {"content": None, "point_kind": "decision",
+     "is_operator": False, "op_type": None},
+    {"content": None, "point_kind": "statement",
+     "is_operator": True, "op_type": "IMPL"},
 ])
-def test_explicit_id_record_lookup_scopes_point_kind_and_operator(
-        tmp_path, monkeypatch, bad_row):
-    """The explicit-id lookup mirrors the dedup contract (#17646 P2)."""
+def test_explicit_id_occupied_by_different_row_refuses_mint(
+        tmp_path, monkeypatch, occupied):
+    """An occupied explicit id is one address: differing row refuses, no upsert.
+
+    public.point's primary key is (org_id, graph_id, node_key) and its write
+    upserts on conflict; treating a differing row as absent would overwrite it
+    and leave two graph nodes at the same id (#17646 review P1).
+    """
     store, _conns, org, graph = _install_fake_record(monkeypatch)
     sdk = _fake_record_armed_sdk(tmp_path, store, org, graph, fake="scope")
-    content = "9879 explicit id lookup scopes kind and operator"
+    content = "9879 explicit id occupied conflict"
+    existing_content = (
+        content if occupied["content"] is None else occupied["content"])
     store.rows.append({
-        "graph_id": graph, "content": content, "key": None,
-        "node_key": "shared-id", "point_kind": bad_row["point_kind"],
-        "is_operator": bad_row["is_operator"], "op_type": bad_row["op_type"],
+        "graph_id": graph, "content": existing_content, "key": None,
+        "node_key": "shared-id", "point_kind": occupied["point_kind"],
+        "is_operator": occupied["is_operator"], "op_type": occupied["op_type"],
     })
     try:
-        point = sdk._create_point(
-            "statement", content, id="shared-id", dedup=True)
-        assert point.get("pointKind") == "statement", point
-        assert _point_count(sdk, content) == 1
-        assert sdk._get_point("shared-id").get("pointKind") == "statement"
-        assert len(store.rows) == 2, (
-            "the bad row was matched by the explicit-id lookup instead of "
-            f"minting a fresh row: {store.rows!r}")
+        with pytest.raises(
+                ValueError,
+                match="already exists in record with different content or kind"):
+            sdk._create_point(
+                "statement", content, id="shared-id", dedup=True)
+        assert len(store.rows) == 1, store.rows
+        assert store.rows[0]["content"] == existing_content
+        assert _point_count(sdk, content) == 0
+        graph_rows = sdk._get_proj().g.query(
+            "MATCH (n:Point {id:'shared-id'}) RETURN n.id").result_set
+        assert graph_rows == [], graph_rows
     finally:
         sdk.close()
 
@@ -949,6 +970,7 @@ def test_explicit_id_record_lookup_wins_over_older_content_row(
             "statement", content, id="zzz-exact", dedup=True)
         assert point.get("id") == "zzz-exact", point
         assert len(store.rows) == 2, store.rows
+        assert sdk._get_point("zzz-exact").get("id") == "zzz-exact"
     finally:
         sdk.close()
 
@@ -1088,6 +1110,46 @@ def test_claim_write_locks_acquires_stripes_in_sorted_order(monkeypatch):
     ], log
 
 
+def test_post_commit_fold_records_use_committed_connection(
+        tmp_path, monkeypatch):
+    """Fold records written after commit_early commit outside the borrowed tx.
+
+    #17646 review P2: _flush_record_commit must exit the guard's borrowed tx
+    # context before the cache fold. If it did not, a later fold record
+    (EntityTagged from tags) would borrow the already-committed guard
+    connection, never commit, and be rolled back at unlock.
+    """
+    store, _conns, org, graph = _install_fake_record(monkeypatch)
+    sdk = _fake_record_armed_sdk(tmp_path, store, org, graph, fake="foldrec")
+    sdk._overlay_record_skos_into_cache = lambda *a, **k: (None, set())
+    writes: list[tuple[str, bool, bool]] = []
+    orig_project = sdk._write_record_projection
+
+    def _traced_project(record, seq, *, journal_skipped=False):
+        active = record_writer._ANALYTIC_TX_CONN.get()
+        writes.append((record.get("type"), active is not None,
+                       bool(store._locks)))
+        return orig_project(record, seq, journal_skipped=journal_skipped)
+
+    sdk._write_record_projection = _traced_project
+    content = "9879 fold record after early commit"
+    try:
+        point = sdk._create_point(
+            "statement", content, dedup=True, tags=["9879-fold-tag"])
+        assert point.get("id")
+        point_added = [w for w in writes if w[0] == "PointAdded"]
+        fold_records = [w for w in writes if w[0] == "EntityTagged"]
+        assert point_added and point_added[0][1:] == (True, True), writes
+        assert fold_records, f"tags emitted no fold record: {writes!r}"
+        assert all(active is False and lock_held
+                   for _typ, active, lock_held in fold_records), writes
+        assert "record_committed" in store.events, store.events
+        assert len(store.rows) == 1 and store.rows[0]["node_key"] == point["id"]
+        assert _point_count(sdk, content) == 1
+    finally:
+        sdk.close()
+
+
 def test_record_write_is_never_deferred_while_guard_tx_is_active(
         tmp_path, monkeypatch):
     """The projection worker must never defer a record write inside the guard.
@@ -1203,6 +1265,23 @@ def test_concurrent_record_writers_live_postgres(tmp_path, monkeypatch):
             rows = cur.fetchall()
         assert len(rows) == 1, f"live postgres holds {len(rows)} duplicate rows"
         assert results["a"]["id"] == results["b"]["id"] == rows[0][0]
+        # An occupied explicit id with differing content is a conflict, never
+        # a silent upsert overwriting the committed row (#17646 review P1).
+        try:
+            sdk_a._create_point(
+                "statement", "9879 live explicit id conflicting content",
+                id=results["a"]["id"], dedup=True)
+        except ValueError as exc:
+            assert "already exists in record with different content or kind" in str(exc)
+        else:
+            raise AssertionError(
+                "occupied explicit id accepted a differing content row")
+        with contextlib.closing(_record_db()) as admin, admin.cursor() as cur:
+            cur.execute(
+                "SELECT content FROM public.point "
+                "WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                (org, graph, results["a"]["id"]))
+            assert cur.fetchone() == (content,)
     finally:
         sdk_a.close()
         sdk_b.close()

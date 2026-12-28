@@ -92,8 +92,8 @@
 # multi-part absence — `sufficiency_router` is the live case: its pin watches the
 # read-path caller, and the row's `note` owns the tier walk and the Tier-1
 # store. A row that narrows its pin this way says which part in its `note`:
-# (The retired `atomic_point_write` row used to illustrate this; it is now
-# implemented and its absence pin is dropped.) `span_link` (1 of 4 gates),
+# (The `atomic_point_write` row used to illustrate this; its absence pin was
+# dropped when the mechanism became implemented.) `span_link` (1 of 4 gates),
 # `failure_policy` (1 of 3 declared parts) and `sufficiency_router` (the caller)
 # narrow theirs, and each NOTE names the part — so no row's `pins:` line can be
 # read as wider than its note.

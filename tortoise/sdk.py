@@ -22339,23 +22339,30 @@ class TortoiseSDK:
                 locked.append(lock_key)
             hit_key = None
             if explicit_id is not None:
-                # A caller-named id is an ADDRESS: if the record already holds
-                # that row with this content, fold onto it rather than minting a
-                # second Point at the same id when an older content-matching row
-                # would otherwise win the content lookup (#17646 review P1).
+                # A caller-named id is an ADDRESS and public.point's primary
+                # key is (org_id, graph_id, node_key): an occupied id is either
+                # a fold onto the same claim or a conflict, never a second
+                # row. Query by address alone so a differing kind/operator/
+                # content is refused instead of being treated as absent and
+                # overwritten (#17646 review P1).
                 cur.execute(
-                    "SELECT node_key, content FROM public.point "
+                    "SELECT node_key, content, point_kind, is_operator, "
+                    "op_type FROM public.point "
                     "WHERE org_id = %s AND graph_id = %s AND node_key = %s "
-                    "AND point_kind = %s "
-                    "AND (is_operator IS NULL OR is_operator = false) "
-                    "AND (op_type IS NULL OR is_operator = false) "
                     "LIMIT 1",
-                    (org_id, graph_id, explicit_id, point_kind),
+                    (org_id, graph_id, explicit_id),
                 )
                 id_row = cur.fetchone()
-                if (id_row and isinstance(id_row[0], str)
-                        and id_row[1] == content):
-                    hit_key = id_row[0]
+                if id_row:
+                    _id_key, row_content, row_kind, row_is_op, row_op_type = id_row
+                    if (bool(row_is_op) or row_op_type is not None
+                            or row_kind != point_kind
+                            or row_content != content):
+                        raise ValueError(
+                            f"create_point: id={explicit_id!r} already exists in record "
+                            "with different content or kind"
+                        )
+                    hit_key = _id_key
             if hit_key is None:
                 hit_key = _query_point_dedup_hit(
                     conn, cur,
