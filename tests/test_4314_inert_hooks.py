@@ -70,10 +70,12 @@ def test_hook_source_record_survives_linked_worktree_removal(
         subprocess.run(
             ["git", "init", "--separate-git-dir", str(metadata), str(main)], check=True,
         )
+        git_config = ["git", "-C", str(main), "config"]
+        if layout == "separate_dotgit":
+            subprocess.run([*git_config, "extensions.worktreeConfig", "true"], check=True)
+            git_config.append("--worktree")
         subprocess.run(
-            ["git", "--git-dir", str(metadata), "config", "core.worktree",
-             os.path.relpath(main, metadata)],
-            check=True,
+            [*git_config, "core.worktree", os.path.relpath(main, metadata)], check=True,
         )
     else:
         subprocess.run(["git", "init", str(main)], check=True)

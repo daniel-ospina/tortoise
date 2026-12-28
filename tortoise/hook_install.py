@@ -454,21 +454,23 @@ def _main_hook_checkout(source: Path) -> Path | None:
     if not main.is_absolute():
         return None
     # Separate Git metadata can make the first entry name the metadata
-    # directory or its parent. Read core.worktree from the shared config.
+    # directory or its parent. Read the main checkout's Git configuration.
     try:
+        common = subprocess.run(
+            [*git, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            env=env, capture_output=True, check=True, timeout=3,
+        ).stdout
+        common_dir = Path(os.fsdecode(common.removesuffix(b"\n")))
         configured = subprocess.run(
-            [*git, "config", "--local", "--path", "--get", "core.worktree"],
+            ["git", "--git-dir", str(common_dir), "config", "--show-scope",
+             "--path", "--get", "core.worktree"],
             env=env, capture_output=True, timeout=3,
         )
         if configured.returncode not in (0, 1):
             return None
-        if configured.returncode == 0:
-            common = subprocess.run(
-                [*git, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                env=env, capture_output=True, check=True, timeout=3,
-            ).stdout
-            common_dir = Path(os.fsdecode(common.removesuffix(b"\n")))
-            main = (common_dir / os.fsdecode(configured.stdout.removesuffix(b"\n"))).resolve()
+        scope, _, path = configured.stdout.removesuffix(b"\n").partition(b"\t")
+        if scope in (b"local", b"worktree") and path:
+            main = (common_dir / os.fsdecode(path)).resolve()
     except (OSError, subprocess.SubprocessError):
         return None
     if main != source and (main / "tortoise" / "__init__.py").is_file():
