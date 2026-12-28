@@ -71817,11 +71817,20 @@ def _delete_connected_agent_sync(cp, user_id: str, agent_id: str,
 @app.get("/v1/me/agents")
 async def list_my_agents(user: dict = Depends(get_current_user)):  # noqa: B008
     """List the authenticated user's connected agents (OAuth grants + keys)."""
-    from tortoise.agent_permissions import list_connected_agents
+    from tortoise.agent_permissions import (
+        IncompletePaginationError,
+        list_connected_agents,
+    )
     cp = _my_agents_control_plane()
-    agents = await _cp_offload(
-        lambda: list_connected_agents(cp, user["user_id"]),
-        op="agents.list")
+    try:
+        agents = await _cp_offload(
+            lambda: list_connected_agents(cp, user["user_id"]),
+            op="agents.list")
+    except IncompletePaginationError:
+        raise HTTPException(
+            status_code=503,
+            detail="Connected agents listing could not complete; retry shortly.",
+        ) from None
     return {"agents": agents}
 
 
@@ -71829,12 +71838,19 @@ async def list_my_agents(user: dict = Depends(get_current_user)):  # noqa: B008
 async def patch_my_agent(agent_id: str, request: Request, body: dict,
                          user: dict = Depends(get_current_user)):  # noqa: B008
     """Live scope adjustment for one connected agent (bounded by User ∩ Agent)."""
+    from tortoise.agent_permissions import IncompletePaginationError
     if not isinstance(body, dict) or not body:
         raise HTTPException(status_code=400, detail="Invalid request body")
     cp = _my_agents_control_plane()
-    outcome, payload = await _cp_offload(
-        lambda: _patch_connected_agent_sync(cp, user["user_id"], agent_id, body),
-        op="agents.patch")
+    try:
+        outcome, payload = await _cp_offload(
+            lambda: _patch_connected_agent_sync(cp, user["user_id"], agent_id, body),
+            op="agents.patch")
+    except IncompletePaginationError:
+        raise HTTPException(
+            status_code=503,
+            detail="Connected agent lookup could not complete; retry shortly.",
+        ) from None
     if outcome == "not_found":
         raise HTTPException(status_code=404, detail="Connected agent not found")
     if outcome == "bad_request":
@@ -71862,11 +71878,19 @@ async def delete_my_agent(agent_id: str, request: Request,
                           user: dict = Depends(get_current_user)):  # noqa: B008
     """Immediately revoke a connected agent (tokens/key + audit record)."""
     from datetime import datetime as _dt
+
+    from tortoise.agent_permissions import IncompletePaginationError
     cp = _my_agents_control_plane()
     now = _dt.now(UTC).isoformat()
-    outcome, payload = await _cp_offload(
-        lambda: _delete_connected_agent_sync(cp, user["user_id"], agent_id, now),
-        op="agents.delete")
+    try:
+        outcome, payload = await _cp_offload(
+            lambda: _delete_connected_agent_sync(cp, user["user_id"], agent_id, now),
+            op="agents.delete")
+    except IncompletePaginationError:
+        raise HTTPException(
+            status_code=503,
+            detail="Connected agent lookup could not complete; retry shortly.",
+        ) from None
     if outcome == "not_found":
         raise HTTPException(status_code=404, detail="Connected agent not found")
     agent = payload["agent"]

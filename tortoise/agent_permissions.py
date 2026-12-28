@@ -469,18 +469,32 @@ def _safe_query(cp, table: str, **kwargs: Any) -> list[dict]:
     return rows or []
 
 
+class IncompletePaginationError(RuntimeError):
+    """Raised when a paginated control-plane walk does not reach completion."""
+
+
 def _query_all(cp, table: str, *, select: list[str] | None = None,
                filters: list[tuple[str, str, Any]] | None = None,
                cursor: str = "id") -> list[dict]:
-    """Walk every matching row via keyset pagination (PostgREST 1,000-row cap)."""
+    """Walk every matching row via keyset pagination (PostgREST 1,000-row cap).
+
+    Raises :class:`IncompletePaginationError` if the walk cannot certify
+    completeness — callers must never silently treat truncated results as
+    empty or missing.
+    """
     walker = getattr(cp, "query_all", None)
     if callable(walker):
-        rows, _complete = walker(
+        rows, complete = walker(
             table, select=select, filters=filters, cursor=cursor)
+        if not complete:
+            raise IncompletePaginationError(
+                f"agent_permissions: incomplete pagination reading {table} "
+                f"({len(rows or [])} rows returned)")
         return list(rows or [])
     out: list[dict] = []
     seen: set = set()
     last_cursor: Any = None
+    exhausted = False
     for _ in range(100):
         page_filters = list(filters or [])
         if last_cursor is not None:
@@ -489,6 +503,7 @@ def _query_all(cp, table: str, *, select: list[str] | None = None,
             table, select=select, filters=page_filters or None,
             order=cursor, limit=1000) or []
         if not page:
+            exhausted = True
             break
         progressed = False
         for row in page:
@@ -502,6 +517,10 @@ def _query_all(cp, table: str, *, select: list[str] | None = None,
                 out.append(row)
         if not progressed:
             break
+    if not exhausted:
+        raise IncompletePaginationError(
+            f"agent_permissions: incomplete pagination reading {table} "
+            f"({len(out)} rows returned)")
     return out
 
 
@@ -589,8 +608,9 @@ def _user_spaces(cp, user_id: str, org_id: str, graph_rows: list[dict]) -> dict 
             or settings[0].get("enabled") is False):
         return None
     tenant = [("org_id", "eq", org_id)]
-    groups = _safe_query(cp, "org_group_members", select=["group_id"],
-                         filters=[*tenant, ("user_id", "eq", user_id)])
+    groups = _safe_query_all(
+        cp, "org_group_members", select=["group_id"],
+        filters=[*tenant, ("user_id", "eq", user_id)], cursor="group_id")
     principals = {("user", user_id)}
     principals.update(("group", g["group_id"]) for g in groups if g.get("group_id"))
     now = datetime.now(UTC)
@@ -606,8 +626,11 @@ def _user_spaces(cp, user_id: str, org_id: str, graph_rows: list[dict]) -> dict 
 
     def grants(table):
         for kind, pid in sorted(principals):
-            yield from _safe_query(cp, table, filters=[
-                *tenant, ("principal_type", "eq", kind), ("principal_id", "eq", pid)])
+            yield from _safe_query_all(
+                cp, table,
+                filters=[*tenant, ("principal_type", "eq", kind),
+                         ("principal_id", "eq", pid)],
+                cursor="grant_id")
 
     for row in grants("org_permission_grants"):
         key = (row.get("principal_type"), row.get("principal_id"), row.get("scope_id"))
@@ -626,13 +649,17 @@ def _user_spaces(cp, user_id: str, org_id: str, graph_rows: list[dict]) -> dict 
             continue
         candidates.append((row, gid, sid))
     metadata: dict[str, dict] = {}
-    for sid in sorted({sid for _, _, sid in candidates}):
-        rows = _safe_query(
+    if candidates:
+        needed_sids = {sid for _, _, sid in candidates}
+        space_rows = _safe_query_all(
             cp, "org_permission_spaces",
-            filters=[*tenant, ("scope_id", "eq", sid)],
-            select=["scope_id", "name", "preset"], limit=1)
-        if rows:
-            metadata[sid] = rows[0]
+            filters=tenant,
+            select=["scope_id", "name", "preset"],
+            cursor="scope_id")
+        for srow in space_rows:
+            sid = srow.get("scope_id")
+            if sid in needed_sids:
+                metadata[sid] = srow
     result: dict = {}
     for row, gid, sid in candidates:
         info = metadata.get(sid, {})
@@ -1153,13 +1180,25 @@ def _latest_ts(values: Iterable[Any]) -> str | None:
     return best.isoformat() if best is not None else None
 
 
-def _org_name_map(cp, org_ids: Iterable[str]) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for oid in {o for o in org_ids if isinstance(o, str) and o}:
+def _org_name_map(cp, org_ids: Iterable[str],
+                  *, cache: dict[str, str] | None = None) -> dict[str, str]:
+    out: dict[str, str] = {} if cache is None else cache
+    missing = {o for o in org_ids if isinstance(o, str) and o and o not in out}
+    if not missing:
+        return out
+    if len(missing) > 20:
+        for row in _safe_query_all(cp, "organizations",
+                                   select=["id", "name"], cursor="id"):
+            oid = row.get("id")
+            if oid in missing:
+                out[oid] = row.get("name") or oid
+        for oid in missing:
+            out.setdefault(oid, oid)
+        return out
+    for oid in sorted(missing):
         rows = _safe_query(cp, "organizations", select=["id", "name"],
                            filters=[("id", "eq", oid)])
-        if rows:
-            out[oid] = rows[0].get("name") or oid
+        out[oid] = (rows[0].get("name") or oid) if rows else oid
     return out
 
 
@@ -1167,11 +1206,41 @@ def _oauth_client_labels(cp, client_ids: Iterable[str]) -> dict[str, str]:
     # Route through client_identity: only an allowlist/CIMD-backed display name
     # may label an OAuth client; an unbacked self-asserted name is withheld and
     # the client_id is shown instead (#8218).
-    from tortoise.client_identity import resolve_client_identity
+    from tortoise.client_identity import (
+        _cimd_host,
+        attested_clients,
+        resolve_client_identity,
+    )
     from tortoise.oauth import get_client
 
+    unique = {c for c in client_ids if isinstance(c, str) and c}
+    if not unique:
+        return {}
+    attested = attested_clients()
     out: dict[str, str] = {}
-    for cid in {c for c in client_ids if isinstance(c, str) and c}:
+    need_lookup: set[str] = set()
+    for cid in unique:
+        # Self-declared DCR clients outside the allowlist and CIMD scheme can
+        # never resolve a display_name regardless of oauth_clients content.
+        if cid not in attested and _cimd_host(cid) is None:
+            out[cid] = cid
+        else:
+            need_lookup.add(cid)
+    if not need_lookup:
+        return out
+    if len(need_lookup) > 20:
+        rows_by_id: dict[str, dict] = {}
+        for row in _safe_query_all(
+                cp, "oauth_clients",
+                select=["id", "client_name", "revoked_at"], cursor="id"):
+            cid = row.get("id")
+            if cid in need_lookup and row.get("revoked_at") is None:
+                rows_by_id[cid] = row
+        for cid in need_lookup:
+            out[cid] = resolve_client_identity(
+                rows_by_id.get(cid)).display_name or cid
+        return out
+    for cid in sorted(need_lookup):
         try:
             row = get_client(cp, cid)
         except Exception as exc:
@@ -1198,13 +1267,20 @@ def _derived_key_graph_scope_display(cp, row: Mapping) -> dict:
     return _derived_key_graph_scope(cp, org_like, caps)
 
 
-def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: bool) -> list[dict]:
+def _oauth_agent_entries(
+    cp, user_id: str, now: datetime, *, include_inactive: bool,
+    target_agent_id: str | None = None,
+    org_cache: dict[str, str] | None = None,
+) -> list[dict]:
+    token_filters: list[tuple[str, str, Any]] = [("user_id", "eq", user_id)]
+    if not include_inactive:
+        token_filters.append(("revoked_at", "is", None))
     try:
         access_rows = _query_all(
             cp, "oauth_access_tokens",
             select=["id", "client_id", "user_id", "org_id", "scope",
                     "expires_at", "revoked_at", "created_at", "last_used_at"],
-            filters=[("user_id", "eq", user_id)])
+            filters=token_filters)
     except Exception as exc:
         if not _schema_drift(exc):
             raise
@@ -1212,12 +1288,12 @@ def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: b
             cp, "oauth_access_tokens",
             select=["id", "client_id", "user_id", "org_id", "scope",
                     "expires_at", "revoked_at", "created_at"],
-            filters=[("user_id", "eq", user_id)])
+            filters=token_filters)
     refresh_rows = _safe_query_all(
         cp, "oauth_refresh_tokens",
         select=["id", "client_id", "user_id", "org_id", "scope",
                 "expires_at", "revoked_at", "created_at"],
-        filters=[("user_id", "eq", user_id)])
+        filters=token_filters)
     groups: dict[tuple[str, str], dict] = {}
     for row in list(access_rows or []) + list(refresh_rows or []):
         cid = row.get("client_id")
@@ -1239,18 +1315,37 @@ def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: b
         grp["created_at"].append(row.get("created_at"))
         if row.get("last_used_at") is not None:
             grp["last_used"].append(row.get("last_used_at"))
-    org_names = _org_name_map(cp, [oid for oid, _ in groups])
-    client_labels = _oauth_client_labels(cp, [cid for _, cid in groups])
-    out: list[dict] = []
+    if not groups:
+        return []
+    grant_rows = _safe_query_all(
+        cp, "agent_grants",
+        filters=[("user_id", "eq", user_id),
+                 ("credential_kind", "eq", "oauth")],
+        cursor="agent_id")
+    grants_by_pair = {
+        (r.get("org_id"), r.get("client_id")): r
+        for r in grant_rows
+        if r.get("org_id") and r.get("client_id")
+    }
+    kept: list[tuple[str, str, dict, dict | None, str, str]] = []
     for (oid, cid), grp in groups.items():
-        grant = get_agent_grant(
-            cp, org_id=oid, user_id=user_id, credential_kind="oauth",
-            client_id=cid)
+        grant = grants_by_pair.get((oid, cid))
         status = (grant or {}).get("status") or "active"
         if status == "revoked" and not include_inactive:
             continue
         if not grp["live"] and status != "paused" and not include_inactive:
             continue
+        agent_id = (grant or {}).get("agent_id") or agent_id_for(
+            kind="oauth", org_id=oid, user_id=user_id, credential_id=cid)
+        if target_agent_id is not None and agent_id != target_agent_id:
+            continue
+        kept.append((oid, cid, grp, grant, status, agent_id))
+    if not kept:
+        return []
+    org_names = _org_name_map(cp, [oid for oid, *_ in kept], cache=org_cache)
+    client_labels = _oauth_client_labels(cp, [cid for _, cid, *_ in kept])
+    out: list[dict] = []
+    for oid, cid, grp, grant, status, agent_id in kept:
         if grant:
             try:
                 caps = list(normalize_actions(grant.get("capabilities") or []))
@@ -1262,8 +1357,6 @@ def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: b
                 grp["live_actions"] if grp["live"]
                 else actions_from_oauth_scope(grp.get("scope")))
             gscope = {"mode": "all"}
-        agent_id = (grant or {}).get("agent_id") or agent_id_for(
-            kind="oauth", org_id=oid, user_id=user_id, credential_id=cid)
         expires = [r.get("expires_at") for r in grp["rows"]
                    if r.get("revoked_at") is None]
         out.append({
@@ -1285,7 +1378,11 @@ def _oauth_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: b
     return out
 
 
-def _api_key_agent_entries(cp, user_id: str, now: datetime, *, include_inactive: bool) -> list[dict]:
+def _api_key_agent_entries(
+    cp, user_id: str, now: datetime, *, include_inactive: bool,
+    target_agent_id: str | None = None,
+    org_cache: dict[str, str] | None = None,
+) -> list[dict]:
     try:
         rows = _query_all(
             cp, "api_keys",
@@ -1299,8 +1396,19 @@ def _api_key_agent_entries(cp, user_id: str, now: datetime, *, include_inactive:
         if not _schema_drift(exc):
             raise
         return []
-    org_names = _org_name_map(cp, [r.get("org_id") for r in rows or []])
-    out: list[dict] = []
+    if not rows:
+        return []
+    grant_rows = _safe_query_all(
+        cp, "agent_grants",
+        filters=[("user_id", "eq", user_id),
+                 ("credential_kind", "eq", "api_key")],
+        cursor="agent_id")
+    grants_by_pair = {
+        (r.get("org_id"), r.get("key_id")): r
+        for r in grant_rows
+        if r.get("org_id") and r.get("key_id")
+    }
+    kept: list[tuple[dict, str, str, dict | None, str, str]] = []
     for row in rows or []:
         if row.get("owner_user_id") != user_id:
             continue
@@ -1308,9 +1416,7 @@ def _api_key_agent_entries(cp, user_id: str, now: datetime, *, include_inactive:
         oid = row.get("org_id")
         if not key_id or not oid:
             continue
-        grant = get_agent_grant(
-            cp, org_id=oid, user_id=user_id, credential_kind="api_key",
-            key_id=key_id)
+        grant = grants_by_pair.get((oid, key_id))
         if (row.get("created_via") == "bootstrap" and grant is None):
             continue
         status = (grant or {}).get("status") or "active"
@@ -1323,6 +1429,18 @@ def _api_key_agent_entries(cp, user_id: str, now: datetime, *, include_inactive:
             exp = _parse_ts(row.get("expires_at"))
             if exp is not None and exp <= now:
                 continue
+        agent_id = (grant or {}).get("agent_id") or agent_id_for(
+            kind="api_key", org_id=oid, user_id=user_id,
+            credential_id=key_id)
+        if target_agent_id is not None and agent_id != target_agent_id:
+            continue
+        kept.append((row, key_id, oid, grant, status, agent_id))
+    if not kept:
+        return []
+    org_names = _org_name_map(cp, [oid for _, _, oid, *_ in kept],
+                              cache=org_cache)
+    out: list[dict] = []
+    for row, key_id, oid, grant, status, agent_id in kept:
         if grant:
             try:
                 caps = list(normalize_actions(grant.get("capabilities") or []))
@@ -1335,9 +1453,6 @@ def _api_key_agent_entries(cp, user_id: str, now: datetime, *, include_inactive:
                 legacy_full_access=(row.get("delegation_depth") is None
                                     and not row.get("scopes"))))
             gscope = _derived_key_graph_scope_display(cp, row)
-        agent_id = (grant or {}).get("agent_id") or agent_id_for(
-            kind="api_key", org_id=oid, user_id=user_id,
-            credential_id=key_id)
         out.append({
             "agent_id": agent_id,
             "kind": "api_key",
@@ -1363,18 +1478,33 @@ def list_connected_agents(cp, user_id: str, *, include_inactive: bool = False) -
     if not isinstance(user_id, str) or not user_id:
         return []
     now = datetime.now(UTC)
+    org_cache: dict[str, str] = {}
     agents = (_oauth_agent_entries(cp, user_id, now,
-                                   include_inactive=include_inactive)
+                                   include_inactive=include_inactive,
+                                   org_cache=org_cache)
               + _api_key_agent_entries(cp, user_id, now,
-                                       include_inactive=include_inactive))
+                                       include_inactive=include_inactive,
+                                       org_cache=org_cache))
     agents.sort(key=lambda a: (a["org_id"], a["kind"], a["agent_id"]))
     return agents
 
 
 def find_connected_agent(cp, user_id: str, agent_id: str,
                          *, include_inactive: bool = True) -> dict | None:
-    for agent in list_connected_agents(cp, user_id,
-                                       include_inactive=include_inactive):
+    if not isinstance(user_id, str) or not user_id or not agent_id:
+        return None
+    now = datetime.now(UTC)
+    org_cache: dict[str, str] = {}
+    for agent in _oauth_agent_entries(cp, user_id, now,
+                                      include_inactive=include_inactive,
+                                      target_agent_id=agent_id,
+                                      org_cache=org_cache):
+        if agent.get("agent_id") == agent_id:
+            return agent
+    for agent in _api_key_agent_entries(cp, user_id, now,
+                                        include_inactive=include_inactive,
+                                        target_agent_id=agent_id,
+                                        org_cache=org_cache):
         if agent.get("agent_id") == agent_id:
             return agent
     return None

@@ -1371,8 +1371,14 @@ def _consent_graph_entries(
     requested_actions: frozenset[str] | None = None,
 ) -> list[dict]:
     """Accessible graphs for the consent matrix, with safe default actions."""
-    graphs = _org_graphs_with_default(cp, org_id)
-    caps = _agent_perm.user_capabilities(cp, user_id, org_id)
+    try:
+        graphs = _org_graphs_with_default(cp, org_id)
+        caps = _agent_perm.user_capabilities(cp, user_id, org_id)
+    except _agent_perm.IncompletePaginationError:
+        raise OAuthError(
+            503, "temporarily_unavailable",
+            "Unable to enumerate workspace permissions; retry shortly.",
+        ) from None
     if caps is None:
         return []
     allowed_ids = caps.get("accessible_graph_ids")
@@ -1525,8 +1531,14 @@ def _validate_consent_graph_selection(
     except ValueError as exc:
         raise OAuthError(400, "invalid_request",
                          f"Invalid graph selection: {exc}") from None
-    org_graphs = _org_graphs_with_default(cp, org_id)
-    user_caps = _agent_perm.user_capabilities(cp, user_id, org_id)
+    try:
+        org_graphs = _org_graphs_with_default(cp, org_id)
+        user_caps = _agent_perm.user_capabilities(cp, user_id, org_id)
+    except _agent_perm.IncompletePaginationError:
+        raise OAuthError(
+            503, "temporarily_unavailable",
+            "Unable to enumerate workspace permissions; retry shortly.",
+        ) from None
     if user_caps is None:
         raise OAuthError(403, "invalid_grant", "No active membership in team.")
     user_actions = set(user_caps.get("actions") or ())

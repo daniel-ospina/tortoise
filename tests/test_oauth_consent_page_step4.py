@@ -2553,7 +2553,8 @@ def _submit_rendered_matrix(api_client, tmp_path, *, requested="mcp", toggles=()
     ])
     if spaces:
         cp.seed("org_permission_settings", [{"org_id": org, "enabled": True, "mode": "enforce"}])
-        cp.seed("org_space_grants", [{"org_id": org, "principal_id": _U1,
+        cp.seed("org_space_grants", [{"grant_id": "sg-matrix-1", "org_id": org,
+                                      "principal_id": _U1,
                                       "principal_type": "user", "scope_id": "engineering",
                                       "graph_id": "g1", "status": "active", "can_read": True,
                                       "allow_raw_sources": True}])

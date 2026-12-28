@@ -2277,7 +2277,8 @@ def test_space_consent_exchange_and_live_enforcement(env, via_group):
                                        "name": "Engineering", "preset": "team_scoped"}])
     if via_group:
         cp.seed("org_group_members", [{"org_id": ORG_A, "group_id": "dev", "user_id": ADMIN_A}])
-    grant = {"org_id": ORG_A, "principal_type": "group" if via_group else "user",
+    grant = {"grant_id": "pg-space-1", "org_id": ORG_A,
+             "principal_type": "group" if via_group else "user",
              "principal_id": "dev" if via_group else ADMIN_A,
              "scope_id": "engineering", "status": "active"}
     # The original grants table only admits user and API key principals.
@@ -2287,9 +2288,11 @@ def test_space_consent_exchange_and_live_enforcement(env, via_group):
         {"org_id": ORG_A, "graph_namespace": f"org_{ORG_A}_{GA_CUSTOM}",
          "scope_id": sid, "item_id": iid}
         for sid, iid in [("engineering", "visible"), ("payroll", "hidden")]])
-    mapping = {**grant, "graph_id": GA_CUSTOM, "can_read": True,
-               "can_write": True, "can_delete": False, "allow_raw_sources": True}
-    cp.seed("org_space_grants", [mapping, {**mapping, "principal_id": "someone-else",
+    mapping = {**grant, "grant_id": "sg-space-1", "graph_id": GA_CUSTOM,
+               "can_read": True, "can_write": True, "can_delete": False,
+               "allow_raw_sources": True}
+    cp.seed("org_space_grants", [mapping, {**mapping, "grant_id": "sg-space-2",
+                                         "principal_id": "someone-else",
                                          "graph_id": GA_DEFAULT}])
     verifier, challenge = _pkce()
     params = {"client_id": CLIENT_ID, "redirect_uri": REDIRECT,
@@ -2348,16 +2351,23 @@ def test_missing_v2_tables_never_turn_a_space_id_into_graph_access(env, monkeypa
     _, _, cp, _ = env
     cp.seed("org_permission_settings", [{"org_id": ORG_A, "enabled": True, "mode": "enforce"}])
     cp.seed("org_permission_grants", [{
-        "org_id": ORG_A, "principal_type": "user", "principal_id": ADMIN_A,
-        "scope_id": GA_CUSTOM, "status": "active"}])
+        "grant_id": "pg-legacy-1", "org_id": ORG_A, "principal_type": "user",
+        "principal_id": ADMIN_A, "scope_id": GA_CUSTOM, "status": "active"}])
     query = cp.query
+    qwt = cp.query_with_total
 
     def legacy_query(table, **kwargs):
         if table in {"org_group_members", "org_space_grants"}:
             raise RuntimeError("PGRST205 missing table")
         return query(table, **kwargs)
 
+    def legacy_qwt(table, **kwargs):
+        if table in {"org_group_members", "org_space_grants"}:
+            raise RuntimeError("PGRST205 missing table")
+        return qwt(table, **kwargs)
+
     monkeypatch.setattr(cp, "query", legacy_query)
+    monkeypatch.setattr(cp, "query_with_total", legacy_qwt)
     assert oauth.consent_preview(cp, ADMIN_A, TEST_BASE, None)["graphs"] == []
     cp.tables["org_permission_settings"].clear()
     assert len(oauth.consent_preview(cp, ADMIN_A, TEST_BASE, None)["graphs"]) == 2
@@ -3084,3 +3094,182 @@ def test_connected_agents_paginates_past_postgrest_1000_row_cap(env):
     deleted = api_tc.delete(f"/v1/me/agents/{aid}")
     assert deleted.status_code == 200, deleted.text
     assert live_at["revoked_at"] is not None
+
+
+def test_space_grants_paginate_past_postgrest_1000_row_cap(env):
+    """Group memberships and Space grants must paginate past PostgREST's
+    1,000-row cap so historical revoked grants never hide an active Space."""
+    import types
+
+    from tortoise.supabase_control import SupabaseControlPlane
+
+    api_tc, _, cp, _ = env
+    cp.seed("org_permission_settings", [
+        {"org_id": ORG_A, "mode": "enforce", "enabled": True},
+    ])
+    cp.seed("org_permission_spaces", [
+        {"org_id": ORG_A, "scope_id": "engineering",
+         "name": "Engineering", "preset": "team_scoped"},
+    ])
+    # Seed 1,000 revoked grants followed by 1 active grant (plus 1,000 filler
+    # group rows followed by the active group).
+    cp.seed("org_group_members", [
+        {"org_id": ORG_A, "group_id": f"0000-grp-{i:04d}", "user_id": ADMIN_A}
+        for i in range(1000)
+    ] + [
+        {"org_id": ORG_A, "group_id": "zzz-live-grp", "user_id": ADMIN_A},
+    ])
+    cp.seed("org_space_grants", [
+        {"grant_id": f"0000-rev-{i:04d}", "org_id": ORG_A,
+         "principal_type": "group", "principal_id": "zzz-live-grp",
+         "graph_id": GA_CUSTOM, "scope_id": "engineering",
+         "status": "revoked", "can_read": True, "can_write": True}
+        for i in range(1000)
+    ] + [
+        {"grant_id": "zzz-active-0001", "org_id": ORG_A,
+         "principal_type": "group", "principal_id": "zzz-live-grp",
+         "graph_id": GA_CUSTOM, "scope_id": "engineering",
+         "status": "active", "can_read": True, "can_write": True,
+         "can_delete": False, "allow_raw_sources": False},
+    ])
+
+    real_qwt = cp.query_with_total
+    page_calls: dict[str, int] = {}
+
+    def capped_qwt(table, *args, **kwargs):
+        rows, total = real_qwt(table, *args, **kwargs)
+        if table in ("org_group_members", "org_space_grants"):
+            page_calls[table] = page_calls.get(table, 0) + 1
+            if len(rows) > 1000:
+                rows = rows[:1000]
+        return rows, total
+
+    cp.query_with_total = capped_qwt
+    cp.query_all = types.MethodType(SupabaseControlPlane.query_all, cp)
+
+    prev = api_tc.get(
+        "/oauth/consent/preview",
+        params={"scope": "mcp"},
+        headers={"Authorization": "Bearer fake-session"},
+    )
+    assert prev.status_code == 200, prev.text
+    graphs = prev.json()["graphs"]
+    assert len(graphs) == 1 and graphs[0]["graph_id"] == GA_CUSTOM, graphs
+    assert [s["scope_id"] for s in graphs[0]["spaces"]] == ["engineering"]
+    assert page_calls.get("org_group_members", 0) >= 2, page_calls
+    assert page_calls.get("org_space_grants", 0) >= 2, page_calls
+
+
+def test_incomplete_pagination_fails_closed_with_503(env):
+    """An incomplete paginated walk (complete=False) must raise and surface
+    HTTP 503 — never silently return [] or false 404."""
+    api_tc, _, cp, _ = env
+    aid = ap.agent_id_for(
+        kind="oauth", org_id=ORG_A, user_id=ADMIN_A, credential_id=CLIENT_ID)
+    real_query_all = cp.query_all
+
+    def incomplete_tokens(table, *args, **kwargs):
+        rows, complete = real_query_all(table, *args, **kwargs)
+        if table == "oauth_access_tokens":
+            return rows, False
+        return rows, complete
+
+    cp.query_all = incomplete_tokens
+    with pytest.raises(ap.IncompletePaginationError):
+        ap.list_connected_agents(cp, ADMIN_A)
+    assert api_tc.get("/v1/me/agents").status_code == 503
+    assert api_tc.patch(
+        f"/v1/me/agents/{aid}", json={"status": "paused"}).status_code == 503
+    assert api_tc.delete(f"/v1/me/agents/{aid}").status_code == 503
+
+    # Incomplete Space grant walk fails closed on consent preview (503, not []).
+    cp.seed("org_permission_settings", [
+        {"org_id": ORG_A, "mode": "enforce", "enabled": True},
+    ])
+
+    def incomplete_spaces(table, *args, **kwargs):
+        rows, complete = real_query_all(table, *args, **kwargs)
+        if table == "org_space_grants":
+            return rows, False
+        return rows, complete
+
+    cp.query_all = incomplete_spaces
+    prev = api_tc.get(
+        "/oauth/consent/preview",
+        params={"scope": "mcp"},
+        headers={"Authorization": "Bearer fake-session"},
+    )
+    assert prev.status_code == 503, prev.text
+
+
+def test_historical_clients_do_not_cause_n_plus_one_queries(env):
+    """500 expired historical OAuth clients + 1 live client must not trigger
+    per-client N+1 lookups on list, PATCH, or include_inactive listings."""
+    api_tc, _, cp, _ = env
+    past_iso = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+    for idx in range(500):
+        cid = f"hist-client-{idx:04d}"
+        cp.tables["oauth_clients"].append({
+            "id": cid, "client_name": f"Old {idx}",
+            "redirect_uris": [REDIRECT],
+            "grant_types": ["authorization_code"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "scope": "mcp",
+        })
+        cp.tables["oauth_access_tokens"].append({
+            "id": f"hist-at-{idx:04d}",
+            "token_hash": oauth._sha256(f"hist-n1-at-{idx}"),
+            "client_id": cid, "user_id": ADMIN_A, "org_id": ORG_A,
+            "scope": "mcp:read", "expires_at": past_iso,
+            "revoked_at": None, "created_at": past_iso,
+        })
+        cp.tables["oauth_refresh_tokens"].append({
+            "id": f"hist-rt-{idx:04d}",
+            "token_hash": oauth._sha256(f"hist-n1-rt-{idx}"),
+            "client_id": cid, "user_id": ADMIN_A, "org_id": ORG_A,
+            "scope": "mcp:read offline_access", "expires_at": past_iso,
+            "revoked_at": None, "created_at": past_iso,
+        })
+    live_tok = _access_token_fixture("l")
+    _seed_oauth_token(cp, user_id=ADMIN_A, token=live_tok,
+                      scope="mcp:read mcp:write", org_id=ORG_A)
+    aid = ap.agent_id_for(
+        kind="oauth", org_id=ORG_A, user_id=ADMIN_A, credential_id=CLIENT_ID)
+
+    real_query = cp.query
+    real_qwt = cp.query_with_total
+    count = 0
+
+    def counting_query(*args, **kwargs):
+        nonlocal count
+        count += 1
+        return real_query(*args, **kwargs)
+
+    def counting_qwt(*args, **kwargs):
+        nonlocal count
+        count += 1
+        return real_qwt(*args, **kwargs)
+
+    cp.query = counting_query
+    cp.query_with_total = counting_qwt
+
+    # 1. GET /v1/me/agents (active only): bounded O(1) queries, not ~1,006.
+    count = 0
+    res = api_tc.get("/v1/me/agents")
+    assert res.status_code == 200, res.text
+    assert [a["agent_id"] for a in res.json()["agents"]] == [aid]
+    assert count <= 10, f"expected <=10 queries for active list, got {count}"
+
+    # 2. PATCH /v1/me/agents/{aid}: finds target without resolving 500 others.
+    count = 0
+    patched = api_tc.patch(
+        f"/v1/me/agents/{aid}", json={"capabilities": ["read"]})
+    assert patched.status_code == 200, patched.text
+    assert count <= 30, f"expected <=30 queries for PATCH, got {count}"
+
+    # 3. include_inactive=True across all 501 clients: still batched, not N+1.
+    count = 0
+    all_agents = ap.list_connected_agents(cp, ADMIN_A, include_inactive=True)
+    assert len(all_agents) == 501
+    assert count <= 15, f"expected <=15 queries for include_inactive, got {count}"
