@@ -4788,3 +4788,218 @@ def test_onboard_rejects_entries_whose_command_fails_import_tortoise_mcp_bridge(
     ))
     assert rc == 1, f"expected non-zero exit when bridge command cannot run, got {rc}"
     assert not (project / "AGENTS.md").exists()
+
+
+def test_pip_sh_exec_wrapper_broken_and_lacking_bridge_fail_onboarding(
+        project, tmp_path, monkeypatch):
+    """#17674 R1 F1: pip's `#!/bin/sh` + `'''exec'` wrapper is parsed and validated."""
+    import os
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+
+        # 1. pip wrapper pointing at a removed venv with a space in its path.
+        dead_bin = tmp_path / "pip-dead-bin"
+        dead_bin.mkdir()
+        dead_wrapper = dead_bin / "tortoise-mcp-bridge"
+        dead_wrapper.write_text(
+            "#!/bin/sh\n"
+            "'''exec' \"/missing env/bin/python\" \"$0\" \"$@\"\n"
+            "' '''\n",
+            encoding="utf-8",
+        )
+        dead_wrapper.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{dead_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+        res_missing = harness_onboard.onboard("pi", project_dir=project, hooks=False)
+        assert not res_missing.ok
+        assert res_missing.verdict is not None
+        assert res_missing.verdict.status == mcp_selfcheck.COMMAND_MISSING, (
+            res_missing.verdict.line()
+        )
+        assert "/missing env/bin/python" in res_missing.verdict.detail
+        assert not (project / "AGENTS.md").exists()
+
+        # 2. pip wrapper pointing at a Python 3.9 interpreter with PyPI tortoise ORM.
+        fake_py = _make_fake_py39_with_orm_collision(tmp_path)
+        orm_bin = tmp_path / "pip-orm-bin"
+        orm_bin.mkdir()
+        orm_wrapper = orm_bin / "tortoise-mcp-bridge"
+        orm_wrapper.write_text(
+            "#!/bin/sh\n"
+            f"'''exec' \"{fake_py}\" \"$0\" \"$@\"\n"
+            "' '''\n",
+            encoding="utf-8",
+        )
+        orm_wrapper.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{orm_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+        res_orm = harness_onboard.onboard("pi", project_dir=project, hooks=False)
+        assert not res_orm.ok
+        assert res_orm.verdict is not None
+        assert res_orm.verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, (
+            res_orm.verdict.line()
+        )
+        assert "3.9.6" in res_orm.verdict.detail
+        assert not (project / "AGENTS.md").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_non_executable_explicit_path_and_opaque_binary_cannot_pass_live_onboarding(
+        project, tmp_path, monkeypatch):
+    """#17674 R1 F2: non-executable paths fail `command-missing`; opaque binaries abstain."""
+    import os
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+
+        # 1. Mode-0644 explicit-path launcher with a valid Python shebang.
+        non_exec = tmp_path / "tortoise-mcp-bridge"
+        non_exec.write_text(f"#!{sys.executable}\n", encoding="utf-8")
+        non_exec.chmod(0o644)
+
+        res_non_exec = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(non_exec), hooks=False
+        )
+        assert not res_non_exec.ok
+        assert res_non_exec.verdict is not None
+        assert res_non_exec.verdict.status == mcp_selfcheck.COMMAND_MISSING, (
+            res_non_exec.verdict.line()
+        )
+        assert "not executable" in res_non_exec.verdict.detail
+        assert not (project / "AGENTS.md").exists()
+
+        # 2. Executable invalid binary named `tortoise-mcp-bridge` on PATH.
+        bin_dir = tmp_path / "elf-bin"
+        bin_dir.mkdir()
+        elf_launcher = bin_dir / "tortoise-mcp-bridge"
+        elf_launcher.write_bytes(b"\x7fELF\x00\x00\x00\x00")
+        elf_launcher.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+        res_elf = harness_onboard.onboard("pi", project_dir=project, hooks=False)
+        assert not res_elf.ok
+        assert res_elf.verdict is not None
+        assert res_elf.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, (
+            res_elf.verdict.line()
+        )
+        assert res_elf.verdict.exit_code == 3
+        assert not (project / "AGENTS.md").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_console_script_import_probe_uses_script_mode_sys_path_and_shebang_flags(
+        project, tmp_path, monkeypatch):
+    """#17674 R1 F3: script-mode `sys.path[0]` and shebang flags (`-S`, `env -S`) are honored."""
+    import os
+    import venv
+
+    empty_venv = tmp_path / "empty-venv"
+    venv.create(empty_venv, with_pip=False, symlinks=True)
+    empty_py = empty_venv / "bin" / "python"
+
+    # 1. Empty venv launcher MUST fail even when cwd contains `tortoise/mcp_bridge.py`.
+    cwd_with_tortoise = tmp_path / "cwd-with-tortoise"
+    (cwd_with_tortoise / "tortoise").mkdir(parents=True)
+    (cwd_with_tortoise / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    (cwd_with_tortoise / "tortoise" / "mcp_bridge.py").write_text("", encoding="utf-8")
+    monkeypatch.chdir(cwd_with_tortoise)
+
+    bin_empty = tmp_path / "bin-empty"
+    bin_empty.mkdir()
+    launcher_empty = bin_empty / "tortoise-mcp-bridge"
+    launcher_empty.write_text(f"#!{empty_py}\n", encoding="utf-8")
+    launcher_empty.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_empty}{os.pathsep}{os.environ.get('PATH', '')}")
+    _write_config(project, {
+        "type": "stdio",
+        "command": "tortoise-mcp-bridge",
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_empty = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_empty.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, v_empty.line()
+
+    # 2. Stray `cwd/tortoise.py` MUST NOT break a working installed launcher.
+    cwd_with_shadow = tmp_path / "cwd-with-shadow"
+    cwd_with_shadow.mkdir()
+    (cwd_with_shadow / "tortoise.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.chdir(cwd_with_shadow)
+
+    bin_good = tmp_path / "bin-good"
+    bin_good.mkdir()
+    launcher_good = bin_good / "tortoise-mcp-bridge"
+    launcher_good.write_text(f"#!{sys.executable}\n", encoding="utf-8")
+    launcher_good.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_good}{os.pathsep}{os.environ.get('PATH', '')}")
+    v_good = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_good.status == mcp_selfcheck.RESOLVES_UNPROBED, v_good.line()
+
+    # 3. `-S` in direct shebang or `env -S` disables site-packages and MUST fail.
+    for idx, header in enumerate((
+        f"#!{sys.executable} -S\n",
+        f"#!/usr/bin/env -S {sys.executable} -S\n",
+    )):
+        bin_flag = tmp_path / f"bin-flag-{idx}"
+        bin_flag.mkdir()
+        launcher_flag = bin_flag / "tortoise-mcp-bridge"
+        launcher_flag.write_text(header, encoding="utf-8")
+        launcher_flag.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_flag}{os.pathsep}{os.environ.get('PATH', '')}")
+        v_flag = mcp_selfcheck.classify("pi", project_dir=project)
+        assert v_flag.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, (
+            header, v_flag.line()
+        )
+
+
+def test_missing_transitive_dependency_and_namespace_package_not_misdiagnosed_as_orm(
+        project, tmp_path, monkeypatch):
+    """#17674 R1 F4: missing dependency -> `server-error`; namespace pkg -> no ORM claim."""
+    import venv
+
+    empty_venv = tmp_path / "dep-venv"
+    venv.create(empty_venv, with_pip=False, symlinks=True)
+    empty_py = empty_venv / "bin" / "python"
+    monkeypatch.chdir(tmp_path)
+
+    # 1. `tortoise/mcp_bridge.py` exists but raises on a missing dependency.
+    pkg_dep = tmp_path / "pkg-dep"
+    (pkg_dep / "tortoise").mkdir(parents=True)
+    (pkg_dep / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dep / "tortoise" / "mcp_bridge.py").write_text(
+        "import nonexistent_dependency_17674\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(pkg_dep))
+    _write_config(project, {
+        "type": "stdio",
+        "command": str(empty_py),
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_dep = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_dep.status == mcp_selfcheck.SERVER_ERROR, v_dep.line()
+    assert "nonexistent_dependency_17674" in v_dep.detail, v_dep.detail
+    assert "Tortoise ORM" not in v_dep.detail, v_dep.detail
+
+    # 2. Namespace package `tortoise/` (no `__init__.py`, no `mcp_bridge.py`).
+    pkg_ns = tmp_path / "pkg-ns"
+    (pkg_ns / "tortoise").mkdir(parents=True)
+    monkeypatch.setenv("PYTHONPATH", str(pkg_ns))
+    v_ns = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_ns.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, v_ns.line()
+    assert "namespace package" in v_ns.detail, v_ns.detail
+    assert "Tortoise ORM" not in v_ns.detail, v_ns.detail
