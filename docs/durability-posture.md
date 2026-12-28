@@ -619,11 +619,12 @@ recovery point. A deployment may hold both, and holding the dump is what makes t
   project: after loss of the hosting project the tenancy rows (and their ids) are gone with it. That
   gap predates this row and is tracked as its own decision (#9745) — it is stated here rather than
   solved by this mechanism.
-- **Bucket-lock immutability.** The adopted object-lock rule is prefix-scoped to `backups/`
-  (`docs/ops/registry-backup-dr.md`), which is the **graph** archive prefix. Record artifacts live
-  under `record-backups/` and are therefore **not** covered by it: they are protected by credential
-  scope and the app-level retention prune only. Whether to add a second lock rule (and make the prune
-  lock-tolerant) is a decision tracked in #9746, not silently adopted here.
+- **Bucket-lock immutability.** Both archive prefixes are covered by live $0-extra-storage R2
+  bucket-lock rules (`docs/ops/registry-backup-dr.md` §#2319; owner decision 2026-12-27, #9746):
+  `backups/` (**1 day**, matching the existing 24-hour hourly graph window) and `record-backups/`
+  (**3 days**, inside the 14-artifact record retention; the prune tolerates locked deletes until
+  objects age out). `ops/*` and `quarantine/*` remain unlocked.
+  `prune_record_backups` tolerates locked deletes cleanly without orphaning manifests.
 - **Key rotation.** The artifact is encrypted with the same key as the graph archives and restores
   through the same candidate chain (active + retained previous, #2318) — so a rotation does not strand
   retained artifacts while the previous key is still configured. Once the previous key is dropped, a

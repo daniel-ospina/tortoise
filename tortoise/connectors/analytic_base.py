@@ -71,6 +71,8 @@ __all__ = [
     "_effective_event_source_revision",
     "_parse_run_source_revision",
     "assert_coordinate_admitted",
+    "canonical_sync_fields",
+    "canonical_sync_props",
     "erase_customer_pii",
     "get_analytic_provider",
     "is_coordinate_tombstoned",
@@ -80,6 +82,7 @@ __all__ = [
     "reconcile_erased_after_rebuild",
     "register_analytic_provider",
     "registered_analytic_providers",
+    "stamp_canonical_record",
     "temporary_analytic_provider",
     "unregister_analytic_provider",
 ]
@@ -2173,6 +2176,138 @@ def project_indicator_reading(
     }
 
 
+# ── provider-agnostic canonical binding contract (#17489) ───────────────────
+
+
+def canonical_sync_fields(
+    system: str,
+    official_state: Mapping[str, Any] | None = None,
+    fields: Iterable[Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Normalize an adapter's synced fields, deriving immutable field IDs from
+    ``<system>.<canonical_property>`` when the adapter only supplies an
+    ``official_state`` mapping. Provider adapters SHOULD pass explicit upstream
+    field IDs so display-label renames keep syncing."""
+    if isinstance(official_state, str):
+        # A scalar Official State (e.g. "Negotiation") binds to status.
+        official_state = {"status": official_state.strip()}
+    out: list[dict[str, Any]] = []
+    if fields:
+        for raw in fields:
+            if isinstance(raw, Mapping):
+                entry = dict(raw)
+            else:
+                entry = {
+                    "field_id": getattr(raw, "field_id", None),
+                    "label": getattr(raw, "label", None),
+                    "value": getattr(raw, "value", None),
+                    "value_type": getattr(raw, "value_type", None),
+                    "canonical_property": getattr(raw, "canonical_property", None),
+                }
+            raw_field_id = (
+                entry.get("field_id")
+                or entry.get("fieldId")
+                or entry.get("id")
+                or entry.get("key")
+            )
+            if raw_field_id:
+                entry["field_id"] = str(raw_field_id).strip()
+            else:
+                prop = entry.get("canonical_property") or entry.get("label") or "field"
+                entry["field_id"] = f"{str(system).strip().lower()}.{prop}"
+            if (
+                entry.get("value_type") is None
+                and not entry.get("type")
+                and not entry.get("valueType")
+            ):
+                value = entry.get("value")
+                if isinstance(value, bool):
+                    entry["value_type"] = "boolean"
+                elif isinstance(value, (int, float)):
+                    entry["value_type"] = "number"
+                elif isinstance(value, str):
+                    entry["value_type"] = "string"
+                elif isinstance(value, (list, tuple)):
+                    entry["value_type"] = "list"
+                elif isinstance(value, Mapping):
+                    entry["value_type"] = "object"
+            out.append(entry)
+        return out
+    for key, value in (official_state if isinstance(official_state, Mapping) else {}).items():
+        if isinstance(value, bool):
+            value_type = "boolean"
+        elif isinstance(value, (int, float)):
+            value_type = "number"
+        elif isinstance(value, str):
+            value_type = "string"
+        elif isinstance(value, (list, tuple)):
+            value_type = "list"
+        elif isinstance(value, Mapping):
+            value_type = "object"
+        else:
+            value_type = None
+        out.append({
+            "field_id": f"{str(system).strip().lower()}.{key}",
+            "label": str(key),
+            "value": value,
+            "value_type": value_type,
+            "canonical_property": str(key),
+        })
+    return out
+
+
+def canonical_sync_props(
+    *,
+    canonical_system: str,
+    external_id: str,
+    official_state: Mapping[str, Any] | None = None,
+    fields: Iterable[Any] | None = None,
+    previous_props: Mapping[str, Any] | None = None,
+    synced_at: str | None = None,
+) -> dict[str, Any]:
+    """Build graph-ready canonical binding props without writing."""
+    from tortoise.canonical_schema import build_canonical_props
+
+    resolved_fields = canonical_sync_fields(canonical_system, official_state, fields)
+    return build_canonical_props(
+        previous_props,
+        resolved_fields,
+        system=canonical_system,
+        external_id=external_id,
+        synced_at=synced_at,
+        official_state=official_state,
+    )
+
+
+def stamp_canonical_record(
+    sdk: Any,
+    entity_id: str,
+    *,
+    canonical_system: str,
+    external_id: str,
+    official_state: Mapping[str, Any] | None = None,
+    fields: Iterable[Any] | None = None,
+    synced_at: str | None = None,
+) -> dict[str, Any]:
+    """Persist canonical binding props + schema-drift health cards onto an entity.
+
+    Hosted commercial/CRM adapters call this from their sync path; the OSS
+    core stays provider-agnostic (no provider-specific code or names).
+    """
+    from tortoise.canonical_schema import apply_canonical_sync
+
+    resolved_fields = canonical_sync_fields(canonical_system, official_state, fields)
+    return apply_canonical_sync(
+        sdk,
+        entity_id,
+        resolved_fields,
+        system=canonical_system,
+        external_id=external_id,
+        synced_at=synced_at,
+        official_state=official_state,
+    )
+
+
 # ── bound-instance connector contract ───────────────────────────────────────
 
 class AnalyticFeedConnector:
@@ -2180,6 +2315,7 @@ class AnalyticFeedConnector:
 
     source_type: str = ""
     default_admission_scope: str = "org:default"
+    canonical_system: str = ""
 
     def __init__(
         self,
@@ -2200,6 +2336,32 @@ class AnalyticFeedConnector:
         self.expected_generation = expected_generation
         self._logical_source_key = logical_source_key
         self._store = AnalyticFeedStore(cp)
+
+    def stamp_canonical_state(
+        self,
+        entity_id: str,
+        *,
+        external_id: str,
+        official_state: Mapping[str, Any] | None = None,
+        fields: Iterable[Any] | None = None,
+        synced_at: str | None = None,
+        canonical_system: str | None = None,
+    ) -> dict[str, Any]:
+        """Provider-agnostic hook for adapters to stamp ``canonicalSystem`` /
+        ``officialState`` / ``lastSyncedAt`` / per-property authority / Drift
+        Health Cards onto a synced entity (#17489)."""
+        system = canonical_system or self.canonical_system or self.source_type
+        if not system:
+            raise ValueError("canonical_system is required to stamp canonical state")
+        return stamp_canonical_record(
+            self.sdk,
+            entity_id,
+            canonical_system=system,
+            external_id=external_id,
+            official_state=official_state,
+            fields=fields,
+            synced_at=synced_at,
+        )
 
     @property
     def logical_source_key(self) -> str:

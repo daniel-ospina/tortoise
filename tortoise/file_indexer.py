@@ -43,11 +43,13 @@ pipeline consumes (plan §5.1 component boundary; the #280/#330 ``_FM_RE`` /
     — deterministic classification precedence and the classify→sourceKind
     mapping (§6.2).
   - sourceKind registry (§4.4): ``agentSession`` (ONTOLOGY v3.6 #6 value —
-    snake ``agent_session`` RETIRED as a registry value), ``meeting_summary``,
-    ``meeting_transcript`` and ``meeting_minutes`` are registered NEUTRAL in
-    the canonical ``source_credibility.SOURCE_KIND_DEFAULTS`` (NOT here — the
-    registry owns them so every consumer sees the same set regardless of
-    import order). ``document`` is likewise registry-owned.
+    snake ``agent_session`` RETIRED as a registry value) is registered NEUTRAL
+    in the canonical ``source_credibility.SOURCE_KIND_DEFAULTS``; per AD-4
+    (#17492, 2026-12-27) the meeting capture kinds carry differentiated
+    operational baselines there (meeting_transcript T2, meeting_minutes T3,
+    meeting_summary T4). The canonical registry owns them (NOT here — every
+    consumer sees the same set regardless of import order). ``document`` is
+    likewise registry-owned and stays neutral.
 
 PURITY: this module imports no graph/SDK code — stdlib + the pure
 ``source_credibility`` registry only. Consumers (sdk.py, session_indexer,
@@ -73,16 +75,16 @@ from urllib.parse import quote
 from .source_credibility import SOURCE_KIND_DEFAULTS
 
 # ── sourceKind registry (§4.4) ─────────────────────────────────────────────
-# Sessions/meetings/docs are first-hand internal operational captures —
-# outside the research-evidence tier hierarchy — so they register NEUTRAL
-# (None). The registrations live in the CANONICAL registry
-# (``source_credibility.SOURCE_KIND_DEFAULTS``: agentSession, meeting_summary,
-# meeting_transcript, meeting_minutes, document) rather than in an import-time
-# block here: file_indexer-import-time registration made `sourceKind` validity
-# depend on whether this module had been imported yet, so pack validation
-# disagreed with itself across processes (#2726 round-2 review). Consumers
-# (sdk.py, session_indexer, ingest.py, mining.py) import FROM here; this module
-# only READS the registry (source_kind_for_classifier's fail-loud check).
+# Operational capture tiers live in the CANONICAL registry
+# (``source_credibility.SOURCE_KIND_DEFAULTS``: agentSession neutral per its
+# originator/carrier rule, document neutral, meeting_transcript T2 /
+# meeting_minutes T3 / meeting_summary T4 per AD-4 #17492) rather than in an
+# import-time block here: file_indexer-import-time registration made
+# `sourceKind` validity depend on whether this module had been imported yet, so
+# pack validation disagreed with itself across processes (#2726 round-2
+# review). Consumers (sdk.py, session_indexer, ingest.py, mining.py) import
+# FROM here; this module only READS the registry
+# (source_kind_for_classifier's fail-loud check).
 
 # ── Canonical frontmatter boundary ─────────────────────────────────────────
 # A file starting ``---sessionId: foo\n---`` (no newline after the opening

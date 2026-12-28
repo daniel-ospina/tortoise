@@ -177,9 +177,6 @@ routes:
   - method: POST
     path: /v1/context
     class: tenant
-  - method: POST
-    path: /v1/context
-    class: tenant
   # #3514 (epic #1714 J4): coming-soon demand capture. NEW TENANT SURFACE —
   # declared here deliberately: the POST records a click and the GET is the
   # store's team-scoped read half. Declared rather than exempt because this is
@@ -275,6 +272,19 @@ routes:
     # destination the owner ruling on #11609 removed the door onto, and the caller moved
     # onto it in the same batch that archived the door.
     path: /v1/graphs/{graph_id}/ingest
+    class: tenant
+  - method: GET
+    # #17486 — document upload/source listing + async job poll for the Dashboard.
+    path: /v1/graphs/{graph_id}/documents
+    class: tenant
+  - method: POST
+    # #17486 — the Dashboard's document upload door (same SDK ingest_knowledge
+    # pipeline as the MCP content_base64 arm; tenant from credential, graph from path).
+    path: /v1/graphs/{graph_id}/documents
+    class: tenant
+  - method: GET
+    # #17486 — poll a slow upload job started by the POST above.
+    path: /v1/graphs/{graph_id}/documents/uploads/{job_id}
     class: tenant
   - method: POST
     # #10180 — make an existing graph the org's DEFAULT graph (moves
@@ -447,6 +457,9 @@ routes:
     class: tenant
   - method: POST
     path: /v1/onboarding/github/disconnect
+    class: tenant
+  - method: PUT
+    path: /v1/onboarding/github/repo-routing
     class: tenant
   - method: GET
     path: /v1/onboarding/github/repos
@@ -648,6 +661,9 @@ routes:
   - method: POST
     path: /v1/relations/mitigate
     class: tenant
+  - method: POST
+    path: /v1/relations/unlink
+    class: tenant
   - method: GET
     path: /v1/sense-making/clarify
     class: tenant
@@ -682,19 +698,19 @@ routes:
     path: /v1/sense-making/drift/{entity_id}/writeback
     class: tenant
   - method: PATCH
-    path: /v1/sense-making/entities/{entity_id}
+    path: /v1/sense-making/entities/{entity_id:path}
     class: tenant
   - method: GET
-    path: /v1/sense-making/entities/{entity_id}/history
+    path: /v1/sense-making/entities/{entity_id:path}/history
     class: tenant
   - method: GET
-    path: /v1/sense-making/entities/{entity_id}/neighborhood
+    path: /v1/sense-making/entities/{entity_id:path}/neighborhood
     class: tenant
   - method: POST
-    path: /v1/sense-making/entities/{entity_id}/promote
+    path: /v1/sense-making/entities/{entity_id:path}/promote
     class: tenant
   - method: POST
-    path: /v1/sense-making/entities/{entity_id}/retract
+    path: /v1/sense-making/entities/{entity_id:path}/retract
     class: tenant
   - method: GET
     path: /v1/sense-making/focus-options
@@ -712,6 +728,9 @@ routes:
     path: /v1/sense-making/goals/{goal_id}/targets
     class: tenant
   - method: GET
+    path: /v1/sense-making/goals/{goal_id}/work
+    class: tenant
+  - method: GET
     path: /v1/sense-making/indicators/feeds
     class: tenant
   - method: GET
@@ -719,6 +738,9 @@ routes:
     class: tenant
   - method: GET
     path: /v1/sense-making/model/kinds/{kind_slug}
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/people
     class: tenant
   - method: GET
     path: /v1/sense-making/search

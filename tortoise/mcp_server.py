@@ -4624,6 +4624,13 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
         return _gated_body(*args, **kwargs)
 
     def _gated_body(*args, **kwargs):
+        # #17485 — the fold-skip marker is per WRITE: clear any stale one at the
+        # tool boundary so a non-writing tool in the same context can never
+        # inherit a previous write's record-only verdict.
+        with contextlib.suppress(Exception):
+            from tortoise.allowance_gate import clear_cache_fold_skipped
+
+            clear_cache_fold_skipped()
         _op_name = _prepare_gated_operator_kwargs(fn, kwargs)
         try:
             from tortoise.supabase_control import org_row_read_memo
@@ -4786,6 +4793,25 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
                                 monitoring.record_write_stage(
                                     "abuse", _time.perf_counter() - _a0,
                                     op=_op_name)
+            # #17485 — EVERY MCP write door discloses a skipped cache fold here,
+            # once, instead of per tool: the reply says record-only with the
+            # figures the gate compared rather than looking like a folded write.
+            try:
+                from tortoise.sdk import _cache_fold_disclosure_payload
+            except Exception:  # noqa: BLE001, RUF100 — never fail a committed write
+                _disclosure = {}
+            else:
+                _disclosure = _cache_fold_disclosure_payload()
+                with contextlib.suppress(Exception):
+                    from tortoise.allowance_gate import clear_cache_fold_skipped
+
+                    clear_cache_fold_skipped()
+            if isinstance(result, dict) and not isinstance(result, _SafeError):
+                from tortoise.sdk import _merge_cache_fold_disclosure
+
+                # Merge even with no verdict: the helper also strips a tenant
+                # prop in the server-owned disclosure namespace from the reply.
+                return _merge_cache_fold_disclosure(result, _disclosure)
             return result
     return _gated
 
@@ -5185,6 +5211,8 @@ def _safe(fn, *args, **kwargs):
         return result
     except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
         return _mcp_write_refusal(exc)
+    except _ep.ActionDeniedError as exc:
+        return _SafeError({"error": exc.detail, **exc.as_dict()})
     except _QueryOmitted:
         # #16154: a private omission from an already-refused exchange is not an
         # SDK failure — never record an error/fault for it.
@@ -14625,6 +14653,40 @@ def _preview_delete(sdk, id: str) -> dict:
     resolved = sdk._get_proj()._resolve_entity(
         id, by_id=True, by_eventId=True, by_url=True)
     if not resolved:
+        # A cold (record-only / evicted) non-Point node still exists: the
+        # preview must report its blast radius instead of found:false (#17483).
+        # Cold Points are excluded because `_delete` reports False for them.
+        record_hits = (
+            sdk._lookup_entity_for_update_in_record(id)
+            if (sdk._pg_record_scope() is not None
+                or sdk._has_unprojected_jsonl_writes())
+            else []
+        )
+        # Mirror `_delete`: any cold Point hit makes the writer return False;
+        # otherwise every non-Point hit is tombstoned and its edges vanish.
+        if record_hits and not any(h[0] == "Point" for h in record_hits):
+            seen_edges: set = set()
+            edges: list[dict] = []
+            for hit_lbl, _hit_id, hit_props in record_hits:
+                for edge in sdk._record_incident_edges(
+                        id, hit_props, label=hit_lbl):
+                    key = (edge["type"], edge["from"], edge["to"])
+                    if key not in seen_edges:
+                        seen_edges.add(key)
+                        edges.append(edge)
+            label = record_hits[0][0]
+            out = _preview_result(
+                "tortoise_delete_knowledge", "delete",
+                found=True,
+                target={"id": id, "label": label},
+                nodes_removed=len(record_hits),
+                edges_removed=len(edges),
+                nodes=[id] * len(record_hits),
+                edges=edges,
+            )
+            out["tool"] = "tortoise_delete_knowledge"
+            out["target"] = {"id": id, "label": label}
+            return out
         return _preview_result(
             "tortoise_delete_knowledge", "delete",
             found=False,
@@ -16334,7 +16396,7 @@ async def _dispatch_with_ui_enrichment(
 ):
     """Run ``_original_call_tool`` and attach O(1)-gated MCP App UI / workspace links."""
     from tortoise.ep_visibility import (
-        _resolve_request_visible_ids_offload,
+        _resolve_request_visibility_offload,
         _switch_graph_ep_visibility,
         bind_request_ep_visibility,
         get_ep_visibility_resolver,
@@ -16365,7 +16427,7 @@ async def _dispatch_with_ui_enrichment(
             return await _mon.run_control_plane_call(
                 fn, op="ep_visibility.resolve", pool="auth")
 
-        _resolved_vis = await _resolve_request_visible_ids_offload(
+        _resolved_vis = await _resolve_request_visibility_offload(
             _mcp_vis_ctx, _offload_ep_vis
         )
         if _graph_switched:

@@ -553,6 +553,136 @@ def test_eval_track4_structural_contradiction_forms_and_clean_baseline(drift_env
         sdk.close()
 
 
+def test_eval_track4_provenance_source_clock_prevents_backfill_refresh(drift_env):
+    """A late-backfilled Point/Event created after sync must be dated by its
+    evidence clock (own or caller-visible provenance :Source.sourceDate), not
+    its node-creation metadata; hidden Sources donate neither clock nor tier."""
+    client, _org_state, seed_sdk, _monkeypatch = drift_env
+    sdk = seed_sdk()
+    try:
+        from tortoise.projection_eviction import _graph_query
+
+        g = sdk._get_proj().g
+        stale_ts = "2025-01-01T00:00:00+00:00"
+        fresh_ts = _days_ago(1)
+        created_after_sync = _days_ago(0.01)
+
+        def _source(slug: str, tier: str, source_date: str) -> tuple[str, str]:
+            url = f"https://signals.example.test/{slug}"
+            src = sdk.register_source(
+                url, "document", title=slug, tier=tier, sourceDate=source_date
+            )
+            sid = str(src.get("id") or (src.get("node") or {}).get("id") or url)
+            return sid, url
+
+        # 1. Reproduced defect: Point created after sync from old evidence.
+        old_ent = _create_canonical(
+            sdk, "Backfill Old", system="External Tracker", external_id="EXT-940",
+            official_state={"status": "open"},
+        )["id"]
+        old_sid, old_url = _source("backfill-old", "T1", stale_ts)
+        _graph_query(
+            g,
+            "MATCH (n:Object {id:$nid}), (s:Source {url:$url}) "
+            "CREATE (p:Point {id:'P-BACKFILL-OLD', createdAt:$created, "
+            "contradictsOfficialState:true})-[:aboutObject]->(n) "
+            "MERGE (p)-[:references]->(s)",
+            {"nid": old_ent, "url": old_url, "created": created_after_sync},
+        )
+        sigs = canonical_drift.fetch_entity_signals(sdk._get_proj(), old_ent)
+        sig_props = next(s for s in sigs if s["id"] == "P-BACKFILL-OLD")
+        assert sig_props["observed_at"] == stale_ts
+        assert sig_props["credibility_tier"] == "T1"
+        items = {
+            it["entity_id"]: it
+            for it in client.get("/v1/sense-making/drift").json()["items"]
+        }
+        assert old_ent not in items
+        _ = old_sid
+
+        # 2. Freshest caller-visible provenance Source still produces drift.
+        fresh_ent = _create_canonical(
+            sdk, "Backfill Fresh", system="External Tracker", external_id="EXT-941",
+            official_state={"status": "open"},
+        )["id"]
+        _old_sid2, old_url2 = _source("backfill-old-2", "T4", stale_ts)
+        _fresh_sid, fresh_url = _source("backfill-fresh", "T1", fresh_ts)
+        _graph_query(
+            g,
+            "MATCH (n:Object {id:$nid}), (s1:Source {url:$old}), (s2:Source {url:$fresh}) "
+            "CREATE (p:Point {id:'P-BACKFILL-FRESH', createdAt:$created, "
+            "contradictsOfficialState:true})-[:aboutObject]->(n) "
+            "MERGE (p)-[:references]->(s1) MERGE (p)-[:references]->(s2)",
+            {
+                "nid": fresh_ent,
+                "old": old_url2,
+                "fresh": fresh_url,
+                "created": created_after_sync,
+            },
+        )
+        fresh_sigs = canonical_drift.fetch_entity_signals(sdk._get_proj(), fresh_ent)
+        fresh_sig = next(s for s in fresh_sigs if s["id"] == "P-BACKFILL-FRESH")
+        assert fresh_sig["observed_at"] == fresh_ts
+        assert fresh_sig["credibility_tier"] == "T1"
+        items = {
+            it["entity_id"]: it
+            for it in client.get("/v1/sense-making/drift").json()["items"]
+        }
+        assert fresh_ent in items
+
+        # 3. Hidden provenance Source donates neither clock nor tier.
+        hidden_ent = _create_canonical(
+            sdk, "Backfill Hidden", system="External Tracker", external_id="EXT-942",
+            official_state={"status": "open"},
+        )["id"]
+        _hidden_sid, hidden_url = _source("backfill-hidden", "T0", fresh_ts)
+        _graph_query(
+            g,
+            "MATCH (n:Object {id:$nid}), (s:Source {url:$url}) "
+            "CREATE (p:Point {id:'P-BACKFILL-HIDDEN', createdAt:$created, "
+            "contradictsOfficialState:true})-[:aboutObject]->(n) "
+            "MERGE (p)-[:references]->(s)",
+            {"nid": hidden_ent, "url": hidden_url, "created": stale_ts},
+        )
+        full_items = {
+            it["entity_id"]: it
+            for it in client.get("/v1/sense-making/drift").json()["items"]
+        }
+        assert hidden_ent in full_items
+        restricted = canonical_drift.read_visible_drift_state(
+            sdk._get_proj(),
+            _raw_props(sdk, hidden_ent),
+            visible_ids=frozenset({hidden_ent, "P-BACKFILL-HIDDEN"}),
+        )
+        assert restricted is not None
+        assert restricted["status"] == "clean"
+        assert restricted["contradicting_signals"] == []
+
+        # 4. Event signals carry their own startedAt evidence clock.
+        _graph_query(
+            g,
+            "CREATE (e:Event {eventId: 'EV-CLOCK-1', "
+            "canonicalSystem: 'External Tracker', externalId: 'EXT-EV-CLOCK', "
+            "lastSyncedAt: $sync, officialState: 'open'}) "
+            "CREATE (sig:Event {eventId: 'EV-CLOCK-SIG', observedStatus: 'closed', "
+            "startedAt: $fresh}) "
+            "CREATE (sig)-[:aboutEvent]->(e)",
+            {"sync": _SYNC_BASE, "fresh": fresh_ts},
+        )
+        ev_sigs = canonical_drift.fetch_entity_signals(
+            sdk._get_proj(), "EV-CLOCK-1"
+        )
+        ev_sig = next(s for s in ev_sigs if s["id"] == "EV-CLOCK-SIG")
+        assert ev_sig["observed_at"] == fresh_ts
+        ev_items = {
+            it["entity_id"]: it
+            for it in client.get("/v1/sense-making/drift").json()["items"]
+        }
+        assert ev_items["EV-CLOCK-1"]["status"] == "drift"
+    finally:
+        sdk.close()
+
+
 # ── Proof 4: WriteAuthorityPolicy fail-closed & writeback reconvergence ─────
 def test_eval_track4_writeback_authority_fail_closed_and_reconverge(drift_env):
     client, _org_state, seed_sdk, monkeypatch = drift_env

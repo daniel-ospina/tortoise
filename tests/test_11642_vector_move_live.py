@@ -780,18 +780,24 @@ def test_the_two_fingerprints_are_columns_on_object_and_subject(tenant):
             expected = "ALWAYS" if column == "embedding_vec" else "NEVER"
             assert generated == expected, (table, column, generated)
 
-        # 2. both HNSW indexes exist, on the cosine opclass the leg orders by
+        # 2. both halfvec HNSW indexes exist on the cosine opclass the leg
+        #    orders by, and the retired legacy float32 HNSW indexes are gone
         cur.execute(
             "SELECT indexname, indexdef FROM pg_indexes "
-            "WHERE schemaname='public' AND indexname IN "
-            "('idx_object_embedding_vec_hnsw','idx_subject_embedding_vec_hnsw')")
+            "WHERE schemaname='public' AND indexname IN ("
+            "'idx_object_embedding_vec_halfvec_hnsw',"
+            "'idx_subject_embedding_vec_halfvec_hnsw',"
+            "'idx_object_embedding_vec_hnsw',"
+            "'idx_subject_embedding_vec_hnsw')")
         idx = dict(cur.fetchall())
         assert set(idx) == {
-            "idx_object_embedding_vec_hnsw",
-            "idx_subject_embedding_vec_hnsw"}, idx
+            "idx_object_embedding_vec_halfvec_hnsw",
+            "idx_subject_embedding_vec_halfvec_hnsw"}, idx
         for name, definition in idx.items():
             assert "USING hnsw" in definition, (name, definition)
-            assert "vector_cosine_ops" in definition, (name, definition)
+            assert "record_embedding_halfvec(embedding_vec)" in definition, (name, definition)
+            assert "halfvec(384)" in definition, (name, definition)
+            assert "halfvec_cosine_ops" in definition, (name, definition)
 
         # 3. the GENERATED column DERIVES — an indexed column nothing fills is the
         #    state the migration itself calls worse than an absence.
@@ -1003,14 +1009,12 @@ def indexed_cursor(monkeypatch):
         yield cur
 
 
-def _indexed_points(cur, query, k, *, halfvec=None):
+def _indexed_points(cur, query, k):
     sql, params = record_vector.knn_statement(
-        "point", record_vector._Scope(ORG, GRAPH), query, k, halfvec=halfvec)
-    index = ("idx_point_embedding_vec_hnsw" if halfvec is False
-             else "idx_point_embedding_vec_halfvec_hnsw")
+        "point", record_vector._Scope(ORG, GRAPH), query, k, halfvec=True)
     cur.execute("EXPLAIN (ANALYZE, COSTS OFF) " + sql, params)
     plan = "\n".join(row[0] for row in cur.fetchall())
-    assert f"Index Scan using {index}" in plan, plan
+    assert "Index Scan using idx_point_embedding_vec_halfvec_hnsw" in plan, plan
     cur.execute(sql, params)
     return cur.fetchall()
 
@@ -1042,12 +1046,16 @@ def test_halfvec_index_plan_and_exact_rerank(point_rows, indexed_cursor):
 def test_halfvec_preserves_close_float32_ranking(point_rows, indexed_cursor):
     # Rounding both operands to unit float32 vectors can reverse this order.
     query = [1.0] * DIM
-    point_rows("closer", embedding=json.dumps([1.027, *query[1:]]))
-    point_rows("farther", embedding=json.dumps([0.946, *query[1:]]))
+    point_rows("closer", embedding=json.dumps([1.027, *query[1:]]), created_at="2026-01-01")
+    point_rows("farther", embedding=json.dumps([0.946, *query[1:]]), created_at="2026-01-01")
 
-    expected = _indexed_points(indexed_cursor, query, 1, halfvec=False)
+    expected = _exact_points(indexed_cursor, query, 1)
     assert [key for key, _, _ in expected] == ["closer"]
     assert _indexed_points(indexed_cursor, query, 1) == expected
+    legacy_sql, legacy_params = record_vector.knn_statement(
+        "point", record_vector._Scope(ORG, GRAPH), query, 1, halfvec=False)
+    indexed_cursor.execute(legacy_sql, legacy_params)
+    assert indexed_cursor.fetchall() == expected
 
 
 @pytest.mark.parametrize("scale", [1e38, 1e-38])
@@ -1072,8 +1080,8 @@ def test_halfvec_retrieves_underflow_and_overflow_vectors(point_rows, indexed_cu
     assert [distance for _, distance, _ in rows] == pytest.approx([0.0, 0.0], abs=1e-7)
 
 
-def test_halfvec_recall_at_ten_matches_float32_hnsw(tenant, indexed_cursor):
-    """Compare both indexed readers to exact cosine on 20 mixed-scale clusters."""
+def test_halfvec_recall_at_ten_against_exact_cosine(tenant, indexed_cursor):
+    """Compare the halfvec indexed reader to exact float32 cosine on 20 mixed-scale clusters."""
     from psycopg2.extras import execute_values
 
     # Perturb every coordinate around a fixed centroid. Orthogonal basis
@@ -1100,16 +1108,535 @@ def test_halfvec_recall_at_ten_matches_float32_hnsw(tenant, indexed_cursor):
                        "(org_id, graph_id, node_key, id, embedding) VALUES %s", rows)
 
     k = 10
-    half_hits = full_hits = 0
+    half_hits = 0
     for query in queries:
         truth = {row[0] for row in _exact_points(indexed_cursor, query, k)}
         assert len(truth) == k
         half = _indexed_points(indexed_cursor, query, k)
-        full = _indexed_points(indexed_cursor, query, k, halfvec=False)
         half_hits += len(truth.intersection(row[0] for row in half))
-        full_hits += len(truth.intersection(row[0] for row in full))
 
     half_recall = half_hits / (len(queries) * k)
-    full_recall = full_hits / (len(queries) * k)
     assert half_recall >= 0.95
-    assert abs(half_recall - full_recall) <= 0.02
+
+
+def test_halfvec_contract_drops_legacy_hnsw_and_fails_closed_without_valid_replacements(schema):
+    """#17475 contract: retired float32 HNSW indexes stay gone, concept/columns survive,
+    re-apply is idempotent, search_path is restored, invalid replacements and unexpected
+    drop targets fail closed, and preflight guards execute before any DROP INDEX."""
+    from pathlib import Path
+
+    import psycopg2
+
+    from tortoise.record_writer import _release_pooled_connections
+
+    # Release parked pooled readers from earlier tests so DDL never stalls on AccessShareLock.
+    _release_pooled_connections()
+
+    contract_sql = (
+        Path(__file__).resolve().parents[1]
+        / "supabase/migrations/20261227015000_record_drop_legacy_float32_hnsw.sql"
+    ).read_text()
+    tables = ("point", "event", "object", "source", "subject")
+    legacy_names = {f"idx_{t}_embedding_vec_hnsw" for t in tables}
+    halfvec_names = {f"idx_{t}_embedding_vec_halfvec_hnsw" for t in tables}
+
+    def _open_tx():
+        conn = psycopg2.connect(os.environ[RECORD_DB_ENV])
+        conn.autocommit = False
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL lock_timeout = '10s'")
+        return conn
+
+    # 1. Migrated schema has all 5 exact halfvec HNSW indexes, 0 legacy float32 HNSW indexes,
+    #    idx_concept_embedding_vec_hnsw intact, and all 5 embedding_vec vector(384) columns intact.
+    with schema.cursor() as cur:
+        cur.execute(
+            "SELECT i.relname, ix.indisvalid, ix.indisready, ix.indpred IS NULL, "
+            "       pg_get_indexdef(i.oid) "
+            "FROM pg_index ix "
+            "JOIN pg_class i ON i.oid = ix.indexrelid "
+            "JOIN pg_namespace n ON n.oid = i.relnamespace "
+            "WHERE n.nspname = 'public' AND i.relname LIKE 'idx_%_embedding_vec%hnsw'"
+        )
+        rows = {r[0]: r[1:] for r in cur.fetchall()}
+        assert legacy_names.isdisjoint(rows), rows
+        assert halfvec_names <= set(rows), rows
+        assert "idx_concept_embedding_vec_hnsw" in rows, rows
+        for name in halfvec_names:
+            valid, ready, full, indexdef = rows[name]
+            assert (valid, ready, full) == (True, True, True), (name, rows[name])
+            assert "USING hnsw" in indexdef and "halfvec_cosine_ops" in indexdef, (name, indexdef)
+
+        cur.execute(
+            "SELECT table_name, is_generated "
+            "FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND column_name = 'embedding_vec' "
+            "  AND table_name = ANY(%s)",
+            (list(tables),),
+        )
+        assert dict(cur.fetchall()) == {t: "ALWAYS" for t in tables}
+
+    # 2. Idempotent re-apply succeeds under default and restricted search_paths,
+    #    restores caller search_path, and ignores same-named indexes in other schemas.
+    for initial_sp in (None, "pg_catalog"):
+        with closing(_open_tx()) as tx_conn:
+            try:
+                with tx_conn.cursor() as cur:
+                    cur.execute("CREATE SCHEMA other_17475")
+                    cur.execute("CREATE TABLE other_17475.unrelated (k int)")
+                    cur.execute(
+                        "CREATE INDEX idx_point_embedding_vec_hnsw "
+                        "ON other_17475.unrelated (k)"
+                    )
+                    if initial_sp is not None:
+                        cur.execute(f"SET LOCAL search_path = {initial_sp}")
+                    cur.execute("SHOW search_path")
+                    before_sp = cur.fetchone()[0]
+                    cur.execute(contract_sql)
+                    cur.execute("SHOW search_path")
+                    assert cur.fetchone()[0] == before_sp
+                    cur.execute(
+                        "SELECT 1 FROM pg_catalog.pg_indexes "
+                        "WHERE schemaname = 'other_17475' "
+                        "  AND indexname = 'idx_point_embedding_vec_hnsw'"
+                    )
+                    assert cur.fetchone() == (1,)
+            finally:
+                tx_conn.rollback()
+
+    # 3. With all 5 genuine legacy indexes present alongside valid halfvec indexes,
+    #    contract drops all 5 legacy indexes and leaves halfvec + concept intact.
+    with closing(_open_tx()) as tx_conn:
+        try:
+            with tx_conn.cursor() as cur:
+                for t in tables:
+                    cur.execute(
+                        f"CREATE INDEX idx_{t}_embedding_vec_hnsw "
+                        f"ON public.{t} USING hnsw (embedding_vec public.vector_cosine_ops)"
+                    )
+                cur.execute(contract_sql)
+                cur.execute(
+                    "SELECT indexname FROM pg_indexes "
+                    "WHERE schemaname = 'public' AND indexname LIKE 'idx_%_embedding_vec%hnsw'"
+                )
+                present = {r[0] for r in cur.fetchall()}
+                assert legacy_names.isdisjoint(present), present
+                assert halfvec_names <= present, present
+                assert "idx_concept_embedding_vec_hnsw" in present, present
+        finally:
+            tx_conn.rollback()
+
+    # 4. Fail-closed guard: missing any single halfvec index refuses with the index name.
+    for missing_table in tables:
+        missing_idx = f"idx_{missing_table}_embedding_vec_halfvec_hnsw"
+        legacy_idx = f"idx_{missing_table}_embedding_vec_hnsw"
+        with closing(_open_tx()) as tx_conn:
+            try:
+                with tx_conn.cursor() as cur:
+                    cur.execute(
+                        f"CREATE INDEX {legacy_idx} "
+                        f"ON public.{missing_table} USING hnsw (embedding_vec public.vector_cosine_ops)"
+                    )
+                    cur.execute(f"DROP INDEX public.{missing_idx}")
+                    with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                        cur.execute(contract_sql)
+                    assert missing_idx in str(exc_info.value)
+            finally:
+                tx_conn.rollback()
+
+    # 5. Fail-closed guard: every replacement-index catalog predicate is enforced
+    #    independently (schema, parent table, index name, indisvalid, indisready,
+    #    partial predicate, access method, opclass schema/name, and exact expression).
+    replacement_bad_cases = (
+        (
+            "wrong_schema",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE SCHEMA other_tbl_17475",
+                "CREATE TABLE other_tbl_17475.subject (embedding_vec public.vector(384))",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw "
+                "ON other_tbl_17475.subject USING hnsw "
+                "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+                "public.halfvec_cosine_ops)",
+            ),
+        ),
+        (
+            "wrong_parent_table",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw "
+                "ON public.event USING hnsw "
+                "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+                "public.halfvec_cosine_ops)",
+            ),
+        ),
+        (
+            "wrong_index_name",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw_alt "
+                "ON public.subject USING hnsw "
+                "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+                "public.halfvec_cosine_ops)",
+            ),
+        ),
+        (
+            "indisvalid_false",
+            (
+                "UPDATE pg_catalog.pg_index SET indisvalid = false "
+                "WHERE indexrelid = 'public.idx_subject_embedding_vec_halfvec_hnsw'::regclass",
+            ),
+        ),
+        (
+            "indisready_false",
+            (
+                "UPDATE pg_catalog.pg_index SET indisready = false "
+                "WHERE indexrelid = 'public.idx_subject_embedding_vec_halfvec_hnsw'::regclass",
+            ),
+        ),
+        (
+            "partial_predicate",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING hnsw "
+                "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+                "public.halfvec_cosine_ops) WHERE embedding_vec IS NOT NULL",
+            ),
+        ),
+        (
+            "btree",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject (node_key)",
+            ),
+        ),
+        (
+            "ivfflat_am_with_foreign_hnsw_decoy",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING ivfflat "
+                "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+                "public.halfvec_cosine_ops)",
+                "CREATE SCHEMA decoy_m62_17475",
+                "CREATE TABLE decoy_m62_17475.t (v public.vector(384))",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw "
+                "ON decoy_m62_17475.t USING hnsw (v public.vector_cosine_ops)",
+            ),
+        ),
+        (
+            "wrong_opclass_schema",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE SCHEMA other_ops_17475",
+                "CREATE OPERATOR CLASS other_ops_17475.halfvec_cosine_ops "
+                "FOR TYPE public.halfvec USING hnsw AS "
+                "OPERATOR 1 public.<=> (public.halfvec, public.halfvec) FOR ORDER BY float_ops, "
+                "FUNCTION 1 public.halfvec_negative_inner_product(public.halfvec, public.halfvec), "
+                "FUNCTION 2 public.l2_norm(public.halfvec), "
+                "FUNCTION 3 public.hnsw_halfvec_support(internal)",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING hnsw "
+                "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+                "other_ops_17475.halfvec_cosine_ops)",
+            ),
+        ),
+        (
+            "float32_opclass",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw "
+                "ON public.subject USING hnsw (embedding_vec public.vector_cosine_ops)",
+            ),
+        ),
+        (
+            "l2_opclass",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING hnsw "
+                "((public.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+                "public.halfvec_l2_ops)",
+            ),
+        ),
+        (
+            "wrapped_expression",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING hnsw "
+                "((public.l2_normalize(public.record_embedding_halfvec(embedding_vec))::public.halfvec(384)) "
+                "public.halfvec_cosine_ops)",
+            ),
+        ),
+        (
+            "wrong_schema_helper",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE SCHEMA other_fn_17475",
+                "CREATE FUNCTION other_fn_17475.record_embedding_halfvec(v public.vector(384)) "
+                "RETURNS public.halfvec LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE "
+                "SET search_path = pg_catalog, public "
+                "AS $$ SELECT public.l2_normalize(v)::public.halfvec(384); $$",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING hnsw "
+                "((other_fn_17475.record_embedding_halfvec(embedding_vec)::public.halfvec(384)) "
+                "public.halfvec_cosine_ops)",
+            ),
+        ),
+        (
+            "direct_cast_no_helper",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING hnsw "
+                "((embedding_vec::public.halfvec(384)) public.halfvec_cosine_ops)",
+            ),
+        ),
+        (
+            "wrong_dim_383",
+            (
+                "DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",
+                "CREATE INDEX idx_subject_embedding_vec_halfvec_hnsw ON public.subject USING hnsw "
+                "((public.subvector(public.record_embedding_halfvec(embedding_vec), 1, 383)::public.halfvec(383)) "
+                "public.halfvec_cosine_ops)",
+            ),
+        ),
+    )
+    for label, setup_stmts in replacement_bad_cases:
+        with closing(_open_tx()) as tx_conn:
+            try:
+                with tx_conn.cursor() as cur:
+                    for stmt in setup_stmts:
+                        cur.execute(stmt)
+                    with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                        cur.execute(contract_sql)
+                    assert "idx_subject_embedding_vec_halfvec_hnsw" in str(exc_info.value), (
+                        label,
+                        str(exc_info.value),
+                    )
+            finally:
+                tx_conn.rollback()
+
+    # 6. Fail-closed guard: unexpected existing relation carrying ANY of the five
+    #    legacy drop-target names is refused (unrelated btree under every drop name,
+    #    plus conflicting catalog metadata for parent table, column attnum, indexrelid,
+    #    partial predicate, ivfflat, wrong opclass schema, L2 opclass, and expression).
+    for target_table in tables:
+        target_idx = f"idx_{target_table}_embedding_vec_hnsw"
+        with closing(_open_tx()) as tx_conn:
+            try:
+                with tx_conn.cursor() as cur:
+                    cur.execute("CREATE TABLE public.unrelated_17475 (k int)")
+                    cur.execute(
+                        f"CREATE INDEX {target_idx} ON public.unrelated_17475 (k)"
+                    )
+                    with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                        cur.execute(contract_sql)
+                    assert target_idx in str(exc_info.value), (
+                        target_table,
+                        str(exc_info.value),
+                    )
+            finally:
+                tx_conn.rollback()
+
+    target_bad_cases = (
+        (
+            "unrelated_hnsw_with_decoy_table",
+            (
+                "CREATE TABLE public.unrelated_m109_17475 (v public.vector(384))",
+                "CREATE INDEX idx_point_embedding_vec_hnsw "
+                "ON public.unrelated_m109_17475 USING hnsw (v public.vector_cosine_ops)",
+                "CREATE SCHEMA decoy_m109_17475",
+                "CREATE TABLE decoy_m109_17475.point (embedding_vec public.vector(384))",
+            ),
+        ),
+        (
+            "wrong_parent_table",
+            (
+                "CREATE INDEX idx_point_embedding_vec_hnsw "
+                "ON public.event USING hnsw (embedding_vec public.vector_cosine_ops)",
+            ),
+        ),
+        (
+            "partial_predicate",
+            (
+                "CREATE INDEX idx_point_embedding_vec_hnsw "
+                "ON public.point USING hnsw (embedding_vec public.vector_cosine_ops) "
+                "WHERE embedding_vec IS NOT NULL",
+            ),
+        ),
+        (
+            "ivfflat_am",
+            (
+                "CREATE INDEX idx_point_embedding_vec_hnsw "
+                "ON public.point USING ivfflat (embedding_vec public.vector_cosine_ops)",
+            ),
+        ),
+        (
+            "wrong_opclass_schema",
+            (
+                "CREATE SCHEMA other_leg_ops_17475",
+                "CREATE OPERATOR CLASS other_leg_ops_17475.vector_cosine_ops "
+                "FOR TYPE public.vector USING hnsw AS "
+                "OPERATOR 1 public.<=> (public.vector, public.vector) FOR ORDER BY float_ops, "
+                "FUNCTION 1 public.vector_negative_inner_product(public.vector, public.vector), "
+                "FUNCTION 2 public.vector_norm(public.vector)",
+                "CREATE INDEX idx_point_embedding_vec_hnsw "
+                "ON public.point USING hnsw (embedding_vec other_leg_ops_17475.vector_cosine_ops)",
+            ),
+        ),
+        (
+            "l2_opclass",
+            (
+                "CREATE INDEX idx_point_embedding_vec_hnsw "
+                "ON public.point USING hnsw (embedding_vec public.vector_l2_ops)",
+            ),
+        ),
+        (
+            "wrong_column_with_sibling_valid_index",
+            (
+                "ALTER TABLE public.point ADD COLUMN other_vec public.vector(384)",
+                "CREATE INDEX idx_point_embedding_vec_hnsw "
+                "ON public.point USING hnsw (other_vec public.vector_cosine_ops)",
+                "CREATE INDEX idx_point_decoy_valid_hnsw "
+                "ON public.point USING hnsw (embedding_vec public.vector_cosine_ops)",
+            ),
+        ),
+        (
+            "expression_index",
+            (
+                "CREATE INDEX idx_point_embedding_vec_hnsw "
+                "ON public.point USING hnsw "
+                "((public.l2_normalize(embedding_vec)::public.vector(384)) public.vector_cosine_ops)",
+            ),
+        ),
+    )
+    for label, setup_stmts in target_bad_cases:
+        with closing(_open_tx()) as tx_conn:
+            try:
+                with tx_conn.cursor() as cur:
+                    for stmt in setup_stmts:
+                        cur.execute(stmt)
+                    with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                        cur.execute(contract_sql)
+                    assert "idx_point_embedding_vec_hnsw" in str(exc_info.value), (
+                        label,
+                        str(exc_info.value),
+                    )
+            finally:
+                tx_conn.rollback()
+
+    # Wrong column with a decoy table whose `embedding_vec` has the exact same
+    # pg_attribute.attnum as `public.point.other_vec` (pins `a.attrelid = t.oid`).
+    with closing(_open_tx()) as tx_conn:
+        try:
+            with tx_conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.point ADD COLUMN other_vec public.vector(384)")
+                cur.execute(
+                    "SELECT attnum FROM pg_catalog.pg_attribute "
+                    "WHERE attrelid = 'public.point'::regclass AND attname = 'other_vec'"
+                )
+                other_attnum = cur.fetchone()[0]
+                filler_cols = ", ".join(f"c{i} int" for i in range(1, other_attnum))
+                cur.execute("CREATE SCHEMA decoy_m111_17475")
+                cur.execute(
+                    f"CREATE TABLE decoy_m111_17475.same_attnum "
+                    f"({filler_cols}, embedding_vec public.vector(384))"
+                )
+                cur.execute(
+                    "SELECT attnum FROM pg_catalog.pg_attribute "
+                    "WHERE attrelid = 'decoy_m111_17475.same_attnum'::regclass "
+                    "  AND attname = 'embedding_vec'"
+                )
+                assert cur.fetchone() == (other_attnum,)
+                cur.execute(
+                    "CREATE INDEX idx_point_embedding_vec_hnsw "
+                    "ON public.point USING hnsw (other_vec public.vector_cosine_ops)"
+                )
+                with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                    cur.execute(contract_sql)
+                assert "idx_point_embedding_vec_hnsw" in str(exc_info.value)
+        finally:
+            tx_conn.rollback()
+
+    # 7. Fail-closed guard: missing record_embedding_halfvec helper refuses explicitly.
+    with closing(_open_tx()) as tx_conn:
+        try:
+            with tx_conn.cursor() as cur:
+                for name in halfvec_names:
+                    cur.execute(f"DROP INDEX public.{name}")
+                cur.execute("DROP FUNCTION public.record_embedding_halfvec(public.vector)")
+                with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                    cur.execute(contract_sql)
+                assert "record_embedding_halfvec" in str(exc_info.value)
+        finally:
+            tx_conn.rollback()
+
+    # 8. Guard-order proof (non-vacuous): a second session holds AccessShareLock on
+    #    tables carrying committed legacy indexes while contract_sql runs with a short
+    #    lock_timeout. Any DROP INDEX executed before either preflight guard fails with
+    #    LockNotAvailable instead of the intended RaiseException.
+    with closing(_conn()) as admin_conn:
+        try:
+            with admin_conn.cursor() as cur:
+                cur.execute("SET lock_timeout = '10s'")
+                for t in tables:
+                    cur.execute(
+                        f"CREATE INDEX IF NOT EXISTS idx_{t}_embedding_vec_hnsw "
+                        f"ON public.{t} USING hnsw (embedding_vec public.vector_cosine_ops)"
+                    )
+
+            guard_order_cases = (
+                (
+                    "replacement_guard_before_point_event_object_source_drops",
+                    "public.point, public.event, public.object, public.source",
+                    ("DROP INDEX public.idx_subject_embedding_vec_halfvec_hnsw",),
+                    "idx_subject_embedding_vec_halfvec_hnsw",
+                ),
+                (
+                    "replacement_guard_before_subject_drop",
+                    "public.subject",
+                    ("DROP INDEX public.idx_point_embedding_vec_halfvec_hnsw",),
+                    "idx_point_embedding_vec_halfvec_hnsw",
+                ),
+                (
+                    "target_guard_before_point_event_object_source_drops",
+                    "public.point, public.event, public.object, public.source",
+                    (
+                        "DROP INDEX public.idx_subject_embedding_vec_hnsw",
+                        "CREATE TABLE public.unrelated_order_17475 (k int)",
+                        "CREATE INDEX idx_subject_embedding_vec_hnsw "
+                        "ON public.unrelated_order_17475 (k)",
+                    ),
+                    "idx_subject_embedding_vec_hnsw",
+                ),
+                (
+                    "target_guard_before_subject_drop",
+                    "public.subject",
+                    (
+                        "DROP INDEX public.idx_point_embedding_vec_hnsw",
+                        "CREATE TABLE public.unrelated_order_17475 (k int)",
+                        "CREATE INDEX idx_point_embedding_vec_hnsw "
+                        "ON public.unrelated_order_17475 (k)",
+                    ),
+                    "idx_point_embedding_vec_hnsw",
+                ),
+            )
+            for label, lock_tables, setup_stmts, expected_token in guard_order_cases:
+                with closing(_open_tx()) as blocker_conn, closing(_open_tx()) as tx_conn:
+                    try:
+                        with blocker_conn.cursor() as bcur:
+                            bcur.execute(f"LOCK TABLE {lock_tables} IN ACCESS SHARE MODE")
+                        with tx_conn.cursor() as cur:
+                            for stmt in setup_stmts:
+                                cur.execute(stmt)
+                            cur.execute("SET LOCAL lock_timeout = '200ms'")
+                            with pytest.raises(psycopg2.errors.RaiseException) as exc_info:
+                                cur.execute(contract_sql)
+                            assert expected_token in str(exc_info.value), (
+                                label,
+                                str(exc_info.value),
+                            )
+                    finally:
+                        tx_conn.rollback()
+                        blocker_conn.rollback()
+        finally:
+            with admin_conn.cursor() as cur:
+                cur.execute("SET lock_timeout = '10s'")
+                for t in tables:
+                    cur.execute(f"DROP INDEX IF EXISTS public.idx_{t}_embedding_vec_hnsw")

@@ -4469,6 +4469,9 @@ surfaces:
   # ep_visibility) are `core`-selecting; also in `carve_out:` because it builds
   # per-test embedded stores (a file legitimately sits in both).
   - test_16682_canonical_drift.py
+  # #17489: live canonical drift writers + normalization/schema contracts;
+  # also in `carve_out:` because it builds per-test embedded stores.
+  - test_17489_canonical_drift_live.py
   - test_16971_fts_bloat_compaction.py
   - test_16987_spine_kind_hygiene.py
   - test_16988_sense_making_projection_status.py
@@ -4510,6 +4513,9 @@ surfaces:
   - test_8692_permission_vocabulary.py
   - test_longmem_decision_judge.py
   - test_memory_injection_feedback_17224.py
+  - test_17507_cold_structural_edges.py
+  - test_17511_cold_endpoint_doors.py
+  - test_17486_messy_files_and_transcripts.py
   - test_memory_injection_v2.py
   - test_org_display_name_16812.py
   - test_pack_cross_pack_hygiene.py
@@ -4721,6 +4727,12 @@ surfaces:
   # no DB, no network, no provider key — `TORTOISE_TEST_CARVE_OUT=1` verified green and
   # NOT carve_out-registered (embedded-native fixture, like its neighbours).
   - test_15629_eval_mechanism_param.py
+  # `#15635`: the dispatch-rung cache-split spend pins. Subject is the dispatch
+  # seam (`tortoise/llm_choice.py`, `tortoise/s2_decision_seam.py`,
+  # `tortoise/connection_dispatch.py`, `tortoise/extractor_v2.py`), all of which
+  # select `core`. Hermetic: embedded SDK capture with a canned model and no
+  # network/provider key — `TORTOISE_TEST_CARVE_OUT=1` verified green.
+  - test_15635_connection_dispatch_spend_telemetry.py
   # `#15629` follow-up: the CAPTURE-POPULATION probe's pins
   # (`docs/evidence/15629-armed-capture/replay.py` — the report that decides whether the
   # escalate rung ships armed). Subject is the same dispatch seam, all of which selects
@@ -15442,6 +15454,10 @@ carve_out:
 # (the pin is `test_ci_selection.py::test_carve_out_mirrors_test_no_redirect_stems`)
 # and DECLARED in `tests/test_markers.py::test_no_redirect_stems_registry_exact`.
 - test_16682_canonical_drift.py
+# #17489: the canonical drift live-writer/normalization suite builds
+# per-test embedded `TortoiseSDK(db_path=…)` stores; mirror the carve-out
+# stem in tests/_embedded.TEST_NO_REDIRECT_STEMS and test_markers expected set.
+- test_17489_canonical_drift_live.py
 # #16978: per-test embedded `TortoiseSDK(db_path=…)` stores under a fixed
 # `team-16978` namespace, so a URI-set lane would redirect those constructions
 # onto the shared server graph (#5084 class). Routed here so the URI-unset
@@ -15629,6 +15645,10 @@ durations_floors:
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
   test_connector_sync_worker.py: 2.0  # new in #2639, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it; the row must EXIST because the `api` + `core` registrations put the file in `fast_pool()`. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main sweep.
+  test_17483_decision_event_no_status.py: 2.0  # new in #17483, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17582_permission_w2_enforcement.py: 2.0  # new in #17582 (#17595), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_11237_mitigates_event_reason.py: 2.0  # measured fast alongside two peers (~9s for 3 files); refresh from ci_timing sweep
+  test_10354_pack_catalog_compile.py: 2.0  # measured fast alongside two peers (~9s for 3 files); refresh from ci_timing sweep
   test_11935_capstone_prereg_contract.py: 1.3  # new in #11935 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core` + `tier1` registrations above put the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is hermetic: the pre-registration bundle read + sha256, the ordering gate over three temp git repos and one `--depth=1` clone, the verdict renderer/parser/checker rules and the entry-point guard — `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
   test_11935_reasoning_loop_capstone.py: 16.3  # new in #11935 (this PR) — flat `DEFAULT_FAST_WEIGHT` for the same reason as the row above (a file this PR ADDS cannot carry a CI reading). The row must EXIST because the `core` registration puts the file in `fast_pool()`. What it covers: ONE end-to-end L1-L7 run on throwaway embedded graphs with per-criterion JSONL journals (L2's 576 pure cells, five read legs, the 4- and 6-level cascades, target revision, four `rebuild_all` parity replays, four explain phases) plus the rendered verdict log's round trip through the offline `--require-green` checker — no docker, no network key, no model call. `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep. ⛔ No local seconds figure and no case count are quoted on purpose. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
   test_15597_index_placement.py: 0.1  # new in #15597 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep. No local seconds figure is quoted on purpose. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2
@@ -18456,6 +18476,7 @@ durations:
   test_15541_capture_diagnostics_persist.py: 4.4
   test_15629_armed_capture_probe.py: 1.8
   test_15629_eval_mechanism_param.py: 9.5
+  test_15635_connection_dispatch_spend_telemetry.py: 2.0  # new in #15635, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_15643_component_interface.py: 0.1
   test_15700_baseline_script.py: 4.6
   test_15700_unified_dedup.py: 22.3
@@ -18494,6 +18515,10 @@ durations:
   test_external_monitors.py: 2.0  # new in #4377, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_reap_local_test_graphs.py: 2.0  # new in #17469, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_memory_injection_feedback_17224.py: 2.0  # new in #17266, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17507_cold_structural_edges.py: 2.0  # new in #17507, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_11656_endpoint_kind_binding_gate.py: 2.0  # new in #11656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge

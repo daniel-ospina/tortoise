@@ -158,6 +158,10 @@ ALLOWED_SOURCE_NODE_PROPS = frozenset({
     "reliability", "reliabilityComponents", "reliability_derived_at",
     # SKOS Type Scheme foreign keys (#15783)
     "kindConceptId", "genreConceptId",
+    # #17492 copy-aware evidence dependence provenance (AD-3): explicit
+    # structural origin coordinates + email headers + per-source speaker.
+    "originEventId", "originSourceUrl", "messageId", "inReplyTo",
+    "emailReferences", "speaker",
 })
 
 

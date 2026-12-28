@@ -2814,12 +2814,11 @@ def invitation_accept(cp, token: str, user_id: str,
     if (org.get("subscription_status") not in _BILLING_ACTIVE_STATUSES
             or grace_degraded) \
             and count_active_free_memberships(cp, user_id) >= 1:
-        from tortoise.quota import tier_required_payload, with_limit_contact
+        from tortoise.quota import tier_required_payload
         raise InvitationError(
             tier_required_payload(
-                with_limit_contact(
-                    "You already have a free team — this team "
-                    "requires a paid plan to join"),
+                "You already have a free team — this team "
+                "requires a paid plan to join",
                 feature="team_join", current_tier=tier),
             status=402)
     lim = tier_limits(tier)
@@ -2836,10 +2835,10 @@ def invitation_accept(cp, token: str, user_id: str,
                      ("status", "eq", "active")],
         )
         if len(member_count) >= _max_users:
-            from tortoise.quota import member_limit_payload, with_limit_contact
+            from tortoise.quota import member_limit_payload
             raise InvitationError(
                 member_limit_payload(
-                    with_limit_contact("Member limit reached"),
+                    "Member limit reached",
                     used=len(member_count), limit=_max_users),
                 status=402)
 
@@ -7867,10 +7866,10 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
                      ("status", "eq", "active")],
         )
         if len(member_count) >= _max_users:
-            from tortoise.quota import member_limit_payload, with_limit_contact
+            from tortoise.quota import member_limit_payload
             raise InvitationError(
                 member_limit_payload(
-                    with_limit_contact("Member limit reached"),
+                    "Member limit reached",
                     used=len(member_count), limit=_max_users),
                 status=402)
 
@@ -7881,12 +7880,11 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
     if (org.get("subscription_status") not in _BILLING_ACTIVE_STATUSES
             or grace_degraded) \
             and count_active_free_memberships(cp, user_id) >= 1:
-        from tortoise.quota import tier_required_payload, with_limit_contact
+        from tortoise.quota import tier_required_payload
         raise InvitationError(
             tier_required_payload(
-                with_limit_contact(
-                    "You already have a free team — this team "
-                    "requires a paid plan to join"),
+                "You already have a free team — this team "
+                "requires a paid plan to join",
                 feature="team_join", current_tier=tier),
             status=402)
 

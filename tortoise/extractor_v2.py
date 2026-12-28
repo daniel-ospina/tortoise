@@ -1585,6 +1585,23 @@ def _s3_dispatch_jev_enabled() -> bool:
     return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
 
 
+def _s3_dispatch_stage1_enabled() -> bool:
+    """``#17491`` (AD-2): arm the calibrated Stage-1 NLI triage gate.
+
+    DEFAULT ON: the gate sits in front of the frontier escalation rung and
+    auto-passes high-confidence non-writes without a paid call, while routing
+    confident mutating proposals straight to Stage-2 confirm and uncertain
+    pairs to batched Stage-2 triage. Resolved through :func:`env_flag` (#4097):
+    unset/blank/garbage → ON; explicit falsy spelling → OFF (restores the
+    pre-#17491 shape); explicit truthy → ON.
+
+    It is only constructed when a model rung (``_s3_decider`` or
+    ``_s3_escalate``) is armed — with both rungs off the dispatch stays
+    band-only and every ambiguous pair is ``held``.
+    """
+    return env_flag("TORTOISE_S3_DISPATCH_STAGE1", True)
+
+
 def _s3_dispatch_escalate_enabled() -> bool:
     """``#15629``: arm the dispatch's ``escalate`` rung — the caller's own model.
 
@@ -22710,23 +22727,57 @@ def _assessed_nli_pair_key(text: object) -> frozenset[str] | None:
 def _record_escalate_assessed(slot, assessed: set[frozenset[str]]):
     """Record the NLI pairs the escalate rung is ACTUALLY asked about.
 
-    A pair the per-capture call ceiling stopped before reaching the model is not
-    an abstention on that pair — the triage never saw it — so `_veto_declared_nand_rows`
-    must not treat it as held (measured: a 24-pair capture with cap 16 produced 8
-    `held` rows the triage never asked, and the veto refused declared NANDs on
-    them). The wrapper keeps the slot's own contract attributes intact.
+    A pair a budget stop / timeout held before reaching the model is not an
+    abstention on that pair — the triage never saw it — so `_veto_declared_nand_rows`
+    must not treat it as held. The wrapper keeps the slot's own contract attributes
+    AND its batched/`meta` methods intact (#16069), recording every batched item
+    into ``assessed`` so batching never empties the assessed set.
     """
 
-    def _wrapped(item_id, text, offered):
+    def _note(item_id, text):
         if str(item_id or "").startswith("nli:"):
             key = _assessed_nli_pair_key(text)
             if key:
                 assessed.add(key)
-        return slot(item_id, text, offered)
 
-    for attr in ("confirm_write", "confirms_on_write"):
+    def _wrapped(item_id, text, offered):
+        result = slot(item_id, text, offered)
+        _note(item_id, text)
+        return result
+
+    def _note_if_seen(item_id, text, meta) -> None:
+        # A budget/timeout stop never reached a model answer — it is NOT an
+        # abstention on the pair, so it must not enter the cross-arm veto set.
+        if isinstance(meta, Mapping) and meta.get("budget_exhausted"):
+            return
+        _note(item_id, text)
+
+    for attr in ("confirm_write", "confirms_on_write", "nli_single_round"):
         if hasattr(slot, attr):
             setattr(_wrapped, attr, getattr(slot, attr))
+    ask_one = getattr(slot, "ask_one", None)
+    if callable(ask_one):
+        def _ask_one(item_id, text, offered, _one=ask_one):
+            result = _one(item_id, text, offered)
+            meta = result[1] if (isinstance(result, tuple)
+                                 and len(result) == 2) else None
+            _note_if_seen(item_id, text, meta)
+            return result
+
+        _wrapped.ask_one = _ask_one  # type: ignore[attr-defined]
+    ask_batch = getattr(slot, "ask_batch", None)
+    if callable(ask_batch):
+        def _ask_batch(items, _batch=ask_batch):
+            results = _batch(items)
+            if isinstance(results, Mapping):
+                for item_id, text, _offered in items:
+                    got = results.get(str(item_id))
+                    meta = (got[1] if isinstance(got, (tuple, list))
+                            and len(got) == 2 else None)
+                    _note_if_seen(item_id, text, meta)
+            return results
+
+        _wrapped.ask_batch = _ask_batch  # type: ignore[attr-defined]
     return _wrapped
 
 
@@ -22770,6 +22821,12 @@ def _veto_declared_nand_rows(
     it is not in the declined set. ``None`` keeps the unqualified reading (every
     non-writing verdict is declined), which is the pre-existing contract.
 
+    A ``#17491`` Stage-1 gate verdict carries a ``stage1`` record (auto-pass or a
+    staged proposal): the triage DID decide that pair without asking the LLM, so
+    those verdicts are included in the declined set even though the escalate
+    wrapper never saw them. Without this a declared NAND on a pair the cheap gate
+    auto-passed would bypass the cross-arm veto.
+
     Returns the number of rows refused (0 when the triage declined nothing). Every
     refusal is named through ``warn``, never skipped silently. Never raises: a veto
     that cannot run reports itself rather than blocking the capture.
@@ -22784,8 +22841,9 @@ def _veto_declared_nand_rows(
                 if isinstance(v, Mapping)
                 and _fold_nli_pair_text(v.get("a"))
                 and _fold_nli_pair_text(v.get("b"))
-                and frozenset((_fold_nli_pair_text(v.get("a")),
-                               _fold_nli_pair_text(v.get("b")))) in assessed
+                and (frozenset((_fold_nli_pair_text(v.get("a")),
+                                _fold_nli_pair_text(v.get("b")))) in assessed
+                     or isinstance(v.get("stage1"), Mapping))
             ]
         declined = held_pairs(verdicts)
         if not declined or not isinstance(complete_list, dict):
@@ -24539,6 +24597,24 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     "or unavailable) — non-mutating NLI pairs still resolve on Jev, "
                     "and every proposed contradiction/replacement is held rather "
                     "than written unconfirmed (#14198/#15834)")
+            # `#17491` (AD-2): the calibrated cheap Stage-1 NLI triage gate in
+            # front of the frontier escalate rung. Constructed only when a model
+            # rung is armed so the explicit `TORTOISE_S3_DISPATCH_ESCALATE=0`
+            # escape hatch still restores the band-only held shape. The gate
+            # never raises: a missing optional ONNX runtime/model artifact falls
+            # back to the disclosed deterministic classifier.
+            _s3_stage1 = None
+            if _s3_dispatch_stage1_enabled() and (
+                    _s3_decider is not None or _s3_escalate is not None):
+                try:
+                    from tortoise.stage1_nli_gate import build_stage1_gate
+
+                    _s3_stage1 = build_stage1_gate()
+                except Exception as _s1_exc:
+                    _arm_warnings.append(
+                        "connection dispatch: the Stage-1 NLI triage gate could "
+                        f"not be built ({type(_s1_exc).__name__}: {_s1_exc}) — "
+                        "pairs go directly to batched Stage-2 escalation")
             _source_turns = (
                 [
                     str(edu.get("text") or "")
@@ -24550,7 +24626,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             _cd = dispatch_connections(
                 complete_list, decider=_s3_decider, escalate=_s3_escalate,
                 store_entities=_store_parents or None,
-                source_turns=_source_turns)
+                source_turns=_source_turns, stage1=_s3_stage1)
             if _s3_escalate_stats:
                 _cd_stats = _cd.setdefault("stats", {})
                 _cd_stats["cost_usd"] = (
@@ -26530,9 +26606,19 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
     (``dispatch_jev`` / ``dispatch_escalate``), so the dispatch's money is visible per
     rung beside every other stage rather than as one opaque number.
     """
-    for stage, raw in (("dispatch_escalate", dict(escalate_stats or {})),
-                       ("dispatch_jev", dict((cd_stats or {}).get("jev") or {}))):
+    for stage, raw in (
+        ("dispatch_escalate", dict(escalate_stats or {})),
+        ("dispatch_jev", dict((cd_stats or {}).get("jev") or {})),
+        # `#17491` (AD-2): a paid Stage-1 backend (the seam classifier) is a
+        # real LLM call and belongs in `stats["llm"]` like the other two rungs;
+        # local deterministic/ONNX inference is free and reports `local: true`
+        # with `calls: 0`, so it is not priced as an API call.
+        ("dispatch_stage1", dict((cd_stats or {}).get("stage1") or {})),
+    ):
         if not isinstance(raw, Mapping):
+            continue
+        if stage == "dispatch_stage1" and (
+                raw.get("local") is True or not raw.get("enabled", True)):
             continue
         # ⛔ ATTEMPTS, not only successes (`#15701` review): `llm_choice` counts an
         # attempt BEFORE the call precisely so a broken credential is not rendered as
@@ -26554,6 +26640,14 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         # but the arithmetic here must never turn a malformed count into a price.
         prompt = max(0, int(raw.get("input_tokens") or 0))
         completion = max(0, int(raw.get("output_tokens") or 0))
+        # `input_tokens` includes the cached portion; the producer reports that
+        # split so a warm rung is priced at the cache rate, not the miss rate
+        # (#15635). An inconsistent split (hit > prompt) falls back to no cache
+        # information rather than pricing a negative miss.
+        hit = max(0, int(raw.get("prompt_cache_hit_tokens") or 0))
+        if hit > prompt:
+            hit = 0
+        miss = max(0, prompt - hit)
         charge = raw.get("cost_usd_incl_nand", raw.get("cost_usd"))
         try:
             charge_usd = None if charge is None else float(charge)
@@ -26588,7 +26682,7 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         if not charge_known and (prompt or completion):
             table_usd, _entry = price_tokens(
                 provider, model, prompt_tokens=prompt,
-                completion_tokens=completion)
+                completion_tokens=completion, cache_hit_tokens=hit)
             if table_usd is not None:
                 charge_usd = table_usd
                 priced_from_table = succeeded
@@ -26601,8 +26695,8 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
         bucket["calls"] = calls
         bucket["prompt_tokens"] = prompt
         bucket["completion_tokens"] = completion
-        bucket["prompt_cache_hit_tokens"] = 0
-        bucket["prompt_cache_miss_tokens"] = prompt
+        bucket["prompt_cache_hit_tokens"] = hit
+        bucket["prompt_cache_miss_tokens"] = miss
         bucket["cost_usd"] = round(float(charge_usd or 0.0), 6)
         bucket["calls_without_cost"] = unpriced
         bucket["calls_priced_from_table"] = priced_from_table
@@ -26619,8 +26713,8 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
                 "calls": calls,
                 "prompt_tokens": prompt,
                 "completion_tokens": completion,
-                "prompt_cache_hit_tokens": 0,
-                "prompt_cache_miss_tokens": prompt,
+                "prompt_cache_hit_tokens": hit,
+                "prompt_cache_miss_tokens": miss,
                 "cost_usd": float(charge_usd or 0.0),
                 "calls_without_cost": unpriced,
                 "calls_priced_from_table": priced_from_table,

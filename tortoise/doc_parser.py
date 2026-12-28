@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import io
 import re
+import threading
 import zipfile
 from dataclasses import dataclass
 from xml.etree import ElementTree
@@ -74,8 +75,12 @@ FORMAT_PDF = "pdf"
 FORMAT_DOCX = "docx"
 FORMAT_HTML = "html"
 FORMAT_TEXT = "text"
+FORMAT_VTT = "vtt"
+FORMAT_SRT = "srt"
 
-SUPPORTED_FORMATS: tuple[str, ...] = (FORMAT_PDF, FORMAT_DOCX, FORMAT_HTML, FORMAT_TEXT)
+SUPPORTED_FORMATS: tuple[str, ...] = (
+    FORMAT_PDF, FORMAT_DOCX, FORMAT_HTML, FORMAT_TEXT, FORMAT_VTT, FORMAT_SRT,
+)
 
 # ── safety bounds ─────────────────────────────────────────────────────────
 #: Refuse to parse anything larger than this. The ingest door has its own
@@ -96,6 +101,17 @@ MAX_COMPRESSION_RATIO = 100
 #: floor is stated rather than "exactly zero". Below this, with an embedded
 #: image present, the file is a scan and is refused BY NAME.
 MIN_PDF_TEXT_CHARS = 20
+
+#: Scanned-PDF OCR bounds (#17486): page count and rendered pixels. A scan past
+#: the page bound is REFUSED by name rather than partially read; the pixel
+#: bounds keep one page/tab from spending unbounded CPU in the local ONNX model
+#: (COGS bound, no per-page LLM call).
+MAX_OCR_PAGES = 5
+MAX_OCR_PIXELS_PER_PAGE = 12_000_000
+MAX_OCR_TOTAL_PIXELS = 40_000_000
+OCR_TARGET_PAGE_WIDTH_PX = 1600
+MAX_OCR_RENDER_SCALE = 2.0
+MIN_OCR_TEXT_CHARS = 5
 
 #: ⛔ THE XML DEPTH BOUND (DOCX). ``w:sdt`` (content controls) and unknown
 #: wrapper elements are RECURSED into — they wrap body content instead of being
@@ -118,10 +134,13 @@ REASON_CORRUPT = "corrupt_document"
 REASON_ZIP_BOMB = "zip_bomb_refused"
 REASON_EMPTY = "empty_document"
 REASON_TOO_LARGE = "payload_too_large"
+REASON_OCR_LIMIT = "pdf_ocr_page_limit"
+REASON_OCR_FAILED = "pdf_ocr_failed"
 
 REASONS: frozenset[str] = frozenset({
     REASON_SCANNED_PDF, REASON_ENCRYPTED_PDF, REASON_UNSUPPORTED,
     REASON_CORRUPT, REASON_ZIP_BOMB, REASON_EMPTY, REASON_TOO_LARGE,
+    REASON_OCR_LIMIT, REASON_OCR_FAILED,
 })
 
 
@@ -200,6 +219,14 @@ _HTML_SIGNATURE_RE = re.compile(
 _HTML_EXTENSIONS = frozenset({".html", ".htm", ".xhtml"})
 _PDF_EXTENSIONS = frozenset({".pdf"})
 _DOCX_EXTENSIONS = frozenset({".docx"})
+_TRANSCRIPT_EXTENSIONS = frozenset({".vtt", ".srt"})
+
+_VTT_SIGNATURE_RE = re.compile(r"^\s*WEBVTT(?:[ \t\r\n]|$)")
+_SRT_TIMING_RE = re.compile(
+    r"(?m)^\s*\d{1,3}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*"
+    r"\d{1,3}:\d{2}:\d{2}[,.]\d{3}"
+)
+_SPEAKER_PREFIX_RE = re.compile(r"^([A-Z][^:\n]{0,58}):\s+(.*)$", re.DOTALL)
 
 _DOCX_MAIN_PART = "word/document.xml"
 
@@ -255,8 +282,8 @@ def detect_document_format(
     A name can never promote bytes into a format they can be parsed as, because
     the parser would fail anyway — it can only make the REFUSAL more specific.
     """
-    head = data[:1024]
-    if _PDF_MAGIC in head:
+    head = data[:4096]
+    if _PDF_MAGIC in data[:1024]:
         return FORMAT_PDF
 
     names = _zip_names(data)
@@ -266,14 +293,19 @@ def detect_document_format(
         raise DocumentParseError(
             REASON_UNSUPPORTED,
             "this file is a ZIP archive but not a DOCX (no "
-            f"{_DOCX_MAIN_PART}) — only PDF, DOCX, HTML and UTF-8 text are "
-            "accepted",
+            f"{_DOCX_MAIN_PART}) — only PDF, DOCX, HTML, transcripts and "
+            "UTF-8 text are accepted",
         )
 
     try:
         decoded_head = head.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
         decoded_head = head.decode("utf-8", errors="ignore")
+    decoded_head = decoded_head.lstrip("\ufeff")
+    if _VTT_SIGNATURE_RE.search(decoded_head):
+        return FORMAT_VTT
+    if _SRT_TIMING_RE.search(decoded_head):
+        return FORMAT_SRT
     if _HTML_SIGNATURE_RE.search(decoded_head):
         return FORMAT_HTML
 
@@ -412,11 +444,10 @@ def _parse_pdf(data: bytes) -> ParsedDocument:
 
     if nonwhite == 0:
         if image_pages or unreadable_pages:
-            raise DocumentParseError(
-                REASON_SCANNED_PDF,
-                f"this PDF is a scan — its {len(pages)} page(s) yield no "
-                "extractable text, and OCR is not enabled",
-            )
+            ocr_text = _pdf_ocr_text(data, len(pages))
+            warnings.append(f"ocr_pages:{len(pages)}")
+            return _build(FORMAT_PDF, data, ocr_text, page_count=len(pages),
+                          warnings=warnings)
         raise DocumentParseError(
             REASON_EMPTY,
             f"this PDF produced no text from {len(pages)} page(s) — it has no "
@@ -425,11 +456,12 @@ def _parse_pdf(data: bytes) -> ParsedDocument:
     if unreadable_pages:
         warnings.append(f"unreadable_pages:{unreadable_pages}")
     if image_pages and nonwhite < MIN_PDF_TEXT_CHARS:
-        raise DocumentParseError(
-            REASON_SCANNED_PDF,
-            f"this PDF is a scan — only {nonwhite} character(s) of text were "
-            f"extractable across {len(pages)} page(s), and OCR is not enabled",
-        )
+        ocr_text = _pdf_ocr_text(data, len(pages))
+        ocr_nonwhite = _nonwhite_len(ocr_text)
+        if ocr_nonwhite > nonwhite:
+            text = ocr_text
+            nonwhite = ocr_nonwhite
+            warnings.append(f"ocr_pages:{len(pages)}")
     if image_pages:
         warnings.append(f"pages_with_images:{image_pages}")
 
@@ -593,6 +625,179 @@ def _docx_body_blocks(container, depth: int = 0) -> list[str]:
             # not silently half-empty.
             blocks.extend(_docx_body_blocks(child, depth + 1))
     return blocks
+
+
+class _OcrUnavailable(RuntimeError):
+    """The optional OCR extra is not installed in this process."""
+
+
+#: Lazily built once and serialized: the ONNX model is ~150 MB resident, so one
+#: shared engine + one lock keeps concurrent uploads from multiplying that cost.
+_OCR_ENGINE = None
+_OCR_LOCK = threading.Lock()
+
+
+def _ocr_pdf_text(data: bytes, page_count: int) -> str:
+    """OCR a scanned PDF via pypdfium2 + RapidOCR (optional `ocr` extra).
+
+    This is the seam tests replace; raising :class:`_OcrUnavailable` keeps the
+    existing ``scanned_pdf_no_text`` refusal when the extra is absent.
+    """
+    try:
+        import pypdfium2 as pdfium
+        from rapidocr import RapidOCR
+    except Exception as exc:  # pragma: no cover - exercised by the no-extra env
+        raise _OcrUnavailable(f"{type(exc).__name__}: {exc}") from exc
+
+    global _OCR_ENGINE
+    with _OCR_LOCK:
+        if _OCR_ENGINE is None:
+            _OCR_ENGINE = RapidOCR()
+        engine = _OCR_ENGINE
+        document = pdfium.PdfDocument(data)
+        pages: list[str] = []
+        total_pixels = 0
+        try:
+            limit = min(page_count, len(document), MAX_OCR_PAGES)
+            for index in range(limit):
+                page = document[index]
+                width, height = page.get_size()
+                scale = min(
+                    MAX_OCR_RENDER_SCALE,
+                    max(1.0, OCR_TARGET_PAGE_WIDTH_PX / max(width, 1.0)),
+                )
+                pixels = width * scale * height * scale
+                if pixels > MAX_OCR_PIXELS_PER_PAGE:
+                    scale *= (MAX_OCR_PIXELS_PER_PAGE / pixels) ** 0.5
+                    pixels = width * scale * height * scale
+                if total_pixels + pixels > MAX_OCR_TOTAL_PIXELS:
+                    raise DocumentParseError(
+                        REASON_OCR_LIMIT,
+                        f"this scanned PDF exceeds the OCR pixel budget "
+                        f"({int(MAX_OCR_TOTAL_PIXELS):,} rendered pixels across "
+                        f"at most {MAX_OCR_PAGES} pages); split it and ingest "
+                        "the pages you need",
+                    )
+                image = page.render(scale=scale).to_pil()
+                result = engine(image)
+                texts = [str(t).strip() for t in (getattr(result, "txts", None) or ())
+                         if str(t).strip()]
+                total_pixels += int(pixels)
+                if texts:
+                    pages.append("\n".join(texts))
+        finally:
+            document.close()
+        return "\n\n".join(pages)
+
+
+def _pdf_ocr_text(data: bytes, page_count: int) -> str:
+    """Bounded OCR fallback for a scanned PDF; refuses BY NAME on every edge."""
+    if page_count > MAX_OCR_PAGES:
+        raise DocumentParseError(
+            REASON_OCR_LIMIT,
+            f"this PDF is a scan with {page_count} page(s), over the "
+            f"{MAX_OCR_PAGES}-page OCR bound; split it and ingest the pages "
+            "you need, or upload clear source text instead",
+        )
+    try:
+        ocr_text = _ocr_pdf_text(data, page_count)
+    except DocumentParseError:
+        raise
+    except _OcrUnavailable as exc:
+        raise DocumentParseError(
+            REASON_SCANNED_PDF,
+            f"this PDF is a scan — its {page_count} page(s) yield no "
+            "extractable text, and OCR is not available on this server; "
+            "send the source text or a clearer scan",
+        ) from exc
+    except Exception as exc:
+        raise DocumentParseError(
+            REASON_OCR_FAILED,
+            "OCR failed on this scanned PDF — it could not be read as text",
+        ) from exc
+    normalized = _normalize(ocr_text)
+    if _nonwhite_len(normalized) < MIN_OCR_TEXT_CHARS:
+        raise DocumentParseError(
+            REASON_SCANNED_PDF,
+            f"this PDF is a scan — OCR across {page_count} page(s) produced "
+            "no usable text; send the source text or a clearer scan",
+        )
+    return normalized
+
+
+# ── transcripts (WebVTT / SRT, #17486) ────────────────────────────────────
+
+
+def _parse_transcript(data: bytes, fmt: str) -> ParsedDocument:
+    """Read a .vtt/.srt transcript preserving cue times and speaker turns.
+
+    The extractor reads text, so each cue becomes one line carrying its own
+    timestamp window and speaker label (``[00:00:01.000 --> 00:00:04.000]
+    Alice: …``). Stripping timing metadata (the #14934 finding) or merging a
+    speaker's turn into anonymous prose would lose the provenance a meeting
+    transcript exists to provide.
+    """
+    try:
+        import webvtt
+    except ImportError as exc:  # pragma: no cover - declared base dependency
+        raise DocumentParseError(
+            REASON_UNSUPPORTED,
+            "transcript support is not available on this server",
+        ) from exc
+
+    try:
+        raw_text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise DocumentParseError(
+            REASON_CORRUPT,
+            f"this {fmt.upper()} transcript is not valid UTF-8",
+        ) from exc
+    try:
+        captions = (
+            webvtt.from_string(raw_text)
+            if fmt == FORMAT_VTT
+            else webvtt.from_string(raw_text, format="srt")
+        )
+        cues = list(captions)
+    except Exception as exc:
+        raise DocumentParseError(
+            REASON_CORRUPT,
+            f"this {fmt.upper()} transcript could not be parsed",
+        ) from exc
+
+    lines: list[str] = []
+    speaker_turns = 0
+    for cue in cues:
+        cue_text = str(getattr(cue, "text", "") or "").strip()
+        if not cue_text:
+            continue
+        speaker = str(getattr(cue, "voice", None) or "").strip() or None
+        if speaker is None:
+            first_line, _sep, rest = cue_text.partition("\n")
+            match = _SPEAKER_PREFIX_RE.match(first_line)
+            if match:
+                speaker = match.group(1).strip()
+                cue_text = (
+                    f"{match.group(2)}\n{rest}".strip() if rest else match.group(2).strip()
+                )
+        body = " ".join(part.strip() for part in cue_text.splitlines() if part.strip())
+        if not body:
+            continue
+        stamp = f"[{cue.start} --> {cue.end}]"
+        label = f"{speaker}: " if speaker else ""
+        lines.append(f"{stamp} {label}{body}")
+        if speaker:
+            speaker_turns += 1
+    if not lines:
+        raise DocumentParseError(
+            REASON_EMPTY,
+            f"this {fmt.upper()} transcript contains no cue text",
+        )
+    text = _normalize("\n".join(lines))
+    warnings = [f"cues:{len(lines)}"]
+    if speaker_turns:
+        warnings.append(f"speaker_turns:{speaker_turns}")
+    return _build(fmt, data, text, warnings=warnings)
 
 
 def _parse_docx(data: bytes) -> ParsedDocument:
@@ -845,6 +1050,8 @@ def parse_document_bytes(
         return _parse_docx(data)
     if fmt == FORMAT_HTML:
         return _parse_html(data)
+    if fmt in (FORMAT_VTT, FORMAT_SRT):
+        return _parse_transcript(data, fmt)
     text = _normalize(data.decode("utf-8"))
     if not text:
         raise DocumentParseError(REASON_EMPTY, "this file contains no text")
@@ -852,7 +1059,7 @@ def parse_document_bytes(
 
 
 def declares_document_format(filename: str | None) -> bool:
-    """True when the NAME claims a format this module parses (PDF/DOCX/HTML).
+    """True when the NAME claims a format this module parses (PDF/DOCX/HTML/transcripts).
 
     The ingest door uses this to decide whether a file that decoded as UTF-8
     should still be PARSED. It exists as a function so the extension list has
@@ -866,4 +1073,6 @@ def declares_document_format(filename: str | None) -> bool:
     ``Report.HTML`` straight to ``_index_process_unit`` — so case-insensitive
     matching keeps uppercase HTML uploads from being filed raw as markup.
     """
-    return _suffix(filename) in (_HTML_EXTENSIONS | _PDF_EXTENSIONS | _DOCX_EXTENSIONS)
+    return _suffix(filename) in (
+        _HTML_EXTENSIONS | _PDF_EXTENSIONS | _DOCX_EXTENSIONS | _TRANSCRIPT_EXTENSIONS
+    )

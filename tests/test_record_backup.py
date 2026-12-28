@@ -3197,3 +3197,145 @@ def test_dump_record_hashes_the_file_without_reading_it_whole(tmp_path, monkeypa
     facts = rb.dump_record(DSN, tmp_path / "o.dump", run=runner)
     assert facts["bytes"] == len(b"PGDUMP-CUSTOM-FORMAT")
     assert facts["sha256"]
+
+
+def test_record_backup_workflow_uses_ipv6_capable_self_hosted_runner():
+    """#11193: direct Supabase host is IPv6-only; keep workflow dispatch-only."""
+    import yaml
+
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "record-backup.yml"
+    data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    on_block = data.get("on") if "on" in data else data.get(True)
+    assert list(on_block.keys()) == ["workflow_dispatch"], on_block
+    job = data["jobs"]["record-backup"]
+    assert job["runs-on"] == ["self-hosted", "self-hosted-x64"], job["runs-on"]
+    drill = next(
+        st for st in job["steps"]
+        if "disposable PostgreSQL 17 restore drill" in st.get("name", "")
+    )
+    assert "pg_isready -h 127.0.0.1 -p 5432" in drill["run"], drill["run"]
+
+
+def test_record_backup_workflow_does_not_require_sudo():
+    """Self-hosted runners are sandboxed with NoNewPrivileges (#15267)."""
+    import yaml
+
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "record-backup.yml"
+    data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    for step in data["jobs"]["record-backup"]["steps"]:
+        script = "\n".join(
+            line
+            for line in (step.get("run") or "").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        assert "sudo" not in script, step.get("name")
+
+
+def test_record_backup_drill_tunes_postgres_and_defers_hnsw_indexes():
+    """#11193: bulk COPY must finish inside timeout without incremental HNSW builds."""
+    import yaml
+
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "record-backup.yml"
+    data = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    job = data["jobs"]["record-backup"]
+    assert job["timeout-minutes"] >= 90, job["timeout-minutes"]
+    drill = next(
+        st for st in job["steps"]
+        if "disposable PostgreSQL 17 restore drill" in st.get("name", "")
+    )
+    script = drill["run"]
+    for flag in ("--shm-size=2g", "shared_buffers=2GB", "synchronous_commit=off"):
+        assert flag in script, flag
+    idx_save = script.index("pg_get_indexdef")
+    idx_drop = script.index("DROP INDEX")
+    idx_restore = script.index("python -m tortoise record-backup --reset-scratch")
+    idx_rebuild = script.index("psql -U postgres -d record_drill -v ON_ERROR_STOP=1 -q < \"$HNSW_RESTORE_SQL\"")
+    assert idx_save < idx_drop < idx_restore < idx_rebuild, (
+        idx_save, idx_drop, idx_restore, idx_rebuild
+    )
+
+
+def test_prune_record_backups_tolerates_bucket_locked_delete(caplog):
+    """#9746: locked record-backups/ deletes skip cleanly without orphaning manifests."""
+    import logging
+
+    class SelectiveFailStorage(MemoryStorage):
+        def __init__(self, base_errors: dict[str, Exception]) -> None:
+            super().__init__()
+            self.base_errors = base_errors
+
+        def delete(self, key: str) -> None:
+            if key.endswith(rb.DUMP_OBJECT):
+                for base, err in self.base_errors.items():
+                    if key.startswith(base):
+                        raise err
+            super().delete(key)
+
+    def _seed(storage: MemoryStorage, backup_id: str, created_at: str) -> str:
+        m, _, _, _ = _dump_manifest(storage=storage)
+        old_base = f"{rb.RECORD_BACKUP_PREFIX}{m["backup_id"]}"
+        new_base = f"{rb.RECORD_BACKUP_PREFIX}{backup_id}"
+        m_raw = json.loads(storage._objects.pop(f"{old_base}/{rb.MANIFEST_OBJECT}"))
+        m_raw["backup_id"] = backup_id
+        m_raw["created_at"] = created_at
+        storage._objects[f"{new_base}/{rb.DUMP_OBJECT}"] = storage._objects.pop(
+            f"{old_base}/{rb.DUMP_OBJECT}"
+        )
+        storage._objects[f"{new_base}/{rb.MANIFEST_OBJECT}"] = json.dumps(m_raw).encode()
+        return new_base
+
+    storage = MemoryStorage()
+    unlocked_base = _seed(storage, "20261201T000000000Z_aaaaaaaa", "2026-12-01T00:00:00+00:00")
+    error_base = _seed(storage, "20261210T000000000Z_bbbbbbbb", "2026-12-10T00:00:00+00:00")
+    locked_base = _seed(storage, "20261226T000000000Z_cccccccc", "2026-12-26T00:00:00+00:00")
+    _seed(storage, "20261227T000000000Z_dddddddd", "2026-12-27T00:00:00+00:00")
+
+    proxy = SelectiveFailStorage({
+        locked_base: RuntimeError("403 AccessDenied 10069 ObjectLockedByBucketPolicy"),
+        error_base: RuntimeError("503 slow down"),
+    })
+    proxy._objects = storage._objects
+
+    with caplog.at_level(logging.WARNING, logger="tortoise.record_backup"):
+        deleted = rb.prune_record_backups(proxy, keep=1)
+
+    assert f"{unlocked_base}/{rb.DUMP_OBJECT}" in deleted
+    assert f"{unlocked_base}/{rb.MANIFEST_OBJECT}" in deleted
+    assert f"{unlocked_base}/{rb.DUMP_OBJECT}" not in proxy._objects
+    assert f"{unlocked_base}/{rb.MANIFEST_OBJECT}" not in proxy._objects
+
+    for kept_base in (locked_base, error_base):
+        assert f"{kept_base}/{rb.DUMP_OBJECT}" in proxy._objects
+        assert f"{kept_base}/{rb.MANIFEST_OBJECT}" in proxy._objects
+
+    locked_recs = [r for r in caplog.records if locked_base in r.getMessage()]
+    assert len(locked_recs) == 1
+    assert "bucket-locked" in locked_recs[0].getMessage()
+    assert locked_recs[0].exc_info is None
+
+    err_recs = [r for r in caplog.records if error_base in r.getMessage()]
+    assert len(err_recs) == 1
+    assert "could not delete" in err_recs[0].getMessage()
+    assert err_recs[0].exc_info is not None
+
+
+def test_fly_toml_enables_zero_cost_backup_lock():
+    """#2319 / #9746: production enables the 1-day graph lock ($0 extra)."""
+    import tomllib
+
+    root = Path(__file__).resolve().parent.parent
+    fly = tomllib.loads((root / "fly.toml").read_text(encoding="utf-8"))
+    env = fly["env"]
+    assert env["BACKUP_LOCK_ENABLED"] == "true", env.get("BACKUP_LOCK_ENABLED")
+    assert env["BACKUP_LOCK_DAYS"] == "1", env.get("BACKUP_LOCK_DAYS")
+
+    manifest = {}
+    for line in (root / ".github/scripts/fly-managed-secrets.txt").read_text(encoding="utf-8").splitlines():
+        s = line.split("#", 1)[0].strip()
+        if not s:
+            continue
+        parts = s.split()
+        if len(parts) >= 2:
+            manifest[parts[0]] = parts[1]
+    assert manifest.get("BACKUP_LOCK_ENABLED") == "fly-toml-env", manifest.get("BACKUP_LOCK_ENABLED")
+    assert manifest.get("BACKUP_LOCK_DAYS") == "fly-toml-env", manifest.get("BACKUP_LOCK_DAYS")

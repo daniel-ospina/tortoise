@@ -4,7 +4,7 @@
 ``EXTRACTOR-V4-ARCHITECTURE.md`` §4.2 names as missing work — *"swapping Jev in
 requires an adapter, a prompt, and a parser … it is work, not a config flag."*
 It is the seam **between** a decision-only model and the steps that need one —
-``vet-v2`` and ``classify-v2`` for the S2.2/S2.3 kinds, plus ``nli-v3``
+``vet-v2`` and ``classify-v2`` for the S2.2/S2.3 kinds, plus ``nli-v4``
 (``#15834``, bumped by ``#16622``) for the four-way contradiction/replacement/entailment/neutral relation
 question the ingest seam asks. It is not a step: it holds no pipeline vocabulary
 beyond the verdict words its callers declare (``KEEP`` / ``NOOP`` / ``DISCARD``
@@ -433,7 +433,7 @@ CLASSIFY_PROMPT = "classify-v2"
 #: :data:`CLASSIFY_PROMPT` because entity-kind classification asks "which kind is
 #: element id=…" with bare `{k: k}` criteria, which scored 0/11 replacements and
 #: 32/55 false alarms on `evals/claim-relations`.
-NLI_PROMPT = "nli-v3"
+NLI_PROMPT = "nli-v4"
 RELATION_PROMPT = "relation-choose-v1"
 
 #: Rule id on a real verdict — the seam's answers are recognisable in
@@ -618,6 +618,25 @@ def _finite(value: object) -> float | None:
     except (OverflowError, TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _cache_hit_tokens(usage: Mapping) -> int:
+    """The cached portion of this call's prompt tokens (#15635).
+
+    Same two provider spellings the extraction accumulator reads: DeepSeek's
+    ``prompt_cache_hit_tokens`` and the OpenAI-compatible
+    ``prompt_tokens_details.cached_tokens``. A malformed or negative value is
+    an absence, never a shaped number.
+    """
+    raw = usage.get("prompt_cache_hit_tokens")
+    if raw is None:
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, Mapping):
+            raw = details.get("cached_tokens")
+    value = _finite(raw)
+    if value is None or value < 0 or value > 1e300:
+        return 0
+    return int(value)
 
 
 #: The vendor's own name for the key, then the older name a plist or a shell may
@@ -1876,11 +1895,14 @@ _NLI_CRITERIA: dict[str, str] = {
         "for an exclusive ownership slot, a current status or departure (such as "
         "leaving the company) that structurally rules out holding active internal "
         "ownership/responsibility (`contradiction`, NOT `replacement`), two "
-        "impersonal standing records disagreeing, or an outdated belief ruled out "
+        "impersonal standing records disagreeing — including differently dated "
+        "editions of the same standing record/document (e.g. a 2024 lease vs a "
+        "2026 lease on a licence limit or office location), which are competing "
+        "records, NOT separate time periods — or an outdated belief ruled out "
         "by current reality. NOT a person's report/rumor against a fact, NOT a "
-        "hedged guess, NOT two compatible multi-valued attributes, NOT claims "
-        "scoped to different time periods (separate fiscal years, quarters, or "
-        "dates), NOT an explicitly draft/proposed/tentative plan vs an approved "
+        "hedged guess, NOT two compatible multi-valued attributes, NOT "
+        "period-scoped facts from separate time periods (e.g. FY2024 vs FY2025 "
+        "revenue, Q1 vs Q2 churn), NOT an explicitly draft/proposed/tentative plan vs an approved "
         "target/policy, NOT a partial share/allocation within a total budget or "
         "cap (even across currencies), and NOT a vendor/party failing to meet a "
         "requirement (the requirement itself remains true)."
@@ -1890,16 +1912,24 @@ _NLI_CRITERIA: dict[str, str] = {
         "replaces/supersedes A's specific slot (B carries the update marker "
         "like 'now', 'moved to', 'changed to', 'no longer'). NEVER across two "
         "different sources; NEVER when A is the one carrying the update marker; "
-        "NEVER when B explicitly says the substance is unchanged; NEVER for a "
-        "separate event or departure that disqualifies A without directly "
-        "reassigning A's slot (`contradiction`, NOT `replacement`)."
+        "NEVER when B explicitly says the substance is unchanged; NEVER for "
+        "differently dated editions of a standing record/document (e.g. a 2024 "
+        "lease vs a 2026 lease, even when the 2026 edition says 'now') — they are distinct "
+        "impersonal records, so their disagreement is `contradiction`, NOT "
+        "`replacement`; NEVER for a separate event or departure that disqualifies A "
+        "without directly reassigning A's slot (`contradiction`, NOT `replacement`)."
     ),
     "entailment": "A and B state the same claim, or one logically implies the other.",
     "neutral": (
         "Neither incompatible nor a superseding update: compatible facts, "
         "hedges/uncertainty, a person's reported speech vs a world fact, "
-        "updates where A rather than B carries the update marker, different "
-        "scopes or time periods (separate fiscal years, quarters, or dates), an explicitly "
+        "same-source updates where A rather than B carries the update marker "
+        "(differently dated editions of the same standing record are distinct "
+        "impersonal records and stay `contradiction`), different "
+        "scopes or period-scoped facts from separate time periods (e.g. FY2024 vs "
+        "FY2025 revenue, Q1 vs Q2 churn; differently dated editions of the same "
+        "standing record disagreeing on an ongoing slot are NOT separate periods and "
+        "stay `contradiction`), an explicitly "
         "draft/proposed/tentative plan versus an approved target/policy, partial "
         "allocations/funding shares within a total budget or cap (including across "
         "currencies), non-compliance that leaves a stated requirement intact, or an "
@@ -1987,7 +2017,7 @@ def _nli_text(text: str, limit: int = NLI_ITEM_MAX) -> str:
 
 
 def _nli_state_questions(chunk: Sequence[tuple[str, str, Sequence[str]]]):
-    """The ``nli-v3`` state + question map for one chunk (one element per pair)."""
+    """The ``nli-v4`` state + question map for one chunk (one element per pair)."""
     # Lazy import keeps `s2_decision_seam` pure-stdlib at module import time.
     from .llm_choice import _canonical_label
 
@@ -2017,7 +2047,7 @@ def _nli_run(
     provider: Provider | str | None,
     scores: bool,
 ) -> tuple[dict, dict]:
-    """Shared executor for the ``nli-v3`` rung.
+    """Shared executor for the ``nli-v4`` rung.
 
     ``scores=False`` keeps the argmax label per item (:func:`_choice` — the
     :func:`nli_choose` contract); ``scores=True`` keeps the full offered-label
@@ -2117,7 +2147,7 @@ def nli_scores(
 ) -> tuple[dict[str, dict[str, float]], dict]:
     """Stage-3 NLI closed choice returning the FULL offered-label distribution.
 
-    The same ``nli-v3`` request as :func:`nli_choose` (same legend, same
+    The same ``nli-v4`` request as :func:`nli_choose` (same legend, same
     untrusted-data framing, same provider adapters, same batching and the same
     fail-closed ``Unavailable`` short-circuit) — only the parser differs:
     ``nli_choose`` keeps the argmax, this keeps every offered label's
@@ -2133,6 +2163,28 @@ def nli_scores(
     """
     return _nli_run(items, transport=transport, batch_size=batch_size,
                     timeout=timeout, provider=provider, scores=True)
+
+
+def nli_stage1_scorer(*, provider: Provider | str | None = None,
+                      transport: Callable[[dict], Any] | None = None,
+                      batch_size: int = BATCH_MAX,
+                      timeout: float = TIMEOUT):
+    """The optional cheap hosted Stage-1 scorer over :func:`nli_scores`.
+
+    ``#17491`` (AD-2): the Stage-1 NLI triage gate can use the seam's cheap
+    four-way classifier as its Stage-1 backend instead of a local ONNX model.
+    Returns a callable ``(rows) -> (distributions, stats)`` where each row is
+    ``(item_id, text, offered)``; the distribution and the seam's own spend
+    stats (calls / tokens / charge / provider) are returned unchanged so the
+    gate can route bands and the session spend roll-up can attribute the
+    charge to ``dispatch_stage1``.
+    """
+    def score(rows: Sequence[tuple[str, str, Sequence[str]]]):
+        return nli_scores(
+            rows, transport=transport, batch_size=batch_size,
+            timeout=timeout, provider=provider)
+
+    return score
 
 
 def dispatch_decider(
@@ -2218,6 +2270,8 @@ def dispatch_decider(
             "calls": int(nli_stats.get("calls") or 0) + int(other_stats.get("calls") or 0),
             "cost_usd": float(nli_stats.get("cost_usd") or 0.0) + float(other_stats.get("cost_usd") or 0.0),
             "input_tokens": float(nli_stats.get("input_tokens") or 0.0) + float(other_stats.get("input_tokens") or 0.0),
+            "output_tokens": float(nli_stats.get("output_tokens") or 0.0) + float(other_stats.get("output_tokens") or 0.0),
+            "prompt_cache_hit_tokens": int(nli_stats.get("prompt_cache_hit_tokens") or 0) + int(other_stats.get("prompt_cache_hit_tokens") or 0),
             "unavailable": int(nli_stats.get("unavailable") or 0) + int(other_stats.get("unavailable") or 0),
             "schema_rejects": list(nli_stats.get("schema_rejects") or ()) + list(other_stats.get("schema_rejects") or ()),
             "skipped_no_offer": int(nli_stats.get("skipped_no_offer") or 0) + int(other_stats.get("skipped_no_offer") or 0),
@@ -2259,6 +2313,20 @@ def _add_cost(stats: dict, usage: Mapping) -> None:
     tokens = _finite(usage.get("input_tokens"))
     if tokens is not None and tokens >= 0.0:
         stats["input_tokens"] = (stats.get("input_tokens") or 0.0) + tokens
+    completion = _finite(usage.get("output_tokens"))
+    if completion is not None and completion >= 0.0:
+        stats["output_tokens"] = (stats.get("output_tokens") or 0.0) + completion
+    # ⛔ ``input_tokens`` INCLUDES the cached portion, so a call whose reads hit
+    # the provider cache was otherwise priced at the full miss rate (#15635).
+    hit = _cache_hit_tokens(usage)
+    # ⛔ A call reporting more hits than its own input tokens contradicts itself;
+    # clamped per call so one bad row cannot poison the rung aggregate and zero
+    # the valid warm reads of every other call in it (#15635).
+    if hit and (tokens is None or tokens < 0.0 or hit > tokens):
+        hit = 0
+    if hit:
+        stats["prompt_cache_hit_tokens"] = (
+            int(stats.get("prompt_cache_hit_tokens") or 0) + hit)
 
 
 # ── Listwise ranking: a Choice tournament + an ordered-Score cut ───────────

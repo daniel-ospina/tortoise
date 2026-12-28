@@ -794,95 +794,44 @@ class TestTheThirdDoorExists:
         )
 
     def test_the_direct_door_has_its_OWN_replay_fold(self):
-        """⛔ The P1 a fresh review found: there are **two** replay folds, not one.
-
-        §1.2 of the scope listed only the operator fold (`_EdgeHandlers._create_edges`). `create_direct_edge`'s
-        writes are replayed by the `DirectEdgeCreated` fold in `rebuild_all`'s pass-2b — a SEPARATE site that
-        MERGEs the journaled rel type, so gating the door live and not here reproduces the
-        `derived == replay(journal)` divergence on the door §1.1 calls dominant.
-
-        ⛔ **Every assertion below is scoped to a WINDOW starting at the fold marker**, because the same
-        strings occur elsewhere in this 17k-line module and a whole-file `in` check cannot fail: `MERGE
-        (a)-[:{etype}]->(b)` also appears in the `DirectEdgeRepoint` leg, and `#9553 class 4` in two
-        unrelated places. A file-wide assertion would stay green if the creation fold were deleted.
-
-        The predicate is in a DIFFERENT key per producer: `edge_type` for a structural-lane record
-        (the journal call in `sdk.py::TortoiseSDK._record_structural_edge`), a `label` property for a
-        `create_direct_edge` record (`sdk.py::TortoiseSDK.create_direct_edge`,
-        restored through `DIRECT_EDGE_ATTR_KEYS`). That distinction is the scope's §1.2 item 6.
-        """
-        lines = (REPO_ROOT / "tortoise" / "projection" / "__init__.py").read_text().splitlines()
-        starts = [i for i, ln in enumerate(lines) if "fold ``DirectEdgeCreated``" in ln]
-        assert len(starts) == 1, f"expected exactly one DirectEdgeCreated fold marker, found {len(starts)}"
-        # The window ENDS where the interleaved stream begins CONSUMING (#8722).
-        # The two direct-edge legs used to be adjacent blocks, so the bound was
-        # `for ev in direct_repoint_events`; after #8722 they are the `_kind ==
-        # 1` / `_kind == 0` branches of ONE `for … in direct_edge_replay` loop,
-        # so the loop header is the boundary that excludes the repoint branch
-        # (`etype = ev.get("edge_type")` occurs there too, and
-        # `MERGE (a)-[:{etype}]->(b)` in it as well). Cited by SIGN, never by
-        # line number: a `:<line>` here was 127 lines stale on the commit that
-        # introduced it and pointed INSIDE the window it claims to exclude
-        # (round-17 P2-2). Without this bound the assertion below could not
-        # fail — the copy it means to exclude satisfies it.
-        ends = [i for i in range(starts[0], len(lines))
-                if "for _seq, _kind, _ev in direct_edge_replay:" in lines[i]]
-        assert ends, (
-            "the seq-ordered direct-edge stream is gone — the window's end bound "
-            "has to be re-derived against whatever replays the two legs now")
-        window = "\n".join(lines[starts[0]: ends[0]])
-
-        # ⛔ The window above is this fold's TEXT, and after #8722 the interleave
-        # moved everything that makes it RUN out of it: the branch that calls the
-        # helper and the `DirectEdgeRepoint` branch are both BELOW the stream
-        # header (the helper's only call site is at the loop's `else:`). Measured
-        # on the repair that re-derived the bound alone: replacing the call with
-        # `pass` — orphaning the helper — left every assertion above GREEN, and so
-        # did neutering `if _kind == 1:`. That is this leg's docstring premise
-        # ("there are TWO replay folds, not one") quietly ceasing to be measured,
-        # so the two branches are pinned explicitly.
-        #
-        # SCOPED to the stream's own body, not the module: the loop header is at
-        # this function's statement indent, so the first following non-blank line
-        # that OUTDENTS from it ends the stream. A file-wide `in` would be
-        # satisfied by the helper's `def` above and could not fail.
-        _header_indent = len(lines[ends[0]]) - len(lines[ends[0]].lstrip())
+        """The DirectEdgeCreated replay fold is the shared journal_fold kernel
+        and the projection pass-2b executes its create directives."""
+        proj_lines = (
+            REPO_ROOT / "tortoise" / "projection" / "__init__.py"
+        ).read_text().splitlines()
+        starts = [
+            i for i, ln in enumerate(proj_lines)
+            if "for op in journal_fold_state.direct_edge_ops:" in ln
+        ]
+        assert len(starts) == 1, (
+            f"expected exactly one direct-edge op stream, found {len(starts)}")
+        header_indent = len(proj_lines[starts[0]]) - len(
+            proj_lines[starts[0]].lstrip())
         stream_end = next(
-            (i for i in range(ends[0] + 1, len(lines))
-             if lines[i].strip()
-             and (len(lines[i]) - len(lines[i].lstrip())) <= _header_indent),
-            len(lines),
+            (i for i in range(starts[0] + 1, len(proj_lines))
+             if proj_lines[i].strip()
+             and (len(proj_lines[i]) - len(proj_lines[i].lstrip()))
+             <= header_indent),
+            len(proj_lines),
         )
-        stream = "\n".join(lines[ends[0]: stream_end])
-        assert "if _kind == 1:" in stream, (
-            "the `DirectEdgeRepoint` branch is gone from the seq-ordered "
-            "direct-edge stream — the two legs are back to ONE, or the branch "
-            "that replays the transfer no longer exists. This leg's premise is "
-            "that there are TWO replay folds; re-derive §1.2 against the new "
-            "shape before relaxing anything")
-        assert "_replay_created_edge(" in stream, (
-            "the stream no longer CALLS `_replay_created_edge` — the created "
-            "fold is defined above and never runs, so a `DirectEdgeCreated` "
-            "record is not replayed at all and the door §1.1 calls dominant is "
-            "structurally absent (the failure #8499 closed). The helper's `def` "
-            "is OUTSIDE this window, so this can only be satisfied by a call "
-            "inside the stream")
+        stream = "\n".join(proj_lines[starts[0]:stream_end])
+        assert 'if _kind == "create":' in stream, (
+            "the DirectEdgeCreated create branch is gone from the direct-edge "
+            "op executor")
+        assert "enforce_kind_pair(" in stream, (
+            "the DirectEdgeCreated replay no longer calls enforce_kind_pair")
+        assert 'f"MERGE (a)-[:{etype}]->(b)"' in stream, (
+            "the create branch no longer writes a parameterised rel type")
 
-        assert "`ownedBy`/`hasPart`/" in window, (
-            "the note naming the rels a structural-lane record carries is gone from the fold — that note is "
-            "the evidence that they are DECLARED predicates (scope §1.2 item 6)"
-        )
-        assert 'f"MERGE (a)-[:{etype}]->(b)"' in window, (
-            "the fold no longer writes a PARAMETERISED rel type — if it is a literal now, a declared predicate "
-            "cannot reach it and scope §1.2 item 6 has to be re-derived"
-        )
-        assert 'etype = ev.get("edge_type")' in window, (
-            "the fold no longer reads `edge_type` — re-derive where a replay record's predicate comes from"
-        )
-        assert "DIRECT_EDGE_ATTR_KEYS" in window, (
-            "the fold no longer restores DIRECT_EDGE_ATTR_KEYS, so a create_direct_edge record's `label` "
-            "property is not replayed — the second producer's predicate key would be lost"
-        )
+        kernel = (
+            REPO_ROOT / "tortoise" / "journal_fold.py"
+        ).read_text()
+        assert 'if etype == "DirectEdgeCreated":' in kernel, (
+            "the DirectEdgeCreated fold branch is gone from journal_fold")
+        assert "from .projection.edges import DIRECT_EDGE_ATTR_KEYS" in kernel, (
+            "the kernel no longer reads DIRECT_EDGE_ATTR_KEYS from edges.py")
+        assert "SUPERSEDE_DIRECT_RELS" in kernel and "_moved_rels" in kernel, (
+            "the DirectEdgeCreated supersede guard is gone from the kernel")
 
 
 class TestThePairHasProductionReaders:

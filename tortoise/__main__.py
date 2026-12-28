@@ -6230,15 +6230,16 @@ def _cmd_org_keys_create(args) -> int:
     except HTTPError as e:
         body = e.read().decode() if e.fp else ""
         if e.code == 402:
-            # #5425: the CLI replaces the server's `detail` with its own prose,
-            # so the contact path the server now sends never reaches the user —
-            # this string is a customer-facing limit surface in its own right.
-            from tortoise.quota import with_limit_contact
+            # #7711: the CLI replaces the server's `detail` with its own prose,
+            # so the refusal is built through the factory that carries the
+            # #5425 contact path by construction.
+            from tortoise.quota import limit_refusal
             return _cmd_fail(
                 json_mode, "limit_reached",
-                with_limit_contact(
+                str(limit_refusal(
                     "API key limit reached (max 3 for free tier). "
-                    "Revoke an existing key first."),
+                    "Revoke an existing key first.",
+                    resource="api_keys")),
                 http_code=402)
         if e.code == 429:
             return _cmd_fail(json_mode, "rate_limited",

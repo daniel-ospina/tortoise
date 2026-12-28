@@ -1080,9 +1080,11 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 > a Document (`documentKind: transcript` for the
 > raw `meeting_transcript` capture; `documentKind: meetingNotes` for structured
 > `meeting_minutes`) whose provenance Source carries the matching `sourceKind`
-> (`meeting_transcript` / `meeting_minutes` — §4.6/§5). Both Source kinds
-> register NEUTRAL (no credibility inheritance); the tier question is left open
-> (§5).
+> (`meeting_transcript` / `meeting_minutes` / `meeting_summary` — §4.6/§5).
+> Per owner-approved AD-4 (#17492, 2026-12-27) these operational meeting kinds
+> carry differentiated baselines: `meeting_transcript` T2, `meeting_minutes`
+> T3, `meeting_summary` T4; `agentSession` and legacy generic kinds stay
+> neutral (§5).
 
 ```
 
@@ -1266,7 +1268,7 @@ suppresses operator promotion exactly as a draft Point does.
 | Field | Type | Required | ISO/PROV/DC | Meaning |
 |-------|------|----------|-------------|---------|
 | `url` | string | ✅ | `dc:source` / `pav:retrievedFrom` | Permalink back to original |
-| `sourceKind` | string | ✅ | — | Extensible source TYPE vocabulary — **the core list and the pack extension point are in §5** + `source_credibility.SOURCE_KIND_DEFAULTS` are canonical; e.g. github_issue, github_pr, slack_message, linear_card, linear_cycle, document, agentSession, meeting_summary, meeting_transcript, meeting_minutes. Tier-form values (T0-T4) mirror to `credibilityTier` (dual-write). The meeting kinds register **NEUTRAL** — the tier question is deliberately left open |
+| `sourceKind` | string | ✅ | — | Extensible source TYPE vocabulary — **the core list and the pack extension point are in §5** + `source_credibility.SOURCE_KIND_DEFAULTS` are canonical; e.g. github_issue, github_pr, slack_message, linear_card, linear_cycle, document, agentSession, meeting_summary, meeting_transcript, meeting_minutes. Tier-form values (T0-T4) mirror to `credibilityTier` (dual-write). The operational meeting kinds carry owner-approved AD-4 baselines (`meeting_transcript` T2, `meeting_minutes` T3, `meeting_summary` T4; #17492, 2026-12-27); `agentSession` and legacy generic kinds stay neutral. |
 | `credibilityTier` | string | — | — | T0-T4 credibility tier — the property the inheritance adapter reads (v3.2) |
 | `contentHash` | string | ✅ | `premis:messageDigest` | **Version anchor** — the digest of the content read. A differing hash on re-fetch is a **new version**, not an edit (see *Versioning* below) |
 | `title` | string | — | `dc:title` | Human-readable label. Defaults to url |
@@ -1925,14 +1927,14 @@ T0 (meta-analysis), T1 (peer-reviewed), T2 (expert), T3 (anecdotal), T4 (unverif
 >
 > **Expansion-pack kinds live in the packs, not here.** Pack-declared kinds (dev:epic, product-strategy:product, etc.) are defined in their pack manifests (§9) and registered at load time via the pack registry. This file documents only the core vocabulary; it is not the home for pack kinds.
 >
-> **Meeting-capture kinds:** `meeting_transcript` (raw, first-hand) and
-> `meeting_minutes` (structured, mediated) are registered source kinds as of
-> v3.16, both **NEUTRAL** (`None`) — operational captures sit outside the
-> research-evidence ladder, so they inherit no tier. The tier question (whether
-> a raw transcript warrants a first-hand tier and minutes a mediated one) is
-> deliberately deferred to the source-credibility mechanism; `register_source_kind_default`
-> makes the eventual choice a one-line, reversible registration. Pack manifests
-> may declare both in `extraction.sourceTypes` (the validator unions the registry).
+> **Meeting-capture kinds:** `meeting_transcript` (raw, first-hand),
+> `meeting_minutes` (structured, mediated) and `meeting_summary` (downstream
+> classifier summary) are registered source kinds. Per owner-approved AD-4
+> (#17492, 2026-12-27) they carry differentiated baselines:
+> `meeting_transcript` T2, `meeting_minutes` T3, `meeting_summary` T4;
+> `agentSession` and legacy generic kinds stay neutral. This supersedes the
+> earlier neutral registration note. Pack manifests may declare these kinds in
+> `extraction.sourceTypes` (the validator unions the registry).
 >
 > **The session Source's kind:** `sourceKind: agentSession` is a registered source-type VALUE (the four-node capture model's session Source — the provenance bridge — carries it; the value belongs to the `sourceKind` vocabulary above, alongside github_issue/slack_message/linear_card/…). Credibility-tier inheritance is keyed on **sourceKind**: the tier resolves via the kind's registered tier default (`register_source_kind_default`) or an explicit `credibilityTier` assignment; unregistered kinds stay neutral (no inheritance).
 

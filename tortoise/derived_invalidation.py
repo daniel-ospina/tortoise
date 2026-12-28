@@ -121,6 +121,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from .ep_visibility import internal_entity_read_scope
 from .goal_judgement import (
     _ROW_FLIP,
     DEFINITION_BOUNDARY_PROP,
@@ -330,7 +331,8 @@ class _Nodes:
             # marker — neither of which this mid-sweep path may read. It wants
             # the CACHE's own answer, `{}` for "not there", which is what the
             # flag forwards to (`_get_entity`, the cache-only accessor).
-            node = self._sdk.get_entity(key, cache_only=True) or MISSING
+            with internal_entity_read_scope():
+                node = self._sdk.get_entity(key, cache_only=True) or MISSING
         except Exception:
             # ⛔ NOT cached: a transient failure must not become this sweep's
             # answer for every judgement on the node.
@@ -1206,7 +1208,8 @@ def reconcile_goal_state_cache(sdk: Any, goal_id: str | None) -> dict:
         # CACHE's answer, and since #13093 the public method honours
         # `TORTOISE_RECORD_SERVE` and can answer from the record or with a
         # truthy `{"residency": "not-hot"}` marker.
-        goal = sdk.get_entity(goal_id, cache_only=True)
+        with internal_entity_read_scope():
+            goal = sdk.get_entity(goal_id, cache_only=True)
     except Exception as exc:
         return {"checked": False,
                 "error": f"{type(exc).__name__}: {exc}"}
@@ -2140,7 +2143,8 @@ def mark_definition_change(
         raise ValueError(
             "mark_definition_change needs the indicator whose definition changed"
         )
-    node = sdk.get_entity(indicator_id, cache_only=True) or {}
+    with internal_entity_read_scope():
+        node = sdk.get_entity(indicator_id, cache_only=True) or {}
     if not node:
         raise ValueError(
             f"indicator {indicator_id!r} does not exist — a boundary cannot be "
@@ -2195,7 +2199,8 @@ def mark_definition_change(
 def _read_claim(sdk: Any, judgement_id: str) -> Any:
     """The claim's properties, :data:`MISSING`, or ``None`` for a failed read."""
     try:
-        node = sdk.get_entity(judgement_id, cache_only=True)
+        with internal_entity_read_scope():
+            node = sdk.get_entity(judgement_id, cache_only=True)
     except Exception:
         return None
     return node or MISSING
