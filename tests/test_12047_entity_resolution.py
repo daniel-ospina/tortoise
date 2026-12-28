@@ -174,6 +174,33 @@ class TestNormalizeEntityName:
         assert rows["C++"] == (adopted_id, "c++"), rows
         assert rows["C"] == (None, "c"), rows
 
+    def test_adopting_a_legacy_row_does_not_stamp_a_sibling_that_shares_its_old_key(
+            self, sdk_factory):
+        """#17487 P0: `C++` and `C#` both stored as `c` must not get ONE adopted id.
+
+        The legacy-fold arm in the adopt query reaches both id-less rows; the
+        adopt must filter to the requested entity's current fold and address
+        that one row, leaving the sibling untouched.
+        """
+        sdk = sdk_factory()
+        g = sdk._get_proj().g
+        for nm in ("C++", "C#"):
+            g.query(
+                "MERGE (o:Object {name:$n}) "
+                "SET o.canonical_name='c', o.objectKind='other', "
+                "o.status='live', o.createdAt='2026-01-01T00:00:00Z'",
+                params={"n": nm})
+
+        adopted_id, created = resolve_or_mint(g, "Object", "C++")
+        assert created is True
+        rows = g.query(
+            "MATCH (o:Object) WHERE o.name IN ['C++','C#'] "
+            "RETURN o.name, o.id, o.canonical_name"
+        ).result_set
+        by_name = {r[0]: (r[1], r[2]) for r in rows}
+        assert by_name["C++"] == (adopted_id, "c++"), by_name
+        assert by_name["C#"] == (None, "c"), by_name
+
 
 # ── the stub (the test that fails on the pre-fix tree) ────────────────────
 

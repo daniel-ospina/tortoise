@@ -276,7 +276,7 @@ def live_name_holder_ids(g, label: str, name: str, *,
 def _adopt_idless_holder(g, label: str, names: str | tuple[str, ...],
                          node_id: str, *,
                          name_props: tuple = ("name",),
-                         legacy: str | None = None) -> None:
+                         legacy: str | None = None) -> bool:
     """Stamp a freshly minted ``node_id`` onto the single id-less LIVE holder.
 
     #3590 review F2: ``MERGE (o:Object {name:$name})`` (a legacy / raw /
@@ -312,13 +312,44 @@ def _adopt_idless_holder(g, label: str, names: str | tuple[str, ...],
     # matched with the FOLDED value and nothing was adopted.
     spellings = [s for s in dict.fromkeys(names) if s]
     if not spellings:
-        return
+        return False
     arms = " OR ".join(f"n.{prop} IN $names" for prop in name_props)
     # #12047 round-4 finding 2: the adopted row also GAINS the folded key, in the
     # same `SET`. Without it an adopted legacy row stays invisible to the folded
     # rung and the next variant spelling mints the twin the adoption just avoided
     # (an id-less row is `n.id IS NULL`, so nothing had ever written the key).
     folded = normalize_entity_name(names[0] if isinstance(names, tuple) else names)
+    # ⛔ #17487: the `names` arms can include a spelling that only found the row
+    # through the pre-#17487 fold (``c`` for ``C++``); if two id-less rows share
+    # that stale canonical key (``C++`` and ``C#`` both stored as ``c``), a raw
+    # `SET ... WHERE n.canonical_name IN $names` would stamp ONE id onto BOTH
+    # (duplicate-id corruption). Filter the candidate rows with the SAME fold
+    # rule the resolving read used (`_row_holds_name`), require exactly one,
+    # and address it by its own internal id.
+    rows = g.query(
+        f"MATCH (n:{label}) "
+        f"WHERE ({arms}) "
+        f"AND {_terminal_excluded('n.status')} "
+        "AND n.id IS NULL "
+        "RETURN ID(n), n.name, n.canonical_name, n.aliases",
+        params={"names": spellings},
+    ).result_set
+    targets: list = []
+    for row in rows:
+        if not row:
+            continue
+        if not _row_holds_name(
+                row[1] if len(row) > 1 else None,
+                row[2] if len(row) > 2 else None,
+                row[3] if len(row) > 3 else None,
+                spellings=spellings,
+                alias_spellings=spellings,
+                folded=folded,
+                case_insensitive=False):
+            continue
+        targets.append(row[0])
+    if len(targets) != 1:
+        return False
     canonical_set = (
         "    n.canonical_name = CASE WHEN n.canonical_name IS NULL "
         "OR n.canonical_name = $legacy THEN $cn ELSE n.canonical_name END"
@@ -350,16 +381,20 @@ def _adopt_idless_holder(g, label: str, names: str | tuple[str, ...],
                 folded=folded,
                 case_insensitive=False):
             keep.append(row[0])
-    if not keep:
-        return
-    params = {"nids": keep, "id": node_id, "cn": folded}
+    # Exactly one readable carrier: two distinct id-less rows sharing the old
+    # canonical key (`C++` and `C#` both stored as `c`) must never receive one id
+    # (duplicate-id corruption) — fail closed instead.
+    if len(keep) != 1:
+        return False
+    params = {"iid": keep[0], "id": node_id, "cn": folded}
     if legacy:
         params["legacy"] = legacy
     g.query(
-        f"MATCH (n:{label}) WHERE ID(n) IN $nids "
+        f"MATCH (n:{label}) WHERE ID(n) = $iid AND n.id IS NULL "
         "SET n.id = $id, "
         f"{canonical_set}",
         params=params)
+    return True
 
 
 #: One lock per ``(label, name)`` for the CREATE-side resolve-or-mint
@@ -1035,11 +1070,16 @@ def resolve_or_mint(g, label: str, name: str, *,
             _names: tuple[str, ...] = (name, normalize_entity_name(name))
             if _legacy and _legacy not in _names:
                 _names = (*_names, _legacy)
-            _adopt_idless_holder(
+            _adopted_ok = _adopt_idless_holder(
                 g, label, _names,
                 adopted, name_props=_props,
                 legacy=(_legacy if _legacy and _legacy != normalize_entity_name(name)
                         else None))
+            if not _adopted_ok:
+                # The holder set named one id-less carrier but the adopt filter
+                # did not resolve exactly one row — refuse rather than mint a
+                # twin beside it (#17487).
+                raise AmbiguousEntityName(label, name, ["<id-less>"])
             return adopted, True
         # Zero live holders: mint an opaque id. The returned id is only half of
         # the contract: the WRITE that makes it visible must happen before this

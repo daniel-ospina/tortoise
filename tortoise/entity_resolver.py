@@ -1188,6 +1188,13 @@ def find_live_holder(graph, label: str, folded: str, *,
     (``aliases[]``). Both resolve deterministically; the caller reports which
     rung fired.
 
+    ``legacy`` is the pre-#17487 fold spelling of the name being resolved. When
+    supplied, the query also matches a stored ``canonical_name`` equal to it and
+    post-filters every hit against the row's CURRENT fold
+    (:func:`_stored_or_name_fold`), so a legacy row is found for its current-fold
+    variant and never for a different entity (``C`` must not match a legacy
+    ``C++`` stored as ``c``).
+
     ⛔ A merged-away carrier is followed to its survivor **before**
     de-duplication (review F8). The candidate keeps its own ``canonical_name``
     (its surface form is evidence), so a merged variant matches BOTH the
