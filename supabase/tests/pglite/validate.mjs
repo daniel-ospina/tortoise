@@ -833,6 +833,10 @@ const suites = [
   // identity, live lease, observed-in-window), durable owner/count and the
   // once-per-window throttle. NOTE: this list is EXPLICIT, not a glob.
   '20261229010000_memory_consolidation_overdue.sql',  // #17644
+  // #17643/#17645 — durable fair-progress cursor: argument validation, first
+  // insert, CAS advance, stale-expected cursor_moved refusal, unchanged no-op
+  // and service_role-only grants + RLS. NOTE: this list is EXPLICIT, not a glob.
+  '20261229020000_memory_consolidation_sweep_cursor.sql',  // #17643
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite

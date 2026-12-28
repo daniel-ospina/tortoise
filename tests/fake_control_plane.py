@@ -1089,6 +1089,51 @@ class FakeControlPlane:
                     "overdue_count": row["overdue_count"],
                     "owner": owner, "next_retry_at": row.get("due_at")}
 
+    def _rpc_memory_consolidation_cursor_advance(self, p: dict) -> dict:
+        # #17643/#17645 — mirrors public.advance_memory_consolidation_sweep_cursor
+        # (migration 20261229020000): CAS on the expected cursor; the singleton
+        # row is created on first advance.
+        with self._patch_lock:
+            def _s(name):
+                v = p.get(name)
+                return v.strip() if isinstance(v, str) else ""
+            after_org = _s("p_after_org_id")
+            after_graph = _s("p_after_graph_id")
+            exp_org = p.get("p_expected_org_id")
+            exp_graph = p.get("p_expected_graph_id")
+            raw_now = p.get("p_now")
+            if not after_org or not after_graph:
+                return {"advanced": False, "reason": "missing_cursor_key"}
+            if (exp_org is None) != (exp_graph is None):
+                return {"advanced": False, "reason": "invalid_expected_cursor"}
+            now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
+            rows = self.tables.setdefault("memory_consolidation_sweep_cursor", [])
+            row = next((r for r in rows if r.get("id") == "global"), None)
+            if row is None:
+                rows.append({
+                    "id": "global",
+                    "after_org_id": after_org,
+                    "after_graph_id": after_graph,
+                    "updated_at": now_dt.isoformat(),
+                })
+                return {"advanced": True, "after_org_id": after_org,
+                        "after_graph_id": after_graph}
+            if (row.get("after_org_id") != exp_org
+                    or row.get("after_graph_id") != exp_graph):
+                return {"advanced": False, "reason": "cursor_moved",
+                        "after_org_id": row.get("after_org_id"),
+                        "after_graph_id": row.get("after_graph_id")}
+            if (row.get("after_org_id") == after_org
+                    and row.get("after_graph_id") == after_graph):
+                return {"advanced": False, "reason": "unchanged",
+                        "after_org_id": row.get("after_org_id"),
+                        "after_graph_id": row.get("after_graph_id")}
+            row["after_org_id"] = after_org
+            row["after_graph_id"] = after_graph
+            row["updated_at"] = now_dt.isoformat()
+            return {"advanced": True, "after_org_id": after_org,
+                    "after_graph_id": after_graph}
+
     # ── #2639 connector sync queue RPCs (migration 20261227020000) ──────────
     def _emulate_connector_sync_queue_rpc(
             self, fn: str, p: dict) -> object:
@@ -2025,6 +2070,8 @@ class FakeControlPlane:
             return self._rpc_memory_consolidation_complete(body or {})
         if fn == "flag_memory_consolidation_overdue":
             return self._rpc_memory_consolidation_overdue(body or {})
+        if fn == "advance_memory_consolidation_sweep_cursor":
+            return self._rpc_memory_consolidation_cursor_advance(body or {})
         if fn in (
             "enqueue_connector_sync_job",
             "claim_connector_sync_job",

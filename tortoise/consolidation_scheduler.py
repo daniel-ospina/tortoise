@@ -41,6 +41,9 @@ POLL_ENV = "TORTOISE_MEMORY_CONSOLIDATION_POLL_S"
 DEFAULT_POLL_SECONDS = 300.0
 DEFAULT_CLAIM_TTL_SECONDS = 300
 MAX_CLAIMS_PER_PASS = 500
+#: Roster entries inspected per pass = 2 x claim budget by default: bounded
+#: idle cost, while leaving room to skip not-due/leased leading rows.
+DEFAULT_INSPECTION_FACTOR = 2
 
 OBSERVATION_MODE = "observation"
 APPLIED_MODE = "applied"
@@ -409,6 +412,47 @@ def _lease_heartbeat(
     return stop, _beat
 
 
+def _read_sweep_cursor(cp, summary: dict) -> tuple[str | None, str | None]:
+    """Read the durable fair-progress cursor, recording read failures visibly."""
+    cursor_info: dict = {
+        "read": {"after_org_id": None, "after_graph_id": None},
+        "advance": None,
+    }
+    summary["cursor"] = cursor_info
+    try:
+        org_id, graph_id = _sc.memory_consolidation_sweep_cursor_read(cp)
+    except Exception as exc:  #  - visibility, fall back to start
+        cursor_info["read_error"] = type(exc).__name__
+        _logger.warning(
+            "memory consolidation sweep cursor read failed (starting from "
+            "roster start this pass): %s", exc)
+        return None, None
+    cursor_info["read"] = {"after_org_id": org_id, "after_graph_id": graph_id}
+    return org_id, graph_id
+
+
+def _rotate_roster(
+    eligible: list[EligibleGraph],
+    cursor_org: str | None,
+    cursor_graph: str | None,
+) -> list[EligibleGraph]:
+    """Deterministic (org_id, graph_id) roster rotated to start AFTER the cursor.
+
+    The durable cursor is the last INSPECTED key, so every pass starts at the
+    next key and wraps once around the roster. This is what makes a bounded
+    per-poll inspection budget fair across polls AND restarts: no graph can be
+    starved behind not-due / leased / failed leading rows.
+    """
+    roster = sorted(eligible, key=lambda g: (g.org_id, g.graph_id))
+    if cursor_org is None or cursor_graph is None:
+        return roster
+    cursor_key = (str(cursor_org), str(cursor_graph))
+    for idx, graph in enumerate(roster):
+        if (graph.org_id, graph.graph_id) > cursor_key:
+            return roster[idx:] + roster[:idx]
+    return roster
+
+
 def run_due_sweep(
     *,
     now: datetime | None = None,
@@ -418,12 +462,22 @@ def run_due_sweep(
     window_seconds: int | None = None,
     claim_ttl_seconds: int = DEFAULT_CLAIM_TTL_SECONDS,
     max_claims: int = MAX_CLAIMS_PER_PASS,
+    max_inspections: int | None = None,
     env: dict[str, str] | None = None,
     roster=None,
     observe=None,
     run_worker=None,
 ) -> dict:
     """One due-state sweep over the eligible roster (startup or periodic).
+
+    Bounded and fair: a pass inspects at most ``max_inspections`` roster
+    entries (default 2 x ``max_claims``) and makes at most ``max_claims``
+    actual claims; the durable cursor (``advance_memory_consolidation_sweep_cursor``)
+    rotates the next pass to start strictly after the last INSPECTED key, so
+    every eligible graph is reached within ceil(N / inspection_budget) polls
+    even when the roster is larger than the bound or leading rows are not due,
+    leased or failed. ``inspected`` and ``claimed_count`` are reported
+    separately; ``deferred`` is the unscanned remainder.
 
     Never raises for one graph: a claim/observe/complete failure is recorded
     as that graph's outcome and the sweep continues to the others. Returns a
@@ -456,6 +510,17 @@ def run_due_sweep(
         eligible, roster_meta = roster(cp)
     else:
         eligible, roster_meta = roster, {}
+    # Deterministic order is REQUIRED for a stable durable cursor: the same
+    # (org_id, graph_id) key means the same position on every poll and restart.
+    eligible = sorted(eligible, key=lambda g: (g.org_id, g.graph_id))
+
+    claim_budget = max(0, int(max_claims))
+    inspection_budget = (
+        max(0, int(max_inspections)) if max_inspections is not None
+        else max(1, claim_budget) * DEFAULT_INSPECTION_FACTOR
+    )
+    if claim_budget == 0:
+        inspection_budget = 0
 
     observer = observe or observe_graph_readonly
     worker_runner = run_worker or run_worker_applied
@@ -466,6 +531,11 @@ def run_due_sweep(
         "window_seconds": window,
         "worker_id": worker,
         "eligible": len(eligible),
+        "inspected": 0,
+        "claimed_count": 0,
+        "deferred": 0,
+        "claim_budget": claim_budget,
+        "inspection_budget": inspection_budget,
         "roster": roster_meta,
         "claims": {},
         "outcomes": {},
@@ -477,7 +547,20 @@ def run_due_sweep(
     outcomes: dict[str, int] = summary["outcomes"]  # type: ignore[assignment]
     entries: list[dict] = summary["graphs"]  # type: ignore[assignment]
 
-    for graph in eligible[:max(0, int(max_claims))]:
+    cursor_org, cursor_graph = _read_sweep_cursor(cp, summary)
+    ordered = _rotate_roster(eligible, cursor_org, cursor_graph)
+    inspected = 0
+    claimed_count = 0
+    last_inspected: EligibleGraph | None = None
+
+    for graph in ordered[:inspection_budget]:
+        if claimed_count >= claim_budget:
+            break
+        # Roster INSPECTED vs actual CLAIM: a not-due / leased / failed entry
+        # consumes inspection budget only, never the claim budget — so later
+        # eligible defaults behind those rows are reached.
+        inspected += 1
+        last_inspected = graph
         # A fixed caller clock stays constant; production (now=None) reads the
         # wall clock PER GRAPH so a long sweep does not hand later graphs a
         # lease that expired before the claim was even issued.
@@ -519,6 +602,7 @@ def run_due_sweep(
             })
             continue
 
+        claimed_count += 1
         attempt = int(claim.get("attempt") or 1)
         coalesced = int(claim.get("coalesced_windows") or 0)
         stop_beat = None
@@ -604,10 +688,33 @@ def run_due_sweep(
             "claims=%s errors=%d",
             active_mode, len(eligible), outcomes, claims, summary["errors"])
 
+    summary["inspected"] = inspected
+    summary["claimed_count"] = claimed_count
+    summary["deferred"] = max(0, len(eligible) - inspected)
+
+    end_now = _ref_now(now)
+    cursor_info: dict = summary["cursor"]  # type: ignore[assignment]
+    if last_inspected is not None:
+        try:
+            receipt = _sc.memory_consolidation_sweep_cursor_advance(
+                cp,
+                after_org_id=last_inspected.org_id,
+                after_graph_id=last_inspected.graph_id,
+                expected_org_id=cursor_org,
+                expected_graph_id=cursor_graph,
+                now=end_now,
+            )
+        except Exception as exc:  #  - progress still bounded
+            receipt = {"advanced": False,
+                       "reason": f"cursor_advance_error:{type(exc).__name__}"}
+            summary["errors"] = int(summary["errors"]) + 1
+            _logger.warning(
+                "memory consolidation sweep cursor advance failed: %s", exc)
+        cursor_info["advance"] = receipt
+
     # #17644 (#16956): one daily observation window verified against an
     # independent roster of eligible graphs; unknown coverage triggers the
     # accountable overdue action (owner + next retry; no customer message).
-    end_now = _ref_now(now)
     coverage = observation_window_report(
         cp, now=end_now, window_seconds=window,
         owner=accountable_owner(env))
@@ -656,16 +763,22 @@ _SCHEDULE_COLUMNS = [
 _OPERATOR_ALERT_WINDOW: dict[str, object] = {"index": None, "keys": set()}
 
 
-def _operator_alert_seen(window_index: int, key: tuple) -> bool:
-    """True if this non-durable alert was already logged in this window."""
+def _operator_alert_seen(window_index: int, key: tuple, scope: object) -> bool:
+    """True if this non-durable alert was already logged in this window.
+
+    ``scope`` (the control-plane client identity) keeps independent stores —
+    e.g. separate test fakes in one process — from suppressing each other's
+    alerts while still deduping one deployment's repeated polls.
+    """
     if _OPERATOR_ALERT_WINDOW.get("index") != window_index:
         _OPERATOR_ALERT_WINDOW["index"] = window_index
         _OPERATOR_ALERT_WINDOW["keys"] = set()
     keys = _OPERATOR_ALERT_WINDOW["keys"]
     assert isinstance(keys, set)
-    if key in keys:
+    composite = (scope, *key)
+    if composite in keys:
         return True
-    keys.add(key)
+    keys.add(composite)
     return False
 
 
@@ -896,6 +1009,7 @@ def run_overdue_action(
     ref_now = _ref_now(now)
     window = max(60, min(2678400, int(report.get("window_seconds") or 86400)))
     window_index = int(ref_now.timestamp() // window)
+    alert_scope = id(cp) if cp is not None else 0
     logger = log or _logger
     action: dict[str, object] = {
         "actioned": False,
@@ -937,12 +1051,13 @@ def run_overdue_action(
                 # silent: one operator alert per graph per window.
                 reason = str(receipt.get("reason") or "flag_refused")
                 if not _operator_alert_seen(
-                        window_index, ("flag", org_id, graph_id, reason)):
+                        window_index, ("flag", org_id, graph_id, reason),
+                        alert_scope):
                     to_log.append({**entry, "flag": reason})
             continue
         # Missing schedule row: no durable row exists; log once per window.
         if not _operator_alert_seen(
-                window_index, ("unscheduled", org_id, graph_id)):
+                window_index, ("unscheduled", org_id, graph_id), alert_scope):
             to_log.append({**entry, "flag": "not_scheduled"})
 
     if to_log:
@@ -963,7 +1078,8 @@ def run_overdue_action(
         reason = str(report.get("roster_reason")
                      or report.get("schedule_reason")
                      or "coverage_unknown")
-        if not _operator_alert_seen(window_index, ("coverage", reason)):
+        if not _operator_alert_seen(
+                window_index, ("coverage", reason), alert_scope):
             logger.error(
                 "memory consolidation OVERDUE coverage=unknown reason=%s "
                 "owner=%s window_end=%s roster_complete=%s",

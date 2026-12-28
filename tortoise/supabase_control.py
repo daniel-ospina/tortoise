@@ -4587,6 +4587,71 @@ def memory_consolidation_overdue_flag(
     return result
 
 
+def memory_consolidation_sweep_cursor_read(
+    cp,
+) -> tuple[str | None, str | None]:
+    """Read the durable fair-progress cursor (#17643/#17645).
+
+    Returns ``(after_org_id, after_graph_id)``; ``(None, None)`` when no sweep
+    has advanced it yet (or the table is empty). Raises on an unreadable
+    control plane so the caller can record that visibility instead of
+    pretending the cursor is absent.
+    """
+    rows = cp.query(
+        "memory_consolidation_sweep_cursor",
+        select=["after_org_id", "after_graph_id"],
+        filters=[("id", "eq", "global")],
+    )
+    if not rows:
+        return None, None
+    row = rows[0] or {}
+    org_id = row.get("after_org_id") or None
+    graph_id = row.get("after_graph_id") or None
+    if (org_id is None) != (graph_id is None):
+        raise RuntimeError(
+            "memory_consolidation_sweep_cursor has a half-set cursor")
+    return (org_id, graph_id) if org_id is not None else (None, None)
+
+
+def memory_consolidation_sweep_cursor_advance(
+    cp,
+    *,
+    after_org_id: str,
+    after_graph_id: str,
+    expected_org_id: str | None = None,
+    expected_graph_id: str | None = None,
+    now: object = None,
+) -> dict:
+    """Compare-and-set advance of the durable sweep cursor (#17643/#17645).
+
+    ``expected_*`` is the cursor the caller read at pass start. A concurrent
+    worker that moved the cursor in between wins; this call returns
+    ``advanced: false, reason: 'cursor_moved'`` with the current value rather
+    than rolling the cursor backwards.
+    """
+    body: dict[str, object] = {
+        "p_after_org_id": _require_schedule_string("after_org_id", after_org_id),
+        "p_after_graph_id": _require_schedule_string(
+            "after_graph_id", after_graph_id),
+        "p_expected_org_id": expected_org_id,
+        "p_expected_graph_id": expected_graph_id,
+    }
+    if (expected_org_id is None) != (expected_graph_id is None):
+        raise ValueError("expected cursor must be both None or both set")
+    if expected_org_id is not None:
+        _require_schedule_string("expected_org_id", expected_org_id)
+        _require_schedule_string("expected_graph_id", expected_graph_id)
+    now_arg = _consolidation_schedule_now(now)
+    if now_arg is not None:
+        body["p_now"] = now_arg
+    result = cp.rpc_value("advance_memory_consolidation_sweep_cursor", body)
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "advance_memory_consolidation_sweep_cursor returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
 def snapshot_run_fail(cp, *, run_id: str, org_id: str, connector_id: str,
                       expected_config_generation: int,
                       error: str = "") -> dict:
