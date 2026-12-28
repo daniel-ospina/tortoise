@@ -416,3 +416,30 @@ def test_capstone_partial_unavailable_empty_capped_and_no_spend(monkeypatch):
     assert by_graph["g_b"]["last_applied"] is False
     assert summary["applied"] is False
     assert cov["overdue"] == []
+
+
+def test_capstone_coverage_rejects_schedule_row_with_wrong_namespace():
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    cp.seed("memory_consolidation_schedule", [{
+        "org_id": "org-a", "graph_id": "g_a", "graph_namespace": "ns_wrong",
+        "due_at": T0.isoformat(), "window_seconds": WINDOW, "claim_token": None,
+        "claimed_by": None, "lease_expires_at": None, "attempts": 0,
+        "coalesced_windows": 0, "last_outcome": "completed_observed",
+        "last_outcome_at": T0.isoformat(), "last_error_class": None,
+        "last_attempt_at": None, "last_completed_at": T0.isoformat(),
+        "last_applied": False, "overdue_flagged_at": None,
+        "overdue_owner": None, "overdue_count": 0, "updated_at": T0.isoformat(),
+    }])
+    report = cs.observation_window_report(
+        cp, now=T0, window_seconds=WINDOW, roster=([a], True, None))
+    assert report["roster_size"] == 1
+    assert report["counts"]["completed_observed"] == 0
+    assert report["counts"]["unknown"] == 1
+    entry = report["entries"][0]
+    assert entry["bucket"] == "unknown"
+    assert entry["reason"] == "identity_mismatch"
+    assert entry["overdue"] is True
+    assert entry["scheduled"] is False
+    assert report["stale_schedule_rows"] == 1
+    assert report["reconciled"] is True

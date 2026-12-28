@@ -242,13 +242,10 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
         def __init__(self, graph):
             self.g = graph
 
-    class _Sdk:
+    class _WriteFreeProj:
         def __init__(self, graph):
-            self._proj = _Proj(graph)
+            self.g = graph
             self.closed = False
-
-        def _get_proj(self):
-            return self._proj
 
         def close(self):
             self.closed = True
@@ -257,14 +254,14 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
 
     def _run_observer(rows, *, listed):
         graph = _Graph(rows)
-        sdk = _Sdk(graph)
+        proj = _WriteFreeProj(graph)
         monkeypatch.setattr(hosted, "_registry_existing_graphs", lambda: listed)
 
-        def _make_sdk(*args, **kwargs):
-            observed_opens.append((args, kwargs))
-            return sdk
+        def _open_proj(graph_namespace):
+            observed_opens.append(graph_namespace)
+            return proj
 
-        monkeypatch.setattr(hosted, "_make_sdk", _make_sdk)
+        monkeypatch.setattr(cs, "_open_write_free_projection", _open_proj)
         monkeypatch.setattr(sc, "_default_graph_row_with_status",
                             lambda _cp, _org: ({"id": GRAPH_A.graph_id,
                                                 "namespace": GRAPH_A.graph_namespace}, False))
@@ -272,11 +269,10 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
                             lambda *a, **k: (_ for _ in ()).throw(
                                 AssertionError("observation must not run the worker")))
         obs = cs.observe_graph_readonly(GRAPH_A, T0, cp)
-        assert sdk.closed is True
+        assert proj.closed is True
         assert graph.cypher and all("MATCH" in c for c in graph.cypher)
-        # Opens the EXACT listed namespace (never the default-resolution
-        # heuristic that can redirect a legacy team_{org} default).
-        assert observed_opens[-1] == ((), {"graph_name": GRAPH_A.graph_namespace})
+        # Opens the EXACT listed namespace on the write-free projection.
+        assert observed_opens[-1] == GRAPH_A.graph_namespace
         return obs
 
     # Empty graph + zero spend -> completed_empty.
@@ -304,8 +300,8 @@ def test_identity_change_and_production_observer_read_only(monkeypatch):
     assert _run_observer(observed_rows, listed={GRAPH_A.graph_namespace}) == (
         cs.Observation("completed_observed"))
 
-    # Graph not listed -> unavailable, and the SDK is never opened.
-    monkeypatch.setattr(hosted, "_make_sdk",
+    # Graph not listed -> unavailable, and the projection is never opened.
+    monkeypatch.setattr(cs, "_open_write_free_projection",
                         lambda *_a, **_k: (_ for _ in ()).throw(
                             AssertionError("unlisted graph must not be opened")))
     monkeypatch.setattr(hosted, "_registry_existing_graphs", lambda: set())
@@ -394,22 +390,13 @@ def test_claim_same_token_renews_lease_without_consuming_attempt():
 
 def test_sweep_reads_wall_clock_per_graph_when_no_fixed_now(monkeypatch):
     cp = _cp()
-    ticks = iter([
-        T0,                                  # sweep start
-        T0 + timedelta(seconds=5),           # graph A claim/observe/complete
-        T0 + timedelta(seconds=10),          # graph B claim/observe/complete
-        T0 + timedelta(seconds=11),          # end-of-pass coverage report
-        T0 + timedelta(seconds=12),
-        T0 + timedelta(seconds=13),
-        T0 + timedelta(seconds=14),
-    ])
+    counter = {"n": 0}
 
     def fake_ref_now(n):
         if n is None:
-            try:
-                return next(ticks)
-            except StopIteration:
-                return T0 + timedelta(days=1)
+            t = T0 + timedelta(seconds=counter["n"])
+            counter["n"] += 1
+            return t
         return n if n.tzinfo else n.replace(tzinfo=UTC)
 
     monkeypatch.setattr(cs, "_ref_now", fake_ref_now)
@@ -418,6 +405,151 @@ def test_sweep_reads_wall_clock_per_graph_when_no_fixed_now(monkeypatch):
         cp=cp, roster=[GRAPH_A, GRAPH_B], observe=lambda g, n, c: (
             seen.append((g.graph_id, n)), cs.Observation("completed_empty"))[1],
         now=None, window_seconds=86400, worker_id="w1", mode="observation", env={})
+    # ref_now calls: start(0), A claim(1), A complete(2), B claim(3), B
+    # complete(4), end-of-pass(5) — each graph's work uses its OWN wall time.
     assert [t for _, t in seen] == [
-        T0 + timedelta(seconds=5), T0 + timedelta(seconds=10)]
+        T0 + timedelta(seconds=1), T0 + timedelta(seconds=3)]
     assert summary["outcomes"] == {"completed_empty": 2}
+    # Completion stamped at completion time (not at claim time): next due =
+    # complete_now + window.
+    assert _row(cp, "g_17643_a")["due_at"] == (
+        T0 + timedelta(seconds=2 + 86400)).isoformat()
+
+
+def test_write_free_projection_uses_both_flags(monkeypatch):
+    """Observation's opener must pass the WRITE-FREEDOM PAIR (#11112/#11113)."""
+    from tortoise import projection as proj_mod
+
+    calls = []
+
+    class _FakeProj:
+        def __init__(self, **kwargs):
+            calls.append(("init", kwargs))
+
+        @classmethod
+        def from_uri(cls, uri, **kwargs):
+            calls.append(("from_uri", uri, kwargs))
+            return object.__new__(cls)
+
+    monkeypatch.setattr(proj_mod, "FalkorProjection", _FakeProj)
+    from tortoise import hosted_api as hosted2
+
+    monkeypatch.setattr(hosted2, "_resolve_embedded_db_path", lambda: "/tmp/x.db")
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    cs._open_write_free_projection("org_legacy_team")
+    assert calls[-1][0] == "init"
+    assert calls[-1][1]["graph_name"] == "org_legacy_team"
+    assert calls[-1][1]["skip_health_check"] is True
+    assert calls[-1][1]["ensure_indexes"] is False
+
+    monkeypatch.setenv("TORTOISE_DB_URI", "bolt://user:pw@host:6379")
+    cs._open_write_free_projection("org_{gid}")
+    kind, uri, kwargs = calls[-1]
+    assert kind == "from_uri" and uri.startswith("bolt://")
+    assert kwargs["graph_name"] == "org_{gid}"
+    assert kwargs["skip_health_check"] is True
+    assert kwargs["ensure_indexes"] is False
+
+
+def test_roster_reports_incomplete_enumeration_and_read_failure(monkeypatch):
+    cp = _cp()
+    from tortoise import hosted_api as hosted
+
+    listed = {GRAPH_A.graph_namespace}
+    row = {"id": GRAPH_A.graph_id, "namespace": GRAPH_A.graph_namespace}
+
+    calls = []
+
+    def fake_iter(require_complete=False):
+        calls.append(require_complete)
+        if require_complete:
+            return None  # truncated/unavailable strict walk
+        return [{"org_id": ORG, "name": ORG, "graph_name": GRAPH_A.graph_namespace}]
+
+    monkeypatch.setattr(hosted, "_iter_registered_orgs", fake_iter)
+    monkeypatch.setattr(sc, "_default_graph_row_with_status",
+                        lambda _cp, _org: (row, False))
+    roster, meta = cs.load_eligible_roster(
+        cp, listed_graphs=lambda: listed)
+    assert calls == [True, False]
+    assert meta["reason"] == "org_enumeration_incomplete"
+    assert roster == [GRAPH_A]
+
+    # A control-plane read failure is reported as such, not as "no default".
+    monkeypatch.setattr(sc, "_default_graph_row_with_status",
+                        lambda _cp, _org: (None, True))
+    roster2, meta2 = cs.load_eligible_roster(
+        cp, org_iter=lambda: [{"org_id": ORG}], listed_graphs=lambda: listed)
+    assert roster2 == []
+    assert meta2["skipped"] == [{
+        "org_id": ORG, "reason": "default_graph_read_failed",
+        "error_class": "RuntimeError"}]
+
+
+def test_applied_worker_opens_exact_namespace_and_reports_outcome(monkeypatch):
+    from tortoise import hosted_api as hosted
+    from tortoise import memory_consolidation as mc
+
+    cp = _cp()
+    opened = []
+
+    class _Sdk:
+        def close(self):
+            return None
+
+    def fake_make_sdk(*, graph_name=None):
+        opened.append(graph_name)
+        return _Sdk()
+
+    monkeypatch.setattr(hosted, "_registry_existing_graphs",
+                        lambda: {GRAPH_A.graph_namespace})
+    monkeypatch.setattr(sc, "_default_graph_row_with_status",
+                        lambda _cp, _org: ({"id": GRAPH_A.graph_id,
+                                            "namespace": GRAPH_A.graph_namespace}, False))
+    monkeypatch.setattr(hosted, "_make_sdk", fake_make_sdk)
+    monkeypatch.setattr(mc, "run_consolidation_cycle",
+                        lambda sdk, now=None, **kw: {"proposals_written": 2})
+    obs = cs.run_worker_applied(GRAPH_A, T0, cp)
+    assert obs == cs.Observation("completed_observed")
+    assert opened == [GRAPH_A.graph_namespace]
+
+
+def test_lease_heartbeat_renews_bounded_and_stops_on_refusal(monkeypatch):
+    cp = _cp()
+    claims = []
+
+    def fake_claim(_cp, **kwargs):
+        claims.append(kwargs)
+        return {"claimed": True, "renewed": True}
+
+    monkeypatch.setattr(sc, "memory_consolidation_window_claim", fake_claim)
+    _stop, beat = cs._lease_heartbeat(
+        cp, GRAPH_A, "tok-hb", worker_id="w1", window_seconds=86400,
+        ttl_seconds=300, renew_interval_s=0.01, max_renewals=2)
+    beat()
+    assert len(claims) == 2
+    assert all(c["claim_token"] == "tok-hb" for c in claims)
+    assert all(c["now"] is not None for c in claims)  # one Python clock domain
+
+    # A refused renewal stops the heartbeat immediately (no further calls).
+    calls2 = []
+
+    def refusing_claim(_cp, **kwargs):
+        calls2.append(kwargs)
+        return {"claimed": False, "reason": "lease_held"}
+
+    monkeypatch.setattr(sc, "memory_consolidation_window_claim", refusing_claim)
+    _, beat2 = cs._lease_heartbeat(
+        cp, GRAPH_A, "tok-hb2", worker_id="w1", window_seconds=86400,
+        ttl_seconds=300, renew_interval_s=0.01, max_renewals=5)
+    beat2()
+    assert len(calls2) == 1
+
+    # A set stop event exits before renewing.
+    stop3, beat3 = cs._lease_heartbeat(
+        cp, GRAPH_A, "tok-hb3", worker_id="w1", window_seconds=86400,
+        ttl_seconds=300, renew_interval_s=0.01, max_renewals=5)
+    stop3.set()
+    before = len(calls2)
+    beat3()
+    assert len(calls2) == before

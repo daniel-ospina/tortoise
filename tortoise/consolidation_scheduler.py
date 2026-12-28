@@ -212,15 +212,53 @@ def load_eligible_roster(
     return eligible, meta
 
 
+class _ProjectionShim:
+    """Minimal SDK-shaped adapter for the read helpers (no writes possible)."""
+
+    def __init__(self, proj):
+        self._proj = proj
+
+    def _get_proj(self):
+        return self._proj
+
+    def close(self):
+        return None
+
+
+def _open_write_free_projection(graph_namespace: str):
+    """A projection whose OPEN and construction cannot write or mint a graph.
+
+    ``FalkorProjection.__init__``/``from_uri`` run ``_ensure_indexes()`` schema
+    DDL (and the open-time health probe) unless BOTH flags are passed; either
+    one alone still creates a missing graph (#11113/#11112). Observation must
+    issue no graph writes, so it opens the exact listed namespace through the
+    proven write-free pair ``skip_health_check=True, ensure_indexes=False``
+    (same pair as tools/graph_topology_census.py and the purge census).
+    """
+    from .projection import FalkorProjection
+
+    db_uri = os.environ.get("TORTOISE_DB_URI")
+    if db_uri:
+        return FalkorProjection.from_uri(
+            db_uri, graph_name=graph_namespace,
+            skip_health_check=True, ensure_indexes=False)
+    from .hosted_api import _resolve_embedded_db_path
+
+    return FalkorProjection(
+        path=_resolve_embedded_db_path(), graph_name=graph_namespace,
+        skip_health_check=True, ensure_indexes=False)
+
+
 def observe_graph_readonly(
     graph: EligibleGraph, now: datetime, cp,
 ) -> Observation:
-    """Read-only observation probe: no memory links, no model calls, no messages.
+    """Read-only observation probe: no graph writes, model calls or messages.
 
     Opens the graph only when it is listed (pin-4: a read must never mint a
     graph), revalidates the default-graph identity, then reads the monthly
-    budget state and spine/claim counts through ``ro_query`` only. Outcome
-    vocabulary is the closed set in ``MEMORY_CONSOLIDATION_OUTCOMES``.
+    budget state and spine/claim counts through a write-free projection
+    (``skip_health_check=True, ensure_indexes=False``) and ``ro_query`` only.
+    Outcome vocabulary is the closed set in ``MEMORY_CONSOLIDATION_OUTCOMES``.
     """
     from . import hosted_api as _hosted
     from .memory_consolidation import (
@@ -243,25 +281,23 @@ def observe_graph_readonly(
             current or {}).get("namespace") != graph.graph_namespace:
         return Observation("identity_changed", "default_graph_changed")
 
-    sdk = None
+    proj = None
     try:
-        # Open the EXACT listed namespace, never the default-resolution
-        # heuristic: _org_sdk maps a legacy team_{org} default to namespace
-        # org_{org}, which is a DIFFERENT (possibly absent) graph that
-        # _get_proj's schema DDL would auto-create — a read-path write.
-        sdk = _hosted._make_sdk(graph_name=graph.graph_namespace)
-        proj = sdk._get_proj()
+        # Exact listed namespace on a WRITE-FREE projection: construction does
+        # not run schema DDL / health probe, so observation issues no graph
+        # writes and cannot materialize a graph.
+        proj = _open_write_free_projection(graph.graph_namespace)
         spend = _read_monthly_spend_usd(proj, now)
-        connectedness = measure_spine_connectedness(sdk)
+        connectedness = measure_spine_connectedness(_ProjectionShim(proj))
     except Exception as exc:  #  - graph unavailable / probe failed
         _logger.warning(
             "memory consolidation observation unavailable for %s/%s: %s",
             graph.org_id, graph.graph_id, exc)
         return Observation("failed", type(exc).__name__)
     finally:
-        if sdk is not None:
+        if proj is not None:
             with contextlib.suppress(Exception):
-                sdk.close()
+                proj.close()
 
     if spend >= ConsolidationBudget().monthly_cost_cap_usd:
         return Observation("capped")
@@ -318,9 +354,14 @@ def run_worker_applied(
     return Observation("completed_observed" if work else "completed_empty")
 
 
+LEASE_MAX_RENEWALS = 6
+
+
 def _lease_heartbeat(
     cp, graph: EligibleGraph, claim_token: str, *, worker_id: str,
     window_seconds: int, ttl_seconds: int,
+    renew_interval_s: float | None = None,
+    max_renewals: int = LEASE_MAX_RENEWALS,
 ):
     """Run a claimed graph's work while renewing its lease every ttl/3.
 
@@ -331,10 +372,18 @@ def _lease_heartbeat(
     deterministic fixed clock (``now`` given) so tests stay deterministic.
     """
     stop = threading.Event()
-    interval = max(1.0, float(ttl_seconds) / 3.0)
+    interval = (max(0.01, float(renew_interval_s))
+                if renew_interval_s is not None
+                else max(1.0, float(ttl_seconds) / 3.0))
 
     def _beat():
-        while not stop.wait(interval):
+        # Bounded renewals (not forever): a hung pass stops extending its lease
+        # so takeover/overdue can fire instead of hiding the graph behind a
+        # permanently live lease. One clock domain: p_now is the same Python
+        # wall clock the claim and completion use (never SQL now()).
+        for _ in range(max(0, int(max_renewals))):
+            if stop.wait(interval):
+                return
             try:
                 renewed = _sc.memory_consolidation_window_claim(
                     cp,
@@ -345,7 +394,7 @@ def _lease_heartbeat(
                     claim_token=claim_token,
                     ttl_seconds=ttl_seconds,
                     window_seconds=window_seconds,
-                    now=None,
+                    now=_ref_now(None),
                 )
                 if not renewed.get("claimed"):
                     _logger.warning(
@@ -505,6 +554,11 @@ def run_due_sweep(
             and outcome in ("completed_observed", "capped")
         )
         completion: dict = {}
+        # Completion is stamped at completion time (fresh wall clock unless a
+        # fixed test clock was supplied), so next_due/retry is computed from
+        # the end of the pass — a long pass must not hand back an already-due
+        # or already-expired retry.
+        complete_now = _ref_now(now)
         try:
             completion = _sc.memory_consolidation_window_complete(
                 cp,
@@ -517,7 +571,7 @@ def run_due_sweep(
                 window_seconds=window,
                 retry_seconds=retry_seconds,
                 applied=applied,
-                now=step_now,
+                now=complete_now,
             )
         except Exception as exc:
             summary["errors"] = int(summary["errors"]) + 1
@@ -597,8 +651,22 @@ _SCHEDULE_COLUMNS = [
 ]
 #: Missing-row overdue entries have no durable row to flag; throttle their
 #: operator log once per process. Durable rows are throttled by the SQL RPC.
-_UNSCHEDULED_OVERDUE_LOGGED: set[tuple[str, str, int]] = set()
-_UNKNOWN_COVERAGE_LOGGED: set[tuple[str, int]] = set()
+#: Operator-alert dedupe for non-durable alerts (missing row, coverage
+#: unknown, flag refusal), reset and bounded once per window index.
+_OPERATOR_ALERT_WINDOW: dict[str, object] = {"index": None, "keys": set()}
+
+
+def _operator_alert_seen(window_index: int, key: tuple) -> bool:
+    """True if this non-durable alert was already logged in this window."""
+    if _OPERATOR_ALERT_WINDOW.get("index") != window_index:
+        _OPERATOR_ALERT_WINDOW["index"] = window_index
+        _OPERATOR_ALERT_WINDOW["keys"] = set()
+    keys = _OPERATOR_ALERT_WINDOW["keys"]
+    assert isinstance(keys, set)
+    if key in keys:
+        return True
+    keys.add(key)
+    return False
 
 
 def accountable_owner(env: dict[str, str] | None = None) -> str:
@@ -737,13 +805,24 @@ def observation_window_report(
         rows_by_key[key] = row
 
     entries: list[dict] = base["entries"]  # type: ignore[assignment]
-    roster_keys: set[tuple[str, str]] = set()
+    matched_keys: set[tuple[str, str]] = set()
     for graph in roster_entries:
         key = (graph.org_id, graph.graph_id)
-        roster_keys.add(key)
         row = rows_by_key.get(key)
+        namespace_mismatch = (
+            row is not None
+            and row.get("graph_namespace") != graph.graph_namespace
+        )
+        if namespace_mismatch:
+            # A row stored under a different namespace is not coverage for the
+            # roster graph's identity: unknown (overdue), never green.
+            row = None
+        elif row is not None:
+            matched_keys.add(key)
         bucket, reason = _coverage_bucket(
             row, window_start=window_start, now=ref_now)
+        if namespace_mismatch:
+            reason = "identity_mismatch"
         counts[bucket] += 1
         lease_live = False
         due_dt = None
@@ -778,7 +857,7 @@ def observation_window_report(
             "next_retry_at": next_retry_at,
         })
 
-    stale = sum(1 for key in rows_by_key if key not in roster_keys)
+    stale = sum(1 for key in rows_by_key if key not in matched_keys)
     base["stale_schedule_rows"] = stale
     base["schedule_rows_complete"] = bool(rows_complete)
     base["coverage_known"] = bool(roster_complete and rows_complete)
@@ -849,15 +928,21 @@ def run_overdue_action(
             except Exception as exc:  # operator alert still reports on failure
                 receipt.update({"flagged": False,
                                 "reason": f"flag_error:{type(exc).__name__}"})
-                to_log.append({**entry, "flag": receipt["reason"]})
             durable.append(receipt)
             if receipt.get("flagged"):
                 to_log.append({**entry, "flag": "flagged"})
+            elif receipt.get("reason") not in (
+                    "already_flagged", "observed_in_window", "lease_held"):
+                # A refused flag (identity mismatch, flag_error, ...) is not
+                # silent: one operator alert per graph per window.
+                reason = str(receipt.get("reason") or "flag_refused")
+                if not _operator_alert_seen(
+                        window_index, ("flag", org_id, graph_id, reason)):
+                    to_log.append({**entry, "flag": reason})
             continue
         # Missing schedule row: no durable row exists; log once per window.
-        key = (org_id, graph_id, window_index)
-        if key not in _UNSCHEDULED_OVERDUE_LOGGED:
-            _UNSCHEDULED_OVERDUE_LOGGED.add(key)
+        if not _operator_alert_seen(
+                window_index, ("unscheduled", org_id, graph_id)):
             to_log.append({**entry, "flag": "not_scheduled"})
 
     if to_log:
@@ -878,9 +963,7 @@ def run_overdue_action(
         reason = str(report.get("roster_reason")
                      or report.get("schedule_reason")
                      or "coverage_unknown")
-        key = (reason, window_index)
-        if key not in _UNKNOWN_COVERAGE_LOGGED:
-            _UNKNOWN_COVERAGE_LOGGED.add(key)
+        if not _operator_alert_seen(window_index, ("coverage", reason)):
             logger.error(
                 "memory consolidation OVERDUE coverage=unknown reason=%s "
                 "owner=%s window_end=%s roster_complete=%s",
