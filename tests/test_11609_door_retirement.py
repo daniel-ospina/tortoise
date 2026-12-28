@@ -1848,7 +1848,7 @@ class TestTheClearedDoorsReasonsAreMeasured:
 
         ⛔ THE GATE IS KEPT AND NARROWED, not deleted: `hosted_api.py` is allowed
         BECAUSE it serves the ingest route that cleared reason 3, and the background
-        connector sync worker (`connectors/sync_worker.py`, #2639 / AD-4) is the
+        connector sync worker (`connectors/sync_worker.py`, #2639) is the
         approved second caller for connector-scoped draft admission. Any other
         module reaching the write reds with the original message — that is the
         shape a half-finished conversion takes (a helper, a selfhost route, a
@@ -1872,12 +1872,14 @@ class TestTheClearedDoorsReasonsAreMeasured:
         )
         # ⛔ THE ALLOWLIST IS EXPLICIT, not a preference: the route-name leg above
         # pinned that the only bundle ROUTE is #14919's; the background connector
-        # sync worker is an approved second CALLER (#2639, AD-4 draft admission)
+        # sync worker is an approved second CALLER (#2639 connector-scoped draft admission)
         # that resolves its tenant through its connector-scoped SDK factory and
         # must call only write_knowledge_batch, never the engine's _ingest.
         INGEST_ROUTE_MODULE = "hosted_api.py"
         APPROVED_CALLERS = {
-            INGEST_ROUTE_MODULE: {"ingest_graph_bundle": {"write_knowledge_batch"}},
+            INGEST_ROUTE_MODULE: {
+                "ingest_graph_bundle._write": {"write_knowledge_batch"},
+            },
             "connectors/sync_worker.py": {
                 "_default_admit_items": {"write_knowledge_batch"},
             },
@@ -1930,7 +1932,7 @@ class TestTheClearedDoorsReasonsAreMeasured:
                 func = node.func
                 called_name = getattr(func, "attr", None) or getattr(func, "id", None)
                 if called_name in ("write_knowledge_batch", "_ingest") and stack:
-                    seam_calls.setdefault(stack[0], set()).add(called_name)
+                    seam_calls.setdefault(".".join(stack), set()).add(called_name)
             for child in _ast.iter_child_nodes(node):
                 _walk(child, stack)
 
