@@ -255,9 +255,11 @@ def test_backfill_point_search_tsv_script_is_importable_and_batched() -> None:
     assert "coalesce(p.props->>'_aliastext', '')" in norm_sql
 
 
-@pytest.mark.parametrize("cancel_backfill,second_exact", [(False, True), (True, True), (True, False)])
+@pytest.mark.parametrize("cancel_at,second_exact", [
+    (None, True), ("backfill", True), ("backfill", False), ("refill", False),
+])
 def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetch(
-    monkeypatch, cancel_backfill, second_exact,
+    monkeypatch, cancel_at, second_exact,
 ) -> None:
     """`record_lexical.text_search('object', ...)` must NEVER call whole-table
     `_folded_terminal_keys` (which overflows on live-v4's 43k+ objects); instead
@@ -306,14 +308,17 @@ def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetc
             rpc_calls.append(tuple(params))
             ex = set(params[4] or ())
             if not ex:
-                # Round 1 fills window=2 with 1 dead + 1 live -> triggers round 2
-                self._rows = [("dead-1", 0.9, "2026-12-23"), ("live-1", 0.8, "2026-12-23")]
+                # Leave room for expansion even if both pages have a live exact hit.
+                self._rows = [("dead-1", 0.9, "2026-12-23"), ("live-1", 0.8, "2026-12-23"),
+                              ("dead-2", 0.75, "2026-12-23")]
             else:
-                assert ex == {"dead-1", "live-1"}
-                if params[2] and cancel_backfill:
+                assert ex == {"dead-1", "live-1", "dead-2"}
+                if cancel_at == "refill" or (params[2] and cancel_at == "backfill"):
                     bound = re.search(r"SET LOCAL statement_timeout = (\d+)", sql)
                     elapsed += int(bound[1]) / 1000 if bound else 1.5
-                    raise TimeoutError("second round backfill cancelled")
+                    cancelled = TimeoutError("second round cancelled")
+                    cancelled.pgcode = "57014"
+                    raise cancelled
                 self._rows = [("live-2", 0.7, "2026-12-23")] if second_exact else []
 
         def fetchall(self):
@@ -336,22 +341,30 @@ def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetc
     monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
 
     hit_props: dict[str, dict] = {}
+    trace = []
     out = rl.text_search(
-        scope, "object", "permissions architecture", 2,
-        record_dsn="postgresql://test", hit_props=hit_props, timeout_ms=1500,
+        scope, "object", "permissions architecture", 3,
+        record_dsn="postgresql://test", hit_props=hit_props, timeout_ms=1500, status_trace=trace,
     )
     assert out == [("live-1", 0.8)] + ([("live-2", 0.7)] if second_exact else [])
-    if cancel_backfill:
+    assert [entry["reason"] for entry in trace] == (
+        ["record_text_expansion_incomplete"] if cancel_at else [])
+    if cancel_at:
         assert 0 < elapsed <= 0.8  # 600 ms for arm.guard() plus 100 ms to clean up
+    if cancel_at == "refill":
+        assert len(rpc_calls) == 2 and rpc_calls[1][2] is None
+        assert set(hit_props) == {"live-1"}
+        assert not transaction
+        return
     first, refill, backfill = rpc_calls
     assert first[2] is None and refill[2] is None
     assert set(backfill[2]) == {"permissions", "architecture"}
-    assert refill[4] == backfill[4] == ["dead-1", "live-1"]
+    assert refill[4] == backfill[4] == ["dead-1", "live-1", "dead-2"]
     assert transaction == [
         "SAVEPOINT lexical_backfill",
         "ROLLBACK TO SAVEPOINT lexical_backfill; RELEASE SAVEPOINT lexical_backfill",
     ]
-    assert fold_batches == [["dead-1", "live-1"]] + ([["live-2"]] if second_exact else [])
+    assert fold_batches == [["dead-1", "live-1", "dead-2"]] + ([["live-2"]] if second_exact else [])
     assert hit_props["live-1"]["status"] == "live"
     if second_exact:
         assert hit_props["live-2"]["status"] == "live"
@@ -411,7 +424,7 @@ def test_record_lexical_event_uses_candidate_pk_postfilter_never_whole_table_sca
         record_dsn="postgresql://test",
     )
     assert out == [("ev-live-alias", 0.85)]
-    exact, savepoint, expanded, rollback, status = seen_sql
+    exact, status, savepoint, expanded, rollback = seen_sql
     assert savepoint[0].startswith("SAVEPOINT ")
     assert rollback[0].startswith("ROLLBACK TO SAVEPOINT ")
     assert exact[1][2] is None

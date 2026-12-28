@@ -70856,6 +70856,22 @@ class TortoiseSDK:
                 residency_source=_text_route.get("declaration_source"),
                 residency_declaration_read=_text_route.get("declaration_read")))
 
+        if _hit_props and entity_type in ("source", "document", "event") and raw_results.get("fts"):
+            # The SQL window counts nodes. Distinct nodes can share a URL or
+            # Event ID, so only the first-ranked node for each key votes.
+            _trunc["incomplete"] |= len(raw_results["fts"]) >= str_limit
+            first_scores: dict[str, float] = {}
+            for key, score in raw_results["fts"]:
+                first_scores.setdefault(key, score)
+            raw_results["fts"] = list(first_scores.items())
+
+        # A prior-tier Source is only a nomination until its current kind
+        # is verified. It cannot spend a slot in the requested tier's window.
+        prior_ids = set()
+        if entity_type == "source" and _has_kind_filter:
+            prior_ids = {key for key, props in _hit_props.items()
+                         if not _matches_kind_filter(props.get("sourceKind"), props.get(kcid_field))}
+
         if _bm25_lexical and "vector" not in _floored_legs:
             # #8488: re-score the lexical slot in-process. Bounded by
             # DEFAULT_BM25_CORPUS_CAP (see run_bm25_query), and it returns []
@@ -70894,16 +70910,16 @@ class TortoiseSDK:
                 meter=False,
             )
             if _bm25_hits:
-                # Ordering: this replaces the key IN PLACE when the shipped
-                # leg contributed rows (dict assignment to an existing key
-                # keeps its position), and appends it when the shipped leg
-                # contributed nothing (degradation_chain only stores non-empty
-                # legs) — so the #2952 fixed order is preserved in the first
-                # case and is not in the second. Neither matters to the fused
-                # result: ``rrf_fusion`` sums over legs keyed by
-                # ``strategy_names`` built from the same dict, so leg order is
-                # not load-bearing. Kept as a plain assignment for that
-                # reason, not because order is guaranteed.
+                # BM25 sees resident text only. Preserve the record's
+                # ordering for candidates it could not score, then use the
+                # BM25 ranking for shared and resident-only IDs. A graph
+                # fallback still lets BM25 replace the whole lexical slot.
+                if _hit_props:
+                    rescored = {key for key, _ in _bm25_hits}
+                    record_hits = raw_results.get("fts", ())
+                    unscored = [row for row in record_hits if row[0] not in rescored]
+                    window = str_limit + len(prior_ids)
+                    _bm25_hits = (unscored + _bm25_hits)[:window]
                 raw_results["fts"] = _bm25_hits
 
         # #8447 (review round 5, P3): the PER-LEG window — how many rows the
@@ -71440,14 +71456,10 @@ class TortoiseSDK:
                 params={"ids": ids}, timeout=_leg_budget_ms,
             ).result_set)
 
-        if entity_type == "source" and _has_kind_filter and _hit_props and raw_results.get("fts"):
+        if prior_ids and raw_results.get("fts"):
             # The supplemental tier window can only nominate residents. Reject
             # ineligible IDs before they dilute a real hit's reciprocal rank.
-            prior_ids = {key for key, _ in raw_results["fts"]
-                         if key in _hit_props
-                         and not _matches_kind_filter(
-                             _hit_props[key].get("sourceKind"),
-                             _hit_props[key].get(kcid_field))}
+            prior_ids.intersection_update(key for key, _ in raw_results["fts"])
             if prior_ids:
                 try:
                     current = {row[0] for row in resident_kind_rows(list(prior_ids))

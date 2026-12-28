@@ -611,16 +611,56 @@ def _hit_properties(entity_type: str, values: Sequence) -> dict:
     return fields
 
 
+def _optional_ms(deadline: float, share_ms: int | None) -> int:
+    """Time left for one optional statement, including room to unwind."""
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= _BACKFILL_RESERVE_MS:
+        raise RecordTextDeclined("insufficient time for lexical backfill")
+    available = remaining_ms - _BACKFILL_RESERVE_MS
+    return min(available, share_ms) if share_ms is not None else available
+
+
+class _OptionalRead:
+    """Bound the fold's current cursor and any cursor opened for nested reads.
+
+    PostgreSQL restarts statement_timeout for every execute. Tighten it in
+    the same round trip, including when the lifecycle reader scopes a fresh
+    cursor on this transaction. Cleanup must still run in an aborted transaction.
+    """
+
+    def __init__(self, raw: Any, deadline: float, share_ms: int) -> None:
+        self._raw = raw
+        self._deadline = deadline
+        self._share_ms = share_ms
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._raw, name)
+
+    def cursor(self) -> _OptionalRead:
+        return _OptionalRead(self._raw.cursor(), self._deadline, self._share_ms)
+
+    def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        if not sql.startswith(("ROLLBACK TO SAVEPOINT", "RELEASE SAVEPOINT")):
+            bound = _optional_ms(self._deadline, self._share_ms)
+            sql = f"SET LOCAL statement_timeout = {bound}; " + sql
+        return self._raw.execute(sql, *args, **kwargs)
+
+
+def _statement_error(exc: Exception) -> RecordTextError:
+    """Report driver failures without exposing SQL or bound values."""
+    pgcode = getattr(exc, "pgcode", None)
+    state = f" sqlstate={pgcode}" if pgcode else ""
+    return RecordTextError(
+        f"the record's search statement failed ({type(exc).__name__}{state})")
+
+
 def _search_rows(cur: Any, sql: str, params: tuple) -> list:
     """Keep record read failures distinct from an answered empty search."""
     try:
         cur.execute(sql, params)
         return cur.fetchall()
-    except Exception as e:  # noqa: BLE001, RUF100
-        pgcode = getattr(e, "pgcode", None)
-        state = f" sqlstate={pgcode}" if pgcode else ""
-        raise RecordTextError(
-            f"the record's search statement failed ({type(e).__name__}{state})") from e
+    except Exception as exc:
+        raise _statement_error(exc) from exc
 
 
 def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str] | None,
@@ -1620,7 +1660,9 @@ def text_search(
         excluded_keys: list[str] | None,
         include_node_key: bool = False,
         only_secondary: bool = False,
-        protect_primary: bool = False,
+        protect_hits: bool = False,
+        share_ms: int | None = None,
+        accept: Callable[[list, bool], bool] | None = None,
         stream_exact: set[str] | None = None,
         backfill_deadline: float | None = deadline,
     ) -> tuple[list, bool]:
@@ -1628,6 +1670,15 @@ def text_search(
         nonlocal use_direct_tsvector, use_pg_search, failed_backfill
         cur_where = [f"{key_column} <> ALL(%s)"] if excluded_keys else None
         cur_key_params: Sequence[Any] = (excluded_keys,) if excluded_keys else ()
+
+        def _read(sql: str, params: tuple, *, backfill: bool = False) -> list:
+            if (protect_hits or backfill) and backfill_deadline is not None:
+                # Measure after any savepoint round trip.
+                budget = _optional_ms(backfill_deadline, share_ms)
+                bound = min(budget, RECORD_STATEMENT_TIMEOUT_MS)
+                sql = f"SET LOCAL statement_timeout = {bound}; " + sql
+            return _search_rows(cur, sql, params)
+
         if use_pg_search:
             try:
                 pg_stmt = _build_direct_stmt(
@@ -1638,9 +1689,11 @@ def text_search(
                 )
                 if pg_stmt is None:
                     return [], False
-                return _search_rows(cur, *pg_stmt), include_node_key
+                return _read(*pg_stmt), include_node_key
             except RecordTextError as pg_err:
-                if not _is_pg_search_unavailable_error(pg_err):
+                # Reopening would replace the snapshot and clear already
+                # verified properties. Stop the optional read instead.
+                if protect_hits or not _is_pg_search_unavailable_error(pg_err):
                     raise
                 # #14000 / #2952: pg_search unavailable (extension/index/
                 # operator/function missing) falls back to tsvector and DECLARES
@@ -1655,15 +1708,7 @@ def text_search(
                 use_pg_search = False
                 _reopen_after(pg_err)
         if not use_direct_tsvector:
-            def _optional_ms() -> int | None:
-                if backfill_deadline is None:
-                    return None
-                remaining_ms = int((backfill_deadline - time.monotonic()) * 1000)
-                if remaining_ms < _BACKFILL_RESERVE_MS:
-                    raise RecordTextDeclined("insufficient time for lexical backfill")
-                return remaining_ms - _BACKFILL_RESERVE_MS
-
-            def _rpc(*, allow_expansion: bool, backfill_ms: int | None = None) -> list:
+            def _rpc(*, allow_expansion: bool, backfill: bool = False) -> list:
                 stmt = _build_rpc_stmt(
                     excluded_keys, batch_limit=batch_limit,
                     include_node_key=include_node_key,
@@ -1672,17 +1717,7 @@ def text_search(
                 )
                 if stmt is None:
                     return []
-                sql, params = stmt
-                if protect_primary and backfill_ms is None:
-                    # Even the first statement in a supplemental stream
-                    # must return before the caller abandons the primary.
-                    backfill_ms = _optional_ms()
-                if backfill_ms is not None:
-                    # Postgres times each statement separately. Tighten only
-                    # the optional RPC, in the same round trip as the query.
-                    bound = max(1, min(backfill_ms, RECORD_STATEMENT_TIMEOUT_MS))
-                    sql = f"SET LOCAL statement_timeout = {bound}; " + sql
-                return _search_rows(cur, sql, params)
+                return _read(*stmt, backfill=backfill)
 
             exact_rows = []
             try:
@@ -1703,7 +1738,15 @@ def text_search(
 
                 def _take_unique(rows):
                     for row in rows:
-                        if row[0] in seen:
+                        # SQL LIMIT counts nodes. Legacy Event ids and Source
+                        # URLs may repeat, so collapse only the same node seen
+                        # again in another window or in the expansion.
+                        identity = row[0]
+                        if include_node_key and len(row) > _base_row_cols:
+                            identity = row[-1]
+                        elif entity_type in ("source", "document") and hit_props is not None:
+                            identity = row[2]
+                        if identity in seen:
                             continue
                         windows = ("wanted",)
                         if prior_tiers:
@@ -1716,7 +1759,7 @@ def text_search(
                             continue
                         for w in windows:
                             slots[w] = max(0, slots[w] - 1)
-                        seen.add(row[0])
+                        seen.add(identity)
                         yield row
 
                 # A later candidate page can have zero new exact matches
@@ -1728,40 +1771,53 @@ def text_search(
                 exact_rows = list(_take_unique(exact_rows))
                 if not any(slots.values()):
                     return exact_rows, include_node_key
+                # Verify exact matches while the full lifecycle budget is
+                # still available. Never let optional expansion delay a fold.
+                if exact_rows and accept is not None and accept(exact_rows, include_node_key):
+                    return exact_rows, include_node_key
                 try:
-                    backfill_ms = _optional_ms()
+                    if backfill_deadline is not None:
+                        _optional_ms(backfill_deadline, share_ms)
                 except RecordTextDeclined as skipped:
                     if failed_backfill is None:
                         failed_backfill = skipped
                     return exact_rows, include_node_key
 
-                # Lifecycle checks and subsequent pages must use the same
-                # REPEATABLE READ snapshot as the already folded candidates.
-                if snapshot:
+                # Preserve the snapshot only if there can be further SQL.
+                # Including terminal Events needs no postfilter or refill.
+                if accept is not None:
                     cur.execute("SAVEPOINT lexical_backfill")
                 try:
-                    backfill = _rpc(allow_expansion=True, backfill_ms=backfill_ms)
-                except RecordTextError as bf_err:
+                    backfill = _rpc(allow_expansion=True, backfill=True)
+                except (RecordTextError, RecordTextDeclined) as bf_err:
                     _RPC_LOG.warning(
                         "record lexical backfill failed for %s (%s), keeping exact hits: %s",
                         entity_type, type(bf_err.__cause__ or bf_err).__name__, bf_err)
                     if _is_rpc_missing_error(bf_err):
                         use_direct_tsvector = True
                     failed_backfill = bf_err
-                    if not snapshot:
+                    if accept is None:
                         _rollback_optional_read()
                     return exact_rows, include_node_key
+                else:
+                    extra = list(_take_unique(backfill))
+                    if extra and accept is not None:
+                        # The optional statement timeout still applies to
+                        # lifecycle queries until we restore the savepoint.
+                        accept(extra, include_node_key)
+                    exact_rows.extend(extra)
+                    return exact_rows, include_node_key
                 finally:
-                    if snapshot:
+                    if accept is not None:
                         # This subtransaction is read-only. Restore the original
                         # timeout on success and clear 25P02 on cancellation.
+                        # Losing the snapshot invalidates this batch. Let the
+                        # caller retain only rows it has already verified.
                         cur.execute("ROLLBACK TO SAVEPOINT lexical_backfill; "
                                     "RELEASE SAVEPOINT lexical_backfill")
 
-                exact_rows.extend(_take_unique(backfill))
-                return exact_rows, include_node_key
             except RecordTextError as rpc_err:
-                if not _is_rpc_missing_error(rpc_err):
+                if protect_hits or not _is_rpc_missing_error(rpc_err):
                     raise
                 # Invariant 5 (#16614): graceful migration-skew fallback ONLY on
                 # UndefinedFunction (42883) for our lexical RPCs (older DB before
@@ -1783,7 +1839,7 @@ def text_search(
         )
         if direct_stmt is None:
             return [], False
-        return _search_rows(cur, *direct_stmt), include_node_key
+        return _read(*direct_stmt), include_node_key
 
     # Base column count per row BEFORE any trailing `_node_key` column:
     # `(key, score)` + optional hit_props columns.
@@ -1811,19 +1867,40 @@ def text_search(
         needs_status_check = excluded_statuses != ()
         needs_folded_props = folded and named and hit_props is not None
         if not needs_status_check and not needs_folded_props:
-            batch, _ = _run_batch(batch_limit=limit, excluded_keys=None)
+            batch, has_node_key = _run_batch(
+                batch_limit=limit, excluded_keys=None, include_node_key=props_status)
+            if has_node_key:
+                return [row[:-1] if len(row) > _base_row_cols else row for row in batch]
             return batch
 
         target_limit = int(limit)
         want_node_key = props_status and needs_status_check
         # One budget across every round and both nominate streams, so the
         # multi-round arm cannot spend the graph branch's reserve (#11691).
-        arm = _rv._FoldedArmBudget(timeout_ms)
+        # Connection setup and the graph fallback have already claimed
+        # part of the caller's budget when the first page starts.
+        fold_ms = (max(1, int((deadline - time.monotonic()) * 1000))
+                   if deadline is not None else None)
+        primary_rows: list = []
+        secondary_rows: list = []
+        fold_seconds = 0.0
+
+        class _LexicalArmBudget(_rv._FoldedArmBudget):
+            def guard(self) -> None:
+                super().guard()
+                # A lifecycle read also re-scopes the tenant and manages a
+                # nested savepoint. Reserve the longest observed fold for
+                # that work, rechecking after each candidate lookup.
+                if ((primary_rows or secondary_rows) and backfill_deadline is not None
+                        and time.monotonic() + fold_seconds >= backfill_deadline):
+                    raise _rv.RecordVectorDeclined("insufficient time for another lifecycle check")
+
+        arm = _LexicalArmBudget(fold_ms)
         backfill_deadline = deadline
-        if deadline is not None and timeout_ms is not None and arm.share_ms is not None:
+        if deadline is not None and fold_ms is not None and arm.share_ms is not None:
             # arm.guard() requires a statement share and the graph reserve
             # before it will even start the mandatory lifecycle check.
-            fold_deadline = arm.started_at + (timeout_ms - 2 * arm.share_ms) / 1000
+            fold_deadline = arm.started_at + (fold_ms - 2 * arm.share_ms) / 1000
             backfill_deadline = min(deadline, fold_deadline)
 
         def _guard() -> None:
@@ -1832,52 +1909,20 @@ def text_search(
             except _rv.RecordVectorDeclined as decl:
                 raise RecordTextDeclined(str(decl)) from decl
 
-        def _collect_stream(*, only_secondary: bool = False, protect_primary: bool = False) -> list:
+        def _collect_stream(survivors: list, *, only_secondary: bool = False) -> None:
             if not needs_status_check and target_limit > _rv._FOLDED_TERMINAL_KEY_BUDGET:
                 raise RecordTextDeclined(
                     f"the `{entity_type}` candidate fold limit ({target_limit}) "
                     f"exceeds its {_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
 
-            survivors: list = []
             stream_exact: set[str] = set()
             seen_keys: list[str] = []
             seen_set: set[str] = set()
             round_idx = 0
 
-            while len(survivors) < target_limit:
-                remaining = target_limit - len(survivors)
-                if not needs_status_check:
-                    window = target_limit
-                else:
-                    mult = _rv._FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
-                    window = min(
-                        max(
-                            remaining,
-                            min(
-                                max(remaining * mult, _rv._FOLDED_CANDIDATE_MIN_WINDOW),
-                                _rv._FOLDED_CANDIDATE_MAX_WINDOW,
-                            ),
-                        ),
-                        _rv._FOLDED_TERMINAL_KEY_BUDGET,
-                    )
-                if len(seen_keys) > _rv._FOLDED_TERMINAL_KEY_BUDGET:
-                    raise RecordTextDeclined(
-                        f"the `{entity_type}` candidate post-filter exceeded its "
-                        f"{_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
-
-                _guard()
-                batch, has_node_key = _run_batch(
-                    batch_limit=window,
-                    excluded_keys=seen_keys or None,
-                    include_node_key=want_node_key,
-                    only_secondary=only_secondary,
-                    protect_primary=protect_primary,
-                    stream_exact=stream_exact, backfill_deadline=backfill_deadline,
-                )
-                if not batch:
-                    break
-
-                seen_before = len(seen_set)
+            def _accept(batch: list, has_node_key: bool) -> bool:
+                """Fold each new key once and report whether this stream is full."""
+                nonlocal fold_seconds
                 new_keys: list[str] = []
                 new_node_keys: list[str] = []
                 cleaned_batch: list[tuple[str, Any]] = []
@@ -1904,10 +1949,17 @@ def text_search(
                     cleaned_batch.append((skey, row_clean))
 
                 if new_keys:
+                    fold_start = time.monotonic()
+                    fold_conn, fold_cur = conn, cur
+                    if ((primary_rows or secondary_rows) and backfill_deadline is not None
+                            and arm.share_ms is not None):
+                        fold_share = min(arm.share_ms, RECORD_STATEMENT_TIMEOUT_MS)
+                        fold_conn = _OptionalRead(conn, backfill_deadline, fold_share)
+                        fold_cur = _OptionalRead(cur, backfill_deadline, fold_share)
                     if folded:
                         try:
                             terminal = _rv._folded_candidate_terminal_keys(
-                                conn, cur, scope, entity_type, new_keys,
+                                fold_conn, fold_cur, scope, entity_type, new_keys,
                                 excluded_statuses,
                                 arm=arm,
                                 folded_props=folded_props if needs_folded_props else None,
@@ -1921,8 +1973,9 @@ def text_search(
                     else:
                         _guard()
                         terminal = _rv._props_candidate_terminal_keys(
-                            cur, scope, entity_type, new_node_keys, excluded_statuses)
+                            fold_cur, scope, entity_type, new_node_keys, excluded_statuses)
 
+                    fold_seconds = max(fold_seconds, time.monotonic() - fold_start)
                     stream_exact.difference_update(terminal)
                     for skey, row_clean in cleaned_batch:
                         # The SDK checks resident precedence and discloses
@@ -1935,6 +1988,45 @@ def text_search(
                         if len(survivors) >= target_limit:
                             break
 
+                return len(survivors) >= target_limit
+
+            while len(survivors) < target_limit:
+                remaining = target_limit - len(survivors)
+                if not needs_status_check:
+                    window = target_limit
+                else:
+                    mult = _rv._FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
+                    window = min(
+                        max(
+                            remaining,
+                            min(
+                                max(remaining * mult, _rv._FOLDED_CANDIDATE_MIN_WINDOW),
+                                _rv._FOLDED_CANDIDATE_MAX_WINDOW,
+                            ),
+                        ),
+                        _rv._FOLDED_TERMINAL_KEY_BUDGET,
+                    )
+                if len(seen_keys) > _rv._FOLDED_TERMINAL_KEY_BUDGET:
+                    raise RecordTextDeclined(
+                        f"the `{entity_type}` candidate post-filter exceeded its "
+                        f"{_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
+
+                _guard()
+                seen_before = len(seen_set)
+                batch, has_node_key = _run_batch(
+                    batch_limit=window,
+                    excluded_keys=seen_keys.copy() or None,
+                    include_node_key=want_node_key,
+                    only_secondary=only_secondary,
+                    protect_hits=bool(primary_rows or secondary_rows),
+                    share_ms=arm.share_ms, accept=_accept,
+                    stream_exact=stream_exact, backfill_deadline=backfill_deadline,
+                )
+                if not batch or len(survivors) >= target_limit:
+                    break
+
+                _accept(batch, has_node_key)
+
                 if not needs_status_check:
                     break
                 if len(survivors) >= target_limit:
@@ -1945,27 +2037,30 @@ def text_search(
                     break
                 round_idx += 1
 
-            return survivors[:target_limit]
-
-        primary_rows = _collect_stream(only_secondary=False)
-        if not want_nominate:
-            return primary_rows
+        # Only append survivors after their lifecycle checks. A later
+        # failure ends both streams without discarding any verified page.
+        phase = "primary refill"
         try:
-            secondary_rows = _collect_stream(only_secondary=True, protect_primary=bool(primary_rows))
-        except Exception as secondary_err:
-            if not primary_rows:
+            _collect_stream(primary_rows)
+            if want_nominate:
+                phase = "secondary nomination"
+                _collect_stream(secondary_rows, only_secondary=True)
+        except Exception as exc:
+            if not primary_rows and not secondary_rows:
                 raise
-            if isinstance(secondary_err, (RecordTextError, RecordTextDeclined)):
-                failed_backfill = secondary_err
-            elif getattr(secondary_err, "pgcode", None) == "57014":
-                # Lifecycle reads use the cursor directly, outside _search_rows.
-                failed_backfill = RecordTextError("secondary nomination cancelled (sqlstate=57014)")
+            if isinstance(exc, (RecordTextError, RecordTextDeclined)):
+                failed_backfill = exc
+            elif isinstance(exc, OSError) or hasattr(exc, "pgcode"):
+                # Savepoints and lifecycle lookups use the cursor directly.
+                # A disconnected driver can have a null SQLSTATE.
+                failed_backfill = _statement_error(exc)
             else:
                 raise
             _RPC_LOG.warning(
-                "record lexical secondary nomination failed for %s (%s), keeping primary hits: %s",
-                entity_type, type(secondary_err.__cause__ or secondary_err).__name__, failed_backfill)
+                "record lexical %s failed for %s (%s), keeping verified hits: %s",
+                phase, entity_type, type(exc.__cause__ or exc).__name__, failed_backfill)
             _rollback_optional_read()
+        if not want_nominate:
             return primary_rows
         merged: list = []
         merged_keys: set[str] = set()
@@ -1996,7 +2091,9 @@ def text_search(
                 # expansion cannot establish that the visible page is empty.
                 raise failed_backfill
         else:
-            rows, _ = _run_batch(batch_limit=limit, excluded_keys=None)
+            rows, _ = _run_batch(
+                batch_limit=limit, excluded_keys=None,
+                include_node_key=hit_props is None and entity_type in ("source", "document"))
     finally:
         # a failed close is not a read failure
         with contextlib.suppress(Exception):

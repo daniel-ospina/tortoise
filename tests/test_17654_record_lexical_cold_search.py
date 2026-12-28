@@ -577,8 +577,7 @@ def test_named_nomination_cancellation(monkeypatch, rpc_cursor, caplog, entity, 
     assert calls[:3] == [(False, False), (False, True), (True, False)]
     if failure != "no_primary":
         assert all("SET LOCAL statement_timeout" in sql for sql in secondary_sql)
-    if failure != "secondary_exact":
-        assert calls[3:] == [(True, True)]
+    assert calls[3:] == ([] if failure in ("secondary_exact", "secondary_fold") else [(True, True)])
     if failure in ("secondary_exact", "secondary_empty", "secondary_fold"):
         conn.rollback.assert_called_once_with()
         assert "secondary nomination" in caplog.text
@@ -587,6 +586,398 @@ def test_named_nomination_cancellation(monkeypatch, rpc_cursor, caplog, entity, 
     assert any(r.levelname == "WARNING" and "sqlstate=57014" in r.message for r in caplog.records)
     assert [e["reason"] for e in trace] == ["record_text_expansion_incomplete"]
     assert trace[0]["degraded"] and trace[0]["count"] == len(expected)
+
+
+@pytest.mark.parametrize("entity", ["object", "subject"])
+@pytest.mark.parametrize("failure", [
+    "prefetch", "events", "budget", "lock", "lock_no_primary", "ceiling", "slow_fold",
+])
+def test_secondary_lifecycle_obeys_record_deadline(monkeypatch, caplog, entity, failure):
+    from tortoise import record_vector
+
+    if failure == "ceiling":
+        monkeypatch.setattr(record_serve, "RECORD_STATEMENT_TIMEOUT_MS", 40)
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(record_lexical, "time", clock)
+    monkeypatch.setattr(record_vector, "time", clock)
+    monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_TSVECTOR)
+    cursor = Mock()
+    conn = SimpleNamespace(autocommit=False, cursor=lambda: cursor, close=Mock(), rollback=Mock())
+    cursor.connection = conn
+    cursor.fetchone.return_value = ("org", False)
+    cursor.description = (("id",), ("name",), ("node_key",))
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **kw: conn)
+    bounds = {}
+    secondary = False
+
+    def execute(sql, params=()):
+        nonlocal elapsed, secondary
+        cursor.fetchall.return_value = []
+        if "record_lexical_search_" in sql:
+            secondary = bool(params[7])
+            if secondary:
+                # Simulate RPC and transport latency before the next statement.
+                elapsed += {"budget": 0.65, "slow_fold": 0.20}.get(failure, 0.55)
+                cursor.fetchall.return_value = [("other", 0.9, None)]
+            elif failure != "lock_no_primary":
+                cursor.fetchall.return_value = [("primary", 0.8, None)]
+            return
+        if f"FROM public.{entity} AS t" in sql:
+            stage = "prefetch"
+            cursor.fetchall.return_value = [(key, "Harbor charter", key) for key in params[2]]
+        elif "record_lifecycle_events_for_batch" in sql:
+            stage = "events"
+        else:
+            return
+        if not secondary and failure == "slow_fold" and stage == "events":
+            elapsed += 0.28  # A second fold this slow would outlast the remaining budget.
+        if secondary:
+            match = re.search(r"SET LOCAL statement_timeout = (\d+)", sql)
+            bounds[stage] = int(match[1]) if match else 1500
+            if failure.startswith("lock"):
+                locked = RuntimeError("private driver message")
+                locked.pgcode = "55P03"
+                raise locked
+            if failure == stage or (failure == "ceiling" and stage == "events"):
+                elapsed += bounds[stage] / 1000
+                cancel_statement()
+            elapsed += 0.025
+
+    cursor.execute.side_effect = execute
+    trace, props = [], {}
+
+    def search():
+        return record_lexical.text_search(
+            SimpleNamespace(org_id="org", graph_id="graph"), entity, "harbor charter", 1,
+            excluded_statuses=(), kinds=("wanted",), hit_props=props, nominate_resident_tiers=True,
+            timeout_ms=1500, status_trace=trace)
+
+    token = record_lexical.record_read_deadline.set(1.2)
+    try:
+        if failure == "lock_no_primary":
+            with pytest.raises(RuntimeError, match="private driver message"):
+                search()
+            assert not props and not trace
+            return
+        hits = search()
+    finally:
+        record_lexical.record_read_deadline.reset(token)
+    assert hits == [("primary", 0.8)] and set(props) == {"primary"}
+    assert elapsed < 1.2
+    assert [e["reason"] for e in trace] == ["record_text_expansion_incomplete"]
+    assert trace[0]["degraded"] and trace[0]["count"] == 1
+    conn.rollback.assert_called_once_with()
+    assert secondary
+    if failure in ("budget", "slow_fold"):
+        assert not bounds
+    else:
+        assert 0 < bounds["prefetch"] <= 70
+        if failure == "events":
+            assert 0 < bounds["events"] <= bounds["prefetch"] - 24
+        if failure == "ceiling":
+            assert bounds == {"prefetch": 40, "events": 40}
+        code = "55P03" if failure == "lock" else "57014"
+        assert any(r.levelname == "WARNING" and f"sqlstate={code}" in r.message for r in caplog.records)
+        assert "private driver message" not in caplog.text
+
+
+@pytest.mark.parametrize("refill", [False, True], ids=["secondary", "primary_refill"])
+@pytest.mark.parametrize("broken_at", ["SAVEPOINT", "ROLLBACK TO SAVEPOINT", "fold"])
+def test_optional_read_disconnect_keeps_only_verified_hits(
+    monkeypatch, rpc_cursor, caplog, broken_at, refill,
+):
+    from tortoise import record_vector, record_writer
+
+    conn, cursor = rpc_cursor
+    conn.rollback.side_effect = OSError("connection closed")
+    discard = Mock(wraps=record_writer.discard_connection)
+    monkeypatch.setattr(record_writer, "discard_connection", discard)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 2)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+    class DriverDisconnected(Exception):
+        pgcode = None  # psycopg2 exposes the attribute even without a server reply
+
+    verified = []
+    streams = []
+
+    def fold(conn, cur, scope, label, keys, excluded, *, folded_props, arm):
+        if "unverified" in keys:
+            raise DriverDisconnected("connection closed")
+        verified.extend(keys)
+        folded_props.update({key: {"id": key} for key in keys})
+        return {"archived", "b"} if refill else {"archived"}
+
+    def execute(sql, params=()):
+        if sql.startswith(broken_at):
+            raise OSError("connection closed")
+        if "SAVEPOINT" in sql:
+            return
+        streams.append((params[4], params[7]))
+        if not params[4] and not params[7]:
+            cursor.fetchall.return_value = [("a", 0.8, None), ("b", 0.7, None)]
+        elif params[2] is None:
+            cursor.fetchall.return_value = [("archived", 0.9, None)]
+        elif broken_at == "fold":
+            cursor.fetchall.return_value = [("unverified", 0.9, None)]
+        else:
+            cancel_statement()
+
+    cursor.execute.side_effect = execute
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", fold)
+    props, trace = {}, []
+    search = record_lexical.searcher(
+        kinds=("wanted",), hit_props=props, nominate_resident_tiers=True, status_trace=trace)
+    expected = [("a", 0.8)] if refill else [("a", 0.8), ("b", 0.7)]
+    assert search("object", "harbor charter", 2) == expected
+    assert verified == ["a", "b", "archived"] and set(props) == {key for key, _ in expected}
+    optional = (["a", "b"], None) if refill else (None, ["wanted"])
+    assert streams == [(None, None)] + [optional] * (1 if broken_at == "SAVEPOINT" else 2)
+    assert [e["reason"] for e in trace] == ["record_text_expansion_incomplete"]
+    assert trace[0]["degraded"] and trace[0]["count"] == len(expected)
+    assert "keeping verified hits" in caplog.text
+    if broken_at.startswith("ROLLBACK"):
+        assert "sqlstate=57014" in caplog.text
+    discard.assert_called_once_with(conn)
+
+
+def test_optional_reads_leave_time_for_lifecycle_checks(monkeypatch, rpc_cursor):
+    from tortoise import record_vector
+
+    _, cursor = rpc_cursor
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(record_lexical, "time", clock)
+    monkeypatch.setattr(record_vector, "time", clock)
+    bounds = []
+
+    def execute(sql, params=()):
+        nonlocal elapsed
+        elapsed += 0.055  # include savepoint setup and recovery round trips
+        if "SAVEPOINT" in sql:
+            return
+        if params[2] is None and params[7] is None:
+            cursor.fetchall.return_value = [("exact", 0.8, None)]
+            return
+        bound = re.search(r"SET LOCAL statement_timeout = (\d+)", sql)
+        bounds.append(int(bound[1]) if bound else 1500)
+        elapsed += bounds[-1] / 1000
+        cancel_statement()
+
+    def fold(conn, cur, scope, label, keys, excluded, *, folded_props, arm):
+        arm.guard()
+        folded_props.update({key: {"id": key} for key in keys})
+        return set()
+
+    cursor.execute.side_effect = execute
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", fold)
+    trace = []
+    search = record_lexical.searcher(
+        kinds=("wanted",), hit_props={}, nominate_resident_tiers=True,
+        timeout_ms=1500, status_trace=trace)
+    token = record_lexical.record_read_deadline.set(1.2)
+    try:
+        assert search("object", "harbor charter", 2, ()) == [("exact", 0.8)]
+    finally:
+        record_lexical.record_read_deadline.reset(token)
+    assert len(bounds) == 2 and all(0 < b <= 240 for b in bounds)
+    assert elapsed < 1.2
+    assert [e["reason"] for e in trace] == ["record_text_expansion_incomplete"]
+
+
+@pytest.mark.parametrize("round_trip, outcome", [
+    (0.055, "cancel"), (0.065, "duplicate"),
+    (0.060, "lifecycle"), (0.064, "lifecycle"), (0.010, "extra"),
+    (0.043, "slow_pk"), (0.010, "lifecycle_cancel"),
+])
+def test_exact_hit_passes_real_lifecycle_checks_before_backfill(monkeypatch, round_trip, outcome, caplog):
+    from tortoise import record_vector
+
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(record_lexical, "time", clock)
+    monkeypatch.setattr(record_vector, "time", clock)
+    monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_TSVECTOR)
+    cursor = Mock()
+
+    def rollback():
+        nonlocal elapsed
+        elapsed += round_trip
+
+    conn = SimpleNamespace(autocommit=False, cursor=lambda: cursor, close=lambda: None, rollback=rollback)
+    cursor.connection = conn
+    cursor.fetchone.return_value = ("org", False)
+    cursor.description = (("id",), ("name",), ("node_key",))
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **kw: conn)
+    operations = []
+    bound_ms = 1500
+
+    def execute(sql, params=()):
+        nonlocal elapsed, bound_ms
+        elapsed += round_trip
+        cursor.fetchall.return_value = []
+        if "record_lexical_search_object" in sql:
+            operations.append("exact" if params[2] is None else "expanded")
+            if params[2]:
+                bound = re.search(r"SET LOCAL statement_timeout = (\d+)", sql)
+                bound_ms = int(bound[1]) if bound else 1500
+            if params[2] and outcome == "cancel":
+                elapsed += bound_ms / 1000
+                cancel_statement()
+            cursor.fetchall.return_value = [("a", 0.8, None)]
+            if params[2] and outcome not in ("cancel", "duplicate"):
+                cursor.fetchall.return_value.append(("b", 0.6, None))
+        elif "FROM public.object AS t" in sql:
+            if outcome == "slow_pk" and "b" in params[2]:
+                operations.append("slow lookup")
+                elapsed += 0.160
+            cursor.fetchall.return_value = [(key, "Harbor charter", key) for key in params[2]]
+        elif "record_lifecycle_events_for_batch" in sql:
+            operations.append("lifecycle")
+            if outcome in ("lifecycle", "slow_pk", "lifecycle_cancel") and "expanded" in operations:
+                elapsed += bound_ms / 1000
+                cancel_statement()
+
+    cursor.execute.side_effect = execute
+    trace, props = [], {}
+    token = record_lexical.record_read_deadline.set(1.2)
+    try:
+        hits = record_lexical.text_search(
+            SimpleNamespace(org_id="org", graph_id="graph"), "object", "harbor charter",
+            2, timeout_ms=1500, hit_props=props, status_trace=trace)
+    finally:
+        record_lexical.record_read_deadline.reset(token)
+    assert elapsed < 1.2
+    expected = [("a", 0.8), ("b", 0.6)] if outcome == "extra" else [("a", 0.8)]
+    assert hits == expected and set(props) == {key for key, _ in expected}
+    assert props["a"]["name"] == "Harbor charter"
+    expected_ops = ["exact", "lifecycle", "expanded"]
+    if outcome == "slow_pk":
+        expected_ops.append("slow lookup")
+    elif outcome in ("extra", "lifecycle_cancel"):
+        expected_ops.append("lifecycle")
+    assert operations == expected_ops
+    if outcome == "lifecycle_cancel":
+        assert "sqlstate=57014" in caplog.text
+        assert [call.args[0] for call in cursor.execute.call_args_list
+                if call.args[0].startswith("ROLLBACK TO SAVEPOINT")] == [
+            "ROLLBACK TO SAVEPOINT tortoise_lifecycle_events_rpc",
+            "ROLLBACK TO SAVEPOINT lexical_backfill; RELEASE SAVEPOINT lexical_backfill",
+        ]
+    incomplete = outcome not in ("duplicate", "extra")
+    assert [e["reason"] for e in trace] == (["record_text_expansion_incomplete"] if incomplete else [])
+
+
+@pytest.mark.parametrize("backend", ["rpc", "pg_search"])
+def test_missing_backend_on_refill_keeps_first_snapshot(monkeypatch, rpc_cursor, backend):
+    from tortoise import record_vector
+
+    conn, cursor = rpc_cursor
+    opened = Mock(return_value=conn)
+    monkeypatch.setattr(record_serve, "open_record", opened)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 2)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+    if backend == "pg_search":
+        monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_PG_SEARCH)
+
+    def fold(conn, cur, scope, label, keys, excluded, *, folded_props, arm):
+        folded_props.update({key: {"id": key} for key in keys})
+        return {"archived"}
+
+    def execute(sql, params):
+        assert ("record_lexical_search_object" if backend == "rpc" else "paradedb") in sql
+        if cursor.execute.call_count == 1:
+            cursor.fetchall.return_value = [("a", 0.8, None), ("archived", 0.5, None)]
+            return
+        missing = RuntimeError("record_lexical_search_object missing" if backend == "rpc"
+                               else "pg_search index missing")
+        missing.pgcode = "42883" if backend == "rpc" else "42704"
+        raise missing
+
+    cursor.execute.side_effect = execute
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", fold)
+    trace, props = [], {}
+    search = record_lexical.searcher(hit_props=props, status_trace=trace, timeout_ms=1500)
+    assert search("object", "harbor charter", 2) == [("a", 0.8)]
+    assert props == {"a": {"id": "a"}}
+    assert [e["reason"] for e in trace] == ["record_text_expansion_incomplete"]
+    opened.assert_called_once()
+    conn.rollback.assert_called_once_with()
+    assert cursor.execute.call_count == 2
+
+
+def test_event_including_terminal_preserves_exact_on_disconnect(monkeypatch, rpc_cursor):
+    from tortoise import record_writer
+
+    conn, cursor = rpc_cursor
+    conn.rollback.side_effect = OSError("lost connection")
+    discard = Mock(wraps=record_writer.discard_connection)
+    monkeypatch.setattr(record_writer, "discard_connection", discard)
+
+    def execute(sql, params=()):
+        if "SAVEPOINT" in sql or params[2]:
+            raise OSError("lost connection")
+        cursor.fetchall.return_value = [("e", 0.8, "Harbor", None, None, None, "archived", None, "id")]
+
+    cursor.execute.side_effect = execute
+    trace, props = [], {}
+    search = record_lexical.searcher(hit_props=props, status_trace=trace)
+    assert search("event", "harbor charter", 2, ()) == [("e", 0.8)]
+    assert props["e"]["status"] == "archived"
+    assert [call.args[1][2] is None for call in cursor.execute.call_args_list] == [True, False]
+    assert [e["reason"] for e in trace] == ["record_text_expansion_incomplete"]
+    discard.assert_called_once_with(conn)
+
+
+@pytest.mark.parametrize("expanded", [False, True])
+def test_event_refills_full_window_with_shared_legacy_id(monkeypatch, rpc_cursor, expanded):
+    from tortoise import record_vector
+
+    _, cursor = rpc_cursor
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 3)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+    pages = []
+
+    def execute(sql, params=()):
+        if "SAVEPOINT" in sql:
+            return
+        if "record_lexical_search_event" in sql:
+            pages.append(params[4])
+            if params[4]:
+                cursor.fetchall.return_value = [("more", 0.5, "id4")]
+            else:
+                batch = [("same", 0.9, "id1"), ("same", 0.8, "id2"), ("live", 0.7, "id3")]
+                cursor.fetchall.return_value = batch[:1] if expanded and params[2] is None else batch
+        else:
+            assert "FROM public.event AS t" in sql
+            cursor.fetchall.return_value = [("same", "id1")] if "id1" in params[2] else []
+
+    cursor.execute.side_effect = execute
+    search = record_lexical.searcher()
+    assert search("event", "harbor charter", 2) == [("live", 0.7), ("more", 0.5)]
+    assert pages[-1] == ["same", "live"]
+
+
+@pytest.mark.parametrize("nominate", [False, True])
+def test_distinct_sources_with_shared_url_fill_sql_window(rpc_cursor, nominate):
+    _, cursor = rpc_cursor
+    rows = [("url", 0.9, "id1", "Harbor charter", "T1", None, None, None),
+            ("url", 0.8, "id2", "Harbor charter", "T1", None, None, None)]
+    cursor.fetchall.return_value = rows
+    props = {}
+    search = record_lexical.searcher(kinds=("T1",), hit_props=props, nominate_resident_tiers=nominate)
+    assert search("source", "harbor charter", 2) == [("url", 0.9), ("url", 0.8)]
+    assert props["url"]["id"] == "id1"
+    assert cursor.execute.call_count == (2 if nominate else 1)
+
+
+@pytest.mark.parametrize("label", ["source", "document"])
+def test_shared_url_window_without_hydration(rpc_cursor, label):
+    _, cursor = rpc_cursor
+    cursor.fetchall.return_value = [("url", 0.9, "id1"), ("url", 0.8, "id2")]
+    assert record_lexical.searcher()(label, "harbor charter", 2) == [("url", 0.9), ("url", 0.8)]
+    cursor.execute.assert_called_once()
+    assert "r.node_key AS _node_key" in cursor.execute.call_args.args[0]
 
 
 def test_failed_secondary_without_any_matches_raises(rpc_cursor, caplog):
@@ -601,7 +992,7 @@ def test_failed_secondary_without_any_matches_raises(rpc_cursor, caplog):
     search = record_lexical.searcher(kinds=("wanted",), hit_props={}, nominate_resident_tiers=True)
     with pytest.raises(record_lexical.RecordTextError, match="sqlstate=57014"):
         search("object", "harbor charter", 2, ())
-    assert "keeping primary hits" not in caplog.text
+    assert "keeping verified hits" not in caplog.text
 
 
 @pytest.mark.parametrize("outcome", ["complete", "cancelled", "skipped", "full_prior"])
@@ -657,7 +1048,7 @@ def test_source_nomination_exact_first_preserves_both_windows(rpc_cursor, caplog
         ["record_text_expansion_incomplete"] if outcome in ("cancelled", "skipped") else [])
 
 
-@pytest.mark.parametrize("outcome", ["complete", "cancelled", "no_exact", "full_prior"])
+@pytest.mark.parametrize("outcome", ["complete", "cancelled", "no_exact", "full_prior", "both_full"])
 def test_source_concept_can_occupy_both_windows_once(rpc_cursor, outcome):
     _, cursor = rpc_cursor
     both = ("both", 0.9, "both", "Harbor charter", "T2", "custom", None, None)
@@ -683,8 +1074,11 @@ def test_source_concept_can_occupy_both_windows_once(rpc_cursor, outcome):
     search = record_lexical.searcher(
         kinds=("T1", "core:conversation"), kind_concept_ids=("custom",),
         hit_props={}, nominate_resident_tiers=True, status_trace=trace)
-    hits = search("source", "harbor charter", 2)
-    if outcome == "cancelled":
+    hits = search("source", "harbor charter", 1 if outcome == "both_full" else 2)
+    if outcome == "both_full":
+        cursor.execute.assert_called_once()
+        assert cursor.execute.call_args.args[1][2] is None
+    if outcome in ("cancelled", "both_full"):
         assert hits == [("both", 0.9)]
     elif outcome == "full_prior":
         assert hits == [("both", 0.9), ("prior", 0.7), ("wanted", 0.8)]
@@ -731,8 +1125,66 @@ def point_row(pid, content):
     return (pid, 0.75, *(props.get(key) for key in record_lexical._POINT_FIELDS))
 
 
-@pytest.mark.parametrize("outcome", ["complete", "cancelled", "skipped", "cancelled_with_bm25"])
-def test_expansion_completeness_reaches_sdk(monkeypatch, cold_sdk, rpc_cursor, outcome):
+def test_saturated_source_concept_needs_no_expansion(monkeypatch, cold_sdk, rpc_cursor):
+    _, cursor = rpc_cursor
+    both = ("both", 0.9, "source-id", "Harbor charter", "T2", "custom", None, None)
+    calls = []
+
+    def execute(sql, params):
+        calls.append(params)
+        if params[2] is not None:
+            cancel_statement()
+        cursor.fetchall.return_value = [both, both]
+
+    # Saturate each SQL window at one, independently of the SDK's wider
+    # retrieval pool. Saturating the pool itself always marks a read partial.
+    text_search = record_lexical.text_search
+
+    def one_per_window(scope, entity_type, query, limit, **kwargs):
+        return text_search(scope, entity_type, query, 1, **kwargs)
+
+    monkeypatch.setattr(record_lexical, "text_search", one_per_window)
+    monkeypatch.setattr(cold_sdk, "_resolve_filter_kind_concept_ids", lambda *a, **kw: ["custom"])
+    cursor.execute.side_effect = execute
+    cold_sdk._get_proj()
+    cold_sdk._mark_cache_skipped_write()
+    trace, trunc = [], {}
+    hits = cold_sdk._tortoise_fts_query(
+        "harbor charter", entity_type="source", kind="T1", limit=1,
+        leg_trace=trace, _truncation_out=trunc)
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("both", "Harbor charter")]
+    assert len(calls) == 1
+    args = calls[0]
+    assert args[2:4] == args[13:15] == (None, 1)
+    assert "custom" in args[6] and "T2" in args[16]
+    assert not any(e["reason"] == "record_text_expansion_incomplete" for e in trace)
+    assert trunc["truncated"] is False
+
+
+@pytest.mark.parametrize("rescored", [
+    [("resident", 1.0)], [("wanted", 1.0)], [("resident", 1.0), ("wanted", 0.85)],
+])
+def test_bm25_keeps_source_windows_until_prior_tier_check(monkeypatch, cold_sdk, rpc_cursor, rescored):
+    _, cursor = rpc_cursor
+    cursor.fetchall.return_value = [
+        ("prior", 0.9, "prior-id", "Harbor tourism", "T0", None, None, None),
+        ("wanted", 0.8, "wanted-id", "Harbor charter", "T1", None, None, None),
+    ]
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+    bm25 = Mock(return_value=rescored)
+    monkeypatch.setattr(search_engine, "run_bm25_query", bm25)
+    cold_sdk._get_proj().g._query(
+        "CREATE (:Source {url:'resident', id:'other', sourceKind:'T0', title:'Harbor tourism'})")
+    cold_sdk._mark_cache_skipped_write()
+    hits = cold_sdk._tortoise_fts_query(
+        "harbor charter", entity_type="source", kind="T1", limit=1, pool_size=len(rescored))
+    bm25.assert_called_once()
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("wanted", "Harbor charter")]
+
+
+@pytest.mark.parametrize("bm25", [False, True], ids=["shipped", "bm25"])
+@pytest.mark.parametrize("outcome", ["complete", "cancelled", "skipped"])
+def test_expansion_completeness_reaches_sdk(monkeypatch, cold_sdk, rpc_cursor, outcome, bm25):
     from tortoise.truncation import lost_leg_owners
 
     _, cursor = rpc_cursor
@@ -754,27 +1206,23 @@ def test_expansion_completeness_reaches_sdk(monkeypatch, cold_sdk, rpc_cursor, o
             cancel_statement()
 
     cursor.execute.side_effect = execute
-    if outcome == "cancelled_with_bm25":
-        # An answering graph arm covers its own slot, not missing cold rows.
-        def rescore(*args, leg_trace, **kwargs):
-            leg_trace.append(search_engine._trace_entry(
-                "fts", ran=True, degraded=False, reason="ok", count=1))
-            return [("exact", 0.75)]
-
-        monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
-        monkeypatch.setattr(search_engine, "run_bm25_query", rescore)
-
-    cold_sdk._get_proj()
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1" if bm25 else "0")
+    resident = cold_sdk._create_point("statement", "Harbor tourism", dedup=False)["id"]
     cold_sdk._mark_cache_skipped_write()
     trace, trunc = [], {}
     hits = cold_sdk._tortoise_fts_query(
         "harbor charter", limit=5, leg_trace=trace, _truncation_out=trunc)
     complete = outcome == "complete"
     assert calls == ([None] if outcome == "skipped" else [None, ["charter", "harbor"]])
-    assert [hit["id"] for hit in hits] == (["exact", "more"] if complete else ["exact"])
+    expected = [("exact", "Harbor charter")]
+    if complete:
+        expected.append(("more", "Harbor expansion"))
+    if bm25:
+        expected.append((resident, "Harbor tourism"))
+    assert [(hit["id"], hit["content"]) for hit in hits] == expected
     fts = [e for e in trace if e["leg"] == "fts"]
-    if outcome == "cancelled_with_bm25":
-        assert fts[-1]["reason"] == "ok"
+    if bm25:
+        assert fts[-1]["reason"] == "ok" and fts[-1]["mechanism"] == "bm25"
         assert not lost_leg_owners({"fts": True}, fts, skip_from=len(fts) - 1)
         fts.pop()
     assert [e["reason"] for e in fts] == (
@@ -970,3 +1418,27 @@ async def test_cold_point_visibility_and_relevance_at_search_doors(monkeypatch, 
     assert [(h["id"], h["content"]) for h in hits] == [("allowed", "Harbor charter public")]
     for forbidden in ("wrong-space", "hidden-id", "secret", "private"):
         assert forbidden not in repr(reply)
+
+
+@pytest.mark.parametrize("entity", ["source", "document", "event"])
+def test_shared_key_fills_window_but_scores_once(cold_sdk, rpc_cursor, entity):
+    _, cursor = rpc_cursor
+
+    def row(node, score, title):
+        props = {"id": node, "title": title, "sourceKind": "T1", "documentKind": "note",
+                 "name": title, "eventKind": "decision"}
+        fields = tuple(props.get(key) for key in record_lexical._HIT_FIELDS[entity])
+        return ("shared", score, *fields, *((node,) if entity == "event" else ()))
+
+    cursor.fetchall.return_value = [
+        row("first", 0.9, "Harbor charter"), row("second", 0.8, "Harbor charter copy"),
+    ]
+    cold_sdk._get_proj()
+    cold_sdk._mark_cache_skipped_write()
+    trunc = {}
+    hits = cold_sdk._tortoise_fts_query(
+        "harbor charter", entity_type=entity, limit=2, pool_size=2,
+        include_terminal=entity == "event", _truncation_out=trunc)
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("shared", "Harbor charter")]
+    assert hits[0]["scores"]["rrf"] == hits[0]["scores"]["fts"] == 0.9
+    assert trunc["truncated"] is True
