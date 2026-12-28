@@ -884,13 +884,13 @@ class Judgement:
     #:
     #: ⛔ AND IT IS ``None`` WHEN ANY READING IN THE WINDOW NAMES NO INSTANT — the
     #: whole window must be placeable for the oldest instant to mean anything.
-    #: `started_at` falls back to `createdAt` and both can be absent
-    #: (`create_event(..., startedAt=None)` stores neither), and such a reading is
-    #: still `available`, so `_dwell_satisfied` counts it as agreement: taking the
-    #: oldest DATED reading instead would silently UNDER-report how far back the
-    #: window reached, and a boundary inside the real window would stay invisible
-    #: (measured: review cycle 6). An unplaceable window is reported as exactly
-    #: that by the retirement half, never as a narrower one.
+    #: `started_at` can be absent (`create_event(..., startedAt=None)` leaves it
+    #: unset; readings are not back-filled from `createdAt`), and such a reading
+    #: is still `available`, so `_dwell_satisfied` counts it as agreement: taking
+    #: the oldest DATED reading instead would silently UNDER-report how far back
+    #: the window reached, and a boundary inside the real window would stay
+    #: invisible (measured: review cycle 6). An unplaceable window is reported as
+    #: exactly that by the retirement half, never as a narrower one.
     window_from: str | None = None
 
     def __post_init__(self) -> None:

@@ -5643,6 +5643,8 @@ class _EntityHandlers:
                     "_fold_point_restamp: no fold arm for %r — skipped", t)
                 return 0
         if decay:
+            if t == "PointSuperseded":
+                self._save_supersession_belief(rid)
             self._decay_point_belief(rid)
         return matched
 
