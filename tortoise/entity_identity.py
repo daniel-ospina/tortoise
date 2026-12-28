@@ -1558,35 +1558,25 @@ def _scope_filter_holder_ids(
                 raw_props, visible_ids=visible, entity=True)
         except Exception:
             continue
-        matched = False
-        for prop in name_props:
-            val = raw_props.get(prop)
-            if not isinstance(val, str):
-                continue
-            for spelling in spellings:
-                if case_insensitive:
-                    if val.casefold() == spelling.casefold():
-                        matched = True
-                        break
-                elif val == spelling:
-                    matched = True
-                    break
-            if matched:
-                break
-        if not matched and alias_spellings:
-            vis_aliases = filtered.get("aliases")
-            if isinstance(vis_aliases, str):
-                vis_aliases = [vis_aliases]
-            if isinstance(vis_aliases, (list, tuple)):
-                for alias in vis_aliases:
-                    if not isinstance(alias, str):
-                        continue
-                    for spelling in alias_spellings:
-                        if alias == spelling:
-                            matched = True
-                            break
-                    if matched:
-                        break
+        vis_aliases = filtered.get("aliases")
+        if isinstance(vis_aliases, str):
+            vis_aliases = [vis_aliases]
+        if not isinstance(vis_aliases, (list, tuple)):
+            vis_aliases = []
+        # #17487: name-side matching uses the same fold equivalence as the
+        # unscoped path (`_row_holds_name`), so a visible legacy row (stale
+        # canonical `c` for `C++`) is not dropped under a visibility scope.
+        # Aliases stay restricted to the caller-visible list above.
+        matched = _row_holds_name(
+            raw_props.get("name"),
+            (raw_props.get("canonical_name")
+             if "canonical_name" in name_props else None),
+            vis_aliases,
+            spellings=spellings,
+            alias_spellings=alias_spellings,
+            folded=normalize_entity_name(name) or None,
+            case_insensitive=case_insensitive,
+        )
         if matched:
             out.append(holder)
     return out

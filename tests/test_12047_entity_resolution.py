@@ -40,7 +40,10 @@ import pytest
 
 from tortoise.entity_identity import (
     AmbiguousEntityName,
+    live_holder_kinds,
+    live_name_holder_ids,
     resolve_entity_id,
+    resolve_entity_id_same_entity,
     resolve_or_mint,
 )
 from tortoise.entity_resolver import (
@@ -200,6 +203,34 @@ class TestNormalizeEntityName:
         by_name = {r[0]: (r[1], r[2]) for r in rows}
         assert by_name["C++"] == (adopted_id, "c++"), by_name
         assert by_name["C#"] == (None, "c"), by_name
+
+    def test_a_visible_legacy_row_stays_a_holder_under_a_visibility_scope(
+            self, sdk_factory):
+        """#17487 x #17495: the scope filter keeps the legacy-fold equivalence."""
+        from tortoise.ep_visibility import ep_visibility_scope
+
+        sdk = sdk_factory()
+        _create_raw(sdk, "Object", "legacy-cpp", "C++", "objectKind", "other",
+                    ts="2026-01-01T00:00:00Z", canonical_name="c")
+        g = sdk._get_proj().g
+        _space = dict(name_props=("name", "canonical_name"),
+                      also=("c++",), alias_of=("c++",),
+                      canonical_also=("c",))
+        assert live_name_holder_ids(g, "Object", "c++", **_space) == [
+            "legacy-cpp"]
+        assert [h["id"] for h in live_holder_kinds(g, "Object", "c++")] == [
+            "legacy-cpp"]
+        with ep_visibility_scope(frozenset({"legacy-cpp"})):
+            assert live_name_holder_ids(g, "Object", "c++", **_space) == [
+                "legacy-cpp"]
+            assert [h["id"] for h in live_holder_kinds(g, "Object", "c++")] == [
+                "legacy-cpp"]
+            assert resolve_or_mint(g, "Object", "c++")[0] == "legacy-cpp"
+            assert resolve_entity_id_same_entity(
+                g, "Object", "c++") == "legacy-cpp"
+        with ep_visibility_scope(frozenset({"someone-else"})):
+            assert live_name_holder_ids(g, "Object", "c++", **_space) == []
+            assert live_holder_kinds(g, "Object", "c++") == []
 
 
 # ── the stub (the test that fails on the pre-fix tree) ────────────────────
