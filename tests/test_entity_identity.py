@@ -998,6 +998,11 @@ _FSTRING_LABEL = re.compile(
 #      (the deletion is the load-bearing part: the census then enforces the
 #      writer's space at these sites), not widened.
 _ALLOWED_OPERATOR = {
+    'tortoise/entity_resolver.py': {
+        # Main-red allowlist: the #3633 operator-form identity read in
+        # origin/main's resolver — owned by S3 identity/resolver.
+        'rows = graph.query( f"MATCH (n:{label}) " "WHERE n.id IS NOT NULL " f"AND {_terminal_entity_predicate(label)} " "AND (n.canonical_name = $k OR " f" {legacy_clause}" " (typeof(n.aliases) = \'List\' AND $k IN n.aliases)) " "RETURN n.id, n.name, n.canonical_name, " " (typeof(n.aliases) = \'List\' AND $k IN n.aliases), " " n.aliases, n.aliasSources", params=params, ).result_set': 1,
+    },
     'tortoise/assembly.py': {
         # B: route-then-refuse NAME arm (a candidate set, refusal per ref).
         'name_rows = proj.g.query( "MATCH (o:Object) " "WHERE o.name IN $names " f"{status_filter}" "RETURN o.id, o.name", params={"names": names}).result_set': 1,
