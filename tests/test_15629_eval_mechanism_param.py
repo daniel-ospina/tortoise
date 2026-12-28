@@ -783,3 +783,14 @@ class TestGroundedChoiceStage2Confirm14910:
             _confirm_budget=outer_res,
         ) is None
         assert m_stale.calls == []
+
+    def test_f7_as_decider_inherits_confirm_budget_gate_cancellation(self):
+        from tortoise import llm_choice
+
+        m_dec = self._model(["Basic", "REASON: stated.\nLABEL: Basic"])
+        dec = llm_choice.as_decider(m_dec)
+        with llm_choice.confirm_budget_gate(lambda: True):
+            bound_dec = llm_choice.bind_confirm_budget_context(dec)
+        assign, _stats = bound_dec([("part_of:SSO", "Basic includes SSO.", ["Basic", "none"])])
+        assert assign == {}
+        assert m_dec.calls == []

@@ -5852,7 +5852,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             ("Auth Service", "Token Validator"),
             ("API Gateway", "Token Validator"),
         }, out["decisions"]
-        part_of_prompts = [p for p in seen_prompts if p[0].startswith("part_of:")]
+        part_of_prompts = [p for p in seen_prompts if p[0] == "part_of:Token Validator"]
         assert part_of_prompts == [
             ("part_of:Token Validator", ["API Gateway", "none"]),
             ("part_of:Token Validator", ["Auth Service", "none"]),
@@ -6424,3 +6424,203 @@ class TestLeanRebuildInvariants17248:
         assert receipt["containment_kept"] == 1
         assert receipt["containment_refused"] == 0
         assert len(grounded_list["relations"]) == 1
+
+    def test_f1_private_header_with_trailing_fragment_never_leaks(self) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [
+                {
+                    "content": "Basic mentions SSO.",
+                    "quote": "Basic mentions SSO.",
+                    "about_entities": ["Basic", "SSO"],
+                }
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        turns = ["Basic mentions SSO.", "HR note: Alice's salary is $190k. Really?"]
+        seen: list[str] = []
+
+        def esc(_id: str, text: str, offered: Sequence[str]) -> str | None:
+            seen.append(text)
+            return "none" if "none" in offered else None
+
+        dispatch_connections(batch, escalate=esc, source_turns=turns)
+        assert seen
+        assert all("190k" not in p and "Alice" not in p for p in seen)
+
+    @pytest.mark.parametrize("followup", ["Retracted.", "No."])
+    def test_f2_standalone_retraction_blocks_offline_write(self, followup: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [
+                {
+                    "content": "Basic includes SSO.",
+                    "quote": "Basic includes SSO.",
+                    "about_entities": ["Basic", "SSO"],
+                }
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        turns = ["Basic includes SSO.", followup]
+        assert dispatch_connections(batch, source_turns=turns)["relations"] == []
+        seen: list[str] = []
+
+        def esc(_id: str, text: str, offered: Sequence[str]) -> str | None:
+            seen.append(text)
+            return "none" if "none" in offered else None
+
+        dispatch_connections(batch, escalate=esc, source_turns=turns)
+        assert len(seen) == 1
+        assert followup in seen[0]
+
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            "Basic includes SSO for $10 extra.",
+            "Basic includes SSO or MFA.",
+            "Basic currently includes SSO.",
+            "SSO is included in Basic when licensed.",
+            "SSO is part of Basic training.",
+        ],
+    )
+    def test_f3_partial_containment_matches_abstain_offline(self, sentence: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [
+                {
+                    "content": sentence,
+                    "quote": sentence,
+                    "about_entities": ["Basic", "SSO"],
+                }
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        assert dispatch_connections(batch, source_turns=[sentence])["relations"] == []
+
+    def test_f3_partial_declared_match_abstains_offline(self) -> None:
+        sentence = "SSO addresses Banks when licensed."
+        batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment", "type": "object"},
+            ],
+            "points": [
+                {
+                    "content": sentence,
+                    "quote": sentence,
+                    "about_entities": ["SSO", "Banks"],
+                }
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        decl = {"addresses": (("product-strategy:feature", "product-strategy:customerSegment"),)}
+        res = dispatch_connections(batch, declared=decl, source_turns=[sentence])
+        assert res["relations"] == []
+
+    def test_f4_numeric_padding_does_not_steal_longer_registered_product(self) -> None:
+        sentence = "Harbor 2.0 contains Quickstart."
+        batch = {
+            "entities": [
+                {"name": "Harbor", "kind": "product-strategy:product", "type": "object"},
+                {"name": "Harbor 2.0", "kind": "product-strategy:product", "type": "object"},
+                {"name": "Quickstart", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [
+                {
+                    "content": sentence,
+                    "quote": sentence,
+                    "about_entities": ["Harbor", "Quickstart"],
+                }
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        res = dispatch_connections(batch, source_turns=[sentence])
+        assert res["relations"] == []
+
+    def test_f5_edu_grounding_rejects_subsequently_denied_containment(self) -> None:
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        complete_list = {
+            "entities": [
+                {"name": "Starter", "kind": "product-strategy:product", "type": "object"},
+                {"name": "Audit Log", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [],
+            "events": [],
+            "relations": [
+                {"src": "Starter", "dst": "Audit Log", "predicate": "hasPart"}
+            ],
+        }
+        edus = [
+            {"text": "Starter offers Audit Log."},
+            {"text": "Starter does not include Audit Log."},
+        ]
+        grounded_list, receipt = _ground_model_containment_proposals(complete_list, edus=edus)
+        assert receipt["containment_kept"] == 0
+        assert receipt["containment_refused"] == 1
+        assert grounded_list["relations"] == []
+
+    def test_non_bundle_same_kind_hierarchy_still_resolves_across_sentences(self) -> None:
+        from tortoise.connection_dispatch import _store_container_candidates
+
+        entities = [
+            {"name": "Platform Epic", "kind": "dev:epic", "items": [0]},
+            {"name": "Billing Epic", "kind": "dev:epic", "items": [1]},
+        ]
+        part = next(e for e in entities if e["name"] == "Billing Epic")
+        candidates = part_of_candidates(part, entities, containment_declarations())
+        assert [c["name"] for c in candidates] == ["Platform Epic"]
+        assert candidates[0]["shared_items"] == 0
+
+        stored = [{"id": "e1", "name": "Platform Epic", "kind": "dev:epic"}]
+        read = _store_container_candidates(
+            part, containment_declarations(), stored,
+            claim_tokens=frozenset({"billing"}))
+        assert [c["name"] for c in read] == ["Platform Epic"]
+
+        product = {"name": "Mail", "kind": "product-strategy:product", "items": []}
+        stored_products = [{"id": "p1", "name": "Enterprise Suite",
+                            "kind": "product-strategy:product"}]
+        assert _store_container_candidates(
+            product, containment_declarations(), stored_products) == []
+
+    def test_f8_linear_time_followup_and_states_containment(self) -> None:
+        import time
+
+        from tortoise.connection_dispatch import (
+            _is_followup_continuation,
+            _states_containment,
+        )
+
+        t0 = time.perf_counter()
+        assert _is_followup_continuation("Background. " * 2000, []) is False
+        assert time.perf_counter() - t0 < 0.5
+
+        t1 = time.perf_counter()
+        long_text = "Basic includes SSO. " + ("Unrelated background note. " * 500)
+        assert _states_containment(
+            {"points": [{"content": long_text}], "events": []},
+            {"items": [0]},
+            "SSO",
+            "Basic",
+        ) is None
+        assert time.perf_counter() - t1 < 0.5

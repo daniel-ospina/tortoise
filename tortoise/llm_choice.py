@@ -1845,7 +1845,7 @@ def as_decider(model: Any = None, *, model_id_override: str | None = None,
         stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
         for item_id, text, offered in items:
             answer = ask(text, offered, model=built, stats=stats, item_id=item_id,
-                         confirm_on_write=confirm_on_write, _confirm_budget=None)
+                         confirm_on_write=confirm_on_write)
             if answer is not None:
                 assignments[item_id] = answer
         stats["model"] = getattr(built, "model", None)
