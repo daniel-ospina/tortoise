@@ -347,35 +347,28 @@ def _source_id(proj: Any, url: str) -> str | None:
     return None
 
 
-def _same_occurrence(
-    existing: Mapping[str, Any],
-    record: Mapping[str, Any],
-) -> bool:
-    """Is the existing Event node the same occurrence as this record?
-
-    The connector's content contract (#8010/#8019) makes the canonical fields
-    converge across webhook/poll/indexer producers. A close occurrence is
-    identified by its ``endedAt``; a reopen (``endedAt=None``) by
-    ``observedAt`` when both carry one (a replay has the same issue
-    ``updated_at``; a second reopen has a later one). A pre-existing node
-    written by an older producer without ``observedAt`` matches on kind and
-    ``endedAt`` so a replay never mints a duplicate beside the indexer's node.
-    """
-    if str(existing.get("eventKind") or "") != str(record.get("eventKind") or ""):
+def _issue_object_state(proj: Any, record: Mapping[str, Any],
+                        base: str) -> bool | None:
+    """Return True=closed / False=open for the issue's live Object, or None."""
+    oid = str(record.get("targetObjectId") or base)
+    rows = proj.g.query(
+        "MATCH (o:Object {id:$id}) RETURN o.isClosed, o.pipelineSlot, "
+        "o.pipelineStageId, o.status", params={"id": oid},
+    ).result_set
+    if not rows:
+        return None
+    row = rows[0]
+    if (row[0] is True or str(row[1] or "") == "terminal"
+            or str(row[2] or "") == "done" or str(row[3] or "") == "closed"):
+        return True
+    if (row[0] is False or str(row[1] or "") == "active"
+            or str(row[2] or "") == "in_progress"
+            or str(row[3] or "") == "open"):
         return False
-    rec_ended = record.get("endedAt")
-    if rec_ended is not None:
-        return str(existing.get("endedAt") or "") == str(rec_ended)
-    ex_obs = existing.get("observedAt")
-    rec_obs = record.get("observedAt")
-    if ex_obs and rec_obs:
-        return str(ex_obs) == str(rec_obs)
-    return existing.get("endedAt") is None
+    return None
 
 
-def _latest_issue_transition(
-    proj: Any, base: str,
-) -> dict[str, Any] | None:
+def _issue_transition_rows(proj: Any, base: str) -> list[dict[str, Any]]:
     rows = proj.g.query(
         "MATCH (e:Event) WHERE e.eventId STARTS WITH $prefix "
         "AND e.eventId <> $created_id "
@@ -383,20 +376,60 @@ def _latest_issue_transition(
         "RETURN e.eventId, e.eventKind, e.endedAt, e.observedAt",
         params={"prefix": base + "-", "created_id": base + "-created"},
     ).result_set
+    return [
+        {"eventId": str(r[0]), "eventKind": str(r[1]),
+         "endedAt": r[2], "observedAt": r[3] if len(r) > 3 else None}
+        for r in rows
+    ]
+
+
+def _transition_suffix_num(event_id: str) -> int:
+    tail = event_id.rsplit("-", 1)
+    if len(tail) == 2 and tail[1].isdigit():
+        return int(tail[1])
+    return 1
+
+
+def _latest_transition_of_kind(
+    proj: Any, base: str, event_kind: str,
+) -> dict[str, Any] | None:
+    rows = [r for r in _issue_transition_rows(proj, base)
+            if r["eventKind"] == event_kind]
     if not rows:
         return None
+    return max(rows, key=lambda r: _transition_suffix_num(r["eventId"]))
 
-    def _suffix_num(eid: str) -> int:
-        tail = eid.rsplit("-", 1)
-        if len(tail) == 2 and tail[1].isdigit():
-            return int(tail[1])
-        return 1
 
-    latest = max(
-        rows,
-        key=lambda r: (str(r[3] or r[2] or ""), _suffix_num(str(r[0]))),
-    )
-    return {"eventId": str(latest[0]), "eventKind": str(latest[1])}
+def _closed_occurrence(
+    proj: Any, base: str, ended_at: Any, created: Mapping[str, Any],
+) -> str | None:
+    if (str(created.get("eventKind") or "") == "github.issue.closed"
+            and str(created.get("endedAt") or "") == str(ended_at or "")):
+        return f"{base}-created"
+    for row in _issue_transition_rows(proj, base):
+        if (row["eventKind"] == "github.issue.closed"
+                and str(row["endedAt"] or "") == str(ended_at or "")):
+            return row["eventId"]
+    return None
+
+
+def _next_free_transition_id(proj: Any, base: str, suffix: str) -> str:
+    first = base + suffix
+    if _event_node(proj, first) is None:
+        return first
+    n = 2
+    while _event_node(proj, f"{first}-{n}") is not None:
+        n += 1
+    return f"{first}-{n}"
+
+
+def _set_event_id(rec: dict[str, Any], event_id: str,
+                  event_kind: str | None = None) -> dict[str, Any]:
+    rec["eventId"] = event_id
+    rec["id"] = event_id
+    if event_kind is not None:
+        rec["eventKind"] = event_kind
+    return rec
 
 
 def _resolve_event_record(
@@ -406,10 +439,11 @@ def _resolve_event_record(
 ) -> tuple[dict[str, Any], bool]:
     """Resolve the eventId for a lifecycle event and whether it exists.
 
-    Issue transitions are anchored to the graph's latest transition state, so
-    a replay after an edit dedups to the existing occurrence while a genuine
-    later transition gets the next monotonic ``-N`` suffix (the indexer's P1-3
-    timeline rule). A frozen creation record is never mutated.
+    Issue transitions dedup against the graph's live Object state and the
+    occurrence's stable fields (close ``endedAt``; open is idempotent when the
+    graph is already open), not producer timestamps. A genuine later transition
+    gets the next monotonic ``-N`` suffix; a frozen creation record is never
+    mutated.
     """
     rec = dict(record)
     eid = str(rec.get("eventId") or rec.get("id") or "")
@@ -424,42 +458,31 @@ def _resolve_event_record(
     if eid.endswith("-created") and event_kind in (
             "github.issue.open", "github.issue.closed"):
         base = eid[:-len("-created")]
-        existing_kind = str(existing.get("eventKind") or "")
-        desired = "closed" if event_kind == "github.issue.closed" else "open"
-        latest = _latest_issue_transition(proj, base)
-        if latest is None and existing_kind == event_kind:
-            if (desired == "open"
-                    or str(existing.get("endedAt") or "")
-                    == str(rec.get("endedAt") or "")):
-                # Frozen creation record replay (#1792 P1-2) — true no-op.
+        desired_closed = event_kind == "github.issue.closed"
+        if desired_closed:
+            match = _closed_occurrence(proj, base, rec.get("endedAt"), existing)
+            if match is not None:
+                if match == eid:
+                    return rec, True
+                _set_event_id(rec, match, "github.issue.closed")
                 return rec, True
-            # First observed closed, then re-closed at a distinct closed_at:
-            # convert into a transition instead of swallowing the occurrence.
-        elif latest is not None:
-            latest_state = ("closed"
-                            if latest["eventKind"] == "github.issue.closed"
-                            else "open")
-            if latest_state == desired:
-                # The graph already carries the current state (states evicted
-                # while the item stayed in that state): point at the latest
-                # occurrence so admission treats it as a no-op.
-                rec["eventId"] = latest["eventId"]
-                if rec.get("id") != latest["eventId"]:
-                    rec["id"] = latest["eventId"]
-                rec["eventKind"] = latest["eventKind"]
+        else:
+            graph_closed = _issue_object_state(proj, rec, base)
+            reopened = _latest_transition_of_kind(
+                proj, base, "github.issue.reopened")
+            if str(existing.get("eventKind") or "") == "github.issue.open":
+                if graph_closed is not True:
+                    return rec, True
+            elif reopened is not None and graph_closed is False:
+                _set_event_id(rec, reopened["eventId"],
+                              "github.issue.reopened")
                 return rec, True
-        new_kind = ("github.issue.closed" if desired == "closed"
+        new_kind = ("github.issue.closed" if desired_closed
                     else "github.issue.reopened")
-        suffix = "-closed" if desired == "closed" else "-reopened"
-        event_kind = new_kind
-        rec["eventKind"] = new_kind
-        eid = base + suffix
-        rec["eventId"] = eid
-        if rec.get("id") != eid:
-            rec["id"] = eid
-        existing = _event_node(proj, eid)
-        if existing is None:
-            return rec, False
+        suffix = "-closed" if desired_closed else "-reopened"
+        _set_event_id(rec, _next_free_transition_id(proj, base, suffix),
+                      new_kind)
+        return rec, False
 
     if event_kind not in _ISSUE_TRANSITION_KINDS:
         return rec, True
@@ -467,33 +490,30 @@ def _resolve_event_record(
     if match is None:
         return rec, True
     base = eid[:match.start()]
-    suffix = "-" + match.group(1)
-    desired = "closed" if event_kind == "github.issue.closed" else "open"
-    latest = _latest_issue_transition(proj, base)
-    if latest is not None:
-        latest_state = ("closed"
-                        if latest["eventKind"] == "github.issue.closed"
-                        else "open")
-        if latest_state == desired:
-            # Replay (possibly after an edit) of the latest occurrence.
-            rec["eventId"] = latest["eventId"]
-            if rec.get("id") != latest["eventId"]:
-                rec["id"] = latest["eventId"]
-            rec["eventKind"] = latest["eventKind"]
+    desired_closed = event_kind == "github.issue.closed"
+    if desired_closed:
+        found = _closed_occurrence(proj, base, rec.get("endedAt"), existing)
+        if found is not None:
+            _set_event_id(rec, found, "github.issue.closed")
             return rec, True
-    first_candidate = base + suffix
-    if _event_node(proj, first_candidate) is None:
-        rec["eventId"] = first_candidate
-        rec["id"] = first_candidate
+        _set_event_id(
+            rec,
+            _next_free_transition_id(proj, base, "-closed"),
+            "github.issue.closed",
+        )
         return rec, False
-    suffix_n = 2
-    while True:
-        candidate = f"{first_candidate}-{suffix_n}"
-        if _event_node(proj, candidate) is None:
-            rec["eventId"] = candidate
-            rec["id"] = candidate
-            return rec, False
-        suffix_n += 1
+    graph_closed = _issue_object_state(proj, rec, base)
+    reopened = _latest_transition_of_kind(
+        proj, base, "github.issue.reopened")
+    if reopened is not None and graph_closed is not True:
+        _set_event_id(rec, reopened["eventId"], "github.issue.reopened")
+        return rec, True
+    _set_event_id(
+        rec,
+        _next_free_transition_id(proj, base, "-reopened"),
+        "github.issue.reopened",
+    )
+    return rec, False
 
 
 def admit_connector_events(
@@ -553,13 +573,14 @@ def admit_connector_events(
         for raw_record in event.records:
             record, existed = _resolve_event_record(proj, raw_record, event)
             record = dict(record)
-            if admission_scope:
-                for key, value in admission_scope.items():
-                    if value is not None:
-                        record.setdefault(key, value)
-            if coordinate:
-                record.setdefault("externalCoordinate", coordinate)
             label, identity = _record_identity(record)
+            if label != "Subject":
+                if admission_scope:
+                    for key, value in admission_scope.items():
+                        if value is not None:
+                            record.setdefault(key, value)
+                if coordinate:
+                    record.setdefault("externalCoordinate", coordinate)
             if label == "Event":
                 event_was_created = event_was_created or not existed
                 event_was_existing = event_was_existing or existed
@@ -574,14 +595,18 @@ def admit_connector_events(
                 # Preserve the historical occurrence's content; only the
                 # erasure-scope props may be stamped onto a pre-existing node.
                 existing_props = _node_props(proj, "Event", identity) or {}
+                scope_keys = set(admission_scope or {})
+                scope_keys.add("externalCoordinate")
+                skip_keys = scope_keys | {"type", "id", "eventId"}
+                for key in list(record.keys()):
+                    if key in skip_keys:
+                        continue
+                    if key in existing_props:
+                        record[key] = existing_props[key]
+                    elif key != "eventKind":
+                        record.pop(key, None)
                 if existing_props.get("eventKind"):
                     record["eventKind"] = existing_props["eventKind"]
-                if "endedAt" in existing_props:
-                    record["endedAt"] = existing_props.get("endedAt")
-                if existing_props.get("observedAt") is not None:
-                    record["observedAt"] = existing_props["observedAt"]
-                else:
-                    record.pop("observedAt", None)
             existing_scope = (_node_props(proj, "Event", identity)
                               if existed and label == "Event" else None) or {}
             scope_missing = (
@@ -699,25 +724,6 @@ class EventFeedIngress:
         secret: str | None = None,
         connector: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        adapter = self._resolve_adapter(source_type)
-        if adapter is None:
-            return {
-                "status_code": 404,
-                "accepted": False,
-                "enqueued": False,
-                "duplicate": False,
-                "reason": "unknown_connector_source_type",
-            }
-        verify = getattr(adapter, "verify_webhook", None)
-        parse = getattr(adapter, "parse_webhook", None)
-        if not callable(verify) or not callable(parse):
-            return {
-                "status_code": 400,
-                "accepted": False,
-                "enqueued": False,
-                "duplicate": False,
-                "reason": "event_adapter_lacks_webhook_support",
-            }
         raw_body = body.encode("utf-8") if isinstance(body, str) else bytes(body)
         if not raw_body:
             return {
@@ -752,57 +758,79 @@ class EventFeedIngress:
         # lookup failure fails CLOSED (503) — GitHub retries; falling back to a
         # process-wide secret would verify a tenant's delivery with the wrong
         # key.
-        if connector is None:
-            cp = getattr(self.worker, "cp", None)
-            if cp is not None:
-                try:
-                    from tortoise import supabase_control as sc
-                    connector = sc.connector_by_id(
-                        cp, org_id, connector_id)
-                except Exception as exc:
-                    _logger.warning(
-                        "connector webhook lookup failed type=%s",
-                        type(exc).__name__)
-                    return {
-                        "status_code": 503,
-                        "accepted": False,
-                        "enqueued": False,
-                        "duplicate": False,
-                        "reason": "connector_lookup_failed",
-                    }
-                if connector is None:
-                    return {
-                        "status_code": 404,
-                        "accepted": False,
-                        "enqueued": False,
-                        "duplicate": False,
-                        "reason": "connector_not_found",
-                    }
-                # Per-connector webhook secret lives in the encrypted
-                # credential (never the public config column). Decrypt it when
-                # the caller did not supply an explicit secret.
-                if secret is None:
-                    try:
-                        row = sc.connector_by_id_with_secret(
-                            cp, org_id, connector_id)
-                        enc = (row or {}).get("credential_enc")
-                        if enc:
-                            from tortoise.crypto import decrypt_token_for
-                            decrypted = decrypt_token_for(
-                                str(enc), org_id=org_id,
-                                table="connectors", column="credential_enc",
-                            )
-                            parsed_cred = json.loads(decrypted)
-                            if isinstance(parsed_cred, Mapping):
-                                for ck in ("webhook_secret", "webhookSecret"):
-                                    cv = parsed_cred.get(ck)
-                                    if isinstance(cv, str) and cv:
-                                        secret = cv
-                                        break
-                    except Exception as exc:
-                        _logger.warning(
-                            "connector webhook secret decrypt failed type=%s",
-                            type(exc).__name__)
+        cp = getattr(self.worker, "cp", None)
+        if connector is None and cp is not None:
+            try:
+                from tortoise import supabase_control as sc
+                connector = sc.connector_by_id(cp, org_id, connector_id)
+            except Exception as exc:
+                _logger.warning(
+                    "connector webhook lookup failed type=%s",
+                    type(exc).__name__)
+                return {
+                    "status_code": 503,
+                    "accepted": False,
+                    "enqueued": False,
+                    "duplicate": False,
+                    "reason": "connector_lookup_failed",
+                }
+            if connector is None:
+                return {
+                    "status_code": 404,
+                    "accepted": False,
+                    "enqueued": False,
+                    "duplicate": False,
+                    "reason": "connector_not_found",
+                }
+        if cp is not None and connector is not None and secret is None:
+            # Per-connector webhook secret lives in the encrypted credential
+            # (never the public config column). Decrypt it when the caller did
+            # not supply an explicit secret (even when connector was passed).
+            try:
+                from tortoise import supabase_control as sc
+                row = sc.connector_by_id_with_secret(
+                    cp, org_id, connector_id) or connector
+                enc = row.get("credential_enc")
+                if enc:
+                    from tortoise.crypto import decrypt_token_for
+                    decrypted = decrypt_token_for(
+                        str(enc), org_id=org_id,
+                        table="connectors", column="credential_enc",
+                    )
+                    parsed_cred = json.loads(decrypted)
+                    if isinstance(parsed_cred, Mapping):
+                        for ck in ("webhook_secret", "webhookSecret"):
+                            cv = parsed_cred.get(ck)
+                            if isinstance(cv, str) and cv:
+                                secret = cv
+                                break
+            except Exception as exc:
+                _logger.warning(
+                    "connector webhook secret decrypt failed type=%s",
+                    type(exc).__name__)
+        effective_source_type = (
+            str(connector.get("source_type") or "")
+            if isinstance(connector, Mapping) else ""
+        ) or source_type
+        adapter = self._resolve_adapter(effective_source_type)
+        if adapter is None:
+            return {
+                "status_code": 404,
+                "accepted": False,
+                "enqueued": False,
+                "duplicate": False,
+                "reason": "unknown_connector_source_type",
+            }
+        verify = getattr(adapter, "verify_webhook", None)
+        parse = getattr(adapter, "parse_webhook", None)
+        if not callable(verify) or not callable(parse):
+            return {
+                "status_code": 400,
+                "accepted": False,
+                "enqueued": False,
+                "duplicate": False,
+                "reason": "event_adapter_lacks_webhook_support",
+            }
         try:
             verified = bool(verify(
                 headers=headers, body=raw_body, secret=secret,

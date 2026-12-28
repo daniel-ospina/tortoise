@@ -139,7 +139,10 @@ class _FakeGitHub(GitHubConnector):
     def __init__(self, *, repo: str = REPO, issues: list[dict] | None = None,
                  head_shas: dict[int, str] | None = None,
                  check_runs: dict[str, list[dict]] | None = None):
-        super().__init__(config={"repo": repo, "webhook_secret": "test-secret"})
+        super().__init__(config={
+            "repo": repo, "webhook_secret": "test-secret",
+            "clock": lambda: datetime(2026, 7, 20, 8, 0, 0, tzinfo=UTC),
+        })
         self.issues = list(issues or [])
         self.head_shas = dict(head_shas or {})
         self.check_runs = {k: list(v) for k, v in (check_runs or {}).items()}
@@ -357,7 +360,8 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     assert baseline is not None and baseline.status == "done"
     baseline_cursor = dict(_connector_row(cp)["sync_cursor"])
     assert baseline_cursor["check_run_baseline_initialized"] is True
-    assert "abc123" in baseline_cursor["check_run_baselined_shas"]
+    assert baseline_cursor["check_run_baseline_at"]
+    assert "abc123" not in baseline_cursor["check_run_pending_baseline_shas"]
     proj = sdk._get_proj()
     assert proj.g.query(
         "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9000-success'}) "
@@ -389,7 +393,7 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
         "abc123:9000:success": "success",
     }
     replay_cursor["check_run_baseline_initialized"] = True
-    replay_cursor["check_run_baselined_shas"] = ["abc123"]
+    replay_cursor["check_run_baseline_at"] = "2026-07-20T08:00:00+00:00"
     replay_cursor["check_run_pending_baseline_shas"] = []
     _connector_row(cp)["sync_cursor"] = replay_cursor
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
@@ -500,8 +504,8 @@ def test_event_feed_dedupes_against_existing_indexer_nodes(sdk) -> None:
     assert {
         "github-issue-acme/repo1-1",
         "github-issue-acme/repo1-1-created",
-        "github-user:alice",
     } <= swept_ids
+    assert "github-user:alice" not in swept_ids
     source_id = proj.g.query(
         "MATCH (s:Source) WHERE s.url = $url RETURN s.id",
         params={"url": f"https://github.com/{REPO}/issues/1"},
@@ -900,7 +904,6 @@ def test_erasure_gate_withholds_events_and_scope_props_reach_sweep(sdk) -> None:
     swept_ids = {nid for nid, _props in swept}
     expected_ids = {
         "github-issue-acme/repo1-1",
-        "github-user:alice",
         "github-issue-acme/repo1-1-created",
     }
     source_id = proj.g.query(
@@ -911,6 +914,9 @@ def test_erasure_gate_withholds_events_and_scope_props_reach_sweep(sdk) -> None:
     assert expected_ids <= swept_ids, (
         f"every event-feed-created node (incl. Source) must be sweepable; "
         f"missing {sorted(expected_ids - swept_ids)}")
+    assert proj.g.query(
+        "MATCH (s:Subject {id:'github-user:alice'}) "
+        "RETURN s.externalCoordinate").result_set[0][0] is None
     for _nid, props in swept:
         ok, why = _entity_in_erasure_scope(
             props, org_id=ORG, connector_id=CONN,
@@ -1589,11 +1595,20 @@ def test_historical_check_runs_beyond_first_scan_window_are_baselined(
     adapter = _FakeGitHub(
         issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
         head_shas=head_shas,
-        check_runs={"sha11": [{
-            "id": 9300, "name": "old-job", "status": "completed",
-            "conclusion": "success", "completed_at": "2026-07-20T07:00:00Z",
-            "html_url": "https://github.com/acme/repo1/runs/9300",
-        }]},
+        check_runs={"sha11": [
+            {
+                "id": 9300, "name": "old-job", "status": "completed",
+                "conclusion": "success",
+                "completed_at": "2026-07-20T07:00:00Z",
+                "html_url": "https://github.com/acme/repo1/runs/9300",
+            },
+            {
+                "id": 9400, "name": "new-job", "status": "completed",
+                "conclusion": "success",
+                "completed_at": "2026-07-20T09:00:00Z",
+                "html_url": "https://github.com/acme/repo1/runs/9400",
+            },
+        ]},
     )
     worker = _worker(cp, sdk, adapter)
     assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
@@ -1607,3 +1622,49 @@ def test_historical_check_runs_beyond_first_scan_window_are_baselined(
     assert proj.g.query(
         "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9300-success'}) "
         "RETURN count(e)").result_set[0][0] == 0
+    # A completion newer than the baseline instant on the same pending SHA is
+    # genuine and must emit (not be suppressed as baseline).
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9400-success'}) "
+        "RETURN count(e)").result_set[0][0] == 1
+    assert "sha11" not in _connector_row(cp)["sync_cursor"][
+        "check_run_pending_baseline_shas"]
+
+
+def test_indexer_reopened_event_dedups_without_reopened_2(sdk) -> None:
+    proj = sdk._get_proj()
+    repo = REPO
+    issue_open = _issue(1, state="open", updated_at="2026-07-19T12:00:00Z")
+    issue_closed = _issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")
+    issue_reopened = _issue(
+        1, state="open", updated_at="2026-07-21T08:00:00Z")
+    obj = github_map.issue_to_object(issue_open, repo, include_canonical=True)
+    created = github_map.issue_to_event(issue_open, repo)
+    closed = github_map.issue_to_event(
+        issue_closed, repo, previous_state="open")
+    reopened = github_map.issue_to_event(
+        issue_reopened, repo, previous_state="closed")
+    subjects, _ = github_map.issue_to_subjects(issue_open)
+    assert obj and created and closed and reopened
+    sdk._apply_and_journal(proj, obj)
+    for subject in subjects:
+        sdk._apply_and_journal(proj, subject)
+    sdk._apply_and_journal(proj, created)
+    sdk._apply_and_journal(proj, closed)
+    sdk._apply_and_journal(proj, reopened)
+    counts_before = _node_counts(proj)
+
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[issue_reopened])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_created == 0
+    assert proj.g.query(
+        "MATCH (e:Event) WHERE e.eventId STARTS WITH "
+        "'github-issue-acme/repo1-1-reopened' RETURN e.eventId"
+    ).result_set == [["github-issue-acme/repo1-1-reopened"]]
+    assert _node_counts(proj) == counts_before

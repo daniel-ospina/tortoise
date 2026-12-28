@@ -9572,6 +9572,7 @@ class _EntityHandlers:
             if inner.get(k) is not None
         }
         _scope_clause = "SET s += $scope " if _scope_extra else ""
+        _scope_params = {"scope": _scope_extra} if _scope_extra else {}
         _conn_res = self.g.query(
             "MERGE (s:Source {id: $id}) "
             "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, "
@@ -9596,7 +9597,7 @@ class _EntityHandlers:
                     "cu": canonical,
                     "sk": _conn_sk, "kcid": _conn_kcid, "dk": pinned_genre.raw,
                     "gcid": pinned_genre.concept, "now": _now_iso(),
-                    "scope": _scope_extra},
+                    **_scope_params},
         ).result_set
         _conn_eff_kcid = (_conn_res[0][0] if _conn_res else None) or _conn_kcid
         _conn_eff_gcid = _conn_res[0][1] if _conn_res else None

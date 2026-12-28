@@ -20,6 +20,7 @@ import logging
 import os
 import subprocess
 import threading
+from datetime import UTC, datetime
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from typing import Any, Callable  # noqa: UP035
 
@@ -91,6 +92,8 @@ class GitHubConnector:
             env_secret if env_secret is not None else cfg.get("webhook_secret", "")
         )
         self.api = api
+        self._event_clock = cfg.get("clock") or (
+            lambda: datetime.now(UTC))
         self._server: HTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._routing = self._load_routing()
@@ -627,10 +630,13 @@ class GitHubConnector:
         """Constant-time HMAC verification for the event-feed ingress."""
         sec = secret
         if connector is not None:
-            # Event-feed ingress path: a resolved connector is verified only
-            # with its own supplied secret (decrypted from credential_enc by
-            # the ingress). Never fall back to a process-wide secret for a
-            # tenant connector.
+            # Event-feed ingress path: prefer the per-connector secret handed
+            # in (decrypted from credential_enc); only when none exists fall
+            # back to the deployment webhook secret (#324).
+            if not sec:
+                env_secret = os.environ.get("GITHUB_WEBHOOK_SECRET")
+                if env_secret is not None:
+                    sec = env_secret
             if not sec:
                 return False
         else:
@@ -868,7 +874,7 @@ class GitHubConnector:
         watched_shas = [str(s) for s in (cur.get("check_run_shas") or []) if s]
         baseline_initialized = bool(cur.get("check_run_baseline_initialized"))
         pending_baseline = list(cur.get("check_run_pending_baseline_shas") or [])
-        baselined_shas = list(cur.get("check_run_baselined_shas") or [])
+        baseline_at = str(cur.get("check_run_baseline_at") or "")
         scan_offset = int(cur.get("check_run_scan_offset") or 0)
 
         def _touch(mapping: dict, key: str, value) -> None:
@@ -972,14 +978,12 @@ class GitHubConnector:
             )
             watched_shas = watched_shas[:100]
             pending_set = set(pending_baseline)
-            baselined_set = set(baselined_shas)
             if not baseline_initialized:
-                # The connector's first readable poll marks every then-known
-                # head SHA as pending baseline; their historical completions
-                # are suppressed on each SHA's first scan. A SHA that appears
-                # AFTER this point is genuinely new and emits immediately.
+                # The connector's first readable poll baselines the then-known
+                # head SHAs at this instant: completions already finished are
+                # historical; anything finishing after it emits.
                 pending_set = set(watched_shas)
-                baselined_set = set()
+                baseline_at = self._event_clock().isoformat()
                 baseline_initialized = True
             # Bound sequential gh api calls: always scan the 5 most recent
             # heads plus a rotating 5 from the rest.
@@ -997,20 +1001,31 @@ class GitHubConnector:
             else:
                 scan_offset = 0
             for sha in scan_shas:
+                try:
+                    check_runs = self._fetch_check_runs(
+                        repo, sha, credential=token)
+                except Exception:
+                    # One SHA's transient error must not abort the whole poll
+                    # (or freeze the cursor behind it); keep pending state for
+                    # a later retry.
+                    continue
                 is_pending_baseline = sha in pending_set
-                for check_run in self._fetch_check_runs(
-                    repo, sha, credential=token,
-                ):
+                for check_run in check_runs:
                     ev = github_map.check_run_to_event(check_run, repo)
                     if ev is None:
                         continue
                     cr_id = str(check_run.get("id") or "")
                     conclusion = str(ev.get("conclusion") or "")
+                    completed_at = str(
+                        ev.get("endedAt")
+                        or check_run.get("completed_at") or "")
                     seen_key = f"{sha}:{cr_id}:{conclusion}"
                     if seen_key in check_run_seen:
                         continue
                     _touch(check_run_seen, seen_key, conclusion)
-                    if is_pending_baseline:
+                    if (is_pending_baseline and completed_at
+                            and baseline_at
+                            and completed_at <= baseline_at):
                         # Historical completion on a SHA first observed at the
                         # connector baseline: record seen, do not emit.
                         continue
@@ -1027,9 +1042,7 @@ class GitHubConnector:
                                   f"{check_run.get('completed_at') or ''}",
                     ))
                 pending_set.discard(sha)
-                baselined_set.add(sha)
             pending_baseline = list(pending_set)[:100]
-            baselined_shas = list(baselined_set)[-500:]
         else:
             scan_offset = int(cur.get("check_run_scan_offset") or 0)
 
@@ -1048,7 +1061,7 @@ class GitHubConnector:
             "check_run_seen": check_run_seen,
             "check_run_baseline_initialized": baseline_initialized,
             "check_run_pending_baseline_shas": pending_baseline,
-            "check_run_baselined_shas": baselined_shas,
+            "check_run_baseline_at": baseline_at,
             "check_run_scan_offset": scan_offset,
         }
         return ConnectorEventBatch(
