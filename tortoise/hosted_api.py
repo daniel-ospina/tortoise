@@ -128,6 +128,7 @@ from tortoise.entity_identity import (  # #3590: identity is a minted id, a name
     AmbiguousEntityName,  # #9876: the create's route-then-refuse, mapped to 422 here
     attachment_target_ids,  # #12244: the merge collapse, for the about-anchor
     name_key_space_same_entity,  # #12120: the writer's key space, for node-returning reads
+    name_space_row_ok,
     refuse_ambiguous_create,  # the READ-ONLY pre-flight twin of that refusal
     resolve_fold_name,  # #3590 fold-side name resolution
 )
@@ -37498,9 +37499,17 @@ def _execute_commit_writes(
             # below is kept because `link_entity` cannot address an id-less row
             # (it MERGEs on `{id:…}`) or carry a non-string one through the
             # journal (#15457).
-            _holders = [(_r[0] if _r else None) for _r in proj.g.query(
-                f"MATCH (o:Object) WHERE {_space} RETURN o.id",
-                params=_space_params).result_set]
+            _holder_rows = proj.g.query(
+                f"MATCH (o:Object) WHERE {_space} "
+                "RETURN o.id, o.name, o.canonical_name, o.aliases",
+                params=_space_params).result_set
+            _holders = [
+                (_r[0] if _r else None) for _r in _holder_rows or ()
+                if _r and name_space_row_ok(
+                    _r[1] if len(_r) > 1 else None,
+                    _r[2] if len(_r) > 2 else None,
+                    _r[3] if len(_r) > 3 else None,
+                    str(name))]
             # ⛔ An ID-LESS row has no `id` at all; a row whose `id` is present
             # but NOT a string is a different shape: `link_entity`/the id arm
             # address ids as strings, so the collapse answers with the string
@@ -37590,14 +37599,30 @@ def _execute_commit_writes(
             if _idless:
                 # An id-less name stub (minted by the capture wiring
                 # `MERGE (o:Object {name:$name})`) has no id to attach by, so it
-                # keeps main's name-based MERGE over the SAME widened space.
-                proj.g.query(
-                    f"MATCH (p:Point {{id:$pid}}), (o:Object) "
-                    f"WHERE {_space} "
+                # keeps main's name-based MERGE over the SAME widened space —
+                # filtered with `name_space_row_ok` (#17487): the widened space
+                # carries the pre-#17487 fold arm, and a legacy stale
+                # `canonical_name` (`C++` stored as `c`, asked for as `C`) must
+                # not take this point's edge.
+                _idless_rows = proj.g.query(
+                    f"MATCH (o:Object) WHERE {_space} "
                     "AND (o.id IS NULL OR o.id = '') "
-                    "MERGE (p)-[:aboutObject]->(o)",
-                    params={"pid": pid, **_space_params},
-                )
+                    "RETURN ID(o), o.name, o.canonical_name, o.aliases",
+                    params=_space_params).result_set
+                _idless_nids = [
+                    _row[0] for _row in _idless_rows or ()
+                    if _row and name_space_row_ok(
+                        _row[1] if len(_row) > 1 else None,
+                        _row[2] if len(_row) > 2 else None,
+                        _row[3] if len(_row) > 3 else None,
+                        str(name))]
+                if _idless_nids:
+                    proj.g.query(
+                        "MATCH (p:Point {id:$pid}), (o:Object) "
+                        "WHERE ID(o) IN $nids "
+                        "MERGE (p)-[:aboutObject]->(o)",
+                        params={"pid": pid, "nids": _idless_nids},
+                    )
         # #1370: write-time, confidence-gated, fail-closed subject binding —
         # the SAME shared driver the local capture seam calls. Only for a
         # point this commit actually WROTE, and only against the id the write
