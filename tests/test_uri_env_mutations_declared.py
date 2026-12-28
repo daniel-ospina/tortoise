@@ -143,6 +143,7 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # so no lane state leaks.
     "test_15138_graph_topology.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"redis://localhost:6379/0"',
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],
 
     # #14919: the two TestClient FIXTURES force the embedded lane — the delenv IS the
@@ -2031,6 +2032,34 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_17645_scheduler_blockers.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*"bolt://user:pw@host:6379"\)',
+    ],
+    # #17645 (main-red triage while the guard is touched here):
+    # `test_15138_graph_topology.py:1496` forces the embedded lane so the doctor
+    # probe cannot dial an ambient URI (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
+    # `test_17200_structural_tests_relationship.py:505` forces embedded for a
+    # tmp_path store (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
+    # `test_17317_asymmetric_enforcement.py` (331, 1331, 1742) forces embedded for
+    # tmp_path registry DBs (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
+    # `test_17486_messy_files_and_transcripts.py:363` forces embedded for the
+    # TestClient fixture's tmp store (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
+    # `test_17570_update_knowledge_projection_sync.py` (1325, 1329) sets URI
+    # values to compare mutation-clock scope canonicalization (DELIBERATE_URI).
+    # `test_extractor_v4_s4_stage_claims.py:101` forces embedded for the in-memory
+    # extractor fixture (DELIBERATE_EMBEDDED_LANE, monkeypatch-scoped).
+    "test_17200_structural_tests_relationship.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
+    "test_17317_asymmetric_enforcement.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
+    "test_17486_messy_files_and_transcripts.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
+    "test_17570_update_knowledge_projection_sync.py": [
+        r'monkeypatch\.setenv\(\s*$',
+    ],
+    "test_extractor_v4_s4_stage_claims.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],
 }
 
