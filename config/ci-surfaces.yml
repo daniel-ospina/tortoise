@@ -2821,6 +2821,11 @@ surfaces:
   # this entry the cross-tenant IDOR pins (and the #2642 boundary tests) never
   # run on a diff-based lane at all.
   - test_connector_scope.py
+  # #2639 (epic #17497): durable connector sync worker — the queue RPC helpers
+  # live in `tortoise/supabase_control.py` (api surface), so a control-plane-only
+  # diff must run these pins too. Also registered in `core` for
+  # `tortoise/connectors/sync_worker.py` (core fallback).
+  - test_connector_sync_worker.py
   # #4685: the OAuth COMPLETION half of the same surface —
   # `POST /v1/connectors/github/auth` -> the shared GitHub callback -> one
   # connector row. Registered here because the file drives `@app.*` routes in
@@ -3468,6 +3473,7 @@ surfaces:
   - test_postgres_storage.py
   - test_oauth_mcp.py
   - test_16444_oauth_mcp_revocation.py  # #16444: offboarded oat_ membership check + immediate MCP auth cache eviction on key/token revoke and seat removal
+  - test_17583_agent_permissions.py  # Connected-agent OAuth and API-key authorization.
   # #2853: the `oauth_clients` row count that ruling C made part of the decision.
   # Registered on `api` because the ONLY file it guards, `tortoise/hosted_api.py`,
   # is an exact `api` SOURCE_PATTERN — so a change to the endpoint runs the guards
@@ -4406,6 +4412,7 @@ surfaces:
   - test_16668_altitude_residency.py
   - test_16668_structural_grounding.py
   - test_16672_probabilistic_supersession.py
+  - test_17493_out_of_order_backfill_reconciliation.py
   - test_16673_entity_criteria_and_decision_ui.py
   - test_16675_create_entity_and_event_search_latency.py
   - test_16684_embed_seam_interactive_priority.py
@@ -5007,6 +5014,7 @@ surfaces:
   # selected on a `tools/bridge_table.py`-only diff.
   - test_11609_structural_blockers.py
   - test_12296_entity_verdict.py
+  - test_17488_hold_vetoed_reversible_unmerge.py  # #17488 durable HOLD_VETOED holds + reversible unmerge
   # #11892 option (3): the `health.quota` boundary report — see the `api` row for
   # the dual registration and WHY both are load-bearing (a `core`-only row was
   # measured NOT to reach a `tortoise/quota.py`-only diff). `core` covers the
@@ -9262,6 +9270,10 @@ surfaces:
   - test_3516_client_captured_at.py
   - test_connector_loader.py
   - test_connector_secrets.py
+  # #2639 (epic #17497): the durable connector sync worker — registered here
+  # because `tortoise/connectors/sync_worker.py` falls through to `core`; the
+  # `api` row covers the queue RPC helpers in `tortoise/supabase_control.py`.
+  - test_connector_sync_worker.py
   # #5214: the connector Source's CONTENT VERSION — the Source half that makes
   # the #5199 derivation anchor land on the connector path instead of reading
   # NULL. `tortoise/projection/entities.py` (the choke point) selects `core`, so
@@ -12500,6 +12512,12 @@ surfaces:
   # #17514: hermetic record/backup/entrypoint transport-TLS gate matrix
   # (core fallback; dual-registered with `api` for the `__main__.py` seam).
   - test_transport_tls_fail_closed.py
+  # #17570/#17578: update_knowledge projection sync suite; subjects are
+  # `tortoise/sdk.py`/`record_serve.py`/`projection/__init__.py` (all `core`).
+  - test_17570_update_knowledge_projection_sync.py
+  # #17583: user ∩ agent enforcement spans core auth/agent modules; dual
+  # registered with `api` (hosted_api/oauth) so either surface selects it.
+  - test_17583_agent_permissions.py
   ep:
   # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
   # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
@@ -14886,6 +14904,8 @@ tier1:
 # ── #9017 (2026-10-18): the slow pool's weights and its leg split are MEASURED
 #
 slow_files:
+# All 24 ingestion orders and journal rebuilds use private FalkorDB graphs.
+- test_17493_out_of_order_backfill_reconciliation.py
 # #10194: this list is a DECLARATION (the file exists, is slow, and needs a
 # `durations` weight + a classification), not the leg membership. The legs run
 # `slow_gating_files()` — this list minus `carve_out` minus the non-gating lane —
@@ -15689,8 +15709,11 @@ durations_floors:
   # for an absent one, so a stale row would be a weight for a file no run can collect — and
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_17493_out_of_order_backfill_reconciliation.py: 2.0  # new in #17493, DEFAULT_FAST_WEIGHT until a push-to-main junit sweep
+  test_connector_sync_worker.py: 2.0  # new in #2639, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_11935_capstone_prereg_contract.py: 0.2  # new in #11935 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core` + `tier1` registrations above put the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is hermetic: the pre-registration bundle read + sha256, the ordering gate over three temp git repos and one `--depth=1` clone, the verdict renderer/parser/checker rules and the entry-point guard — `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 1.3
   test_11935_reasoning_loop_capstone.py: 17.3  # new in #11935 (this PR) — flat `DEFAULT_FAST_WEIGHT` for the same reason as the row above (a file this PR ADDS cannot carry a CI reading). The row must EXIST because the `core` registration puts the file in `fast_pool()`. What it covers: ONE end-to-end L1-L7 run on throwaway embedded graphs with per-criterion JSONL journals (L2's 576 pure cells, five read legs, the 4- and 6-level cascades, target revision, four `rebuild_all` parity replays, four explain phases) plus the rendered verdict log's round trip through the offline `--require-green` checker — no docker, no network key, no model call. `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep. ⛔ No local seconds figure and no case count are quoted on purpose. — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 16.3
+  test_17570_update_knowledge_projection_sync.py: 2.0  # new in #17570 (#17578), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17483_decision_event_no_status.py: 2.0  # new in #17483, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17582_permission_w2_enforcement.py: 2.0  # new in #17582 (#17595), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_15597_index_placement.py: 0.1  # new in #15597 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep. No local seconds figure is quoted on purpose. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2
@@ -16476,7 +16499,7 @@ durations:
   test_oauth_mcp.py: 14.4  # ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 8.9
   test_16444_oauth_mcp_revocation.py: 0.2  # #16444: fake CP + Starlette TestClient (measured locally 6.33s); refresh via ci_timing after merge — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 6.3
   test_oauth_consent_client_identity_8218.py: 3.9  # new in #8218; the same shape as the `test_oauth_consent_page_step4.py` row below, whose node-spawning harness this suite reuses. ONE row only: `durations` is a single global map keyed by file, so a second row would be a duplicate key a YAML loader silently collapses — per-surface reasoning belongs in `surfaces`, and this file is registered on `api` and `core` (see both entries; the `core` arm is the AST-enumeration half). What it covers: 20 cases — the reproduction and the count-based invariant both render the REAL page through `GET /oauth/authorize` and execute its inline script under node (~1-4 s per render, which is why the real reading will land above the default; measured 13.84 s for the whole file on this host 2026-11-01, recorded for the refresher, deliberately NOT used as the weight), plus two AST enumerations over the whole `tortoise/` package (every `oauth_clients` toucher, every `client_name` consumer) that red the suite when a new identity source is written. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 5.1
-  test_oauth_consent_page_step4.py: 7.5  # new in #3524 §9 step 4 (it REPLACES test_oauth_consent_pkce.py, deleted with the inline client it pinned); ONE row only: this suite is DUAL-REGISTERED (`api` + `onboarding`), but `durations` is a single global map keyed by file, so a second row would be a duplicate key a YAML loader silently collapses — ordering and per-surface comments belong in `surfaces`. What it covers: 66 cases — the bounce, the scope the page DISPLAYS being the one the token CARRIES (measured end to end) + return-target recovery, the real allowlist executed under node, the page's inline script executed under node (a dozen-plus cases spawn node, ~1-4 s each, which is why the real reading will land well above the default), the #6001 placeholder set ×8, #3443's four navigation arms plus its guard-removed control, the org preview's two identity arms and the #1701 R1 chooser, the blank/whitespace attempt-key predicate on BOTH halves (the AS branch ×3 and the bounce's emitted shape), the DUPLICATE-pair collapse on that same hop (three arms: blank-first, blank-last and two real keys — each pinned to the FIRST non-blank value the caller presented, plus a byte-exact pass-through check), the reader-disagreement fact itself (the consumers' FIRST-value predicate vs Starlette's LAST-wins `query_params.get`), the predicate/docstring pin that the EMITTER applies a WIDER first-NON-BLANK rule than the AS gate and must not be collapsed into it, the unprovisioned bounce mint's log write being BOUNDED to one WARNING per process rather than one per unauthenticated request (with a SECOND, different fault still reaching WARNING), and the token-bound AS round trips. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.7
+  test_oauth_consent_page_step4.py: 7.5  # new in #3524 §9 step 4 (it REPLACES test_oauth_consent_pkce.py, deleted with the inline client it pinned); ONE row only: this suite is DUAL-REGISTERED (`api` + `onboarding`), but `durations` is a single global map keyed by file, so a second row would be a duplicate key a YAML loader silently collapses — ordering and per-surface comments belong in `surfaces`. What it covers: 73 cases — Space and Raw Source consent, scope inheritance, per-graph summaries, Write toggling, the bounce, the scope the page DISPLAYS being the one the token CARRIES (measured end to end) + return-target recovery, the real allowlist executed under node, the page's inline script executed under node (a dozen-plus cases spawn node, ~1-4 s each, which is why the real reading will land well above the default), the #6001 placeholder set ×8, #3443's four navigation arms plus its guard-removed control, the org preview's two identity arms and the #1701 R1 chooser, the blank/whitespace attempt-key predicate on BOTH halves (the AS branch ×3 and the bounce's emitted shape), the DUPLICATE-pair collapse on that same hop (three arms: blank-first, blank-last and two real keys — each pinned to the FIRST non-blank value the caller presented, plus a byte-exact pass-through check), the reader-disagreement fact itself (the consumers' FIRST-value predicate vs Starlette's LAST-wins `query_params.get`), the predicate/docstring pin that the EMITTER applies a WIDER first-NON-BLANK rule than the AS gate and must not be collapsed into it, the unprovisioned bounce mint's log write being BOUNDED to one WARNING per process rather than one per unauthenticated request (with a SECOND, different fault still reaching WARNING), and the token-bound AS round trips. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.7
   test_mcp_server.py: 7.8  # ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 10.9
   test_10602_query_limit_bound.py: 0.1  # new in #10602; stub-only (no database). 15 collected / 15 passed in 3.6 s on this host (5.4 s cold) — re-derived at `ec318f1cf` with `pytest tests/test_10602_query_limit_bound.py -q --collect-only` (15) and `-q` (15 passed), and the count is a HOST reading bound to the sha it was taken at: `fb51a34d9` carried 12, `ed626275e` 13, `45bb9e216` 14, `c7fe84567` 15. ⛔ The claim this row carried until now — "14 from `45bb9e216` on", excused by "the round-7 fix (review P3) adds assertions to an existing case, so it changes no count" — was TRUE of the sha it was written at and stale one round later: round 7 really did add only assertions, and then round 8 (`c7fe84567`) ADDED `test_the_retirement_pointer_names_the_walk_it_recommends` (14 → 15) without this row being re-derived, which is the third time this field went stale (review P3 at `ec318f1cf`). Nothing in the tree catches it: the only guard over a stated count (`tests/test_ci_selection.py::test_no_durations_row_states_a_stale_case_count`) keys on the `grep -c '^def test_'` citation and this row cites `--collect-only`, so the re-derivation below is BY HAND and a stale number here reds nothing. ⛔ Do NOT write this file's case count as bare prose: an earlier version of this row said "6 cases" and was still saying it three review rounds after the file held 11 (review P3-1 on #11057) — and the round-5 fix round then landed the row TWICE, which is the same class one field over: `durations` is a single global map keyed by file, so a second row is a duplicate key PyYAML silently last-wins (`tools/ci_timing.py::_locate_durations_block` refuses it, so a refresh reds instead of quietly discarding one of the two readings). ONE row only. Re-derive the count with `pytest tests/test_10602_query_limit_bound.py -q --collect-only` and quote it beside its sha; a local number is a SHARD-LAYOUT input this map forbids (#2818/#3419), the same shape the `test_oauth_consent_client_identity_8218.py` row records; the #2818 claim/value disagreement one field over, where the claim is the half a reader trusts (review P3 at `4727c013a`). `tools/ci_selection.py --integrity` is the authority. `tools/ci_timing.py --refresh-durations` replaces this from junit once a push-to-main sweep includes it `tests/test_ci_selection.py::test_ci_surfaces_declares_each_yaml_key_at_most_once` is the per-PR gate: it walks the composed YAML NODE tree, because `--integrity` reads the already-collapsed map and cannot see a duplicate at all — the two lanes that collided on this row proved that gate non-vacuous by reproducing it on the merge — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 0.9
   test_dialog_tile_key.py: 0.1  # new in #11057 review ISSUE-1 (P2): the browser-free arm of the coming-soon dialog observation. Stub-only — no database, no browser, no network (it imports `tests/e2e/dialog_tile_key.py`, which imports nothing). 9 collected / 9 passed in 4.2 s on this host, re-derived on this lane's tree atop `5b6d207e7` with `pytest tests/test_dialog_tile_key.py -q --collect-only` (9) and `-q` (9 passed); the count is a HOST reading bound to the sha it was taken at — re-derive it if a case is added rather than trusting this line; a local number is a shard-layout input this map forbids, #2818/#3419. ONE row only: `durations` is a single global map keyed by file, so a second row would be a duplicate key a YAML loader silently collapses — `tools/ci_timing.py::_locate_durations_block` refuses such a block rather than quietly discarding one of the two readings — ci-timing junit-census+top-15 2026-11-16 (run 43792641690); was 2.0
@@ -18705,6 +18728,7 @@ durations:
   test_w3d_spine_focus_and_auto_judgement.py: 3.9
   test_website_seed.py: 74.0
   test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17488_hold_vetoed_reversible_unmerge.py: 2.0  # new in #17488, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_11713_phase2_kind_check.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_15656_single_char_tokens.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
@@ -18717,6 +18741,7 @@ durations:
   test_17492_copy_aware_dependence.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_event_hit_props_pk_and_pg_dense_corroboration.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_journal_fold.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17583_agent_permissions.py: 2.0  # DEFAULT_FAST_WEIGHT pending JUnit census
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge

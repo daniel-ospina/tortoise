@@ -69,6 +69,265 @@ class TestDedupAlwaysPersistsHash:
         assert p2.get("baseline_source") == p1.get("baseline_source")
         assert p2.get("credibility") == "T0"  # first word wins
 
+    def test_cross_connector_dedup_does_not_fold_source_evidence(self, sdk):
+        content = "Shared cross-connector content"
+        common = {
+            "connectorId": "conn-a", "logicalSourceKey": "feed:a",
+            "externalCoordinate": "coord-a", "orgId": "org-1",
+            "admissionScope": "org:default",
+        }
+        sdk.write_knowledge_batch({
+            "sources": [{"ref": "s1", "url": "https://src.test/a",
+                         "sourceKind": "document"}],
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": content, "extractedFrom": "s1",
+                         "props": common}],
+        }, granularity="granular", promotion_policy="gated")
+        pid, _ = sdk._resolve_dedup_hit(content, pointKind="statement")
+        assert pid
+        sdk.write_knowledge_batch({
+            "sources": [{"ref": "s1", "url": "https://src.test/b",
+                         "sourceKind": "document"}],
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": content, "extractedFrom": "s1",
+                         "props": {**common, "connectorId": "conn-b",
+                                   "logicalSourceKey": "feed:b",
+                                   "externalCoordinate": "coord-b"}}],
+        }, granularity="granular", promotion_policy="gated")
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (p:Point {id:$pid})-[:extractedFrom]->(s:Source) "
+            "RETURN s.url ORDER BY s.url", params={"pid": pid}
+        ).result_set
+        assert [r[0] for r in rows] == ["https://src.test/a"]
+        stored = sdk._get_point(pid)
+        assert stored["connectorId"] == "conn-a"
+        assert stored["externalCoordinate"] == "coord-a"
+
+        # An unbatched point owned by another connector must not adopt the
+        # incoming batch_id on a content-collision dedup hit either.
+        unbatched = sdk._create_point(
+            "statement", "Unbatched foreign point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a2", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Unbatched foreign point",
+                         "props": {**common, "connectorId": "conn-b",
+                                   "logicalSourceKey": "feed:b",
+                                   "externalCoordinate": "coord-b2"}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_unbatched = sdk._get_point(unbatched["id"])
+        assert stored_unbatched.get("batch_id") is None
+        assert stored_unbatched["connectorId"] == "conn-a"
+
+        # An unowned incoming bundle also must not stamp batch_id onto an owned
+        # point, and cross-owner credibility must not rewrite its baseline.
+        owned = sdk._create_point(
+            "statement", "Owned credibility point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a3", orgId="org-1",
+            admissionScope="org:default", credibility="gold",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Owned credibility point"}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_owned = sdk._get_point(owned["id"])
+        assert stored_owned.get("batch_id") is None
+        assert stored_owned["credibility"] == owned["credibility"]
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Owned credibility point",
+                         "credibility": "low",
+                         "props": {**common, "connectorId": "conn-b",
+                                   "logicalSourceKey": "feed:b",
+                                   "externalCoordinate": "coord-b3"}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_owned = sdk._get_point(owned["id"])
+        assert stored_owned["credibility"] == owned["credibility"]
+        assert stored_owned.get("batch_id") is None
+
+        # Depth-2 nested props spelling must hit the same provenance guard.
+        depth2 = sdk._create_point(
+            "statement", "Depth2 owned point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a4", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Depth2 owned point",
+                         "props": {"props": {
+                             "connectorId": "conn-b",
+                             "logicalSourceKey": "feed:b",
+                             "externalCoordinate": "coord-b4",
+                             "orgId": "org-1", "graphId": "g1",
+                             "admissionScope": "org:default",
+                             "configGeneration": 2,
+                         }}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_depth2 = sdk._get_point(depth2["id"])
+        assert stored_depth2["connectorId"] == "conn-a"
+        assert stored_depth2["externalCoordinate"] == "coord-a4"
+        assert stored_depth2["logicalSourceKey"] == "feed:a"
+        assert stored_depth2.get("configGeneration") is None
+        assert stored_depth2.get("batch_id") is None
+
+        # Explicit outer provenance wins over nested props for the guard too.
+        precedence = sdk._create_point(
+            "statement", "Precedence owned point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a5", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Precedence owned point",
+                         "connectorId": "conn-b",
+                         "logicalSourceKey": "feed:b",
+                         "externalCoordinate": "coord-b5",
+                         "props": {"props": {
+                             "connectorId": "conn-a",
+                             "logicalSourceKey": "feed:a",
+                             "externalCoordinate": "coord-a5",
+                             "orgId": "org-1",
+                         }}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_precedence = sdk._get_point(precedence["id"])
+        assert stored_precedence["connectorId"] == "conn-a"
+        assert stored_precedence["externalCoordinate"] == "coord-a5"
+        assert stored_precedence.get("batch_id") is None
+
+        # Crafted str-subclass key rendering as connectorId is caught.
+        class _RenderingKey(str):
+            def __str__(self):
+                return "connectorId"
+
+        rendered = sdk._create_point(
+            "statement", "Rendered key point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a7", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk._create_point(
+            "statement", "Rendered key point", dedup=True,
+            **{_RenderingKey("harmless"): "conn-b"},
+        )
+        stored_rendered = sdk._get_point(rendered["id"])
+        assert stored_rendered["connectorId"] == "conn-a"
+        assert stored_rendered["externalCoordinate"] == "coord-a7"
+
+        # Hash/eq-aliased 'props' key cannot hide nested provenance.
+        class _AliasKey(str):
+            def __new__(cls, content, target):
+                obj = super().__new__(cls, content)
+                obj.target = target
+                return obj
+
+            def __hash__(self):
+                return hash(self.target)
+
+            def __eq__(self, other):
+                if isinstance(other, str):
+                    return (str.__str__(other) == self.target
+                            or str.__str__(self) == str.__str__(other))
+                return NotImplemented
+
+            def __str__(self):
+                return str.__str__(self)
+
+        aliased = sdk._create_point(
+            "statement", "Alias key point", dedup=True,
+            connectorId="conn-a", logicalSourceKey="feed:a",
+            externalCoordinate="coord-a8", orgId="org-1",
+            admissionScope="org:default",
+        )
+        sdk.write_knowledge_batch({
+            "points": [{"ref": "p1", "kind": "statement",
+                         "content": "Alias key point",
+                         "props": {_AliasKey("safe", "props"): {
+                             "connectorId": "conn-b",
+                             "logicalSourceKey": "feed:b",
+                             "externalCoordinate": "coord-b8",
+                             "orgId": "org-1",
+                             "admissionScope": "public",
+                         }}}],
+        }, granularity="granular", promotion_policy="gated")
+        stored_aliased = sdk._get_point(aliased["id"])
+        assert stored_aliased["connectorId"] == "conn-a"
+        assert stored_aliased["externalCoordinate"] == "coord-a8"
+        assert stored_aliased["admissionScope"] == "org:default"
+
+        # Unowned existing point must not acquire incoming scope provenance.
+        unowned = sdk._create_point(
+            "statement", "Unowned scope point", dedup=True)
+        sdk._create_point(
+            "statement", "Unowned scope point", dedup=True,
+            admissionScope="public", logicalSourceKey="feed:foreign",
+        )
+        stored_unowned = sdk._get_point(unowned["id"])
+        assert stored_unowned.get("admissionScope") is None
+        assert stored_unowned.get("logicalSourceKey") is None
+
+    def test_dedup_hit_never_reassigns_connector_provenance(self, sdk):
+        """A content collision must not transfer an owned point to another connector."""
+        content = "Shared content owned by connector A"
+        p1 = sdk._create_point(
+            "statement", content, dedup=True,
+            externalCoordinate="coord-a", connectorId="conn-a",
+            logicalSourceKey="feed:conn-a", orgId="org-1",
+            admissionScope="org:default", configGeneration=1,
+        )
+        p2 = sdk._create_point(
+            "statement", content, dedup=True,
+            externalCoordinate="coord-b", connectorId="conn-b",
+            logicalSourceKey="feed:conn-b", orgId="org-1",
+            admissionScope="org:default", configGeneration=2,
+        )
+        assert p2["id"] == p1["id"]
+        stored = sdk._get_point(p1["id"])
+        assert stored["connectorId"] == "conn-a"
+        assert stored["logicalSourceKey"] == "feed:conn-a"
+        assert stored["externalCoordinate"] == "coord-a"
+        assert stored["configGeneration"] == 1
+        # Presence of a provenance key gates even when its value is None: a
+        # dedup hit must not remove a stored connector identity.
+        sdk._create_point(
+            "statement", content, dedup=True, connectorId=None,
+        )
+        stored = sdk._get_point(p1["id"])
+        assert stored["connectorId"] == "conn-a"
+        assert stored["externalCoordinate"] == "coord-a"
+        # Scope-only tampering is blocked too.
+        sdk._create_point(
+            "statement", content, dedup=True, admissionScope="public",
+        )
+        stored = sdk._get_point(p1["id"])
+        assert stored["admissionScope"] == "org:default"
+        assert stored["connectorId"] == "conn-a"
+        # Same owner re-admission after rotation may refresh generation/scope.
+        sdk._create_point(
+            "statement", content, dedup=True,
+            externalCoordinate="coord-a", connectorId="conn-a",
+            logicalSourceKey="feed:conn-a", orgId="org-1",
+            admissionScope="org:new", configGeneration=2,
+        )
+        stored = sdk._get_point(p1["id"])
+        assert stored["configGeneration"] == 2
+        assert stored["admissionScope"] == "org:new"
+        # A same-connector logical source key rotation refreshes that scope.
+        sdk._create_point(
+            "statement", content, dedup=True,
+            externalCoordinate="coord-a", connectorId="conn-a",
+            logicalSourceKey="feed:conn-a-rotated", orgId="org-1",
+            admissionScope="org:new", configGeneration=3,
+        )
+        stored = sdk._get_point(p1["id"])
+        assert stored["logicalSourceKey"] == "feed:conn-a-rotated"
+        assert stored["configGeneration"] == 3
+
 
 class TestDedupHitAppliesAuthoredBaseline:
     """Issue #7980 — an authored ``credibility`` is a WRITE, never a silent drop.

@@ -438,6 +438,9 @@ _STATED_OTHER_WRITERS = {
         "the FOLD: runs inside `_live_write_scope`/`_replay_write_scope`",
     "_fold_entity_untagged":
         "the FOLD: runs inside `_live_write_scope`/`_replay_write_scope`",
+    "_repoint_operator_hops":
+        "the FOLD/reconciliation leg: runs inside `_live_write_scope` from "
+        "`temporal_reconciliation` and `_replay_write_scope` on rebuild",
 }
 
 _WRITE_KEYWORDS = ("MERGE", "CREATE", "SET ", "DELETE", "REMOVE ")

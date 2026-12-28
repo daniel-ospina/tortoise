@@ -2135,6 +2135,172 @@ def read_points_filtered(
                 scoped.close()
 
 
+def read_points_listing(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    expanded_kinds: Any = None,
+    kind_concept_ids: Any = None,
+    filters: Mapping[str, Any] | None = None,
+    include_retracted: bool = False,
+    include_operators: bool = False,
+    include_legacy_kind: bool = False,
+    offset: int = 0,
+    limit: int | None = 50,
+    cur: Any = None,
+    visible_ids: AbstractSet[str] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Filtered Point listing for ``TortoiseSDK.list_knowledge(kind='claim')``.
+
+    Record-served counterpart of ``_paginated_query``. Returns ``(rows, total)``
+    with a total order matching the cache path's ``createdAt DESC`` plus a
+    stable ``node_key`` tiebreak. Terminal exclusion mirrors the cache unless
+    the caller asks for tombstones (or supplies an explicit ``status`` filter).
+    """
+    import json
+    import re
+
+    from .cache_projection import node_from_row
+    from .live import TERMINAL_EXCLUDED_STATUSES, is_terminal_status
+    from .record_projection import (
+        _terminal_position_sql,
+        column_types,
+        snake,
+        table_columns,
+    )
+
+    if offset < 0:
+        raise ValueError(f"offset must be >= 0, got {offset!r}")
+    if limit is not None and int(limit) < 1:
+        raise ValueError(f"limit must be >= 1, got {limit!r}")
+
+    vis_list: list[str] | None = None
+    if visible_ids is not None:
+        vis_list = sorted(str(v) for v in visible_ids if v)
+        if not vis_list:
+            return [], 0
+
+    scoped, owned = _scoped_read_cursor(conn, org_id, cur)
+    try:
+        kinds_list = [
+            str(k).strip() for k in (expanded_kinds or ())
+            if isinstance(k, str) and k.strip()
+        ]
+        kcids_list = [
+            str(c).strip() for c in (kind_concept_ids or ())
+            if isinstance(c, str) and c.strip()
+        ]
+        conditions: list[str] = [
+            "p.org_id = %s",
+            "p.graph_id = %s",
+        ]
+        params: list[Any] = [org_id, graph_id]
+        if not include_operators:
+            conditions.append("coalesce(p.is_operator, false) = false")
+            conditions.append("p.op_type IS NULL")
+        if not include_retracted:
+            conditions.extend([
+                "coalesce(p.status, '') <> ALL(%s)",
+                "coalesce(p.outdated, false) IS NOT TRUE",
+                f"NOT ({_terminal_position_sql('p')})",
+            ])
+            params.append(sorted(TERMINAL_EXCLUDED_STATUSES))
+        if vis_list is not None:
+            conditions.append("p.node_key = ANY(%s)")
+            params.append(vis_list)
+        if kinds_list or kcids_list:
+            k_preds: list[str] = []
+            if kinds_list:
+                k_preds.append("p.point_kind = ANY(%s)")
+                params.append(kinds_list)
+            if kcids_list:
+                k_preds.append("p.kind_concept_id = ANY(%s)")
+                params.append(kcids_list)
+            if include_legacy_kind and kinds_list:
+                k_preds.append("p.props ->> 'kind' = ANY(%s)")
+                params.append(kinds_list)
+            conditions.append(
+                k_preds[0] if len(k_preds) == 1 else f"({' OR '.join(k_preds)})"
+            )
+        cols = table_columns().get("point", frozenset())
+        col_types = column_types().get("point", {})
+        for key, value in (filters or {}).items():
+            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                raise ValueError(f"list_points: invalid filter key {key!r}")
+            if key in ("extractedFrom", "extractedFromAll"):
+                eq_arm = "p.extracted_from = %s OR " if key == "extractedFrom" else ""
+                conditions.append(
+                    f"({eq_arm}EXISTS ("
+                    "SELECT 1 FROM public.relation r "
+                    "JOIN public.source s ON s.org_id = r.org_id "
+                    "  AND s.graph_id = r.graph_id AND s.node_key = r.tgt_key "
+                    "WHERE r.org_id = p.org_id AND r.graph_id = p.graph_id "
+                    "  AND r.rel_type = 'extractedFrom' "
+                    "  AND r.src_label = 'Point' AND r.src_key = p.node_key "
+                    "  AND r.tgt_label = 'Source' AND s.url = %s))"
+                )
+                if eq_arm:
+                    params.append(value)
+                params.append(value)
+                continue
+            col = snake(key)
+            if col in cols and col not in ("org_id", "graph_id", "node_key"):
+                if isinstance(value, (list, tuple, dict)):
+                    if str(col_types.get(col, "")).lower() == "jsonb":
+                        conditions.append(f"p.{col} = %s::jsonb")
+                        params.append(json.dumps(value))
+                    else:
+                        conditions.append(f"p.{col} = %s")
+                        params.append(json.dumps(value))
+                else:
+                    conditions.append(f"p.{col} = %s")
+                    params.append(value)
+            else:
+                conditions.append("p.props -> %s = %s::jsonb")
+                params.extend([key, json.dumps(value)])
+
+        where = " AND ".join(conditions)
+        total_rows = _rows(
+            scoped,
+            f"SELECT count(*) AS n FROM public.point p WHERE {where}",
+            tuple(params),
+        )
+        total = int(total_rows[0]["n"]) if total_rows else 0
+        page_sql = (
+            "SELECT p.* FROM public.point p "
+            f"WHERE {where} "
+            "ORDER BY coalesce(p.created_at, p.ingested_at, '') DESC, p.node_key DESC"
+        )
+        page_params = list(params)
+        if limit is not None:
+            page_sql += " LIMIT %s"
+            page_params.append(int(limit))
+        if offset:
+            page_sql += " OFFSET %s"
+            page_params.append(int(offset))
+        rows = _rows(scoped, page_sql, tuple(page_params))
+
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            props = dict(node_from_row("Point", row).props)
+            if not include_operators and bool(props.get("is_operator")):
+                continue
+            if not include_retracted and is_terminal_status(
+                props.get("status"),
+                bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            ):
+                continue
+            out.append(props)
+        return out, total
+    finally:
+        if owned:
+            with contextlib.suppress(Exception):
+                scoped.close()
+
+
 # ── the seam: serve, or a NAMED fallback ────────────────────────────────────
 
 

@@ -329,9 +329,11 @@ def test_the_EXPORT_ENDPOINT_delivers_the_409_instead_of_a_500(monkeypatch):
         raise AssertionError("the export read a graph it must have refused to open")
 
     monkeypatch.setattr(ha, "_export_graph_snapshot", _boom, raising=False)
+    from datetime import UTC, datetime
+    fresh_user = {"user_id": "u1", "auth_time": datetime.now(UTC).isoformat()}
 
     with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(ha.export_org(ORG, request=None, user={"user_id": "u1"}))
+        asyncio.run(ha.export_org(ORG, request=None, user=fresh_user))
 
     assert excinfo.value.status_code == 409, (
         f"the export door answered {excinfo.value.status_code} where the row defect is a 409 — a "

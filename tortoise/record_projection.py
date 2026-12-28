@@ -584,6 +584,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # #17475 contract — drop the five legacy float32 HNSW indexes once the
     # halfvec HNSW indexes are valid and serving.
     "20261227015000_record_drop_legacy_float32_hnsw.sql",
+    "20261228020000_record_lexical_space_prefilter.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -2064,7 +2065,8 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     "PointRetracted": Mutation(
         NodePatch(Node("point", "Point", "id"), key_from="id",
                   literals=(("status", "retracted"),),
-                  from_payload=frozenset({"valid_to"})),
+                  from_payload=frozenset({"valid_to"}),
+                  renames=(("updated_at", "ts"),)),
         note="tombstone — the node is KEPT (the hard delete is EntityMutated). "
              "#4282: `valid_to` rides the payload when the retraction named a "
              "WINDOW END (the `valid_until`/`invalid_at` field on "
@@ -2089,7 +2091,8 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
                   # successor's start here would invert/rewrite the window.
                   from_payload=frozenset({"valid_to", "expired_at",
                                           "valid_to_precision"}),
-                  renames=(("superseded_by", "new_id"),)),
+                  renames=(("superseded_by", "new_id"),
+                           ("updated_at", "ts"))),
         note="§17.5 names this record as the carrier of `validTo`/`expiredAt`/"
              "`outdated`; the fold replays them verbatim "
              "(`SET n.status='superseded', n.outdated=true, n.validTo=$vt, "
@@ -2101,7 +2104,8 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
                   literals=(("outdated", True),),
                   from_payload=frozenset({"valid_to", "expired_at",
                                           "valid_to_precision"}),
-                  renames=(("superseded_by", "corrected_by"),)),
+                  renames=(("superseded_by", "corrected_by"),
+                           ("updated_at", "ts"))),
         note="#2488 — `outdated` flag + CORRECTS; no status change. §17.5's "
              "carrier for `validTo`/`expiredAt` — the fold replays both "
              "verbatim, so the record's columns carry them too",
@@ -7930,14 +7934,33 @@ def _structural_repoint_statements(
     tgt_select, tgt_params = _structural_target_resolution(
         org_id, graph_id, label, rel_type, tgt, "tgt", by_id=by_id)
     # The move exists only for a TERMINAL src with a surviving successor AND a
-    # reachable DESTINATION — the DIRECT successor's own row (`depth = 2`). The
-    # third conjunct is what makes the pair atomic: a successor whose `point` row
-    # the record does not hold (or a path-guarded cycle that never leaves `src`)
-    # leaves `dest` empty, so without it the DELETE ran and the INSERT wrote
-    # nothing: the row left the superseded point and never landed anywhere.
-    moved = ("(SELECT terminal FROM succ WHERE depth = 1) "
-             "AND EXISTS (SELECT 1 FROM succ WHERE next_id IS NOT NULL) "
-             "AND EXISTS (SELECT 1 FROM succ WHERE depth = 2)")
+    # reachable DESTINATION — the DIRECT successor's own row (`depth = 2`), or
+    # the explicit live top named by a reconciliation pending-owner descriptor.
+    # The third conjunct is what makes the pair atomic: a successor whose
+    # `point` row the record does not hold (or a path-guarded cycle that never
+    # leaves `src`) leaves `dest` empty, so without it the DELETE ran and the
+    # INSERT wrote nothing: the row left the superseded point and never landed
+    # anywhere.
+    dest_override = record.get("dest")
+    if isinstance(dest_override, str) and dest_override:
+        dest_from_sql = (
+            "SELECT p.node_key AS node_key FROM public.point p "
+            "WHERE p.org_id = %s AND p.graph_id = %s AND p.node_key = %s"
+        )
+        dest_scalar = (
+            "(SELECT p.node_key FROM public.point p "
+            "WHERE p.org_id = %s AND p.graph_id = %s AND p.node_key = %s)"
+        )
+        dest_params = [org_id, graph_id, dest_override]
+        moved = ("(SELECT terminal FROM succ WHERE depth = 1) "
+                 "AND EXISTS (SELECT 1 FROM succ WHERE next_id IS NOT NULL) "
+                 f"AND EXISTS ({dest_scalar})")
+    else:
+        dest_from_sql = "SELECT node_key FROM succ WHERE depth = 2"
+        dest_params = []
+        moved = ("(SELECT terminal FROM succ WHERE depth = 1) "
+                 "AND EXISTS (SELECT 1 FROM succ WHERE next_id IS NOT NULL) "
+                 "AND EXISTS (SELECT 1 FROM succ WHERE depth = 2)")
     delete = Statement(
         f"{cte}DELETE FROM public.relation "
         "WHERE org_id = %s AND graph_id = %s AND rel_type = %s "
@@ -7945,7 +7968,8 @@ def _structural_repoint_statements(
         "AND src_key = (SELECT node_key FROM succ WHERE depth = 1) "
         f"AND tgt_label = %s AND tgt_key = {tgt_scalar} "
         f"AND {moved}",
-        [*cte_params, org_id, graph_id, rel_type, label, *tgt_scalar_params],
+        [*cte_params, org_id, graph_id, rel_type, label,
+         *tgt_scalar_params, *dest_params],
     )
     carried = {k: record[k] for k in _DIRECT_EDGE_ATTR_KEYS if k in record}
     col_values, tail = _split_properties(
@@ -7964,7 +7988,7 @@ def _structural_repoint_statements(
     insert = Statement(
         f"{cte}INSERT INTO public.relation ({', '.join(insert_columns)}) "
         f"SELECT {select_list} "
-        "FROM (SELECT node_key FROM succ WHERE depth = 2) dest, "
+        f"FROM ({dest_from_sql}) dest, "
         f"{tgt_select} "
         "WHERE dest.node_key <> tgt.node_key "
         f"AND {moved} "
@@ -7972,7 +7996,7 @@ def _structural_repoint_statements(
         "tgt_label, tgt_key, idx) DO NOTHING",
         [*cte_params, org_id, graph_id, rel_type, label, idx,
          *(_jsonb_or_scalar(c, v) for c, v in col_values.items()),
-         json.dumps(tail), *tgt_params],
+         json.dumps(tail), *dest_params, *tgt_params, *dest_params],
     )
     if label == "Source" and rel_type == "extractedFrom":
         return [_adopt_source_reference(org_id, graph_id, tgt), delete, insert]

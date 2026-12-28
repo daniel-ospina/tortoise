@@ -66,6 +66,7 @@ import os
 import threading
 import time
 import uuid as _uuid
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timezone
@@ -414,6 +415,20 @@ def registry_lane_refusal(detail: str = "nothing to clear") -> str | None:
 
 
 _LOGIC_TREE_RESERVED = ',()"'
+_IN_LIST_RESERVED = ',.:()"\\ \t\r\n'
+
+
+def _encode_in_list(values: Iterable[object]) -> str:
+    """Encode a PostgREST ``in.(...)`` list value, quoting reserved chars."""
+    items: list[str] = []
+    for value in values:
+        text = "" if value is None else str(value)
+        if not text or any(ch in text for ch in _IN_LIST_RESERVED):
+            escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+            items.append(f'"{escaped}"')
+        else:
+            items.append(text)
+    return f"in.({','.join(items)})"
 
 
 def _quote_in_logic_tree(value: object) -> str:
@@ -649,6 +664,7 @@ class SupabaseControlPlane:
                          count_exact: bool = False,
                          on_conflict: str | None = None,
                          resolution: str | None = None,
+                         in_filter: tuple[str, Iterable[object]] | None = None,
                          ) -> tuple[list[dict], int | None]:
         """Run one PostgREST call and return ``(rows, total)``.
 
@@ -750,6 +766,14 @@ class SupabaseControlPlane:
                     for op, value in conds)
         if grouped:
             params["and"] = f"({','.join(grouped)})"
+        if in_filter is not None:
+            if method != "GET":
+                raise ValueError("in_filter is only supported for GET queries")
+            in_col, in_vals = in_filter
+            if in_col == "and" or in_col in by_col:
+                raise ValueError(
+                    f"in_filter column {in_col!r} collides with filters")
+            params[in_col] = _encode_in_list(in_vals)
         if order:
             params["order"] = order
         if limit is not None:
@@ -995,6 +1019,147 @@ class SupabaseControlPlane:
         complete = exhausted and (total is None or len(seen) >= total)
         return rows, complete
 
+    def query_by_ids(
+        self,
+        table: str,
+        column: str,
+        ids: Iterable[str],
+        *,
+        select: list[str] | None = None,
+        filters: list[tuple[str, str, object]] | None = None,
+        cursor: str = "id",
+        chunk_size: int = 100,
+        max_url_chars: int = 2048,
+        page_size: int = PAGE_READ_SIZE,
+        max_pages: int = PAGE_READ_MAX_PAGES,
+        timeout: httpx.Timeout | float | None = None,
+    ) -> tuple[list[dict], bool]:
+        """Fetch rows whose ``column`` is in ``ids`` using bounded DB-filtered chunks.
+
+        Each chunk stays within ``chunk_size`` items and ``max_url_chars`` encoded
+        query bytes, and keyset-paginates over ``cursor`` so callers neither
+        trigger N+1 queries nor scan an entire global table.
+        """
+        if select is not None and cursor not in select:
+            raise ValueError(
+                f"query_by_ids: select must include the cursor column {cursor!r} "
+                "— the cursor is read from the rows to continue the walk")
+        if chunk_size < 1 or page_size < 1 or max_pages < 1:
+            raise ValueError(
+                "query_by_ids: chunk_size, page_size, and max_pages must be >= 1")
+        unique_ids = sorted({v for v in ids if isinstance(v, str) and v})
+        if not unique_ids:
+            return [], True
+
+        chunks: list[list[str]] = []
+        cur_chunk: list[str] = []
+        cur_len = 4  # "in.()"
+        for item in unique_ids:
+            item_len = len(item) + 3  # worst-case quotes + comma
+            if cur_chunk and (len(cur_chunk) >= chunk_size
+                              or cur_len + item_len > max_url_chars):
+                chunks.append(cur_chunk)
+                cur_chunk = []
+                cur_len = 4
+            cur_chunk.append(item)
+            cur_len += item_len
+        if cur_chunk:
+            chunks.append(cur_chunk)
+
+        rows: list[dict] = []
+        seen: set = set()
+        pages_used = 0
+        for chunk in chunks:
+            chunk_seen: set = set()
+            chunk_total: int | None = None
+            chunk_exhausted = False
+            if cursor == column:
+                remaining = list(chunk)
+                while remaining and pages_used < max_pages:
+                    pages_used += 1
+                    asked_for_count = chunk_total is None and len(remaining) == len(chunk)
+                    page, page_total = self.query_with_total(
+                        table, select=select, filters=filters,
+                        in_filter=(column, remaining), order=cursor,
+                        limit=page_size, timeout=timeout,
+                        count_exact=asked_for_count)
+                    if not isinstance(page, list):
+                        raise RuntimeError(
+                            f"Supabase control-plane query_by_ids ({table}): "
+                            f"the store returned {type(page).__name__}, not a list")
+                    if asked_for_count and page_total is not None:
+                        chunk_total = page_total
+                    if not page:
+                        chunk_exhausted = True
+                        break
+                    cursors = [r.get(cursor) if isinstance(r, dict) else None
+                               for r in page]
+                    for row, value in zip(page, cursors, strict=True):
+                        if value:
+                            if value in seen:
+                                continue
+                            seen.add(value)
+                            chunk_seen.add(value)
+                        rows.append(row)
+                    advanceable = [c for c in cursors if c]
+                    if not advanceable or any(
+                            a >= b for a, b in itertools.pairwise(advanceable)):
+                        break
+                    if chunk_total is not None and len(chunk_seen) >= chunk_total:
+                        chunk_exhausted = True
+                        break
+                    max_cursor = advanceable[-1]
+                    remaining = [v for v in remaining if v > max_cursor]
+                    if not remaining:
+                        chunk_exhausted = True
+                        break
+            else:
+                last_cursor: object | None = None
+                while pages_used < max_pages:
+                    pages_used += 1
+                    page_filters = list(filters or [])
+                    if last_cursor is not None:
+                        page_filters.append((cursor, "gt", last_cursor))
+                    asked_for_count = last_cursor is None
+                    page, page_total = self.query_with_total(
+                        table, select=select, filters=page_filters or None,
+                        in_filter=(column, chunk), order=cursor,
+                        limit=page_size, timeout=timeout,
+                        count_exact=asked_for_count)
+                    if not isinstance(page, list):
+                        raise RuntimeError(
+                            f"Supabase control-plane query_by_ids ({table}): "
+                            f"the store returned {type(page).__name__}, not a list")
+                    if asked_for_count and page_total is not None:
+                        chunk_total = page_total
+                    if not page:
+                        chunk_exhausted = True
+                        break
+                    cursors = [r.get(cursor) if isinstance(r, dict) else None
+                               for r in page]
+                    for row, value in zip(page, cursors, strict=True):
+                        if value:
+                            if value in seen:
+                                continue
+                            seen.add(value)
+                            chunk_seen.add(value)
+                        rows.append(row)
+                    advanceable = [c for c in cursors if c]
+                    if not advanceable or any(
+                            a >= b for a, b in itertools.pairwise(advanceable)):
+                        break
+                    max_cursor = advanceable[-1]
+                    if last_cursor is not None and max_cursor <= last_cursor:
+                        break
+                    if chunk_total is not None and len(chunk_seen) >= chunk_total:
+                        chunk_exhausted = True
+                        break
+                    last_cursor = max_cursor
+            if not chunk_exhausted or (
+                    chunk_total is not None and len(chunk_seen) < chunk_total):
+                return rows, False
+        return rows, True
+
 
 # ── Singleton ──────────────────────────────────────────────────────────────
 
@@ -1226,6 +1391,7 @@ def resolve_api_key(cp, token: str) -> dict | None:
     graph_namespace = None
     graph_is_default = False
     tenancy_unreadable = False
+    _agent_holder = None
     read_scope_mode = "legacy"
     read_graph_ids: list[str] = []
 
@@ -1255,59 +1421,44 @@ def resolve_api_key(cp, token: str) -> dict | None:
     _API_KEY_READ_SCOPE_TIER = ["read_scope_mode", "read_graph_ids"]
     _API_KEY_BASE_SELECT = ["id", "org_id", "key_prefix", "created_via",
                             "created_by", "expires_at", "revoked_at"]
-    try:
-        rows = cp.query(
-            "api_keys",
-            select=_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
-            + _API_KEY_READ_SCOPE_TIER,
-            filters=[("lookup_hash", "eq", h)],
-        )
-    except Exception as e:
-        if not _is_schema_drift_error(e):
-            raise
-        _logger.warning(
-            "api_keys read failed — retrying without asymmetric read-scope "
-            "columns; is migration 20261225000000 applied? (%s)", e)
+    _API_KEY_LADDERS = [
+        (_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
+         + _API_KEY_READ_SCOPE_TIER + ["owner_user_id"],
+         "owner_user_id", "migration 20261227010000", False),
+        (_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
+         + _API_KEY_READ_SCOPE_TIER,
+         "asymmetric read-scope columns", "migration 20261225000000", False),
+        (_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER,  # noqa: RUF005
+         "additive C1 columns", "migration 20260901000001", False),
+        (_API_KEY_BASE_SELECT + ["enabled"],  # noqa: RUF005
+         "additive 'enabled'", "migration 20260813000005", True),
+        (_API_KEY_BASE_SELECT, None, None, True),
+    ]
+    rows = None
+    _last_drift = None
+    for _sel, _dropped, _mig, _missing_tenancy in _API_KEY_LADDERS:
         try:
-            rows = cp.query(
-                "api_keys",
-                select=_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER,  # noqa: RUF005
-                filters=[("lookup_hash", "eq", h)],
-            )
-        except Exception as e2:
-            if not _is_schema_drift_error(e2):
+            rows = cp.query("api_keys", select=_sel,
+                            filters=[("lookup_hash", "eq", h)])
+            # Rung 4+ (pre-C1 schema): tenancy fields could not be read on
+            # this rung, so mark it — a login exchange must not trust the
+            # legacy defaults during a pre-C1 drift window (#17314).
+            tenancy_unreadable = _missing_tenancy
+            break
+        except Exception as e:
+            if not _is_schema_drift_error(e):
                 raise
-            _logger.warning(
-                "api_keys read failed — retrying without additive C1 columns; "
-                "is migration 20260901000001 applied? (%s)", e2)
-            try:
-                # Rung 3: pre-C1 schema (C1 columns absent) — drop only the
-                # C1 tier; enabled stays enforced (#1148 gate survives the
-                # drift window). Tenancy fields could not be read on this rung,
-                # so mark it: a login exchange must not trust the legacy
-                # defaults during a pre-C1 drift window (#17314).
-                tenancy_unreadable = True
-                rows = cp.query(
-                    "api_keys", select=_API_KEY_BASE_SELECT + ["enabled"],  # noqa: RUF005
-                    filters=[("lookup_hash", "eq", h)],
-                )
-            except Exception as e3:
-                if not _is_schema_drift_error(e3):
-                    raise
+            _last_drift = e
+            if _dropped is not None:
                 _logger.warning(
-                    "api_keys read failed — retrying without additive 'enabled'; "
-                    "is migration 20260813000005 applied? (%s)", e3)
-                try:
-                    tenancy_unreadable = True
-                    rows = cp.query(
-                        "api_keys", select=_API_KEY_BASE_SELECT,
-                        filters=[("lookup_hash", "eq", h)],
-                    )
-                except Exception as e4:
-                    _logger.warning(
-                        "api_keys base-only read failed — fail-closed (missing base "
-                        "column or control-plane outage): %s", e4)
-                    raise
+                    "api_keys schema drift — retrying without %s; is %s applied?",
+                    _dropped, _mig)
+            else:
+                _logger.warning(
+                    "api_keys base-only read failed with schema drift")
+    if rows is None:
+        assert _last_drift is not None
+        raise _last_drift
     if rows:
         row = rows[0]
         if row.get("revoked_at") is not None:
@@ -1326,6 +1477,8 @@ def resolve_api_key(cp, token: str) -> dict | None:
         key_id = row["id"]
         created_via = row.get("created_via")
         created_by = row.get("created_by")
+        from tortoise.team_permissions import key_holder_user_id
+        _agent_holder = key_holder_user_id(row)
         key_prefix = row.get("key_prefix")
         # C1 (#2110): tenancy fields from the api_keys row. Safe defaults on
         # any additive-read degrade (pre-C1 schema → the base-only fallback
@@ -1515,6 +1668,17 @@ def resolve_api_key(cp, token: str) -> dict | None:
     # marker tells `carry_resolved_allowances` this dict is already resolved;
     # a failure to resolve leaves the marker off so the gate's own fail-closed
     # resolver still runs.
+    # #17583 — a user-owned key (api_keys.owner_user_id set) is a delegated
+    # agent: its effective ceiling is User ∩ Agent, resolved LIVE on every
+    # request. The owning human's missing membership refuses the key outright.
+    if _agent_holder:
+        from tortoise import agent_permissions as _agent_perm
+        _bounded = _agent_perm.apply_api_key_agent_ceiling(
+            cp, _limits, user_id=_agent_holder, key_id=key_id,
+            raw_scopes=scopes, legacy_full_access=legacy_full_access)
+        if _bounded is None:
+            return None
+        _limits = _bounded
     try:
         from tortoise.quota import _arm_graph_storage
         _arm_graph_storage(_limits, tier)
@@ -3897,6 +4061,249 @@ def connector_list_by_sync_eligible(cp) -> list[dict]:
         filters=[("sync_status", "eq", "error")],
     )
     return rows
+
+
+# ── Connector sync job queue (migration 20261228000001, #2639) ──────────────
+#
+# Durable Postgres lease queue for the connector sync engine (AD-1: SELECT ...
+# FOR UPDATE SKIP LOCKED — no Temporal / Inngest / Redis). Every RPC is
+# service_role only. The queue carries SCOPED WORK REFERENCES ONLY (org_id,
+# connector_id, trigger, config_generation) — never credentials or payloads.
+
+def _connector_sync_rpc(cp, fn: str, body: dict) -> dict:
+    result = cp.rpc_value(fn, body)
+    if not isinstance(result, dict):
+        raise RuntimeError(f"{fn} returned non-dict result: {result!r}")
+    return result
+
+
+def connector_sync_job_enqueue(cp, *, org_id: str, connector_id: str,
+                               trigger: str = "schedule",
+                               idempotency_key: str | None = None,
+                               max_attempts: int = 5,
+                               now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_trigger": trigger,
+        "p_idempotency_key": idempotency_key,
+        "p_max_attempts": max_attempts,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "enqueue_connector_sync_job", body)
+
+
+def connector_sync_job_claim(cp, *, worker_id: str, lease_seconds: int = 120,
+                             max_tenant_running: int = 1,
+                             source_types: list[str] | None = None,
+                             now: str | None = None,
+                             org_id: str | None = None,
+                             graph_id: str | None = None) -> dict:
+    body: dict = {
+        "p_worker_id": worker_id,
+        "p_lease_seconds": lease_seconds,
+        "p_max_tenant_running": max_tenant_running,
+    }
+    if source_types is not None:
+        body["p_source_types"] = list(source_types)
+    if org_id is not None:
+        body["p_org_id"] = org_id
+    if graph_id is not None:
+        body["p_graph_id"] = graph_id
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "claim_connector_sync_job", body)
+
+
+def connector_sync_job_complete(cp, *, org_id: str, connector_id: str,
+                                job_id: str, lock_token: str,
+                                new_cursor: dict | None = None,
+                                result: dict | None = None,
+                                now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_job_id": job_id,
+        "p_lock_token": lock_token,
+        "p_new_cursor": new_cursor,
+        "p_result": result,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "complete_connector_sync_job", body)
+
+
+def connector_sync_job_fail(cp, *, org_id: str, connector_id: str,
+                            job_id: str, lock_token: str, error: str,
+                            retryable: bool = True,
+                            retry_delay_seconds: float = 0.0,
+                            now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_job_id": job_id,
+        "p_lock_token": lock_token,
+        "p_error": error,
+        "p_retryable": retryable,
+        "p_retry_delay_seconds": retry_delay_seconds,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "fail_connector_sync_job", body)
+
+
+def connector_sync_job_renew(cp, *, org_id: str, connector_id: str,
+                             job_id: str, lock_token: str,
+                             lease_seconds: int, now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_job_id": job_id,
+        "p_lock_token": lock_token,
+        "p_lease_seconds": lease_seconds,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "renew_connector_sync_job", body)
+
+
+def connector_sync_record_admitted_points(cp, *, job_id: str, org_id: str,
+                                          connector_id: str,
+                                          points: list[dict],
+                                          now: str | None = None) -> dict:
+    body: dict = {
+        "p_job_id": job_id,
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_points": points,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "record_connector_sync_admitted_points", body)
+
+
+def connector_sync_list_admitted_points(cp, *, org_id: str, connector_id: str,
+                                        coordinate: str) -> list[str]:
+    result = _connector_sync_rpc(
+        cp, "list_connector_sync_admitted_points",
+        {"p_org_id": org_id, "p_connector_id": connector_id,
+         "p_coordinate": coordinate})
+    ids = result.get("point_ids")
+    if not isinstance(ids, list):
+        raise RuntimeError(
+            "list_connector_sync_admitted_points returned invalid point_ids: "
+            f"{result!r}")
+    return [str(x) for x in ids if x]
+
+
+def connector_sync_delete_admitted_point(cp, *, org_id: str, connector_id: str,
+                                        coordinate: str, point_id: str) -> dict:
+    return _connector_sync_rpc(
+        cp, "delete_connector_sync_admitted_point",
+        {"p_org_id": org_id, "p_connector_id": connector_id,
+         "p_coordinate": coordinate, "p_point_id": point_id})
+
+
+def connector_sync_clear_job_admissions(cp, *, job_id: str) -> dict:
+    return _connector_sync_rpc(
+        cp, "clear_connector_sync_job_admissions", {"p_job_id": job_id})
+
+
+def connector_sync_jobs_scrub(cp, *, org_id: str, scrub, key_scrub=None,
+                              connector_id: str | None = None) -> int:
+    """Scrub erased tokens from queue-job error/result/key payloads for an org."""
+    key_scrub = key_scrub or scrub
+    base_filters: list[tuple[str, str, object]] = [("org_id", "eq", org_id)]
+    if connector_id is not None:
+        base_filters.append(("connector_id", "eq", connector_id))
+    rows = _keyset_iter_all(
+        cp, "connector_sync_jobs",
+        id_col="job_id",
+        select=["job_id", "last_error", "result", "idempotency_key"],
+        base_filters=base_filters,
+    )
+    changed = 0
+    for row in rows:
+        patch: dict[str, object] = {}
+        last_error = row.get("last_error")
+        if isinstance(last_error, str):
+            scrubbed = scrub(last_error)
+            if scrubbed != last_error:
+                patch["last_error"] = scrubbed
+        result = row.get("result")
+        if result is not None:
+            scrubbed = scrub(result)
+            if scrubbed != result:
+                patch["result"] = scrubbed
+        key = row.get("idempotency_key")
+        if isinstance(key, str):
+            scrubbed = key_scrub(key)
+            if scrubbed != key:
+                # Clear rather than rewrite the key so scrubbing can never
+                # collide with another retained delivery key.
+                patch["idempotency_key"] = None
+        if not patch:
+            continue
+        _cp_rows(
+            cp, "connector_sync_jobs", method="PATCH",
+            filters=[("org_id", "eq", org_id),
+                     ("job_id", "eq", row.get("job_id"))],
+            json_body=patch,
+        )
+        changed += 1
+    return changed
+
+
+def connector_sync_idempotency_keys_scrub(cp, *, org_id: str, scrub,
+                                          connector_id: str | None = None) -> int:
+    """Scrub erased tokens from retained webhook delivery keys for an org."""
+    base_filters: list[tuple[str, str, object]] = [("org_id", "eq", org_id)]
+    if connector_id is not None:
+        base_filters.append(("connector_id", "eq", connector_id))
+    rows = _keyset_iter_all(
+        cp, "connector_sync_idempotency_keys",
+        id_col="id",
+        select=["id", "idempotency_key"],
+        base_filters=base_filters,
+    )
+    changed = 0
+    for row in rows:
+        key = row.get("idempotency_key")
+        if not isinstance(key, str):
+            continue
+        scrubbed = scrub(key)
+        if scrubbed == key:
+            continue
+        _cp_rows(
+            cp, "connector_sync_idempotency_keys", method="DELETE",
+            filters=[("org_id", "eq", org_id),
+                     ("id", "eq", row.get("id"))],
+        )
+        changed += 1
+    return changed
+
+
+def connector_sync_queue_health(cp, *, org_id: str | None = None,
+                                now: str | None = None) -> dict:
+    body: dict = {"p_org_id": org_id}
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "connector_sync_queue_health", body)
+
+
+def connector_sync_prune_jobs(cp, *, before: str,
+                              org_id: str | None = None) -> dict:
+    body: dict = {"p_before": before, "p_org_id": org_id}
+    return _connector_sync_rpc(cp, "prune_connector_sync_jobs", body)
+
+
+def scrub_connector_sync_erasure(cp, *, org_id: str, connector_id: str,
+                                 tokens: list[str]) -> dict:
+    return _connector_sync_rpc(
+        cp, "scrub_connector_sync_erasure",
+        {"p_org_id": org_id, "p_connector_id": connector_id,
+         "p_tokens": list(tokens)})
 
 
 # ── Analytic-feed staging (migration 20261217020000, #16575) ───────────────
