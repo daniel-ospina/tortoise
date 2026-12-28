@@ -339,7 +339,7 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
     assert [p["id"] for p in out["pointers"]] == ["pt_1"]
     point_legs = seen_kwargs["point"]
     assert len(point_legs) == 1, "superseded arm must be skipped below 300 ms"
-    assert point_legs[0].get("_elevated_timeout_ms") == 250
+    assert point_legs[0].get("_elevated_timeout_ms") == 100
     assert embed_budgets == [0.1]
     assert ont_calls == []
 

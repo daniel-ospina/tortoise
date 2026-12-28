@@ -2123,8 +2123,11 @@ def run_volunteer_pipeline(
                     "_elevated_timeout_ms", VOLUNTEER_REMOTE_LEG_BUDGET_MS
                 )
             else:
-                leg_budget = max(50, min(VOLUNTEER_REMOTE_LEG_BUDGET_MS,
-                                         int(_left - 150)))
+                # Reserve the why-stage minimum plus margin for the legs.
+                leg_budget = max(50, min(
+                    VOLUNTEER_REMOTE_LEG_BUDGET_MS,
+                    int(_left - (_WHY_MIN_BUDGET_MS + 100.0)),
+                ))
                 leg_kwargs["_elevated_timeout_ms"] = min(
                     int(leg_kwargs.get("_elevated_timeout_ms") or leg_budget),
                     leg_budget,
@@ -2171,7 +2174,7 @@ def run_volunteer_pipeline(
         if (
             len(live_pool) < max_pointers
             and _stage3_elapsed_ms < VOLUNTEER_SUPERSEDED_ARM_BUDGET_MS
-            and (_left is None or _left > 300.0)
+            and (_left is None or _left > _WHY_MIN_BUDGET_MS + 150.0)
         ):
             arm_trace: list[dict] = []
             arm_kwargs = dict(kwargs)
@@ -2180,7 +2183,7 @@ def run_volunteer_pipeline(
                 arm_kwargs["_elevated_timeout_ms"] = max(
                     50,
                     min(int(arm_kwargs.get("_elevated_timeout_ms") or 500),
-                        int(_left - 150)),
+                        int(_left - (_WHY_MIN_BUDGET_MS + 50.0))),
                 )
             try:
                 superseded_hits = [
@@ -2508,7 +2511,7 @@ def run_volunteer_pipeline(
                 why_labels_by_id[pid] = _LABEL_FOR_ENTITY_TYPE.get(etype, "Point")
 
         _left = _remaining_budget_ms()
-        if _left is not None and _left < _WHY_MIN_BUDGET_MS:
+        if why_ids and _left is not None and _left < _WHY_MIN_BUDGET_MS:
             return degraded_response(DEGRADED_TIMEOUT)
         blocks: dict[str, dict] = {}
         prefetched_ont_links: dict[str, list[dict]] | None = None

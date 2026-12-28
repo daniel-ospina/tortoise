@@ -1466,12 +1466,13 @@ def test_live_pending_selectors_skip_uncaptured_and_blank_narrative_sessions(
     blank = f"blank-{uuid.uuid4().hex[:10]}"
     ws_blank = f"ws-{uuid.uuid4().hex[:10]}"
     uncaptured = f"uncaptured-{uuid.uuid4().hex[:10]}"
+    turns_only = f"turns-{uuid.uuid4().hex[:10]}"
     raw_parent = f"raw-{uuid.uuid4().hex[:10]}"
     child = f"child-{uuid.uuid4().hex[:10]}"
     try:
         with app.cursor() as cur:
             cur.execute("SELECT set_config('app.current_org_id', %s, true)", (org_id,))
-        for sid in (direct, blank, ws_blank, uncaptured, raw_parent):
+        for sid in (direct, blank, ws_blank, uncaptured, turns_only, raw_parent):
             ev_id = mf.write_injection_event(
                 app, org_id=org_id, graph_id=graph_id, surface="turn_recall",
                 surfaced_ids=["point/pt_x"], session_id=sid, turn_index=1,
@@ -1492,21 +1493,33 @@ def test_live_pending_selectors_skip_uncaptured_and_blank_narrative_sessions(
                  org_id, graph_id, child))
             cur.execute(
                 "INSERT INTO public.node_identity "
-                "(org_id, graph_id, node_label, node_key) VALUES (%s, %s, 'Session', %s)",
-                (org_id, graph_id, child))
+                "(org_id, graph_id, node_label, node_key) VALUES "
+                "(%s, %s, 'Session', %s), "
+                "(%s, %s, 'Session', %s), "
+                "(%s, %s, 'Point', %s)",
+                (org_id, graph_id, child,
+                 org_id, graph_id, uncaptured,
+                 org_id, graph_id, f"{turns_only}_t0"))
             cur.execute(
                 "INSERT INTO public.session "
-                "(org_id, graph_id, node_key, node_label, id, created_at, harness, props) "
-                "VALUES (%s, %s, %s, 'Session', %s, '2026-12-27T00:00:00+00:00', 'antigravity', %s::jsonb)",
+                "(org_id, graph_id, node_key, node_label, id, created_at, harness, props) VALUES "
+                "(%s, %s, %s, 'Session', %s, '2026-12-27T00:00:00+00:00', 'antigravity', %s::jsonb), "
+                "(%s, %s, %s, 'Session', %s, '2026-12-27T00:00:00+00:00', 'pi', '{}'::jsonb)",
                 (org_id, graph_id, child, child,
-                 json.dumps({"source": f"t3-antigravity-{raw_parent}"})))
-
+                 json.dumps({"source": f"t3-antigravity-{raw_parent}"}),
+                 org_id, graph_id, uncaptured, uncaptured))
+            cur.execute(
+                "INSERT INTO public.point "
+                "(org_id, graph_id, node_key, id, content, is_episodic, status) "
+                "VALUES (%s, %s, %s, %s, '[user] turn-only transcript', true, 'live')",
+                (org_id, graph_id, f"{turns_only}_t0", f"{turns_only}_t0"))
         with app.cursor() as cur:
             cur.execute("SELECT set_config('app.current_org_id', %s, true)", (org_id,))
         for selector in (mf._pending_tier1_session_ids, mf._pending_tier2_session_ids):
             sids = selector(
                 app, org_id=org_id, graph_id=graph_id, since_days=7, limit=25)
             assert direct in sids
+            assert turns_only in sids
             assert raw_parent in sids
             assert blank not in sids
             assert ws_blank not in sids
