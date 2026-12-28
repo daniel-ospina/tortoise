@@ -1996,6 +1996,11 @@ _GENERIC_PART_NOUNS: frozenset[str] = frozenset({
     "service", "services", "tool", "tools",
 })
 
+_INVERTED_PREP_PREFIX_MODS: frozenset[str] = frozenset({
+    "the", "a", "an", "our", "their", "its",
+    "new", "newest", "core", "key", "main", "primary",
+})
+
 _NP_END_FOLLOWERS: frozenset[str] = _GENERIC_PART_NOUNS
 
 _FRAMED_QUOTE_RE = re.compile(
@@ -2153,7 +2158,6 @@ _FOLLOWUP_OBLIGATION_CUES: frozenset[str] = frozenset({
     "add-on", "addon", "extra", "separately",
     "require", "requires", "required", "must",
 })
-_COLON_HEADER_RE = re.compile(r"^[^.?!:]{1,40}:")
 
 
 def _is_followup_continuation(
@@ -2175,15 +2179,31 @@ def _is_followup_continuation(
             return False
     low = _normalize_width_and_fold(raw).replace("\u2019", "'").strip()
     m_header = re.match(r"^(?:correction|update|note)\s*:\s*(.*)$", low)
-    if _COLON_HEADER_RE.match(low) and not m_header:
+    if m_header:
+        body = m_header.group(1)
+        words = re.findall(r"[a-z]+", body)
+        if not words or words[0] not in _CORRECTION_ANAPHOR_WORDS:
+            return False
+        if _followup_has_signal(low, extra_cues):
+            return True
+        body_toks = _raw_token_seq(body)
+        allowed = _FOLLOWUP_ALLOWED_TOKENS | _FOLLOWUP_OBLIGATION_CUES
+        return (
+            ("$" in body or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks))
+            and all(
+                t.isdigit() or t in allowed or any(_cue_prefix_match(t, c) for c in extra_cues)
+                for t in _content_tokens(body)
+            )
+        )
+    if re.search(r"(?<!\d):|:(?!\d)", low):
         return False
-    has_colon_or_digit = (":" in low) or any(ch.isdigit() for ch in low)
+    has_digit = any(ch.isdigit() for ch in low)
     non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
     for s_idx, (chunk, delim) in enumerate(non_empty_sents):
         clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
         if not clow:
             continue
-        pos_ok = s_idx == 0 or not has_colon_or_digit
+        pos_ok = s_idx == 0 or not has_digit
         if _starts_with_opener(clow, _CONTINUATION_OPENERS) and pos_ok:
             return True
         if (_starts_with_opener(clow, _BARE_ANAPHOR_OPENERS) and pos_ok
@@ -2192,19 +2212,14 @@ def _is_followup_continuation(
         if clow.strip(" .!?") in _BARE_FRAGMENT_PHRASES and pos_ok:
             return True
         if (len(non_empty_sents) == 1
-                and not has_colon_or_digit
+                and not has_digit
                 and "?" not in delim
                 and _sentence_is_contested(chunk, delim)):
             stoks = _raw_token_seq(chunk)
             if 1 <= len(stoks) <= 2:
                 return True
-    if m_header:
-        words = re.findall(r"[a-z]+", m_header.group(1))
-        if words and words[0] in _CORRECTION_ANAPHOR_WORDS and _followup_has_signal(low, extra_cues):
-            return True
-    # Fail-closed on unowned financial/obligation follow-ups: route to Stage-3 AI
-    # rather than maintaining English-idiom regex carve-outs. Unrelated colon
-    # headers ("HR note: ...") already returned False above.
+    # Fail-closed on unowned, unlabeled financial/obligation follow-ups: route
+    # to Stage-3 AI rather than maintaining English-idiom regex carve-outs.
     if "$" in low:
         return True
     toks = _raw_token_seq(raw)
@@ -2824,7 +2839,7 @@ def _part_span_ends_np(
 ) -> bool:
     """True when ``part_name`` terminates its noun phrase (blocks ``SSO migration guides``)."""
     name_str = str(part_name or "").strip()
-    if name_str:
+    if name_str and part_end == len(tokens):
         m_exact = re.search(
             re.escape(name_str) + r"([^\S\n]*)(.?)",
             chunk,
@@ -2832,17 +2847,7 @@ def _part_span_ends_np(
         )
         if m_exact:
             next_ch = m_exact.group(2)
-            if not next_ch or next_ch in ".;:!?)":
-                return True
-            if next_ch == ",":
-                # Only allow an uncontested non-restrictive relative clause (", which/who"),
-                # rejecting trailing hedges/appositives (", reportedly", ", a customer").
-                after = chunk[m_exact.end():].lstrip()
-                if not re.match(r"(?:which|who)\b", after, flags=re.IGNORECASE):
-                    return False
-                if "$" in after:
-                    return False
-                return not any(t in _FAST_STOP_WORDS for t in _raw_token_seq(after))
+            return (not next_ch) or next_ch in ".;!?)"
     if part_end < len(tokens):
         if part_end + 1 == len(tokens) and tokens[part_end] in _NP_END_FOLLOWERS:
             return True
@@ -2874,7 +2879,7 @@ def _part_span_ends_np(
     if not m:
         return True
     tail = m.group(1).lstrip()
-    return (not tail) or tail[0] in ".;:)!]"
+    return (not tail) or tail[0] in ".;)!]"
 
 
 def _span_matches_verb_subject(
@@ -2987,7 +2992,13 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             # mentions neither endpoint (e.g. "Sort of."), or carries an anaphor.
             if invalid_after[s_idx]:
                 continue
-            if "?" in delim or "$" in chunk or _has_framed_quote(chunk) or _MULTICLAUSE_COORD_RE.search(chunk):
+            if (
+                "?" in delim
+                or "$" in chunk
+                or ":" in chunk
+                or _has_framed_quote(chunk)
+                or _MULTICLAUSE_COORD_RE.search(chunk)
+            ):
                 continue
             tokens = _raw_token_seq(chunk)
             if not tokens or any(t in _FAST_STOP_WORDS for t in tokens):
@@ -2996,9 +3007,56 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             if not p_spans:
                 continue
             c_spans = _contiguous_entity_spans(tokens, container_name)
+            n_toks = len(tokens)
+            lead_det_end = 0
+            while lead_det_end < n_toks and tokens[lead_det_end] in {"the", "a", "an", "our", "their"}:
+                lead_det_end += 1
+            lead_c_spans = [(cs, ce) for cs, ce in c_spans if cs <= lead_det_end]
+            lead_p_spans = [(ps, pe) for ps, pe in p_spans if ps <= lead_det_end]
+            c_end_by_start = {cs: ce for cs, ce in c_spans}
+            p_end_by_start = {ps: pe for ps, pe in p_spans}
+            next_non_art = [n_toks] * (n_toks + 1)
+            next_non_obj_det = [n_toks] * (n_toks + 1)
+            next_non_aux = [n_toks] * (n_toks + 1)
+            next_non_copula = [n_toks] * (n_toks + 1)
+            for idx_t in range(n_toks - 1, -1, -1):
+                tok_t = tokens[idx_t]
+                next_non_art[idx_t] = next_non_art[idx_t + 1] if tok_t in {"the", "a", "an"} else idx_t
+                next_non_obj_det[idx_t] = (
+                    next_non_obj_det[idx_t + 1]
+                    if tok_t in {"the", "a", "an", "its", "our", "their", "one"}
+                    else idx_t
+                )
+                next_non_aux[idx_t] = (
+                    next_non_aux[idx_t + 1]
+                    if tok_t in {"is", "are", "was", "were"}
+                    else idx_t
+                )
+                next_non_copula[idx_t] = (
+                    next_non_copula[idx_t + 1]
+                    if tok_t in {"is", "are", "was", "were", "the", "a", "an"}
+                    else idx_t
+                )
+            lead_c_aux_end = 0
+            if lead_c_spans:
+                lead_c_aux_end = lead_c_spans[0][1]
+                while lead_c_aux_end < n_toks and tokens[lead_c_aux_end] in {"is", "are", "was", "were", "also"}:
+                    lead_c_aux_end += 1
+            direct_part_ok_end = 0
+            if lead_p_spans:
+                direct_part_ok_end = lead_p_spans[0][1]
+                while direct_part_ok_end < n_toks and tokens[direct_part_ok_end] in {
+                    "is", "are", "was", "were", "also", "a", "an", "the",
+                    "core", "key", "submodule", "part", "member",
+                }:
+                    direct_part_ok_end += 1
+            inv_prefix_limit = 0
+            inv_allowed = _INVERTED_PREP_PREFIX_MODS | _GENERIC_PART_NOUNS
+            while inv_prefix_limit < n_toks and tokens[inv_prefix_limit] in inv_allowed:
+                inv_prefix_limit += 1
             # 1. Direct verb or possessive: "<container> <verb|has|have> <part>"
-            for c_start, c_end in c_spans:
-                for v in range(c_end, len(tokens)):
+            for c_start, c_end in lead_c_spans:
+                for v in range(c_end, min(n_toks, c_end + 4)):
                     tok = tokens[v]
                     if tok not in verb_cues and tok not in CONTAINMENT_POSSESSIVE_CUES:
                         continue
@@ -3006,8 +3064,13 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         tokens, c_start, c_end, v, other_entity_names
                     ):
                         continue
-                    for p_start, p_end in p_spans:
-                        if p_start <= v:
+                    obj_start = next_non_obj_det[v + 1]
+                    cand_p_starts = sorted(
+                        {v + 1} | set(range(max(v + 1, obj_start - 1), min(n_toks, obj_start + 4)))
+                    )
+                    for p_start in cand_p_starts:
+                        p_end = p_end_by_start.get(p_start)
+                        if p_end is None:
                             continue
                         if not _span_matches_verb_object(tokens, v, p_start):
                             continue
@@ -3035,7 +3098,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 cue_end = i + 1
                 if tok in _FAST_PREP_SINGLE:
                     cue = tok
-                elif i + 1 < len(tokens) and (tok, tokens[i + 1]) in _FAST_PREP_PAIR:
+                elif i + 1 < n_toks and (tok, tokens[i + 1]) in _FAST_PREP_PAIR:
                     cue = f"{tok} {tokens[i + 1]}"
                     cue_end = i + 2
                 if cue is None:
@@ -3043,60 +3106,48 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 if cue in ("consists of", "consist of", "composed of",
                            "decomposes into", "decompose into"):
                     # "<container> consists of / decomposes into <part>"
-                    if (any(
-                            _span_matches_verb_subject(tokens, cs, ce, i, other_entity_names)
-                            or (cue == "composed of"
-                                and ce < i
-                                and all(t in {"is", "are", "was", "were", "also"}
-                                        for t in tokens[ce:i])
-                                and all(t in {"the", "a", "an", "our", "their"}
-                                        for t in tokens[:cs]))
-                            for cs, ce in c_spans)
-                            and any(
-                                p_start >= cue_end
-                                and _span_matches_verb_object(tokens, cue_end - 1, p_start)
-                                and _part_span_ends_np(chunk, tokens, p_end, part_name, other_entity_names)
-                                for p_start, p_end in p_spans)):
-                        return cue
-                    continue
-                # "<part> ... <cue> <container>"
-                after_cue = list(tokens[cue_end:])
-                while after_cue and after_cue[0] in {"the", "a", "an"}:
-                    after_cue.pop(0)
-                if not after_cue:
-                    continue
-                direct_part_before = any(
-                    all(t in {"the", "a", "an", "our", "their"} for t in tokens[:p_start])
-                    and all(
-                        t in {"is", "are", "was", "were", "also", "a", "an", "the",
-                              "core", "key", "submodule", "part", "member"}
-                        for t in tokens[p_end:i]
-                    )
-                    for p_start, p_end in p_spans
-                    if p_end <= i
-                )
-                if any(c_start >= cue_end
-                       and all(t in {"the", "a", "an"} for t in tokens[cue_end:c_start])
-                       and (not direct_part_before or c_end == len(tokens))
-                       for c_start, c_end in c_spans):
-                    if direct_part_before:
-                        return cue
-                    part_str = str(part_name or "").strip()
-                    rel_clause_after = bool(
-                        part_str
-                        and re.search(
-                            re.escape(part_str) + r"[^\S\n]*,\s*(?:which|who)\b",
-                            chunk,
-                            flags=re.IGNORECASE,
+                    if lead_c_spans:
+                        cs, ce = lead_c_spans[0]
+                        subj_ok = (
+                            (ce <= i <= ce + 3
+                             and _span_matches_verb_subject(tokens, cs, ce, i, other_entity_names))
+                            or (cue == "composed of" and ce < i <= lead_c_aux_end)
                         )
-                    )
-                    if after_cue and any(
-                        p_start >= c_end
-                        and all(t in {"is", "are", "was", "were", "the", "a", "an"}
-                                for t in tokens[c_end:p_start])
-                        and (
-                            p_end == len(tokens)
-                            or rel_clause_after
+                        if subj_ok:
+                            obj_start = next_non_obj_det[cue_end]
+                            cand_p_starts = sorted(
+                                {cue_end} | set(range(max(cue_end, obj_start - 1), min(n_toks, obj_start + 4)))
+                            )
+                            for p_start in cand_p_starts:
+                                p_end = p_end_by_start.get(p_start)
+                                if p_end is None:
+                                    continue
+                                if (_span_matches_verb_object(tokens, cue_end - 1, p_start)
+                                        and _part_span_ends_np(chunk, tokens, p_end, part_name, other_entity_names)):
+                                    return cue
+                    continue
+                if cue_end >= n_toks:
+                    continue
+                after_idx = next_non_art[cue_end]
+                if after_idx >= n_toks:
+                    continue
+                dpb = bool(lead_p_spans) and lead_p_spans[0][1] <= i <= direct_part_ok_end
+                inv_ok = (i == 0) or (i <= inv_prefix_limit and tokens[i - 1] in _GENERIC_PART_NOUNS)
+                if not dpb and not inv_ok:
+                    continue
+                c_end = c_end_by_start.get(cue_end)
+                if c_end is None:
+                    c_end = c_end_by_start.get(after_idx)
+                if c_end is not None:
+                    if dpb:
+                        if c_end == n_toks:
+                            return cue
+                    elif inv_ok:
+                        p_end = p_end_by_start.get(next_non_aux[c_end])
+                        if p_end is None:
+                            p_end = p_end_by_start.get(next_non_copula[c_end])
+                        if p_end is not None and (
+                            p_end == n_toks
                             or (
                                 len(tokens[p_end:]) >= 2
                                 and tokens[p_end] in {"is", "are"}
@@ -3109,15 +3160,20 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                     )
                                 )
                             )
-                        )
-                        for _, c_end in c_spans
-                        for p_start, p_end in p_spans
-                    ):
-                        return cue
+                        ):
+                            return cue
                 elif (own_item and not require_named_container
-                      and after_cue[0] in CONTAINMENT_ANAPHORA
-                      and any(p_start > cue_end or p_end <= i for p_start, p_end in p_spans)):
-                    return cue
+                      and tokens[after_idx] in CONTAINMENT_ANAPHORA):
+                    ana_end = after_idx + 1
+                    if dpb:
+                        if ana_end == n_toks:
+                            return cue
+                    elif inv_ok:
+                        p_end = p_end_by_start.get(next_non_aux[ana_end])
+                        if p_end is None:
+                            p_end = p_end_by_start.get(next_non_copula[ana_end])
+                        if p_end == n_toks:
+                            return cue
     return None
 
 def _canonical_containment_semantics(value: str | None) -> str | None:
@@ -3425,31 +3481,39 @@ def containment_proposal_grounding(
         same_kind=_kind_matches(container_kind, part_kind))
     if cue is not None:
         container_fold = _fold(container)
+        entities_list = embed_list.get("entities") or ()
         other_names = [
             str(e.get("name"))
-            for e in (embed_list.get("entities") or ())
+            for e in entities_list
             if isinstance(e, Mapping)
             and e.get("name")
             and _fold(e.get("name")) not in {part_fold, container_fold}
         ]
-        container_tokens = _content_set(container)
-        container_items = [
-            idx
-            for idx, item in _batch_items(embed_list)
-            if (container_fold and container_fold in {
-                _fold(raw) for raw in _iter_names(item.get("about_entities"))
-            }) or (container_tokens and container_tokens <= _content_set(item.get("content")))
-        ]
-        if _states_containment(
-            embed_list,
-            {"name": container, "items": sorted(container_items)},
-            container,
-            part,
-            require_named_container=True,
-            same_kind=_kind_matches(container_kind, part_kind),
-        ) is not None:
-            cue = None
-        else:
+        same_kind = _kind_matches(container_kind, part_kind)
+        for _idx, item in _batch_items(embed_list):
+            for field_name in ("content", "quote"):
+                val = str(item.get(field_name) or "").strip()
+                if not (val and _contains_anchor(val, container) and _contains_anchor(val, part)):
+                    continue
+                for sc, sd in _split_sentences(val, initialism_boundaries=True):
+                    sent = (sc + sd).strip()
+                    if not (sent and _contains_anchor(sent, container) and _contains_anchor(sent, part)):
+                        continue
+                    if _states_containment(
+                        {"entities": entities_list, "points": [{"content": sent}], "events": []},
+                        {"name": container, "items": [0]},
+                        container,
+                        part,
+                        require_named_container=True,
+                        same_kind=same_kind,
+                    ) is not None:
+                        cue = None
+                        break
+                if cue is None:
+                    break
+            if cue is None:
+                break
+        if cue is not None:
             for _idx, item in _batch_items(embed_list):
                 has_tags = bool(item.get("about_entities"))
                 for field_name in ("content", "quote"):
@@ -4667,19 +4731,27 @@ def _dispatch_declared(
                 d_spans = _contiguous_entity_spans(toks, dst_name)
                 if not (s_spans and d_spans):
                     continue
+                lead_s = [
+                    (ss, se)
+                    for ss, se in s_spans
+                    if all(t in {"the", "a", "an", "our"} for t in toks[:ss])
+                ]
+                tail_d = [(ds, de) for ds, de in d_spans if de == len(toks)]
+                if not (lead_s and tail_d):
+                    continue
                 for pv in variants:
                     pv_len = len(pv)
-                    for p0 in range(len(toks) - pv_len + 1):
-                        if toks[p0:p0 + pv_len] != pv:
-                            continue
+                    for _ss, se in lead_s:
+                        p0 = se
                         p1 = p0 + pv_len
-                        if (any(se == p0 and all(t in {"the", "a", "an", "our"} for t in toks[:ss])
-                                for ss, se in s_spans)
-                                and any(ds >= p1
-                                        and de == len(toks)
-                                        and all(t in {"the", "a", "an", "its", "our", "their"}
-                                                for t in toks[p1:ds])
-                                        for ds, de in d_spans)):
+                        if toks[p0:p1] != pv:
+                            continue
+                        if any(
+                            ds >= p1
+                            and all(t in {"the", "a", "an", "its", "our", "their"}
+                                    for t in toks[p1:ds])
+                            for ds, _de in tail_d
+                        ):
                             return True
         return False
 

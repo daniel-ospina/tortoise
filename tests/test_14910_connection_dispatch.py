@@ -245,8 +245,23 @@ class TestTheTiers:
         """`hasPart`/`contains` found, and DIRECTIONAL recall 1.0 — the tier's
         own ground truth is the tuple order, because `#14911` measured the reverse
         (`salience decay → Tortoise`) and called that a different defect from
-        "missing"."""
-        out = dispatch_connections(_tier(name))
+        "missing". Unrestricted `, which` clauses fail closed offline and route
+        to Stage-3 AI with the full relative clause visible."""
+        if name == "T-cross-paragraph":
+            out = dispatch_connections(_tier(name))
+        else:
+            offline = dispatch_connections(_tier(name))
+            assert _edges(offline) == set(), (name, offline["relations"])
+            part_of = [d for d in offline["decisions"] if d["family"] == "part_of"]
+            assert part_of and {d["band"] for d in part_of} == {"held"}, (name, part_of)
+            seen: list[str] = []
+
+            def esc(iid: str, prompt: str, offered: Any, _seen: list[str] = seen) -> str:
+                _seen.append(prompt)
+                return "Tortoise" if "Tortoise" in offered else NONE
+
+            out = dispatch_connections(_tier(name), escalate=esc)
+            assert seen and ", which" in seen[0], (name, seen)
         assert _edges(out) == TIERS[name]["expect"]["edges"], out["relations"]
         for rel in out["relations"]:
             assert rel["predicate"] in dict(CONTAINMENT_DIRECTION)
@@ -1637,17 +1652,17 @@ class TestCoMentionIsNotContainment:
             "Harbor has Quickstart as a feature.",
             "Within Harbor, Quickstart is included.",
             "Harbor 2.0 contains Quickstart.",
-            "Harbor contains Quickstart, which lowers weight when unused.",
+            "Harbor ships Quickstart as part of its offering.",
         ):
             found = dispatch_connections(_batch(part_text))
             assert _edges(found) == {("Harbor", "Quickstart")}, (
                 part_text, found["relations"])
         for part_text in (
+            "Harbor contains Quickstart, which lowers weight when unused.",
             "Harbor contained Quickstart.",
             "Harbor, which contains Quickstart, ships today.",
             "Harbor's features include Quickstart.",
             "Harbor contains Quickstart, not Acme.",
-            "Harbor ships Quickstart as part of its offering.",
         ):
             offline = dispatch_connections(_batch(part_text))
             assert _edges(offline) == set(), (part_text, offline["relations"])
@@ -6624,3 +6639,114 @@ class TestLeanRebuildInvariants17248:
             "Basic",
         ) is None
         assert time.perf_counter() - t1 < 0.5
+
+    @pytest.mark.parametrize(
+        "note_turn",
+        [
+            "HR dept. note: Alice salary $100.",
+            "Note: Alice salary $100.",
+        ],
+    )
+    def test_r2_1_labeled_financial_notes_do_not_leak_to_stage3(self, note_turn: str) -> None:
+        turns = ["Basic mentions SSO.", note_turn]
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [{"content": turns[0], "quote": turns[0], "about_entities": ["Basic", "SSO"]}],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        seen: list[str] = []
+
+        def esc(iid: str, prompt: str, offered: Any) -> str:
+            seen.append(prompt)
+            return NONE if NONE in offered else ""
+
+        dispatch_connections(batch, escalate=esc, source_turns=turns)
+        assert seen and all("Alice" not in p and "$100" not in p for p in seen), seen
+
+    def test_r2_1_anaphoric_financial_note_still_attaches(self) -> None:
+        from tortoise.connection_dispatch import _is_followup_continuation
+
+        assert _is_followup_continuation("Note: that costs $10 extra.", []) is True
+        assert _is_followup_continuation("Note: no Alice salary $100.", []) is False
+
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            "Basic includes SSO: paid upgrade required.",
+            "Basic includes SSO: subject to approval.",
+            "Basic includes SSO, which requires payment.",
+            "I doubt that inside Basic is SSO.",
+        ],
+    )
+    def test_r2_2_r2_3_qualified_and_hypothetical_claims_abstain_offline(
+        self, sentence: str
+    ) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [
+                {
+                    "content": sentence,
+                    "quote": sentence,
+                    "about_entities": ["Basic", "SSO"],
+                }
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        for turns in ([sentence], None):
+            assert dispatch_connections(batch, source_turns=turns)["relations"] == [], (
+                sentence, turns
+            )
+            seen: list[str] = []
+
+            def esc(iid: str, prompt: str, offered: Any, _seen: list[str] = seen) -> str:
+                _seen.append(prompt)
+                return NONE if NONE in offered else ""
+
+            dispatch_connections(batch, escalate=esc, source_turns=turns)
+            assert len(seen) == 1, (sentence, turns, seen)
+
+    def test_r2_4_reverse_direction_veto_checks_each_sentence_independently(self) -> None:
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        complete_list = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product", "type": "object"},
+                {"name": "SSO", "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [],
+            "events": [],
+            "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}],
+        }
+        edus = [
+            {"text": "Basic includes SSO."},
+            {"text": "SSO includes Basic. End of report."},
+        ]
+        grounded_list, receipt = _ground_model_containment_proposals(complete_list, edus=edus)
+        assert receipt["containment_kept"] == 0
+        assert receipt["containment_refused"] == 1
+        assert grounded_list["relations"] == []
+
+    def test_r2_5_states_containment_scales_linearly_on_repeated_tokens(self) -> None:
+        import time
+
+        from tortoise.connection_dispatch import _states_containment
+
+        for text in (("Basic " * 4000) + "SSO.", ("inside " * 4000) + "Basic SSO."):
+            t0 = time.process_time()
+            assert _states_containment(
+                {"points": [{"content": text}], "events": []},
+                {"items": [0]},
+                "SSO",
+                "Basic",
+            ) is None
+            assert time.process_time() - t0 < 0.1, text[:30]
