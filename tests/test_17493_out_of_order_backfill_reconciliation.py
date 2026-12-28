@@ -2218,3 +2218,45 @@ def test_historical_hop_extension_keeps_belief_and_prior_parity(journal):
     assert rebuilt.get("supersessionPriorConfidence") == 0.9, rebuilt
     assert check_consistency(
         str(directory / "events.jsonl"), sdk._get_proj())["ok"] is True
+
+
+def test_revival_then_resupersede_decays_and_saves_prior_on_rebuild(journal):
+    """A revived point superseded again is a new live incarnation: replay and
+    the reference fold decay it and save its prior belief again."""
+    from tortoise.consistency import check_consistency
+
+    sdk, directory = journal
+    c = sdk._create_point(
+        "statement", "revsup c", id="pt_revsup_c",
+        createdAt="2025-01-01T00:00:00Z", confidence=0.9, dedup=False)["id"]
+    u = sdk._create_point(
+        "statement", "revsup u", id="pt_revsup_u",
+        createdAt="2025-02-01T00:00:00Z", dedup=False)["id"]
+    a = sdk._create_point(
+        "statement", "revsup a", id="pt_revsup_a",
+        createdAt="2025-03-01T00:00:00Z", dedup=False)["id"]
+    for old, new in ((a, u), (a, c), (u, c)):
+        _fold(sdk, (old, new))
+    assert _props(sdk, c)["status"] == "live"
+    assert _props(sdk, c).get("confidence") == 0.9
+    d = sdk._create_point(
+        "statement", "revsup d", id="pt_revsup_d",
+        createdAt="2025-04-01T00:00:00Z", dedup=False)["id"]
+    _fold(sdk, (c, d))
+    props = _props(sdk, c)
+    assert props["status"] == "superseded", props
+    assert props.get("confidence") == 0.5, props
+    assert props.get("posterior_alpha") == 1.0, props
+    assert props.get("posterior_beta") == 1.0, props
+    assert props.get("supersessionPriorConfidence") == 0.9, props
+    assert check_consistency(
+        str(directory / "events.jsonl"), sdk._get_proj())["ok"] is True
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    rebuilt = _props(sdk, c)
+    assert rebuilt["status"] == "superseded", rebuilt
+    assert rebuilt.get("confidence") == 0.5, rebuilt
+    assert rebuilt.get("posterior_alpha") == 1.0, rebuilt
+    assert rebuilt.get("posterior_beta") == 1.0, rebuilt
+    assert rebuilt.get("supersessionPriorConfidence") == 0.9, rebuilt
+    assert check_consistency(
+        str(directory / "events.jsonl"), sdk._get_proj())["ok"] is True

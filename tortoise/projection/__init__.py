@@ -9758,6 +9758,7 @@ def plan_point_restamp_folds(
     # the ONE shared reader so the graph fold and this plan cannot drift.
     first_materialize: dict[tuple[str, str], int] = journal_first_materialization(events)
     last_drop: dict[tuple[str, str], int] = {}
+    revive_seqs: dict[str, list[int]] = {}
     pending_deleted: set[tuple[str, str]] = set()
     terminalizers: list[tuple[int, dict]] = []
     for seq, raw in enumerate(events):
@@ -9767,6 +9768,14 @@ def plan_point_restamp_folds(
             rid = ev.get("id")
             if isinstance(rid, str) and _owns_point(ev.get("label")):
                 pending_deleted.add(("Point", rid))
+            continue
+        if (t == "EntityMutated" and ev.get("op") == "revise"
+                and _owns_point(ev.get("label"))):
+            rid = ev.get("id")
+            state = ev.get("state")
+            if (isinstance(rid, str) and isinstance(state, dict)
+                    and str(state.get("status") or "").strip().lower() == "live"):
+                revive_seqs.setdefault(rid, []).append(seq)
             continue
         if t == "PointsMerged":
             for mid in ev.get("merge_ids") or []:
@@ -9809,11 +9818,13 @@ def plan_point_restamp_folds(
         rid = ev.get("id")
         eligible[seq] = bool(rid) and _writable_id(rid)
 
-    # BELIEF half. A point decays to vacuity ONCE, at its FIRST applicable
-    # supersede in this incarnation (later historical hops re-stamp/CORRECTS
-    # but must not re-decay or overwrite the saved prior belief after a later
-    # belief write); EVERY applicable invalidate decays.
-    supersede_decay: dict[str, tuple[int, int | None]] = {}
+    # BELIEF half. A point decays to vacuity ONCE per live incarnation, at its
+    # FIRST applicable supersede (later historical hops re-stamp/CORRECTS but
+    # must not re-decay or overwrite the saved prior belief after a later
+    # belief write). A reconciliation revival is an EntityMutated revise that
+    # restores status='live', opening a new incarnation for decay just like a
+    # hard delete/recreate; EVERY applicable invalidate decays.
+    supersede_decay: dict[str, tuple[tuple[int | None, int | None], int]] = {}
     decays: set[int] = set()
     for seq, ev in terminalizers:
         if not eligible[seq]:
@@ -9829,12 +9840,15 @@ def plan_point_restamp_folds(
         if first is not None and seq < first:
             continue
         if ev.get("type") == "PointSuperseded":
+            revives = [r for r in revive_seqs.get(rid, ())
+                       if r < seq and (drop is None or r > drop)]
+            incarnation = (drop, max(revives) if revives else None)
             prev = supersede_decay.get(rid)
-            if prev is None or prev[0] != drop:
-                supersede_decay[rid] = (drop, seq)
+            if prev is None or prev[0] != incarnation:
+                supersede_decay[rid] = (incarnation, seq)
+                decays.add(seq)
         else:
             decays.add(seq)
-    decays |= {seq for _, seq in supersede_decay.values()}
 
     # STAMP half: the recreate boundary, the EXISTENCE gate, then the supersede
     # canonicalization.
