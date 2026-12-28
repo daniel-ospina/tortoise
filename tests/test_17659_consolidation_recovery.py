@@ -1,6 +1,7 @@
 """#17659 — verify effects and their receipts across an embedded DB restart."""
 from __future__ import annotations
 
+import json
 from contextlib import closing
 
 import pytest
@@ -53,7 +54,7 @@ def _seed(sdk, kind):
     return claim, product
 
 
-def _queue(sdk, kind, a, b):
+def _queue(sdk, kind, a, b, item_id="approval"):
     action, payload = {
         "aboutObject": ("link_claim", {"claim_id": a, "target_id": b}),
         "addresses": ("spine_bridge", {"from_id": a, "to_id": b, "predicate": kind}),
@@ -61,7 +62,7 @@ def _queue(sdk, kind, a, b):
         "refutes": (worker.RECONCILIATION_CLARIFY_KIND, {"claim_a_id": a, "claim_b_id": b}),
     }[kind]
     worker._upsert_clarify_item(
-        sdk._get_proj(), item_id="approval", kind=action, summary="link",
+        sdk._get_proj(), item_id=item_id, kind=action, summary="link",
         confidence=0.9, impact=0.9, voi_score=0.1, entity_ids=[a, b], source_ids=[],
         payload=payload, pattern_key=action, now_iso="2026-12-28T00:00:00+00:00",
     )
@@ -437,8 +438,6 @@ def test_merge_approval_rejects_a_different_survivor(tmp_path):
 
 @pytest.mark.parametrize("mode", ["after_event", "deferred", "structural_denial"])
 def test_record_first_bridge(tmp_path, monkeypatch, mode):
-    import json
-
     from tortoise.allowance_gate import CacheFoldDenial
 
     denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
@@ -479,8 +478,6 @@ def test_record_first_bridge(tmp_path, monkeypatch, mode):
 @pytest.mark.parametrize("kind", ["aboutObject", "refutes", "serves", "addresses"])
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_unprojected_human_link_is_not_a_worker_write(tmp_path, monkeypatch, kind, interrupted):
-    import json
-
     from tortoise.allowance_gate import CacheFoldDenial
 
     denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
@@ -536,7 +533,11 @@ def test_fold_response_lost_before_projection(tmp_path, monkeypatch, event_type)
         assert len(first["folds"][0]["sources_attached"]) == 1
         assert first["duplicates_folded"] == int(event_type == "PointRevised")
     with _open(tmp_path) as sdk:
-        worker.run_retrospective_reconciliation(sdk)
+        retry = worker.run_retrospective_reconciliation(sdk)
+        assert retry["status"] == "complete"
+        assert retry["duplicates_folded"] == retry["proposals_written"] == int(event_type == "PointAdded")
+        assert len(_events(sdk, "PointRevised")) == 1
+        assert len(_events(sdk, "PointAdded")) == 3
         fold, = first["folds"]
         assert sdk._get_point(fold["folded_id"])["dedup_target_id"] == fold["survivor_id"]
         assert len(worker._point_source_urls(sdk._get_proj(), fold["survivor_id"])) == 2
@@ -573,3 +574,356 @@ def test_recover_before_agent_source_is_projected(tmp_path, monkeypatch):
         assert sdk._get_proj().g.ro_query(
             "MATCH (s:Source {url:$url}) RETURN s.id", params={"url": worker.CONSOLIDATION_AGENT_SOURCE_URL},
         ).result_set == [[first["agent_source_id"]]]
+
+
+def _events(sdk, kind):
+    return [e for line in sdk._iter_journal_lines() if (e := json.loads(line))["type"] == kind]
+
+
+def _interrupt_approval(sdk, monkeypatch, kind):
+    a, b = _seed(sdk, kind)
+    _queue(sdk, kind, a, b)
+
+    def interrupt(*args, **kwargs):
+        raise RuntimeError("missing citation")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_cite_agent_source", interrupt)
+        assert worker.batch_accept_clarify_items(sdk)["status"] == "incomplete"
+    assert not _citations(sdk)
+    return a, b
+
+
+@pytest.mark.parametrize("kind,event", [("refutes", "OperatorAdded"), ("aboutObject", "DirectEdgeCreated")])
+def test_journal_refusal(tmp_path, monkeypatch, kind, event):
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        if kind == "aboutObject":
+            sdk.link_entities(kind, a, b)
+            assert sdk._delete_structural_edge(a, b, kind, src_label="Point", tgt_label="Object")
+        previous = len(_events(sdk, event))
+        _queue(sdk, kind, a, b)
+        log = sdk._get_event_log()
+        append = log.append
+        rejected = []
+
+        def refuse(entry):
+            if entry["type"] == event:
+                rejected.append(entry)
+                raise OSError("journal unavailable")
+            return append(entry)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(log, "append", refuse)
+            first = worker.batch_accept_clarify_items(sdk)
+        assert rejected and len(_events(sdk, event)) == previous
+        assert first["status"] == "incomplete" and not _citations(sdk)
+        assert not first["receipts"][0]["committed"] and first["proposals_written"] == 0
+    with _open(tmp_path) as sdk:
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["accepted_ids"] == ["approval"]
+        created, = _events(sdk, event)[previous:]
+        if kind == "refutes":
+            assert created["point"]["id"] != rejected[0]["point"]["id"]
+        assert _citations(sdk) == _effect(sdk, kind, a, b)
+
+
+@pytest.mark.parametrize("kind,replaced", [("refutes", False), ("aboutObject", False), ("aboutObject", True)])
+def test_removed_effect(tmp_path, monkeypatch, kind, replaced):
+    with _open(tmp_path) as sdk:
+        a, b = _interrupt_approval(sdk, monkeypatch, kind)
+        if kind == "refutes":
+            oid, = set(_effect(sdk, kind, a, b)) - {a, b}
+            assert sdk.delete_knowledge(oid)
+        else:
+            assert sdk._delete_structural_edge(a, b, kind, src_label="Point", tgt_label="Object")
+            if replaced:
+                sdk.link_entities(kind, a, b)
+    with _open(tmp_path) as sdk:
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["skipped_ids"] == ["approval"] and not _citations(sdk)
+        assert not retry["receipts"][0]["committed"]
+        assert not worker.batch_accept_clarify_items(sdk)["accepted_ids"]
+        if kind == "refutes":
+            assert not sdk._get_proj().g.ro_query("MATCH (n:Point {is_operator:true}) RETURN n.id").result_set
+        else:
+            assert sdk._get_proj().g.ro_query("MATCH ()-[r:aboutObject]->() RETURN count(r)").result_set == [
+                [int(replaced)]
+            ]
+
+
+def _denied():
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+
+    return cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test"))
+
+
+def test_shared_deferred_source(tmp_path):
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "aboutObject")
+        c, d = _claims(sdk)
+        _queue(sdk, "aboutObject", a, b)
+        _queue(sdk, "refutes", c, d, "nand")
+        with _denied():
+            first = worker.batch_accept_clarify_items(sdk)
+        assert len(first["skipped_ids"]) == 2
+        sid, = {r["source_id"] for r in first["receipts"]}
+    with _open(tmp_path) as sdk:
+        structural = worker.batch_accept_clarify_items(sdk, item_ids=["approval"])
+        nand = worker.batch_accept_clarify_items(sdk, item_ids=["nand"])
+        assert structural["accepted_ids"] == ["approval"] and nand["accepted_ids"] == ["nand"]
+        assert structural["receipts"][0]["source_id"] == nand["receipts"][0]["source_id"] == sid
+        assert _citations(sdk) == sorted([a, *_effect(sdk, "refutes", c, d)])
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_overlapping_reconciliation(tmp_path, monkeypatch, after):
+    from tortoise.projection.edges import _LinkCheckpoint
+
+    save = _LinkCheckpoint.save_intent
+    nested = []
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+
+        def interleave(checkpoint, **payload):
+            if after:
+                save(checkpoint, **payload)
+            with monkeypatch.context() as patch:
+                patch.setattr(_LinkCheckpoint, "save_intent", save)
+                nested.append(worker.run_retrospective_reconciliation(sdk))
+            if not after:
+                save(checkpoint, **payload)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_LinkCheckpoint, "save_intent", interleave)
+            first = worker.run_retrospective_reconciliation(sdk)
+        assert nested and nested[0]["status"] == "incomplete"
+        assert first["nands_written"] == 1 and first["status"] == "complete"
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+    with _open(tmp_path) as sdk:
+        assert worker.run_retrospective_reconciliation(sdk)["status"] == "complete"
+        assert len(_events(sdk, "OperatorAdded")) == 1
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+
+
+@pytest.mark.parametrize("kind", ["refutes", "addresses", "aboutObject"])
+def test_denied_citation_recovery(tmp_path, monkeypatch, kind):
+    with _open(tmp_path) as sdk:
+        a, b = _interrupt_approval(sdk, monkeypatch, kind)
+    with _open(tmp_path) as sdk:
+        with _denied():
+            denied = worker.batch_accept_clarify_items(sdk)
+        assert denied["skipped_ids"] == ["approval"] and not _citations(sdk)
+        assert denied["status"] == "incomplete" and worker.list_clarify_queue(sdk)["count"] == 1
+        assert worker.batch_accept_clarify_items(sdk)["accepted_ids"] == ["approval"]
+        assert _citations(sdk) == _effect(sdk, kind, a, b)
+
+
+@pytest.mark.parametrize("other_actor", [False, True])
+def test_lost_approval_ack(tmp_path, monkeypatch, other_actor):
+    query = worker._graph_query
+
+    def interrupt(g, cypher, params=None):
+        if other_actor and "c.status = 'accepted'" in cypher:
+            params = {**params, "actor": "another-reviewer"}
+        result = query(g, cypher, params)
+        if "c.status = 'accepted'" in cypher:
+            raise RuntimeError("ack lost")
+        return result
+
+    with _open(tmp_path) as sdk:
+        _queue(sdk, "refutes", *_claims(sdk))
+        monkeypatch.setattr(worker, "_graph_query", interrupt)
+        result = worker.batch_accept_clarify_items(sdk, actor_id="reviewer")
+        assert worker.list_clarify_queue(sdk)["count"] == 0
+        if other_actor:
+            assert result["skipped_ids"] == ["approval"] and not result["accepted_ids"]
+            assert result["status"] == "incomplete"
+            return
+        assert result["accepted_ids"] == ["approval"] and not result["skipped_ids"]
+        assert result["status"] == "complete" and result["proposals_written"] == 1
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_structural_cache_only_removal(tmp_path, monkeypatch, replaced):
+    with _open(tmp_path, journal=False) as sdk:
+        a, b = _interrupt_approval(sdk, monkeypatch, "aboutObject")
+        assert sdk._delete_structural_edge(a, b, "aboutObject", src_label="Point", tgt_label="Object")
+        if replaced:
+            sdk.link_entities("aboutObject", a, b)
+    with _open(tmp_path, journal=False) as sdk:
+        assert worker.batch_accept_clarify_items(sdk)["skipped_ids"] == ["approval"]
+        assert not _citations(sdk)
+
+
+def test_retry_deferred_evidence_twice(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        _claims(sdk, duplicate=True)
+        emit = sdk._emit_event
+
+        def interrupt(event, *args, **kwargs):
+            result = emit(event, *args, **kwargs)
+            if event == "PointAdded" and result:
+                raise RuntimeError("lost evidence response")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "_emit_event", interrupt)
+            assert worker.run_retrospective_reconciliation(sdk)["proposals_written"] == 1
+    with _open(tmp_path) as sdk:
+        with _denied():
+            deferred = worker.run_retrospective_reconciliation(sdk)
+        assert deferred["status"] == "incomplete" and deferred["proposals_written"] == 0
+        assert not _events(sdk, "PointRevised")
+        assert worker.run_retrospective_reconciliation(sdk)["duplicates_folded"] == 1
+        assert len(_events(sdk, "PointAdded")) == 3
+
+
+def test_expired_writer_cannot_append(tmp_path, monkeypatch):
+    from tortoise.projection.edges import _LinkCheckpoint
+
+    save = _LinkCheckpoint.save_intent
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+
+        def suspend(checkpoint, **payload):
+            save(checkpoint, **payload)
+            worker._graph_query(
+                checkpoint.projection.g,
+                "MATCH (w:ConsolidationWatermark {id:$key}) SET w.expiresAt=timestamp()-1",
+                {"key": checkpoint.key},
+            )
+            with monkeypatch.context() as patch:
+                patch.setattr(_LinkCheckpoint, "save_intent", save)
+                worker.run_retrospective_reconciliation(sdk)
+                worker.run_retrospective_reconciliation(sdk)
+
+        monkeypatch.setattr(_LinkCheckpoint, "save_intent", suspend)
+        worker.run_retrospective_reconciliation(sdk)
+    with _open(tmp_path) as sdk:
+        assert len(_events(sdk, "OperatorAdded")) == 1
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+
+
+def test_direct_link_created_during_approval(tmp_path, monkeypatch):
+    from tortoise.projection.edges import _link_checkpoint
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "addresses")
+        _queue(sdk, "addresses", a, b)
+        probe = sdk._probe_direct_edge_exists
+
+        def interleave(*args):
+            token = _link_checkpoint.set(None)
+            try:
+                with monkeypatch.context() as patch:
+                    patch.setattr(sdk, "_probe_direct_edge_exists", probe)
+                    sdk.link_entities("addresses", a, b)
+            finally:
+                _link_checkpoint.reset(token)
+            return probe(*args)
+
+        monkeypatch.setattr(sdk, "_probe_direct_edge_exists", interleave)
+        result = worker.batch_accept_clarify_items(sdk)
+        assert result["skipped_ids"] == ["approval"] and not _citations(sdk)
+        assert len(_events(sdk, "DirectEdgeCreated")) == 1
+
+
+def test_suspended_append_cannot_lose_ownership(tmp_path, monkeypatch):
+    from tortoise.projection.edges import _link_checkpoint
+
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        append = sdk._get_event_log().append
+
+        def suspend(entry):
+            if entry["type"] == "OperatorAdded":
+                checkpoint = _link_checkpoint.get()
+                worker._graph_query(
+                    checkpoint.projection.g,
+                    "MATCH (w:ConsolidationWatermark {id:$key}) SET w.expiresAt=timestamp()-1",
+                    {"key": checkpoint.key},
+                )
+                with monkeypatch.context() as patch:
+                    patch.setattr(sdk._get_event_log(), "append", append)
+                    worker.run_retrospective_reconciliation(sdk)
+                    worker.run_retrospective_reconciliation(sdk)
+            return append(entry)
+
+        monkeypatch.setattr(sdk._get_event_log(), "append", suspend)
+        worker.run_retrospective_reconciliation(sdk)
+    with _open(tmp_path) as sdk:
+        assert len(_events(sdk, "OperatorAdded")) == 1
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+
+
+@pytest.mark.parametrize("kind,event_type", [("refutes", "OperatorAdded"), ("addresses", "DirectEdgeCreated")])
+def test_abandoned_approval_intent(tmp_path, monkeypatch, kind, event_type):
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        _queue(sdk, kind, a, b)
+        emit = sdk._emit_event
+
+        def crash(event, *args, **kwargs):
+            if event == event_type:
+                raise SystemExit
+            return emit(event, *args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_emit_event", crash)
+        with pytest.raises(SystemExit):
+            worker.batch_accept_clarify_items(sdk)
+        assert not _events(sdk, event_type)
+    with _open(tmp_path) as sdk:
+        assert worker.batch_accept_clarify_items(sdk)["accepted_ids"] == ["approval"]
+        assert len(_events(sdk, event_type)) == 1
+        assert _citations(sdk) == _effect(sdk, kind, a, b)
+
+
+@pytest.mark.parametrize("stage", ["CREATE(:Point)", "operator edges"])
+def test_graph_takeover_during_operator_projection(tmp_path, monkeypatch, stage):
+    from tortoise.projection.edges import _link_checkpoint
+
+    with _open(tmp_path, journal=False) as sdk:
+        a, b = _claims(sdk)
+        write = sdk._graph_write_with_retry
+        paused = []
+
+        def suspend(fn, *, what, **kwargs):
+            if what == f"create_operator {stage}" and not paused:
+                paused.append(what)
+                checkpoint = _link_checkpoint.get()
+                worker._graph_query(
+                    checkpoint.projection.g,
+                    "MATCH (w:ConsolidationWatermark {id:$key}) SET w.expiresAt=timestamp()-1",
+                    {"key": checkpoint.key},
+                )
+                worker.run_retrospective_reconciliation(sdk)
+                worker.run_retrospective_reconciliation(sdk)
+            return write(fn, what=what, **kwargs)
+
+        monkeypatch.setattr(sdk, "_graph_write_with_retry", suspend)
+        worker.run_retrospective_reconciliation(sdk)
+        assert paused
+    with _open(tmp_path, journal=False) as sdk:
+        assert _citations(sdk) == _effect(sdk, "refutes", a, b)
+
+
+def test_deletion_after_lost_operator_response(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        a, b = _claims(sdk)
+        _queue(sdk, "refutes", a, b)
+        link = sdk.link_entities
+
+        def crash(*args, **kwargs):
+            link(*args, **kwargs)
+            raise SystemExit
+
+        monkeypatch.setattr(sdk, "link_entities", crash)
+        with pytest.raises(SystemExit):
+            worker.batch_accept_clarify_items(sdk)
+        oid, = set(_effect(sdk, "refutes", a, b)) - {a, b}
+        assert sdk.delete_knowledge(oid)
+    with _open(tmp_path) as sdk:
+        retry = worker.batch_accept_clarify_items(sdk)
+        assert retry["skipped_ids"] == ["approval"] and not _citations(sdk)
+        assert len(_events(sdk, "OperatorAdded")) == 1

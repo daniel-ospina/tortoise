@@ -24137,6 +24137,7 @@ class TortoiseSDK:
             edge_type=rel,
             source_label=descriptor.get("src_label"),
             target_label=descriptor.get("tgt_label"),
+            **({"batch_id": descriptor["batch_id"]} if "batch_id" in descriptor else {}),
         )
 
     def _delete_structural_edge(
@@ -41551,8 +41552,14 @@ class TortoiseSDK:
         from .projection.edges import _link_checkpoint
 
         checkpoint = _link_checkpoint.get()
+        owner_match = ""
+        owner_params: dict[str, Any] = {}
         if checkpoint and len(inputs) == 2 and checkpoint.matches(proj, *inputs):
             checkpoint.save_intent(point=event_point)
+            checkpoint.verify_owner()
+            # A paused writer can lose ownership between any two statements.
+            owner_match = "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+            owner_params = {"key": checkpoint.key, "owner": checkpoint.owner}
         _record_committed = self._emit_event("OperatorAdded", {
             "id": pid, "op_type": op_type, "source_id": source_id,
             "target_ids": list(target_ids),
@@ -41583,21 +41590,22 @@ class TortoiseSDK:
             # whose arms BOTH prove the statement did not land.
             self._graph_write_with_retry(
                 lambda: proj.g.query(
-                    f"CREATE (o:Point {{id:$id, is_operator:true, op_type:$op, direction:$direction{props_clause}}})",
-                    params=params,
+                    owner_match + f"CREATE (o:Point {{id:$id, is_operator:true, op_type:$op, direction:$direction{props_clause}}})"
+                    + (" SET w.confirmed=true" if owner_match else ""),
+                    params={**params, **owner_params},
                 ),
                 what="create_operator CREATE(:Point)",
             )
             for i, inp_id in enumerate(inputs):
                 self._graph_write_with_retry(
                     lambda i=i, inp_id=inp_id: proj.g.query(
-                        f"MATCH (o:Point {{id:$oid}}), (s) "
+                        owner_match + f"MATCH (o:Point {{id:$oid}}), (s) "
                         f"WHERE {epistemic_disjunction('s')} "
                         "AND coalesce(s.id, s.eventId) = $sid "
                         "WITH o, s ORDER BY CASE WHEN s.id = $sid THEN 0 ELSE 1 END LIMIT 1 "
                         f"CREATE (o)-[:{edge_type} {{idx:$i}}]->(s) "
                         f"CREATE (s)-[:INPUT {{idx:$i}}]->(o)",
-                        params={"oid": pid, "sid": inp_id, "i": i},
+                        params={"oid": pid, "sid": inp_id, "i": i, **owner_params},
                     ),
                     what="create_operator operator edges",
                 )
@@ -41607,10 +41615,10 @@ class TortoiseSDK:
             if promote_source:
                 self._graph_write_with_retry(
                     lambda: proj.g.query(
-                        "MATCH (s:Point {id:$sid}) "
+                        owner_match + "MATCH (s:Point {id:$sid}) "
                         "WHERE s.status IS NULL "
                         "SET s.status = 'live'",
-                        params={"sid": source_id},
+                        params={"sid": source_id, **owner_params},
                     ),
                     what="create_operator source promote SET",
                 )
@@ -52717,6 +52725,7 @@ class TortoiseSDK:
             # binds this particular attempt across the record and projection.
             batch_id = attrs["batch_id"] = str(uuid4())
             checkpoint.save_intent(direct=attrs, edge_type=rel_type)
+            checkpoint.verify_owner()
 
         # #16385 — RECORD-FIRST: commit DirectEdgeCreated BEFORE touching FalkorDB.
         _record_committed = self._emit_event(
@@ -52755,8 +52764,11 @@ class TortoiseSDK:
                 edge_params: dict[str, Any] = {"src": source_id, "tgt": target_id}
                 if checkpoint:
                     # Keep the domain verb and its creation receipt atomic.
-                    merge += " ON CREATE SET r.batch_id = $batch WITH r WHERE r.batch_id = $batch SET r += $attrs"
-                    edge_params |= {"batch": batch_id, "attrs": attrs}
+                    merge = "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) " + merge
+                    merge += (" ON CREATE SET r.batch_id = $batch, w.confirmed=true "
+                              "WITH r WHERE r.batch_id = $batch SET r += $attrs")
+                    edge_params |= {"batch": batch_id, "attrs": attrs,
+                                    "key": checkpoint.key, "owner": checkpoint.owner}
                 proj.g.query(
                     f"MATCH (a:{label_src} {{id:$src}}), (b:{label_tgt} {{id:$tgt}}) "
                     f"{merge}", params=edge_params,
@@ -52802,7 +52814,7 @@ class TortoiseSDK:
         return result
 
     def _committed_operator_inputs_batch(
-        self, proj, operator_ids: list[str], edge_rel: str
+        self, proj, operator_ids: list[str], edge_rel: str, *, authoritative: bool = False,
     ) -> dict[str, list[str]]:
         """Batch-return committed intended input lists keyed by operator ID.
 
@@ -52846,6 +52858,9 @@ class TortoiseSDK:
                 ):
                     resolved[oid] = [str(r[1]) for r in rows_for_oid]
 
+        if authoritative:
+            # A GraphEvent can be present even when the durable append failed.
+            return resolved
         missing = [oid for oid in unique_ids if oid not in resolved]
         if not missing:
             return resolved

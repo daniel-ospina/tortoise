@@ -42,27 +42,43 @@ class _LinkCheckpoint:
 
     projection: Any
     key: str
+    owner: str
     data: dict[str, Any]
 
     def matches(self, projection: Any, src: str, dst: str) -> bool:
         return (self.projection is projection and self.data["from_id"] == src
                 and self.data["to_id"] == dst)
 
-    def on_create(self, merge: str, params: dict[str, Any]) -> str:
+    def on_create(self, predicate: str, params: dict[str, Any], src_label: str, tgt_label: str) -> str:
         # A match, including a concurrent human write, confers no authorship.
-        params |= {"key": self.key, "data": json.dumps(self.data)}
-        return ("MERGE (w:ConsolidationWatermark {id:$key}) "
-                + merge + " ON CREATE SET w.progressJson = $data ")
+        self.data.update(edge_type=predicate, src_label=src_label, tgt_label=tgt_label)
+        params |= {"key": self.key, "owner": self.owner, "data": json.dumps(self.data)}
+        return ("MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+                f"MERGE (s)-[r:{predicate}]->(t) "
+                "ON CREATE SET w.progressJson=$data, w.attempt=$owner, r.batch_id=$owner "
+                "WITH r WHERE r.batch_id=$owner ")
+
+    def verify_owner(self) -> None:
+        """A suspended writer may have lost its reservation since saving the intent."""
+        if not self.projection.g.ro_query(
+            "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+            "RETURN w.id",
+            params={"key": self.key, "owner": self.owner},
+        ).result_set:
+            raise RuntimeError("link reservation expired")
 
     def save_intent(self, **payload: Any) -> None:
         from tortoise.projection_eviction import _graph_query
 
         self.data.update(payload)
-        _graph_query(
+        result = _graph_query(
             self.projection.g,
-            "MERGE (w:ConsolidationWatermark {id:$key}) SET w.progressJson = $data",
-            {"key": self.key, "data": json.dumps(self.data)},
+            "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+            "SET w.progressJson=$data, w.attempt=$owner, w.expiresAt=timestamp()+300000 RETURN w.id",
+            {"key": self.key, "owner": self.owner, "data": json.dumps(self.data)},
         )
+        if not result.result_set:
+            raise RuntimeError("link reservation lost")
 
 
 _link_checkpoint: ContextVar[_LinkCheckpoint | None] = ContextVar("link_checkpoint", default=None)
@@ -2011,7 +2027,11 @@ class _EdgeHandlers:
                         )
                         break
                 else:
+                    checkpoint = _link_checkpoint.get()
+                    batch = ({"batch_id": checkpoint.owner}
+                             if checkpoint and checkpoint.matches(self, s["value"], t["value"]) else {})
                     recorder({
+                        **batch,
                         "edge_type": rel,
                         "src": _descriptor_endpoint_key(s),
                         "src_label": s["label"],
@@ -3964,7 +3984,7 @@ class _EdgeHandlers:
                     params = {"sv": s["value"], "tv": t["value"]}
                     checkpoint = _link_checkpoint.get()
                     if checkpoint and checkpoint.matches(self, s["value"], t["value"]):
-                        merge = checkpoint.on_create(merge, params)
+                        merge = checkpoint.on_create(predicate, params, s["label"], t["label"])
                     r = self.g.query(
                         f"MATCH (s:{s['label']} {{{s['key']}:$sv}}) "
                         f"MATCH (t:{t['label']} {{{t['key']}:$tv}}) "
