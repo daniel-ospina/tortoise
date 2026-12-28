@@ -25740,17 +25740,27 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 it["id"] for it in _hp["items"] if "error" not in it
             }
             _identities: dict[tuple[str, str], dict[str, list[str]]] = {}
+            # `entities_unresolved` / fold-withheld holds carry kind "" (S3
+            # never resolved one) while the reported record carries the entity's
+            # gate kind — key those by name so they still match their item.
+            _kindless_identities: dict[str, dict[str, list[str]]] = {}
             for _h in resolution_held:
-                _key = (_norm(_h["name"]), _full_kind(_h.get("kind")))
                 _item_id, _candidate_ids = hold_identity(_h)
-                _identities.setdefault(_key, {})[_item_id] = _candidate_ids
+                _h_kind = str(_h.get("kind") or "").strip()
+                if _h_kind:
+                    _key = (_norm(_h["name"]), _full_kind(_h_kind))
+                    _identities.setdefault(_key, {})[_item_id] = _candidate_ids
+                else:
+                    _kindless_identities.setdefault(
+                        _norm(_h["name"]), {})[_item_id] = _candidate_ids
             _reported = []
             for _rec in result.get("held") or []:
                 if _rec.get("kind") != _HELD_ENTITY_KIND:
                     _reported.append(_rec)
                     continue
                 _key = (_norm(_rec["content"]), _full_kind(_rec["mention_kind"]))
-                _matches = _identities.get(_key, {})
+                _matches = _identities.get(_key) or _kindless_identities.get(
+                    _norm(_rec["content"]), {})
                 if not _matches:
                     _reported.append(_rec)
                 for _item_id, _candidate_ids in _matches.items():

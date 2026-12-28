@@ -2422,3 +2422,67 @@ def test_same_name_hold_persistence_is_per_kind_and_candidates(rest_env, monkeyp
         assert not by_kind["core:project"].get("hold_item_id")
     finally:
         sdk.close()
+
+
+def test_kindless_withheld_hold_reports_its_persisted_item(rest_env, monkeypatch):
+    """A withheld spelling held with NO resolved kind reports persisted=True.
+
+    The `entities_unresolved` / fold-withheld arm appends its hold with
+    ``kind: ""`` (S3 never resolved a kind), while the reported
+    ``result["held"]`` record carries the entity's gate kind. Match them on the
+    hold's own identity so the reported record names the durable item.
+    """
+    _, seed_sdk, _ = rest_env
+    sdk = seed_sdk()
+    embed = {
+        "entities": [{"name": "Acme", "kind": "core:plan"}],
+        "events": [], "points": [], "operators": [],
+        "chain_notes": [], "link_before_create": [],
+    }
+    empty_gaps = {
+        "entities": [], "events": [], "points": [], "operators": [],
+        "chain_notes": [], "link_before_create": [],
+    }
+
+    def responder(system: str, user: str) -> str:
+        if "STORY SUMMARIZER" in system:
+            return "Acme signed the deal."
+        if "GRAPH MAPPER" in system:
+            return json.dumps(embed)
+        if "GAP REVIEWER" in system:
+            return json.dumps(empty_gaps)
+        if "ENTITY RESOLUTION" in system:
+            return json.dumps({"resolutions": [], "new": []})
+        raise AssertionError(f"unexpected system prompt: {system[:80]}")
+
+    class _Model:
+        def complete(self, *, system: str, user: str) -> str:
+            return responder(system, user)
+
+    monkeypatch.setattr(
+        v2, "search_graph",
+        lambda sdk_, embed_list, story, **kw: {
+            "mode": "real", "degraded": False, "reason": None,
+            "entities": [], "entities_unresolved": ["Acme"],
+            "points": [], "events": [], "queries_run": 4,
+            "query_coverage": {
+                "derived": {"object": 0, "event": 0, "point": 0},
+                "ran": {"object": 0, "event": 0, "point": 0},
+                "failed": {"object": 0, "event": 0, "point": 0},
+            },
+        },
+    )
+    try:
+        out = v2.extract_session_v2(
+            _Model(), [{"role": "user", "content": "Acme signed the deal."}],
+            sdk=sdk, session_id="kindless-hold",
+        )
+        assert out["stats"]["held_persisted"] == 1
+        held = [r for r in out["held"] if r["kind"] == v2._HELD_ENTITY_KIND]
+        assert len(held) == 1, held
+        items = out["held_persistence"]["items"]
+        assert len(items) == 1 and "error" not in items[0], items
+        assert held[0]["persisted"] is True, held[0]
+        assert held[0]["hold_item_id"] == items[0]["id"]
+    finally:
+        sdk.close()
