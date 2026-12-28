@@ -15670,6 +15670,39 @@ durations_floors:
   # for an absent one, so a stale row would be a weight for a file no run can collect — and
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_11713_phase2_kind_check.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_16006_producer_source_identity.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_16069_batched_multipair_verification.py: 2.0  # new in #14910 (this PR), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17125_dependson_coherence_and_readers.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17152_people_goals_projection.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17152_relations_unlink.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17153_goals_work_projection.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17153_schedule_patch_route.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17317_asymmetric_enforcement.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17319_github_repo_graph_routing.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17320_capture_routing.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17402_volunteer_latency_and_lexical_bounds.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17428_executor_pool_telemetry.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17439_workitem_dependson_pair.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17449_marketing_talking_point.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17480_partial_resident_overlay_and_edges.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17485_write_grace_and_fold_disclosure.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17490_reconciliation.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17491_stage1_nli_triage_funnel.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17492_copy_aware_dependence.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_2124_devin_capture_seam.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_2124_gemini_opencode_cline_seams.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_backup_streaming.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_capacity_watch.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_column_crypto.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_cursor_post_tool_use_8109.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_embeddings_point_promoted_omission_17426.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_envelope_crypto.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_event_hit_props_pk_and_pg_dense_corroboration.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_journal_fold.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_memory_feedback_automation.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_volunteer_latency_and_why_snapshot.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_volunteer_noise_calibration_17442.py: 2.0  # declared in `core` by #14910's manifest registration, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17483_decision_event_no_status.py: 2.0  # new in #17483, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17582_permission_w2_enforcement.py: 2.0  # new in #17582 (#17595), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_11237_mitigates_event_reason.py: 2.0  # measured fast alongside two peers (~9s for 3 files); refresh from ci_timing sweep
