@@ -1031,33 +1031,25 @@ test('#2361 vocab anchor: LIVE surfaces (main.jsx) do not drift back to "point"'
   // `[/file my first memory/i, 'live prompt bodies…']` entry was reaching for
   // through the source text.
   const promptsSrc = readFileSync(join(__dirname, 'wizardPrompts.js'), 'utf8')
-  // ⛔ ONE UNAVOIDABLE MACHINE TOKEN, COUNT-PINNED, and a comment strip so the
-  // explanation below is not itself a hit (#11609 lane P1). The grant-based leaf's
-  // file step must name an ADVERTISED door, and the only advertised door that files
-  // a belief takes the discriminator `type="point"` — the container has no per-kind
-  // parameter, so there is no spelling of that call without the token. The ban is on
-  // "point" as USER-FACING vocabulary (the anchor term is "memories", #2361); a
-  // discriminator inside a call signature an agent pastes is neither prose nor a
-  // competing term. The exception is COUNT-PINNED exactly like main.jsx's ALLOW list
-  // above: a second occurrence, or a prose use, still reds.
+  // MCP v2 still passes the discriminator to create_entity, now as JSON
+  // arguments to tortoise_admin_tool. Allow exactly that call prefix once.
   const promptsScan = stripComments(promptsSrc)
-  const MACHINE_TYPE_POINT = /type="point"/g
-  assert.equal((promptsScan.match(MACHINE_TYPE_POINT) ?? []).length, 1,
-    'the count-pinned `type="point"` machine token in wizardPrompts.js changed — '
-    + 're-derive this pin rather than widening it')
-  assert.deepEqual(promptsScan.replace(MACHINE_TYPE_POINT, ' ')
+  const createMemoryCall = 'tortoise_admin_tool(name="create_entity", arguments={"type": "point",'
+  assert.equal(promptsScan.split(createMemoryCall).length - 1, 1,
+    'expected one MCP v2 create_entity call with the point discriminator in wizardPrompts.js')
+  assert.deepEqual(promptsScan.replace(createMemoryCall, ' ')
     .match(/\bpoints?\b/gi) ?? [], [],
     'new "point" vocabulary in wizardPrompts.js — the live wizard copy')
   const rendered = ['pi', 'cursor', 'claude', 'codex', 'claude-desktop', 'claude-web', 'chatgpt', 'hermes']
     .flatMap((h) => [1, 2].map((s) => wizardPromptText(h, s, 'tk_test', 'included')))
-  assert.ok(rendered.some((p) => p.includes('tortoise_admin_tool(name="create_entity", arguments={"type": "point"')),
-    'precondition: a rendered prompt carries the advertised create_entity(type="point", ...) instruction')
+  assert.ok(rendered.some((p) => p.includes(createMemoryCall)),
+    'precondition: a rendered prompt carries the advertised MCP v2 memory creation call')
   for (const p of rendered) {
-    if (!p.includes('tortoise_admin_tool(name="create_entity", arguments={"type": "point"')) continue
+    assert.ok(!/\bpoints?\b/i.test(p.replace(createMemoryCall, ' ')),
+      `rendered live prompt drifted to "point" jargon: ${JSON.stringify(p)}`)
+    if (!p.includes(createMemoryCall)) continue
     assert.match(p, /file my first memory/i,
       'rendered live prompt carries the anchor (not just the caption)')
-    assert.ok(!/\bpoints?\b/i.test(p.replace(MACHINE_TYPE_POINT, ' ')),
-      `rendered live prompt drifted to "point" jargon: ${JSON.stringify(p)}`)
   }
 
   // BINDING — the ratchet must read a STRIPPED view. Two things hold this in

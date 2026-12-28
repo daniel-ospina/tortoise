@@ -34,15 +34,13 @@ and three risk-tier dispatchers. The **MCP target count is 8**:
 `register_source`, `capture_session`, `configure_workspace_source`,
 `set_source_trust`) are reachable only through discovery and the tier dispatchers,
 never in the default `tools/list` schema (schema budget <= 2,000 tokens). The 83
-#3883 warning shims are replaced by a clean break: every removed pre-v2 name returns
+`#3883` warning shims are replaced by a clean break: every removed pre-v2 name returns
 an actionable error naming its replacement and asking the client to refresh
 `tools/list_changed`. `#4122` risk-derived hints/permissions, `#9660` 2-step
 `dry_run` -> `confirmation` token, `#10084` optional `graph`, `#15147 S9`
 read-only `rank_options`, `#16596` visibility redaction, and `#329` CLI-only
 `index`/`mine` are preserved.
 status: approved · principal: daniel-ospina · issue #17543 · decisions AD-6, AD-6b, AD-6e, AD-6g, AD-6h · date: 2026-12-27.
-
-
 
 # Canonical MCP tool list — 23 proposed tools (the beta target is 29 since the 2026-12-08 merge of the 2026-12-04 #15147 amendment and the 2026-12-07 #15195 amendment; it was 27 at the 2026-10-17 #3540 amendment, and 26 before that)
 

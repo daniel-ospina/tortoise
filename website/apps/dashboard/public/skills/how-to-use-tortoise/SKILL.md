@@ -29,7 +29,6 @@ Your agent reaches the graph through the Tortoise **MCP server** at `https://api
 
 You run your own FalkorDB and connect with a local MCP server (same `tortoise_*` tool names) or the Python SDK (`sdk.*`). Local-only details — the Docker URI, `TORTOISE_DB_URI`/`.env`, graph-scripts, and the "never point local tooling at the hosted instance" rule — live in [Self-Hosted Setup](#self-hosted-setup-db-uri-reality) below.
 
-
 ## MCP v2 surface (#17543)
 
 Layer 1 (always on, 8 tools): `tortoise_search`, `tortoise_get`, `tortoise_explore`,

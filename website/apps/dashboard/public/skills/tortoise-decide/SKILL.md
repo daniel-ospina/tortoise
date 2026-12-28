@@ -59,7 +59,6 @@ it — and `basis["kind"]` says the number came from a scenario read. So
 `basis["node"] == "scenario-committed"` means the number IS this graph's COMMITTED
 belief, not a what-if, and must never be presented to the user as a scenario result).
 
-
 ## MCP v2 surface (#17543)
 
 Layer 1 (always on, 8 tools): `tortoise_search`, `tortoise_get`, `tortoise_explore`,

@@ -24,10 +24,10 @@ skills:
   how-to-use-tortoise:
     upstream_path: skills/how-to-use-tortoise/SKILL.md
     served_path: website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md
-    sha256: 06b27c9cc56020d5bcde795eea03658f63e6f49a3e9e5dde294211fc28e9b9d5
-    bytes: 56674
+    sha256: e02e43629620a89c938dee62814f5943589824ed9e71409ae95950361ded64bd
+    bytes: 56673
   tortoise-decide:
     upstream_path: skills/tortoise-decide/SKILL.md
     served_path: website/apps/dashboard/public/skills/tortoise-decide/SKILL.md
-    sha256: 4ddf4636c705fc1950a135e90d2dcf0a3fda114d9f4812f655c632899c09cb7b
-    bytes: 22797
+    sha256: 0ed9ac0f30d9fee5e851f7791bcb8ffafbf8824f3d3ec712967aad5d1464784e
+    bytes: 22796
