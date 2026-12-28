@@ -24297,7 +24297,9 @@ class TortoiseSDK:
                     recorded_ts: str | None = None,
                     _skos_inferred: list[str] | None = None,
                     record_sink: list | None = None,
-                    write_sink: list | None = None, **extra) -> bool | None:
+                    write_sink: list | None = None,
+                    _defer_graph_events: list | None = None,
+                    **extra) -> bool | None:
         """Unified event emission: JSONL rebuild log (#548) + graph event store (#432).
 
         Both stores are best-effort — failures log and continue (never crash
@@ -24552,8 +24554,14 @@ class TortoiseSDK:
                             "event emission failed for %s — and recording the "
                             "degraded state failed too (#9208)", type_)
 
-        _graph_event_deferred = (
-            write_sink is not None and type_ == "PointSuperseded")
+        _graph_event_deferred = type_ == "PointSuperseded"
+
+        def _flush_graph_event() -> None:
+            if _defer_graph_events is not None:
+                _defer_graph_events.append(_append_graph_event)
+            else:
+                _append_graph_event()
+
         if not _graph_event_deferred:
             _append_graph_event()
 
@@ -24572,7 +24580,7 @@ class TortoiseSDK:
         )
         if point is None and id is None and not extra.get("turns") and type_ not in _skos_journal_types:
             if _graph_event_deferred and not _has_pending_cache_fold_denial():
-                _append_graph_event()
+                _flush_graph_event()
             return None  # nothing meaningful to log
         log = self._get_event_log()
         if log is None:
@@ -24583,7 +24591,7 @@ class TortoiseSDK:
             # journal-less lane is a supported shape: `tortoise/config.py`).
             self._record_write_without_journal(type_)
             if _graph_event_deferred and not _has_pending_cache_fold_denial():
-                _append_graph_event()
+                _flush_graph_event()
             return None
         from .ids import ulid, now_iso  # noqa: I001
         event: dict = {
@@ -24869,7 +24877,7 @@ class TortoiseSDK:
         # that ever reported nothing must not turn a write into a "not landed" refusal.
         if write is None or write.appended:
             if _graph_event_deferred:
-                _append_graph_event()
+                _flush_graph_event()
             return True
         # The record-only arm: no line exists, so the RECORD is the only store
         # that could hold this write and its own verdict is the commit signal.
@@ -24877,7 +24885,7 @@ class TortoiseSDK:
         # store — which is the one outcome a caller must never be told landed.
         _applied = bool(getattr(write.record, "applied", False))
         if _applied and _graph_event_deferred:
-            _append_graph_event()
+            _flush_graph_event()
         return _applied
 
     def _write_record_projection(self, record: dict,
@@ -38158,6 +38166,7 @@ class TortoiseSDK:
             _reconciliation.transfer_operators(proj)
         else:
             _pending_denial = _has_pending_cache_fold_denial()
+            _sup_ws = []
             _sup_committed = self._emit_event(
                 "PointSuperseded",
                 id=old_id, new_id=new_id,
@@ -38173,7 +38182,7 @@ class TortoiseSDK:
                 # rebuild parity"). `recorded_ts`, not `ts`: the latter would also
                 # add the key to the :GraphEvent payload (see `_emit_event`).
                 recorded_ts=now,
-                write_sink=(_sup_ws := []) if _pending_denial else None,
+                write_sink=_sup_ws,
             )
             if _pending_denial:
                 _sup_denial = _published_cache_fold_denial()

@@ -1332,3 +1332,72 @@ def test_refused_denied_supersession_leaves_no_pointsuperseded_event(sdk):
         allowance_gate.clear_cache_fold_skipped()
     assert applied == 0
     assert superseded_events() == before
+
+
+def test_refused_non_denial_supersession_leaves_no_feed_row(journal, monkeypatch):
+    """A record-projection refusal must not leave a PointSuperseded feed row
+    for a supersession whose journal and graph state never committed."""
+    from tortoise.connectors.analytic_base import StaleSourceRevisionError
+
+    sdk, _directory = journal
+    old = sdk._create_point(
+        "statement", "Refused feed old", id="pt_refused_feed_old",
+        validFrom="2026-01-15", dedup=False,
+    )["id"]
+    new = sdk._create_point(
+        "statement", "Refused feed new", id="pt_refused_feed_new",
+        validFrom="2026-03-15", dedup=False,
+    )["id"]
+
+    def superseded_events() -> int:
+        rows = sdk._get_proj().g.query(
+            "MATCH (e:GraphEvent) WHERE e.type = 'PointSuperseded' RETURN count(e)",
+        ).result_set
+        return rows[0][0] if rows else 0
+
+    before = superseded_events()
+
+    def stale(*_args, **_kwargs):
+        raise StaleSourceRevisionError("stale source revision")
+
+    with monkeypatch.context() as scope:
+        scope.setattr(sdk, "_write_record_projection", stale)
+        warnings: list[str] = []
+        skipped: list[dict] = []
+        applied = apply_supersessions(
+            sdk._get_proj(), sdk,
+            [{"superseded": old, "supersedes_by": new}],
+            session_id="session-refused-feed",
+            warn=warnings.append, skipped=skipped,
+        )
+    assert applied == 0 and skipped
+    assert superseded_events() == before
+    assert _props(sdk, old)["status"] == "live"
+
+
+def test_rejected_multi_hop_plan_leaves_no_feed_row(journal, monkeypatch):
+    """A plan whose later hop is rejected must not leave the earlier hop's
+    PointSuperseded :GraphEvent row behind after the journal rollback."""
+    sdk, _directory = journal
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+
+    def superseded_events() -> int:
+        rows = sdk._get_proj().g.query(
+            "MATCH (e:GraphEvent) WHERE e.type = 'PointSuperseded' RETURN count(e)",
+        ).result_set
+        return rows[0][0] if rows else 0
+
+    before = superseded_events()
+    emit = sdk._emit_event
+
+    def rejecting(kind, *args, **kwargs):
+        if kind == "PointSuperseded" and kwargs.get("id") == ids["mar"]:
+            return False
+        return emit(kind, *args, **kwargs)
+
+    with monkeypatch.context() as scope:
+        scope.setattr(sdk, "_emit_event", rejecting)
+        assert "journal rejected" in _fold(
+            sdk, (ids["jun"], ids["mar"]), refused=True)
+    assert superseded_events() == before

@@ -360,16 +360,20 @@ class _Plan:
                         raise RuntimeError(
                             "temporal reconciliation journal rejected write")
 
+                deferred_graph_events: list[Any] = []
                 try:
                     for hop in self.hops:
                         check(sdk._emit_event(
-                            "PointSuperseded", **hop, write_sink=writes))
+                            "PointSuperseded", **hop, write_sink=writes,
+                            _defer_graph_events=deferred_graph_events))
                     for desc in descriptors:
                         check(sdk._emit_event(
                             "DirectEdgeRepoint", **desc, write_sink=writes))
                     for pid, patch in self.patches.items():
                         check(sdk._journal_entity_mutation(
                             "Point", pid, "revise", state=patch, _write_sink=writes))
+                    for _emit_graph_event in deferred_graph_events:
+                        _emit_graph_event()
                 except Exception as exc:
                     # The denial must survive an aborted record so the rest of
                     # this door's records still cannot fold the cache.
