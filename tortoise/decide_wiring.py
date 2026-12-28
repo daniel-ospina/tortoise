@@ -2182,6 +2182,55 @@ def discover_goal_criteria(
     }, include_org_criteria=True)
 
 
+class _ReadOnlyGraph:
+    """Route the identity resolver's reads through `ro_query` (#15147)."""
+
+    def __init__(self, graph: object) -> None:
+        self._graph = graph
+
+    def query(self, cypher: str, params=None, timeout=None):
+        return self._graph.ro_query(cypher, params=params, timeout=timeout)
+
+    def ro_query(self, cypher: str, params=None, timeout=None):
+        return self._graph.ro_query(cypher, params=params, timeout=timeout)
+
+
+def resolve_declared_option_ids(sdk, options: object) -> set[str]:
+    """Read-only: every option id a decision's declaration already names.
+
+    Explicit `id`s plus the single live `:Object` holder a text option's name
+    resolves to (`create_entity`'s own resolution), so an entity that IS an
+    option is neither attached as a criterion nor invisible to `selected`.
+    """
+    from .entity_identity import resolve_entity_id_same_entity
+
+    ids: set[str] = set()
+    try:
+        resolver = _ReadOnlyGraph(sdk._get_proj().g)
+    except Exception:
+        resolver = None
+    for spec in (options or {}).values():
+        if isinstance(spec, dict) and spec.get("id"):
+            ids.add(str(spec["id"]))
+            continue
+        if resolver is None:
+            continue
+        text = (str(spec.get("text") or spec.get("name") or "")
+                if isinstance(spec, dict) else str(spec or ""))
+        if not text.strip():
+            continue
+        try:
+            resolved = resolve_entity_id_same_entity(
+                resolver, "Object", text, record_misses=False,
+            )
+        except Exception:
+            # An ambiguous name is create_decision_nodes' own refusal to raise.
+            continue
+        if resolved:
+            ids.add(str(resolved))
+    return ids
+
+
 def prepare_goal_criteria_discovery(
     sdk,
     decision_data: dict,
@@ -2203,11 +2252,7 @@ def prepare_goal_criteria_discovery(
     for warning in discovery.get("warnings") or []:
         say(f"  ⚠ org criteria: {warning}")
     out_criteria = dict(criteria or {})
-    declared_option_ids = {
-        str(spec.get("id"))
-        for spec in (data.get("options") or {}).values()
-        if isinstance(spec, dict) and spec.get("id")
-    }
+    declared_option_ids = resolve_declared_option_ids(sdk, data.get("options"))
     if discovery.get("opted_out"):
         say(f"  ⚖ org criteria: {discovery.get('disclosure')}")
     elif discovery.get("failed"):
@@ -2240,7 +2285,9 @@ def prepare_goal_criteria_discovery(
                 out_criteria[key] = {"id": gid}
                 existing_criterion_ids.add(gid)
     elif discovery.get("abstained"):
-        say("  • org criteria: no active organizational criterion matched (abstained)")
+        say("  • org criteria: "
+            + (discovery.get("reason")
+               or "no active organizational criterion matched (abstained)"))
     return out_criteria, discovery
 
 

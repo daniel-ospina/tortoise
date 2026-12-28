@@ -459,6 +459,48 @@ def test_goal_cascade_is_usable_as_an_option_without_self_wiring(sdk_factory):
         sdk.close()
 
 
+def test_text_option_resolving_to_a_goal_is_not_also_a_criterion(
+    sdk_factory, capsys
+):
+    import tortoise.decide_wiring as dw
+
+    fixture = _load_fixture()
+    sdk = sdk_factory()
+    try:
+        ids = _seed_graph(sdk, fixture["seeds"]["seeded_org"])
+        goal = ids["parent_goal"]
+        decide = _load_decide_script()
+        data = {
+            "title": "Choose zero-downtime releases",
+            "context": "zero-downtime releases",
+            "options": {
+                # Text-declared: `create_entity` resolves this onto the existing
+                # Goal entity, so the Goal IS this option.
+                "opt:g": {"text": "Zero-downtime releases", "status": "live"},
+                "opt:a": {"text": "Big-bang release", "status": "live"},
+            },
+            "criteria": {},
+            "findings": {},
+            "edges": [],
+            "decision": {"selected": goal, "status": "live"},
+        }
+        criteria, discovery = dw.prepare_goal_criteria_discovery(sdk, data, {})
+        assert discovery["candidates"], discovery
+        assert all(spec.get("id") != goal for spec in criteria.values()), (
+            "the option's own entity was also attached as a criterion")
+        run = decide.file_decision(sdk, data)
+        assert "already an option in this decision" in capsys.readouterr().out
+        selected = sdk._get_proj().g.ro_query(
+            "MATCH (g:Object {id: $g})-[:selectedIn]->(d:Event {eventKind: 'decision'}) "
+            "RETURN count(*)", params={"g": goal},
+        ).result_set
+        assert int(selected[0][0]) >= 1, (
+            "the resolved option id was refused as a selection")
+        assert run["criteria_discovery"]["candidates"]
+    finally:
+        sdk.close()
+
+
 def test_discovery_read_failure_is_not_reported_as_abstention(
     sdk_factory, monkeypatch, capsys
 ):
