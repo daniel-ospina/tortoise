@@ -7,7 +7,7 @@ status: live
 tags: [tortoise, graph, decision, epistemology, ep-confidence]
 summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → read-only EP scenario ranking via tortoise_rank_options. Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
 created: 2026-08-23
-updated: 2026-12-27
+updated: 2026-12-22
 allowed-tools: read write bash grep
 ---
 
@@ -80,43 +80,6 @@ Follow these stages in order (the **Execution** section below breaks the operati
    (`tortoise/onboarding/SKILL.md` → "First-run context discovery") and is run
    there, once — never on every decide call.
 
-   ### Graph-First Criteria Discovery (#16784 — before inventing criteria)
-
-   **Before inventing fresh criteria, discover the active Goal Cascades and
-   organizational criteria already in the graph.** Do not build the criteria
-   list in isolation: run this discovery step first, then add only the
-   decision-specific criteria the graph does not already hold.
-
-   1. **Check for a hypothetical opt-out first.** If the user explicitly
-      excludes current organizational constraints, skip discovery and disclose
-      that you did not consult organizational criteria or Goal Cascades.
-   2. **Search for active criteria.** Use
-      `tortoise_search_knowledge(query=<decision title + context>, entity_type="object")`.
-      Inspect the `result` rows for `id`, `content`, `point_kind` and `status`.
-      Look for standalone rules, policies, constraints and priorities even if
-      no Goal matches. To list Goals, use
-      `tortoise_search_knowledge(entity_type="object", kind="core:goal")`
-      with `limit` and `offset` as needed. The structure section of
-      `tortoise_graph_overview` gives counts only.
-   3. **Trace the evidence.** Use `tortoise_get_entity(id=<id>)` to check the
-      entity itself. A Goal Cascade card may appear in the UI. Its contents
-      are optional and unavailable as evidence in the entity response.
-      Call `tortoise_explore_connections(node_id=<id>, hops=1, include_content=True)`
-      and inspect each `result` row's `related_id`, `related_kind`,
-      `related_content`, `related_status`, `predicate`, `mechanism`,
-      `direction` and `operator_id` where present. Follow relevant ids one
-      hop at a time, including `measuredBy` to an Indicator and `hasTarget`
-      from there. Cite only observed paths. Report missing links or failed
-      reads as gaps. If successful reads yield no applicable criteria,
-      record `discovered: []`.
-   4. **Separate relevance from fit.** Reuse existing entities by id (#16673).
-      List unresolved matches with their evidence paths. Flag shared evidence,
-      common ancestors and opposing relationships before scoring. Count each
-      reason once. Write a link only when evidence shows how that criterion
-      supports or opposes that particular option (step 4 below). Never infer
-      an option's score from a search hit. Prefer `direction="->"` for shared
-      criteria to avoid propagating option beliefs back to the criterion.
-
    **When the user hands you a NEW document or note** (a memo, a README, a
    strategy doc, a research dump) that is not in the graph yet, ingest it with
    `tortoise_ingest_knowledge(text=..., title=..., source_url=...,
@@ -129,7 +92,7 @@ Follow these stages in order (the **Execution** section below breaks the operati
    document by section. Then wire what landed to the options (steps 4-5); the
    extracted Points are ordinary claims and take the same `IMPL`/`NAND` edges as
    any other finding.
-3. **Check with the user** (for human-requested decisions; for autonomous or deep technical trade-offs, pause only when crossing multiple org priorities or when Tortoise has low coverage — see **Mode Selection** below): list the criteria (for value, including the discovered Goal Cascade criteria) + the options (for
+3. **Check with the user** (for human-requested decisions; for autonomous or deep technical trade-offs, pause only when crossing multiple org priorities or when Tortoise has low coverage — see **Mode Selection** below): list the criteria (for value) + the options (for
    completeness) — confirm before wiring edges.
 4. **Connect criteria → options.** For each criterion that supports or undermines
    an option, create an operator edge via `tortoise_link_entities(..., operator=True)`:
@@ -199,12 +162,9 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
 3. **Record the decision menu** — link each candidate option to the decision
    Event with `tortoise_link_entities(relation="consideredIn", from_id=<option_id>, to_id=<decision_id>)`
    (or group alternatives with `tortoise_choices`).
-4. **Create decision-specific criteria and findings as `statement` Points** —
+4. **Create criteria and findings as `statement` Points** —
    `tortoise_create_entity(type="point", name=<claim_text>, props={"pointKind": "statement", "credibility": "high|medium|low"})`,
-   deduped by content so a re-run converges. ⛔ **Do this only for gaps after
-   Graph-First Criteria Discovery (step 2 above):** an applicable existing Goal,
-   Rule, Standard, or Strategy is reused by id and wired only for evidenced option fit (no shadow
-   `statement` Point).
+   deduped by content so a re-run converges.
    ⚠️ **A `statement` gets NO system default — pass `credibility`.** Omitting
    `credibility` leaves an unsourced claim with no baseline, which EP refuses
    fail-closed. When you have an external or session `:Source`, register it
@@ -299,16 +259,6 @@ modulations. A criterion that is
 with the full decision definition. Same input shape as the tool-based flow — an
 option is a description (minted as a `draft` entity) or `{"id": "<existing>"}`,
 and `--decision` carries the outcome. Hosted tenants use the MCP tools above.
-
-Both `graph-scripts/decide.py` and `tortoise decide` run **Graph-First Criteria
-Discovery** automatically through `tortoise/decide_wiring.py`
-(`discover_goal_criteria`). Matching entities are available by id, with
-unresolved provenance in the discovery report. Supply option-specific
-judgments in `edges`, for example `[["<goal_id>", "NAND", "opt:b"]]`.
-Only these explicit judgments enter scoring, with idempotent operator reuse
-(#6671/#9631). For a hypothetical scenario, opt out with
-`--no-org-criteria` (CLI) or `"include_org_criteria": false` in the input file
-— the run then prints the explicit disclosure that org criteria were skipped.
 
 ## Anti-patterns (the corruption classes)
 
