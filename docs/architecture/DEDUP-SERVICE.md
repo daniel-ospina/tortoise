@@ -178,9 +178,9 @@ the provenance loss #7704 fixed for the exact-match fold came back through the
 union door, and `batch_normalise.identity_outcome` measures the same axis on its
 `merge` rung for the same reason.
 
-**Write-time only.** Nothing here runs in `dream.py`, which stays Belief
-recomputation. The service is called by the write door that already holds the
-candidate.
+**Write and reconciliation paths.** Both the write door and the scheduled
+reconciliation worker pass candidates to the service. Belief recomputation
+in `dream.py` remains separate.
 
 **No public surface growth.** The service is internal: it unifies behaviour
 *behind* the existing write doors, so `TOOL_REGISTRY`, the SDK's public method
@@ -206,6 +206,57 @@ token REORDER the lexical band has always folded on the capture lane lives
 (`#5329`). The caller's pre-computed `identity`/`difference` operands are still
 honoured, but they are an OPTIMISATION: the re-derivation is what makes
 `flagged=True` + an empty identity set insufficient to fuse two rival claims.
+
+## 4.2 Record retrieval and retrospective reconciliation (#17490)
+
+The scheduled worker takes the default graph namespace and record tenant from
+one control-plane row. The SDK carries that tenant into both searches. The
+authored window keeps the reciprocal-rank fusion score when it hydrates an ID,
+including IDs already in the recent graph rows. Up to a third of the shortlist
+(at least one slot when available) gives priority to record hits after
+structural, exact and alias matches. The normal claim resolver decides whether
+a shortlisted claim can fold.
+
+| Retrieval state | Meaning | Reconciliation cursor |
+|---|---|---|
+| `unconfigured` | No record DSN. Embedded blocking supplies candidates. | Eligible to advance |
+| `ok` | Every attempted leg answered, including an empty answer. | Eligible to advance |
+| `degraded` | Some searches answered and others failed. | Hold for retry |
+| `failed` | Invalid configuration, missing tenant or no successful search. | Hold for retry |
+
+A cold optional embedder stays cold. Failed legs are listed separately as
+`configuration`, `fts` or `vector`. An authored write can still use the graph
+window. The worker retains incomplete work even when another leg found hits.
+
+The retrospective pass indexes live claims by resolved anchor, informative
+terms and an ordered predicate with numeric slots. Dense anchor, predicate
+and unanchored token postings are paged after source eligibility checks.
+The point limit bounds dirty inputs while the index still includes older
+claims. Selection and checkpointing use the same order, by the latest change
+to a Point or its non-agent Sources and then Point ID. A shared Source edit
+can span several cycles without repeating the first Point. Eligibility, existing NAND and Clarify pairs, and completed negative
+assessments are checked before the pair budget. A separate
+`ConsolidationWatermark` entry stores the current page, examined pairs and a
+snapshot fingerprint. A changed input resets the page. A negative assessment
+expires when either endpoint changes. Capped or failed mutations remain
+pending. Only a completed pass
+advances the dirty cursor. A dry run writes neither progress nor graph changes.
+
+AD-2 separates candidate generation, deterministic classification and
+confirmation. A difference that vetoes an O4 fold does not establish a
+contradiction. Confirmation requires matching context and an independent
+witness for the changed value or polarity. Uncertain pairs abstain. High-impact
+conflicts compete by descending VOI, then stable claim IDs, for at most five
+D7 slots. Clarify stores graph Source IDs. Low-impact conflicts use NAND under
+#14924. The worker rechecks both endpoints before writing.
+
+An automatic fold requires a shared dedup decision and a proposal slot.
+The worker records the original witnesses before attaching evidence, then
+reads back the Source edges, `extractedFromAll` and `sourceVersionTransit`
+before marking the duplicate. A retry restores missing properties from the
+edge versions. Only the interrupted pair can use the original witnesses.
+The original claim and its wording remain available. Automatic folds do not
+create user-approved aliases. This worker runs outside `dream.py`.
 
 ## 5. The residuals, stated rather than hidden
 

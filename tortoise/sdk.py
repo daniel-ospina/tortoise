@@ -62737,20 +62737,17 @@ class TortoiseSDK:
         # window from Postgres FTS + pgvector so a prior outside the recency
         # window is still reachable. Additive + fail-open: embedded/unarmed is
         # the empty answer and the graph window above stands unchanged.
-        if content and out is not None:
-            seen_ids = {row["id"] for row in out}
-            try:
-                from tortoise.dedup_service import record_claim_seed_ids
+        if content:
+            from tortoise.dedup_service import record_claim_seeds
 
-                seed_ids = record_claim_seed_ids(
-                    self,
-                    content=str(content),
-                    limit=cap,
-                    exclude_ids=(exclude_id,) if exclude_id else (),
-                )
-            except Exception:  # noqa: BLE001, RUF100 — seeding is additive
-                seed_ids = []
-            missing = [i for i in seed_ids if i and i not in seen_ids]
+            seen_ids = {row["id"] for row in out}
+            seeds = record_claim_seeds(
+                self, content=str(content), limit=cap,
+                exclude_ids=(exclude_id,) if exclude_id else (),
+            )
+            if seeds.failed_legs:
+                _logger.warning("claim retrieval %s: %s", seeds.state, seeds.failed_legs)
+            missing = [i for i in seeds.ids if i not in seen_ids]
             if missing:
                 for pid, c, content_hash, status, aliases, pkind in self._claim_rows_by_ids(missing):
                     if not pid or not c or str(pid) in seen_ids:
@@ -62769,6 +62766,9 @@ class TortoiseSDK:
                         row_dict["aliases"] = alias_list
                     out.append(row_dict)
                     seen_ids.add(str(pid))
+            for row in out:
+                if row["id"] in seeds.scores:
+                    row["record_score"] = seeds.scores[row["id"]]
         return out
 
     def _claim_rows_by_ids(self, ids: list[str]) -> list[tuple]:
@@ -62913,6 +62913,7 @@ class TortoiseSDK:
     def _fold_source_evidence(self, pid: str, present: list[str],
                               missing: list[str], *,
                               existing_snapshot: dict | None = None,
+                              restate_versions: dict[str, str] | None = None,
                               fold_in_graph: bool = True) -> dict:
         """The WRITE half of a dedup fold: add the incoming source refs to a
         Point that already exists, and journal it so the state is replayable.
@@ -62928,8 +62929,9 @@ class TortoiseSDK:
         EDGES — authoritative (ONTOLOGY §3.3; the node's ``extractedFrom`` prop
         is a query convenience, #3263) — and `missing` is the subset of
         incoming refs absent from it. The caller passes both so this stays a
-        pure write of a decision already made; an empty `missing` returns
-        before any write, so a future caller cannot emit a no-op journal record.
+        pure write of a decision already made. Empty `missing` returns before
+        any write unless reconciliation supplies the live edge versions to
+        repair a previous interruption between edge and property writes.
 
         A ref the node's ``extractedFrom`` PROPERTY names but no edge addresses
         — the shape ``update_point(extractedFrom=…)`` writes, since that writer
@@ -63006,7 +63008,7 @@ class TortoiseSDK:
             if existing_snapshot is not None
             else self._get_point(pid)
         )
-        if not missing:
+        if not missing and restate_versions is None:
             # The caller already filtered the refs the Point holds. A record
             # emitted here would be a no-op in the graph and a permanent entry
             # in the journal, i.e. a replay that re-applies nothing on every
@@ -63103,6 +63105,12 @@ class TortoiseSDK:
             accumulated.append(_ref)
             _wired.append(_ref)
         versions = resolve_source_versions(proj.g, _wired) if fold_in_graph else {}
+        # An interrupted fold can have all the edges and only the old
+        # properties. Carry the actual read versions of those edges forward,
+        # even if the Source itself has since advanced to a newer version.
+        if restate_versions is not None:
+            for url, version in restate_versions.items():
+                versions[_spelling[url]] = version
         # Keep the pairs the Point already carries for refs it still holds —
         # decided on the EDGE identity, which is the only authoritative
         # statement that the ref is still held (#3263) — and re-key each to the
@@ -63119,7 +63127,7 @@ class TortoiseSDK:
                         and isinstance(pair[0], str)
                         and isinstance(pair[1], str) and pair[1].strip()):
                     _key = _key_of(pair[0])
-                    if _key in _edge_urls:
+                    if _key in _edge_urls and (_key not in (restate_versions or {})):
                         pairs.append([_spelling[_key], pair[1]])
         # Raw-vs-raw, and correctly so: `_seen` and `new_pairs` are both keyed
         # by the journal-stable RAW ref (`_source_version_transit` over

@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
 
 import tortoise.dedup_service as dedup_service
 import tortoise.embeddings as embeddings_mod
+import tortoise.memory_consolidation as mc
 import tortoise.record_lexical as record_lexical
 import tortoise.record_vector as record_vector
 from tortoise.memory_consolidation import (
@@ -363,59 +366,44 @@ def test_authored_candidate_window_seeds_from_record_fts_and_pgvector(
         old_prior = sdk.create_entity(
             "point", prior_text, pointKind="statement", extractedFrom=s1
         )["node"]["id"]
-        # Put the prior outside the bounded recency window.
-        monkeypatch.setattr(dedup_service, "CLAIM_CANDIDATE_BUDGET", 1)
-        for i in range(14):
-            sdk.create_entity(
-                "point",
-                f"Unrelated seeded noise claim alpha{i} marker{i}.",
-                pointKind="statement",
-                extractedFrom=s1,
-                props={"dedup": False},
-            )
-
-        # Embedded/unarmed answer: no record DSN -> empty seed, no crash.
-        assert dedup_service.record_claim_seed_ids(
-            sdk, content=prior_text, limit=5
-        ) == []
-
-        calls: dict[str, list] = {"fts": [], "vec": []}
-        monkeypatch.setattr(
-            dedup_service,
-            "_record_claim_seed_target",
-            lambda _sdk: (object(), "postgresql://stub/record"),
-        )
-        monkeypatch.setattr(
-            record_lexical,
-            "text_search",
-            lambda _scope, _etype, query, *_a, **_kw: (
-                calls["fts"].append(query) or [(old_prior, 0.9)]
-            ),
-        )
-        monkeypatch.setattr(
-            record_vector,
-            "vector_search",
-            lambda *_a, **_kw: (calls["vec"].append(1) or [(old_prior, 0.1, None)]),
-        )
-        monkeypatch.setattr(
-            embeddings_mod, "compute_embedding", lambda *_a, **_kw: [0.1, 0.2]
-        )
-        seeded = dedup_service.record_claim_seed_ids(
-            sdk, content=prior_text, limit=5
-        )
-        assert seeded == [old_prior]
-        assert calls["fts"] and calls["vec"]
-        assert calls["fts"][-1] == prior_text
-
-        # The authored write now folds onto the older prior via the seeded
-        # window even though it is outside the recency window.
         paraphrase = (
             "We are still chasing the same number as at the start of the year, "
             "forty restaurant accounts by the end of December."
         )
+        # Fill the entire graph window with higher lexical scores, all wrong values.
+        monkeypatch.setattr(dedup_service, "CLAIM_CANDIDATE_BUDGET", 2)
+        for i in range(17):
+            _add_point(sdk, paraphrase.replace("forty", str(100 + i)), s1)
+        assert dedup_service.record_claim_seed_ids(sdk, content=prior_text) == []
+
+        calls: list[tuple] = []
+
+        def lexical(scope, kind, query, limit, **kwargs):
+            calls.append(("fts", query))
+            return [(old_prior, 0.9)] if query == paraphrase else []
+
+        def embed(query):
+            calls.append(("embed", query))
+            return [0.1, 0.2] if query == paraphrase else [0.0, 0.0]
+
+        def vector(scope, kind, query, limit, **kwargs):
+            calls.append(("vector", query))
+            return [(old_prior, 0.1, None)] if query == [0.1, 0.2] else []
+
+        monkeypatch.setattr(
+            dedup_service, "_record_claim_seed_target",
+            lambda _sdk: (object(), "postgresql://stub/record"),
+        )
+        monkeypatch.setattr(record_lexical, "text_search", lexical)
+        monkeypatch.setattr(record_vector, "vector_search", vector)
+        monkeypatch.setattr(embeddings_mod, "embedding_is_warm", lambda: True)
+        monkeypatch.setattr(embeddings_mod, "compute_embedding", embed)
         res = sdk.create_entity(
             "point", paraphrase, pointKind="statement", extractedFrom=s2
         )
+        assert {query for leg, query in calls if leg == "fts"} == {paraphrase}
+        assert {query for leg, query in calls if leg == "embed"} == {paraphrase}
+        assert {tuple(vec) for leg, vec in calls if leg == "vector"} == {(0.1, 0.2)}
         assert res["node"]["id"] == old_prior
         assert res.get("folded_into") == old_prior
         rows = sdk._get_proj().g.ro_query(
@@ -537,3 +525,310 @@ def test_option_phrased_pair_is_not_a_contradiction():
         shared_anchor_names=set(),
     )
     assert v is None, v
+
+
+@pytest.fixture
+def graph(tmp_path):
+    sdk = _open_sdk(tmp_path, "t17490_safe")
+    try:
+        for url in (SRC_A, SRC_B):
+            sdk.register_source(url, "document")
+        yield sdk
+    finally:
+        sdk.close()
+
+
+SRC_A = "https://docs.test/alpha"
+SRC_B = "https://docs.test/beta"
+LIMIT = "Kestrel queue depth limit is 100 messages per minute."
+OTHER = LIMIT.replace("100", "250")
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    (LIMIT, OTHER.replace("Kestrel", "Osprey")),
+    ("Pine supports 20 simultaneous read connections.",
+     "Pine supports 10 simultaneous write connections."),
+    ("Pine had 25 users in 2024.", "Pine had 25 users in 2025."),
+    ("Pine retains 40 records in Europe.", "Pine retains 60 records in Canada."),
+    ("Pine supports at least 10 users.", "Pine supports at least 20 users."),
+    ("Kestrel offers a license for 10 users.", "Kestrel offers a license for 20 users."),
+])
+def test_ambiguous_claims_abstain(graph, left, right):
+    ids = [_add_point(graph, left, SRC_A), _add_point(graph, right, SRC_B)]
+    result = run_retrospective_reconciliation(graph)
+    assert not _nand_pairs(graph, ids)
+    assert [a["verdict"] for a in result["assessments"]] == ["abstain"]
+
+
+@pytest.mark.parametrize("other", [LIMIT, OTHER])
+def test_disjoint_anchors_cannot_authorize_identical_or_conflicting_claims(graph, other):
+    ids = []
+    for name, text, url in (("Kestrel", LIMIT, SRC_A), ("Osprey", other, SRC_B)):
+        eid = graph.create_entity("object", name, objectKind="note")["node"]["id"]
+        ids.append(_add_point(graph, text.replace("Kestrel", "The"), url, about=[eid]))
+    run_retrospective_reconciliation(graph)
+    assert (_nand_pairs(graph, ids), [graph._get_point(i).get("dedup_reviewed") for i in ids]) == (set(), [None, None])
+
+
+def test_budget_skips_same_source_and_resumes_after_abstention(graph):
+    text = "Marigold warehouses inventory counts are measured monthly per department at headquarters."
+    anchor = graph.create_entity("object", "Marigold", objectKind="note")["node"]["id"]
+    _add_point(graph, text, SRC_A, about=[anchor])
+    _add_point(graph, text.replace("monthly", "weekly"), SRC_B, about=[anchor])
+    ids = [_add_point(graph, f"Pine timeout is {n} seconds.", url)
+           for n, url in ((10, SRC_A), (30, SRC_B))]
+    budget = ConsolidationBudget(max_reconciliation_pairs=1)
+    first = run_retrospective_reconciliation(graph, budget=budget)
+    assert (first["pairs_truncated"], first["nands_written"]) == (True, 0)
+    run_retrospective_reconciliation(graph, budget=budget)
+    assert _nand_pairs(graph, ids) == {frozenset(ids)}
+
+
+def test_shared_bucket_and_candidate_33_are_covered():
+    points = [{"id": str(i), "content": f"Project {i} queue depth limit is {i} messages per minute."}
+              for i in range(10_000)]
+    points[-1]["content"] = "Project 0 queue depth limit is 90 messages per minute."
+    ids = [p["id"] for p in points]
+    pairs, truncated, _ = mc._generate_reconciliation_pairs(
+        None, points, ["0"], {pid: ["common"] for pid in ids}, max_pairs=1)
+    assert (pairs, truncated) == ([("0", "9999")], True)
+
+
+def test_candidate_33_survives_lexical_cutoff():
+    small = [{"id": f"{i:02d}", "content": LIMIT} for i in range(34)]
+    pairs, truncated, _ = mc._generate_reconciliation_pairs(
+        None, small, ["00"], {}, max_pairs=40)
+    assert (("00", "33") in pairs, len(pairs), truncated) == (True, 33, False)
+
+
+@pytest.mark.parametrize("shared_anchors", [[], ["common"]])
+def test_dense_anchor_retains_overflow_across_distinct_predicates(shared_anchors):
+    points = [{"id": str(i), "content": f"Project_{i} status reports are archived."}
+              for i in range(250)]
+    anchors = {p["id"]: shared_anchors for p in points}
+    pairs, truncated, _ = mc._generate_reconciliation_pairs(
+        None, points, ["0"], anchors, max_pairs=250)
+    assert pairs and truncated
+    more, _, _ = mc._generate_reconciliation_pairs(
+        None, points, ["0"], anchors, max_pairs=250, page=1)
+    assert more and set(pairs).isdisjoint(more)
+
+
+def test_same_source_distractors_do_not_spend_the_pair_budget(graph):
+    first = _add_point(graph, LIMIT, SRC_A)
+    for _ in range(200):
+        _add_point(graph, LIMIT, SRC_A)
+    last = _add_point(graph, OTHER, SRC_B)
+    run_retrospective_reconciliation(
+        graph, budget=ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=1))
+    assert _nand_pairs(graph, [first, last]) == {frozenset((first, last))}
+
+
+@pytest.mark.parametrize("failure", ["raise", "silent", "after_attach"])
+def test_evidence_must_be_verified_and_retryable(graph, monkeypatch, failure):
+    ids = [_add_point(graph, LIMIT, s) for s in (SRC_A, SRC_B)]
+    original = graph._fold_source_evidence
+
+    def fail(*args, **kwargs):
+        if failure == "silent":
+            return {}
+        if failure == "after_attach":
+            original(*args, **kwargs)
+        raise RuntimeError("attachment failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "_fold_source_evidence", fail)
+        first = run_retrospective_reconciliation(graph)
+    assert (first["folds"][0]["written"], first["duplicates_folded"],
+            [graph._get_point(i).get("dedup_reviewed") for i in ids]) == (False, 0, [None, None])
+    second = run_retrospective_reconciliation(graph)
+    assert len(second["folds"]) == 1
+    fold = second["folds"][0]
+    assert (second["duplicates_folded"], fold["written"],
+            set(mc._point_source_urls(graph._get_proj(), fold["survivor_id"])),
+            graph._get_point(fold["folded_id"])["dedup_reviewed"]) == (1, True, {SRC_A, SRC_B}, "merge")
+
+
+@pytest.mark.parametrize(("source", "budget"), [(SRC_A, 1), (SRC_B, 0)])
+def test_fold_requires_independent_source_and_write_budget(graph, source, budget):
+    ids = [_add_point(graph, LIMIT, s) for s in (SRC_A, source)]
+    run_retrospective_reconciliation(graph, budget=ConsolidationBudget(max_proposals=budget))
+    assert [(graph._get_point(i).get("dedup_reviewed"), mc._point_source_urls(graph._get_proj(), i))
+            for i in ids] == [(None, [SRC_A]), (None, [source])]
+
+
+def test_shared_decision_preserves_two_distinct_attributes(graph):
+    a = "The operations team schedules weekly database maintenance every Friday evening in London."
+    ids = [_add_point(graph, a, SRC_A), _add_point(graph, a.replace("database", "network"), SRC_B)]
+    run_retrospective_reconciliation(graph)
+    assert [graph._get_point(i).get("dedup_reviewed") for i in ids] == [None, None]
+
+
+@pytest.mark.parametrize(("bad", "expected"), [
+    ("dsn", ("failed", ["configuration"])),
+    ("fts", ("degraded", ["fts"])),
+    ("vector", ("degraded", ["vector"])),
+    ("both", ("failed", ["fts", "vector"])),
+    ("empty", ("ok", [])),
+])
+def test_record_failures_hold_watermark_until_retry(graph, monkeypatch, bad, expected):
+    _add_point(graph, LIMIT, SRC_A)
+
+    def leg(name):
+        def search(*args, **kwargs):
+            if bad in (name, "both"):
+                raise RuntimeError("record unavailable")
+            return []
+        return search
+
+    with monkeypatch.context() as patch:
+        patch.setenv("TORTOISE_RECORD_DSN", "invalid" if bad == "dsn" else "postgresql://stub/test")
+        patch.setattr(record_vector, "_resolve_scope", lambda carried: object())
+        patch.setattr(record_lexical, "text_search", leg("fts"))
+        patch.setattr(record_vector, "vector_search", leg("vector"))
+        patch.setattr(embeddings_mod, "embedding_is_warm", lambda: True)
+        patch.setattr(embeddings_mod, "compute_embedding", lambda text: [1.0])
+        result = run_retrospective_reconciliation(graph)
+    assert (result["backend"] != "embedded_blocking",
+            mc._read_reconciliation_watermark(graph._get_proj()) is not None,
+            run_retrospective_reconciliation(graph)["dirty_points"]) == (True, bad == "empty", int(bad != "empty"))
+    assert (result["retrieval_state"], result["failed_legs"]) == expected
+
+
+def test_invalid_record_configuration_cannot_checkpoint_an_empty_graph(graph, monkeypatch):
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "invalid")
+    result = run_retrospective_reconciliation(graph)
+    assert (result["retrieval_state"], mc._read_reconciliation_watermark(graph._get_proj())) == (
+        "failed", None)
+
+
+def test_worker_binds_graph_and_record_from_one_default_row(tmp_path, monkeypatch):
+    from tortoise import hosted_api, supabase_control
+
+    sdks = {name: _open_sdk(tmp_path, name) for name in ("graph_a", "graph_b")}
+    observed = []
+    defaults = iter([("graph_a", "id_a"), ("graph_b", "id_b")])
+
+    def cycle(sdk):
+        seeds = dedup_service.record_claim_seed_ids(sdk, content=LIMIT)
+        observed.append((next(name for name, obj in sdks.items() if obj is sdk), seeds))
+        return {}
+
+    try:
+        monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+        monkeypatch.setattr(hosted_api, "_iter_registered_orgs", lambda: [{"org_id": "org", "graph_name": "old"}])
+        monkeypatch.setattr(hosted_api, "_org_default_graph", lambda org: next(defaults))
+        monkeypatch.setattr(hosted_api, "_org_sdk_from_name", lambda org, name: sdks[name])
+        monkeypatch.setattr(mc, "run_consolidation_cycle", cycle)
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://stub/test")
+        monkeypatch.setattr(record_lexical, "text_search", lambda scope, *a, **kw: [(scope.org_id + scope.graph_id, 1)])
+        monkeypatch.setattr(embeddings_mod, "embedding_is_warm", lambda: False)
+        for _ in range(2):
+            hosted_api._memory_consolidation_sweep_pass()
+        assert observed == [("graph_a", ["orgid_a"]), ("graph_b", ["orgid_b"])]
+    finally:
+        for sdk in sdks.values():
+            sdk.close()
+
+
+def test_clarify_admits_highest_voi_and_only_canonical_sources(graph):
+    ids = []
+    for i in range(6):
+        name = f"Team{i}"
+        eid = graph.create_entity("object", name, objectKind="note")["node"]["id"]
+        # Lower VOI pairs have additional matching words and rank ahead on retrieval.
+        prefix = "" if i == 5 else "During regular weekday scheduled operational maintenance "
+        ids.append({_add_point(graph, prefix + text, url, confidence=0.9 if i == 5 else 0.65, about=[eid])
+                    for text, url in ((LIMIT, SRC_A), (OTHER, SRC_B))})
+    rec = run_retrospective_reconciliation(graph)
+    items = list_clarify_queue(graph, limit=20)["items"]
+    assert (rec["nands_clarified"], [it["voi_score"] for it in items], set(items[0]["entity_ids"])) == (
+        5, [0.096] + [0.084] * 4, ids[-1])
+    real = sorted(row[0] for row in graph._get_proj().g.ro_query(
+        "MATCH (s:Source) WHERE s.url IN $urls RETURN s.id", params={"urls": [SRC_A, SRC_B]}).result_set)
+    assert len(real) == 2
+    assert [(it["source_ids"], it["payload"]["source_ids"]) for it in items] == [(real, real)] * 5
+
+
+@pytest.mark.parametrize("change", ["status='outdated'", "outdated=true", "isClosed=true", "pipelineSlot='terminal'"])
+def test_terminal_points_are_excluded(graph, change):
+    pid = _add_point(graph, LIMIT, SRC_A)
+    live = _add_point(graph, OTHER, SRC_B)
+    mc._graph_query(graph._get_proj().g, f"MATCH (p:Point {{id:$id}}) SET p.{change}", params={"id": pid})
+    run_retrospective_reconciliation(graph)
+    assert ([row["id"] for row in mc._load_reconciliation_points(graph._get_proj())[0]],
+            _nand_pairs(graph, [pid, live])) == ([live], set())
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_recheck_both_endpoints_at_write(graph, monkeypatch, side):
+    ids = sorted([_add_point(graph, LIMIT, SRC_A), _add_point(graph, OTHER, SRC_B)])
+    confirm = mc._confirm_reconciliation_verdict
+
+    def expire(*args, **kwargs):
+        result = confirm(*args, **kwargs)
+        mc._graph_query(graph._get_proj().g, "MATCH (p:Point {id:$id}) SET p.outdated=true", params={"id": ids[side]})
+        return result
+
+    monkeypatch.setattr(mc, "_confirm_reconciliation_verdict", expire)
+    run_retrospective_reconciliation(graph)
+    assert (graph._get_point(ids[side]).get("outdated"), _nand_pairs(graph, ids)) == (True, set())
+
+
+def test_source_only_updates_drain_across_capped_cycles(graph):
+    _add_point(graph, "The garden planning workshop is on Monday.", SRC_A)
+    _add_point(graph, "Lighthouse maintenance is scheduled for Tuesday.", SRC_A)
+    run_retrospective_reconciliation(graph)
+    mc._graph_query(
+        graph._get_proj().g,
+        "MATCH (s:Source {url:$url}) SET s.updatedAt = $ts",
+        {"url": SRC_A, "ts": mc._now_utc(None).isoformat()},
+    )
+    budget = ConsolidationBudget(max_reconciliation_points=1)
+    passes = [run_retrospective_reconciliation(graph, budget=budget) for _ in range(3)]
+    assert [(p["dirty_points"], p["dirty_points_truncated"]) for p in passes] == [
+        (1, True), (1, False), (0, False),
+    ]
+
+
+def test_partial_attachment_witness_applies_only_to_its_own_retry(graph, monkeypatch):
+    ids = [_add_point(graph, LIMIT, url) for url in (SRC_A, SRC_B)]
+    attach = graph._fold_source_evidence
+
+    def interrupted(*args, **kwargs):
+        attach(*args, **kwargs)
+        raise RuntimeError("interrupted after transfer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "_fold_source_evidence", interrupted)
+        attempt = run_retrospective_reconciliation(graph)["folds"][0]
+    (folded_source,) = mc._point_source_urls(graph._get_proj(), attempt["folded_id"])
+    ids.append(_add_point(graph, OTHER, folded_source))
+    result = run_retrospective_reconciliation(graph)
+    assert (result["duplicates_folded"], _nand_pairs(graph, ids)) == (1, set())
+
+
+def test_repair_provenance_after_edge_before_property_failure(graph, monkeypatch):
+    for url in (SRC_A, SRC_B):
+        mc._graph_query(graph._get_proj().g,
+                        "MATCH (s:Source {url:$url}) SET s.contentHash = $version",
+                        {"url": url, "version": "v1"})
+        _add_point(graph, LIMIT, url)
+    original = graph._graph_write_with_retry
+
+    def interrupt(write, **kwargs):
+        if kwargs.get("what") == "create_point dedup provenance prop":
+            raise RuntimeError("interrupted before provenance property")
+        return original(write, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "_graph_write_with_retry", interrupt)
+        first = run_retrospective_reconciliation(graph)["folds"][0]
+    sid = first["survivor_id"]
+    assert (first["written"], set(mc._point_source_urls(graph._get_proj(), sid)),
+            graph._get_point(first["folded_id"]).get("dedup_reviewed")) == (False, {SRC_A, SRC_B}, None)
+    result = run_retrospective_reconciliation(graph)
+    restored = graph._get_point(sid)
+    assert (result["duplicates_folded"], set(restored.get("extractedFromAll") or ()),
+            dict(restored.get("sourceVersionTransit") or ())) == (
+        1, {SRC_A, SRC_B}, {SRC_A: "v1", SRC_B: "v1"})

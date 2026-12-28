@@ -42,6 +42,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .ep_visibility import current_ep_visibility_scope, is_id_visible
+from .live import _terminal_excluded
 from .probabilistic_supersession import fetch_node_grounding
 from .projection_eviction import _graph_query
 from .ranking import GROUNDING_STAGE_ESTABLISHED
@@ -79,14 +80,6 @@ RECONCILIATION_WATERMARK_ID = "reconciliation"
 RECONCILIATION_CLARIFY_KIND = "cross_source_conflict"
 HIGH_IMPACT_NAND_THRESHOLD = 0.70
 HIGH_IMPACT_CLARIFY_CYCLE_CAP = DEFAULT_FATIGUE_CAP
-
-_TERMINAL_POINT_STATUSES: frozenset[str] = frozenset({
-    "deprecated",
-    "retracted",
-    "superseded",
-    "archived",
-    "deleted",
-})
 
 _ATTRIBUTE_CONTRADICTION_DIMENSIONS: frozenset[str] = frozenset({
     "number",
@@ -665,7 +658,6 @@ def _operator_object_bridges(
     """
     if not obj_ids:
         return []
-    from .live import _terminal_excluded
     from .sdk import _operator_slots_to_priced
 
     op_rows = proj.g.ro_query(
@@ -1051,6 +1043,8 @@ def _apply_clarify_action(
             raise ValueError(
                 "cross_source_conflict payload missing claim_a_id or claim_b_id"
             )
+        if len(_load_reconciliation_points(sdk._get_proj(), ids=[claim_a, claim_b])[0]) != 2:
+            raise ValueError("conflict endpoints are no longer eligible")
         res = sdk.link_entities("refutes", claim_a, claim_b)
         _cite_agent_source(sdk, claim_a, agent_source_id, edge_type="references", node_label="Point")
         _cite_agent_source(sdk, claim_b, agent_source_id, edge_type="references", node_label="Point")
@@ -1417,12 +1411,16 @@ def _write_reconciliation_watermark(
 
 
 def _load_reconciliation_points(
-    proj: Any, *, limit: int | None = None
+    proj: Any, *, limit: int | None = None, ids: Sequence[str] | None = None
 ) -> tuple[list[dict[str, Any]], bool]:
+    where = _terminal_excluded("p.status")
+    params: dict[str, Any] = {}
+    if ids is not None:
+        where += " AND p.id IN $ids"
+        params["ids"] = list(ids)
     base = (
-        "MATCH (p:Point) "
-        "WHERE NOT (coalesce(p.status, 'live') IN "
-        "['deprecated','retracted','superseded','archived','deleted']) "
+        f"MATCH (p:Point) WHERE {where} "
+        "AND coalesce(p.status, '') <> 'deleted' "
         "AND coalesce(p.pointKind, '') <> 'operator' "
         "AND (p.is_operator IS NULL OR p.is_operator = false) "
         "AND p.op_type IS NULL "
@@ -1431,16 +1429,17 @@ def _load_reconciliation_points(
         "RETURN p.id, p.content, coalesce(p.content_hash, ''), "
         "coalesce(p.confidence, 0.5), coalesce(p.updatedAt, p.createdAt, ''), "
         "coalesce(p.pointKind, 'statement'), p.extractedFrom, p.source, "
-        "p.source_id, p.sourceId "
+        "p.source_id, p.sourceId, p.validFrom, p.validTo, p.asOf, p.scope, "
+        "p.subject, p.predicate, p.dedup_reviewed "
         "ORDER BY coalesce(p.updatedAt, p.createdAt, '') ASC, p.id ASC "
     )
     truncated = False
     if limit is None:
-        rows = proj.g.ro_query(base).result_set
+        rows = proj.g.ro_query(base, params=params).result_set
     else:
         probe_limit = max(1, int(limit)) + 1
         rows = proj.g.ro_query(
-            base + "LIMIT $lim", params={"lim": probe_limit}
+            base + "LIMIT $lim", params={**params, "lim": probe_limit}
         ).result_set
         truncated = len(rows) > max(1, int(limit))
         if truncated:
@@ -1467,6 +1466,8 @@ def _load_reconciliation_points(
             "updated_at": str(row[4] or ""),
             "point_kind": str(row[5] or "statement"),
             "prop_source_refs": sorted(set(refs)),
+            "context": tuple(row[10:16]),
+            "reviewed": row[16],
         })
     return out, truncated
 
@@ -1485,10 +1486,7 @@ def _load_reconciliation_sources(
             "WHERE p.id IN $ids RETURN DISTINCT p.id, s.id, s.url, "
             "coalesce(s.credibilityTier, ''), coalesce(s.updatedAt, s.createdAt, '')",
         ):
-            try:
-                rows = proj.g.ro_query(cypher, params={"ids": point_ids}).result_set
-            except Exception:  # noqa: BLE001, RUF100 — provenance read is best-effort
-                rows = []
+            rows = proj.g.ro_query(cypher, params={"ids": point_ids}).result_set
             for pid, sid, url, tier, updated in rows or ():
                 if not pid or not sid:
                     continue
@@ -1512,8 +1510,8 @@ def _load_reconciliation_anchors(
             "MATCH (p:Point)-[:aboutObject|aboutSubject]->(e) "
             "WHERE p.id IN $ids RETURN DISTINCT p.id, e.id, "
             "coalesce(e.name, e.title, ''), "
-            "coalesce(e.objectKind, e.subjectKind, '') LIMIT $lim",
-            params={"ids": point_ids, "lim": max(1, len(point_ids) * 32)},
+            "coalesce(e.objectKind, e.subjectKind, '')",
+            params={"ids": point_ids},
         ).result_set
         from .sense_making import _safe_registry
 
@@ -1651,6 +1649,7 @@ def _classify_reconciliation_pair(
     b: Mapping[str, Any],
     *,
     shared_anchor_names: set[str],
+    constraints: tuple[Any, ...] | None = None,
 ) -> dict[str, Any] | None:
     """AD-2 Stage 1 — the cheap deterministic classifier (0 model calls).
 
@@ -1708,7 +1707,7 @@ def _classify_reconciliation_pair(
         cv = check_pair(
             ca,
             cb,
-            constraints=_declared_reconciliation_constraints(),
+            constraints=constraints if constraints is not None else _declared_reconciliation_constraints(),
             subjects=shared_anchor_names or (),
         )
     except Exception:  # noqa: BLE001, RUF100
@@ -1794,105 +1793,94 @@ def _classify_reconciliation_pair(
     return None
 
 
+_NUMBER_SLOT = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?!\d)")
+_BOUND = re.compile(
+    r"[<>≤≥~]|\b(?:at least|at most|up to|more than|less than|about|approximately|over|under|between)\b"
+)
+
+
+def _same_assertion(ca: str, cb: str, band: str) -> bool:
+    """Independent witness: one changed scalar or polarity in an ordered assertion.
+
+    A difference that prevents an O4 fold is insufficient. Keep every other
+    token, including named subjects, units, conditions, dates and modifiers.
+    """
+    left, right = map(_normalize_reconciliation_text, (ca, cb))
+    if "?" in left + right or _BOUND.search(left) or _BOUND.search(right):
+        return False
+    if band in ("attribute_conflict", "constraint"):
+        from decimal import Decimal
+
+        from .extractor_v2 import _value_bindings
+
+        slots = [_NUMBER_SLOT.findall(text) for text in (left, right)]
+        if any(len(values) != 1 for values in slots):
+            return False
+        x, y = (Decimal(values[0]) for values in slots)
+        if x == y or any(1900 <= n <= 2100 for n in (x, y)):
+            return False
+        if _NUMBER_SLOT.sub("#", left) != _NUMBER_SLOT.sub("#", right):
+            return False
+        # Counts of non-exclusive capabilities and negated values need more
+        # evidence. Only accept an asserted scalar bound to the same predicate.
+        before = _NUMBER_SLOT.split(left)[0].strip()
+        # A prepositional complement alone need not be exclusive (e.g.
+        # multiple license offers). A retention duration binds to its verb.
+        retention = re.search(r"\b(?:retains|keeps)\s+[^.!?]+\s+for$", before)
+        if not retention and not re.search(r"\b(?:is|are|equals|records|retains|keeps|has|was|were)$", before):
+            return False
+        a, b = (_value_bindings(t, with_following=True, asserted_only=True)
+                for t in (left, right))
+        return (len(a) == len(b) == 1 and bool(a[0][0])
+                and a[0][0] == b[0][0] and a[0][2] == b[0][2]
+                and a[0][1] != b[0][1])
+    if band == "lexical_opposition":
+        words_a, words_b = left.split(), right.split()
+        if len(words_a) != len(words_b):
+            return False
+        diff = [(a.strip(".,"), b.strip(".,")) for a, b in zip(words_a, words_b, strict=True) if a != b]
+        return len(diff) == 1 and (diff[0] in _CONFLICTING_ANTONYMS
+                                   or diff[0][::-1] in _CONFLICTING_ANTONYMS)
+    if band in ("stated_opposition", "attribute_conflict_negation"):
+        # Preserve order and inflection when eliminating do-support.
+        for negated, asserted in ((left, right), (right, left)):
+            if negated.count(" not ") != 1:
+                continue
+            positive = re.sub(r"\bdoes not (\w+)\b", r"\1s", negated)
+            positive = positive.replace(" do not ", " ").replace(" not ", " ")
+            if positive == asserted:
+                return True
+    return False
+
+
 def _confirm_reconciliation_verdict(
     verdict: Mapping[str, Any] | None,
     a: Mapping[str, Any],
     b: Mapping[str, Any],
     *,
     shared_anchor_names: set[str],
-) -> dict[str, Any] | None:
-    """AD-2 Stage 2 — confirm ONLY a proposed write before it lands.
+) -> dict[str, Any]:
+    """AD-2 Stage 2. Explicitly abstain whenever equivalence is uncertain."""
+    abstain = {"verdict": "abstain", "confirmed": False}
+    if not verdict or a.get("context") != b.get("context"):
+        return abstain
+    ca, cb = str(a["content"]), str(b["content"])
+    if _option_marked(ca) or _option_marked(cb):
+        return abstain
+    if verdict["verdict"] == "duplicate":
+        from .dedup_service import canonical_fold, hard_never_across_difference
 
-    Deterministic and fail-closed: the Stage-1 proposal is re-derived from the
-    primary guards, so a proposal from a weaker Stage-1 signal never writes
-    unconfirmed. A model-backed confirmation can be supplied by the caller, but
-    the default path costs 0 tokens (deterministic-only consolidation).
-    """
-    if not verdict:
-        return None
-    ca = str(a.get("content") or "").strip()
-    cb = str(b.get("content") or "").strip()
-    if not ca or not cb:
-        return None
-    if _option_marked(ca) and _option_marked(cb):
-        return None
-    try:
-        from .extractor_v2 import hard_never_across_difference
-
-        differing = hard_never_across_difference(ca, cb)
-    except Exception:  # noqa: BLE001, RUF100
-        differing = "unreadable"
-    kind = str(verdict.get("verdict") or "")
-    band = str(verdict.get("band") or "")
-    if kind == "duplicate":
-        if differing is not None:
-            return None
-        if band == "identity" or _normalize_reconciliation_text(ca) == _normalize_reconciliation_text(cb):
-            return dict(verdict) | {"confirmed": True}
-        try:
-            from .dedup_service import canonical_fold
-
-            may_fold, _basis, _ov = canonical_fold(ca, cb)
-        except Exception:  # noqa: BLE001, RUF100
-            may_fold = False
-        if may_fold:
-            return dict(verdict) | {"confirmed": True}
-        attr_a = _blocking_tokens(ca) - set(shared_anchor_names)
-        attr_b = _blocking_tokens(cb) - set(shared_anchor_names)
-        same_attr, _shared, _ratio = _same_attribute(attr_a, attr_b)
-        try:
-            from .extractor_v2 import _token_overlap
-
-            overlap = float(_token_overlap(ca, cb))
-        except Exception:  # noqa: BLE001, RUF100
-            overlap = 0.0
-        if same_attr and overlap >= 0.80:
-            return dict(verdict) | {"confirmed": True}
-        return None
-    if kind == "contradiction":
-        if band == "stated_opposition":
-            try:
-                from .connection_dispatch import stated_opposition
-
-                fired, _cues = stated_opposition(ca, cb)
-            except Exception:  # noqa: BLE001, RUF100
-                fired = False
-            return dict(verdict) | {"confirmed": True} if fired else None
-        if band == "constraint":
-            constraint = verdict.get("constraint") or {}
-            expected_cid = (
-                str(constraint.get("constraint")) if isinstance(constraint, Mapping) else ""
-            )
-            if not expected_cid:
-                return None
-            try:
-                from .constraint_incompatibility import check_pair
-
-                cv = check_pair(
-                    ca,
-                    cb,
-                    constraints=_declared_reconciliation_constraints(),
-                    subjects=shared_anchor_names or (),
-                )
-            except Exception:  # noqa: BLE001, RUF100
-                cv = None
-            got_cid = str(getattr(cv, "constraint_id", "") or "") if cv is not None else ""
-            return dict(verdict) | {"confirmed": True} if got_cid == expected_cid else None
-        if band in ("attribute_conflict", "lexical_opposition"):
-            if differing not in _ATTRIBUTE_CONTRADICTION_DIMENSIONS and band == "attribute_conflict":
-                return None
-            attr_a = _blocking_tokens(ca) - set(shared_anchor_names)
-            attr_b = _blocking_tokens(cb) - set(shared_anchor_names)
-            same_attr, _shared, _ratio = _same_attribute(attr_a, attr_b)
-            if not same_attr:
-                return None
-            if band == "lexical_opposition":
-                if _antonym_pair(attr_a, attr_b) is None:
-                    return None
-            elif differing not in _ATTRIBUTE_CONTRADICTION_DIMENSIONS:
-                return None
-            return dict(verdict) | {"confirmed": True}
-    return None
+        if hard_never_across_difference(ca, cb) or not canonical_fold(ca, cb)[0]:
+            return abstain
+    elif verdict["verdict"] == "contradiction":
+        band = str(verdict["band"])
+        if band == "attribute_conflict" and verdict.get("differing") == "negation":
+            band = "attribute_conflict_negation"
+        if not _same_assertion(ca, cb, band):
+            return abstain
+    else:
+        return abstain
+    return dict(verdict) | {"confirmed": True}
 
 
 def _point_source_identity_set(
@@ -1901,20 +1889,14 @@ def _point_source_identity_set(
     source_meta: Mapping[str, Mapping[str, Any]],
 ) -> set[str]:
     pid = str(point.get("id") or "")
-    out: set[str] = set()
-    for sid in links.get(pid, ()) or ():
-        meta = source_meta.get(str(sid)) or {}
-        url = str(meta.get("url") or "")
-        if url == CONSOLIDATION_AGENT_SOURCE_URL:
-            continue
-        out.add(str(sid))
-    for ref in point.get("prop_source_refs") or ():
-        out.add(f"ref:{ref}")
-    return out
+    # Graph edges are authoritative. A scalar property often repeats a URL
+    # for one of these IDs and cannot supply a second independent witness.
+    return {sid for sid in links.get(pid, ())
+            if source_meta.get(sid, {}).get("url") != CONSOLIDATION_AGENT_SOURCE_URL}
 
 
-def _sources_independent(sa: set[str], sb: set[str]) -> bool:
-    return bool(sa) and bool(sb) and bool(sa - sb) and bool(sb - sa)
+def _sources_independent(sa: set[str] | frozenset[str], sb: set[str]) -> bool:
+    return bool(sa - sb) and bool(sb - sa)
 
 
 def _claim_impact(
@@ -1972,55 +1954,51 @@ def _point_source_urls(proj: Any, pid: str) -> list[str]:
     return sorted({str(r[0]) for r in (rows or ()) if r and r[0]})
 
 
-def _select_dirty_point_ids(
-    points: Sequence[Mapping[str, Any]],
+def _reconciliation_change_key(
+    point: Mapping[str, Any],
     links: Mapping[str, Sequence[str]],
     source_meta: Mapping[str, Mapping[str, Any]],
-    watermark: Mapping[str, str] | None,
-    *,
-    force_full: bool,
-    since: datetime | str | None,
-) -> tuple[list[str], str]:
-    since_iso: str | None = None
-    if since is not None:
-        dt = _parse_iso(since) if isinstance(since, str) else _now_utc(since)
-        since_iso = dt.isoformat() if dt is not None else None
-    if force_full:
-        return [str(p["id"]) for p in points], "full"
-    def _source_changed_since(pid: str, threshold: str, *, inclusive: bool = False) -> bool:
-        for sid in links.get(pid, ()) or ():
-            meta = source_meta.get(str(sid)) or {}
-            if meta.get("url") == CONSOLIDATION_AGENT_SOURCE_URL:
-                continue
-            updated = str(meta.get("updated_at") or "")
-            if (updated >= threshold) if inclusive else (updated > threshold):
-                return True
-        return False
+) -> tuple[str, str]:
+    """Order both kinds of edits with the same cursor, including Source fan-out."""
+    pid = str(point["id"])
+    latest = str(point.get("updated_at") or "")
+    for sid in links.get(pid, ()):
+        meta = source_meta[sid]
+        if meta.get("url") != CONSOLIDATION_AGENT_SOURCE_URL:
+            latest = max(latest, str(meta.get("updated_at") or ""))
+    return latest, pid
 
-    if since_iso is not None:
-        return (
-            [
-                str(p["id"]) for p in points
-                if str(p.get("updated_at") or "") >= since_iso
-                or _source_changed_since(str(p["id"]), since_iso, inclusive=True)
-            ],
-            "since",
-        )
-    if watermark is None:
-        return [str(p["id"]) for p in points], "full"
-    cursor_ts = str(watermark.get("updated_at") or "")
-    cursor_id = str(watermark.get("last_id") or "")
-    last_run = str(watermark.get("last_run_at") or "")
-    dirty: list[str] = []
-    for p in points:
-        pid = str(p["id"])
-        ts = str(p.get("updated_at") or "")
-        if ts > cursor_ts or (ts == cursor_ts and pid > cursor_id):
-            dirty.append(pid)
-            continue
-        if last_run and _source_changed_since(pid, last_run):
-            dirty.append(pid)
-    return dirty, "incremental"
+
+def _read_pair_progress(proj: Any) -> dict[str, Any]:
+    rows = proj.g.ro_query(
+        "MATCH (w:ConsolidationWatermark {id: $id}) RETURN w.progressJson",
+        params={"id": "reconciliation-pairs"},
+    ).result_set
+    return _parse_json_dict(rows[0][0]) if rows else {}
+
+
+def _save_pair_progress(proj: Any, progress: dict[str, Any]) -> None:
+    _graph_query(
+        proj.g,
+        "MERGE (w:ConsolidationWatermark {id: $id}) SET w.progressJson = $data",
+        {"id": "reconciliation-pairs", "data": json.dumps(progress, separators=(",", ":"))},
+    )
+
+
+@dataclass
+class _Coverage:
+    state: str = "unconfigured"
+    failed_legs: tuple[str, ...] = ()
+    overflow: bool = False
+    more_pairs: bool = False
+
+    def include(self, result: Any) -> None:
+        if self.state == "unconfigured":
+            self.state = result.state
+        elif self.state != result.state:
+            self.state = "degraded"
+        self.failed_legs = tuple(sorted(set(self.failed_legs).union(result.failed_legs)))
+        self.overflow |= result.truncated
 
 
 def _generate_reconciliation_pairs(
@@ -2031,98 +2009,178 @@ def _generate_reconciliation_pairs(
     *,
     max_pairs: int,
     exclude_pairs: set[tuple[str, str]] | None = None,
-) -> tuple[list[tuple[str, str]], bool, bool]:
-    """Blocking-based candidate generation: shared entity anchors + rare
-    tokens + record FTS/pgvector seeds (when armed). Never an O(N²) scan."""
-    from collections import defaultdict
-
-    point_by_id = {str(p["id"]): p for p in points}
-    if not dirty_ids or not point_by_id or max_pairs <= 0:
-        return [], False, False
-    anchor_buckets: dict[str, list[str]] = defaultdict(list)
-    token_buckets: dict[str, list[str]] = defaultdict(list)
-    for p in points:
-        pid = str(p["id"])
-        for aid in anchors_by_point.get(pid, ()) or ():
-            anchor_buckets[str(aid)].append(pid)
-        for tok in _blocking_tokens(str(p.get("content") or "")):
-            token_buckets[tok].append(pid)
-
-    anchor_bucket_cap = RECONCILIATION_ANCHOR_BUCKET_CAP
-    token_bucket_cap = RECONCILIATION_TOKEN_BUCKET_CAP
-    seed_user = None
-    seed_cache: dict[str, list[str]] = {}
-    try:
-        from .dedup_service import record_claim_seed_ids
-
-        seed_user = record_claim_seed_ids
-    except Exception:  # noqa: BLE001, RUF100
-        seed_user = None
-
+    sources: Mapping[str, set[str]] | None = None,
+    page: int = 0,
+) -> tuple[list[tuple[str, str]], bool, _Coverage]:
+    """Rank eligible pairs in bounded postings, paging dense anchors and predicates."""
     import heapq
+    from collections import defaultdict
+    from functools import lru_cache
+    from itertools import islice
 
-    dirty_sorted = sorted(
-        (pid for pid in dirty_ids if pid in point_by_id),
-        key=lambda pid: (str(point_by_id[pid].get("updated_at") or ""), pid),
-    )
-    best_pairs: dict[tuple[str, str], float] = {}
-    used_record = False
-    for pid in dirty_sorted:
-        p = point_by_id[pid]
-        scores: dict[str, float] = {}
-        for aid in anchors_by_point.get(pid, ()) or ():
-            bucket = anchor_buckets.get(str(aid)) or ()
-            if len(bucket) > anchor_bucket_cap:
-                continue
-            for other in bucket:
-                if other != pid:
-                    scores[other] = scores.get(other, 0.0) + 3.0
-        for tok in _blocking_tokens(str(p.get("content") or "")):
-            bucket = token_buckets.get(tok) or ()
-            if len(bucket) > token_bucket_cap:
-                continue
-            weight = 1.0 / max(1.0, float(len(bucket) ** 0.5))
-            for other in bucket:
-                if other != pid:
-                    scores[other] = scores.get(other, 0.0) + weight
-        if seed_user is not None:
-            content = str(p.get("content") or "")
-            if content:
-                if content not in seed_cache:
-                    try:
-                        seed_cache[content] = list(seed_user(
-                            sdk,
-                            content=content,
-                            limit=RECONCILIATION_MAX_CANDIDATES_PER_POINT,
-                            exclude_ids=(pid,),
-                        ) or [])
-                    except Exception:  # noqa: BLE001, RUF100
-                        seed_cache[content] = []
-                for other in seed_cache[content]:
-                    other = str(other)
-                    if other != pid and other in point_by_id:
-                        scores[other] = scores.get(other, 0.0) + 2.0
-                        used_record = True
-        ranked = sorted(scores, key=lambda other: (-scores[other], other))
-        for other in ranked[:RECONCILIATION_MAX_CANDIDATES_PER_POINT]:
-            key = tuple(sorted((pid, other)))
-            if exclude_pairs and key in exclude_pairs:
-                continue
-            score = float(scores[other])
-            if key not in best_pairs or score > best_pairs[key]:
-                best_pairs[key] = score
+    from .dedup_service import record_claim_seeds
 
-    truncated = len(best_pairs) > max_pairs
-    if truncated:
-        top = heapq.nsmallest(
-            max_pairs,
-            best_pairs.items(),
-            key=lambda item: (-item[1], item[0]),
+    coverage = _Coverage()
+    if not dirty_ids:
+        # Validate the DSN and tenant even on the initial empty scan. An
+        # empty query resolves configuration without issuing a search.
+        coverage.include(record_claim_seeds(sdk, content=""))
+        return [], False, coverage
+    by_id = {str(p["id"]): p for p in points}
+    anchors = {pid: frozenset(anchors_by_point.get(pid, ())) for pid in by_id}
+    postings: dict[tuple[str, str], list[str]] = defaultdict(list)
+    keys: dict[str, list[tuple[str, str]]] = {}
+    for pid, point in by_id.items():
+        content = str(point["content"])
+        # Keep numeric subject identifiers when masking a trailing scalar.
+        # A posting proposes a comparison, it cannot authorize a write.
+        predicate = _normalize_reconciliation_text(content)
+        slots = list(_NUMBER_SLOT.finditer(predicate))
+        if slots:
+            value = slots[-1]
+            predicate = predicate[:value.start()] + "#" + predicate[value.end():]
+        keys[pid] = [("predicate", predicate)]
+        keys[pid].extend(("anchor", aid) for aid in sorted(anchors[pid]))
+        keys[pid].extend(("token", word) for word in sorted(_blocking_tokens(content)))
+        for key in keys[pid]:
+            postings[key].append(pid)
+
+    window = RECONCILIATION_MAX_CANDIDATES_PER_POINT
+    offset = page * window
+
+    @lru_cache(maxsize=512)
+    def dense_page(
+        key: tuple[str, str], subjects: frozenset[str],
+        kind: str | None, witnesses: frozenset[str] | None,
+    ) -> list[str]:
+        # Cut the page *after* eligibility. Claims from one source often
+        # fill a whole posting. Share its scan across matching dirty claims.
+        eligible = (
+            other for other in postings[key]
+            if anchors[other] == subjects and by_id[other].get("point_kind") == kind
+            and (sources is None or witnesses is None
+                 or _sources_independent(witnesses, sources[other]))
         )
-    else:
-        top = sorted(best_pairs.items(), key=lambda item: (-item[1], item[0]))
-    pairs = [key for key, _score in top]
-    return pairs, truncated, used_record
+        return list(islice(eligible, offset, offset + window + 1))
+
+    best: dict[tuple[str, str], float] = {}
+    excluded = exclude_pairs or set()
+    cache = {}
+    for pid in dirty_ids:
+        if pid not in by_id:
+            continue
+        point = by_id[pid]
+        scores: dict[str, float] = defaultdict(float)
+        for key in keys[pid]:
+            bucket = postings[key]
+            kind = key[0]
+            cap = RECONCILIATION_TOKEN_BUCKET_CAP if kind == "token" else RECONCILIATION_ANCHOR_BUCKET_CAP
+            if len(bucket) > cap:
+                # An anchor posting covers every compatible pair in the
+                # token posting. Without one, page common words as well.
+                if kind == "token" and anchors[pid]:
+                    continue
+                bucket = dense_page(key, anchors[pid], point.get("point_kind"),
+                                    frozenset(sources[pid]) if sources is not None else None)
+                coverage.overflow |= len(bucket) > window
+                bucket = bucket[:window]
+            elif page:
+                continue
+            if not bucket:
+                continue
+            weight = {"anchor": 3.0, "predicate": 4.0, "token": len(bucket) ** -0.5}[kind]
+            for other in bucket:
+                scores[other] += weight
+        content = str(point["content"])
+        if content not in cache:
+            cache[content] = record_claim_seeds(sdk, content=content, limit=offset + window)
+        seeds = cache[content]
+        coverage.include(seeds)
+        for other in seeds.ids[offset:]:
+            if other in by_id:
+                scores[other] += 2.0 + seeds.scores[other]
+        for other in scores:
+            if pid == other or point.get("point_kind") != by_id[other].get("point_kind"):
+                continue
+            if anchors[pid] != anchors[other]:
+                continue
+            if sources is not None and not _sources_independent(sources[pid], sources[other]):
+                continue
+            pair = (pid, other) if pid < other else (other, pid)
+            if pair not in excluded:
+                best[pair] = max(best.get(pair, 0.0), scores[other])
+        # A later visit can only increase a pair's score. Keep one extra
+        # eligible pair as the truncation witness, never a per-Point top 32.
+        if len(best) > 2 * (max_pairs + 1):
+            best = dict(heapq.nsmallest(max_pairs + 1, best.items(), key=lambda kv: (-kv[1], kv[0])))
+    ordered = sorted(best, key=lambda key: (-best[key], key))
+    coverage.more_pairs = len(ordered) > max_pairs
+    return ordered[:max_pairs], coverage.more_pairs or coverage.overflow, coverage
+
+
+def _pair_current(
+    proj: Any, a: Mapping[str, Any], b: Mapping[str, Any],
+    anchors: Mapping[str, Sequence[str]],
+) -> bool:
+    ids = [str(a["id"]), str(b["id"])]
+    rows, _ = _load_reconciliation_points(proj, ids=ids)
+    expected = {str(p["id"]): p for p in (a, b)}
+    if len(rows) != 2 or {p["id"] for p in rows} != set(ids):
+        return False
+    current_anchors, _ = _load_reconciliation_anchors(proj, ids)
+    for row in rows:
+        pid = row["id"]
+        if current_anchors[pid] != list(anchors[pid]):
+            return False
+        if any(row[k] != expected[pid][k] for k in ("content", "point_kind", "context", "reviewed")):
+            return False
+    return True
+
+
+def _fold_provenance(
+    proj: Any, pid: str,
+) -> tuple[dict[str, str], dict[str, str], bool]:
+    """Read the authoritative edges and the journal-replayable property set."""
+    from .projection.entities import _point_source_refs
+    from .source_identity import resolve_source_key
+
+    rows = proj.g.ro_query(
+        "MATCH (p:Point {id:$id})-[r:extractedFrom]->(s:Source) "
+        "RETURN s.id, s.url, r.sourceVersion, p.extractedFromAll, p.sourceVersionTransit",
+        params={"id": pid},
+    ).result_set
+    if not rows:
+        return {}, {}, False
+    edges = {str(row[0]): str(row[1]) for row in rows if row[0] and row[1]}
+    versions = {str(row[1]): str(row[2]) for row in rows if row[1] and row[2]}
+    refs = {resolve_source_key(proj.g, url) for url in _point_source_refs(rows[0][3])}
+    transit = {resolve_source_key(proj.g, url): version for url, version in rows[0][4] or ()}
+    return edges, versions, set(edges.values()) <= refs and versions.items() <= transit.items()
+
+
+def _apply_reconciliation_fold(
+    sdk: Any, survivor: dict[str, Any], folded: dict[str, Any],
+    anchors: Mapping[str, Sequence[str]], required: dict[str, str],
+) -> list[str]:
+    """Transfer and read back every source before recording a non-destructive fold."""
+    proj = sdk._get_proj()
+    sid, fid = survivor["id"], folded["id"]
+    edges, versions, complete = _fold_provenance(proj, sid)
+    present = sorted(set(edges.values()))
+    missing = sorted(set(required.values()).difference(present))
+    if missing or not complete:
+        sdk._fold_source_evidence(sid, present, missing, restate_versions=versions)
+    attached, _, complete = _fold_provenance(proj, sid)
+    if not complete or not required.items() <= attached.items():
+        raise RuntimeError("source attachment incomplete")
+    if not _pair_current(proj, survivor, folded, anchors):
+        raise RuntimeError("fold endpoints changed during attachment")
+    # Use the journaled update door. Forced merge aliases are user decisions.
+    sdk._update_point(fid, dedup_reviewed="merge", dedup_target_id=sid, reviewed=True)
+    stored = sdk._get_point(fid)
+    if stored.get("dedup_reviewed") != "merge" or stored.get("dedup_target_id") != sid:
+        raise RuntimeError("fold marker not persisted")
+    return missing
 
 
 def run_retrospective_reconciliation(
@@ -2150,6 +2208,8 @@ def run_retrospective_reconciliation(
     stats: dict[str, Any] = {
         "mode": "full" if force_full else "incremental",
         "backend": "embedded_blocking",
+        "retrieval_state": "unconfigured",
+        "failed_legs": [],
         "scanned_points": 0,
         "dirty_points": 0,
         "points_truncated": False,
@@ -2185,22 +2245,20 @@ def run_retrospective_reconciliation(
     point_ids = [str(p["id"]) for p in points]
     links, source_meta = _load_reconciliation_sources(proj, point_ids)
     anchors_by_point, anchor_meta = _load_reconciliation_anchors(proj, point_ids)
-    dirty_ids, mode = _select_dirty_point_ids(
-        points,
-        links,
-        source_meta,
-        watermark,
-        force_full=force_full,
-        since=since,
-    )
     point_by_id = {str(p["id"]): p for p in points}
-    dirty_ids = sorted(
-        dirty_ids,
-        key=lambda pid: (
-            str((point_by_id.get(pid) or {}).get("updated_at") or ""),
-            pid,
-        ),
-    )
+    changes = sorted(_reconciliation_change_key(p, links, source_meta) for p in points)
+    since_dt = _parse_iso(since) if isinstance(since, str) else since
+    if since_dt is not None and not force_full:
+        mode = "since"
+        threshold = _now_utc(since_dt).isoformat()
+        changes = [key for key in changes if key[0] >= threshold]
+    elif watermark is not None and not force_full:
+        mode = "incremental"
+        cursor = (watermark["updated_at"], watermark["last_id"])
+        changes = [key for key in changes if key > cursor]
+    else:
+        mode = "full"
+    dirty_ids = [pid for _, pid in changes]
     dirty_cap = int(cfg.max_reconciliation_points)
     dirty_truncated = len(dirty_ids) > dirty_cap
     if dirty_truncated:
@@ -2209,323 +2267,276 @@ def run_retrospective_reconciliation(
     stats["mode"] = mode
     stats["dirty_points"] = len(dirty_ids)
     stats["dirty_points_truncated"] = bool(dirty_truncated)
-    defer_watermark = mode == "since"
+    defer_watermark = False
 
     existing_nand = _load_existing_nand_pairs(proj, point_ids)
     existing_clarify_pairs = _load_existing_clarify_conflict_pairs(proj, point_ids)
     resolved_pairs = existing_nand | existing_clarify_pairs
-    pairs: list[tuple[str, str]] = []
-    used_record = False
-    if dirty_ids:
-        pairs, truncated, used_record = _generate_reconciliation_pairs(
-            sdk,
-            points,
-            dirty_ids,
-            anchors_by_point,
-            max_pairs=cfg.max_reconciliation_pairs,
-            exclude_pairs=resolved_pairs,
-        )
-        stats["pairs_truncated"] = bool(truncated)
-        if truncated:
-            stats["budget_capped"] = True
-            defer_watermark = True
-    stats["backend"] = "record+blocking" if used_record else "embedded_blocking"
+    previous = _read_pair_progress(proj)
+    # Pages depend on the full snapshot, abstentions only on both endpoints.
+    # Mutation retries are separate: attaching evidence can itself change the snapshot.
+    sources = {pid: _point_source_identity_set(p, links, source_meta)
+               for pid, p in point_by_id.items()}
+    def digest(value: Any) -> str:
+        return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+    versions = {
+        pid: digest([2, p, anchors_by_point[pid],
+                     [(sid, source_meta[sid]) for sid in sorted(sources[pid])]])
+        for pid, p in point_by_id.items()
+    }
+    version = digest([dirty_ids, versions])
+    page = int(previous.get("page", 0)) if previous.get("version") == version else 0
+    examined = {
+        (a, b) for a, b, va, vb in previous.get("examined", [])
+        if versions.get(a) == va and versions.get(b) == vb
+    }
+    resolved_pairs |= examined
+    pending = previous.get("fold") or {}
+    if pending:
+        sid, fid = pending["survivor"], pending["folded"]
+        # A partial union must not turn an independent pair into an ineligible
+        # subset on retry. Reuse only the exact pre-attachment witnesses.
+        if not (sid in sources and fid in sources and sources[fid] == set(pending["from"])
+                and set(pending["to"]) <= sources[sid] <= set(pending["to"] + pending["from"])
+                and digest([point_by_id[i]["content"] for i in (sid, fid)]) == pending["content"]):
+            pending = {}
+
+    pairs, truncated, retrieval = _generate_reconciliation_pairs(
+        sdk, points, dirty_ids, anchors_by_point,
+        max_pairs=cfg.max_reconciliation_pairs,
+        exclude_pairs=resolved_pairs, sources=sources, page=page,
+    )
+    if pending:
+        left, right = sorted((pending["survivor"], pending["folded"]))
+        retry = (left, right)
+        if retry not in resolved_pairs and anchors_by_point[retry[0]] == anchors_by_point[retry[1]]:
+            if retry not in pairs and len(pairs) >= cfg.max_reconciliation_pairs:
+                pairs.pop()
+                truncated = retrieval.more_pairs = True
+            pairs = [retry] + [pair for pair in pairs if pair != retry]
+        else:
+            pending = {}
+    stats["retrieval_state"] = retrieval.state
+    stats["failed_legs"] = list(retrieval.failed_legs)
+    if retrieval.state != "unconfigured":
+        stats["backend"] = "record+blocking"
+    if retrieval.failed_legs:
+        defer_watermark = True
+    stats["pairs_truncated"] = truncated
+    if truncated:
+        stats["budget_capped"] = True
     stats["candidate_pairs"] = len(pairs)
-    def _watermark_target() -> tuple[str, str]:
-        if dirty_truncated and dirty_ids and not defer_watermark:
-            last_pid = dirty_ids[-1]
-            last = point_by_id.get(last_pid) or {}
-            return (
-                str(last.get("updated_at") or ""),
-                str(last.get("id") or last_pid),
-            )
-        if points:
-            last = points[-1]
-            return (
-                str(last.get("updated_at") or ""),
-                str(last.get("id") or ""),
-            )
-        return (
-            str((watermark or {}).get("updated_at") or ""),
-            str((watermark or {}).get("last_id") or ""),
-        )
 
-    if not pairs:
-        if not dry_run and not defer_watermark:
-            wm_ts, wm_id = _watermark_target()
-            _write_reconciliation_watermark(
-                proj,
-                updated_at=wm_ts,
-                last_id=wm_id,
-                last_run_at=now_iso,
-            )
-        return stats
-    folded_ids: set[str] = set()
-    queued_clarify: list[dict[str, Any]] = []
-    nand_proposals: list[dict[str, Any]] = []
-    agent_source_id: str | None = None
+    def save_progress() -> None:
+        _save_pair_progress(proj, {
+            "version": version, "page": page,
+            "examined": [[a, b, versions[a], versions[b]] for a, b in sorted(examined)],
+            "fold": pending,
+        })
 
-    def _ensure_sid() -> str:
-        nonlocal agent_source_id
-        if agent_source_id is None:
-            agent_source_id = ensure_consolidation_source(sdk)
-        return agent_source_id
-
-    def _can_queue() -> bool:
-        if cfg.max_proposals <= 0:
-            return False
-        return len(queued_clarify) < min(
-            cfg.max_clarify_items, HIGH_IMPACT_CLARIFY_CYCLE_CAP
-        )
-
+    confirmed_pairs: list[dict[str, Any]] = []
+    # Loading the pack catalog for every pair makes dense pages prohibitively
+    # expensive. All pairs in a pass must see the same declarations.
+    constraints = _declared_reconciliation_constraints() if pairs else ()
     for ida, idb in pairs:
-        a = point_by_id.get(ida)
-        b = point_by_id.get(idb)
-        if a is None or b is None:
-            continue
-        anchor_ids = sorted(
-            set(anchors_by_point.get(ida, ()) or ())
-            & set(anchors_by_point.get(idb, ()) or ())
+        a, b = point_by_id[ida], point_by_id[idb]
+        anchors = anchors_by_point[ida]
+        names = _shared_anchor_name_tokens(anchors, anchor_meta)
+        proposal = _classify_reconciliation_pair(
+            a, b, shared_anchor_names=names, constraints=constraints,
         )
-        shared_names = _shared_anchor_name_tokens(anchor_ids, anchor_meta)
-        stage1 = _classify_reconciliation_pair(
-            a, b, shared_anchor_names=shared_names
-        )
-        if stage1 is None:
-            continue
-        confirmed = _confirm_reconciliation_verdict(
-            stage1, a, b, shared_anchor_names=shared_names
-        )
-        if confirmed is None:
-            continue
-        kind = str(confirmed.get("verdict") or "")
-        band = str(confirmed.get("band") or "")
-        confidence = float(confirmed.get("confidence") or 0.0)
-        evidence = str(confirmed.get("evidence") or "")
-        sa = _point_source_identity_set(a, links, source_meta)
-        sb = _point_source_identity_set(b, links, source_meta)
-        independent = _sources_independent(sa, sb)
-        assessment: dict[str, Any] = {
-            "claim_a_id": ida,
-            "claim_b_id": idb,
-            "verdict": kind,
-            "band": band,
-            "confidence": round(confidence, 4),
-            "evidence": evidence,
-            "differing": confirmed.get("differing"),
-            "shared_anchors": anchor_ids,
-            "source_independent": independent,
-            "action": None,
+        result = _confirm_reconciliation_verdict(proposal, a, b, shared_anchor_names=names)
+        assessment = {
+            **result, "claim_a_id": ida, "claim_b_id": idb,
+            "shared_anchors": anchors, "source_independent": True,
+            "action": "abstain",
         }
-
-        if kind == "duplicate":
-            if ida in folded_ids or idb in folded_ids:
-                assessment["action"] = "skipped_already_folded"
-                stats["assessments"].append(assessment)
-                continue
-            pair_points = [a, b]
-            # Deterministic survivor: more evidence, higher confidence, earlier
-            # updatedAt, then id.
-            pair_points.sort(key=lambda p: (
-                -len(_point_source_identity_set(p, links, source_meta)),
-                -float(p.get("confidence") or 0.5),
-                str(p.get("updated_at") or "~"),
-                str(p.get("id") or ""),
-            ))
-            survivor = pair_points[0]
-            folded = pair_points[1]
-            sid = str(survivor["id"])
-            fid = str(folded["id"])
+        stats["assessments"].append(assessment)
+        if not result["confirmed"]:
+            examined.add((ida, idb))
+            continue
+        impact = 0.0
+        if result["verdict"] == "contradiction":
+            stats["contradictions_found"] += 1
+            impact = max(
+                _claim_impact(proj, p, anchors_by_point=anchors_by_point,
+                              anchor_meta=anchor_meta, links=links, source_meta=source_meta)
+                for p in (a, b)
+            )
+        else:
             stats["duplicates_found"] += 1
-            fold_record: dict[str, Any] = {
-                "kind": "cross_source_dedup_fold",
-                "survivor_id": sid,
-                "folded_id": fid,
-                "cross_source": independent,
-                "band": band,
-                "confidence": round(confidence, 4),
-                "sources_attached": [],
-                "written": False,
-            }
-            assessment["survivor_id"] = sid
-            assessment["folded_id"] = fid
-            assessment["action"] = "fold"
-            if not dry_run:
-                try:
-                    present_refs = _point_source_urls(proj, sid)
-                    dup_refs = _point_source_urls(proj, fid)
-                    missing = sorted(set(dup_refs) - set(present_refs))
-                    if missing:
-                        sdk._fold_source_evidence(sid, present_refs, missing)
-                        fold_record["sources_attached"] = missing
-                except Exception as exc:  # noqa: BLE001, RUF100
-                    fold_record["source_fold_error"] = f"{type(exc).__name__}: {exc}"
-                    defer_watermark = True
-                try:
-                    sdk.approve_merge(fid, action="merge", target_id=sid)
-                    fold_record["written"] = True
-                    folded_ids.add(fid)
-                    stats["duplicates_folded"] += 1
-                except Exception as exc:  # noqa: BLE001, RUF100
-                    fold_record["merge_error"] = f"{type(exc).__name__}: {exc}"
-                    defer_watermark = True
-            else:
-                fold_record["planned"] = True
-            stats["folds"].append(fold_record)
-            stats["assessments"].append(assessment)
-            continue
-
-        if kind != "contradiction":
-            stats["assessments"].append(assessment)
-            continue
-
-        stats["contradictions_found"] += 1
-        pair_key = tuple(sorted((ida, idb)))
-        if not independent:
-            assessment["action"] = "held_non_independent_sources"
-            stats["assessments"].append(assessment)
-            continue
-        if pair_key in existing_nand:
-            assessment["action"] = "already_linked_nand"
-            stats["assessments"].append(assessment)
-            continue
-        impact = max(
-            _claim_impact(
-                proj,
-                a,
-                anchors_by_point=anchors_by_point,
-                anchor_meta=anchor_meta,
-                links=links,
-                source_meta=source_meta,
-            ),
-            _claim_impact(
-                proj,
-                b,
-                anchors_by_point=anchors_by_point,
-                anchor_meta=anchor_meta,
-                links=links,
-                source_meta=source_meta,
-            ),
-        )
         assessment["impact"] = impact
+        assessment["voi_score"] = compute_voi(impact, result["confidence"])
+        confirmed_pairs.append(assessment)
+
+    # D7 admits by value of information across all confirmed conflicts.
+    confirmed_pairs.sort(key=lambda item: (
+        -item["voi_score"], item["claim_a_id"], item["claim_b_id"],
+    ))
+    if pending:
+        confirmed_pairs.sort(key=lambda item: {item["claim_a_id"], item["claim_b_id"]}
+                             != {pending["survivor"], pending["folded"]})
+    writes = 0
+    agent_source_id: str | None = None
+    for assessment in confirmed_pairs:
+        ida, idb = assessment["claim_a_id"], assessment["claim_b_id"]
+        a, b = point_by_id[ida], point_by_id[idb]
+        kind = assessment["verdict"]
+        confidence = assessment["confidence"]
+        band = assessment["band"]
+        evidence = assessment["evidence"]
+        impact = assessment["impact"]
+        if writes >= cfg.max_proposals:
+            defer_watermark = True
+            stats["budget_capped"] = True
+            assessment["action"] = "write_capped"
+            continue
+        if not _pair_current(proj, a, b, anchors_by_point):
+            assessment["action"] = "stale"
+            defer_watermark = True
+            continue
+        current_links, meta = _load_reconciliation_sources(proj, [ida, idb])
+        if any(
+            _point_source_identity_set(point_by_id[i], current_links, meta)
+            != _point_source_identity_set(point_by_id[i], links, source_meta)
+            for i in (ida, idb)
+        ):
+            assessment["action"] = "sources_changed"
+            defer_watermark = True
+            continue
+        if kind == "duplicate":
+            from .dedup_service import resolve_claim
+
+            survivor, folded = sorted((a, b), key=lambda p: (
+                -len(sources[p["id"]]), -p["confidence"], p["updated_at"], p["id"],
+            ))
+            sid, fid = survivor["id"], folded["id"]
+            prior_sources = sources[sid]
+            if pending and {pending["survivor"], pending["folded"]} == {ida, idb}:
+                sid, fid = pending["survivor"], pending["folded"]
+                survivor, folded = point_by_id[sid], point_by_id[fid]
+                # Only this transfer can use its original witnesses. Every
+                # other comparison must see the live, partially joined set.
+                prior_sources = set(pending["to"])
+            decision = resolve_claim(
+                dict(folded, about_entities=anchors_by_point[fid]),
+                [dict(survivor, about_entities=anchors_by_point[sid])],
+                prior_sources={sid: sorted(prior_sources)},
+                source=min(sources[fid] - prior_sources),
+            )
+            if not decision.is_fold or decision.prior_id != sid or decision.union_entities or (
+                a["reviewed"] == "reject" or b["reviewed"] == "reject"
+            ):
+                examined.add((ida, idb))
+                continue
+            required = {i: meta[i]["url"] for i in sources[sid] | sources[fid]}
+            fold: dict[str, Any] = {
+                "kind": "cross_source_dedup_fold", "survivor_id": sid, "folded_id": fid,
+                "cross_source": True, "band": band, "confidence": confidence,
+                "sources_attached": [], "written": False,
+            }
+            stats["folds"].append(fold)
+            assessment |= {"action": "fold", "survivor_id": sid, "folded_id": fid}
+            writes += 1
+            if dry_run:
+                fold["planned"] = True
+                continue
+            pending = {"survivor": sid, "folded": fid, "from": sorted(sources[fid]),
+                       "to": sorted(prior_sources), "content": digest([survivor["content"], folded["content"]])}
+            save_progress()
+            try:
+                if not all(required.values()):
+                    raise ValueError("source URL unavailable")
+                fold["sources_attached"] = _apply_reconciliation_fold(
+                    sdk, survivor, folded, anchors_by_point, required,
+                )
+            except Exception as exc:
+                fold["source_fold_error"] = type(exc).__name__
+                assessment["action"] = "fold_failed"
+                defer_watermark = True
+                break
+            pending = {}
+            fold["written"] = True
+            stats["duplicates_folded"] += 1
+            continue
+
         if impact >= HIGH_IMPACT_NAND_THRESHOLD:
-            if not _can_queue():
+            if len(stats["clarify_items"]) >= min(cfg.max_clarify_items, HIGH_IMPACT_CLARIFY_CYCLE_CAP):
                 stats["budget_capped"] = True
                 defer_watermark = True
                 assessment["action"] = "high_impact_clarify_capped"
-                stats["assessments"].append(assessment)
                 continue
-            voi = compute_voi(impact, confidence)
-            item_id = _stable_clarify_id(
-                RECONCILIATION_CLARIFY_KIND, f"{pair_key[0]}|{pair_key[1]}"
-            )
-            summary = (
-                "Cross-source contradiction: "
-                f"'{str(a['content'])[:70]}' vs '{str(b['content'])[:70]}'?"
-            )
-            payload = {
-                "claim_a_id": ida,
-                "claim_b_id": idb,
-                "relation": "NAND",
-                "verdict": "contradiction",
-                "band": band,
-                "evidence": evidence,
-                "source_ids": sorted(sa | sb),
+            source_ids = sorted(sources[ida] | sources[idb])
+            item_id = _stable_clarify_id(RECONCILIATION_CLARIFY_KIND, f"{ida}|{idb}")
+            fields: dict[str, Any] = {
+                "kind": RECONCILIATION_CLARIFY_KIND,
+                "summary": f"Cross-source contradiction: '{a['content'][:70]}' vs '{b['content'][:70]}'?",
+                "confidence": confidence, "impact": impact, "voi_score": assessment["voi_score"],
+                "entity_ids": [ida, idb], "source_ids": source_ids,
+                "payload": {
+                    "claim_a_id": ida, "claim_b_id": idb, "relation": "NAND",
+                    "verdict": kind, "band": band, "evidence": evidence, "source_ids": source_ids,
+                },
             }
             if dry_run:
-                item_dict = {
-                    "id": item_id,
-                    "kind": RECONCILIATION_CLARIFY_KIND,
-                    "summary": summary,
-                    "confidence": round(confidence, 4),
-                    "impact": round(impact, 4),
-                    "voi_score": voi,
-                    "entity_ids": [ida, idb],
-                    "source_ids": sorted(sa | sb),
-                    "payload": payload,
-                    "status": "open",
-                }
-                queued_clarify.append(item_dict)
-                stats["nands_clarified"] += 1
-                assessment["action"] = "clarify_planned"
+                item_dict, active = dict(fields, id=item_id, status="open"), True
             else:
                 item_dict, active = _upsert_clarify_item(
-                    proj,
-                    item_id=item_id,
-                    kind=RECONCILIATION_CLARIFY_KIND,
-                    summary=summary,
-                    confidence=confidence,
-                    impact=impact,
-                    voi_score=voi,
-                    entity_ids=[ida, idb],
-                    source_ids=sorted(sa | sb),
-                    payload=payload,
-                    pattern_key=f"{RECONCILIATION_CLARIFY_KIND}:{band}",
-                    now_iso=now_iso,
+                    proj, item_id=item_id, **fields,
+                    pattern_key=f"{RECONCILIATION_CLARIFY_KIND}:{band}", now_iso=now_iso,
                 )
-                if active:
-                    queued_clarify.append(item_dict)
-                    stats["nands_clarified"] += 1
-                    assessment["action"] = "clarify"
-                else:
-                    assessment["action"] = "clarify_existing"
-            stats["assessments"].append(assessment)
+            if active:
+                stats["clarify_items"].append(item_dict)
+                stats["nands_clarified"] += 1
+                assessment["action"] = "clarify_planned" if dry_run else "clarify"
+            else:
+                assessment["action"] = "clarify_existing"
             continue
 
-        # Low-impact deterministic conflict -> autonomous T4-cited NAND (#14924).
-        if len(nand_proposals) + len(stats["proposals"]) >= cfg.max_proposals:
-            stats["budget_capped"] = True
-            defer_watermark = True
-            assessment["action"] = "nand_write_capped"
-            stats["assessments"].append(assessment)
-            continue
+        writes += 1
         op_id = None
-        written = False
         if not dry_run:
             try:
-                sid = _ensure_sid()
+                if agent_source_id is None:
+                    agent_source_id = ensure_consolidation_source(sdk)
                 res = sdk.link_entities("refutes", ida, idb)
-                if isinstance(res, Mapping):
-                    op_id = res.get("id")
-                _cite_agent_source(sdk, ida, sid, edge_type="references", node_label="Point")
-                _cite_agent_source(sdk, idb, sid, edge_type="references", node_label="Point")
-                if op_id:
-                    _cite_agent_source(sdk, str(op_id), sid, edge_type="references", node_label="Point")
-                existing_nand.add(pair_key)
-                written = True
-                stats["nands_written"] += 1
-            except Exception as exc:  # noqa: BLE001, RUF100
-                assessment["write_error"] = f"{type(exc).__name__}: {exc}"
+                op_id = res.get("id") if isinstance(res, Mapping) else None
+                for endpoint in (ida, idb, op_id):
+                    if endpoint:
+                        _cite_agent_source(sdk, str(endpoint), agent_source_id,
+                                           edge_type="references", node_label="Point")
+            except Exception as exc:
+                assessment["write_error"] = type(exc).__name__
+                assessment["action"] = "nand_write_failed"
                 defer_watermark = True
-        else:
-            stats["nands_written"] += 1
-        proposal: dict[str, Any] = {
-            "kind": "cross_source_nand",
-            "claim_a": ida,
-            "claim_b": idb,
-            "confidence": round(confidence, 4),
-            "band": band,
-            "evidence": evidence,
-            "source_id": agent_source_id if written else None,
-            "provenance_edge": "references",
+                continue
+        stats["nands_written"] += 1
+        assessment["action"] = "nand_written"
+        stats["proposals"].append({
+            "kind": "cross_source_nand", "claim_a": ida, "claim_b": idb,
+            "confidence": confidence, "band": band, "evidence": evidence,
+            "source_id": agent_source_id, "provenance_edge": "references",
             "operator_id": op_id,
-        }
-        nand_proposals.append(proposal)
-        stats["assessments"].append(assessment | {
-            "action": "nand_written" if written or dry_run else "nand_write_failed"
         })
 
-    stats["proposals"] = nand_proposals
-    stats["clarify_items"] = queued_clarify
     stats["agent_source_id"] = agent_source_id
-    if not dry_run and not defer_watermark:
-        wm_ts, wm_id = _watermark_target()
-        _write_reconciliation_watermark(
-            proj,
-            updated_at=wm_ts,
-            last_id=wm_id,
-            last_run_at=now_iso,
-        )
+    if not dry_run:
+        if truncated or defer_watermark:
+            if retrieval.overflow and not retrieval.more_pairs and not defer_watermark:
+                page += 1
+                examined.clear()
+            save_progress()
+        else:
+            if previous or stats["duplicates_folded"]:
+                _save_pair_progress(proj, {})
+            if mode == "since":
+                return stats
+            if dirty_ids or watermark is None:
+                last_ts, last_id = changes[len(dirty_ids) - 1] if dirty_ids else ("", "")
+                _write_reconciliation_watermark(
+                    proj, updated_at=last_ts, last_id=last_id, last_run_at=now_iso,
+                )
     return stats
 
 
@@ -2744,7 +2755,7 @@ def run_consolidation_cycle(
     spine_id_set = {o["id"] for o in spine_objects}
 
     for src in spine_objects:
-        if len(written_proposals) >= cfg.max_proposals:
+        if len(written_proposals) + reconciliation["duplicates_folded"] >= cfg.max_proposals:
             budget_capped = True
             break
         # Check if disconnected from other Spine nodes
@@ -2861,7 +2872,7 @@ def run_consolidation_cycle(
 
     # ── Detector 3: Unlinked High-Signal Claim Promoter ──────────────────────
     for claim in unlinked_claims:
-        if len(written_proposals) >= cfg.max_proposals:
+        if len(written_proposals) + reconciliation["duplicates_folded"] >= cfg.max_proposals:
             budget_capped = True
             break
         # Require corroboration: either >= 1 source or confidence >= 0.60

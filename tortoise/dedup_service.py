@@ -111,6 +111,7 @@ __all__ = [
     "compute_extraction_fingerprint",
     "entity_identity_key",
     "record_claim_seed_ids",
+    "record_claim_seeds",
     "record_document_fingerprint",
     "resolve_claim",
     "retrieve_claim_candidates",
@@ -397,7 +398,20 @@ def retrieve_claim_candidates(
         scored.append((score, rank, dict(row)))
 
     scored.sort(key=lambda item: (item[1], -item[0]))
-    return [row for _score, _rank, row in scored[:max(0, int(budget))]]
+    cap = max(0, int(budget))
+    # Reserve a bounded share of the similarity slots for record hits. Exact
+    # matches, recorded aliases and structural priors retain their precedence.
+    reserved = sorted(
+        (item for item in scored if item[2].get("record_score")),
+        key=lambda item: (-item[2]["record_score"], item[2]["id"]),
+    )[:max(1, cap // 3)]
+    if reserved:
+        positions = {item[2]["id"]: i for i, item in enumerate(reserved)}
+        scored.sort(key=lambda item: (
+            item[1], item[0] < 2.5, positions.get(item[2]["id"], cap)
+            if item[0] < 2.5 else 0,
+        ))
+    return [row for _score, _rank, row in scored[:cap]]
 
 
 #: Bound on the record-side candidate seed read (#17490). The record leg is an
@@ -409,156 +423,101 @@ RECORD_CLAIM_SEED_LIMIT = 24
 
 
 def _record_claim_seed_target(sdk: Any) -> tuple[Any, str] | None:
-    """Resolve ``(scope, dsn)`` for the record-side claim seed, or ``None``.
+    from .record_writer import record_dsn
 
-    ``None`` is the normal embedded/self-host answer (no record configured).
-    Never raises: a broken record config is the graph window's fallback.
-    """
-    try:
-        from .record_writer import record_dsn
-
-        dsn = record_dsn()
-    except Exception:  # noqa: BLE001, RUF100 — unarmed/broken config is embedded mode
-        return None
+    dsn = record_dsn()
     if not dsn:
         return None
-    try:
-        from .record_vector import _resolve_scope
+    from .record_vector import _resolve_scope
 
-        scope = _resolve_scope(getattr(sdk, "_record_tenant", None))
-    except Exception:  # noqa: BLE001, RUF100
-        return None
+    scope = _resolve_scope(getattr(sdk, "_record_tenant", None))
     if scope is None:
-        return None
+        raise ValueError("configured record has no resolved tenant")
     return scope, dsn
 
 
-def record_claim_seed_ids(
-    sdk: Any,
-    *,
-    content: str,
-    limit: int = RECORD_CLAIM_SEED_LIMIT,
-    embedding: Sequence[float] | None = None,
-    exclude_ids: Iterable[str] = (),
-) -> list[str]:
-    """Seed claim candidate IDs from Postgres FTS + pgvector (RRF fused).
+@dataclass(frozen=True)
+class RecordClaimSeeds:
+    state: str
+    scores: dict[str, float]
+    failed_legs: tuple[str, ...] = ()
+    truncated: bool = False
 
-    This closes the ``docs/architecture/DEDUP-SERVICE.md`` authored-window
-    residual (#17490): on a record-backed deployment the candidate window is
-    no longer only the most-recently-updated graph rows, so an older paraphrase
-    is still found by its full-text and dense neighbours. On an embedded or
-    unarmed deployment this returns ``[]`` immediately and the caller keeps its
-    bounded graph window — never an error and never a required Postgres.
+    @property
+    def ids(self) -> list[str]:
+        return list(self.scores)
 
-    Rankings are fused with Reciprocal Rank Fusion (k=60), the same
-    sparse+dense hybrid shape used by the repo's retrieval legs. Both legs are
-    individually guarded: FTS and vector can each decline or fail without
-    losing the other, and an unavailable embedder simply skips the dense leg.
-    """
-    text = str(content or "").strip()
-    if not text or int(limit) <= 0:
-        return []
-    target = _record_claim_seed_target(sdk)
+
+def record_claim_seeds(
+    sdk: Any, *, content: str, limit: int = RECORD_CLAIM_SEED_LIMIT,
+    embedding: Sequence[float] | None = None, exclude_ids: Iterable[str] = (),
+) -> RecordClaimSeeds:
+    """Fuse answered retrieval legs, preserving failures even on zero hits."""
+    try:
+        target = _record_claim_seed_target(sdk)
+    except Exception:
+        return RecordClaimSeeds("failed", {}, ("configuration",))
     if target is None:
-        return []
+        return RecordClaimSeeds("unconfigured", {})
+    text = str(content or "").strip()
+    if not text or limit <= 0:
+        return RecordClaimSeeds("ok", {})
     scope, dsn = target
-    excluded = {str(i) for i in exclude_ids if i}
-    cap = max(int(limit) * 2, int(limit))
-
+    excluded = set(exclude_ids)
+    cap = 2 * limit + len(excluded)
     ranked: list[list[str]] = []
-    carried = getattr(sdk, "_record_tenant", None)
+    failed: list[str] = []
     try:
         from . import record_lexical
 
-        try:
-            fts_rows = record_lexical.text_search(
-                scope,
-                "point",
-                text,
-                cap,
-                record_dsn=dsn,
+        hits = record_lexical.text_search(
+            scope, "point", text, cap, record_dsn=dsn,
+            timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
+        )
+        ranked.append([str(pid) for pid, _ in hits if pid])
+    except Exception:
+        failed.append("fts")
+    try:
+        from . import embeddings, record_vector
+
+        vec = embedding
+        # A cold optional embedder is deliberately not started on a write.
+        if vec is None and embeddings.embedding_is_warm():
+            vec = embeddings.compute_embedding(text)
+            if not vec:
+                raise ValueError("warm embedder did not produce a query")
+        if vec:
+            dense = record_vector.vector_search(
+                scope, "point", vec, cap, record_dsn=dsn,
                 timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
             )
-        except Exception:  # noqa: BLE001, RUF100 — try the searcher wrapper
-            reader = record_lexical.searcher(
-                record_dsn=dsn,
-                carried=carried,
-                timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
-            )
-            fts_rows = reader("point", text, cap) if reader is not None else []
-        ranked.append([
-            str(pid) for pid, _score in (fts_rows or [])
-            if pid and str(pid) not in excluded
-        ])
-    except Exception:  # noqa: BLE001, RUF100 — FTS leg is additive, never fatal
-        pass
+            if dense is None:
+                raise ValueError("record vector search did not answer")
+            ranked.append([str(row[0]) for row in dense if row[0]])
+    except Exception:
+        failed.append("vector")
 
-    vec = list(embedding) if embedding else None
-    if vec is None:
-        try:
-            from . import embeddings
-
-            # The dense leg must never force a cold model load on an authored
-            # write. Skip when the embedder is cold; still call an explicitly
-            # injected/test compute_embedding double.
-            compute_fn = getattr(embeddings, "compute_embedding", None)
-            original_fn = getattr(embeddings, "_ORIGINAL_COMPUTE_EMBEDDING", None)
-            patched = bool(
-                compute_fn is not None
-                and original_fn is not None
-                and compute_fn is not original_fn
-            )
-            warm_fn = getattr(embeddings, "embedding_is_warm", None)
-            if compute_fn is not None and (
-                patched or (callable(warm_fn) and warm_fn())
-            ):
-                vec = compute_fn(text)
-        except Exception:  # noqa: BLE001, RUF100
-            vec = None
-    if vec:
-        try:
-            from . import record_vector
-
-            try:
-                vec_rows = record_vector.vector_search(
-                    scope,
-                    "point",
-                    vec,
-                    cap,
-                    record_dsn=dsn,
-                    timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
-                )
-            except Exception:  # noqa: BLE001, RUF100 — try the searcher wrapper
-                vreader = record_vector.searcher(
-                    record_dsn=dsn,
-                    carried=carried,
-                    timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
-                )
-                vec_rows = vreader("point", vec, cap) if vreader is not None else []
-            ranked.append([
-                str(item[0]) for item in (vec_rows or [])
-                if item and item[0] and str(item[0]) not in excluded
-            ])
-        except Exception:  # noqa: BLE001, RUF100 — dense leg is additive, never fatal
-            pass
-
-    if not ranked:
-        return []
     fused: dict[str, float] = {}
-    first_seen: dict[str, int] = {}
-    order = 0
     for ranking in ranked:
-        seen_in_leg: set[str] = set()
-        for rank, pid in enumerate(ranking):
-            if pid in seen_in_leg:
-                continue
-            seen_in_leg.add(pid)
-            fused[pid] = fused.get(pid, 0.0) + 1.0 / (60.0 + rank + 1)
-            if pid not in first_seen:
-                first_seen[pid] = order
-                order += 1
-    ordered = sorted(fused, key=lambda pid: (-fused[pid], first_seen[pid], pid))
-    return ordered[:max(0, int(limit))]
+        for rank, pid in enumerate(dict.fromkeys(ranking), 1):
+            if pid not in excluded:
+                fused[pid] = fused.get(pid, 0.0) + 1.0 / (60 + rank)
+    ordered = sorted(fused, key=lambda pid: -fused[pid])
+    state = ("degraded" if ranked else "failed") if failed else "ok"
+    return RecordClaimSeeds(
+        state, {pid: fused[pid] for pid in ordered[:limit]}, tuple(failed),
+        len(ordered) > limit or any(len(leg) >= cap for leg in ranked),
+    )
+
+
+def record_claim_seed_ids(
+    sdk: Any, *, content: str, limit: int = RECORD_CLAIM_SEED_LIMIT,
+    embedding: Sequence[float] | None = None, exclude_ids: Iterable[str] = (),
+) -> list[str]:
+    """Compatibility adapter for callers that only consume IDs."""
+    return record_claim_seeds(
+        sdk, content=content, limit=limit, embedding=embedding, exclude_ids=exclude_ids,
+    ).ids
 
 
 def _authored_band_fold_refused(
@@ -838,12 +797,13 @@ def resolve_claim(
             union_entities=tuple(record.union_entities or ()),
             source_state=_merge_source_state,
             candidates=len(priors), near_miss=record.near_miss)
-    if record.decision == "UPDATE":
+    if record.decision == "UPDATE" and mode is not CallerMode.AUTHORED:
         return _supersede_decision(record, mode=mode, policy=policy,
                                   candidates=len(priors))
 
     # ── Rung 3b — the value-anchored deterministic arm ─────────────────────
-    # Reached only when the ladder said ADD. It asks the FOLD guard (`hard_…`),
+    # An authored value revision is advisory. Check other priors for an
+    # equivalent claim before presenting it. This asks the FOLD guard,
     # not the substitution boundary, and it requires value agreement — so a
     # pair that differs in a number is refused here exactly as it is above.
     alias_fold_id = _alias_identity_hit(content, priors, prior_aliases)
@@ -896,6 +856,10 @@ def resolve_claim(
             candidates=len(priors),
             advisories=((_new_decision_point_advisory(pid),)
                         if mode is CallerMode.AUTHORED else ()))
+
+    if record.decision == "UPDATE":
+        return _supersede_decision(record, mode=mode, policy=policy,
+                                  candidates=len(priors))
 
     # ── Rung 3c — the OPTIONAL closed-choice adjudicator, bounded ──────────
     if adjudicator is not None:
