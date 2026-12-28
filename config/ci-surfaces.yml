@@ -4371,7 +4371,9 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_11237_mitigates_event_reason.py
   - test_11656_endpoint_kind_binding_gate.py
+  - test_11713_phase2_kind_check.py
   - test_12211_entity_mutation_label_str_subclass.py
   - test_13632_persisted_identity_coverage.py
   - test_13722_part_b_offload.py
@@ -4385,7 +4387,10 @@ surfaces:
   - test_15094_lost_write_alarm.py
   - test_15094_skos_seed_savepoint.py
   - test_15148_abandoned_leg_breaker.py
+  - test_15656_single_char_tokens.py
   - test_15903_memory_consolidation.py
+  - test_16006_producer_source_identity.py
+  - test_16069_batched_multipair_verification.py
   - test_16154_sentry_off_loop.py
   - test_16222_session_membership.py
   - test_16228_direct_edge_endpoint_types.py
@@ -4405,6 +4410,7 @@ surfaces:
   - test_16675_create_entity_and_event_search_latency.py
   - test_16684_embed_seam_interactive_priority.py
   - test_16700_mcp_write_latency.py
+  - test_16784_decide_goal_discovery.py
   - test_16804_p0_mcp_write_isolation.py
   - test_16833_coherence_operator_and_neutral_packs.py
   - test_16839_skos_seed_fastpath_and_record_write.py
@@ -4420,6 +4426,12 @@ surfaces:
   - test_16917_llm_trace_metadata.py
   - test_16917_info_log_scrub.py
   - test_16917_webhook_correlation.py
+  - test_17125_dependson_coherence_and_readers.py
+  - test_17152_people_goals_projection.py
+  - test_17152_relations_unlink.py
+  - test_17153_goals_work_projection.py
+  - test_17153_schedule_patch_route.py
+  - test_17317_asymmetric_enforcement.py
   - test_17318_wave3_oauth_cli_bridge.py  # #17318: Wave 3 CLI/mcp_client/mcp_bridge routing, trust, OAuth refresh, login/logout/whoami/trust
   - test_13526_health_quota_truth.py
   - test_14936_semantics_decision1.py
@@ -4486,6 +4498,15 @@ surfaces:
   - test_17480_partial_resident_overlay_and_edges.py
   - test_17483_decision_event_no_status.py
   - test_17485_write_grace_and_fold_disclosure.py
+  - test_17319_github_repo_graph_routing.py
+  - test_17320_capture_routing.py
+  - test_17402_volunteer_latency_and_lexical_bounds.py
+  - test_17428_executor_pool_telemetry.py
+  - test_17439_workitem_dependson_pair.py
+  - test_17449_marketing_talking_point.py
+  - test_17480_partial_resident_overlay_and_edges.py
+  - test_17483_decision_event_no_status.py
+  - test_17485_write_grace_and_fold_disclosure.py
   # #17489: live canonical drift writers + normalization/schema contracts;
   # also in `carve_out:` because it builds per-test embedded stores.
   - test_17489_canonical_drift_live.py
@@ -4523,7 +4544,13 @@ surfaces:
   - test_17491_stage1_nli_triage_funnel.py
   - test_17492_copy_aware_dependence.py
   - test_17582_permission_w2_enforcement.py
+  - test_17490_reconciliation.py
+  - test_17491_stage1_nli_triage_funnel.py
+  - test_17492_copy_aware_dependence.py
+  - test_17582_permission_w2_enforcement.py
   - test_1843_github_issue_extraction.py
+  - test_2124_devin_capture_seam.py
+  - test_2124_gemini_opencode_cline_seams.py
   - test_4432_structural_attendance.py
   - test_8653_event_about_entities.py
   - test_9710_source_on_create_parity.py
@@ -4532,22 +4559,31 @@ surfaces:
   # record_projection/sdk run the suite under `core` selection as well.
   - test_analytic_feed_base.py
   - test_asymmetric_key_schema.py
+  - test_backup_streaming.py
   - test_blog_agent_get_and_images.py
+  - test_capacity_watch.py
   - test_ci_cache_restore_bounds_14515.py
   - test_codex_cursor_session_start_probe.py
   - test_codex_plugin_bundle.py
+  - test_column_crypto.py
   - test_credential_store.py
+  - test_cursor_post_tool_use_8109.py
+  - test_embeddings_point_promoted_omission_17426.py
+  - test_envelope_crypto.py
   - test_ep_write_hook_and_permission_migration.py
   - test_ep_zero_weight_cleanup.py
   - test_epistemic_properties.py
+  - test_event_hit_props_pk_and_pg_dense_corroboration.py
   - test_event_parity_and_measurement_ep_isolation.py
   - test_fix_python_runpath.py
   - test_grok_plugin_bundle.py
+  - test_journal_fold.py
   - test_key_permissions.py
   # #8692: dual-registered with `api` so changes in `tortoise/team_permissions.py`
   # (which selects `core`) also run the permission vocabulary & AST contract.
   - test_8692_permission_vocabulary.py
   - test_longmem_decision_judge.py
+  - test_memory_feedback_automation.py
   - test_memory_injection_feedback_17224.py
   - test_memory_injection_v2.py
   - test_onboarding_attribution.py
@@ -4840,6 +4876,8 @@ surfaces:
   - test_scratch_tenant.py
   - test_sense_making_perf_and_skos_broader.py
   - test_session_link_relink.py
+  - test_volunteer_latency_and_why_snapshot.py
+  - test_volunteer_noise_calibration_17442.py
   - test_w3a_business_spine_ui.py
   - test_w3b3_decision_verbs_and_work_promotion.py
   - test_w3d_spine_focus_and_auto_judgement.py
@@ -15598,6 +15636,7 @@ push_extra: []
 # refresh fixes a stale Y either: a row's note is rewritten only when that row's
 # value moves or it is held, so an unchanged row keeps the figure it was given.
 durations_captured_at: "2026-12-27T20:39:31Z"
+durations_captured_at: "2026-12-28T11:07:58Z"
 # Rows that BORROW a sibling's reading instead of being re-based from their own
 # (#3400). Machine-readable because the WRITER is the only automatic re-writer of
 # this map and it re-based each row from its own measurement — which is how the
@@ -18706,8 +18745,154 @@ durations:
   test_memory_injection_feedback_17224.py: 2.0  # new in #17266, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17488_hold_vetoed_reversible_unmerge.py: 2.0  # new in #17488, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_10354_pack_catalog_compile.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
+  test_17152_people_goals_projection.py: 2.0  # new in #17152, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_15903_memory_consolidation.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_12211_entity_mutation_label_str_subclass.py: 2.0  # flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it (#3400)
+  test_17507_cold_structural_edges.py: 2.0  # new in #17507, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_11656_endpoint_kind_binding_gate.py: 2.0  # new in #11656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_11713_phase2_kind_check.py: 2.1
+  test_13632_persisted_identity_coverage.py: 0.4
+  test_13722_part_b_offload.py: 1.3
+  test_13990_storage_capstone.py: 0.1
+  test_14344_product_search_wiring.py: 8.8
+  test_14691_wave2_paraphrase_fold.py: 1.3
+  test_14691_wave2_prb_provenance_links.py: 2.7
+  test_14691_wave3_t1_t2_dedup.py: 6.6
+  test_14712_record_capture_intake.py: 0.1
+  test_14936_semantics_decision1.py: 0.2
+  test_15094_lost_write_alarm.py: 0.1
+  test_15094_skos_seed_savepoint.py: 0.4
+  test_15444_list_points_wire_shape.py: 0.1
+  test_15664_kind_identity.py: 0.1
+  test_15674_legacy_uses.py: 1.1
+  test_15674_relation_rules.py: 0.2
+  test_15703_hosted_api_sense_making.py: 38.1
+  test_15703_mcp_apps.py: 3.1
+  test_15703_relation_candidates.py: 14.5
+  test_15703_sense_making_reads.py: 29.3
+  test_15703_ui_bundles.py: 0.1
+  test_15902_agent_discovery.py: 0.2
+  test_15905_selfhost_secrets_llm.py: 0.6
+  test_16006_producer_source_identity.py: 2.8
+  test_16069_batched_multipair_verification.py: 0.9
+  test_16154_16890_mcp_p0_reliability.py: 2.2
+  test_16154_empty_issue_lookup.py: 69.5
+  test_16154_sentry_off_loop.py: 0.1
+  test_16207_point_kind_alias_normalization.py: 9.6
+  test_16228_direct_edge_endpoint_types.py: 3.1
+  test_16304_record_repeat_preserves_content.py: 14.4
+  test_16310_record_repeat_preserves_created_at.py: 6.6
+  test_16311_record_source_list_types.py: 0.9
+  test_16333_record_document_omit_preserves_fields.py: 3.8
+  test_16405_sweep_graph_dedup.py: 0.1
+  test_16416_mcp_setup_isolation.py: 0.3
+  test_16417_choice_sets_record_projection.py: 1.2
+  test_16461_batched_scenario_overlay.py: 0.1
+  test_16472_rank_options_fast_path.py: 1.1
+  test_16488_record_serve_parity.py: 1.1
+  test_16498_sdk_pg_falkor_skos.py: 3.2
+  test_16499_skos_restore_retype_rebuild_parity.py: 0.3
+  test_16500_record_serve_skos_tags.py: 2.6
+  test_16501_hosted_tortoise_export_record.py: 0.6
+  test_16504_dream_consolidate_topics_pg_denial.py: 0.1
+  test_16514_capture_intake_backpressure.py: 0.2
+  test_16528_two_lane_embed_seam.py: 12.4
+  test_16529_async_write_embed_and_http_server.py: 7.6
+  test_16545_v347_ep_rollout.py: 3.6
+  test_16596_ep_visibility_side_channels.py: 28.2
+  test_16666_w1b1_decisions_urls_work.py: 5.6
+  test_16667_skos_altitude_and_spine_bridges.py: 0.2
+  test_16668_structural_grounding.py: 6.6
+  test_16672_probabilistic_supersession.py: 4.7
+  test_16675_create_entity_and_event_search_latency.py: 0.1
+  test_16684_embed_seam_interactive_priority.py: 1.4
+  test_16700_claim_comparisons.py: 0.2
+  test_16700_mcp_write_latency.py: 0.8
+  test_16804_p0_mcp_write_isolation.py: 7.7
+  test_16833_coherence_operator_and_neutral_packs.py: 59.7
+  test_16839_skos_seed_fastpath_and_record_write.py: 0.1
+  test_16860_pk_node_key_entity_match.py: 0.1
+  test_16861_session_journal_lifecycle_index.py: 0.1
+  test_16869_hard_constraint_feasibility_gate.py: 8.9
+  test_16870_planning_cycle_inheritance.py: 1.7
+  test_16893_capture_slot_stall_and_intake.py: 2.0
+  test_16895_core_user_deprecation_and_sor_boundary.py: 0.3
+  test_16917_info_log_scrub.py: 0.1
+  test_16917_llm_trace_metadata.py: 0.1
+  test_16917_openrouter_zdr.py: 0.1
+  test_16917_webhook_correlation.py: 1.2
+  test_16971_fts_bloat_compaction.py: 1.1
+  test_16979_falkor_max_pending.py: 0.1
+  test_16987_spine_kind_hygiene.py: 0.9
+  test_16988_sense_making_projection_status.py: 3.1
+  test_17013_ep_visibility_offload.py: 0.4
+  test_17082_sense_making_fast_paths.py: 3.7
+  test_17106_billing_usage_meters.py: 0.1
+  test_17125_dependson_coherence_and_readers.py: 30.1
+  test_17133_detach_read_stages.py: 0.1
+  test_17152_relations_unlink.py: 21.6
+  test_17153_goals_work_projection.py: 17.3
+  test_17153_schedule_patch_route.py: 26.6
+  test_17171_write_question_option_labels.py: 1.1
+  test_17200_structural_tests_relationship.py: 61.5
+  test_17218_record_document_version_22p02.py: 2.2
+  test_17245_connection_dispatch_perf.py: 5.4
+  test_17317_asymmetric_enforcement.py: 3.6
+  test_17320_capture_routing.py: 0.8
+  test_17402_volunteer_latency_and_lexical_bounds.py: 0.2
+  test_17428_executor_pool_telemetry.py: 0.5
+  test_17439_workitem_dependson_pair.py: 1.9
+  test_17449_marketing_talking_point.py: 16.6
+  test_17480_partial_resident_overlay_and_edges.py: 2.9
+  test_17485_write_grace_and_fold_disclosure.py: 21.6
+  test_17490_reconciliation.py: 58.5
+  test_17491_stage1_nli_triage_funnel.py: 5.0
+  test_17492_copy_aware_dependence.py: 6.5
+  test_2124_devin_capture_seam.py: 1.5
+  test_2124_gemini_opencode_cline_seams.py: 30.0
+  test_4432_structural_attendance.py: 31.0
+  test_7879_scoped_pg_record_reads.py: 1.4
+  test_8653_event_about_entities.py: 6.3
+  test_9127_freshness_fixture_guard.py: 6.9
+  test_9710_source_on_create_parity.py: 0.8
+  test_9833_about_backfill_rebuild_parity.py: 4.2
+  test_asymmetric_key_schema.py: 1.9
+  test_backup_streaming.py: 0.1
+  test_blog_agent_get_and_images.py: 0.5
+  test_ci_cache_restore_bounds_14515.py: 0.7
+  test_codex_cursor_session_start_probe.py: 2.5
+  test_codex_plugin_bundle.py: 0.1
+  test_column_crypto.py: 0.1
+  test_credential_store.py: 2.9
+  test_cursor_post_tool_use_8109.py: 0.7
+  test_embeddings_point_promoted_omission_17426.py: 3.0
+  test_envelope_crypto.py: 0.1
+  test_ep_truncation_boundary.py: 14.8
+  test_ep_write_hook_and_permission_migration.py: 36.4
+  test_ep_zero_weight_cleanup.py: 12.2
+  test_event_hit_props_pk_and_pg_dense_corroboration.py: 0.2
+  test_event_parity_and_measurement_ep_isolation.py: 14.4
+  test_grok_plugin_bundle.py: 0.1
+  test_install_record_reconcile_schedule.py: 2.5
+  test_journal_fold.py: 1.0
+  test_key_permissions.py: 0.1
+  test_longmem_decision_judge.py: 0.1
+  test_members_email_resolution.py: 0.1
+  test_memory_feedback_automation.py: 0.1
+  test_memory_injection_v2.py: 3.9
+  test_org_display_name_16812.py: 0.3
+  test_pack_cross_pack_hygiene.py: 0.3
+  test_postgres_search_latency.py: 0.2
+  test_project_routing.py: 0.2
+  test_sense_making_perf_and_skos_broader.py: 43.3
+  test_volunteer_latency_and_why_snapshot.py: 0.8
+  test_volunteer_noise_calibration_17442.py: 0.1
+  test_w3a_business_spine_ui.py: 28.7
+  test_w3b3_decision_verbs_and_work_promotion.py: 4.5
+  test_w3d_spine_focus_and_auto_judgement.py: 2.0
+  test_website_seed.py: 37.8
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge
