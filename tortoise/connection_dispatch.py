@@ -803,27 +803,64 @@ def _sentence_tokens(text: object) -> list[list[str]]:
     return out
 
 
-def _mentions_name(tokens: Sequence[str],
-                   name_tokens: Sequence[str]) -> bool:
-    """Does ONE item's token list NAME this entity? — the cross-document mention test.
+def _terminators_between(text: str, left: int, right: int) -> frozenset[str]:
+    """The sentence terminators in ``text[left:right]`` (the gap between two tokens)."""
+    return frozenset(ch for ch in text[left:right] if ch in _SENTENCE_TERMINATORS)
 
-    A contiguous, CASE-EXACT run. ⛔ A **one-token** name additionally has to occur
-    somewhere other than the item's first token: "Platform teams shipped it" opens
-    with a capital because a SENTENCE does, and treating that as a proper noun is how
-    a stored `Platform` acquired a `supports` edge it was never mentioned in
-    (`#15701` review round 3, measured). A multi-word capitalised run is strong
-    evidence on its own — two capitalised words in a row are not a sentence artefact —
-    so it may appear anywhere. Fail-closed throughout: a missed mention offers no
-    candidate, which writes nothing.
+
+def _run_gaps_are_the_names(source: str,
+                            run: Sequence[tuple[str, int, int]],
+                            name: str,
+                            name_toks: Sequence[tuple[str, int, int]]) -> bool:
+    """A matched run may not carry a sentence terminator the NAME itself does not carry.
+
+    ⛔ This is what stops a name being assembled across a real sentence boundary
+    that `_split_sentences` keeps together for its abbreviation/initialism
+    protection: "We benchmarked Acme Corp. Beta shipped …" names `Corp Beta` only if
+    the gap holds a dot the name does not (`#15701`). `H.B. Fuller` keeps its own
+    dots, so its run still matches; `Acme, Inc.` vs `Acme Inc` has no terminator on
+    either side, so a punctuation difference outside the terminators stays allowed.
     """
-    span = len(name_tokens)
-    if not span or len(tokens) < span:
-        return False
-    wanted = list(name_tokens)
-    for start in range(len(tokens) - span + 1):
-        if list(tokens[start:start + span]) != wanted:
+    for i in range(len(run) - 1):
+        got = _terminators_between(source, run[i][2], run[i + 1][1])
+        if not got:
             continue
-        if span > 1 or start > 0:
+        allowed = _terminators_between(name, name_toks[i][2], name_toks[i + 1][1])
+        if not got <= allowed:
+            return False
+    return True
+
+
+def _mentions_name_in_text(text: object, name: object) -> bool:
+    """Does this ONE item NAME this entity? — the cross-document mention test.
+
+    A contiguous, CASE-EXACT token run, with two guards, each earned by a measured
+    false write (`#15701` review): a **one-token** name may not sit at the start of a
+    sentence (that capital is the SENTENCE's — "Platform teams shipped it" is not a
+    mention of a stored `Platform`), and a run may not jump a sentence terminator the
+    name does not carry (`_run_gaps_are_the_names`). Fail-closed throughout: a missed
+    mention offers no candidate, which writes nothing.
+    """
+    raw = str(text or "")
+    name_text = str(name or "")
+    name_tokens = _cased_tokens(name_text)
+    span = len(name_tokens)
+    if not span:
+        return False
+    name_toks = _cased_token_spans(name_text)
+    item_toks = _cased_token_spans(raw)
+    if len(item_toks) < span:
+        return False
+    for start in range(len(item_toks) - span + 1):
+        run = item_toks[start:start + span]
+        if [token for token, _s, _e in run] != name_tokens:
+            continue
+        if span == 1:
+            if start == 0:
+                continue
+            if _terminators_between(raw, item_toks[start - 1][2], run[0][1]):
+                continue
+        if _run_gaps_are_the_names(raw, run, name_text, name_toks):
             return True
     return False
 
@@ -3153,6 +3190,15 @@ _SENT_SPLIT_RE = re.compile(
     + r"]+|\n+)"
 )
 
+#: Every character that ends a sentence — the SAME set `_SENT_SPLIT_RE` splits on,
+#: so a token run and the sentence splitter can never disagree about where a
+#: sentence ends. `_split_sentences` protects an abbreviation dot so a cue reader
+#: keeps "Acme Corp. shipped" together; the token-run gates below still refuse a
+#: NAME assembled across that dot, because the name itself does not carry it.
+_SENTENCE_TERMINATORS: frozenset[str] = frozenset(
+    ".!?;\n\uff01\uff1f\u3002\uff1b\u061f" + "".join(_QUESTION_CHARS)
+)
+
 
 def _replace_protected_dot(match: re.Match[str]) -> str:
     return match.group(0).replace(".", "\u2024")
@@ -3895,19 +3941,22 @@ def _endpoint_spans_by_tokens(unit: str, name: str) -> list[tuple[int, int]]:
     if not wanted:
         return []
     span = len(wanted)
+    name_toks = [
+        (match.group(0), match.start(), match.end())
+        for match in _SPAN_TOKEN_RE.finditer(name_text)
+    ]
+    tokens = [
+        (_normalize_width_and_fold(match.group(0)), match.start(), match.end())
+        for match in _SPAN_TOKEN_RE.finditer(text)
+    ]
     spans: list[tuple[int, int]] = []
-    offset = 0
-    for chunk, delimiter in _split_sentences(text):
-        tokens = [
-            (_normalize_width_and_fold(match.group(0)), match.start(), match.end())
-            for match in _SPAN_TOKEN_RE.finditer(chunk)
-        ]
-        for start in range(len(tokens) - span + 1):
-            run = tokens[start:start + span]
-            if [token for token, _s, _e in run] != wanted:
-                continue
-            spans.append((offset + run[0][1], offset + run[-1][2]))
-        offset += len(chunk) + len(delimiter)
+    for start in range(len(tokens) - span + 1):
+        run = tokens[start:start + span]
+        if [token for token, _s, _e in run] != wanted:
+            continue
+        if not _run_gaps_are_the_names(text, run, name_text, name_toks):
+            continue
+        spans.append((run[0][1], run[-1][2]))
     return spans
     span = len(wanted)
     spans: list[tuple[int, int]] = []
@@ -4073,7 +4122,11 @@ def _assess_containment_pair(
                 return _Assessment(_Outcome.HOLD, "isolated correction")
             contested |= correction
             raw.append(turn.raw_turn)
-        if not _turns_fit_budget(raw):
+        # ⛔ An EMPTY selected set is not a budget overflow: `_turns_fit_budget([])`
+        # is False, so treating it as one reported "passage budget" and dropped the
+        # item evidence the choice rung was meant to read (`source_turns=[]` held
+        # where `None` escalated). Only a NON-EMPTY set can exceed the budget.
+        if raw and not _turns_fit_budget(raw):
             return _Assessment(_Outcome.HOLD, "passage budget")
     passage = _choice_passage(index.batch, selected, [] if turns is not None else None,
                               selected_turns=raw, anchors=[part, container], required_quotes=required)
@@ -4708,12 +4761,10 @@ def _dispatch_declared(
     # ⛔ PER ITEM, never one joined string: joining the batch's items put a space
     # between two documents' words and manufactured a contiguous run no item stated
     # (`"…benchmarked Acme."` + `"Corp shipped…"` matched `Acme Corp`).
-    # ⛔ PER SENTENCE, not per item: a capital is proper-noun evidence only where it
-    # is not the opening of a sentence. See `_sentence_tokens`.
-    sentence_tokens = [
-        tokens
-        for _index, item in _batch_items(embed_list)
-        for tokens in _sentence_tokens(item.get("content"))
+    # ⛔ PER ITEM, never one joined string, and never across a sentence the name does
+    # not itself carry: see `_mentions_name_in_text`.
+    item_contents = [
+        item.get("content") for _index, item in _batch_items(embed_list)
     ]
 
     pairs: list[tuple[Mapping, Mapping, bool]] = []
@@ -4730,8 +4781,8 @@ def _dispatch_declared(
         # a stored homonym — or the ORDINARY WORD a one-word name happens to be —
         # stand in for the entity the document actually wrote.
         if (not fold or not name_tokens or fold in batch_folds
-                or not any(_mentions_name(tokens, name_tokens)
-                           for tokens in sentence_tokens)):
+                or not any(_mentions_name_in_text(content, stored.get("name"))
+                           for content in item_contents)):
             continue
         partners.append((stored, True))
     adm_cache: dict[tuple[str | None, str | None], list[dict]] = {}
