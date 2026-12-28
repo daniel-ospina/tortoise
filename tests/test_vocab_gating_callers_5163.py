@@ -1044,6 +1044,16 @@ class TestCaller5KindLayerLookupGate:
                 for i in range(10)]}
             sdk._validate_bundle(bundle)
             assert calls == [], f"core-only bundle paid {len(calls)} graph scans"
+            # The pack-kind half: the gate is resolved ONCE per bundle (not
+            # per item) — a mutant resolving it per item makes this 3.
+            calls.clear()
+            pack_bundle = {"entities": [
+                {"type": "object", "name": f"Code {i}",
+                 "objectKind": "dev:code"}
+                for i in range(3)]}
+            sdk._validate_bundle(pack_bundle)
+            assert len(calls) == 1, (
+                f"pack-kind bundle paid {len(calls)} graph scans, expected 1")
         finally:
             sdk.close()
 
@@ -1070,6 +1080,21 @@ class TestCaller5KindLayerLookupGate:
             violations = sdk._validate_bundle({
                 "entities": [{"type": "object", "name": "E1",
                               "objectKind": _BadStr()}],
+            })
+            assert isinstance(violations, list)
+            # The ref/connection path reaches `_bundle_endpoint_identities`,
+            # which must stay fail-open on the same raising kind too.
+            violations = sdk._validate_bundle({
+                "points": [
+                    {"ref": "p1", "content": "claim one"},
+                    {"ref": "p2", "content": "claim two"},
+                ],
+                "entities": [{"ref": "e1", "type": "object", "name": "E1",
+                              "objectKind": _BadStr()}],
+                "connections": [
+                    {"from": "e1", "to": "p1", "operator": "IMPL"},
+                    {"from": "e1", "to": "p2", "operator": "IMPL"},
+                ],
             })
             assert isinstance(violations, list)
         finally:

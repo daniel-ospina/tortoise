@@ -49891,7 +49891,10 @@ class TortoiseSDK:
                     or not name
                 ):
                     continue
-                relayed = _door_relayed_props(etype, props)
+                try:
+                    relayed = _door_relayed_props(etype, props)
+                except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
+                    relayed = {}
                 if _props_name_pack_kind(relayed):
                     if not _bundle_gate_cache:
                         _bundle_gate_cache.append(
