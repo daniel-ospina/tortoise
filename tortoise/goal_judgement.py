@@ -1980,8 +1980,7 @@ def latest_readings(
                 raw_value=raw,
                 reading_id=reading_id,
                 unit=unit,
-                started_at=(row[4] if len(row) > 4 else None)
-                or (row[5] if len(row) > 5 else None),
+                started_at=(row[4] if len(row) > 4 else None),
                 supersedes_event_id=sup_id,
             )
         )

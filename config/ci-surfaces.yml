@@ -4358,6 +4358,9 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_11237_mitigates_event_reason.py
+  - test_17483_decision_event_no_status.py
+  - test_17582_permission_w2_enforcement.py
   - test_11656_endpoint_kind_binding_gate.py
   - test_12211_entity_mutation_label_str_subclass.py
   - test_13632_persisted_identity_coverage.py
@@ -15640,6 +15643,12 @@ durations_floors:
   # for an absent one, so a stale row would be a weight for a file no run can collect — and
   # `ci_timing.py --refresh-durations` would never notice, because it only ADDS from junit.
 durations:
+  test_13990_storage_capstone.py: 2.0  # unmeasured fast-pool file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_14198_temporal_hints_policy.py: 2.0  # unmeasured fast-pool file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_14344_product_search_wiring.py: 2.0  # unmeasured fast-pool file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_14691_wave2_paraphrase_fold.py: 2.0  # unmeasured fast-pool file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_14691_wave2_prb_provenance_links.py: 2.0  # unmeasured fast-pool file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_14691_wave3_t1_t2_dedup.py: 2.0  # unmeasured fast-pool file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17483_decision_event_no_status.py: 2.0  # new in #17483, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17582_permission_w2_enforcement.py: 2.0  # new in #17582 (#17595), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_11237_mitigates_event_reason.py: 2.0  # measured fast alongside two peers (~9s for 3 files); refresh from ci_timing sweep

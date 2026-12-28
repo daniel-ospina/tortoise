@@ -206,7 +206,7 @@ def _sdk_line(code: str) -> int:
 #: so a cite derived from it would raise at import. Deriving it means the number
 #: below stays right on every tree; typing the OLD code would have frozen the
 #: probe to a fold the branch deletes.
-META_FOLD_CITE = f"tortoise/sdk.py:{_sdk_line('"stats": _capture_stats_with_step_witness(')}"
+META_FOLD_CITE = f"tortoise/sdk.py:{_sdk_line('_stats_out = _capture_stats_with_step_witness(')}"
 
 #: The other two ``sdk.py`` sites this probe PRINTS (the emitted composition line
 #: and ``E3_RULE``), derived from the tree for exactly the reason ``_sdk_line``
