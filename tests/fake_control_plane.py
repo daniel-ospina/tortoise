@@ -300,6 +300,23 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("org_permission_spaces", "created_at"),
     ("record_vector_coverage", "updated_at"),
     ("record_vector_coverage", "verified_at"),
+    # #17582 permission_v2 tables (migration 20261228000000).
+    ("org_agent_grants", "created_at"),
+    ("org_agent_grants", "expires_at"),
+    ("org_agent_grants", "revoked_at"),
+    ("org_agents", "created_at"),
+    ("org_agents", "revoked_at"),
+    ("org_group_members", "created_at"),
+    ("org_groups", "created_at"),
+    ("org_space_grants", "created_at"),
+    ("org_space_grants", "expires_at"),
+    ("org_space_grants", "revoked_at"),
+    # #17583: connected-agent grants + OAuth last-used telemetry.
+    ("agent_grants", "created_at"),
+    ("agent_grants", "last_used_at"),
+    ("agent_grants", "revoked_at"),
+    ("agent_grants", "updated_at"),
+    ("oauth_access_tokens", "last_used_at"),
 }
 
 

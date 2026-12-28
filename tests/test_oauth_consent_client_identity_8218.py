@@ -214,6 +214,9 @@ _CLASSIFIED_NAME_CONSUMERS = {
     "hosted_api.py": ["oauth_authorize"],
     "oauth.py": ["_client_row", "_persist_cimd_client", "consent_page_html",
                  "register_client"],
+    # #17318: the CLI sends its own display name when registering a client;
+    # it is a registration writer, never a render site.
+    "oauth_cli.py": ["_register_client"],
 }
 
 

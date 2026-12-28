@@ -33000,7 +33000,7 @@ class TortoiseSDK:
         url-keyed ``:Source`` used to return ``False`` here (the node was never
         found) while the read path resolved it.
         """
-        from .ep_visibility import require_action
+        from .ep_visibility import require_action, resolve_visible_ids
 
         require_action("can_delete")
         self.last_choice_set_receipt = None
@@ -33013,6 +33013,10 @@ class TortoiseSDK:
             # it must not report "not found" while the truth store holds it.
             resolved = self._resolve_entity_in_record(id)
         if not resolved:
+            return False
+        _vis = resolve_visible_ids()
+        if _vis is not None and not self._entity_visible_to_scope(
+                id, resolved[0].get("properties") or {}, _vis):
             return False
         if not _resolved_from_cache and resolved[0]["label"] == "Point":
             # A cold Point is excluded from the tombstone path (the Point
@@ -34248,11 +34252,17 @@ class TortoiseSDK:
         touches ``n.content``. An EMPTY STRING is a real edit (it hashes and
         stores ``""``); only ``None`` means "nothing to set".
         """
+        from .ep_visibility import is_id_visible, require_action, resolve_visible_ids
+
+        require_action("can_write")
         if not isinstance(id, str):
             # #16297 review 6: a non-`str` id must reach a named refusal, never
             # a silent `{}` no-op (or an `unhashable` TypeError from the lock).
             raise ValueError(
                 f"update_point: id must be a str, got {type(id).__name__}")
+        _vis = resolve_visible_ids()
+        if _vis is not None and not is_id_visible(id, _vis):
+            return {}
         proj = self._get_proj()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         if "enforcement" in props and props["enforcement"] is not None:
@@ -35844,9 +35854,16 @@ class TortoiseSDK:
         A no-op id still returns ``False``; ``True`` still means the node was
         destroyed (or was already absent when the statement ran).
         """
-        from .ep_visibility import require_action
+        from .ep_visibility import (
+            is_id_visible,
+            require_action,
+            resolve_visible_ids,
+        )
 
         require_action("can_delete")
+        _vis = resolve_visible_ids()
+        if _vis is not None and not is_id_visible(id, _vis):
+            return False
         proj = self._get_proj()
         exists = proj.g.query(
             "MATCH (n:Point {id:$id}) RETURN count(n) > 0",
@@ -36264,6 +36281,13 @@ class TortoiseSDK:
         ``update_point`` permits a generic revision and leaves the
         status-carrying shape to the promote arm's own guarded write.
         """
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        _vis = resolve_visible_ids()
+        if _vis is not None and not is_id_visible(point_id, _vis):
+            if missing_ok:
+                return None
+            raise ValueError(f"No point {point_id!r}")
         rows = self._get_proj().g.query(
             LIFECYCLE_FANOUT_QUERY, params={"id": point_id},
         ).result_set
@@ -36564,6 +36588,9 @@ class TortoiseSDK:
         replays the caller's instant rather than its own clock, and the #5358
         inversion guard runs against the value that is actually stored.
         """
+        from .ep_visibility import require_action
+
+        require_action("can_write")
         proj = self._get_proj()
         if id == corrected_by_id:
             raise ValueError(
@@ -37433,6 +37460,9 @@ class TortoiseSDK:
         from the new point. ``edges_transferred`` counts the PRIMARY edges
         (operator/direct/structural); the INPUT mirrors ride along uncounted.
         """
+        from .ep_visibility import require_action
+
+        require_action("can_write")
         proj = self._get_proj()
 
         # ⛔ BOUND BEFORE THE GUARDS, NOT AFTER (#12914 re-review finding 3).
@@ -76359,7 +76389,8 @@ class TortoiseSDK:
                       created_via: str | None = None,
                       expires_at: str | None = None,
                       read_scope_mode: str = "legacy",
-                      read_graph_ids: list[str] | None = None) -> dict:
+                      read_graph_ids: list[str] | None = None,
+                      owner_user_id: str | None = None) -> dict:
         """Generate an API key for an org.
 
         Stores SHA-256 hash (never plaintext). Plaintext returned once.
@@ -76438,6 +76469,7 @@ class TortoiseSDK:
                 name=name,
                 created_via=created_via,
                 expires_at=expires_at,
+                owner_user_id=owner_user_id,
             )
 
         org = self._org_get(org_id)
@@ -76476,6 +76508,8 @@ class TortoiseSDK:
             extra += ", read_scope_mode:$rsm"; params["rsm"] = read_scope_mode  # noqa: E702 (baseline #1503)
         if read_ids:
             extra += ", read_graph_ids:$rgi"; params["rgi"] = read_ids  # noqa: E702 (baseline #1503)
+        if owner_user_id is not None:
+            extra += ", owner_user_id:$ouid"; params["ouid"] = owner_user_id  # noqa: E702 (baseline #1503)
         reg.query(
             "CREATE (k:APIKey {id:$id, org_id:$tid, key_hash:$kh, "
             "key_prefix:$kp, created_by:$cb, created_at:$now"
@@ -76502,7 +76536,8 @@ class TortoiseSDK:
                               prefix: str = "tt_",
                               name: str | None = None,
                               created_via: str | None = None,
-                              expires_at: str | None = None) -> dict:
+                              expires_at: str | None = None,
+                              owner_user_id: str | None = None) -> dict:
         """Mint into the hosted control plane's ``api_keys`` table (#11609 P3 F3).
 
         The Supabase arm of :meth:`_apikey_create`, kept in its own method so the
@@ -76552,6 +76587,7 @@ class TortoiseSDK:
                 created_via=created_via or "provisioned",
                 name=name,
                 expires_at=expires_at,
+                owner_user_id=owner_user_id,
             )
         except _KeyCapExceeded as exc:
             # A private HTTP-layer exception must never escape a public SDK method as
@@ -79472,12 +79508,36 @@ class TortoiseSDK:
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
                        _target_label: str | None = None,
                        _stamp_updated_at: bool = False,
+                       _delete_action: bool = False,
                        **props) -> dict:
+        from .ep_visibility import require_action, resolve_visible_ids
+
+        _archive_via_delete = (
+            _delete_action
+            and props.get("status") == "archived"
+            and set(props) <= {"status", "goalState"}
+        )
+        require_action("can_delete" if _archive_via_delete else "can_write")
         if not isinstance(id_val, str):
             # #16297 review 6: a non-`str` id must reach a named refusal, never
             # a silent `{}` no-op (or an `unhashable` TypeError from the lock).
             raise ValueError(
                 f"update_knowledge: id must be a str, got {type(id_val).__name__}")
+        _vis = resolve_visible_ids()
+        if _vis is not None:
+            _candidates: list[dict] = [
+                row.get("properties") or {}
+                for row in (self._get_proj()._resolve_entity(
+                    id_val, by_id=True, by_eventId=True, by_url=True) or [])
+            ]
+            if (self._pg_record_scope() is not None
+                    or self._has_unprojected_jsonl_writes()):
+                _candidates.extend(
+                    props for _lbl, _jid, props
+                    in self._lookup_entity_for_update_in_record(id_val))
+            if any(not self._entity_visible_to_scope(id_val, payload, _vis)
+                   for payload in _candidates):
+                return {}
         _VALID_TARGET_LABELS = ("Point", "Object", "Subject", "Event", "Source")
         if _target_label is not None and _target_label not in _VALID_TARGET_LABELS:
             raise ValueError(
@@ -83444,10 +83504,17 @@ class TortoiseSDK:
 
     @_declares_apply_first_write_lane("_delete_entity")
     def _delete_entity(self, id_val: str) -> bool:
-        from .ep_visibility import require_action
+        from .ep_visibility import require_action, resolve_visible_ids
 
         require_action("can_delete")
         proj = self._get_proj()
+        _vis = resolve_visible_ids()
+        if _vis is not None:
+            _resolved = proj._resolve_entity(
+                id_val, by_id=True, by_eventId=True, by_url=True)
+            if not _resolved or not self._entity_visible_to_scope(
+                    id_val, _resolved[0].get("properties") or {}, _vis):
+                return False
         # NOTE (issue #327): deletion covers only canonical entity labels —
         # Session/APIKey/Org/Tag nodes are intentionally NOT deleted (legacy
         # matched them by id/eventId; no caller relies on it).
@@ -93854,6 +93921,11 @@ class TortoiseSDK:
         if "_target_label" in props:
             raise ValueError(
                 "'_target_label' is reserved for internal callers and cannot be "
+                "passed to update_knowledge."
+            )
+        if "_delete_action" in props:
+            raise ValueError(
+                "'_delete_action' is reserved for internal callers and cannot be "
                 "passed to update_knowledge."
             )
         if "enforcement" in props and props["enforcement"] is not None:

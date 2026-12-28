@@ -948,8 +948,14 @@ def _wait_bound_arrival() -> float | None:
 #: signature stable for monkeypatched unit tests).
 _RESOLVE_GRAPH_WRITES: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_RESOLVE_GRAPH_WRITES", default=False)
+_RESOLVE_GRAPH_DELETE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_RESOLVE_GRAPH_DELETE", default=False)
 _CURRENT_TOOL_ARGS: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "_CURRENT_TOOL_ARGS", default=None)
+# The dispatch task inherits the event. Its caller can distinguish a timeout
+# after graph authorization from a request that never reached the handler.
+_AGENT_ADMITTED: contextvars.ContextVar[asyncio.Event | None] = contextvars.ContextVar(
+    "_AGENT_ADMITTED", default=None)
 _WAIT_BOUND_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "tortoise_wait_bound_deadline", default=None)
 
@@ -1983,9 +1989,12 @@ async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
         _entry = get_tool_by_name().get(name)
         _writes_tool = bool(getattr(_entry, "writes", False))
         _rw_tok = _RESOLVE_GRAPH_WRITES.set(_writes_tool)
+        _del_tok = _RESOLVE_GRAPH_DELETE.set(
+            _mcp_tool_action(name, arguments) == "delete")
         try:
             await _resolve_graph_argument(graph_ref, stack)
         finally:
+            _RESOLVE_GRAPH_DELETE.reset(_del_tok)
             _RESOLVE_GRAPH_WRITES.reset(_rw_tok)
         # #17317: detect the switch from the ACTUAL effective target, not merely
         # from whether `graph` was passed — an omitted-argument resolution (a
@@ -2276,7 +2285,88 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     return _wait_bound_refusal_result(name, arguments, stages=wire_stages)
 
 
+#: MCP tools whose effect deletes graph content — the `delete` capability.
+#: Derived from tool semantics, NOT `risk == "destructive"`: that tier is the
+#: MCP destructiveHint and marks ordinary writes (create_entity, update_point,
+#: …) too.
+_DELETE_CAPABILITY_TOOLS: frozenset[str] = frozenset({
+    "tortoise_delete_point",
+    "tortoise_delete_entity",
+    "tortoise_delete_knowledge",
+    "tortoise_delete",
+    "tortoise_retract_point",
+})
+
+
+def _mcp_tool_action(name: str, arguments: Any = None) -> str:
+    """Classify a tool call as read/write/delete, including container arms."""
+    if name in _DELETE_CAPABILITY_TOOLS:
+        return "delete"
+    if name == "tortoise_update_knowledge" and isinstance(arguments, dict):
+        temporal = (arguments.get("valid_until") is not None
+                    or arguments.get("invalid_at") is not None)
+        if (temporal and arguments.get("corrected_by_id") is None
+                and arguments.get("props") is None
+                and arguments.get("annotation") is None):
+            return "delete"
+    entry = get_tool_by_name().get(name)
+    return "write" if getattr(entry, "writes", False) else "read"
+
+
+def _enforce_agent_graph_action(name: str, arguments: Any = None) -> None:
+    """Per-graph action check for an agent principal AFTER graph resolution.
+
+    `_enforce_mcp_tool_scope` runs before the `graph` argument is resolved
+    (#9762), so the target graph must be checked here once the dispatch task
+    has applied the planned graph.
+    """
+    caps = _mcp_auth._current_agent_capabilities.get()
+    if caps is None or _mcp_tool_action(name, arguments) != "delete":
+        return
+    from tortoise.agent_permissions import graph_scope_allows
+    entry = get_tool_by_name().get(name)
+    target = (None if entry is not None
+              and not getattr(entry, "graph_scoped", True)
+              else (_mcp_auth._current_graph_id.get()
+                    or _mcp_auth._current_default_graph_id.get()))
+    if not graph_scope_allows(
+            _mcp_auth._current_agent_graph_scope.get(), caps, "delete", target):
+        raise AuthorizationError(
+            f"{_mcp_auth._REFUSAL_AUTHZ_AGENT_ACTION_LEAD}{name} "
+            f"(delete on the targeted graph).")
+
+
+def _emit_mcp_agent_call_audit(*, tool: str, outcome: str,
+                               action: str | None = None,
+                               reason: str | None = None) -> None:
+    """Dual-identity audit stamp for an agent MCP tool call (#17583)."""
+    agent_id = _mcp_auth._current_agent_id.get()
+    if not isinstance(agent_id, str) or not agent_id:
+        return
+    try:
+        from tortoise.hosted_api import _emit_agent_call_audit_fields
+        _emit_agent_call_audit_fields(
+            org_id=_current_org_id.get() or "", agent_id=agent_id,
+            acting_for_user_id=_mcp_auth._current_acting_for_user_id.get(),
+            surface="mcp", outcome=outcome, tool=tool, action=action,
+            reason=reason)
+    except Exception:
+        _log.debug("mcp agent audit emit failed", exc_info=True)
+
+
 def _enforce_mcp_tool_scope(name: str) -> None:
+    """Scope gate + dual-identity agent audit (see `_enforce_mcp_tool_scope_checked`)."""
+    try:
+        _enforce_mcp_tool_scope_checked(name)
+    except AuthorizationError as exc:
+        from tortoise.quota import bounded_reason
+        _emit_mcp_agent_call_audit(
+            tool=name, outcome="denied",
+            reason=bounded_reason(str(exc), 160) or None)
+        raise
+
+
+def _enforce_mcp_tool_scope_checked(name: str) -> None:
     """C5 #2114 (D-C5-3, MCP half): pre-filter scope gate at the tool-call
     boundary — the single dispatch point every tenant tool call crosses.
 
@@ -2318,9 +2408,31 @@ def _enforce_mcp_tool_scope(name: str) -> None:
             and isinstance(_args, dict)
             and _args.get("section") == "graphs")
     )
+    # #17583: an agent principal (OAuth token / user-owned API key) is bound by
+    # its User ∩ Agent action ceiling on every tool call, including destructive
+    # tools that a plain graphs:write scope used to permit unconditionally.
+    _agent_caps = _mcp_auth._current_agent_capabilities.get()
+    _action = _mcp_tool_action(name, _args)
+    if _agent_caps is not None:
+        if entry is None:
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_UNKNOWN_TOOL_LEAD}{name} — denied "
+                "(not present in the registry).")
+        _caps = set(_agent_caps)
+        _ok = ("read" in _caps or "write" in _caps) if _action == "read" \
+            else (_action in _caps)
+        if not _ok:
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_AGENT_ACTION_LEAD}{name} "
+                f"({_action}).")
     if scopes is None or legacy:
         if entry is not None:
-            if entry.writes and policy.write_mode == "none":
+            _agent_delete_ok = (
+                _agent_caps is not None
+                and _action == "delete"
+                and "delete" in set(_agent_caps)
+            )
+            if entry.writes and policy.write_mode == "none" and not _agent_delete_ok:
                 raise AuthorizationError(
                     f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
             if not entry.writes and policy.read_mode == "none":
@@ -2339,14 +2451,20 @@ def _enforce_mcp_tool_scope(name: str) -> None:
             f"{_mcp_auth._REFUSAL_AUTHZ_UNKNOWN_TOOL_LEAD}{name} — denied "
             "(not present in the registry).")
     if entry.writes:
-        if "graphs:write" not in have:
+        _agent_delete_ok = (
+            _agent_caps is not None
+            and _action == "delete"
+            and "delete" in set(_agent_caps)
+        )
+        if "graphs:write" not in have and not _agent_delete_ok:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD}{name}.")
-        if policy.write_mode == "none":
+        if policy.write_mode == "none" and not _agent_delete_ok:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
         if (_mcp_auth._current_cred_bound_graph_id.get() is None
-                and _mcp_auth._current_read_scope_asymmetric.get()):
+                and _mcp_auth._current_read_scope_asymmetric.get()
+                and not _mcp_auth._current_write_scope_explicit.get()):
             # Mirror of the REST `_require_scope` malformed-row refusal (#17317):
             # an unbound write + asymmetric read scope must never write.
             raise AuthorizationError(
@@ -3640,9 +3758,11 @@ async def _resolve_graph_argument(ref: str | None,
         # and the bound above still abandons only the await on expiry.
         async with asyncio.timeout(lookup_budget) as budget:
             _writes_plan = bool(_RESOLVE_GRAPH_WRITES.get())
+            _delete_plan = bool(_RESOLVE_GRAPH_DELETE.get())
             _plan_fut = monitoring.control_plane_worker("auth").submit(
                 monitoring.confine_context(
-                    (lambda: _mcp_auth.plan_graph_target(ref, writes=True))
+                    (lambda: _mcp_auth.plan_graph_target(
+                        ref, writes=True, delete=_delete_plan))
                     if _writes_plan else
                     (lambda: _mcp_auth.plan_graph_target(ref))))
             plan = await asyncio.wrap_future(_plan_fut)
@@ -3875,6 +3995,8 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
                     _val = arguments.get(_key)
                     if isinstance(_val, list) and len(_val) == 1:
                         arguments = {**arguments, _key: _val[0]}
+    admitted = asyncio.Event() if _mcp_auth._current_agent_id.get() else None
+    admission_token = _AGENT_ADMITTED.set(admitted)
     try:
         # #9340: scope this dispatch to the graph the CALL named (no-op when it
         # named none). Inside the try so a refusal is classified and counted
@@ -4048,6 +4170,13 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         status, error_kind = _classify_mcp_call_error(exc)
         raise
     finally:
+        _AGENT_ADMITTED.reset(admission_token)
+        if admitted is not None:
+            denied = (not admitted.is_set() or status == "auth_error"
+                      or error_kind in ("AuthorizationError", "PermissionError"))
+            _emit_mcp_agent_call_audit(
+                tool=name, outcome="denied" if denied else "authorized",
+                reason=error_kind if denied else None)
         # NOTE (#3834 F-1): this is deliberately the SEAM-LOCAL interval (tool
         # dispatch, transport cost excluded), NOT the caller-visible interval
         # the breach event above reports. ``mcp_tool_call`` is an established
@@ -16395,6 +16524,7 @@ async def _dispatch_with_ui_enrichment(
     _graph_switched: bool = False,
 ):
     """Run ``_original_call_tool`` and attach O(1)-gated MCP App UI / workspace links."""
+    _enforce_agent_graph_action(name, arguments)
     from tortoise.ep_visibility import (
         _resolve_request_visibility_offload,
         _switch_graph_ep_visibility,
@@ -16415,6 +16545,8 @@ async def _dispatch_with_ui_enrichment(
             "authenticated": bool(_current_org_id.get()),
             "org_id": _current_org_id.get(),
             "user_id": _current_actor_user_id.get(),
+            "agent_id": _mcp_auth._current_agent_id.get(),
+            "acting_for_user_id": _mcp_auth._current_acting_for_user_id.get(),
             "graph_id": _current_graph_id.get(),
             "graph_namespace": _mcp_auth._current_graph_namespace.get(),
             "key_id": _mcp_auth._current_key_id.get(),
@@ -16445,7 +16577,18 @@ async def _dispatch_with_ui_enrichment(
     # #16804: activate one org_row_read_memo across the whole MCP tool dispatch
     # (quota gate + post-write onboarding observation + UI enrichment) so all
     # org-row reads in one tool call share a single primary-key lookup.
-    with _vis_cm, _org_row_memo():
+    from tortoise.agent_permissions import agent_visibility
+    from tortoise.ep_visibility import ep_visibility_scope
+    action = _mcp_tool_action(name, arguments)
+    ceiling = agent_visibility(
+        _mcp_auth._current_agent_graph_scope.get(),
+        _current_graph_id.get() or _mcp_auth._current_default_graph_id.get(), action,
+        _mcp_auth._current_agent_space_items.get(),
+        capabilities=_mcp_auth._current_agent_capabilities.get())
+    with _vis_cm, _org_row_memo(), (ep_visibility_scope(ceiling) if ceiling else contextlib.nullcontext()):
+        admitted = _AGENT_ADMITTED.get()
+        if admitted is not None:
+            admitted.set()
         return await _dispatch_with_ui_enrichment_inner(
             name, arguments, version=version,
         )

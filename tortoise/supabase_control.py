@@ -1226,6 +1226,7 @@ def resolve_api_key(cp, token: str) -> dict | None:
     graph_namespace = None
     graph_is_default = False
     tenancy_unreadable = False
+    _agent_holder = None
     read_scope_mode = "legacy"
     read_graph_ids: list[str] = []
 
@@ -1255,59 +1256,44 @@ def resolve_api_key(cp, token: str) -> dict | None:
     _API_KEY_READ_SCOPE_TIER = ["read_scope_mode", "read_graph_ids"]
     _API_KEY_BASE_SELECT = ["id", "org_id", "key_prefix", "created_via",
                             "created_by", "expires_at", "revoked_at"]
-    try:
-        rows = cp.query(
-            "api_keys",
-            select=_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
-            + _API_KEY_READ_SCOPE_TIER,
-            filters=[("lookup_hash", "eq", h)],
-        )
-    except Exception as e:
-        if not _is_schema_drift_error(e):
-            raise
-        _logger.warning(
-            "api_keys read failed — retrying without asymmetric read-scope "
-            "columns; is migration 20261225000000 applied? (%s)", e)
+    _API_KEY_LADDERS = [
+        (_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
+         + _API_KEY_READ_SCOPE_TIER + ["owner_user_id"],
+         "owner_user_id", "migration 20261227010000", False),
+        (_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
+         + _API_KEY_READ_SCOPE_TIER,
+         "asymmetric read-scope columns", "migration 20261225000000", False),
+        (_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER,  # noqa: RUF005
+         "additive C1 columns", "migration 20260901000001", False),
+        (_API_KEY_BASE_SELECT + ["enabled"],  # noqa: RUF005
+         "additive 'enabled'", "migration 20260813000005", True),
+        (_API_KEY_BASE_SELECT, None, None, True),
+    ]
+    rows = None
+    _last_drift = None
+    for _sel, _dropped, _mig, _missing_tenancy in _API_KEY_LADDERS:
         try:
-            rows = cp.query(
-                "api_keys",
-                select=_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER,  # noqa: RUF005
-                filters=[("lookup_hash", "eq", h)],
-            )
-        except Exception as e2:
-            if not _is_schema_drift_error(e2):
+            rows = cp.query("api_keys", select=_sel,
+                            filters=[("lookup_hash", "eq", h)])
+            # Rung 4+ (pre-C1 schema): tenancy fields could not be read on
+            # this rung, so mark it — a login exchange must not trust the
+            # legacy defaults during a pre-C1 drift window (#17314).
+            tenancy_unreadable = _missing_tenancy
+            break
+        except Exception as e:
+            if not _is_schema_drift_error(e):
                 raise
-            _logger.warning(
-                "api_keys read failed — retrying without additive C1 columns; "
-                "is migration 20260901000001 applied? (%s)", e2)
-            try:
-                # Rung 3: pre-C1 schema (C1 columns absent) — drop only the
-                # C1 tier; enabled stays enforced (#1148 gate survives the
-                # drift window). Tenancy fields could not be read on this rung,
-                # so mark it: a login exchange must not trust the legacy
-                # defaults during a pre-C1 drift window (#17314).
-                tenancy_unreadable = True
-                rows = cp.query(
-                    "api_keys", select=_API_KEY_BASE_SELECT + ["enabled"],  # noqa: RUF005
-                    filters=[("lookup_hash", "eq", h)],
-                )
-            except Exception as e3:
-                if not _is_schema_drift_error(e3):
-                    raise
+            _last_drift = e
+            if _dropped is not None:
                 _logger.warning(
-                    "api_keys read failed — retrying without additive 'enabled'; "
-                    "is migration 20260813000005 applied? (%s)", e3)
-                try:
-                    tenancy_unreadable = True
-                    rows = cp.query(
-                        "api_keys", select=_API_KEY_BASE_SELECT,
-                        filters=[("lookup_hash", "eq", h)],
-                    )
-                except Exception as e4:
-                    _logger.warning(
-                        "api_keys base-only read failed — fail-closed (missing base "
-                        "column or control-plane outage): %s", e4)
-                    raise
+                    "api_keys schema drift — retrying without %s; is %s applied?",
+                    _dropped, _mig)
+            else:
+                _logger.warning(
+                    "api_keys base-only read failed with schema drift")
+    if rows is None:
+        assert _last_drift is not None
+        raise _last_drift
     if rows:
         row = rows[0]
         if row.get("revoked_at") is not None:
@@ -1326,6 +1312,8 @@ def resolve_api_key(cp, token: str) -> dict | None:
         key_id = row["id"]
         created_via = row.get("created_via")
         created_by = row.get("created_by")
+        from tortoise.team_permissions import key_holder_user_id
+        _agent_holder = key_holder_user_id(row)
         key_prefix = row.get("key_prefix")
         # C1 (#2110): tenancy fields from the api_keys row. Safe defaults on
         # any additive-read degrade (pre-C1 schema → the base-only fallback
@@ -1515,6 +1503,17 @@ def resolve_api_key(cp, token: str) -> dict | None:
     # marker tells `carry_resolved_allowances` this dict is already resolved;
     # a failure to resolve leaves the marker off so the gate's own fail-closed
     # resolver still runs.
+    # #17583 — a user-owned key (api_keys.owner_user_id set) is a delegated
+    # agent: its effective ceiling is User ∩ Agent, resolved LIVE on every
+    # request. The owning human's missing membership refuses the key outright.
+    if _agent_holder:
+        from tortoise import agent_permissions as _agent_perm
+        _bounded = _agent_perm.apply_api_key_agent_ceiling(
+            cp, _limits, user_id=_agent_holder, key_id=key_id,
+            raw_scopes=scopes, legacy_full_access=legacy_full_access)
+        if _bounded is None:
+            return None
+        _limits = _bounded
     try:
         from tortoise.quota import _arm_graph_storage
         _arm_graph_storage(_limits, tier)
