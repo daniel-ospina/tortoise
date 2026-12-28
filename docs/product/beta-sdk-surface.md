@@ -78,7 +78,7 @@ person managing their own account).
 
 ## The recommended surface
 
-**37 methods** against **8** served MCP tools today.
+**37 approved entries** against **8** served MCP core tools today (36 methods + the Tortoise entry point).
 
 | # | Name | Does | MCP twin | Who needs it |
 |---|---|---|---|---|
@@ -130,7 +130,7 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**37 methods** against **8** served MCP tools today.
+**37 approved entries** against **8** served MCP core tools today (36 methods + the Tortoise entry point).
 
 **Rows 36–37 amendment (2026-12-22, #16915).** `bulk_delete_knowledge` and
 `bulk_retract_knowledge` are approved by **daniel-ospina** for the **public SDK only** —

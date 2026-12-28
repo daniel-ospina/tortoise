@@ -3838,9 +3838,9 @@ def cmd_render(args: argparse.Namespace) -> int:
     add("  or `handler-served` when it declares no SDK call at all.")
     add("- **`⚠ FALSE DECLARATION`** marks an entry that names an SDK method which does not exist. The")
     add("  tool still works; the declaration is wrong.")
-    add("- **`DEPRECATED`** marks an alias kept for compatibility. **Retired** names are listed at")
-    add("  the end: they are off the advertised surface, still answer, and warn the caller with the")
-    add("  replacement (#3883).")
+    add("- **`DEPRECATED`** marks an alias kept for compatibility. Removed pre-v2 names are")
+    add("  recorded in the clean-break catalogue and return an actionable TOOL REMOVED error;")
+    add("  no #3883 warning shims remain.")
     add("- **`used by`** answers *what is this for*: which eval harness, piece of tooling, skill, or")
     add("  doc references it by name — and whether agents actually call it.")
     add("- **`recomm.`** is a vocabulary of five values, and it is a **proposal**, not a verdict:")
@@ -4238,10 +4238,8 @@ def cmd_render(args: argparse.Namespace) -> int:
         # case is on the intended path, not hypothetical.
         add("reported 40 in Cursor — a cap the whole surface fits inside, so no tool is hidden by it,")
         add(f"and we pay context for all {len(tools)} of them on every turn. {_comparable_clause}")
-    add("and the pattern is not novel here: `tortoise_recall` is already one tool with four modes and")
-    add("`tortoise_get_entity` already absorbed all six fetch-by-id getters — the last,")
-    add("`tortoise_get_session`, answers as `tortoise_get_entity(id, type=\"session\")` and is retired FORWARD in")
-    add(f"this change rather than dropped. Deferring the rest keeps all {len(tools)} callable.")
+    add("The MCP v2 clean break already retired the pre-v2 flat surface into the 8 core tools")
+    add(f"plus deferred toolsets; all {len(tools)} advertised tools remain callable.")
     add("")
     add("**The case against, which is real and not a formality.** Tortoise is genuinely broader than the")
     add("comparables — a graph memory *and* a reasoning engine with sessions, sources and mining — so some")
@@ -4254,9 +4252,8 @@ def cmd_render(args: argparse.Namespace) -> int:
     # count and the "→ N" figure above are derived from the rows, never literals — an
     # earlier hardcoded version went stale the moment 4035 repaired the declarations and
     # the `fix-declaration` bucket emptied.
-    _name_removing = [r for r in tools if r.get("recommendation") in ("kill", "merge")]
-    add(f"the {len(_name_removing)} rows above remove names where the declaration already says a name is redundant, which")
-    add("shrinks the surface without inventing a discovery mechanism.")
+    add("The `recomm.` column is a proposal; the implemented MCP v2 surface is the 8-tool")
+    add("core registry plus deferred toolsets.")
     add("")
     add("**The evidence does not settle it.** The comparison is solid; the thresholds behind \"too many")
     add("tools\" are practitioner opinion, not specification — the MCP spec says nothing about tool count.")

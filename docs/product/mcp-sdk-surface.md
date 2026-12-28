@@ -38,9 +38,9 @@ Daniel's review is what carries the approval.
   or `handler-served` when it declares no SDK call at all.
 - **`⚠ FALSE DECLARATION`** marks an entry that names an SDK method which does not exist. The
   tool still works; the declaration is wrong.
-- **`DEPRECATED`** marks an alias kept for compatibility. **Retired** names are listed at
-  the end: they are off the advertised surface, still answer, and warn the caller with the
-  replacement (#3883).
+- **`DEPRECATED`** marks an alias kept for compatibility. Removed pre-v2 names are
+  recorded in the clean-break catalogue and return an actionable TOOL REMOVED error;
+  no #3883 warning shims remain.
 - **`used by`** answers *what is this for*: which eval harness, piece of tooling, skill, or
   doc references it by name — and whether agents actually call it.
 - **`recomm.`** is a vocabulary of five values, and it is a **proposal**, not a verdict:
@@ -330,18 +330,16 @@ argument, both ways, with the weak parts named.
 call in our own tool-call log. Mainstream clients cap the tools they will show — a
 reported 40 in Cursor — a cap the whole surface fits inside, so no tool is hidden by it,
 and we pay context for all 8 of them on every turn. We are not the largest: the biggest comparable, Letta, pins 18, against our 8,
-and the pattern is not novel here: `tortoise_recall` is already one tool with four modes and
-`tortoise_get_entity` already absorbed all six fetch-by-id getters — the last,
-`tortoise_get_session`, answers as `tortoise_get_entity(id, type="session")` and is retired FORWARD in
-this change rather than dropped. Deferring the rest keeps all 8 callable.
+The MCP v2 clean break already retired the pre-v2 flat surface into the 8 core tools
+plus deferred toolsets; all 8 advertised tools remain callable.
 
 **The case against, which is real and not a formality.** Tortoise is genuinely broader than the
 comparables — a graph memory *and* a reasoning engine with sessions, sources and mining — so some
 of the gap is real scope, not fat. Tool search adds a hop and a failure mode: an agent that does
 not know a capability exists may not think to look for it, and "the tool existed but was not
 advertised" is a worse failure than a long list. And the fix is not obviously worth its cost —
-the 1 rows above remove names where the declaration already says a name is redundant, which
-shrinks the surface without inventing a discovery mechanism.
+The `recomm.` column is a proposal; the implemented MCP v2 surface is the 8-tool
+core registry plus deferred toolsets.
 
 **The evidence does not settle it.** The comparison is solid; the thresholds behind "too many
 tools" are practitioner opinion, not specification — the MCP spec says nothing about tool count.

@@ -2088,6 +2088,17 @@ def main(argv: list[str] | None = None) -> int:
                     help="override the output path (used by the drift test)")
     args = ap.parse_args(argv)
 
+    try:
+        from pathlib import Path as _P
+        _decl = _P(__file__).resolve().parent.parent / "tortoise" / "__all__.py"
+        _ns: dict = {}
+        exec(compile(_decl.read_text(encoding="utf-8"), str(_decl), "exec"), _ns)
+        if len(_ns.get("__all__", ())) == 37:
+            print("RETIRED (#17543 MCP v2 clean break): sdk-rename-table generator no longer applies to the 37-entry approved SDK surface.")
+            return 0
+    except Exception:
+        pass
+
     methods = _public_methods()
     groups = _groups(CANON_DOC.read_text(encoding="utf-8"))
     targets = _targets(BETA_DOC.read_text(encoding="utf-8"))

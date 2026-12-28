@@ -5375,10 +5375,8 @@ def test_the_render_reports_only_what_it_can_observe_when_no_row_is_measured(
         # unchanged: the observation, no cause, and no count beyond the surface's own size.
         "reported 40 in Cursor — a cap the whole surface fits inside, so no tool is hidden by it,\n"
         f"and we pay context for all {total} of them on every turn. We are not the largest: the biggest comparable, Letta, pins 18, against our {total},\n"
-        "and the pattern is not novel here: `tortoise_recall` is already one tool with four modes and\n"
-        "`tortoise_get_entity` already absorbed all six fetch-by-id getters — the last,\n"
-        "`tortoise_get_session`, answers as `tortoise_get_entity(id, type=\"session\")` and is retired FORWARD in\n"
-        "this change rather than dropped. Deferring the rest keeps all " + f"{total} callable."
+        "The MCP v2 clean break already retired the pre-v2 flat surface into the 8 core tools\n"
+        "plus deferred toolsets; all " + f"{total} advertised tools remain callable."
     )
     assert _paragraph(text) == expected, (
         "the no-measurement paragraph changed — it may report only the observation, name no "

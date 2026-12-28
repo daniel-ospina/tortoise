@@ -65,8 +65,8 @@ account — the builder pays; an end-customer never has an organisation account 
 **These documents are the vision.** This file is the bridge from them to implementation.
 
 **Which target governs, stated once so no lane has to guess:** `canonical-mcp-tools.md` is the
-authority for **MCP names** (23, owner-approved and merged), and **`beta-sdk-surface.md` is the
-authority for the SDK target (42)**. `canonical-sdk-methods.md` is the *inventory of what exists
+authority for **MCP names** (8 core tools + deferred toolsets; historical 23-tool list merged as `8375c7921`), and **`beta-sdk-surface.md` is the
+authority for the SDK target (37 approved entries / 36 methods)**. `canonical-sdk-methods.md` is the *inventory of what exists
 today* plus an earlier 32-group target sketch; its names are superseded wherever the two disagree
 — e.g. it says `write_knowledge` and `stabilize_beliefs` where the current target says
 `write_knowledge_batch` and `refresh_confidence`. Read it for coverage, not for names.
@@ -207,7 +207,7 @@ both halves — an archived name is neither advertised nor a shim — so the pop
 `tortoise_ingest`, #15540's `choices`, #15147 S9's `rank_options`, and #15761's row-16 widening):
 **8 live + 0 retired shims = 8 served** — the figures the table above records, the
 population the MCP server serves today, and the numbers `config/surface-manifest.yml` derives
-(`tools: 29`).
+(`tools: 8`, `sdk_public_methods: 36`, `retired: []`).
 (#14919 archived `tortoise_ingest` on top of the 112 -> 110 move described here, #15540 added the
 28th door and #15147 S9's ranking door took it to 29, so the advertised half is the v2 **8 core tools** plus 25 deferred tools across 4 toolsets — the target, reached.) Every
 capability those five carried survives

@@ -133,7 +133,7 @@ _CANONICAL_MCP_PATTERNS = (
 # The beta doc states the same number in its own voice.
 _BETA_MCP_PATTERNS = (re.compile(r"\*\*MCP:\s*(\d+)\s*tools\*\*", re.I),)
 # The SDK target: beta-sdk-surface.md's "**N methods** against **M** today".
-_SDK_PATTERNS = (re.compile(r"\*\*(\d+)\s*methods\*\*\s*against\s*\*\*\d+\*\*", re.I),)
+_SDK_PATTERNS = (re.compile(r"\*\*(\d+)\s*(?:methods|approved entries)\*\*\s*against\s*\*\*\d+\*\*", re.I),)
 
 
 def _numbers(patterns, text: str) -> set[int]:

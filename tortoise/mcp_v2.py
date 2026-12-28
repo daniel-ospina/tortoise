@@ -2054,6 +2054,9 @@ def _lookup_target(name: str) -> tuple[str, str, Callable[..., Any]] | None:
 
 def _dispatch_tier(tier: str, name: str, arguments: Any = None,
                    graph: str | None = None, ctx: Context = None) -> Any:
+    gate = _transport_gate()
+    if gate is not None:
+        return gate
     if isinstance(name, str) and name.strip() in REMOVED_TOOL_MESSAGES:
         return _err(REMOVED_TOOL_MESSAGES[name.strip()], "tool_removed")
     resolved = _lookup_target(name)
@@ -2118,9 +2121,6 @@ def _dispatch_tier(tier: str, name: str, arguments: Any = None,
             args["ctx"] = ctx
     except Exception:
         pass
-    gate = _transport_gate()
-    if gate is not None:
-        return gate
     try:
         with contextlib.ExitStack() as stack:
             if graph_ref is not None:
