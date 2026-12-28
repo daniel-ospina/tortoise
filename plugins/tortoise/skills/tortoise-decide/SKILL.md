@@ -87,40 +87,35 @@ Follow these stages in order (the **Execution** section below breaks the operati
    list in isolation: run this discovery step first, then add only the
    decision-specific criteria the graph does not already hold.
 
-   1. **Search the active graph** with existing tools (0 new MCP tools):
-      - `tortoise_search_knowledge(query=<decision title + context>,
-        entity_type="object")` — find candidate `core:goal` Objects and linked
-        rules/standards/strategies/indicators whose text matches the decision.
-      - `tortoise_graph_overview(section="structure")` or
-        `tortoise_search_knowledge(...)` filtered to goal kinds when you need the
-        active Goal population.
-      - `tortoise_get_entity(id=<goal_id>)` — for a Goal entity this returns the
-        Goal Cascade projection (root, descendants, indicators/targets, parent
-        context), so you can see applicable cascades and their ancestry.
-      - `tortoise_choices(...)` — inspect/group existing alternative or member
-        sets (e.g. competing priorities/menus) rather than minting a parallel set.
-   2. **Surface applicable Goal Cascades as criteria (D4 Option A, #16673):**
-      reuse the existing Goal/Rule/Standard/Strategy entity **by id** — never
-      mint a duplicate shadow `statement` Point. Attach applicable entities to
-      the **options** with `tortoise_link_entities(relation="IMPL" |
-      "NAND", from_id=<goal_or_rule_id>, target_ids=[<option_id>],
-      operator=True, semantics="supports" | "refutes")`.
-      Prefer `direction="->"` for a shared Goal/org criterion (it avoids
-      bidirectional echo corrupting the shared node across decisions — see
-      `tortoise-decide` / `#16673`). Add decision-specific criteria only for
-      gaps the graph does not already cover.
-   3. **Abstain cleanly — never attach irrelevant goals.** If no active Goal
-      Cascade, rule, standard, or strategy matches the decision's title/context,
-      record `discovered: []` and continue with decision-specific criteria.
-      Do not wire a Goal just because it exists; a negative control must attach
-      **zero** irrelevant goals.
-   4. **Soft opt-out for hypothetical scenarios.** When intentionally mapping a
-      hypothetical scenario, opt out explicitly and disclose it: pass
-      `include_org_criteria=False` (or `--no-org-criteria` on
-      `graph-scripts/decide.py` / `tortoise decide`), or state in the decision
-      record that org criteria discovery was bypassed. The output must say
-      org Goal Cascades were **not** consulted; no full scenario-mapping
-      machinery is added.
+   1. **Check for a hypothetical opt-out first.** If the user explicitly
+      excludes current organizational constraints, skip discovery and disclose
+      that you did not consult organizational criteria or Goal Cascades.
+   2. **Search for active criteria.** Use
+      `tortoise_search_knowledge(query=<decision title + context>, entity_type="object")`.
+      Inspect the `result` rows for `id`, `content`, `point_kind` and `status`.
+      Look for standalone rules, policies, constraints and priorities even if
+      no Goal matches. To list Goals, use
+      `tortoise_search_knowledge(entity_type="object", kind="core:goal")`
+      with `limit` and `offset` as needed. The structure section of
+      `tortoise_graph_overview` gives counts only.
+   3. **Trace the evidence.** Use `tortoise_get_entity(id=<id>)` to check the
+      entity itself. A Goal Cascade card may appear in the UI. Its contents
+      are optional and unavailable as evidence in the entity response.
+      Call `tortoise_explore_connections(node_id=<id>, hops=1, include_content=True)`
+      and inspect each `result` row's `related_id`, `related_kind`,
+      `related_content`, `related_status`, `predicate`, `mechanism`,
+      `direction` and `operator_id` where present. Follow relevant ids one
+      hop at a time, including `measuredBy` to an Indicator and `hasTarget`
+      from there. Cite only observed paths. Report missing links or failed
+      reads as gaps. If successful reads yield no applicable criteria,
+      record `discovered: []`.
+   4. **Separate relevance from fit.** Reuse existing entities by id (#16673).
+      List unresolved matches with their evidence paths. Flag shared evidence,
+      common ancestors and opposing relationships before scoring. Count each
+      reason once. Write a link only when evidence shows how that criterion
+      supports or opposes that particular option (step 4 below). Never infer
+      an option's score from a search hit. Prefer `direction="->"` for shared
+      criteria to avoid propagating option beliefs back to the criterion.
 
    **When the user hands you a NEW document or note** (a memo, a README, a
    strategy doc, a research dump) that is not in the graph yet, ingest it with
@@ -208,7 +203,7 @@ creates the `:Event`, the `:Object` and the `:Point` alike.
    `tortoise_create_entity(type="point", name=<claim_text>, props={"pointKind": "statement", "credibility": "high|medium|low"})`,
    deduped by content so a re-run converges. ⛔ **Do this only for gaps after
    Graph-First Criteria Discovery (step 2 above):** an applicable existing Goal,
-   Rule, Standard, or Strategy is reused by id and wired directly (no shadow
+   Rule, Standard, or Strategy is reused by id and wired only for evidenced option fit (no shadow
    `statement` Point).
    ⚠️ **A `statement` gets NO system default — pass `credibility`.** Omitting
    `credibility` leaves an unsourced claim with no baseline, which EP refuses
@@ -307,11 +302,11 @@ and `--decision` carries the outcome. Hosted tenants use the MCP tools above.
 
 Both `graph-scripts/decide.py` and `tortoise decide` run **Graph-First Criteria
 Discovery** automatically through `tortoise/decide_wiring.py`
-(`discover_goal_criteria` + `wire_goal_criteria`): active Goal Cascades matching
-the decision's context/title are surfaced, added as entity criteria (no shadow
-Points), and wired to the options with idempotent `IMPL` operators
-(`direction="->"`). Re-running is idempotent (`#6671`/`#9631`). A graph with no
-matching goals abstains cleanly. For a hypothetical scenario, opt out with
+(`discover_goal_criteria`). Matching entities are available by id, with
+unresolved provenance in the discovery report. Supply option-specific
+judgments in `edges`, for example `[["<goal_id>", "NAND", "opt:b"]]`.
+Only these explicit judgments enter scoring, with idempotent operator reuse
+(#6671/#9631). For a hypothetical scenario, opt out with
 `--no-org-criteria` (CLI) or `"include_org_criteria": false` in the input file
 — the run then prints the explicit disclosure that org criteria were skipped.
 

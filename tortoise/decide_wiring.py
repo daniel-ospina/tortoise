@@ -1881,14 +1881,10 @@ class _GraphScopedSDK:
         return getattr(self._sdk, name)
 
 
-def _list_active_goals(g: object, registry: object, *, visibility=None) -> list[dict]:
-    """All active Goal entities (no alphabetical cap), projected like the UI."""
+def _list_active_governance(g, registry, *, visibility=None) -> list[dict]:
+    """One visible, active population for both standalone and linked evidence."""
     from . import sense_making as _sm
 
-    if registry is not None:
-        goal_kinds = sorted(set(registry.read_filter_kinds("goal")))
-    else:
-        goal_kinds = ["goal", "core:goal"]
     scalar_map = _sm._entity_scalar_map("n")
     rows = g.ro_query(
         "MATCH (n:Object) WHERE n.objectKind IN $kinds "
@@ -1899,9 +1895,9 @@ def _list_active_goals(g: object, registry: object, *, visibility=None) -> list[
         "AND coalesce(n.is_operator, false) = false "
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
         f"RETURN n.id AS eid, labels(n) AS labels, {scalar_map} AS props",
-        params={"kinds": goal_kinds},
+        params={"kinds": _governance_kinds(registry)},
     ).result_set
-    goals: list[dict] = []
+    entities: list[dict] = []
     seen: set[str] = set()
     for eid, lbls, raw_props in rows or ():
         if not eid or eid in seen:
@@ -1915,151 +1911,151 @@ def _list_active_goals(g: object, registry: object, *, visibility=None) -> list[
         if node.get("is_terminal") or node.get("is_draft"):
             continue
         seen.add(eid)
-        goals.append(node)
-    goals.sort(key=lambda item: (
+        node["bucket"] = _org_criteria_bucket(node["kind"])
+        entities.append(node)
+    entities.sort(key=lambda item: (
         str(item.get("title") or "").lower(), str(item.get("id") or "")
     ))
-    return goals
+    return entities
 
 
-def _goal_neighbor_context(
-    g: object,
-    goal_ids: list[str],
-    *,
-    registry: object = None,
-    visibility=None,
-) -> tuple[dict, list[str]]:
-    """Linked governance neighbours (direct or operator-mediated), by goal id."""
+def _goal_neighbor_context(g, entities: dict[str, dict], *, visibility=None) -> dict:
+    """Read each directed path once, then index both ends for discovery.
+
+    An operator's target INPUT mirrors are not sources. Keep parallel paths
+    (including opposing ones) distinct even when the endpoints coincide.
+    """
     from . import sense_making as _sm
 
-    out: dict[str, dict[str, dict]] = {gid: {} for gid in goal_ids}
-    warnings: list[str] = []
-    if not goal_ids:
-        return out, warnings
-    direct_body = (
-        "MATCH (g)-[r]-(n) "
-        "WHERE coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
-        "AND n <> g "
-        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-        "AND (n.objectKind IN $kinds OR n.pointKind IN $kinds) "
-        "AND coalesce(n.outdated, false) = false "
-        "AND coalesce(n.isClosed, false) = false "
-        "AND coalesce(r.direction, '->') <> '-' "
-        "RETURN gid, coalesce(n.id, n.eventId, n.url) AS nid, labels(n) AS labels, "
-        "n.name AS name, n.content AS content, n.description AS description, "
-        "n.objectKind AS objectKind, n.pointKind AS pointKind, n.status AS status, "
-        "coalesce(r.label, type(r)) AS relation, type(r) AS mechanism, "
-        "coalesce(n.outdated, false) AS outdated, "
-        "coalesce(n.isClosed, false) AS isClosed, n.pipelineSlot AS pipelineSlot"
+    adjacent: dict[str, list[dict]] = {key: [] for key in entities}
+    if not entities:
+        return adjacent
+    query = _sm._indexed_unwind_query(
+        "s", "ids", [
+            "MATCH (s)-[r]->(t) WHERE type(r) <> 'INPUT' "
+            "AND coalesce(r.direction, '->') <> '-' "
+            "RETURN sid, t.id AS tid, null AS oid, false AS mediated, "
+            "coalesce(r.label, type(r)) AS predicate, type(r) AS mechanism",
+            "MATCH (s)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
+            "WHERE r.idx >= 1 AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
+            "AND coalesce(op.status, 'live') = 'live' "
+            "AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
+            "RETURN sid, t.id AS tid, op.id AS oid, true AS mediated, "
+            "coalesce(op.label, r.label, type(r)) AS predicate, "
+            "coalesce(op.op_type, type(r)) AS mechanism",
+        ], labels=("Object", "Point"), loop_var="sid",
     )
-    operator_body = (
-        "MATCH (g)-[r1]-(op:Point {is_operator:true})-[r2]-(n) "
-        "WHERE coalesce(op.status, 'live') = 'live' "
-        "AND coalesce(op.outdated, false) = false "
-        "AND coalesce(op.direction, r1.direction, r2.direction, '->') <> '-' "
-        "AND coalesce(n.is_operator, false) = false AND n <> g "
-        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-        "AND (n.objectKind IN $kinds OR n.pointKind IN $kinds) "
-        "AND coalesce(n.outdated, false) = false "
-        "AND coalesce(n.isClosed, false) = false "
-        "RETURN gid, coalesce(n.id, n.eventId, n.url) AS nid, labels(n) AS labels, "
-        "n.name AS name, n.content AS content, n.description AS description, "
-        "n.objectKind AS objectKind, n.pointKind AS pointKind, n.status AS status, "
-        "coalesce(r2.label, op.label, type(r2)) AS relation, "
-        "coalesce(op.op_type, type(r2)) AS mechanism, "
-        "coalesce(n.outdated, false) AS outdated, "
-        "coalesce(n.isClosed, false) AS isClosed, n.pipelineSlot AS pipelineSlot"
-    )
-    query = " UNION ".join(
-        _sm._indexed_unwind_query(
-            "g", "gids", [body], labels=("Object", "Point"), loop_var="gid"
-        )
-        for body in (direct_body, operator_body)
-    )
-    try:
-        rows = g.ro_query(
-            query,
-            params={
-                "gids": list(goal_ids),
-                "kinds": _governance_kinds(registry),
-            },
-        ).result_set
-    except Exception as exc:
-        warnings.append(f"neighbor query failed: {exc}")
-        return out, warnings
-    for row in rows or ():
-        if not row or len(row) < 14:
+    rows = g.ro_query(query, params={"ids": sorted(entities)}).result_set
+    for src, dst, op_id, mediated, relation, mechanism in rows or ():
+        if src == dst or src not in entities or dst not in entities:
             continue
-        (gid, nid, labels, name, content, description, object_kind,
-         point_kind, status, relation, mechanism, outdated, is_closed,
-         pipeline_slot) = row[:14]
-        if not gid or not nid or gid not in out:
+        if not _sm._admit_edge(
+            visibility, src, dst, operator_id=op_id, require_operator_id=mediated,
+        ):
             continue
-        if str(mechanism or "").strip().upper() == "NAND":
-            continue
-        if str(relation or "").strip() in ("NAND", "refutes", "mutuallyExclusive"):
-            continue
-        if visibility is not None and not _sm._admit_node(visibility, nid):
-            continue
-        raw_props = {
-            "id": nid,
-            "name": name,
-            "content": content,
-            "description": description,
-            "objectKind": object_kind,
-            "pointKind": point_kind,
-            "status": status,
-            "outdated": bool(outdated),
-            "isClosed": bool(is_closed),
-            "pipelineSlot": pipeline_slot,
-        }
-        if _sm._is_work_retracted(raw_props):
-            continue
-        node = _sm._project_node(
-            raw_props, list(labels or []), registry=registry
-        )
-        if node.get("is_terminal") or node.get("is_draft"):
-            continue
-        kind = node.get("kind") or object_kind or point_kind
-        out[gid][nid] = {
-            "id": nid,
-            "title": node.get("title") or name or content or nid,
-            "description": node.get("description") or description,
-            "kind": kind,
-            "bucket": _org_criteria_bucket(kind),
-            "relation": relation,
-            "mechanism": mechanism,
-        }
-    return out, warnings
+        negative = mechanism == "NAND" or relation in {"NAND", "refutes", "mutuallyExclusive"}
+        for root, other in ((src, dst), (dst, src)):
+            adjacent[root].append({
+                **entities[other], "from_id": src, "to_id": dst,
+                "operator_id": op_id, "relation": relation, "mechanism": mechanism,
+                "negative": negative, "path": [root, other],
+            })
+    for items in adjacent.values():
+        items.sort(key=lambda n: (n["id"], n["relation"], n["operator_id"] or "", n["from_id"]))
+    return adjacent
 
 
-def _add_linked_goal_item(
-    linked: dict[str, list[dict]],
-    seen_linked: dict[str, set[str]],
-    gid: str,
-    node: dict,
-    bucket: str | None = None,
-) -> None:
-    nid = node.get("id")
-    if not nid or nid == gid:
-        return
-    b = bucket or _org_criteria_bucket(node.get("kind"))
-    if b not in linked:
-        b = "other"
-    if nid in seen_linked[b]:
-        return
-    seen_linked[b].add(nid)
-    linked[b].append({
-        "id": nid,
-        "title": node.get("title") or nid,
-        "kind": node.get("kind"),
-        "relation": node.get("relation"),
-    })
+def _criterion_terms(node: dict) -> set[str]:
+    return _org_criteria_tokens(" ".join(
+        str(node.get(field) or "") for field in ("title", "description", "verbatim")
+    ))
+
+
+def _criterion_candidate(node: dict, neighbours: dict[str, list[dict]], cascade: dict,
+                         query_terms: set[str]) -> dict | None:
+    """Relevance is evidence for consideration only, never for option fit."""
+    key = node["id"]
+    linked: dict[str, list[dict]] = {bucket: [] for bucket in _ORG_CRITERIA_BUCKETS}
+    paths = list(neighbours[key])
+    # Projection supplies measurement data, never authority to add paths.
+    # Its null operator id can mean either a direct edge or a malformed
+    # operator. Require both directed hops in the admitted index.
+    for indicator in cascade.get("indicators", []):
+        iid = indicator["id"]
+        measurements = [p for p in neighbours[key] if p["relation"] == "measuredBy"
+                        and p["to_id"] == iid]
+        if not measurements:
+            continue
+        targets = {t["id"]: t for t in indicator["targets"]}
+        for edge in neighbours[iid]:
+            if edge["relation"] != "hasTarget" or edge["to_id"] not in targets:
+                continue
+            for measurement in measurements:
+                paths.append({
+                    **targets[edge["to_id"]], **edge, "bucket": "targets",
+                    "path": [key, iid, edge["to_id"]],
+                    "operator_ids": [measurement["operator_id"], edge["operator_id"]],
+                })
+    evidence = []
+    primary = query_terms & _criterion_terms(node)
+    secondary: set[str] = set()
+    fields = ("id", "title", "kind", "path", "relation", "mechanism",
+              "operator_id", "operator_ids", "from_id", "to_id", "negative")
+    for item in [{"path": [key], **node}, *paths]:
+        provenance = {field: item[field] for field in fields if field in item}
+        is_root = item["id"] == key
+        if not is_root:
+            linked[item["bucket"]].append(provenance)
+        hits = query_terms & _criterion_terms(item)
+        if hits and (is_root or node["bucket"] == "goals"):
+            evidence.append({
+                **provenance, "terms": sorted(hits),
+                "role": "criterion" if is_root else "linked:" + item["bucket"],
+            })
+            secondary.update(hits - primary)
+    if not evidence:
+        return None
+    ancestry = [
+        {"id": p["id"], "title": p["title"], "kind": p["kind"]}
+        for p in cascade.get("parent_contexts", []) if p.get("id") != key
+    ]
+    return {
+        "id": key, "kind": node["kind"], "title": node["title"],
+        "description": node.get("description"), "status": "unresolved",
+        "score": 2 * len(primary) + len(secondary),
+        "matched_terms": sorted(primary | secondary), "match_evidence": evidence,
+        "rationale": "matched " + ", ".join(sorted(primary | secondary)),
+        "cascade_ancestry": ancestry,
+        "cascade_descendants": [
+            {k: n.get(k) for k in ("id", "title", "kind", "tier")}
+            for n in cascade.get("nodes", []) if n.get("id") != key
+        ],
+        "linked": linked,
+    }
+
+
+def _criterion_overlaps(candidates: list[dict]) -> list[dict]:
+    """Expose shared text and every common ancestor before the result cap."""
+    groups: dict[tuple[str, str], set[str]] = {}
+    for candidate in candidates:
+        cid = candidate["id"]
+        for hit in candidate["match_evidence"]:
+            text = " ".join(hit["title"].casefold().split())
+            groups.setdefault(("evidence", text), set()).add(cid)
+        for ancestor in candidate["cascade_ancestry"]:
+            groups.setdefault(("ancestor", ancestor["id"]), set()).add(cid)
+    return [
+        {"basis": basis, "source": source, "criteria": sorted(ids), "status": "unresolved"}
+        for (basis, source), ids in sorted(groups.items()) if len(ids) > 1
+    ]
 
 
 def _discover_aggregate(payload: object, *, include_org_criteria: bool) -> dict:
     return {
         "candidates": [],
+        "overlaps": [],
+        "trade_offs": [],
         "opted_out": bool(not include_org_criteria),
         "abstained": bool(include_org_criteria),
         "include_org_criteria": bool(include_org_criteria),
@@ -2086,7 +2082,7 @@ def discover_goal_criteria(
     query, disclosure, warnings}``. With ``include_org_criteria=False`` it
     returns ``candidates=[]`` and ``opted_out=True`` plus an explicit
     disclosure — the soft opt-out for hypothetical scenarios. When no active
-    goal matches the decision text it abstains cleanly (``candidates=[]``,
+    goal or governance entity matches the decision text it abstains cleanly (``candidates=[]``,
     ``abstained=True``).
     """
     query_text = " ".join(
@@ -2117,196 +2113,73 @@ def discover_goal_criteria(
 
     scoped = _GraphScopedSDK(sdk, graph) if graph else sdk
     registry = _sm._safe_registry()
-    warnings: list[str] = []
     try:
         g_handle = scoped._get_proj().g
-        goals = _list_active_goals(g_handle, registry, visibility=visibility)
+        entities = {n["id"]: n for n in _list_active_governance(
+            g_handle, registry, visibility=visibility,
+        )}
+        neighbours = _goal_neighbor_context(g_handle, entities, visibility=visibility)
+        goals = {key for key, n in entities.items() if n["bucket"] == "goals"}
+        matches = {key for key, n in entities.items() if query_terms & _criterion_terms(n)}
+        candidates: list[dict] = []
+        for key, node in entities.items():
+            paths = neighbours[key]
+            cascade = {}
+            if key in goals:
+                # Only project plausible roots. A measured goal can match
+                # solely through an indicator's target, before the result cap.
+                if key not in matches and not any(
+                    p["id"] in matches or p["relation"] == "measuredBy" for p in paths
+                ):
+                    continue
+                cascade = _sm.goal_cascade_projection(
+                    scoped, key, depth=2, include_related=False,
+                    include_drafts=False, visibility=visibility,
+                )
+            elif key not in matches or node["bucket"] in {"indicators", "targets"}:
+                continue
+            candidate = _criterion_candidate(node, neighbours, cascade, query_terms)
+            if candidate:
+                candidates.append(candidate)
     except Exception as exc:
         return _discover_aggregate({
-            "query": query_text,
-            "disclosure": None,
-            "reason": f"goal listing failed: {exc}",
-            "goals_examined": 0,
-            "abstained": False,
-            "failed": True,
-            "warnings": [f"goal listing failed: {exc}"],
-        }, include_org_criteria=True)
-    if not goals:
-        return _discover_aggregate({
-            "query": query_text,
-            "disclosure": None,
-            "reason": "no active goals in graph",
-            "goals_examined": 0,
+            "query": query_text, "disclosure": None, "reason": str(exc),
+            "abstained": False, "failed": True, "warnings": [str(exc)],
         }, include_org_criteria=True)
 
-    goal_ids = [str(g.get("id")) for g in goals if g.get("id")]
-    neighbours, kwarnings = _goal_neighbor_context(
-        g_handle, goal_ids, registry=registry, visibility=visibility
-    )
-    warnings.extend(kwarnings)
-    if kwarnings:
-        return _discover_aggregate({
-            "query": query_text,
-            "disclosure": None,
-            "reason": kwarnings[0],
-            "goals_examined": len(goals),
-            "abstained": False,
-            "failed": True,
-            "warnings": warnings,
-        }, include_org_criteria=True)
-
-    scored: list[dict] = []
-    for goal in goals:
-        gid = str(goal.get("id") or "")
-        if not gid:
-            continue
-        primary_text = " ".join(
-            str(part) for part in (goal.get("title"), goal.get("description"))
-            if part
-        )
-        primary_terms = _org_criteria_tokens(primary_text)
-        matched_primary = sorted(query_terms & primary_terms)
-        match_evidence: list[dict] = []
-        if matched_primary:
-            match_evidence.append({
-                "id": gid,
-                "title": goal.get("title") or gid,
-                "kind": goal.get("kind"),
-                "role": "goal",
-                "terms": matched_primary,
-            })
-        secondary_hits: set[str] = set()
-        for nitem in (neighbours.get(gid) or {}).values():
-            ntext = " ".join(
-                str(part) for part in (nitem.get("title"), nitem.get("description"))
-                if part
-            )
-            nterms = _org_criteria_tokens(ntext)
-            hit = sorted(query_terms & nterms)
-            if not hit:
-                continue
-            secondary_hits.update(hit)
-            match_evidence.append({
-                "id": nitem["id"],
-                "title": nitem.get("title") or nitem["id"],
-                "kind": nitem.get("kind"),
-                "role": f"linked:{nitem.get('bucket') or 'other'}",
-                "terms": hit,
-            })
-        matched_secondary = sorted(
-            (query_terms & secondary_hits) - set(matched_primary)
-        )
-        if not matched_primary and not matched_secondary:
-            continue
-        score = 2.0 * len(matched_primary) + 1.0 * len(matched_secondary)
-        scored.append({
-            "goal": goal,
-            "score": score,
-            "matched_primary": matched_primary,
-            "matched_secondary": matched_secondary,
-            "match_evidence": match_evidence,
-        })
-
-    scored.sort(key=lambda item: (
-        -item["score"],
-        str(item["goal"].get("title") or "").lower(),
-        str(item["goal"].get("id") or ""),
-    ))
-    cap = max(1, min(int(limit or 5), 50))
-    candidates: list[dict] = []
-    for item in scored[:cap]:
-        goal = item["goal"]
-        gid = str(goal.get("id"))
-        try:
-            cascade = _sm.goal_cascade_projection(
-                scoped,
-                gid,
-                depth=2,
-                include_related=False,
-                include_drafts=False,
-                visibility=visibility,
-            )
-        except Exception as exc:
-            cascade = {}
-            warnings.append(f"cascade projection failed for {gid}: {exc}")
-        ancestry = []
-        for parent in cascade.get("parent_contexts") or []:
-            pid = parent.get("id")
-            if not pid or pid == gid:
-                continue
-            ancestry.append({
-                "id": pid,
-                "title": parent.get("title"),
-                "kind": parent.get("kind"),
-                "bucket": _org_criteria_bucket(parent.get("kind")),
-            })
-        descendants = [
-            {
-                "id": n.get("id"),
-                "title": n.get("title"),
-                "kind": n.get("kind"),
-                "tier": n.get("tier"),
-                "bucket": _org_criteria_bucket(n.get("kind")),
-            }
-            for n in cascade.get("nodes") or []
-            if n.get("id") and n.get("id") != gid
-        ]
-        linked: dict[str, list[dict]] = {bucket: [] for bucket in _ORG_CRITERIA_BUCKETS}
-        seen_linked: dict[str, set[str]] = {bucket: set() for bucket in _ORG_CRITERIA_BUCKETS}
-
-        for nitem in (neighbours.get(gid) or {}).values():
-            _add_linked_goal_item(linked, seen_linked, gid, nitem, nitem.get("bucket"))
-        for ind in cascade.get("indicators") or []:
-            _add_linked_goal_item(linked, seen_linked, gid, ind, "indicators")
-        for tgt in cascade.get("targets") or []:
-            _add_linked_goal_item(linked, seen_linked, gid, tgt, "targets")
-        for bucket_items in linked.values():
-            bucket_items.sort(
-                key=lambda n: (str(n.get("title") or "").lower(), str(n.get("id")))
-            )
-
-        rationale_bits = []
-        if item["matched_primary"]:
-            rationale_bits.append(
-                "goal text matches: " + ", ".join(item["matched_primary"])
-            )
-        if item["matched_secondary"]:
-            rationale_bits.append(
-                "cascade context matches: " + ", ".join(item["matched_secondary"])
-            )
-        if ancestry:
-            rationale_bits.append(
-                "cascade ancestry: " + ", ".join(
-                    str(a.get("title") or a.get("id")) for a in ancestry[:3]
-                )
-            )
-        candidates.append({
-            "id": gid,
-            "kind": goal.get("kind"),
-            "title": goal.get("title"),
-            "description": goal.get("description"),
-            "score": item["score"],
-            "matched_terms": sorted(
-                set(item["matched_primary"]) | set(item["matched_secondary"])
-            ),
-            "match_evidence": item["match_evidence"],
-            "rationale": "; ".join(rationale_bits),
-            "cascade_ancestry": ancestry,
-            "cascade_descendants": descendants,
-            "linked": linked,
-        })
-
-    return _discover_aggregate({
-        "query": query_text,
-        "disclosure": None,
-        "reason": ("no matching active goals" if not candidates else None),
-        "goals_examined": len(goals),
-        "matched_goals": len(scored),
-        "warnings": warnings,
-    }, include_org_criteria=True) | {
-        "candidates": candidates,
-        "abstained": not bool(candidates),
+    overlaps = _criterion_overlaps(candidates)
+    conflicts = {
+        (edge["from_id"], edge["to_id"], edge["operator_id"], edge["relation"]): edge
+        for c in candidates for bucket in c["linked"].values()
+        for edge in bucket if edge.get("negative")
     }
+    candidates.sort(key=lambda c: (
+        c["match_evidence"][0]["role"] != "criterion",
+        -c["score"], c["title"].casefold(), c["id"],
+    ))
+    # A source reached through several parents contributes once. Equal
+    # titles signal possible overlap above, never identity.
+    credited: set[str] = set()
+    distinct: list[dict] = []
+    for candidate in candidates:
+        evidence = candidate["match_evidence"]
+        primary = evidence[0]["role"] == "criterion"
+        sources = {candidate["id"]} if primary else {hit["id"] for hit in evidence}
+        if sources <= credited:
+            continue
+        credited.update(sources)
+        distinct.append(candidate)
+    distinct.sort(key=lambda c: -c["score"])
+    cap = max(1, min(int(limit or 5), 50))
+    return _discover_aggregate({
+        "query": query_text, "disclosure": None,
+        "reason": None if distinct else "no matching active organizational criteria",
+        "goals_examined": len(goals),
+        "matched_goals": sum(c["id"] in goals for c in candidates),
+        "candidates": distinct[:cap], "abstained": not distinct,
+        "overlaps": overlaps,
+        "trade_offs": [{**edge, "status": "unresolved"} for edge in conflicts.values()],
+    }, include_org_criteria=True)
 
 
 def prepare_goal_criteria_discovery(
@@ -2315,8 +2188,8 @@ def prepare_goal_criteria_discovery(
     criteria: dict | None,
     *,
     report=None,
-) -> tuple[dict, dict, list[str]]:
-    """Run discovery + inject new Goal entity criteria (one shape, both doors)."""
+) -> tuple[dict, dict]:
+    """Register existing entities for edge resolution without asserting fit."""
     say = report or (lambda _line: None)
     data = decision_data or {}
     title = str(
@@ -2330,7 +2203,6 @@ def prepare_goal_criteria_discovery(
     for warning in discovery.get("warnings") or []:
         say(f"  ⚠ org criteria: {warning}")
     out_criteria = dict(criteria or {})
-    discovered_goal_ids: list[str] = []
     declared_option_ids = {
         str(spec.get("id"))
         for spec in (data.get("options") or {}).values()
@@ -2346,24 +2218,30 @@ def prepare_goal_criteria_discovery(
             for spec in out_criteria.values()
             if isinstance(spec, dict) and spec.get("id")
         }
+        for conflict in discovery["trade_offs"]:
+            say(f"  ⚠ unresolved trade-off {conflict['from_id']} "
+                f"--{conflict['relation']}--> {conflict['to_id']}")
+        for overlap in discovery["overlaps"]:
+            say(f"  ⚠ unresolved overlap ({overlap['basis']} {overlap['source']}) "
+                f"among {', '.join(overlap['criteria'])}")
         for cand in discovery["candidates"]:
             gid = str(cand["id"])
             if gid in declared_option_ids:
                 say(f"  • org criterion {gid} is already an option in this "
                     "decision — not attached as a criterion")
                 continue
-            say(f"  ✓ org criterion {gid} ({cand.get('title') or gid}) — "
-                f"{cand.get('rationale') or 'matched active Goal Cascade'}")
+            paths = ", ".join(" → ".join(hit["path"]) for hit in cand["match_evidence"])
+            say(f"  • unresolved org criterion {gid} ({cand.get('title') or gid}) — "
+                f"{cand['rationale']} via {paths}")
             if gid not in existing_criterion_ids:
                 key = f"goal:{gid}"
                 while key in out_criteria:
                     key += "_"
                 out_criteria[key] = {"id": gid}
                 existing_criterion_ids.add(gid)
-            discovered_goal_ids.append(gid)
     elif discovery.get("abstained"):
-        say("  • org criteria: no active Goal Cascade matched (abstained)")
-    return out_criteria, discovery, discovered_goal_ids
+        say("  • org criteria: no active organizational criterion matched (abstained)")
+    return out_criteria, discovery
 
 
 def wire_goal_criteria(
@@ -2372,6 +2250,7 @@ def wire_goal_criteria(
     goal_ids,
     option_ids,
     *,
+    scores: dict[tuple[str, str], str] | None = None,
     direction: str | None = "->",
     label: str | None = None,
     cache: dict | None = None,
@@ -2379,13 +2258,10 @@ def wire_goal_criteria(
     report=None,
     on_operator=None,
 ) -> dict:
-    """Attach discovered Goals as criteria, idempotently (#16784 / #6671).
+    """Batch writer for explicit option judgments, independent of retrieval.
 
-    Wires one ``IMPL`` operator per (goal, option) through the shared
-    ``resolve_or_create_operator`` writer, so a re-run reuses the existing
-    operator instead of minting a twin. Default ``direction="->"`` avoids the
-    bidirectional echo into a shared Goal criterion (#16673). ``skip_pairs``
-    lets an entry point leave a caller-declared (goal, option) edge alone.
+    Only a signed pair in scores authorizes a write. The two authoring doors
+    already submit their explicit edges to the same idempotent writer.
     """
     goals = [
         str(g["id"] if isinstance(g, dict) else g)
@@ -2403,45 +2279,47 @@ def wire_goal_criteria(
     operator_ids: list[str] = []
     created = 0
     reused = 0
-    for gid in goals:
-        for oid in options:
-            if gid == oid or (gid, oid) in blocked:
-                continue
-            row = {
-                "goal_id": gid,
-                "option_id": oid,
-                "operator_id": None,
-                "reused": False,
-                "note": None,
-            }
-            try:
-                op_id, was_reused, note = resolve_or_create_operator(
-                    sdk, proj, "IMPL", gid, oid, label, op_cache,
-                    create_kwargs=create_kwargs,
-                )
-            except Exception as exc:
-                row["note"] = str(exc)
-                rows.append(row)
-                if report is not None:
-                    report(f"  ⚠ goal criterion {gid} --IMPL--> {oid}: {exc}")
-                continue
-            row["operator_id"] = op_id
-            row["reused"] = bool(was_reused)
-            row["note"] = note
-            if was_reused:
-                reused += 1
-            else:
-                created += 1
-            if op_id and op_id not in operator_ids:
-                operator_ids.append(op_id)
+    for (gid, oid), polarity in (scores or {}).items():
+        if gid not in goals or oid not in options or polarity not in {"IMPL", "NAND"}:
+            continue
+        if gid == oid or (gid, oid) in blocked:
+            continue
+        row = {
+            "goal_id": gid,
+            "op_type": polarity,
+            "option_id": oid,
+            "operator_id": None,
+            "reused": False,
+            "note": None,
+        }
+        try:
+            op_id, was_reused, note = resolve_or_create_operator(
+                sdk, proj, polarity, gid, oid, label, op_cache,
+                create_kwargs=create_kwargs,
+            )
+        except Exception as exc:
+            row["note"] = str(exc)
             rows.append(row)
-            if on_operator is not None:
-                on_operator(row)
             if report is not None:
-                suffix = f" (reused {op_id})" if was_reused else ""
-                report(f"  ✓ goal criterion {gid} --IMPL--> {oid}{suffix}")
-                if note:
-                    report(f"  ⚠ goal criterion {gid} --IMPL--> {oid}: {note}")
+                report(f"  ⚠ goal criterion {gid} --{polarity}--> {oid}: {exc}")
+            continue
+        row["operator_id"] = op_id
+        row["reused"] = bool(was_reused)
+        row["note"] = note
+        if was_reused:
+            reused += 1
+        else:
+            created += 1
+        if op_id and op_id not in operator_ids:
+            operator_ids.append(op_id)
+        rows.append(row)
+        if on_operator is not None:
+            on_operator(row)
+        if report is not None:
+            suffix = f" (reused {op_id})" if was_reused else ""
+            report(f"  ✓ goal criterion {gid} --{polarity}--> {oid}{suffix}")
+            if note:
+                report(f"  ⚠ goal criterion {gid} --{polarity}--> {oid}: {note}")
     return {
         "goal_ids": goals,
         "option_ids": options,

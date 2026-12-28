@@ -1,5 +1,5 @@
 {
-  "narrative": "Graph-first criteria discovery for tortoise-decide (#16784): active Goal Cascades and linked organizational criteria surface automatically, abstain cleanly on unrelated decisions, and honour an explicit soft opt-out for hypothetical scenarios.",
+  "narrative": "Graph-first criteria discovery for tortoise-decide (#16784): active Goal Cascades and linked organizational criteria surface with provenance and unresolved trade-offs, score only explicitly signed option pairs, abstain cleanly on unrelated decisions, and honour an explicit soft opt-out for hypothetical scenarios.",
   "seeds": {
     "seeded_org": {
       "entities": [
@@ -10,18 +10,43 @@
         {"key": "standard", "kind": "core:standard", "name": "Canary release standard"},
         {"key": "strategy", "kind": "core:strategy", "name": "Canary rollout strategy for releases"},
         {"key": "indicator", "kind": "core:indicator", "name": "Deployment failure rate"},
+        {"key": "target", "kind": "core:target", "name": "Recovery latency ceiling"},
         {"key": "priority", "kind": "core:priority", "name": "Release reliability priority"},
         {"key": "requirement", "kind": "dev:requirement", "name": "Rollout safety requirement"}
       ],
       "links": [
         {"from": "parent_goal", "relation": "hasPart", "to": "child_goal"},
         {"from": "child_goal", "relation": "measuredBy", "to": "indicator"},
+        {"from": "indicator", "relation": "hasTarget", "to": "target"},
         {"from": "strategy", "relation": "addresses", "to": "child_goal"},
         {"from": "rule", "relation": "addresses", "to": "child_goal"},
         {"from": "standard", "relation": "addresses", "to": "child_goal"},
         {"from": "priority", "relation": "addresses", "to": "child_goal"},
         {"from": "requirement", "relation": "supports", "to": "child_goal"}
       ]
+    },
+    "overlapping_goals": {
+      "entities": [
+        {"key": "parent", "kind": "core:goal", "name": "Margins"},
+        {"key": "other", "kind": "core:goal", "name": "Expansion"},
+        {"key": "child", "kind": "core:goal", "name": "Warehouse throughput"},
+        {"key": "aligned", "kind": "core:goal", "name": "Faster dispatch"},
+        {"key": "peer", "kind": "core:goal", "name": "Warehouse safety"}
+      ],
+      "links": [
+        {"from": "parent", "relation": "hasPart", "to": "child"},
+        {"from": "other", "relation": "hasPart", "to": "child"},
+        {"from": "parent", "relation": "hasPart", "to": "peer"},
+        {"from": "other", "relation": "hasPart", "to": "peer"}
+      ],
+      "operators": [
+        {"from": "child", "relation": "IMPL", "to": "aligned"},
+        {"from": "child", "relation": "NAND", "to": "peer"}
+      ]
+    },
+    "standalone": {
+      "entities": [{"key": "rule", "kind": "core:rule", "name": "Encrypt payroll exports"}],
+      "links": []
     },
     "unrelated_org": {
       "entities": [
@@ -35,7 +60,7 @@
   },
   "cases": [
     {
-      "id": "goal_cascade_surface_and_wire",
+      "id": "goal_cascade_grounded_scoring",
       "seed": "seeded_org",
       "decision": {
         "title": "Choose rollout strategy for zero-downtime releases",
@@ -47,8 +72,40 @@
         "opted_out": false,
         "must_include_goals": ["parent_goal", "child_goal"],
         "must_exclude_goals": ["unrelated_goal"],
+        "judgments": {"child_goal": "IMPL", "parent_goal": "NAND"},
         "require_ancestry_for": ["child_goal"],
         "require_linked_buckets": ["indicators", "rules", "standards", "strategies", "priorities", "requirements"]
+      }
+    },
+    {
+      "id": "shared_evidence_and_trade_off",
+      "seed": "overlapping_goals",
+      "decision": {"title": "Warehouse"},
+      "expect": {
+        "abstained": false, "opted_out": false,
+        "must_include_goals": ["child", "peer"], "must_exclude_goals": ["parent", "other"],
+        "common_ancestors": ["parent", "other"], "trade_off": ["child", "peer"]
+      }
+    },
+    {
+      "id": "standalone_rule",
+      "seed": "standalone",
+      "decision": {"title": "Encrypt payroll exports"},
+      "expect": {
+        "abstained": false, "opted_out": false,
+        "must_include_goals": [], "must_exclude_goals": [],
+        "path": ["rule"]
+      }
+    },
+    {
+      "id": "indicator_target_only",
+      "seed": "seeded_org",
+      "decision": {"title": "Recovery latency"},
+      "expect": {
+        "abstained": false, "opted_out": false,
+        "must_include_goals": ["child_goal"], "must_exclude_goals": ["parent_goal"],
+        "path": ["child_goal", "indicator", "target"],
+        "require_linked_buckets": ["targets"]
       }
     },
     {

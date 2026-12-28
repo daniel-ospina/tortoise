@@ -3,7 +3,7 @@
 Deterministic behavioral coverage over a real embedded FalkorDB fixture:
 
 1. seeded active Goal Cascades + indicators + rules/standards/strategies/priorities
-   are discovered for a matching decision and wired as entity criteria;
+   are discovered with provenance, independently of signed option judgments;
 2. an unrelated decision abstains cleanly (zero irrelevant goals attached);
 3. the soft opt-out (`include_org_criteria=False`) bypasses org criteria with
    explicit disclosure;
@@ -54,6 +54,10 @@ def _seed_graph(sdk, seed: dict) -> dict[str, str]:
         sdk.link_entities(
             link["relation"], ids[link["from"]], ids[link["to"]]
         )
+    for op in seed.get("operators", []):
+        ids[op["relation"]] = sdk._create_operator(
+            op["relation"], ids[op["from"]], [ids[op["to"]]], direction="->",
+        )["id"]
     return ids
 
 
@@ -66,17 +70,17 @@ def _goal_key_by_id(fixture: dict, seed_name: str, ids: dict[str, str]) -> dict[
 
 def _operators_from(sdk, source_ids: set[str], target_ids: set[str] | None = None) -> list[dict]:
     query = (
-        "MATCH (s)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[:IMPL]->(t) "
-        "WHERE op.op_type = 'IMPL' AND op.label IS NULL AND s.id IN $ids "
+        "MATCH (s)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[:IMPL|NAND]->(t) "
+        "WHERE s.id IN $ids "
     )
     params = {"ids": sorted(source_ids)}
     if target_ids is not None:
         query += "AND t.id IN $tids "
         params["tids"] = sorted(target_ids)
-    query += "RETURN op.id, op.direction, s.id, t.id"
+    query += "RETURN op.id, op.direction, s.id, t.id, op.op_type"
     rows = sdk._get_proj().g.ro_query(query, params=params).result_set
     return [
-        {"id": r[0], "direction": r[1], "source": r[2], "target": r[3]}
+        {"id": r[0], "direction": r[1], "source": r[2], "target": r[3], "op_type": r[4]}
         for r in (rows or ())
     ]
 
@@ -129,6 +133,20 @@ def test_goal_criteria_eval_cases(case, sdk_factory):
             assert by_key[key]["cascade_ancestry"], (
                 f"{key} missing cascade ancestry: {by_key[key]}"
             )
+        if "trade_off" in expect:
+            child, peer = (ids[k] for k in expect["trade_off"])
+            parents = {ids[k] for k in expect["common_ancestors"]}
+            links = by_key[expect["trade_off"][0]]["linked"]["goals"]
+            assert {(n["operator_id"], n["negative"]) for n in links if n["operator_id"]} == {
+                (ids["IMPL"], False), (ids["NAND"], True),
+            }
+            conflict, = result["trade_offs"]
+            assert (conflict["from_id"], conflict["to_id"], conflict["operator_id"],
+                    conflict["status"]) == (child, peer, ids["NAND"], "unresolved")
+            assert {o["source"] for o in result["overlaps"]
+                    if o["basis"] == "ancestor" and set(o["criteria"]) == {child, peer}} == parents
+            assert any(o["basis"] == "evidence" and parents | {child} <= set(o["criteria"])
+                       for o in result["overlaps"])
         union_linked = set()
         for cand in result["candidates"]:
             for bucket, items in (cand.get("linked") or {}).items():
@@ -141,31 +159,32 @@ def test_goal_criteria_eval_cases(case, sdk_factory):
             "object", "Canary rollout", objectKind="WorkItem", status="live"
         )["node"]["id"]
         goal_ids = [c["id"] for c in result["candidates"]]
-        first = wire_goal_criteria(sdk, sdk._get_proj(), goal_ids, [option])
-        assert first["created"] == len(goal_ids)
-        assert first["reused"] == 0
-        wired = _operators_from(sdk, set(goal_ids), {option})
-        assert len(wired) == len(goal_ids)
-        assert all(row["direction"] == "->" for row in wired)
-        assert all(row["target"] == option for row in wired)
-
-        # Re-running discovery + wiring is idempotent: same operator ids, no twins.
-        again = discover_goal_criteria(
-            sdk, decision["title"],
-            context=decision.get("context", ""),
-            include_org_criteria=include,
-        )
+        assert all(c["status"] == "unresolved" and c["match_evidence"]
+                   for c in result["candidates"])
+        if "path" in expect:
+            path = [ids[k] for k in expect["path"]]
+            assert [c["id"] for c in result["candidates"]] == [path[0]]
+            assert [e["path"] for e in result["candidates"][0]["match_evidence"]] == [path]
+        assert not wire_goal_criteria(sdk, sdk._get_proj(), goal_ids, [option])["wired"]
+        assert not _operators_from(sdk, set(goal_ids), {option})
+        scores = {(ids[k], option): sign for k, sign in expect.get("judgments", {}).items()}
+        first = wire_goal_criteria(sdk, sdk._get_proj(), goal_ids, [option], scores=scores)
+        assert first["created"] == len(scores)
+        again = discover_goal_criteria(sdk, decision["title"], context=decision.get("context", ""))
         assert [c["id"] for c in again["candidates"]] == goal_ids
-        second = wire_goal_criteria(sdk, sdk._get_proj(), goal_ids, [option])
+        second = wire_goal_criteria(sdk, sdk._get_proj(), goal_ids, [option], scores=scores)
         assert second["created"] == 0
-        assert second["reused"] == len(goal_ids)
+        assert second["reused"] == len(scores)
         assert second["operator_ids"] == first["operator_ids"]
-        assert len(_operators_from(sdk, set(goal_ids), {option})) == len(goal_ids)
+        wired = _operators_from(sdk, set(goal_ids), {option})
+        assert len(wired) == len(scores)
+        assert {(r["source"], r["target"]): r["op_type"] for r in wired} == scores
+        assert all(row["direction"] == "->" for row in wired)
     finally:
         sdk.close()
 
 
-def test_file_decision_auto_discovers_wires_and_is_idempotent(sdk_factory):
+def test_file_decision_discovers_without_asserting_fit_and_is_idempotent(sdk_factory):
     fixture = _load_fixture()
     sdk = sdk_factory()
     try:
@@ -200,11 +219,8 @@ def test_file_decision_auto_discovers_wires_and_is_idempotent(sdk_factory):
                 "['Canary rollout', 'Big-bang rollout'] RETURN o.id"
             ).result_set
         }
-        wired = _operators_from(sdk, goal_ids, option_ids)
-        assert {row["source"] for row in wired} == goal_ids
-        assert {row["target"] for row in wired} == option_ids
-        assert len(wired) == len(goal_ids) * len(option_ids)
-        assert all(row["direction"] == "->" for row in wired)
+        assert len(option_ids) == 2
+        assert _operators_from(sdk, discovered, option_ids) == []
         # Existing Goal entities were used as criteria: no shadow statement Points.
         after_points = sdk._get_proj().g.ro_query(
             "MATCH (p:Point) WHERE coalesce(p.is_operator, false) = false "
@@ -221,7 +237,7 @@ def test_file_decision_auto_discovers_wires_and_is_idempotent(sdk_factory):
             "MATCH (op:Point {is_operator:true}) RETURN count(op)"
         ).result_set[0][0]
         assert op_count2 == op_count, "re-running file_decision duplicated operators"
-        assert len(_operators_from(sdk, goal_ids, option_ids)) == len(wired)
+        assert _operators_from(sdk, discovered, option_ids) == []
     finally:
         sdk.close()
 
@@ -318,10 +334,10 @@ def test_cmd_decide_real_graph_discovers_and_opt_out(tmp_path, monkeypatch, caps
                 "['Canary rollout', 'Big-bang rollout'] RETURN o.id"
             ).result_set
         }
-        wired = _operators_from(sdk2, goal_ids, option_ids)
-        assert {row["source"] for row in wired} == goal_ids
-        assert {row["target"] for row in wired} == option_ids
-        assert all(row["direction"] == "->" for row in wired)
+        assert len(option_ids) == 2
+        assert _operators_from(sdk2, goal_ids, option_ids) == []
+        out = capsys.readouterr().out
+        assert "unresolved org criterion" in out and ids["child_goal"] in out
     finally:
         sdk2.close()
 
@@ -341,89 +357,54 @@ def test_cmd_decide_real_graph_discovers_and_opt_out(tmp_path, monkeypatch, caps
         sdk3.close()
 
 
-def test_explicit_caller_edge_is_not_overridden_by_auto_wiring(sdk_factory):
-    fixture = _load_fixture()
+def test_weak_match_cannot_block_later_explicit_nand(sdk_factory):
     sdk = sdk_factory()
     try:
-        ids = _seed_graph(sdk, fixture["seeds"]["seeded_org"])
         decide = _load_decide_script()
-        child = ids["child_goal"]
-        parent = ids["parent_goal"]
-        data = {
-            "context": "release reliability rollout strategy",
-            "title": "Choose rollout strategy for zero-downtime releases",
-            "options": {
-                "opt:a": {"text": "Canary rollout", "status": "live"},
-                "opt:b": {"text": "Big-bang rollout", "status": "live"},
-            },
-            "criteria": {},
-            "findings": {},
-            "edges": [[child, "NAND", "opt:b"]],
-        }
+        goal = sdk.create_entity("object", "Office plant watering roster", objectKind="core:goal")["node"]["id"]
+        option = sdk.create_entity("object", "Choose vegetarian lunches", objectKind="WorkItem")["node"]["id"]
+        data = {"context": "Office lunches", "options": {"a": {"id": option}}}
+        result = decide.file_decision(sdk, data)
+        candidate, = result["criteria_discovery"]["candidates"]
+        assert candidate["matched_terms"] == ["office"]
+        assert candidate["status"] == "unresolved"
+        assert not _operators_from(sdk, {goal}, {option})
+        data.update(criteria={"g": {"id": goal}}, edges=[["g", "NAND", "a"]])
         decide.file_decision(sdk, data)
-        option_ids = {
-            row[0] for row in sdk._get_proj().g.ro_query(
-                "MATCH (o:Object) WHERE o.name IN "
-                "['Canary rollout', 'Big-bang rollout'] RETURN o.id"
-            ).result_set
-        }
-        opt_a = next(oid for oid in option_ids if sdk._get_entity(oid)["name"] == "Canary rollout")
-        opt_b = next(oid for oid in option_ids if sdk._get_entity(oid)["name"] == "Big-bang rollout")
-        rows = sdk._get_proj().g.ro_query(
-            "MATCH (s)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-            "WHERE s.id IN $goals AND t.id IN $opts "
-            "RETURN op.op_type, s.id, t.id",
-            params={"goals": [child, parent], "opts": [opt_a, opt_b]},
-        ).result_set
-        pairs = {(row[0], row[1], row[2]) for row in rows or ()}
-        assert ("NAND", child, opt_b) in pairs
-        assert ("IMPL", child, opt_b) not in pairs, "auto-wiring overrode caller NAND edge"
-        assert ("IMPL", child, opt_a) in pairs
-        assert ("IMPL", parent, opt_a) in pairs
-        assert ("IMPL", parent, opt_b) in pairs
+        assert [r["op_type"] for r in _operators_from(sdk, {goal}, {option})] == ["NAND"]
     finally:
         sdk.close()
 
 
-def test_predeclared_goal_criterion_still_auto_wires_remaining_pairs(sdk_factory):
-    fixture = _load_fixture()
+def test_explicit_caller_edge_is_not_overridden_by_auto_wiring(sdk_factory, monkeypatch):
+    import tortoise.decide_wiring as dw
+
     sdk = sdk_factory()
     try:
-        ids = _seed_graph(sdk, fixture["seeds"]["seeded_org"])
-        decide = _load_decide_script()
-        child = ids["child_goal"]
-        parent = ids["parent_goal"]
-        data = {
-            "context": "release reliability rollout strategy",
-            "title": "Choose rollout strategy for zero-downtime releases",
-            "options": {
-                "opt:a": {"text": "Canary rollout", "status": "live"},
-                "opt:b": {"text": "Big-bang rollout", "status": "live"},
-            },
-            "criteria": {"g": {"id": child}},
-            "findings": {},
-            "edges": [[child, "NAND", "opt:b"]],
+        ids = _seed_graph(sdk, _load_fixture()["seeds"]["seeded_org"])
+        goal = ids["child_goal"]
+        a, b = [sdk.create_entity("object", name, objectKind="WorkItem")["node"]["id"]
+                for name in ("Canary rollout", "Big-bang rollout")]
+        _load_decide_script().file_decision(sdk, {
+            "context": "Enterprise reliability", "options": {"a": {"id": a}, "b": {"id": b}},
+            "edges": [[goal, "NAND", "b"]],
+        })
+        calls = []
+        writer = dw.resolve_or_create_operator
+
+        def recording_writer(sdk, proj, op_type, source, target, *args, **kwargs):
+            calls.append((op_type, source, target))
+            return writer(sdk, proj, op_type, source, target, *args, **kwargs)
+
+        monkeypatch.setattr(dw, "resolve_or_create_operator", recording_writer)
+        dw.wire_goal_criteria(
+            sdk, sdk._get_proj(), [goal], [a, b],
+            scores={(goal, a): "IMPL", (goal, b): "IMPL"}, skip_pairs={(goal, b)},
+        )
+        assert calls == [("IMPL", goal, a)]
+        assert {(r["op_type"], r["target"]) for r in _operators_from(sdk, {goal}, {a, b})} == {
+            ("IMPL", a), ("NAND", b),
         }
-        decide.file_decision(sdk, data)
-        option_ids = {
-            row[0] for row in sdk._get_proj().g.ro_query(
-                "MATCH (o:Object) WHERE o.name IN "
-                "['Canary rollout', 'Big-bang rollout'] RETURN o.id"
-            ).result_set
-        }
-        opt_a = next(oid for oid in option_ids if sdk._get_entity(oid)["name"] == "Canary rollout")
-        opt_b = next(oid for oid in option_ids if sdk._get_entity(oid)["name"] == "Big-bang rollout")
-        rows = sdk._get_proj().g.ro_query(
-            "MATCH (s)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-            "WHERE s.id IN $goals AND t.id IN $opts "
-            "RETURN op.op_type, s.id, t.id",
-            params={"goals": [child, parent], "opts": [opt_a, opt_b]},
-        ).result_set
-        pairs = {(row[0], row[1], row[2]) for row in rows or ()}
-        assert ("IMPL", child, opt_a) in pairs, "predeclared goal criterion was not auto-wired"
-        assert ("NAND", child, opt_b) in pairs
-        assert ("IMPL", child, opt_b) not in pairs
-        assert ("IMPL", parent, opt_a) in pairs and ("IMPL", parent, opt_b) in pairs
     finally:
         sdk.close()
 
@@ -489,7 +470,7 @@ def test_discovery_read_failure_is_not_reported_as_abstention(
         _seed_graph(sdk, fixture["seeds"]["seeded_org"])
         decide = _load_decide_script()
         monkeypatch.setattr(
-            dw, "_list_active_goals",
+            dw, "_list_active_governance",
             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("graph read failed")),
         )
         data = {
@@ -507,7 +488,7 @@ def test_discovery_read_failure_is_not_reported_as_abstention(
         assert "graph read failed" in disc["reason"]
         out = capsys.readouterr().out
         assert "org criteria discovery failed" in out
-        assert "no active Goal Cascade matched (abstained)" not in out
+        assert "no active organizational criterion matched (abstained)" not in out
     finally:
         sdk.close()
 
@@ -524,8 +505,7 @@ def test_neighbor_read_failure_is_a_failed_discovery_not_abstention(
         decide = _load_decide_script()
         monkeypatch.setattr(
             dw, "_goal_neighbor_context",
-            lambda g, ids, **kw: ({gid: {} for gid in ids},
-                                  ["neighbor query failed: boom"]),
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("neighbor query failed: boom")),
         )
         data = {
             "context": "release reliability rollout strategy",
@@ -542,6 +522,181 @@ def test_neighbor_read_failure_is_a_failed_discovery_not_abstention(
         assert "neighbor query failed" in disc["reason"]
         out = capsys.readouterr().out
         assert "org criteria discovery failed" in out
-        assert "no active Goal Cascade matched (abstained)" not in out
+        assert "no active organizational criterion matched (abstained)" not in out
+    finally:
+        sdk.close()
+
+
+@pytest.mark.anyio
+async def test_hosted_discovery_model_visible_responses(sdk_factory, monkeypatch):
+    from tortoise import mcp_server as server
+
+    sdk = sdk_factory()
+    token = server._transport_mode.set("stdio")
+    monkeypatch.setattr(server, "sdk", sdk)
+    monkeypatch.setattr(server, "_sdk", sdk)
+    try:
+        ids = _seed_graph(sdk, _load_fixture()["seeds"]["seeded_org"])
+        async def dispatch(name, **args):
+            res = await server._wrapped_call_tool("tortoise_" + name, args)
+            assert not res.is_error and "error" not in res.structured_content
+            return res.structured_content
+
+        goals = await dispatch("search_knowledge", entity_type="object", kind="core:goal")
+        assert {r["id"] for r in goals["result"]} == {
+            ids["parent_goal"], ids["child_goal"], ids["unrelated_goal"],
+        }
+        hits = await dispatch("search_knowledge", entity_type="object", query="reliability")
+        goal = next(r for r in hits["result"] if r["point_kind"] == "core:goal")
+        assert goal["id"] == ids["child_goal"] and goal["status"] == "live"
+        entity = await dispatch("get_entity", id=goal["id"])
+        assert entity["name"] == goal["content"]
+        assert {"parent_contexts", "indicators", "nodes"}.isdisjoint(entity)
+        links = await dispatch("explore_connections", node_id=goal["id"], hops=1, include_content=True)
+        indicator = next(r for r in links["result"] if r["predicate"] == "measuredBy")
+        assert indicator["related_id"] == ids["indicator"] and indicator["direction"] == "outgoing"
+        targets = await dispatch("explore_connections", node_id=indicator["related_id"],
+                                 hops=1, include_content=True)
+        assert any(r["predicate"] == "hasTarget" and r["related_id"] == ids["target"]
+                   for r in targets["result"])
+        structure = await dispatch("graph_overview", section="structure")
+        assert "total" in structure and "result" not in structure
+    finally:
+        sdk.close()
+        server._transport_mode.reset(token)
+
+
+def test_canonical_fanout_and_hidden_operator(sdk_factory):
+    from tortoise.decide_wiring import discover_goal_criteria
+
+    sdk = sdk_factory()
+    try:
+        goal, sibling, source = [
+            sdk.create_entity("object", title, objectKind=kind)["node"]["id"] for title, kind in (
+                ("Distribution", "core:goal"), ("Treasury", "core:indicator"),
+                ("Postage", "core:indicator"),
+            )
+        ]
+        op = sdk._create_operator("IMPL", source, [goal, sibling], direction="->")["id"]
+        visible = discover_goal_criteria(sdk, "Postage")
+        candidate, = visible["candidates"]
+        hit, = candidate["match_evidence"]
+        assert (candidate["id"], hit["operator_id"], hit["from_id"], hit["to_id"]) == (
+            goal, op, source, goal,
+        )
+        assert sibling not in {n["id"] for n in candidate["linked"]["indicators"]}
+        assert discover_goal_criteria(sdk, "Treasury")["abstained"]
+
+        class HideOperator:
+            def allows_node(self, entity_id):
+                return entity_id != op
+
+        hidden = discover_goal_criteria(sdk, "Postage", visibility=HideOperator())
+        assert hidden["abstained"] and hidden["candidates"] == []
+        assert op not in json.dumps(hidden)
+    finally:
+        sdk.close()
+
+
+def test_missing_operator_id_cannot_reenter_via_projected_measurements(sdk_factory, monkeypatch):
+    from tortoise.decide_wiring import discover_goal_criteria
+
+    class Visible:
+        def allows_node(self, entity_id):
+            return True
+
+    sdk = sdk_factory()
+    try:
+        goal, indicator, target = [
+            sdk.create_entity("object", title, objectKind=kind)["node"]["id"] for title, kind in (
+                ("Fulfillment", "core:goal"), ("Throughput", "core:indicator"),
+                ("Dispatch benchmark", "core:target"),
+            )
+        ]
+        first = sdk._create_operator("IMPL", goal, [indicator], label="measuredBy", direction="->")["id"]
+        second = sdk._create_operator("IMPL", indicator, [target], label="hasTarget", direction="->")["id"]
+        graph = sdk._get_proj().g
+        read = type(graph).ro_query
+        missing: set[str] = set()
+
+        def read_with_missing_ids(*args, **kwargs):
+            # Simulate legacy mediated rows without an id in BOTH projections.
+            result = read(*args, **kwargs)
+            for row in result.result_set:
+                for i, value in enumerate(row):
+                    if isinstance(value, str) and value in missing:
+                        row[i] = None
+            return result
+
+        monkeypatch.setattr(type(graph), "ro_query", read_with_missing_ids)
+
+        def discover():
+            result = discover_goal_criteria(sdk, "Fulfillment dispatch", visibility=Visible())
+            candidate, = result["candidates"]
+            return candidate
+
+        assert discover()["linked"]["targets"][0]["operator_ids"] == [first, second]
+        for op in (second, first):
+            missing.clear()
+            missing.add(op)
+            candidate = discover()
+            assert not candidate["linked"]["targets"]
+            assert candidate["matched_terms"] == ["fulfillment"]
+            if op == first:
+                assert not candidate["linked"]["indicators"]
+    finally:
+        sdk.close()
+
+
+def test_same_title_primary_criteria_retain_distinct_obligations(sdk_factory, monkeypatch):
+    import tortoise.decide_wiring as dw
+
+    sdk = sdk_factory()
+    try:
+        obligations = {
+            sdk.create_entity("object", description, objectKind=kind,
+                              description=description)["node"]["id"]: description
+            for kind, description in (("core:rule", "Encrypt exports"), ("core:standard", "Audit changes"))
+        }
+        assert len(obligations) == 2
+        # The SDK deduplicates new objects by name. Simulate two imported
+        # records with the same display title at the projection boundary.
+        listing = dw._list_active_governance
+
+        def same_titles(*args, **kwargs):
+            return [dict(n, title="Payroll controls") for n in listing(*args, **kwargs)]
+
+        monkeypatch.setattr(dw, "_list_active_governance", same_titles)
+        result = dw.discover_goal_criteria(sdk, "Payroll controls")
+        assert {c["id"]: c["description"] for c in result["candidates"]} == obligations
+        assert any(set(o["criteria"]) == set(obligations) for o in result["overlaps"])
+    finally:
+        sdk.close()
+
+
+def test_equal_indicator_titles_report_overlap_without_merging_sources(sdk_factory, monkeypatch):
+    import tortoise.decide_wiring as dw
+
+    sdk = sdk_factory()
+    try:
+        sources = {}
+        for name, description in (("Acquisition", "Monthly signups"), ("Retention", "Active accounts")):
+            goal = sdk.create_entity("object", name, objectKind="core:goal")["node"]["id"]
+            indicator = sdk.create_entity("object", description, objectKind="core:indicator",
+                                          description=description)["node"]["id"]
+            sdk.link_entities("measuredBy", goal, indicator)
+            sources[goal] = indicator
+
+        listing = dw._list_active_governance
+
+        def same_titles(*args, **kwargs):
+            return [dict(n, title="Growth rate") if n["id"] in sources.values() else n
+                    for n in listing(*args, **kwargs)]
+
+        monkeypatch.setattr(dw, "_list_active_governance", same_titles)
+        result = dw.discover_goal_criteria(sdk, "Growth rate")
+        assert {c["id"]: c["match_evidence"][0]["id"] for c in result["candidates"]} == sources
+        assert any(o["source"] == "growth rate" and set(o["criteria"]) == set(sources)
+                   for o in result["overlaps"])
     finally:
         sdk.close()

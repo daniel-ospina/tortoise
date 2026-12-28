@@ -20995,18 +20995,14 @@ def _cmd_decide(args) -> int:
         # explicit soft opt-out for hypothetical scenarios).
         from tortoise.decide_wiring import (
             prepare_goal_criteria_discovery,
-            wire_goal_criteria,
         )
-        criteria, _discovery, discovered_goal_ids = prepare_goal_criteria_discovery(
+        criteria, _discovery = prepare_goal_criteria_discovery(
             sdk, data, criteria, report=print,
         )
 
         from tortoise.decide_wiring import create_decision_nodes
         all_points, option_ids, _option_status = create_decision_nodes(
             sdk, options, criteria, findings, report=print)
-        _option_id_set = set(option_ids.values())
-        discovered_goal_ids = [g for g in discovered_goal_ids
-                               if g not in _option_id_set]
 
         # ── Resolve helper: name → point_id ──
         def _resolve(name: str) -> str:
@@ -21074,7 +21070,6 @@ def _cmd_decide(args) -> int:
             return f" (reused {op_id})" if reused else ""
 
         # ── Create regular edges (IMPL/NAND) ──
-        explicit_pairs: set[tuple[str, str]] = set()
         for edge in edges:
             if isinstance(edge, list):
                 # Tuple format: [source, op_type, target]
@@ -21089,7 +21084,6 @@ def _cmd_decide(args) -> int:
                 print(f"  ⚠ Unknown edge format: {edge}")
                 continue
 
-            explicit_pairs.add((_resolve(src), _resolve(tgt)))
             op_id, reused, note = _elect(src, op_type, tgt, label)
             if op_id is None:
                 print(f"  ⚠ {src} --{op_type}--> {tgt}: {note}")
@@ -21097,18 +21091,6 @@ def _cmd_decide(args) -> int:
             print(f"  ✓ {src} --{op_type}--> {tgt}{_suffix(op_id, reused)}")
             if note:
                 print(f"  ⚠ {src} --{op_type}--> {tgt}: {note}")
-
-        # ── Discovered Goal Cascades attach as criteria (idempotent, #6671) ──
-        if discovered_goal_ids and option_ids:
-            def _record_goal_op(row: dict) -> None:
-                op_id = row.get("operator_id")
-                if op_id and op_id not in all_operator_ids:
-                    all_operator_ids.append(op_id)
-            wire_goal_criteria(
-                sdk, proj, discovered_goal_ids, list(option_ids.values()),
-                direction="->", cache=created_ops, skip_pairs=explicit_pairs,
-                report=print, on_operator=_record_goal_op,
-            )
 
         # ── Truth edges: NAND the target finding point (it's FALSE) ──
         for te in truth_edges:
