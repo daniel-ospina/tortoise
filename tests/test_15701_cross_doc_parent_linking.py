@@ -298,23 +298,33 @@ class TestCrossDocumentParentLinking:
 
     def test_a_sentence_after_a_protected_abbreviation_is_not_a_mention(self) -> None:
         """`Acme, Inc. Platform teams …` opens a NEW sentence after the abbreviation."""
-        batch = {
-            "entities": [{"name": "hot-region compaction",
-                          "kind": "product-strategy:feature"}],
-            "points": [{"content": "We benchmarked Acme, Inc. Platform teams "
-                                   "shipped hot-region compaction.",
-                        "about_entities": ["hot-region compaction"]}],
-            "events": [], "operators": [], "relations": [],
-        }
-        out = dispatch_connections(
-            batch,
-            declared={"supports": [("product-strategy:product",
-                                    "product-strategy:feature")]},
-            escalate=_Escalate("supports"),
-            store_entities=[{"id": "obj-p", "name": "Platform",
-                             "kind": "product-strategy:product", "summary": ""}])
-        assert out["relations"] == []
-        assert out["stats"]["store_partners_used"] == []
+        for content in (
+            "We benchmarked Acme, Inc. Platform teams shipped "
+            "hot-region compaction.",
+            "We benchmarked Acme, Inc., Platform teams shipped "
+            "hot-region compaction.",
+            "We benchmarked Acme, Inc.\u00a0Platform teams shipped "
+            "hot-region compaction.",
+            "We benchmarked Acme, Inc. \u201cPlatform teams shipped "
+            "hot-region compaction.\u201d",
+        ):
+            batch = {
+                "entities": [{"name": "hot-region compaction",
+                              "kind": "product-strategy:feature"}],
+                "points": [{"content": content,
+                            "about_entities": ["hot-region compaction"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            out = dispatch_connections(
+                batch,
+                declared={"supports": [("product-strategy:product",
+                                        "product-strategy:feature")]},
+                escalate=_Escalate("supports"),
+                store_entities=[{"id": "obj-p", "name": "Platform",
+                                 "kind": "product-strategy:product",
+                                 "summary": ""}])
+            assert out["relations"] == []
+            assert out["stats"]["store_partners_used"] == []
 
     def test_a_word_across_a_full_stop_never_forms_a_name(self) -> None:
         """`We benchmarked Acme. Corp shipped …` is not a mention of `Acme Corp`."""

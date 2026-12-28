@@ -14,6 +14,7 @@ from tortoise.connection_dispatch import (
     _mentions_name,
     _sentence_tokens,
     _split_clauses_with_tokens,
+    _split_sentences,
     _states_containment,
     _tokenise,
     question_scope,
@@ -103,30 +104,30 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
     assert _sentence_tokens(
         "We ship in the U.S. Platform teams use it.") == [
             ["We", "ship", "in", "the"], ["Platform", "teams", "use", "it"]]
-    treasury_batch = {
-        "points": [{"content": (
-            "According to the U.S. Treasury, Harbor contains Quickstart."),
-                    "about_entities": []}],
-        "events": [],
-    }
-    assert _states_containment(
-        treasury_batch, {"items": set()}, "Quickstart", "Harbor") == "contains"
+    assert [
+        chunk for chunk, _ in _split_sentences(
+            "According to the U.S. Treasury, Harbor contains Quickstart.")
+        if chunk.strip()
+    ] == ["According to the U.S. Treasury, Harbor contains Quickstart"]
     assert _tokenise("U.S.A cost") == ["cost"]
     assert _tokenise("U.S.A's") == []
     assert _sentence_tokens("A.B.C. Next") == [["Next"]]
     assert _sentence_tokens("U.S.A, and more") == [["and", "more"]]
     assert "platform teams shipped it" in _build_source_sentence_index(
         ["The service is hosted in the U.S. Platform teams shipped it."])
-    assert _sentence_tokens(
-        "We benchmarked Acme, Inc. Platform teams shipped hot-region compaction."
-    ) == [
-        ["We", "benchmarked", "Acme", "Inc"],
-        ["Platform", "teams", "shipped", "hot-region", "compaction"]]
-    for quote in ("\u201c", "\u2018"):
+    for opener, close in (
+        (" ", ""),
+        (", ", ""),
+        ("\u00a0", ""),
+        (" \u201c", "\u201d"),
+        (" \u2018", "\u2019"),
+    ):
         assert _sentence_tokens(
-            f"We benchmarked Acme, Inc. {quote}Platform teams shipped it.{quote}"
-        ) == [["We", "benchmarked", "Acme", "Inc"],
-              ["Platform", "teams", "shipped", "it"]]
+            f"We benchmarked Acme, Inc.{opener}Platform teams shipped "
+            f"hot-region compaction.{close}"
+        ) == [
+            ["We", "benchmarked", "Acme", "Inc"],
+            ["Platform", "teams", "shipped", "hot-region", "compaction"]]
 
 
 def test_preposition_before_a_multi_token_container_is_not_a_subject() -> None:

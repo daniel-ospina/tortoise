@@ -2838,9 +2838,12 @@ _SENT_PROTECT_RE = re.compile(
     re.IGNORECASE,
 )
 _SENT_SPLIT_RE = re.compile(r"([.!?;]+|\n+)")
-#: An uppercase sentence opener after an initialism's trailing period.
+#: An uppercase sentence opener after an initialism/abbreviation's trailing
+#: period: closing quotes/brackets, an optional comma/dash separator, then an
+#: opening quote/bracket and a capital. NBSP counts as whitespace.
 _INITIALISM_OPENER_RE = re.compile(
-    r"[ \t]*[\"'\u201c\u201d\u2018\u2019)\]]*[ \t]*[\(\[]?[A-Z]")
+    r"[ \t\u00a0,]*[\"'\u201c\u201d\u2018\u2019)\]]*[ \t\u00a0,\u2014\u2013]*"
+    r"[\"'\u201c\u2018\(\[]?[A-Z]")
 
 
 def _replace_protected_dot(match: re.Match[str]) -> str:
