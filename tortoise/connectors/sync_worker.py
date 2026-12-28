@@ -873,9 +873,14 @@ class ConnectorSyncWorker:
             event_mode = callable(getattr(adapter, "poll_events", None))
             try:
                 if event_mode:
+                    poll_cursor = (
+                        dict(cursor) if cursor is not None else None)
+                    if job.trigger == "webhook":
+                        poll_cursor = dict(poll_cursor or {})
+                        poll_cursor["__trigger"] = "webhook"
                     event_batch = adapter.poll_events(
                         connector=connector,
-                        cursor=dict(cursor) if cursor is not None else None,
+                        cursor=poll_cursor,
                         credential=credential,
                     )
                     batch = None

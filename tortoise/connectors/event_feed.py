@@ -638,7 +638,7 @@ def admit_connector_events(
                 records_deduped += 1
             else:
                 records_created += 1
-                if identity:
+                if identity and label != "Subject":
                     created_ids.append(identity)
                     event_created_ids.append(identity)
         for url in pre_source_urls:
@@ -786,35 +786,39 @@ class EventFeedIngress:
             # Per-connector webhook secret lives in the encrypted credential
             # (never the public config column). Decrypt it when the caller did
             # not supply an explicit secret (even when connector was passed).
-            try:
-                from tortoise import supabase_control as sc
-                row = sc.connector_by_id_with_secret(
-                    cp, org_id, connector_id) or connector
-                enc = row.get("credential_enc")
-                if enc:
+            from tortoise import supabase_control as sc
+            row = sc.connector_by_id_with_secret(
+                cp, org_id, connector_id) or connector
+            enc = row.get("credential_enc")
+            if enc:
+                try:
                     from tortoise.crypto import decrypt_token_for
                     decrypted = decrypt_token_for(
                         str(enc), org_id=org_id,
                         table="connectors", column="credential_enc",
                     )
+                except Exception as exc:
+                    _logger.warning(
+                        "connector webhook secret decrypt failed type=%s",
+                        type(exc).__name__)
+                    return {
+                        "status_code": 503,
+                        "accepted": False,
+                        "enqueued": False,
+                        "duplicate": False,
+                        "reason": "connector_secret_decrypt_failed",
+                    }
+                parsed_cred = None
+                try:
                     parsed_cred = json.loads(decrypted)
-                    if isinstance(parsed_cred, Mapping):
-                        for ck in ("webhook_secret", "webhookSecret"):
-                            cv = parsed_cred.get(ck)
-                            if isinstance(cv, str) and cv:
-                                secret = cv
-                                break
-            except Exception as exc:
-                _logger.warning(
-                    "connector webhook secret decrypt failed type=%s",
-                    type(exc).__name__)
-                return {
-                    "status_code": 503,
-                    "accepted": False,
-                    "enqueued": False,
-                    "duplicate": False,
-                    "reason": "connector_secret_decrypt_failed",
-                }
+                except (ValueError, TypeError):
+                    parsed_cred = None
+                if isinstance(parsed_cred, Mapping):
+                    for ck in ("webhook_secret", "webhookSecret"):
+                        cv = parsed_cred.get(ck)
+                        if isinstance(cv, str) and cv:
+                            secret = cv
+                            break
         effective_source_type = (
             str(connector.get("source_type") or "")
             if isinstance(connector, Mapping) else ""

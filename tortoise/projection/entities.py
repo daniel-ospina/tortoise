@@ -9600,8 +9600,36 @@ class _EntityHandlers:
             k: inner.get(k) for k in _scope_keys
             if inner.get(k) is not None
         }
-        _scope_clause = "SET s += $scope " if _scope_extra else ""
-        _scope_params = {"scope": _scope_extra} if _scope_extra else {}
+        _scope_clause = ""
+        _scope_params: dict = {}
+        if _scope_extra:
+            params: dict = {}
+            conds: list[str] = []
+            if "externalCoordinate" in _scope_extra:
+                conds.append(
+                    "(s.externalCoordinate IS NULL "
+                    "OR s.externalCoordinate = '' "
+                    "OR s.externalCoordinate = $scope_ext)")
+                params["scope_ext"] = _scope_extra["externalCoordinate"]
+            if "connectorId" in _scope_extra:
+                conds.append(
+                    "(s.connectorId IS NULL "
+                    "OR s.connectorId = $scope_conn)")
+                params["scope_conn"] = _scope_extra["connectorId"]
+            if "logicalSourceKey" in _scope_extra:
+                conds.append(
+                    "(s.logicalSourceKey IS NULL "
+                    "OR s.logicalSourceKey = $scope_lsk)")
+                params["scope_lsk"] = _scope_extra["logicalSourceKey"]
+            guard = " AND ".join(conds) or "true"
+            assignments: list[str] = []
+            for idx, (k, v) in enumerate(_scope_extra.items()):
+                pname = f"scope_p{idx}"
+                params[pname] = v
+                assignments.append(
+                    f"s.{k} = CASE WHEN {guard} THEN ${pname} ELSE s.{k} END")
+            _scope_clause = "SET " + ", ".join(assignments) + " "
+            _scope_params = params
         _conn_res = self.g.query(
             "MERGE (s:Source {id: $id}) "
             "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, "

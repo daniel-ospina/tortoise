@@ -1733,3 +1733,116 @@ def test_webhook_secret_decrypt_failure_fails_closed(sdk, monkeypatch) -> None:
     assert result["reason"] == "connector_secret_decrypt_failed"
     assert result["accepted"] is False and result["enqueued"] is False
     assert cp.tables["connector_sync_jobs"] == []
+
+
+def test_blocked_single_event_preserves_shared_subject(sdk, monkeypatch) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    orig = sdk._apply_and_journal
+    injected = {"done": False}
+
+    def _late(proj, event, *, journal=True):
+        result = orig(proj, event, journal=journal)
+        if not injected["done"]:
+            injected["done"] = True
+            cp.tables.setdefault("connector_erasure_tombstones", []).append({
+                "id": "tomb-late", "org_id": ORG, "connector_id": CONN,
+                "logical_source_key": f"github:{CONN}",
+                "external_coordinate": "issue:acme/repo1#1",
+                "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+            })
+        return result
+
+    monkeypatch.setattr(sdk, "_apply_and_journal", _late)
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_withheld == 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN count(o)").result_set[0][0] == 0
+    # The shared actor Subject survives erasure of one coordinate.
+    assert proj.g.query(
+        "MATCH (s:Subject {id:'github-user:alice'}) "
+        "RETURN count(s)").result_set[0][0] == 1
+
+
+def test_check_run_webhook_scans_watched_set_for_rotated_sha(sdk) -> None:
+    cp = _cp()
+    head_shas = {7: "sha0", **{100 + i: f"rsha{i + 1}" for i in range(11)}}
+    target_sha = "rsha11"
+    adapter = _FakeGitHub(
+        issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
+        head_shas=head_shas,
+        check_runs={target_sha: []},
+    )
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.check_runs[target_sha] = [{
+        "id": 9500, "name": "late-job", "status": "completed",
+        "conclusion": "failure", "completed_at": "2026-07-20T09:00:00Z",
+        "html_url": "https://github.com/acme/repo1/runs/9500",
+    }]
+    payload = {
+        "action": "completed",
+        "repository": {"full_name": REPO},
+        "check_run": {"id": 9500, "conclusion": "failure"},
+    }
+    assert _deliver_webhook(
+        worker, event_type="check_run", payload=payload,
+        delivery="delivery-rotated")["enqueued"] is True
+    healed = worker.run_one(T0)
+    assert healed is not None and healed.status == "done"
+    assert healed.events_created == 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9500-failure'}) "
+        "RETURN count(e)").result_set[0][0] == 1
+
+
+def test_non_json_credential_falls_through_to_env_secret(
+    sdk, monkeypatch,
+) -> None:
+    from tortoise.crypto import encrypt_token
+
+    cp = _cp()
+    _connector_row(cp)["credential_enc"] = encrypt_token("opaque-token")
+    worker = _worker(cp, sdk, _FakeGitHub(issues=[]))
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "global-secret")
+    payload = {"action": "closed", "repository": {"full_name": REPO},
+               "issue": {"number": 1}}
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    headers = {
+        "X-GitHub-Event": "issues",
+        "X-GitHub-Delivery": "non-json-cred",
+        "X-Hub-Signature-256": _sign("global-secret", body),
+    }
+    result = EventFeedIngress(worker).handle_webhook(
+        org_id=ORG, connector_id=CONN, source_type="github",
+        event_type="issues", payload=payload, headers=headers, body=body,
+    )
+    assert result["status_code"] in (200, 202)
+    assert result["enqueued"] is True
+
+
+def test_fallback_delivery_key_varies_across_transitions() -> None:
+    gh = _FakeGitHub()
+    base = {
+        "action": "closed", "repository": {"full_name": REPO},
+        "issue": {"number": 1, "updated_at": "2026-07-20T08:00:00Z",
+                  "closed_at": "2026-07-20T08:00:00Z"},
+    }
+    later = {
+        "action": "closed", "repository": {"full_name": REPO},
+        "issue": {"number": 1, "updated_at": "2026-07-22T08:00:00Z",
+                  "closed_at": "2026-07-22T08:00:00Z"},
+    }
+    n1 = gh.parse_webhook(event_type="issues", payload=base, headers={})
+    n2 = gh.parse_webhook(event_type="issues", payload=later, headers={})
+    assert n1 is not None and n2 is not None
+    assert n1.delivery_key != n2.delivery_key

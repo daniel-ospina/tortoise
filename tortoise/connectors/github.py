@@ -704,9 +704,11 @@ class GitHubConnector:
         action = str((payload or {}).get("action") or "")
         ident: object = ""
         if event_type == "issues":
-            ident = ((payload or {}).get("issue") or {}).get("number", "")
+            issue = (payload or {}).get("issue") or {}
+            ident = f"{issue.get('number', '')}:{issue.get('updated_at', '')}:{issue.get('closed_at', '')}"
         elif event_type == "pull_request":
-            ident = ((payload or {}).get("pull_request") or {}).get("number", "")
+            pr = (payload or {}).get("pull_request") or {}
+            ident = f"{pr.get('number', '')}:{pr.get('updated_at', '')}:{pr.get('merged_at', '')}"
         elif event_type == "check_run":
             cr = (payload or {}).get("check_run") or {}
             ident = f"{cr.get('id', '')}:{cr.get('conclusion', '')}"
@@ -890,6 +892,7 @@ class GitHubConnector:
         pending_baseline = list(cur.get("check_run_pending_baseline_shas") or [])
         baseline_at = str(cur.get("check_run_baseline_at") or "")
         scan_offset = int(cur.get("check_run_scan_offset") or 0)
+        webhook_nudge = cur.get("__trigger") == "webhook"
 
         def _touch(mapping: dict, key: str, value) -> None:
             mapping.pop(key, None)
@@ -996,21 +999,26 @@ class GitHubConnector:
                 pending_set = set(watched_shas)
                 baseline_at = self._event_clock().isoformat()
                 baseline_initialized = True
-            # Bound sequential gh api calls: always scan the 5 most recent
-            # heads plus a rotating 5 from the rest.
-            n = len(watched_shas)
-            primary = watched_shas[:min(5, n)]
-            rest = watched_shas[5:]
-            scan_shas = list(primary)
-            if rest:
-                start = scan_offset % len(rest)
-                take = min(
-                    _MAX_CHECK_RUN_SCANS_PER_POLL - len(primary), len(rest))
-                scan_shas.extend(
-                    rest[(start + i) % len(rest)] for i in range(take))
-                scan_offset = (start + take) % len(rest)
+            # A webhook nudge scans the whole (<=100) watched set so the
+            # delivered check-run completion is recovered on the next poll; a
+            # scheduled poll bounds its gh api calls to primary 5 + rotating 5.
+            if webhook_nudge:
+                scan_shas = list(watched_shas)
             else:
-                scan_offset = 0
+                n = len(watched_shas)
+                primary = watched_shas[:min(5, n)]
+                rest = watched_shas[5:]
+                scan_shas = list(primary)
+                if rest:
+                    start = scan_offset % len(rest)
+                    take = min(
+                        _MAX_CHECK_RUN_SCANS_PER_POLL - len(primary),
+                        len(rest))
+                    scan_shas.extend(
+                        rest[(start + i) % len(rest)] for i in range(take))
+                    scan_offset = (start + take) % len(rest)
+                else:
+                    scan_offset = 0
             for sha in scan_shas:
                 try:
                     check_runs = self._fetch_check_runs(
@@ -1056,6 +1064,7 @@ class GitHubConnector:
             pending_baseline = list(pending_set)[:100]
         else:
             scan_offset = int(cur.get("check_run_scan_offset") or 0)
+        webhook_nudge = cur.get("__trigger") == "webhook"
 
         # Bound the maps as LRU (updating an existing key moves it to the end);
         # admission also repairs a missing state via the frozen creation event.
