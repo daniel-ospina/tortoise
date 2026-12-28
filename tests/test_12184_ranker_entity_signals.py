@@ -264,7 +264,10 @@ def test_entity_confidence_is_absent_when_no_claim_carries_a_belief(sdk):
     assert sig["has_prior"] is False
     # …and the boost keeps the structural weight rather than inventing belief.
     boost = GraphRanker(sdk._get_proj()).graph_boost({"id": oid}, sig)
-    assert boost == pytest.approx(0.5 * (1.0 - 1.0 / (1.0 + 2)), abs=1e-4)
+    # #16668 Wave 2B.1: with no provenance the entity's structural term is the
+    # capped bare fallback (0.01 · connectivity), not the full connectivity.
+    assert boost == pytest.approx(
+        0.5 * 0.01 * (1.0 - 1.0 / (1.0 + 2)), abs=1e-4)
 
 
 def test_a_subject_gets_the_same_entity_signal_set(sdk):

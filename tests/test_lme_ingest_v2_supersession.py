@@ -551,19 +551,15 @@ def test_ingest_events_dup_resume_self_heals_edges(sdk_factory,
     assert evs == 1, "re-ingest must not mint a duplicate Event"
 
 
-def test_ingest_retroactive_supersession_warns_and_skips(sdk_factory):
-    """#4021 / #5365 — a retroactive ``pt_`` supersession now FAILS OPEN here.
+def test_ingest_retroactive_supersession_inserts_historically(sdk_factory):
+    """#17493 — a retroactive (older) ``pt_`` supersession is inserted into its
+    historical interval instead of replacing today's live winner.
 
-    ``apply_supersessions`` wraps the point write in ``except Exception →
-    warn()``, so the new inverted-window refusal turns a record that
-    previously *succeeded* (while corrupting the predecessor's window into an
-    unresolvable one) into a warned skip: the old point stays live with no
-    CORRECTS edge.  That is a deliberate, disclosed posture change on an
-    input class the ingest path previously ACCEPTED (and corrupted), and it is
-    pinned here so it cannot change silently.
-
-    The alternative — propagating the refusal — would abort a whole commit for
-    one bad record; #5365 owns that decision, not this fix.
+    ``old_id`` is dated 2026-06-10 (the live/newer claim); the arriving
+    ``new_id`` is dated 2026-06-01 (an older backfill). The reconciler keeps
+    ``old_id`` live, terminalizes the older claim with ``validTo`` bounded by
+    ``old_id``'s start, and emits the chronological ``CORRECTS`` edge
+    ``old -> new`` — no inverted-window skip and no false live replacement.
     """
     sdk = sdk_factory()
     from tortoise.commit_ops import apply_supersessions
@@ -582,15 +578,19 @@ def test_ingest_retroactive_supersession_warns_and_skips(sdk_factory):
         [{"superseded": old_id, "supersedes_by": new_id}],
         session_id="lme:q1:s0", warn=warnings.append)
 
-    assert applied == 0, "a refused supersession must not count as applied"
-    assert any("inverted window" in w for w in warnings), warnings
-    # fail-open: the predecessor is still LIVE and no CORRECTS edge exists
-    status, outdated = proj.g.query(
+    assert applied == 1, warnings
+    assert not any("inverted window" in w for w in warnings), warnings
+    # the newer claim stays the live winner; the older one is historical
+    old_status, _old_outdated = proj.g.query(
         "MATCH (n:Point {id:$id}) RETURN n.status, coalesce(n.outdated,false)",
         params={"id": old_id}).result_set[0]
-    assert status != "superseded"
-    assert outdated is False
+    assert old_status == "live"
+    new_status, new_outdated, new_valid_to = proj.g.query(
+        "MATCH (n:Point {id:$id}) RETURN n.status, coalesce(n.outdated,false), n.validTo",
+        params={"id": new_id}).result_set[0]
+    assert new_status == "superseded" and new_outdated is True
+    assert new_valid_to == "2026-06-10"
     n_corrects = proj.g.query(
-        "MATCH (:Point {id:$n})-[:CORRECTS]->() RETURN count(*)",
-        params={"n": new_id}).result_set[0][0]
-    assert n_corrects == 0, "the refused supersession still wrote CORRECTS"
+        "MATCH (:Point {id:$n})-[:CORRECTS]->(:Point {id:$o}) RETURN count(*)",
+        params={"n": old_id, "o": new_id}).result_set[0][0]
+    assert n_corrects == 1, "the historical insert must emit the chronological CORRECTS edge"
