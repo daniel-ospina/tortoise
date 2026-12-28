@@ -24468,7 +24468,7 @@ class TortoiseSDK:
         if (type_ in _GRAPH_EVENT_TYPES or (
                 type_ == "PointRevised" and _change_feed_enabled())
                 ) and not _is_fold_record and not (
-                    type_ == "PointSuperseded" and _published_cache_fold_denial() is not None
+                    type_ == "PointSuperseded" and _has_pending_cache_fold_denial()
                 ):
             # #2600: copy FIRST — a caller-reused payload dict must never
             # gain an unexpected key from the actor merge below; then merge
@@ -38135,7 +38135,7 @@ class TortoiseSDK:
         # needs new_id + the bi-temporal stamps to re-stamp the superseded
         # point verbatim (#2423 indicator 1) — a JSONL wipe+rebuild of a
         # dict-style journal folds status-only (new_id missing) and warns.
-        _sup_denial = _published_cache_fold_denial()
+        _sup_denial = None
         if _reconciliation is not None:
             # The same lifecycle, operator and direct-edge preflight above
             # protects the chronological plan. Commit ALL hops before transfer.
@@ -38144,6 +38144,7 @@ class TortoiseSDK:
                 return {"cache_fold_skipped": True}
             _reconciliation.transfer_operators(proj)
         else:
+            _pending_denial = _has_pending_cache_fold_denial()
             _sup_committed = self._emit_event(
                 "PointSuperseded",
                 id=old_id, new_id=new_id,
@@ -38159,8 +38160,10 @@ class TortoiseSDK:
                 # rebuild parity"). `recorded_ts`, not `ts`: the latter would also
                 # add the key to the :GraphEvent payload (see `_emit_event`).
                 recorded_ts=now,
-                write_sink=(_sup_ws := []) if _sup_denial is not None else None,
+                write_sink=(_sup_ws := []) if _pending_denial else None,
             )
+            if _pending_denial:
+                _sup_denial = _published_cache_fold_denial()
         if _reconciliation is None and _sup_denial is not None:
             if _sup_committed is False:
                 from .live_write import raise_write_not_landed

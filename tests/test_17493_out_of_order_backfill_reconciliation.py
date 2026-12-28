@@ -793,6 +793,31 @@ def test_cache_denial_records_complete_history_without_cache_writes(journal):
     assert _props(sdk, ids["mar"])["status"] == "superseded"
 
 
+def test_unscoped_published_cache_denial_blocks_cache_fold(journal):
+    """An unscoped published denial must survive the canonical door's own
+    consume and still gate the temporal reconciliation commit."""
+    from tortoise import allowance_gate
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    sdk, directory = journal
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+    before = _replay_snapshot(sdk, ids)
+    denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
+    token = allowance_gate._CACHE_FOLD_DENIED.set(denial)
+    try:
+        _fold(sdk, (ids["jun"], ids["mar"]))
+        assert allowance_gate.cache_fold_skipped_denial() is denial
+    finally:
+        allowance_gate._CACHE_FOLD_DENIED.reset(token)
+        allowance_gate.clear_cache_fold_skipped()
+    assert _replay_snapshot(sdk, ids) == before
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    assert _corrects_edges(sdk, list(ids.values())) == {
+        (ids["jun"], ids["mar"]), (ids["mar"], ids["jan"]),
+    }
+
+
 @pytest.mark.parametrize("late", [False, True])
 def test_nand_and_input_follow_chronological_hops(journal, late):
     sdk, directory = journal
