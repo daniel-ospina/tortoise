@@ -368,7 +368,7 @@ MANIFEST_HEADER = (
     "# MCP; agents needing bulk delete/retract check the SDK docs). Declared SDK\n"
     "# surface grew 40 \u2192 42 (41 methods + row 1 `Tortoise(...)`), while MCP\n"
     "# tools stayed unchanged at 29. Recorded in `docs/product/beta-sdk-surface.md`\n"
-    "# rows 41-42.\n"
+    "# rows 36-37.\n"
     "#\n"
     "# RAISED 28 \u2192 29 (tools) on 2026-12-08 by #15147 S9, the batch that ADDED\n"
     "# `tortoise_rank_options` \u2014 the read-only, decision-scoped ranking. This is the SECOND\n"

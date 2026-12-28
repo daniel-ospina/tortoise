@@ -301,8 +301,6 @@ def mcp_target_count(beta: Path | None = None, canonical: Path | None = None) ->
     return found[0]
 
 
-
-
 #: MCP v2 clean-break amendment (#17543): the owner-approved target is the 8-tool
 #: core listed in this paragraph. Read the names from the paragraph itself so a
 #: doc-only edit still moves the reader (the same guard the pre-v2 twin table had).
@@ -319,7 +317,9 @@ def _v2_names_from_canonical(canonical: Path) -> tuple[str, ...]:
     end = text.find("Layer 2 toolset members", start)
     if end < 0:
         end = text.find("\n\n", start)
-    list_start = text.find("**MCP target count is 8**:", start, end)
+    list_start = re.search(r"\*\*MCP target count is \d+\*\*:", text[start:end])
+    if list_start is not None:
+        list_start = start + list_start.start()
     if list_start >= 0:
         start = list_start
     para = text[start:end]

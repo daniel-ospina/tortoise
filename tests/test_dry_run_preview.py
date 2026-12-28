@@ -1385,21 +1385,7 @@ class TestPreviewToolSetIsDeclared:
         assert "dry_run" in props
 
     def test_removed_preview_doors_are_not_in_the_set(self):
-        """`tools/call` on a retired name still runs the ORIGINAL handler.
-
-        ⛔ The `CONTAINER_OF` mapping above is right about ADVERTISING and wrong
-        about ANSWERING, and the difference is a false write-ack. A retired name
-        is absent from `tools/list`, but `_RetiredToolTransform` resolves it on
-        `get_tool` and `build_retired_tools` builds its shim from the ORIGINAL
-        module handler — so `dry_run=True` on the old door really does preview,
-        and a set derived from `TOOL_REGISTRY` alone called that preview
-        `committed: "unknown"` + "this call is NOT safe to repeat".
-
-        Measured at the #11609 Phase-2 head: all three mapped names above are
-        retired, still answering, still declare `dry_run`, and all three were
-        missing from the set — the CI red was
-        `test_wait_bound_write_ack.py::test_a_COERCED_true_is_a_preview_and_a_coerced_false_is_not`.
-        """
+        """Pre-v2 preview names were removed by the v2 clean break."""
         import tortoise.mcp_server as m
         names = m._dry_run_tool_names()
         assert not (set(self.CONTAINER_OF) & names)

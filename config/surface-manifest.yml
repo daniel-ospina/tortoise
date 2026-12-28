@@ -41,7 +41,7 @@
 # MCP; agents needing bulk delete/retract check the SDK docs). Declared SDK
 # surface grew 40 → 42 (41 methods + row 1 `Tortoise(...)`), while MCP
 # tools stayed unchanged at 29. Recorded in `docs/product/beta-sdk-surface.md`
-# rows 41-42.
+# rows 36-37.
 #
 # RAISED 28 → 29 (tools) on 2026-12-08 by #15147 S9, the batch that ADDED
 # `tortoise_rank_options` — the read-only, decision-scoped ranking. This is the SECOND

@@ -15,8 +15,8 @@ misdirected**, and each claim is wrong for a reason that is checkable:
     `tortoise/sdk.py` (343 `def` statements in the class body, 150 of them public). A
     module-level `__all__` physically cannot name them, so adding one would declare nothing
     about the surface that drifted.
-  * The surface consumed in production is the CLASS body: `tests/test_surface_resolution.py`
-    resolves `getattr(TortoiseSDK, entry.sdk_method)`.
+  * The surface consumed in production is the CLASS body: `tests/test_mcp_v2_surface.py::test_registry_and_live_surface_match_and_all_targets_resolve`
+    resolves the live registry and callable handlers.
 
 So the deliverable is not an `__all__`; it is **a declaration of the `TortoiseSDK` public
 method set, derived from the code, plus a check that it cannot drift in either direction.**
@@ -46,7 +46,7 @@ disagreement in either direction:
   1. **AST** — `_sdk_targets()`, a class-body walk of `tortoise/sdk.py`. Sees what is
      *defined* in the class.
   2. **REFLECTION** — `dir(TortoiseSDK)` + `callable`, the view the production surface is
-     consumed through (`test_surface_resolution.py`) and the one `tools/surface-guard.py` and
+     consumed through (`test_mcp_v2_surface.py::test_registry_and_live_surface_match_and_all_targets_resolve`) and the one `tools/surface-guard.py` and
      `config/surface-manifest.yml` were cut from. Sees what is *reachable* on the class,
      including anything attached outside the class body — `tortoise/sdk.py` already contains
      exactly that pattern (`TortoiseSDK._EVENT_PURGE_LAST = now`, line 2376).
@@ -180,7 +180,7 @@ def declared_from_ast() -> set[str]:
 def reflected_from_runtime() -> set[str]:
     """The REACHABLE public surface — what `getattr(TortoiseSDK, name)` can resolve.
 
-    This is the view `tests/test_surface_resolution.py` consumes and the view the frozen
+    This is the view `tests/test_mcp_v2_surface.py::test_registry_and_live_surface_match_and_all_targets_resolve` consumes and the view the frozen
     baseline was cut from. It sees attributes attached outside the class body; the AST walk
     does not.
 

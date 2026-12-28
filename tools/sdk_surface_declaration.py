@@ -89,7 +89,7 @@ BASELINE_DOC = ROOT / "docs" / "product" / "sdk-surface-baseline.md"
 #: from a declared name to the attribute that must exist.
 CONSTRUCTOR = "Tortoise"
 
-#: Exact row count in `docs/product/beta-sdk-surface.md` (40 from 2026-09-21 + rows 41-42 SDK-only bulk ops, 2026-12-22).
+#: Exact row count in `docs/product/beta-sdk-surface.md` (37 approved entries: 36 methods + entry point).
 APPROVED_ROW_COUNT = 37
 
 #: Rows 1-42 of the approved table: `| 3 | \`search_knowledge\` | ... |`. Scoped to the

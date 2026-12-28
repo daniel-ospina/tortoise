@@ -5368,8 +5368,8 @@ def test_the_render_reports_only_what_it_can_observe_when_no_row_is_measured(
         "customer. A row carrying no flag records neither. Mainstream clients cap the tools they will\n"
         "show — a\n"
         # ⛔ THE SMALL-SURFACE BRANCH, and the reason this pin had to be re-read rather than
-        # "corrected": at THIS head the advertised surface is exactly 40, the reported Cursor
-        # cap, so the render's `len(tools) > 40` guard takes the else arm — a cap the whole
+        # "corrected": at THIS head the advertised surface is 8, below the reported Cursor
+        # cap of 40, so the render's `len(tools) > 40` guard takes the else arm — a cap the whole
         # surface fits inside hides nothing, and the old sentence ("sees at most 40 of these
         # 40") would assert a hiding that cannot happen. The paragraph's contract is
         # unchanged: the observation, no cause, and no count beyond the surface's own size.
