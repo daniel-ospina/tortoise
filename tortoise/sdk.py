@@ -55756,10 +55756,6 @@ class TortoiseSDK:
                     normalize_source_url(ref) for ref in refs
                     if isinstance(ref, str) and ref.strip()
                 }
-                if (isinstance(accumulated, list)
-                        and all(isinstance(ref, str) and ref.strip()
-                                for ref in accumulated)):
-                    own_refs |= {normalize_source_url(ref) for ref in accumulated}
                 for src in links:
                     if (src["labels"] != ["Source"] or src["capture"]
                             or not isinstance(src["url"], str)

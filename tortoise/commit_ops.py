@@ -2029,7 +2029,7 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
     return True
 
 
-def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
+def _apply_supersessions_impl(proj, sdk, records, *, session_id, warn=None,
                         skipped=None):
     """Apply canonical supersession records — the ONE consumer-side
     discipline (producer side: extractor_v2._supersession_records).
@@ -3076,3 +3076,17 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
             f"fail-open gates."
         )
     return applied
+
+
+def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
+                        skipped=None):
+    """Apply supersession records under one door-wide cache-fold denial scope."""
+    from .allowance_gate import cache_fold_denial_scope
+
+    with cache_fold_denial_scope():
+        return _apply_supersessions_impl(
+            proj, sdk, records, session_id=session_id,
+            warn=warn, skipped=skipped)
+
+
+apply_supersessions.__doc__ = _apply_supersessions_impl.__doc__

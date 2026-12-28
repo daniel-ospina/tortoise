@@ -853,8 +853,8 @@ def test_unscoped_published_cache_denial_blocks_cache_fold(journal):
 
 
 def test_unscoped_denial_survives_an_aborted_reconciliation_record(journal, monkeypatch):
-    """An unscoped published denial consumed by a commit that aborts must be
-    restored for the next record in the same door, and disclosed."""
+    """An unscoped published denial must hold across an aborted record and the
+    next record in the same apply_supersessions batch, and be disclosed."""
     from tortoise import allowance_gate
     from tortoise.allowance_gate import CacheFoldDenial
 
@@ -866,20 +866,28 @@ def test_unscoped_denial_survives_an_aborted_reconciliation_record(journal, monk
     token = allowance_gate._CACHE_FOLD_DENIED.set(denial)
     try:
         emit = sdk._emit_event
+        calls = {"n": 0}
 
         def rejecting(kind, *args, **kwargs):
             if kind == "PointSuperseded":
-                return False
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return False
             return emit(kind, *args, **kwargs)
 
+        warnings: list[str] = []
+        skipped: list[dict] = []
+        record = {"superseded": ids["jun"], "supersedes_by": ids["mar"]}
         with monkeypatch.context() as scope:
             scope.setattr(sdk, "_emit_event", rejecting)
-            assert "journal rejected" in _fold(
-                sdk, (ids["jun"], ids["mar"]), refused=True)
-        assert allowance_gate.has_cache_fold_denial()
+            apply_supersessions(
+                sdk._get_proj(), sdk, [record, record],
+                session_id="session-abort-denial",
+                warn=warnings.append, skipped=skipped,
+            )
+        assert any("journal rejected" in item["reason"] for item in skipped)
         assert allowance_gate.cache_fold_skipped_denial() is denial
-        _fold(sdk, (ids["jun"], ids["mar"]))
-        assert allowance_gate.cache_fold_skipped_denial() is denial
+        assert not allowance_gate.has_cache_fold_denial()
     finally:
         allowance_gate._CACHE_FOLD_DENIED.reset(token)
         allowance_gate.clear_cache_fold_skipped()
@@ -1089,7 +1097,7 @@ def test_multi_record_batch_keeps_unscoped_denial_for_every_record(journal):
             sdk._get_proj(), sdk, [record, record],
             session_id="session-multi-denial",
         )
-        assert allowance_gate.has_cache_fold_denial()
+        assert not allowance_gate.has_cache_fold_denial()
     finally:
         allowance_gate._CACHE_FOLD_DENIED.reset(token)
         allowance_gate.clear_cache_fold_skipped()
@@ -1164,3 +1172,75 @@ def test_journalless_denial_refuses_with_quota_not_journal_error(sdk):
     reason = skipped[0]["reason"]
     assert "journal rejected" not in reason
     assert "test cap" in reason
+
+
+
+def test_legacy_fallback_ignores_predecessor_refs_in_accumulated(sdk):
+    """A historical point with no version carrier must resolve its own scalar
+    ref even when extractedFromAll carries a transferred predecessor's link."""
+    own = "https://z-own.example.test/doc"
+    predecessor = "https://a-pred.example.test/doc"
+    folded = "https://m-fold.example.test/doc"
+    for url in (own, predecessor, folded):
+        sdk.register_source(url, "document", tier="T4", sourceDate="2026-01-15")
+    old = sdk._create_point(
+        "statement", "Legacy mixed ref claim", id="pt_legacy_mixed",
+        extractedFrom=own, validFrom="2026-01-15", dedup=False,
+    )["id"]
+    replacement = sdk._create_point(
+        "statement", "Legacy mixed replacement", id="pt_legacy_mixed_repl",
+        validFrom="2026-03-15", dedup=False,
+    )["id"]
+    g = sdk._get_proj().g
+    for url in (predecessor, folded):
+        g.query(
+            "MATCH (p:Point {id:$p}), (s:Source {url:$u}) "
+            "MERGE (p)-[:extractedFrom]->(s)",
+            params={"p": old, "u": url},
+        )
+    g.query(
+        "MATCH (p:Point {id:$p}) SET p.extractedFromAll = $all",
+        params={"p": old, "all": [predecessor, own, folded]},
+    )
+    sdk._invalidate_point(old, replacement)
+    entry = sdk._raw_entry_for_point(old)
+    assert entry is not None
+    assert entry["source_id"] == own
+
+
+def test_unscoped_denial_holds_across_fallback_record_in_batch(sdk):
+    """A fallback (non-temporal) record must not consume the batch's denial
+    before a later temporal record in the same apply_supersessions call."""
+    from tortoise import allowance_gate
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    a = sdk._create_point(
+        "statement", "Fallback dated claim", id="pt_fallback_a",
+        validFrom="2026-01-15", dedup=False,
+    )["id"]
+    u = sdk._create_point(
+        "statement", "Fallback undated claim", id="pt_fallback_u",
+        dedup=False,
+    )["id"]
+    c = sdk._create_point(
+        "statement", "Fallback june claim", id="pt_fallback_c",
+        validFrom="2026-06-15", dedup=False,
+    )["id"]
+    denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
+    token = allowance_gate._CACHE_FOLD_DENIED.set(denial)
+    warnings: list[str] = []
+    skipped: list[dict] = []
+    try:
+        apply_supersessions(
+            sdk._get_proj(), sdk,
+            [{"superseded": a, "supersedes_by": u},
+             {"superseded": a, "supersedes_by": c}],
+            session_id="session-fallback-denial",
+            warn=warnings.append, skipped=skipped,
+        )
+        assert not allowance_gate.has_cache_fold_denial()
+    finally:
+        allowance_gate._CACHE_FOLD_DENIED.reset(token)
+        allowance_gate.clear_cache_fold_skipped()
+    assert _props(sdk, a)["status"] == "live"
+    assert not _corrects_edges(sdk, [a, c])
