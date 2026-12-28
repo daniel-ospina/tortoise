@@ -1,9 +1,15 @@
 """Regression coverage for record-only lexical search (#17654)."""
+from __future__ import annotations
+
 import concurrent.futures
+import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
+from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -74,10 +80,14 @@ def test_searcher_carries_visibility_through_both_nomination_streams(
     expected_scopes = 1 if entity == "object" else 2
     for sql, params in statements:
         assert "worker-graph" not in params
-        if spaces is not None:
+        if backend == "rpc":
+            expected = sorted(spaces) if spaces is not None else None
+            # Each RPC's Space argument immediately precedes its namespace,
+            # including both halves of the combined Source nomination.
+            assert [params[i - 1] for i, arg in enumerate(params)
+                    if arg == "request-graph"] == [expected] * expected_scopes
+        elif spaces is not None:
             assert params.count(sorted(spaces)) == expected_scopes
-            assert params.count("request-graph") == expected_scopes
-        elif backend == "rpc":
             assert params.count("request-graph") == expected_scopes
         else:
             assert "record_item_allowed_by_space" not in sql
@@ -186,7 +196,94 @@ def test_only_active_record_fts_extends_chain_deadline(
     base = elevated or 500
     assert budgets == {"vector": base, "structural": base,
                        **({"fts": expected} if expected is not None else {})}
-    assert deadlines == [max(base, expected or 0) / 1000]
+    assert deadlines == [base / 1000]
+
+
+@pytest.mark.parametrize("text_s,structural_s", [(0, 0.75), (0.65, 0.9)])
+def test_only_record_fts_can_outlive_the_graph_deadline(monkeypatch, text_s, structural_s):
+    monkeypatch.setenv(search_engine.RECORD_TEXT_LEG_BUDGET_ENV, "1500")
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: False)
+
+    def search(*args, **kwargs):
+        time.sleep(text_s)
+        return [("cold", 1.0)]
+
+    def structural(*args, **kwargs):
+        time.sleep(structural_s)
+        return [("late", 1.0)]
+
+    monkeypatch.setattr(search_engine, "run_structural_query", structural)
+    trace = []
+    start = time.monotonic()
+    hits = search_engine.degradation_chain(
+        object(), "harbor", None, None, {"fts": True, "structural": True},
+        pg_text=search, leg_trace=trace)
+    elapsed = time.monotonic() - start
+    assert hits == {"fts": [("cold", 1.0)]}
+    assert [(e["leg"], e["reason"]) for e in trace] == [
+        ("fts", "record_text"), ("fts", "ok"), ("structural", "timeout")]
+    assert max(0.48, text_s) <= elapsed < (0.83 if text_s else 0.70)
+
+
+def test_graph_only_operator_timeout_has_no_record_diagnostic(monkeypatch):
+    monkeypatch.setenv(search_engine.RECORD_TEXT_LEG_BUDGET_ENV, "1500")
+    monkeypatch.setattr(search_engine, "_breaker_allow", lambda _: True)
+    monkeypatch.setattr(search_engine, "_breaker_record", lambda *a: None)
+    release = Event()
+    budgets = []
+
+    def stalled_graph(cypher, *, timeout, **kwargs):
+        budgets.append(timeout)
+        release.wait(5)
+        return SimpleNamespace(result_set=[])
+
+    trace = []
+    reader = Mock()
+    try:
+        assert search_engine.degradation_chain(
+            SimpleNamespace(query=stalled_graph), "harbor", None, None, {"fts": True},
+            entity_type="operator", pg_text=reader, leg_trace=trace,
+        ) == {}
+    finally:
+        release.set()
+    reader.assert_not_called()
+    assert budgets == [500]
+    assert trace == [search_engine._trace_entry(
+        "fts", ran=True, degraded=True, reason="timeout", count=0)]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_stalled_record_without_graph_gets_collector_diagnostic(monkeypatch, caplog, mixed):
+    monkeypatch.setenv(search_engine.RECORD_TEXT_LEG_BUDGET_ENV, "600")
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: False)
+    monkeypatch.setattr(search_engine, "run_structural_query", lambda *a, **kw: [])
+    release = Event()
+
+    def search(*args, **kwargs):
+        release.wait(5)
+        return [("late", 1.0)]
+
+    search.residency_reason = "residency-miss"
+    search.residency_source = "meta:residency"
+    search.residency_declaration_read = "partial"
+    trace = []
+    started = time.monotonic()
+    try:
+        assert search_engine.degradation_chain(
+            object(), "harbor", None, None, {"fts": True, "structural": mixed},
+            pg_text=search, leg_trace=trace,
+        ) == {}
+    finally:
+        release.set()
+    assert 0.58 <= time.monotonic() - started < 0.90
+    assert [e["reason"] for e in trace] == ["record_text_declined", "timeout"]
+    assert trace[0] == search_engine._trace_entry(
+        "fts", ran=True, degraded=True, reason="record_text_declined", count=0,
+        declined=True, provenance="record_lexical", residency="residency-miss",
+        residency_source="meta:residency", residency_declaration_read="partial",
+        error_type="TimeoutError", detail="collector deadline after 600ms")
+    assert any(r.levelname == "WARNING" and "record lexical" in r.message
+               and "timeout_ms=600" in r.message for r in caplog.records)
 
 
 @pytest.mark.parametrize("budget,reserve,wait", [(1500, True, 1200), (600, True, 400),
@@ -236,17 +333,168 @@ def test_record_failure_warns_and_traces(monkeypatch, caplog, budget, reserve, w
     assert entry["detail"] == detail.format(wait=wait)
     assert any(
         r.levelname == "WARNING" and f"error_type={entry['error_type']}" in r.message
+        and "elapsed_ms=" in r.message
         and f"wait_ms={wait} timeout_ms={budget} detail={entry['detail']}" in r.message
         for r in caplog.records
     )
 
 
-@pytest.mark.parametrize("spaces", [None, frozenset({"space-a"})])
-def test_cold_point_returns_from_record_when_graph_fts_would_timeout(
-    monkeypatch, record, spaces, tmp_path,
-):
-    from tortoise.projection import _GuardedGraph
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_exact_hits_survive_cancelled_backfill(monkeypatch, record, caplog, rollback_fails):
+    from tortoise import record_writer
 
+    monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_TSVECTOR)
+    scope = SimpleNamespace(org_id="org", graph_id="graph")
+    conn = Mock()
+    cursor = conn.cursor.return_value
+    discard = Mock(wraps=record_writer.discard_connection)
+    monkeypatch.setattr(record_writer, "discard_connection", discard)
+    if rollback_fails:
+        conn.rollback.side_effect = OSError("connection lost")
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **kw: conn)
+    monkeypatch.setattr(record_projection, "scope_connection", lambda c, org: c.cursor())
+    terms_seen = []
+    cancelled = TimeoutError("private query")
+    cancelled.pgcode = "57014"
+
+    def execute(sql, params):
+        assert "public.record_lexical_search_point" in sql
+        terms_seen.append(params[2])
+        if params[2] and len(params[2]) > 1:
+            raise cancelled
+
+    cursor.execute.side_effect = execute
+    cursor.fetchall.return_value = [("exact", 0.8)]
+    assert record_lexical.text_search(scope, "point", "harbor charter", 5) == [("exact", 0.8)]
+    first, second = terms_seen
+    assert first is None and set(second) == {"harbor", "charter"}
+    conn.rollback.assert_called_once_with()
+    if rollback_fails:
+        discard.assert_called_once_with(conn)
+    else:
+        discard.assert_not_called()
+    assert any(r.levelname == "WARNING" and "TimeoutError" in r.message
+               and "sqlstate=57014" in r.message for r in caplog.records)
+    assert "private query" not in caplog.text
+
+    terms_seen.clear()
+    assert record_lexical.text_search(scope, "point", "harbor", 5) == [("exact", 0.8)]
+    assert terms_seen == [["harbor"]]
+
+    # No exact matches means a failed expansion is a failed search, never
+    # an empty answer. The SQLSTATE also reaches the FTS trace.
+    cursor.fetchall.return_value = []
+    trace = []
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: False)
+    monkeypatch.setattr(search_engine, "_breaker_allow", lambda _: False)
+    assert search_engine.run_fts_query(
+        object(), "harbor charter", pg_text=record_lexical.searcher(), leg_trace=trace,
+    ) == []
+    assert trace[0]["reason"] == "record_text_declined"
+    assert trace[0]["detail"].endswith("(TimeoutError sqlstate=57014)")
+
+
+@pytest.mark.parametrize("budget,detail", [
+    (1500, "expansion cancelled"), (100, "insufficient time for lexical backfill"),
+])
+def test_incomplete_backfill_with_only_terminal_exact_hits_declines(monkeypatch, record, budget, detail):
+    from tortoise import record_vector
+
+    clock = SimpleNamespace(monotonic=lambda: 0.0)
+    monkeypatch.setattr(record_lexical, "time", clock)
+    monkeypatch.setattr(record_vector, "time", clock)
+    monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_TSVECTOR)
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: False)
+    monkeypatch.setattr(search_engine, "_breaker_allow", lambda _: False)
+    monkeypatch.setattr(record_projection, "scope_connection", lambda *a: Mock())
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", lambda *a, **kw: {"dead"})
+
+    def search(cursor, sql, params):
+        if params[2] is None:
+            return [("dead", 0.9)]
+        raise record_lexical.RecordTextError("expansion cancelled")
+
+    monkeypatch.setattr(record_lexical, "_search_rows", search)
+    trace = []
+    assert search_engine.run_fts_query(
+        object(), "harbor charter", entity_type="object",
+        pg_text=record_lexical.searcher(timeout_ms=budget), leg_trace=trace,
+    ) == []
+    assert trace[0]["reason"] == "record_text_declined"
+    assert trace[0]["detail"] == detail
+
+
+@pytest.mark.parametrize("reserve,wait_ms", [(False, 600), (True, 400)])
+def test_delayed_backfill_cancels_before_collector(monkeypatch, record, reserve, wait_ms):
+    monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_TSVECTOR)
+    monkeypatch.setenv(search_engine.RECORD_TEXT_LEG_BUDGET_ENV, "600")
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: reserve)
+    monkeypatch.setattr(search_engine, "_breaker_allow", lambda _: False)
+    conn = Mock()
+    cursor = conn.cursor.return_value
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **kw: conn)
+    monkeypatch.setattr(record_projection, "scope_connection", lambda c, org: c.cursor())
+    bounds = []
+
+    def execute(sql, params):
+        if params[2] is None:
+            time.sleep(0.07)
+            return
+        bound = re.search(r"SET LOCAL statement_timeout = (\d+)", sql)
+        bounds.append(int(bound[1]) if bound else 600)
+        time.sleep(bounds[0] / 1000)
+        cancelled = TimeoutError()
+        cancelled.pgcode = "57014"
+        raise cancelled
+
+    cursor.execute.side_effect = execute
+    cursor.fetchall.return_value = [("exact", 0.8)]
+    trace = []
+    hits = search_engine.degradation_chain(
+        object(), "harbor charter", None, None, {"fts": True},
+        pg_text=record_lexical.searcher(timeout_ms=600), leg_trace=trace)
+    assert hits == {"fts": [("exact", 0.8)]}, trace
+    assert len(bounds) == 1 and 0 < bounds[0] <= wait_ms - 70 - 100
+    conn.rollback.assert_called_once_with()
+    assert [e["reason"] for e in trace] == ["record_text", "ok"]
+
+
+@pytest.mark.parametrize("exact,limit,budget,expected", [
+    (["exact"], 3, None, ["exact", "a", "b"]),
+    ([], 4, 1500, ["a", "b"]),
+    (["exact"], 1, 1500, ["exact"]),
+    (["exact"], 3, 50, ["exact"]),
+])
+def test_exact_first_page_and_backfill_budget(monkeypatch, record, exact, limit, budget, expected):
+    monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_TSVECTOR)
+    scope = SimpleNamespace(org_id="org", graph_id="graph")
+    expanded = []
+
+    def rows(cursor, sql, params):
+        expanded.append(params[2] is not None)
+        backfill = ["a", "exact", "a", "b"] if exact else ["a", "b"]
+        ids = backfill if expanded[-1] else exact
+        return [(pid, 0.7) for pid in ids]
+
+    monkeypatch.setattr(record_lexical, "_search_rows", rows)
+    hits = record_lexical.text_search(scope, "point", "harbor charter", limit, timeout_ms=budget)
+    assert [pid for pid, _ in hits] == expected
+    assert expanded == ([False] if expected == exact else [False, True])
+
+
+def test_record_searcher_init_failure_warns(monkeypatch, record, caplog):
+    monkeypatch.setattr(record_lexical, "searcher", Mock(side_effect=OSError("unavailable")))
+    assert sdk._record_lexical_searcher() is None
+    assert any(r.levelname == "WARNING" and "record lexical searcher unavailable (OSError)"
+               in r.message and r.exc_info for r in caplog.records)
+
+
+@pytest.fixture
+def cold_sdk(monkeypatch, record, tmp_path):
+    from tortoise.embeddings import EmbeddingModel
+
+    monkeypatch.setattr(EmbeddingModel, "get", staticmethod(lambda *a, **kw: None))
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
     monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     monkeypatch.delenv("TORTOISE_POOL_FLOOR", raising=False)
     monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "cold-search.db"))
@@ -258,17 +506,35 @@ def test_cold_point_returns_from_record_when_graph_fts_would_timeout(
     monkeypatch.setattr(search_engine, "_breaker_allow", lambda _: True)
     monkeypatch.setattr(search_engine, "_breaker_record", lambda *a: None)
 
+    instance = sdk.TortoiseSDK(_skip_embed_warmup=True)
+    instance._bind_record_tenant("org", instance._cache_graph_name())
+    try:
+        yield instance
+    finally:
+        instance.close()
+
+
+def point_row(pid, content):
+    props = {"content": content, "pointKind": "statement", "status": "active"}
+    return (pid, 0.75, *(props.get(key) for key in record_lexical._POINT_FIELDS))
+
+
+@pytest.mark.parametrize("spaces", [None, frozenset({"space-a"})])
+def test_cold_point_returns_from_record_when_graph_fts_would_timeout(
+    monkeypatch, record, spaces, cold_sdk,
+):
+    from tortoise.projection import _GuardedGraph
+
     expected_spaces = sorted(spaces) if spaces is not None else None
     cold_point = "cold-point"
     content = "Harbor charter"
-    point_props = {"content": content, "pointKind": "statement", "status": "active"}
     record_calls = []
 
     def record_rows(cursor, sql, params):
         assert "public.record_lexical_search_point" in sql
         assert params[9:11] == (expected_spaces, "request-graph")
         record_calls.append(sql)
-        return [(cold_point, 0.75, *(point_props.get(key) for key in record_lexical._POINT_FIELDS))]
+        return [point_row(cold_point, content)]
 
     graph_calls = []
     real_query = _GuardedGraph.query
@@ -281,25 +547,161 @@ def test_cold_point_returns_from_record_when_graph_fts_would_timeout(
 
     monkeypatch.setattr(_GuardedGraph, "query", graph_query)
     monkeypatch.setattr(record_lexical, "_search_rows", record_rows)
-    instance = sdk.TortoiseSDK()
-    try:
-        instance._bind_record_tenant("org", instance._cache_graph_name())
-        graph = instance._get_proj().g
-        with sdk._graph_metadata_write_scope("test-complete"):
-            residency.declare_residency(
-                graph, residency.ResidencyDeclaration(coverage=residency.COVERAGE_COMPLETE))
-        bind_visibility(monkeypatch, spaces, "request-graph")
-        assert instance._tortoise_fts_query("harbor charter", limit=5) == []
-        assert graph_calls and not record_calls
-        graph_calls.clear()
+    graph = cold_sdk._get_proj().g
+    with sdk._graph_metadata_write_scope("test-complete"):
+        residency.declare_residency(
+            graph, residency.ResidencyDeclaration(coverage=residency.COVERAGE_COMPLETE))
+    bind_visibility(monkeypatch, spaces, "request-graph")
+    assert cold_sdk._tortoise_fts_query("harbor charter", limit=5) == []
+    assert graph_calls and not record_calls
+    graph_calls.clear()
 
-        instance._mark_cache_skipped_write()
-        trace = []
-        hits = instance._tortoise_fts_query("harbor charter", limit=5, leg_trace=trace)
-        assert [(hit["id"], hit["content"]) for hit in hits] == [(cold_point, content)], (trace, record_calls)
-        assert record_calls and not graph_calls
-        assert any(call.get("statement_timeout_ms") == 1500 for call in record)
-        assert any(entry["reason"] == "record_text" and entry.get("residency") == "residency-miss"
-                   for entry in trace)
+    cold_sdk._mark_cache_skipped_write()
+    trace = []
+    hits = cold_sdk._tortoise_fts_query("harbor charter", limit=5, leg_trace=trace)
+    assert [(hit["id"], hit["content"]) for hit in hits] == [(cold_point, content)], (trace, record_calls)
+    assert record_calls and not graph_calls
+    assert any(call.get("statement_timeout_ms") == 1500 for call in record)
+    assert any(entry["reason"] == "record_text" and entry.get("residency") == "residency-miss"
+               for entry in trace)
+
+
+def test_record_decline_survives_stalled_graph_fallback(monkeypatch, cold_sdk):
+    from tortoise.projection import _GuardedGraph
+
+    # With public residency off, only a required record failure applies this marker.
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "0")
+    apply = Mock(wraps=residency.apply_residency)
+    monkeypatch.setattr(residency, "apply_residency", apply)
+    release = Event()
+    fallback = Event()
+    real_query = _GuardedGraph.query
+
+    def stalled_record(*args, **kwargs):
+        release.wait(5)
+        return []
+
+    def stalled_graph(self, cypher, *args, **kwargs):
+        if "db.idx.fulltext.queryNodes" in cypher:
+            fallback.set()
+            release.wait(5)
+            return SimpleNamespace(result_set=[])
+        return real_query(self, cypher, *args, **kwargs)
+
+    monkeypatch.setattr(record_lexical, "text_search", stalled_record)
+    monkeypatch.setattr(_GuardedGraph, "query", stalled_graph)
+    trace, status, trunc = [], {}, {}
+    try:
+        hits = cold_sdk._tortoise_fts_query(
+            "harbor", leg_trace=trace, read_status_out=status, _truncation_out=trunc)
     finally:
-        instance.close()
+        release.set()
+    assert fallback.is_set() and not hits
+    fts = [e for e in trace if e["leg"] == "fts"]
+    assert [e["reason"] for e in fts] == ["record_text_declined", "timeout"]
+    assert fts[0]["provenance"] == "record_lexical"
+    assert fts[0]["error_type"] == "TimeoutError"
+    assert fts[0]["detail"].startswith("timed out after ")
+    assert status["status"] == "degraded" and trunc["truncated"]
+    assert apply.call_args.args[1] == residency.RESIDENCY_NOT_HOT
+
+
+@pytest.mark.parametrize("failure", [None, "labels", "operators", "legacy_graph"])
+def test_cold_point_eligibility_and_hydration_budget(monkeypatch, cold_sdk, failure):
+    from tortoise.projection import _GuardedGraph
+
+    monkeypatch.setattr(record_lexical, "_search_rows",
+                        lambda *a: [point_row("cold", "Harbor charter")])
+    real_query, real_read = _GuardedGraph.query, _GuardedGraph.ro_query
+    budgets, operator_budgets, label_lookups = [], [], []
+
+    def query(self, cypher, *args, **kwargs):
+        if "OPTIONAL MATCH (sess:Session)" in cypher:
+            budgets.append(kwargs.get("timeout"))
+            if failure == "legacy_graph" and "timeout" in kwargs:
+                raise TypeError("unexpected keyword argument 'timeout'")
+        return real_query(self, cypher, *args, **kwargs)
+
+    def read(self, cypher, *args, **kwargs):
+        if "RETURN n.id, labels(n)" in cypher:
+            label_lookups.append(kwargs["params"]["ids"])
+            if failure == "labels":
+                raise TimeoutError("cannot grade labels")
+        if "n.is_operator = true OR n.op_type IS NOT NULL" in cypher:
+            operator_budgets.append(kwargs.get("timeout"))
+            if failure == "operators":
+                raise TimeoutError("cannot grade operators")
+        return real_read(self, cypher, *args, **kwargs)
+
+    monkeypatch.setattr(_GuardedGraph, "query", query)
+    monkeypatch.setattr(_GuardedGraph, "ro_query", read)
+    trace, trunc = [], {}
+    with ep_visibility.ep_visibility_scope({"cold"}):
+        hits = cold_sdk._tortoise_fts_query("harbor", leg_trace=trace, _truncation_out=trunc)
+    assert operator_budgets == [500]
+    if failure in (None, "legacy_graph"):
+        assert [h["id"] for h in hits] == ["cold"], trace
+        assert budgets == ([500, None] if failure == "legacy_graph" else [500])
+        assert label_lookups == [["cold"]]
+    else:
+        assert hits == [] and trunc["truncated"] and not trunc["_exact"]
+        assert {"leg": "point_eligibility", "ran": False, "degraded": True,
+                "reason": "query_failed", "count": 0} in trace
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("door", ["hosted", "mcp"])
+async def test_cold_point_visibility_and_relevance_at_search_doors(monkeypatch, cold_sdk, door):
+    from tortoise import hosted_api, mcp_server, s2_decision_seam
+
+    monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "1")
+    cold_sdk._get_proj()
+    cold_sdk._mark_cache_skipped_write()
+    frame = ep_visibility.VisibilityFrame(
+        visible_ids=frozenset({"allowed", "wrong-space"}),
+        allowed_space_ids=frozenset({"space-a"}), all_spaces=False)
+    points = [
+        ("wrong-space", "space-b", "Harbor charter secret"),
+        ("hidden-id", "space-a", "Harbor charter private"),
+        ("allowed", "space-a", "Harbor charter public"),
+    ]
+    scopes, scored = [], []
+
+    def rows(cursor, sql, params):
+        if "public.record_lexical_search_point" not in sql:
+            return []
+        spaces, graph = params[9:11]
+        scopes.append((spaces, graph))
+        return [point_row(pid, text) for pid, space, text in points
+                if spaces is None or space in spaces]
+
+    def score(query, docs, **kwargs):
+        scored.extend(docs)
+        return [2.5] * len(docs), {}
+
+    async def open_sdk(org, *, attach_projection):
+        return cold_sdk
+
+    monkeypatch.setattr(record_lexical, "_search_rows", rows)
+    monkeypatch.setattr(s2_decision_seam, "score_relevance", score)
+    monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", open_sdk)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: cold_sdk)
+    with ep_visibility.bind_request_ep_visibility(
+        {"surface": door, "graph_namespace": "request-graph"}, pre_resolved=frame,
+    ):
+        if door == "hosted":
+            reply = await hosted_api.search("harbor charter", limit=5, org={"org_id": "org"})
+            hits = reply["results"]
+        else:
+            token = mcp_server._transport_mode.set("http")
+            try:
+                reply = mcp_server.tortoise_search_knowledge("harbor charter", limit=5)
+            finally:
+                mcp_server._transport_mode.reset(token)
+            assert not isinstance(reply, mcp_server._SafeError), reply
+            hits = reply.structured_content["result"]
+    assert scopes and all(pair == (["space-a"], "request-graph") for pair in scopes)
+    assert scored == ["Harbor charter public"]
+    assert [(h["id"], h["content"]) for h in hits] == [("allowed", "Harbor charter public")]
+    for forbidden in ("wrong-space", "hidden-id", "secret", "private"):
+        assert forbidden not in repr(reply)

@@ -1539,7 +1539,7 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
     sink POPULATED by the route's own provenance and NO ``declined_reason`` — that
     is ``record_lexical.searcher``'s tenant arm, the ``#11642`` round-2 shape, and
     it stays unnamed in ``leg_trace`` rather than borrowing a reason. A swallowed
-    exception leaves the sink as far as it got, and the debug log is the only
+    exception leaves the sink as far as it got, and the warning log is the only
     channel that names it. Inventing a reason for any of them is the conflation
     this leg exists to end.
     """
@@ -1610,9 +1610,9 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
             reader.residency_source = declared_by
             reader.residency_declaration_read = provenance.get("declaration_read")
         return reader
-    except Exception:  # noqa: BLE001, RUF100 — never let the accelerator break a read
-        _logger.debug("record lexical searcher unavailable — using the graph",
-                      exc_info=True)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never let the accelerator break a read
+        _logger.warning("record lexical searcher unavailable (%s) — using the graph",
+                        type(exc).__name__, exc_info=True)
         return None
 
 
@@ -69685,6 +69685,22 @@ class TortoiseSDK:
             raise
         graph = proj.g
 
+        def _point_eligibility_failed() -> None:
+            _trunc["incomplete"] = True
+            if status_trace is not None:
+                status_trace.append(_trace_entry(
+                    "point_eligibility", ran=False, degraded=True, reason="query_failed", count=0))
+
+        def _point_query_rows(query_fn, statement, params, *, bounded):
+            if bounded:
+                try:
+                    return query_fn(statement, params=params, timeout=_leg_budget_ms).result_set
+                except TypeError as exc:
+                    # Some test graphs implement only the two-argument query.
+                    if "timeout" not in str(exc):
+                        raise
+            return query_fn(statement, params=params).result_set
+
         def _non_publishable_point_ids(ids) -> tuple[set[str], bool]:
             """Resident ``:Point`` ids whose label set is not publishable.
 
@@ -69702,21 +69718,11 @@ class TortoiseSDK:
                 return set(), False
             try:
                 from .concept_cache import _ro_query as _ro_q
-                qf = _ro_q(graph)
-                try:
-                    rows = qf(
-                        "MATCH (n:Point) WHERE n.id IN $ids "
-                        "RETURN n.id, labels(n)",
-                        params={"ids": clean}, timeout=_leg_budget_ms,
-                    ).result_set
-                except TypeError as _te:
-                    if "timeout" not in str(_te):
-                        raise
-                    rows = qf(
-                        "MATCH (n:Point) WHERE n.id IN $ids "
-                        "RETURN n.id, labels(n)",
-                        params={"ids": clean},
-                    ).result_set
+                rows = _point_query_rows(
+                    _ro_q(graph),
+                    "MATCH (n:Point) WHERE n.id IN $ids RETURN n.id, labels(n)",
+                    {"ids": clean}, bounded=True,
+                )
             except Exception:
                 _logger.warning(
                     "Could not grade Point hit labels — failing closed",
@@ -71674,6 +71680,7 @@ class TortoiseSDK:
                             if cid not in _ops_hidden
                         ]
                     except Exception:
+                        _point_eligibility_failed()
                         result_ids = []
             elif entity_type == "point":
                 result_ids = scoped_point_ids(result_ids)
@@ -71853,11 +71860,9 @@ class TortoiseSDK:
                     )
                 }
                 cold = [pid for pid in result_ids if pid not in resident]
-                _blocked_cold, _cold_lookup_failed = _non_publishable_point_ids(cold)
-                if _cold_lookup_failed:
-                    _trunc["incomplete"] = True
-                allowed |= set(eligible_cold_points(
-                    [pid for pid in cold if pid not in _blocked_cold]))
+                # The unfiltered resident scan includes hybrids, so no id in
+                # cold needs a second label lookup before this prefilter.
+                allowed |= set(eligible_cold_points(cold))
                 result_ids = [pid for pid in result_ids if pid in allowed]
             except Exception:
                 point_filter_failed = True
@@ -72018,7 +72023,7 @@ class TortoiseSDK:
         if entity_type == "point" and not _record_points and result_ids:
             _blocked_pt, _pt_lookup_failed = _non_publishable_point_ids(result_ids)
             if _pt_lookup_failed:
-                _trunc["incomplete"] = True
+                _point_eligibility_failed()
             if _blocked_pt:
                 result_ids = [
                     pid for pid in result_ids if pid not in _blocked_pt]
@@ -73282,7 +73287,7 @@ class TortoiseSDK:
                     _lifecycle_cols += f", n.{kcid_field}"
 
                 def fetch_points(ids):
-                    rows = _gq(
+                    statement = (
                         "MATCH (n:Point) WHERE n.id IN $ids "
                         "AND ALL(lbl IN labels(n) WHERE lbl IN $publishable_labels) "
                         "OPTIONAL MATCH (sess:Session)-[:CONTAINS]->(n) "
@@ -73291,10 +73296,10 @@ class TortoiseSDK:
                             "coalesce(n.has_answer, false), n.sessionId, "
                             "n.session_id, sess.id" + _prov_cols
                             + ", n.quote, n.source_turn_id, n.span_start, n.span_end"
-                            + _lifecycle_cols + f", {_POINT_IDENTITY}, labels(n)"),
-                        params={"ids": ids,
-                                "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS)},
-                    ).result_set
+                            + _lifecycle_cols + f", {_POINT_IDENTITY}, labels(n)")
+                    )
+                    params = {"ids": ids, "publishable_labels": sorted(PUBLISHABLE_PAYLOAD_LABELS)}
+                    rows = _point_query_rows(_gq, statement, params, bounded=_record_points)
                     graded = []
                     for row in hit_rows(rows):
                         if (not row or len(row) < 5
@@ -73311,7 +73316,7 @@ class TortoiseSDK:
                     _unseen = [pid for pid in ids if pid not in seen]
                     _blocked_unseen, _unseen_lookup_failed = _non_publishable_point_ids(_unseen)
                     if _unseen_lookup_failed:
-                        _trunc["incomplete"] = True
+                        _point_eligibility_failed()
                     eligible = set(eligible_cold_points(
                         [pid for pid in _unseen if pid not in _blocked_unseen]))
                     matched = []
@@ -73349,17 +73354,15 @@ class TortoiseSDK:
                     rows = [row for row in rows if row[0] in page]
                 else:
                     rows = fetch_points(result_ids)
-                # #16965 / #3998: fetch_points filters non-publishable :Point
-                # hybrids in Cypher, so they arrive as "missing" like a cold
-                # record-only id. Drop the resident hybrids before the page and
-                # the fault-in read so neither can re-publish them.
+                # #16965: eligible_batch already checked every unseen record
+                # candidate. The graph-only path still needs the hybrid check.
                 _fetched_point_ids = {row[0] for row in rows if row}
                 _missing_point_ids = [
                     pid for pid in result_ids if pid not in _fetched_point_ids]
-                if _missing_point_ids:
+                if _missing_point_ids and not _record_points:
                     _blocked_page, _page_lookup_failed = _non_publishable_point_ids(_missing_point_ids)
                     if _page_lookup_failed:
-                        _trunc["incomplete"] = True
+                        _point_eligibility_failed()
                     if _blocked_page:
                         result_ids = [
                             pid for pid in result_ids

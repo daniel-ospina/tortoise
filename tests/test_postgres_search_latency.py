@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from tortoise import record_lexical as rl
 from tortoise import record_projection as rp
 
@@ -253,7 +255,10 @@ def test_backfill_point_search_tsv_script_is_importable_and_batched() -> None:
     assert "coalesce(p.props->>'_aliastext', '')" in norm_sql
 
 
-def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetch(monkeypatch) -> None:
+@pytest.mark.parametrize("cancel_backfill,second_exact", [(False, True), (True, True), (True, False)])
+def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetch(
+    monkeypatch, cancel_backfill, second_exact,
+) -> None:
     """`record_lexical.text_search('object', ...)` must NEVER call whole-table
     `_folded_terminal_keys` (which overflows on live-v4's 43k+ objects); instead
     it runs `record_lexical_search_object` first, folds ONLY returned candidate
@@ -270,10 +275,16 @@ def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetc
     monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 2)
     monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
 
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(rl, "time", clock)
+    monkeypatch.setattr(record_vector, "time", clock)
     rpc_calls: list[tuple] = []
     fold_batches: list[list[str]] = []
+    transaction: list[str] = []
 
-    def _fake_candidate_fold(_conn, _cur, _scope, _et, candidate_ids, _excl, *, folded_props=None, **_kw):
+    def _fake_candidate_fold(_conn, _cur, _scope, _et, candidate_ids, _excl, *, folded_props=None, arm):
+        arm.guard()
         fold_batches.append(list(candidate_ids))
         if folded_props is not None:
             for cid in candidate_ids:
@@ -287,6 +298,10 @@ def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetc
             self._rows = []
 
         def execute(self, sql, params=()):
+            nonlocal elapsed
+            if "SAVEPOINT" in sql:
+                transaction.append(sql)
+                return
             assert "record_lexical_search_object" in sql
             rpc_calls.append(tuple(params))
             ex = set(params[4] or ())
@@ -295,7 +310,11 @@ def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetc
                 self._rows = [("dead-1", 0.9, "2026-12-23"), ("live-1", 0.8, "2026-12-23")]
             else:
                 assert ex == {"dead-1", "live-1"}
-                self._rows = [("live-2", 0.7, "2026-12-23")]
+                if params[2] and cancel_backfill:
+                    bound = re.search(r"SET LOCAL statement_timeout = (\d+)", sql)
+                    elapsed += int(bound[1]) / 1000 if bound else 1.5
+                    raise TimeoutError("second round backfill cancelled")
+                self._rows = [("live-2", 0.7, "2026-12-23")] if second_exact else []
 
         def fetchall(self):
             return list(self._rows)
@@ -319,13 +338,23 @@ def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetc
     hit_props: dict[str, dict] = {}
     out = rl.text_search(
         scope, "object", "permissions architecture", 2,
-        record_dsn="postgresql://test", hit_props=hit_props,
+        record_dsn="postgresql://test", hit_props=hit_props, timeout_ms=1500,
     )
-    assert out == [("live-1", 0.8), ("live-2", 0.7)]
-    assert len(rpc_calls) == 2
-    assert fold_batches == [["dead-1", "live-1"], ["live-2"]]
+    assert out == [("live-1", 0.8)] + ([("live-2", 0.7)] if second_exact else [])
+    if cancel_backfill:
+        assert 0 < elapsed <= 0.8  # 600 ms for arm.guard() plus 100 ms to clean up
+    first, refill, backfill = rpc_calls
+    assert first[2] is None and refill[2] is None
+    assert set(backfill[2]) == {"permissions", "architecture"}
+    assert refill[4] == backfill[4] == ["dead-1", "live-1"]
+    assert transaction == [
+        "SAVEPOINT lexical_backfill",
+        "ROLLBACK TO SAVEPOINT lexical_backfill; RELEASE SAVEPOINT lexical_backfill",
+    ]
+    assert fold_batches == [["dead-1", "live-1"]] + ([["live-2"]] if second_exact else [])
     assert hit_props["live-1"]["status"] == "live"
-    assert hit_props["live-2"]["status"] == "live"
+    if second_exact:
+        assert hit_props["live-2"]["status"] == "live"
 
 
 def test_record_lexical_event_uses_candidate_pk_postfilter_never_whole_table_scan(monkeypatch) -> None:
@@ -382,7 +411,12 @@ def test_record_lexical_event_uses_candidate_pk_postfilter_never_whole_table_sca
         record_dsn="postgresql://test",
     )
     assert out == [("ev-live-alias", 0.85)]
-    assert len(seen_sql) == 2
+    exact, savepoint, expanded, rollback, status = seen_sql
+    assert savepoint[0].startswith("SAVEPOINT ")
+    assert rollback[0].startswith("ROLLBACK TO SAVEPOINT ")
+    assert exact[1][2] is None
+    assert set(expanded[1][2]) == {"permissions", "decision"}
+    assert "t.node_key = ANY(%s)" in status[0]
 
 
 def test_record_vector_count_gives_single_aggregate_half_budget_reserve(monkeypatch) -> None:

@@ -118,13 +118,21 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import time
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 from .env_truthy import is_truthy
 from .sparse import or_query_terms
 
 LOG_NAME = "tortoise.record_lexical"
+
+# The graph fallback can shorten the caller's wait below the per-statement
+# timeout. Only optional expansion spends this remaining wall-clock budget.
+record_read_deadline: ContextVar[float | None] = ContextVar(
+    "record_read_deadline", default=None)
+_BACKFILL_RESERVE_MS = 100  # cancellation, rollback and final eligibility checks
 
 #: The arming surface. Default OFF — a default deployment pays no extra statement
 #: and its reads are byte-identical.
@@ -609,8 +617,10 @@ def _search_rows(cur: Any, sql: str, params: tuple) -> list:
         cur.execute(sql, params)
         return cur.fetchall()
     except Exception as e:  # noqa: BLE001, RUF100
+        pgcode = getattr(e, "pgcode", None)
+        state = f" sqlstate={pgcode}" if pgcode else ""
         raise RecordTextError(
-            f"the record's search statement failed ({type(e).__name__})") from e
+            f"the record's search statement failed ({type(e).__name__}{state})") from e
 
 
 def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str] | None,
@@ -760,6 +770,7 @@ def rpc_text_statement(
     include_node_key: bool = False,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
+    allow_expansion: bool = True,
 ) -> tuple[str, tuple[Any, ...]] | None:
     """The hardened SECURITY DEFINER RPC lexical SELECT as ``(sql, params)`` (#16614).
 
@@ -774,9 +785,13 @@ def rpc_text_statement(
     if mapping is None or fn_name is None or limit <= 0:
         return None
     table = mapping[0]
-    terms, _degenerate = or_query_terms(
-        query, keep_numeric=keep_numeric,
-        expansion_terms=list(expansion_terms) if expansion_terms else None)
+    # A NULL p_terms keeps the RPC's exact plainto_tsquery but skips both
+    # pairwise and OR backfill, so their cancellation cannot erase exact hits.
+    terms = None
+    if allow_expansion:
+        terms, _ = or_query_terms(
+            query, keep_numeric=keep_numeric,
+            expansion_terms=list(expansion_terms) if expansion_terms else None)
     kinds_arg = list(kinds) if kinds else None
     kcids_arg = list(kind_concept_ids) if kind_concept_ids else None
     ex_keys_arg = list(excluded_keys) if excluded_keys else None
@@ -801,7 +816,7 @@ def rpc_text_statement(
             "%s::text[], %s::text)"
         )
         call_params: tuple[Any, ...] = (
-            scope.graph_id, query, list(terms), int(limit),
+            scope.graph_id, query, terms, int(limit),
             ex_statuses, ex_outdated, ex_terminal, kinds_arg, kcids_arg,
             allowed_spaces_arg, graph_namespace_arg,
         )
@@ -813,7 +828,7 @@ def rpc_text_statement(
             "%s::text[], %s::text)"
         )
         call_params = (
-            scope.graph_id, query, list(terms), int(limit),
+            scope.graph_id, query, terms, int(limit),
             ex_keys_arg, kinds_arg, kcids_arg, ex_kinds_arg, ex_kcids_arg,
             allowed_spaces_arg, graph_namespace_arg,
         )
@@ -824,7 +839,7 @@ def rpc_text_statement(
             "%s::text[], %s::text[], %s::text[], %s::text[], %s::text)"
         )
         call_params = (
-            scope.graph_id, query, list(terms), int(limit),
+            scope.graph_id, query, terms, int(limit),
             ex_keys_arg, kinds_arg, kcids_arg, allowed_spaces_arg,
             graph_namespace_arg,
         )
@@ -835,7 +850,7 @@ def rpc_text_statement(
             "%s::boolean, %s::text[], %s::text[], %s::text[], %s::text)"
         )
         call_params = (
-            scope.graph_id, query, list(terms), int(limit),
+            scope.graph_id, query, terms, int(limit),
             entity_type == "document", kinds_arg, kcids_arg, allowed_spaces_arg,
             graph_namespace_arg,
         )
@@ -1350,6 +1365,11 @@ def text_search(
     rows. That is ``#5090`` Q2 at this seam: a leg that could not look and a leg
     that found nothing are opposite findings and must not share a shape.
     """
+    started_at = time.monotonic()
+    deadline = record_read_deadline.get()
+    if timeout_ms is not None:
+        local_deadline = started_at + timeout_ms / 1000.0
+        deadline = min(deadline, local_deadline) if deadline is not None else local_deadline
     if not query or not query.strip() or limit <= 0:
         return []
     if LABEL_SERVED.get(entity_type) is None:
@@ -1380,6 +1400,11 @@ def text_search(
     # Event also folds lifecycle status, but uses its own projection and
     # recency keys. Only Object and Subject need named-row hydration.
     named = entity_type in ("object", "subject")
+    want_nominate = bool(
+        nominate_resident_tiers and (kinds or kind_concept_ids)
+        and hit_props is not None and entity_type in _KIND_COLUMNS
+        and (named or entity_type == "source")
+    )
     folded_props: dict[str, dict] = {}
     folded = (status_source is not None
               and status_source[0] == _rv._FOLDED_STATUS)
@@ -1432,7 +1457,8 @@ def text_search(
         batch_limit: int = limit,
         include_node_key: bool = False,
         only_secondary: bool = False,
-        combine_nominate: bool = True,
+        combine_nominate: bool,
+        allow_expansion: bool,
     ) -> tuple[str, tuple[Any, ...]] | None:
         if only_secondary:
             return rpc_text_statement(
@@ -1446,6 +1472,7 @@ def text_search(
                 include_node_key=include_node_key,
                 keep_numeric=keep_numeric,
                 expansion_terms=expansion_terms,
+                allow_expansion=allow_expansion,
             )
         stmt = rpc_text_statement(
             entity_type, scope, query, batch_limit,
@@ -1459,12 +1486,11 @@ def text_search(
             include_node_key=include_node_key,
             keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,
+            allow_expansion=allow_expansion,
         )
         if stmt is None:
             return None
-        if (combine_nominate and nominate_resident_tiers
-                and (kinds or kind_concept_ids) and hit_props is not None
-                and entity_type in _KIND_COLUMNS and (named or entity_type == "source")):
+        if combine_nominate:
             secondary = None
             tie = ""
             if named:
@@ -1479,6 +1505,7 @@ def text_search(
                     include_node_key=include_node_key,
                     keep_numeric=keep_numeric,
                     expansion_terms=expansion_terms,
+                    allow_expansion=allow_expansion,
                 )
                 tie = "coalesce(created_at, '') DESC, key DESC"
             elif kinds:
@@ -1496,6 +1523,7 @@ def text_search(
                         include_node_key=include_node_key,
                         keep_numeric=keep_numeric,
                         expansion_terms=expansion_terms,
+                        allow_expansion=allow_expansion,
                     )
                 tie = "coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key"
             stmt = _combine_nominate(stmt, secondary, tie)
@@ -1509,7 +1537,7 @@ def text_search(
         batch_limit: int = limit,
         include_node_key: bool = False,
         only_secondary: bool = False,
-        combine_nominate: bool = True,
+        combine_nominate: bool,
     ) -> tuple[str, tuple[Any, ...]] | None:
         if only_secondary:
             column = _KIND_COLUMNS[entity_type]
@@ -1552,9 +1580,7 @@ def text_search(
         )
         if stmt is None:
             return None
-        if (combine_nominate and nominate_resident_tiers
-                and (kinds or kind_concept_ids) and hit_props is not None
-                and entity_type in _KIND_COLUMNS and (named or entity_type == "source")):
+        if combine_nominate:
             # A resident can have a newer kind than the record. Give these
             # candidates a separate bounded window so they cannot crowd out
             # matching cold rows. The SDK verifies residency before fusion.
@@ -1602,6 +1628,7 @@ def text_search(
     engine = lexical_engine()
     use_direct_tsvector = False
     use_pg_search = engine == ENGINE_PG_SEARCH
+    failed_backfill: RecordTextError | RecordTextDeclined | None = None
 
     def _reopen_after(cause: BaseException) -> None:
         """Rollback/reopen through the ONE door after a fallback error.
@@ -1632,10 +1659,12 @@ def text_search(
         excluded_keys: list[str] | None,
         include_node_key: bool = False,
         only_secondary: bool = False,
-        combine_nominate: bool = True,
+        combine_nominate: bool = want_nominate,
+        stream_exact: set[str] | None = None,
+        backfill_deadline: float | None = deadline,
     ) -> tuple[list, bool]:
         """Run one lexical search batch; returns ``(rows, has_node_key)``."""
-        nonlocal use_direct_tsvector, use_pg_search
+        nonlocal use_direct_tsvector, use_pg_search, failed_backfill
         cur_where = [f"{key_column} <> ALL(%s)"] if excluded_keys else None
         cur_key_params: Sequence[Any] = (excluded_keys,) if excluded_keys else ()
         if use_pg_search:
@@ -1666,17 +1695,89 @@ def text_search(
                 use_pg_search = False
                 _reopen_after(pg_err)
         if not use_direct_tsvector:
-            rpc_stmt = _build_rpc_stmt(
-                excluded_keys,
-                batch_limit=batch_limit,
-                include_node_key=include_node_key,
-                only_secondary=only_secondary,
-                combine_nominate=combine_nominate,
-            )
-            if rpc_stmt is None:
-                return [], False
+            def _rpc(*, allow_expansion: bool, backfill_ms: int | None = None) -> list:
+                stmt = _build_rpc_stmt(
+                    excluded_keys, batch_limit=batch_limit,
+                    include_node_key=include_node_key,
+                    only_secondary=only_secondary, combine_nominate=combine_nominate,
+                    allow_expansion=allow_expansion,
+                )
+                if stmt is None:
+                    return []
+                sql, params = stmt
+                if backfill_ms is not None:
+                    # Postgres times each statement separately. Tighten only
+                    # the optional RPC, in the same round trip as the query.
+                    bound = max(1, min(backfill_ms, RECORD_STATEMENT_TIMEOUT_MS))
+                    sql = f"SET LOCAL statement_timeout = {bound}; " + sql
+                return _search_rows(cur, sql, params)
+
+            exact_rows = []
             try:
-                return _search_rows(cur, *rpc_stmt), include_node_key
+                if not only_secondary and not combine_nominate:
+                    terms, _ = or_query_terms(
+                        query, keep_numeric=keep_numeric,
+                        expansion_terms=list(expansion_terms) if expansion_terms else None)
+                    if len(terms) > 1:
+                        exact_rows = _rpc(allow_expansion=False)
+                        if stream_exact is not None:
+                            stream_exact.update(str(row[0]) for row in exact_rows)
+                # A later candidate page can have zero new exact matches
+                # while earlier, already verified exact hits still survive.
+                if not exact_rows and not stream_exact:
+                    return _rpc(allow_expansion=True), include_node_key
+                if len(exact_rows) >= batch_limit:
+                    return exact_rows, include_node_key
+                backfill_ms = None
+                if backfill_deadline is not None:
+                    remaining_ms = int((backfill_deadline - time.monotonic()) * 1000)
+                    if remaining_ms < _BACKFILL_RESERVE_MS:
+                        if snapshot and failed_backfill is None:
+                            failed_backfill = RecordTextDeclined(
+                                "insufficient time for lexical backfill")
+                        return exact_rows, include_node_key
+                    backfill_ms = remaining_ms - _BACKFILL_RESERVE_MS
+
+                # Lifecycle checks and subsequent pages must use the same
+                # REPEATABLE READ snapshot as the already folded candidates.
+                if snapshot:
+                    cur.execute("SAVEPOINT lexical_backfill")
+                try:
+                    backfill = _rpc(allow_expansion=True, backfill_ms=backfill_ms)
+                except RecordTextError as bf_err:
+                    _RPC_LOG.warning(
+                        "record lexical backfill failed for %s (%s), keeping exact hits: %s",
+                        entity_type, type(bf_err.__cause__ or bf_err).__name__, bf_err)
+                    if _is_rpc_missing_error(bf_err):
+                        use_direct_tsvector = True
+                    if snapshot:
+                        failed_backfill = bf_err
+                    else:
+                        # No more statements on this arm. A broken handle
+                        # must not re-enter the pool or erase completed hits.
+                        try:
+                            conn.rollback()
+                        except Exception:
+                            from .record_writer import discard_connection
+
+                            with contextlib.suppress(Exception):
+                                discard_connection(conn)
+                    return exact_rows, include_node_key
+                finally:
+                    if snapshot:
+                        # This subtransaction is read-only. Restore the original
+                        # timeout on success and clear 25P02 on cancellation.
+                        cur.execute("ROLLBACK TO SAVEPOINT lexical_backfill; "
+                                    "RELEASE SAVEPOINT lexical_backfill")
+
+                seen = {row[0] for row in exact_rows}
+                for row in backfill:
+                    if row[0] not in seen:
+                        seen.add(row[0])
+                        exact_rows.append(row)
+                        if len(exact_rows) >= batch_limit:
+                            break
+                return exact_rows, include_node_key
             except RecordTextError as rpc_err:
                 if not _is_rpc_missing_error(rpc_err):
                     raise
@@ -1732,15 +1833,16 @@ def text_search(
             return batch
 
         target_limit = int(limit)
-        want_nominate = bool(
-            nominate_resident_tiers and (kinds or kind_concept_ids)
-            and hit_props is not None and entity_type in _KIND_COLUMNS
-            and (named or entity_type == "source")
-        )
         want_node_key = props_status and needs_status_check
         # One budget across every round and both nominate streams, so the
         # multi-round arm cannot spend the graph branch's reserve (#11691).
         arm = _rv._FoldedArmBudget(timeout_ms)
+        backfill_deadline = deadline
+        if deadline is not None and timeout_ms is not None and arm.share_ms is not None:
+            # arm.guard() requires a statement share and the graph reserve
+            # before it will even start the mandatory lifecycle check.
+            fold_deadline = arm.started_at + (timeout_ms - 2 * arm.share_ms) / 1000
+            backfill_deadline = min(deadline, fold_deadline)
 
         def _guard() -> None:
             try:
@@ -1755,6 +1857,7 @@ def text_search(
                     f"exceeds its {_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
 
             survivors: list = []
+            stream_exact: set[str] = set()
             seen_keys: list[str] = []
             seen_set: set[str] = set()
             round_idx = 0
@@ -1787,6 +1890,7 @@ def text_search(
                     include_node_key=want_node_key,
                     only_secondary=only_secondary,
                     combine_nominate=False,
+                    stream_exact=stream_exact, backfill_deadline=backfill_deadline,
                 )
                 if not batch:
                     break
@@ -1837,6 +1941,7 @@ def text_search(
                         terminal = _rv._props_candidate_terminal_keys(
                             cur, scope, entity_type, new_node_keys, excluded_statuses)
 
+                    stream_exact.difference_update(terminal)
                     for skey, row_clean in cleaned_batch:
                         # The SDK checks resident precedence and discloses
                         # unreadable cold nominations. An ID without a fold
@@ -1888,6 +1993,10 @@ def text_search(
         cur = scope_connection(conn, scope.org_id)
         if folded or props_status:
             rows = _run_candidate_postfilter()
+            if not rows and failed_backfill is not None:
+                # Terminal exact hits could not answer the search. A failed
+                # expansion cannot establish that the visible page is empty.
+                raise failed_backfill
         else:
             rows, _ = _run_batch(batch_limit=limit, excluded_keys=None)
     finally:

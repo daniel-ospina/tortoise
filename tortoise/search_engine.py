@@ -3718,6 +3718,22 @@ def run_fts_query(
         _why_read = getattr(pg_text, "residency_declaration_read", None)
         verifying = False
         wait_ms = timeout_ms
+        _record_started = time.monotonic()
+        record_share = timeout_ms
+        if _reserve_graph:
+            record_share = (timeout_ms * 4 // 5 if timeout_ms >= 1000
+                            else timeout_ms * 2 // 3)
+
+        def _read_record():
+            from .record_lexical import record_read_deadline
+
+            token = record_read_deadline.set(_started + record_share / 1000.0)
+            try:
+                return pg_text(entity_type, query, int(limit), excluded_statuses,
+                               keep_numeric=keep_numeric, expansion_terms=expansion_terms)
+            finally:
+                record_read_deadline.reset(token)
+
         try:
             if _reserve_graph:
                 # #15546: statement_timeout cannot bound connection setup or
@@ -3726,20 +3742,12 @@ def run_fts_query(
                 # wait. The worker never writes to the trace or uses the graph.
                 pending: dict = {}
                 with _leg_executor(1, pending) as pool:
-                    future = pool.submit(
-                        contextvars.copy_context().run, pg_text,
-                        entity_type, query, int(limit), excluded_statuses,
-                        keep_numeric=keep_numeric, expansion_terms=expansion_terms,
-                    )
+                    future = pool.submit(contextvars.copy_context().run, _read_record)
                     pending[future] = "record_text"
-                    record_share = (timeout_ms * 4 // 5 if timeout_ms >= 1000
-                                    else timeout_ms * 2 // 3)
                     wait_ms = remaining_read_ms(_started, record_share)
                     rows = future.result(timeout=wait_ms / 1000)
             else:
-                rows = pg_text(entity_type, query, int(limit), excluded_statuses,
-                               keep_numeric=keep_numeric,
-                               expansion_terms=expansion_terms)
+                rows = _read_record()
             # A completed record read can nominate rows whose kind has
             # since changed in the graph. Check those on the calling
             # thread, never in the record worker that may outlive us.
@@ -3756,9 +3764,10 @@ def run_fts_query(
                 raw_detail = (f"timed out after {wait_ms}ms" if isinstance(e, TimeoutError)
                               else "no exception message")
             logger.warning(
-                "record lexical leg did not answer: error_type=%s wait_ms=%d "
-                "timeout_ms=%d detail=%s — falling back to the graph",
-                err_type, wait_ms, timeout_ms, raw_detail,
+                "record lexical leg did not answer: error_type=%s elapsed_ms=%d "
+                "wait_ms=%d timeout_ms=%d detail=%s — falling back to the graph",
+                err_type, int((time.monotonic() - _record_started) * 1000),
+                wait_ms, timeout_ms, raw_detail,
             )
             if leg_trace is not None:
                 leg_trace.append(_trace_entry(
@@ -6567,6 +6576,10 @@ def degradation_chain(
     with _leg_executor(3, futures, abandonment) as executor:
         # Submit all enabled strategies in parallel
         runner_timeout = int(elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)
+        # Operator label search returns from the graph-only branch of
+        # run_fts_query before a supplied record reader can ever run.
+        if entity_type == "operator":
+            pg_text = None
         fts_timeout = runner_timeout
         if pg_text is not None and strategies.get("fts") and query and elevated_timeout_ms is None:
             fts_timeout = record_text_leg_budget_ms()
@@ -6585,6 +6598,8 @@ def degradation_chain(
         # the retrieval binder AS WELL as the graph-ops one, or the leg half of
         # the retrieval figure would be permanently, silently zero. Both binders
         # are identity when their context is unarmed.
+        fts_future = None
+        started_at = time.monotonic()
         if strategies.get("fts") and query:
             _fts_kwargs = _runner_kwargs("fts")
             if expanded_kinds is not None and entity_type == "event":
@@ -6598,14 +6613,15 @@ def degradation_chain(
                 # resolved: the tenant scope was captured on the request thread by
                 # ``record_lexical.searcher()``, and this worker cannot read it.
                 _fts_kwargs["pg_text"] = pg_text
-            futures[executor.submit(
+            fts_future = executor.submit(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
                     _abandonable("fts", run_fts_query))), graph, query,
                 entity_type=entity_type, limit=limit,
                 timeout_ms=fts_timeout, excluded_statuses=excluded_statuses,
                 keep_numeric=keep_numeric,
                 **_fts_kwargs,
-            )] = "fts"
+            )
+            futures[fts_future] = "fts"
 
         if strategies.get("vector") and query_vec:
             # #4028: merge the floor kwarg ONLY when one is supplied — the
@@ -6654,82 +6670,73 @@ def degradation_chain(
                 **_struct_kwargs,
             )] = "structural"
 
-        # Let the record-backed FTS leg use its full wait without raising the
-        # timeouts passed to the vector and structural runners.
-        deadline_ms = max(runner_timeout, fts_timeout)
-        deadline = deadline_ms / 1000.0
         timed_out: set[str] = set()
+
+        def _collect(future) -> None:
+            # #8450: a raising worker must never discard another leg's rows.
+            name = futures[future]
+            try:
+                rows = future.result()
+            except Exception as e:
+                logger.warning(
+                    "%s strategy raised — degraded, other legs continue: %s", name, e)
+                return
+            if rows:
+                results[name] = rows
+            else:
+                logger.info("%s strategy returned no results — degraded", name)
+
+        def _seal_at_cap(group, cap_ms: int) -> None:
+            # #6851: rescan once at this group's deadline. Only workers still
+            # running at the rescan lose their rows and breaker outcomes.
+            _seal_uncollected(group, results, timed_out, abandonment)
+            if timed_out.intersection(group.values()):
+                logger.warning(
+                    "%s (collected %d/%d, cancelling remaining)",
+                    format_cap_error(
+                        "timeout_ms", cap_ms,
+                        hint="narrow the query/kind/scope, lower limit, or raise "
+                             "the read budget"),
+                    len(results), len(futures),
+                )
+
+        # Only the record leg may spend the extra time. Seal the shorter
+        # legs before waiting again so none can re-enter the result set.
+        split = fts_timeout > runner_timeout and fts_future is not None and len(futures) > 1
+        deadline_ms = runner_timeout if split else max(runner_timeout, fts_timeout)
+        deadline = deadline_ms / 1000.0
         try:
             for future in concurrent.futures.as_completed(futures, timeout=deadline):
-                strategy_name = futures[future]
-                # #8450 (lane L4, #5096): PER-FUTURE, never the loop's outer
-                # handler. `future.result()` used to run unguarded here, so a
-                # RAISING worker escaped into the `except Exception` below —
-                # which only logs — and every future `as_completed` had not yet
-                # yielded was ABANDONED with its rows, while that leg's own
-                # private trace still said ``reason="ok"``. The docstring's
-                # contract is per-strategy ("one strategy down, others
-                # continue"); the TimeoutError arm below already re-reads its
-                # own stragglers for exactly this reason, and this is the same
-                # salvage for a leg that raised instead of timing out.
-                try:
-                    strategy_results = future.result()  # already done — no timeout needed
-                except Exception as e:  # a leg's failure is not the read's
-                    logger.warning(
-                        "%s strategy raised — degraded, other legs continue: %s",
-                        strategy_name, e,
-                    )
-                    continue
-                if strategy_results:
-                    results[strategy_name] = strategy_results
-                else:
-                    logger.info("%s strategy returned no results — degraded", strategy_name)
+                _collect(future)
+                if future is fts_future:
+                    fts_future = None
         except concurrent.futures.TimeoutError:
-            logger.warning(
-                "%s (collected %d/%d, cancelling remaining)",
-                format_cap_error(
-                    "timeout_ms", deadline_ms,
-                    hint="narrow the query/kind/scope, lower limit, or raise "
-                         "the read budget"),
-                len(results), len(futures),
-            )
-            # R3 (#1542) D4 (#6851): THE CAP BOUNDS THE WAIT, NOT THE
-            # COLLECTION. A future is discarded only if it is STILL not done
-            # HERE. One that finished after the deadline but before this
-            # rescan runs is COLLECTED, exactly like a leg that finished on
-            # time, and its private-list entries are merged normally — it is
-            # NOT recorded as ``timeout``. (The pre-#6851 wording claimed such
-            # a future was "discarded AND self-recorded as timeout"; this loop
-            # has never done that, and that claim is what let #6842 read the
-            # cap as a deterministic boundary.) The read stays non-blocking:
-            # result(timeout=0) on a done future, cancel() on the rest, never
-            # a join — so a worker still running here is not waited for, and
-            # its late private-list entries are discarded (timed_out skip
-            # below). Note cancel() cannot stop a thread that has already
-            # started, so a cancelled worker runs to completion regardless —
-            # and #10893 is what that used to cost the caller: a plain
-            # ``ThreadPoolExecutor.__exit__`` joins every worker, so the read
-            # paid a straggler's own latency and threw its rows away. The
-            # executor for this block is :func:`_leg_executor`, which declines
-            # that join for exactly the futures still running here. The cap
-            # therefore bounds the READ's wall clock and not merely its
-            # patience (#11691's own rule, one level up: the fallback is
-            # bounded by the read rather than by itself).
-            _seal_uncollected(futures, results, timed_out, abandonment)
+            if split:
+                _seal_at_cap({f: n for f, n in futures.items() if n != "fts"}, runner_timeout)
+            else:
+                _seal_at_cap(futures, deadline_ms)
+                fts_future = None
         except Exception as e:
-            # #8450: now the LAST RESORT only — a leg that raises is absorbed
-            # per-future above, so reaching here means the COLLECTOR itself
-            # failed (e.g. ``as_completed``), which does bound the whole call.
-            # ⛔ #10893: the SAME rescan runs here. It used to be the
-            # ``__exit__`` join that incidentally guaranteed every leg had
-            # finished by this point, so a leg left running was silently
-            # ABSENT from the trace — and then absent from ``floored_legs``,
-            # which the search surface reads as a leg FAILURE (the #4028
-            # TF-IDF leak). Without the join that absence is reachable, so this
-            # arm seals its own unfinished legs as ``timeout`` instead: #8450's
-            # "never absent" rule now holds on both arms.
+            # #10893: collector failure must also account for unfinished legs.
             logger.warning("Strategy execution failed: %s — degraded", e)
             _seal_uncollected(futures, results, timed_out, abandonment)
+            fts_future = None
+
+        if fts_future is not None:
+            if fts_future.done():
+                _collect(fts_future)
+            else:
+                remaining = {fts_future: "fts"}
+                rem_s = max(0.0, fts_timeout / 1000.0 - (time.monotonic() - started_at))
+                try:
+                    for future in concurrent.futures.as_completed(remaining, timeout=rem_s):
+                        _collect(future)
+                except concurrent.futures.TimeoutError:
+                    _seal_at_cap(remaining, fts_timeout)
+                except Exception as e:
+                    logger.warning("FTS collection failed (timeout_ms=%d): %s — degraded",
+                                   fts_timeout, e)
+                    _seal_uncollected(remaining, results, timed_out, abandonment)
 
         # R3 (#1542) D4: merge the private lists in FIXED order (fts, vector,
         # structural) — as_completed yields in COMPLETION order, so the merge
@@ -6739,6 +6746,25 @@ def degradation_chain(
         if trace_active and leg_trace is not None:
             for strategy_name in ("fts", "vector", "structural"):
                 if strategy_name in timed_out:
+                    if strategy_name == "fts" and pg_text is not None:
+                        # A stalled graph fallback must not erase the record's
+                        # own verdict. Snapshot only completed diagnostics.
+                        fts_private = list(private.get("fts") or ())
+                        record_entries = [e for e in fts_private
+                                          if e.get("provenance") == "record_lexical"]
+                        if record_entries:
+                            leg_trace.extend(record_entries)
+                        else:
+                            logger.warning(
+                                "record lexical leg exceeded collector deadline: timeout_ms=%d",
+                                fts_timeout)
+                            leg_trace.append(_trace_entry(
+                                "fts", ran=True, degraded=True, reason="record_text_declined",
+                                count=0, declined=True, provenance="record_lexical",
+                                residency=getattr(pg_text, "residency_reason", None),
+                                residency_source=getattr(pg_text, "residency_source", None),
+                                residency_declaration_read=getattr(pg_text, "residency_declaration_read", None),
+                                error_type="TimeoutError", detail=f"collector deadline after {fts_timeout}ms"))
                     leg_trace.append(_trace_entry(
                         strategy_name, ran=True, degraded=True,
                         reason="timeout", count=0))
