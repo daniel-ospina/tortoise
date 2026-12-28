@@ -128,6 +128,28 @@ class SyncPermanentError(ConnectorSyncError):
 class StaleSyncGenerationError(ConnectorSyncError):
     """The connector's configuration rotated after the job was enqueued."""
 
+_SAFE_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,80}$")
+
+
+def _safe_error_code(exc: BaseException) -> str:
+    """Return a bounded, non-secret error code for logs and queue rows.
+
+    Internal connector-sync errors carry a stable snake_case code as the first
+    token (before any ``:`` detail). Any other exception — including arbitrary
+    adapter or SDK errors that can embed URLs/tokens/payloads — is reduced to
+    its class name only.
+    """
+    if isinstance(exc, (SyncRetryableError, SyncPermanentError,
+                        StaleSyncGenerationError)):
+        head = str(exc).split(":", 1)[0].strip()
+        if _SAFE_ERROR_CODE_RE.fullmatch(head):
+            return head
+    return type(exc).__name__
+
+
+def _error_text(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {_safe_error_code(exc)}"[:2000]
+
 
 # ── time helpers ────────────────────────────────────────────────────────────
 
@@ -596,7 +618,8 @@ class ConnectorSyncWorker:
         try:
             self.prune_terminal_jobs(when)
         except Exception as exc:
-            _logger.warning("connector_sync prune failed: %s", exc)
+            _logger.warning("connector_sync prune failed type=%s",
+                            type(exc).__name__)
         supported = set(self._adapters)
         results: list[dict[str, Any]] = []
         for connector in sc.connector_list_by_sync_eligible(self.cp):
@@ -702,8 +725,8 @@ class ConnectorSyncWorker:
                     )
                 except Exception as exc:
                     _logger.warning(
-                        "connector_sync lease renew failed job=%s: %s",
-                        job.job_id, exc)
+                        "connector_sync lease renew failed job=%s type=%s",
+                        job.job_id, type(exc).__name__)
                     continue
                 if receipt.get("renewed"):
                     self._stats["lease_renewals"] += 1
@@ -752,7 +775,8 @@ class ConnectorSyncWorker:
                     self.sweep_due(now)
                 except Exception as exc:
                     _logger.warning(
-                        "connector_sync sweep failed: %s", exc)
+                        "connector_sync sweep failed type=%s",
+                        type(exc).__name__)
                     self._stats["last_error"] = f"sweep_error: {type(exc).__name__}"
                 last_sweep = now
             while True:
@@ -760,7 +784,8 @@ class ConnectorSyncWorker:
                     outcome = self.run_one()
                 except Exception as exc:
                     _logger.warning(
-                        "connector_sync run_one failed: %s", exc)
+                        "connector_sync run_one failed type=%s",
+                        type(exc).__name__)
                     self._stats["last_error"] = f"run_error: {type(exc).__name__}"
                     break
                 if outcome is None:
@@ -775,7 +800,8 @@ class ConnectorSyncWorker:
                 })
             except Exception as exc:
                 _logger.warning(
-                    "connector_sync health failed: %s", exc)
+                    "connector_sync health failed type=%s",
+                    type(exc).__name__)
             if max_iterations is not None and iterations >= max_iterations:
                 break
             if stop.wait(poll_interval):
@@ -811,11 +837,20 @@ class ConnectorSyncWorker:
             raw_cursor = connector.get("sync_cursor")
             cursor = raw_cursor if isinstance(raw_cursor, Mapping) else None
             adapter = self._adapter_for(connector.get("source_type") or "")
-            batch = adapter.poll(
-                connector=connector,
-                cursor=dict(cursor) if cursor is not None else None,
-                credential=credential,
-            )
+            try:
+                batch = adapter.poll(
+                    connector=connector,
+                    cursor=dict(cursor) if cursor is not None else None,
+                    credential=credential,
+                )
+            except StaleSyncGenerationError:
+                raise
+            except SyncPermanentError:
+                raise SyncPermanentError("adapter_poll_failed") from None
+            except SyncRetryableError:
+                raise SyncRetryableError("adapter_poll_failed") from None
+            except Exception:
+                raise SyncRetryableError("adapter_poll_failed") from None
             if not isinstance(batch, SyncBatch):
                 raise SyncPermanentError("adapter_returned_invalid_batch")
             items = tuple(batch.items)
@@ -906,7 +941,7 @@ class ConnectorSyncWorker:
                 return self._fail_job(
                     job, now,
                     SyncRetryableError(
-                        f"complete_rpc_failed: {last_complete_exc}"),
+                        f"complete_rpc_failed: {type(last_complete_exc).__name__}"),
                     retryable=True, elapsed=elapsed,
                     completion_cursor=next_cursor, report=report,
                     adapter_metrics=batch.metrics,
@@ -939,10 +974,10 @@ class ConnectorSyncWorker:
             try:
                 sc.connector_sync_clear_job_admissions(
                     self.cp, job_id=job.job_id)
-            except Exception:
+            except Exception as exc:
                 _logger.warning(
-                    "connector_sync clear admission ledger failed job=%s",
-                    job.job_id, exc_info=True)
+                    "connector_sync clear admission ledger failed job=%s type=%s",
+                    job.job_id, type(exc).__name__)
             return SyncCycleOutcome(
                 job_id=job.job_id,
                 org_id=job.org_id,
@@ -967,8 +1002,8 @@ class ConnectorSyncWorker:
             return self._fail_job(job, now, exc, retryable=True, elapsed=elapsed)
         except Exception as exc:
             _logger.warning(
-                "connector_sync unexpected error job=%s org=%s: %s",
-                job.job_id, job.org_id, exc,
+                "connector_sync unexpected error job=%s org=%s type=%s",
+                job.job_id, job.org_id, type(exc).__name__,
             )
             return self._fail_job(job, now, exc, retryable=True, elapsed=elapsed)
 
@@ -984,7 +1019,7 @@ class ConnectorSyncWorker:
         report: AdmissionReport | None = None,
         adapter_metrics: Mapping[str, Any] | None = None,
     ) -> SyncCycleOutcome:
-        error_text = f"{type(exc).__name__}: {exc}"[:2000]
+        error_text = _error_text(exc)
         completed_at = self._completion_time(now)
         delay = 0
         if retryable:
@@ -1009,8 +1044,8 @@ class ConnectorSyncWorker:
             )
         except Exception as fail_exc:
             _logger.error(
-                "connector_sync fail RPC failed job=%s org=%s: %s",
-                job.job_id, job.org_id, fail_exc,
+                "connector_sync fail RPC failed job=%s org=%s type=%s",
+                job.job_id, job.org_id, type(fail_exc).__name__,
             )
             return SyncCycleOutcome(
                 job_id=job.job_id,
@@ -1020,7 +1055,7 @@ class ConnectorSyncWorker:
                 attempt=job.attempt,
                 max_attempts=job.max_attempts,
                 trigger=job.trigger,
-                error=f"{error_text}; fail_rpc_error={fail_exc}"[:2000],
+                error=f"{error_text}; fail_rpc_error={type(fail_exc).__name__}"[:2000],
                 duration_seconds=elapsed(),
             )
         if not receipt.get("failed"):
@@ -1031,10 +1066,10 @@ class ConnectorSyncWorker:
                 try:
                     sc.connector_sync_clear_job_admissions(
                         self.cp, job_id=job.job_id)
-                except Exception:
+                except Exception as exc:
                     _logger.warning(
-                        "connector_sync clear admission ledger failed job=%s",
-                        job.job_id, exc_info=True)
+                        "connector_sync clear admission ledger failed job=%s type=%s",
+                        job.job_id, type(exc).__name__)
                 return SyncCycleOutcome(
                     job_id=job.job_id,
                     org_id=job.org_id,
@@ -1095,8 +1130,7 @@ class ConnectorSyncWorker:
             return adapter
         # Retryable (not permanent): another worker may own this source type,
         # and a single missing adapter must not park the connector forever.
-        raise SyncRetryableError(
-            f"no sync adapter registered for source_type {source_type!r}")
+        raise SyncRetryableError("no_sync_adapter")
 
     def _decrypt_credential(self, connector: Mapping[str, Any]) -> str | None:
         encrypted = connector.get("credential_enc")
@@ -1111,8 +1145,8 @@ class ConnectorSyncWorker:
                 table="connectors",
                 column="credential_enc",
             )
-        except Exception as exc:
-            raise SyncPermanentError(f"credential_decrypt_failed: {exc}") from exc
+        except Exception:
+            raise SyncPermanentError("credential_decrypt_failed") from None
 
     def _sdk_for(self, connector: Mapping[str, Any]) -> Any:
         if self._sdk_factory is not None:
@@ -1383,10 +1417,10 @@ class ConnectorSyncWorker:
                             connector_id=connector_id,
                             coordinate=entry["coordinate"],
                             point_id=entry["point_id"])
-                    except Exception:
+                    except Exception as exc:
                         _logger.warning(
                             "admission ledger validation cleanup failed "
-                            "job=%s", job.job_id, exc_info=True)
+                            "job=%s type=%s", job.job_id, type(exc).__name__)
                 raise SyncPermanentError("admission_bundle_invalid") from None
             if isinstance(exc, (Phase2Error, ValueError)):
                 raise SyncPermanentError("admission_validation_failed") from None
@@ -1427,10 +1461,10 @@ class ConnectorSyncWorker:
                                 self.cp, org_id=org_id,
                                 connector_id=connector_id,
                                 coordinate=coord, point_id=pre_pid)
-                        except Exception:
+                        except Exception as exc:
                             _logger.warning(
-                                "admission ledger dedup cleanup failed job=%s",
-                                job.job_id, exc_info=True)
+                                "admission ledger dedup cleanup failed job=%s type=%s",
+                                job.job_id, type(exc).__name__)
                     continue
                 actual = str(pid)
                 created_by_ref[ref] = actual
@@ -1442,10 +1476,10 @@ class ConnectorSyncWorker:
                             self.cp, job_id=job.job_id, org_id=org_id,
                             connector_id=connector_id,
                             points=[{"coordinate": coord, "point_id": actual}])
-                    except Exception:
+                    except Exception as exc:
                         _logger.warning(
-                            "admission ledger id reconcile failed job=%s",
-                            job.job_id, exc_info=True)
+                            "admission ledger id reconcile failed job=%s type=%s",
+                            job.job_id, type(exc).__name__)
 
         # Post-write compensation: if a tombstone landed during the write, the
         # newly created point must not survive; delete ONLY ledger-recorded
@@ -1497,8 +1531,9 @@ class ConnectorSyncWorker:
         if self._metrics_sink is not None:
             try:
                 self._metrics_sink(payload)
-            except Exception:
-                _logger.warning("connector_sync metrics_sink failed", exc_info=True)
+            except Exception as exc:
+                _logger.warning("connector_sync metrics_sink failed type=%s",
+                                type(exc).__name__)
         _logger.info("connector_sync metric", extra={"connector_sync": payload})
 
     def _record_outcome(self, outcome: SyncCycleOutcome) -> None:

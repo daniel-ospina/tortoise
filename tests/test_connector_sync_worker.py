@@ -502,7 +502,8 @@ def test_worker_decrypts_per_org_envelope_credential() -> None:
 def test_retry_backoff_dead_letter_and_schedule_parking() -> None:
     cp = _cp()
     sdk = _RecordingSDK()
-    adapter = _StaticAdapter(error=SyncRetryableError("upstream 429"))
+    adapter = _StaticAdapter(
+        error=SyncRetryableError("upstream 429 token=sk-secret"))
     worker = ConnectorSyncWorker(
         cp, sdk=sdk, worker_id="w1",
         adapters={"synthetic_feed": adapter}, clock=lambda: T0,
@@ -515,14 +516,18 @@ def test_retry_backoff_dead_letter_and_schedule_parking() -> None:
     assert first is not None
     assert first.status == "queued"
     assert first.retry_delay_seconds == 10
-    assert "upstream 429" in (first.error or "")
+    assert first.error == "SyncRetryableError: adapter_poll_failed"
+    assert "upstream 429" not in (first.error or "")
+    assert "sk-secret" not in (first.error or "")
     job = _job_rows(cp)[0]
     assert job["status"] == "queued"
     assert job["attempt"] == 1
-    assert job["last_error"].endswith("upstream 429")
+    assert job["last_error"] == "SyncRetryableError: adapter_poll_failed"
     conn = _connector(cp, CONN_A)
     assert conn["sync_status"] == "error"
-    assert "upstream 429" in conn["last_error"]
+    assert conn["last_error"] == "SyncRetryableError: adapter_poll_failed"
+    assert "sk-secret" not in json.dumps(
+        [first.as_metrics(), job, conn, worker.recent_metrics()])
     assert sdk.batches == []
 
     # Inside the backoff window: nothing is due.
@@ -559,7 +564,7 @@ def test_retry_backoff_dead_letter_and_schedule_parking() -> None:
 def test_permanent_failure_dead_letters_on_first_attempt() -> None:
     cp = _cp()
     adapter = _StaticAdapter(error=SyncRetryableError("placeholder"))
-    adapter.error = SyncPermanentError("bad scope")
+    adapter.error = SyncPermanentError("bad scope token=sk-secret")
     worker = ConnectorSyncWorker(
         cp, sdk=_RecordingSDK(), worker_id="w1",
         adapters={"synthetic_feed": adapter}, clock=lambda: T0,
@@ -568,7 +573,10 @@ def test_permanent_failure_dead_letters_on_first_attempt() -> None:
     outcome = worker.run_one(T0)
     assert outcome is not None and outcome.status == "dead_letter"
     assert outcome.attempt == 1
-    assert "bad scope" in (outcome.error or "")
+    assert outcome.error == "SyncPermanentError: adapter_poll_failed"
+    assert "bad scope" not in (outcome.error or "")
+    assert "sk-secret" not in json.dumps(
+        [outcome.as_metrics(), _job_rows(cp)[0], _connector(cp, CONN_A)])
 
 
 # ── 5. lease expiry recovery + token fencing ────────────────────────────────
