@@ -1784,6 +1784,23 @@ def _write_retry_safety(name: str, arguments=None) -> bool:
     return not _arguments_disable_convergence(name, arguments)
 
 
+def _wait_bound_write_fields(name: str, arguments, *, dispatched: bool) -> dict:
+    """Shared #10849 outcome for a write-set tool on either MCP wait bound."""
+    if not dispatched:
+        return {"committed": "none", "retry_safe": True,
+                "retry_rule": _WAIT_BOUND_RETRY_RULE_NOT_SENT}
+    if _arguments_say_preview(name, arguments):
+        return {"committed": "none", "retry_safe": True,
+                "retry_rule": _WAIT_BOUND_RETRY_RULE_PREVIEW}
+    retry_safe = _write_retry_safety(name, arguments)
+    return {
+        "committed": "unknown",
+        "retry_safe": retry_safe,
+        "retry_rule": (_WAIT_BOUND_RETRY_RULE_SAFE if retry_safe
+                       else _WAIT_BOUND_RETRY_RULE_UNSAFE),
+    }
+
+
 def _wait_bound_refusal_result(name: str | None = None,
                                arguments=None, *, dispatched: bool = True,
                                stages: dict | None = None) -> ToolResult:
@@ -1890,40 +1907,11 @@ def _wait_bound_refusal_result(name: str | None = None,
         data["stage"] = stages.get("stage")
         if stages.get("stages_ms"):
             data["stages_ms"] = stages["stages_ms"]
-    # The human channel. Not in the write set, so the shape it always had stands.
-    # NOT a claim that nothing was mutated: non-write-set tools can write (see the
-    # docstring's `_cas_write_onboarding_state` case).
     prose = _mcp_auth._TRANSPORT_WAIT_BOUND_MESSAGE
-    if name and name in WRITE_TOOL_NAMES and not dispatched:
-        # The transport refused BEFORE any dispatch was scheduled, so nothing
-        # was sent and nothing can commit. That is KNOWABLE here — the caller
-        # need not reconcile anything, and withholding the safe re-send would
-        # silently drop a write the caller never even issued.
-        prose = _mcp_auth._TRANSPORT_WAIT_BOUND_NOT_SENT_MESSAGE
-        data.update({
-            "committed": "none",
-            "retry_safe": True,
-            "retry_rule": _WAIT_BOUND_RETRY_RULE_NOT_SENT,
-        })
-    elif name and name in WRITE_TOOL_NAMES:
-        prose = _mcp_auth._TRANSPORT_WAIT_BOUND_WRITE_MESSAGE
-        if _arguments_say_preview(name, arguments):
-            # A preview writes nothing BY CONSTRUCTION, so the honest outcome is
-            # "none" rather than "unknown", and repeating it is safe — which is
-            # the one action a caller most needs back for a destructive preview.
-            data.update({
-                "committed": "none",
-                "retry_safe": True,
-                "retry_rule": _WAIT_BOUND_RETRY_RULE_PREVIEW,
-            })
-        else:
-            retry_safe = _write_retry_safety(name, arguments)
-            data.update({
-                "committed": "unknown",
-                "retry_safe": retry_safe,
-                "retry_rule": (_WAIT_BOUND_RETRY_RULE_SAFE if retry_safe
-                               else _WAIT_BOUND_RETRY_RULE_UNSAFE),
-            })
+    if name and name in WRITE_TOOL_NAMES:
+        prose = (_mcp_auth._TRANSPORT_WAIT_BOUND_WRITE_MESSAGE if dispatched
+                 else _mcp_auth._TRANSPORT_WAIT_BOUND_NOT_SENT_MESSAGE)
+        data.update(_wait_bound_write_fields(name, arguments, dispatched=dispatched))
     return ToolResult(
         content=prose,
         # The REST JSON-RPC error payload, carried on the channel this surface
@@ -16847,7 +16835,9 @@ def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str, *,
         raise exc_done from exc_done.__cause__
     if bound_expired:
         _record_mcp_lane_wait_breach()
-    if in_flight is not None and not in_flight.done():
+    # A completion during breach accounting still needs attribution. Future
+    # invokes a newly registered callback immediately if it has already settled.
+    if in_flight is not None:
         def _record_outcome(fut: Any) -> None:
             try:
                 from tortoise import monitoring as _mon
@@ -16865,6 +16855,25 @@ def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str, *,
 
         in_flight.add_done_callback(_record_outcome)
     return False, None
+
+
+def _write_lane_error(name: str, arguments: dict[str, Any], *, refused: bool) -> _SafeError:
+    """Keep the lane's tool error distinct from a transport refusal (#17675)."""
+    payload: dict[str, Any] = {
+        "error": (
+            "Write lane temporarily saturated — retry shortly"
+            if refused else "Write exceeded the interactive wait bound — "
+                            "check state before retrying"
+        ),
+        "code": "graph_unavailable",
+        "retryable": refused,
+    }
+    if name in WRITE_TOOL_NAMES:
+        # A queued call cancelled at expiry also missed its bound, but only
+        # refused proves it cannot commit. A missing future alone does not.
+        payload["retry_after"] = _mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S
+        payload.update(_wait_bound_write_fields(name, arguments, dispatched=not refused))
+    return _SafeError(payload)
 
 
 def _install_mcp_write_lane_bulkhead() -> None:
@@ -16956,16 +16965,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                             "MCP write lane refusal/timeout for %s: %s",
                             self.name, exc,
                         )
-                        return _SafeError({
-                            "error": (
-                                "Write lane temporarily saturated — retry shortly"
-                                if exc.refused
-                                else "Write exceeded the interactive wait bound — "
-                                     "check state before retrying"
-                            ),
-                            "code": "graph_unavailable",
-                            "retryable": bool(exc.refused),
-                        })
+                        return _write_lane_error(self.name, arguments, refused=exc.refused)
                     exempted = True
                     await _mcp_auth._drain_cold_setup()
                     try:
@@ -16987,16 +16987,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                             "MCP write lane refusal/timeout after cold setup for %s: %s",
                             self.name, again,
                         )
-                        return _SafeError({
-                            "error": (
-                                "Write lane temporarily saturated — retry shortly"
-                                if again.refused
-                                else "Write exceeded the interactive wait bound — "
-                                     "check state before retrying"
-                            ),
-                            "code": "graph_unavailable",
-                            "retryable": bool(again.refused),
-                        })
+                        return _write_lane_error(self.name, arguments, refused=again.refused)
             try:
                 if inspect.isawaitable(result):
                     result = await result
