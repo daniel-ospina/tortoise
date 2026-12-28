@@ -5697,3 +5697,56 @@ def test_shebang_preserves_raw_interpreter_argv0_and_rejects_missing_parent_dir(
     })
     v_missing_mid = mcp_selfcheck.classify("pi", project_dir=project)
     assert v_missing_mid.status == mcp_selfcheck.COMMAND_MISSING, v_missing_mid.line()
+
+
+def test_symlink_loop_and_file_cwd_do_not_crash_the_verifier(
+        project, tmp_path, monkeypatch):
+    """#17674: a symlink loop or a file used as `cwd` returns a verdict, never RuntimeError."""
+    root = tmp_path / "loop-case"
+    root.mkdir()
+    a = root / "a"
+    b = root / "b"
+    a.symlink_to(b)
+    b.symlink_to(a)
+
+    _write_config(project, {
+        "type": "stdio",
+        "command": str(a / "x"),
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_cmd = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_cmd.status == mcp_selfcheck.COMMAND_MISSING, v_cmd.line()
+
+    _write_config(project, {
+        "type": "stdio",
+        "command": "tortoise-mcp-bridge",
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/",
+                "PATH": str(a)},
+    })
+    v_path = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_path.status == mcp_selfcheck.COMMAND_MISSING, v_path.line()
+
+    _write_config(project, {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "cwd": str(a / "x"),
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_loop_cwd = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_loop_cwd.status == mcp_selfcheck.CWD_MISSING, v_loop_cwd.line()
+
+    file_cwd = root / "a-file"
+    file_cwd.write_text("not a directory", encoding="utf-8")
+    _write_config(project, {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "cwd": str(file_cwd),
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_file_cwd = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_file_cwd.status == mcp_selfcheck.CWD_MISSING, v_file_cwd.line()
+    assert "not a directory" in v_file_cwd.detail, v_file_cwd.detail

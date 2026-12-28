@@ -3118,7 +3118,7 @@ def _effective_probe_cwd(entry: dict, project_dir: Path | None) -> tuple[Path | 
     declared: Path | None = None
     if cwd_str:
         declared = _anchor_raw(Path(cwd_str), base_project)
-    if declared is not None and declared.exists():
+    if declared is not None and declared.is_dir():
         return declared, declared
     return declared, base_project
 
@@ -4624,13 +4624,18 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 detail=f"the entry's command `{cmd}` is not on PATH",
                 fix=fix_msg,
                 source=source, transport=transport, configs_read=read)
-        if declared_cwd is not None and not declared_cwd.exists():
+        if declared_cwd is not None and not declared_cwd.is_dir():
             raw_cwd = entry.get("cwd")
             cwd_text = _expand(raw_cwd)[0] if isinstance(raw_cwd, str) and raw_cwd else str(declared_cwd)
+            if declared_cwd.exists():
+                cwd_detail = (f"the entry's cwd `{cwd_text}` is not a directory, "
+                              f"so the command cannot be spawned there")
+            else:
+                cwd_detail = (f"the entry's cwd `{cwd_text}` does not exist, so the "
+                              f"command cannot be spawned there")
             return Verdict(
                 status=CWD_MISSING,
-                detail=f"the entry's cwd `{cwd_text}` does not exist, so the "
-                       f"command cannot be spawned there",
+                detail=cwd_detail,
                 fix=f"re-register it: `tortoise onboard --harness {harness}`",
                 source=_origin_of("cwd") or source, transport=transport,
                 configs_read=read)
@@ -4662,7 +4667,7 @@ def _classify(harness: str, *, project_dir: Path | None = None
                         resolved_script.resolve(strict=True).parent
                         if resolved_script is not None else None
                     )
-                except OSError:
+                except (OSError, RuntimeError):
                     script_dir = None
                 resolved_py = _resolve_stdio_executable(
                     launcher.python_cmd, child_env=child_env, probe_cwd=probe_cwd
