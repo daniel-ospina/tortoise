@@ -199,8 +199,10 @@ def test_only_active_record_fts_extends_chain_deadline(
     assert deadlines == [base / 1000]
 
 
-@pytest.mark.parametrize("text_s,structural_s", [(0, 0.75), (0.65, 0.9)])
-def test_only_record_fts_can_outlive_the_graph_deadline(monkeypatch, text_s, structural_s):
+@pytest.mark.parametrize("leg,text_s,delay_s", [
+    ("structural", 0, 0.75), ("structural", 0.65, 0.9), ("vector", 0.8, 0.657),
+])
+def test_only_record_fts_can_outlive_the_graph_deadline(monkeypatch, leg, text_s, delay_s):
     monkeypatch.setenv(search_engine.RECORD_TEXT_LEG_BUDGET_ENV, "1500")
     monkeypatch.setattr(graph_text_index, "enabled", lambda: False)
 
@@ -208,21 +210,21 @@ def test_only_record_fts_can_outlive_the_graph_deadline(monkeypatch, text_s, str
         time.sleep(text_s)
         return [("cold", 1.0)]
 
-    def structural(*args, **kwargs):
-        time.sleep(structural_s)
+    def delayed(*args, **kwargs):
+        time.sleep(delay_s)
         return [("late", 1.0)]
 
-    monkeypatch.setattr(search_engine, "run_structural_query", structural)
+    monkeypatch.setattr(search_engine, f"run_{leg}_query", delayed)
     trace = []
     start = time.monotonic()
     hits = search_engine.degradation_chain(
-        object(), "harbor", None, None, {"fts": True, "structural": True},
+        object(), "harbor", None, [1.0], {"fts": True, leg: True},
         pg_text=search, leg_trace=trace)
     elapsed = time.monotonic() - start
     assert hits == {"fts": [("cold", 1.0)]}
     assert [(e["leg"], e["reason"]) for e in trace] == [
-        ("fts", "record_text"), ("fts", "ok"), ("structural", "timeout")]
-    assert max(0.48, text_s) <= elapsed < (0.83 if text_s else 0.70)
+        ("fts", "record_text"), ("fts", "ok"), (leg, "timeout")]
+    assert max(0.48, text_s) <= elapsed < (text_s + 0.18 if text_s else 0.70)
 
 
 def test_graph_only_operator_timeout_has_no_record_diagnostic(monkeypatch):
@@ -252,8 +254,8 @@ def test_graph_only_operator_timeout_has_no_record_diagnostic(monkeypatch):
         "fts", ran=True, degraded=True, reason="timeout", count=0)]
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-def test_stalled_record_without_graph_gets_collector_diagnostic(monkeypatch, caplog, mixed):
+@pytest.mark.parametrize("mixed,traced", [(False, True), (True, True), (True, False)])
+def test_stalled_record_without_graph_gets_collector_diagnostic(monkeypatch, caplog, mixed, traced):
     monkeypatch.setenv(search_engine.RECORD_TEXT_LEG_BUDGET_ENV, "600")
     monkeypatch.setattr(graph_text_index, "enabled", lambda: False)
     monkeypatch.setattr(search_engine, "run_structural_query", lambda *a, **kw: [])
@@ -266,7 +268,7 @@ def test_stalled_record_without_graph_gets_collector_diagnostic(monkeypatch, cap
     search.residency_reason = "residency-miss"
     search.residency_source = "meta:residency"
     search.residency_declaration_read = "partial"
-    trace = []
+    trace = [] if traced else None
     started = time.monotonic()
     try:
         assert search_engine.degradation_chain(
@@ -276,14 +278,39 @@ def test_stalled_record_without_graph_gets_collector_diagnostic(monkeypatch, cap
     finally:
         release.set()
     assert 0.58 <= time.monotonic() - started < 0.90
+    assert any(r.levelname == "WARNING" and "record lexical" in r.message
+               and "timeout_ms=600" in r.message for r in caplog.records)
+    if trace is None:
+        return
     assert [e["reason"] for e in trace] == ["record_text_declined", "timeout"]
     assert trace[0] == search_engine._trace_entry(
         "fts", ran=True, degraded=True, reason="record_text_declined", count=0,
         declined=True, provenance="record_lexical", residency="residency-miss",
         residency_source="meta:residency", residency_declaration_read="partial",
         error_type="TimeoutError", detail="collector deadline after 600ms")
-    assert any(r.levelname == "WARNING" and "record lexical" in r.message
-               and "timeout_ms=600" in r.message for r in caplog.records)
+
+
+def test_completed_record_does_not_warn_on_untraced_graph_timeout(monkeypatch, caplog):
+    monkeypatch.setattr(graph_text_index, "enabled", lambda: True)
+    monkeypatch.setattr(search_engine, "_breaker_allow", lambda _: True)
+    monkeypatch.setattr(search_engine, "_breaker_record", lambda *a: None)
+    release = Event()
+    fallback = Event()
+
+    def stalled_graph(*args, **kwargs):
+        fallback.set()
+        release.wait(5)
+        return SimpleNamespace(result_set=[])
+
+    try:
+        assert search_engine.degradation_chain(
+            SimpleNamespace(query=stalled_graph), "harbor", None, None, {"fts": True},
+            pg_text=lambda *a, **kw: [], leg_trace=None, elevated_timeout_ms=250,
+        ) == {}
+    finally:
+        release.set()
+    assert fallback.is_set()
+    assert "record lexical leg exceeded collector deadline" not in caplog.text
 
 
 @pytest.mark.parametrize("budget,reserve,wait", [(1500, True, 1200), (600, True, 400),
@@ -456,7 +483,9 @@ def test_delayed_backfill_cancels_before_collector(monkeypatch, record, reserve,
     assert hits == {"fts": [("exact", 0.8)]}, trace
     assert len(bounds) == 1 and 0 < bounds[0] <= wait_ms - 70 - 100
     conn.rollback.assert_called_once_with()
-    assert [e["reason"] for e in trace] == ["record_text", "ok"]
+    assert [e["reason"] for e in trace] == [
+        "record_text_expansion_incomplete", "record_text", "ok"]
+    assert trace[0]["degraded"] and trace[0]["provenance"] == "record_lexical"
 
 
 @pytest.mark.parametrize("exact,limit,budget,expected", [
@@ -480,6 +509,189 @@ def test_exact_first_page_and_backfill_budget(monkeypatch, record, exact, limit,
     hits = record_lexical.text_search(scope, "point", "harbor charter", limit, timeout_ms=budget)
     assert [pid for pid, _ in hits] == expected
     assert expanded == ([False] if expected == exact else [False, True])
+
+
+@pytest.fixture
+def rpc_cursor(monkeypatch, record):
+    monkeypatch.setattr(record_lexical, "lexical_engine", lambda: record_lexical.ENGINE_TSVECTOR)
+    conn = Mock()
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **kw: conn)
+    monkeypatch.setattr(record_projection, "scope_connection", lambda c, org: c.cursor())
+    return conn, conn.cursor.return_value
+
+
+def cancel_statement():
+    cancelled = TimeoutError("cancelled statement")
+    cancelled.pgcode = "57014"
+    raise cancelled
+
+
+@pytest.mark.parametrize("entity", ["object", "subject"])
+@pytest.mark.parametrize("failure", [
+    "secondary_exact", "secondary_empty", "secondary_expanded", "secondary_fold", "no_primary",
+])
+def test_named_nomination_cancellation(monkeypatch, rpc_cursor, caplog, entity, failure):
+    from tortoise import record_vector
+
+    conn, cursor = rpc_cursor
+    calls, secondary_sql = [], []
+
+    def fold(conn, cur, scope, label, keys, excluded, *, folded_props, arm):
+        if failure == "secondary_fold" and "resident" in keys:
+            cancel_statement()
+        folded_props.update({key: {"id": key} for key in keys})
+        return set()
+
+    def execute(sql, params=()):
+        if "SAVEPOINT" in sql:
+            return
+        assert f"public.record_lexical_search_{entity}" in sql
+        secondary = params[7] is not None
+        expanded = params[2] is not None
+        calls.append((secondary, expanded))
+        if secondary:
+            secondary_sql.append(sql)
+            if failure == "secondary_exact" or (expanded and failure != "secondary_fold"):
+                cancel_statement()
+            cursor.fetchall.return_value = (
+                [] if failure == "secondary_empty" else [("resident", 0.9, "2026-12-25")])
+        else:
+            cursor.fetchall.return_value = (
+                [] if failure == "no_primary" else [("primary", 0.8, "2026-12-24")])
+
+    cursor.execute.side_effect = execute
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", fold)
+    props, trace = {}, []
+    search = record_lexical.searcher(
+        kinds=("wanted",), hit_props=props, nominate_resident_tiers=True,
+        timeout_ms=1500, status_trace=trace)
+    if failure == "no_primary":
+        # The secondary exact hit is itself usable even on an empty primary.
+        expected = [("resident", 0.9)]
+    elif failure in ("secondary_exact", "secondary_empty", "secondary_fold"):
+        expected = [("primary", 0.8)]
+    else:
+        expected = [("resident", 0.9), ("primary", 0.8)]
+    assert search(entity, "harbor charter", 2, ()) == expected
+    assert set(props) == {key for key, _ in expected}
+    assert calls[:3] == [(False, False), (False, True), (True, False)]
+    if failure != "no_primary":
+        assert all("SET LOCAL statement_timeout" in sql for sql in secondary_sql)
+    if failure != "secondary_exact":
+        assert calls[3:] == [(True, True)]
+    if failure in ("secondary_exact", "secondary_empty", "secondary_fold"):
+        conn.rollback.assert_called_once_with()
+        assert "secondary nomination" in caplog.text
+    else:
+        assert "ROLLBACK TO SAVEPOINT" in cursor.execute.call_args.args[0]
+    assert any(r.levelname == "WARNING" and "sqlstate=57014" in r.message for r in caplog.records)
+    assert [e["reason"] for e in trace] == ["record_text_expansion_incomplete"]
+    assert trace[0]["degraded"] and trace[0]["count"] == len(expected)
+
+
+def test_failed_secondary_without_any_matches_raises(rpc_cursor, caplog):
+    _, cursor = rpc_cursor
+
+    def execute(sql, params):
+        if params[7]:
+            cancel_statement()
+        cursor.fetchall.return_value = []
+
+    cursor.execute.side_effect = execute
+    search = record_lexical.searcher(kinds=("wanted",), hit_props={}, nominate_resident_tiers=True)
+    with pytest.raises(record_lexical.RecordTextError, match="sqlstate=57014"):
+        search("object", "harbor charter", 2, ())
+    assert "keeping primary hits" not in caplog.text
+
+
+@pytest.mark.parametrize("outcome", ["complete", "cancelled", "skipped", "full_prior"])
+def test_source_nomination_exact_first_preserves_both_windows(rpc_cursor, caplog, outcome):
+    conn, cursor = rpc_cursor
+    calls = []
+
+    def row(key, tier, score):
+        return (key, score, key, key, tier, None, "2026-12-24", None)
+
+    exact = [row("prior", "T0", 0.9), row("wanted", "T1", 0.8)]
+    if outcome == "full_prior":
+        exact.append(row("prior2", "T3", 0.7))
+
+    def execute(sql, params):
+        calls.append((sql, params))
+        if params[2] is None:
+            cursor.fetchall.return_value = exact
+        elif outcome == "cancelled":
+            cancel_statement()
+        elif outcome == "full_prior":
+            cursor.fetchall.return_value = [
+                row("overflow", "T2", 1.0), row("more", "T1", 0.5)]
+        else:
+            cursor.fetchall.return_value = [
+                row("prior", "T0", 1.0), row("wanted", "T1", 0.99),
+                row("more", "T1", 0.5), row("more-prior", "T2", 0.4)]
+
+    cursor.execute.side_effect = execute
+    trace, props = [], {}
+    search = record_lexical.searcher(
+        kinds=("T1",), hit_props=props, nominate_resident_tiers=True, status_trace=trace,
+        timeout_ms=50 if outcome == "skipped" else 1500)
+    expected = [("prior", 0.9), ("wanted", 0.8)]
+    if outcome == "complete":
+        expected += [("more", 0.5), ("more-prior", 0.4)]
+    elif outcome == "full_prior":
+        expected += [("prior2", 0.7), ("more", 0.5)]
+    assert search("source", "harbor charter", 2) == expected
+    assert set(props) == {key for key, _ in expected}
+    assert len(calls) == (1 if outcome == "skipped" else 2)
+    for i, (sql, params) in enumerate(calls):
+        assert sql.count("public.record_lexical_search_source") == 2
+        assert "WHERE EXISTS (SELECT 1 FROM wanted)" in sql
+        assert "ORDER BY score DESC, coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key" in sql
+        assert params[2] == params[13] == (None if i == 0 else ["charter", "harbor"])
+        assert params[3] == params[14] == 2
+        assert params[5] == ["T1"] and params[16] == ["T0", "T2", "T3", "T4"]
+    if outcome == "cancelled":
+        conn.rollback.assert_called_once_with()
+        assert "sqlstate=57014" in caplog.text
+    assert [e["reason"] for e in trace] == (
+        ["record_text_expansion_incomplete"] if outcome in ("cancelled", "skipped") else [])
+
+
+@pytest.mark.parametrize("outcome", ["complete", "cancelled", "no_exact", "full_prior"])
+def test_source_concept_can_occupy_both_windows_once(rpc_cursor, outcome):
+    _, cursor = rpc_cursor
+    both = ("both", 0.9, "both", "Harbor charter", "T2", "custom", None, None)
+    wanted = ("wanted", 0.8, "wanted", "Harbor", "T1", None, None, None)
+    prior = ("prior", 0.7, "prior", "Charter", "T3", None, None, None)
+
+    def execute(sql, params):
+        if params[2] is None:
+            exact = [] if outcome == "no_exact" else [both, both]
+            if outcome == "full_prior":
+                exact.append(prior)
+            cursor.fetchall.return_value = exact
+        elif outcome == "cancelled":
+            cancel_statement()
+        elif outcome == "full_prior":
+            overflow = ("overflow", 1.0, "overflow", "Charter", "T4", None, None, None)
+            cursor.fetchall.return_value = [overflow, both, both, wanted]
+        else:
+            cursor.fetchall.return_value = [both, both, wanted, prior]
+
+    cursor.execute.side_effect = execute
+    trace = []
+    search = record_lexical.searcher(
+        kinds=("T1", "core:conversation"), kind_concept_ids=("custom",),
+        hit_props={}, nominate_resident_tiers=True, status_trace=trace)
+    hits = search("source", "harbor charter", 2)
+    if outcome == "cancelled":
+        assert hits == [("both", 0.9)]
+    elif outcome == "full_prior":
+        assert hits == [("both", 0.9), ("prior", 0.7), ("wanted", 0.8)]
+    else:
+        assert hits == [("both", 0.9), ("wanted", 0.8), ("prior", 0.7)]
+    assert [entry["reason"] for entry in trace] == (
+        ["record_text_expansion_incomplete"] if outcome == "cancelled" else [])
 
 
 def test_record_searcher_init_failure_warns(monkeypatch, record, caplog):
@@ -517,6 +729,59 @@ def cold_sdk(monkeypatch, record, tmp_path):
 def point_row(pid, content):
     props = {"content": content, "pointKind": "statement", "status": "active"}
     return (pid, 0.75, *(props.get(key) for key in record_lexical._POINT_FIELDS))
+
+
+@pytest.mark.parametrize("outcome", ["complete", "cancelled", "skipped", "cancelled_with_bm25"])
+def test_expansion_completeness_reaches_sdk(monkeypatch, cold_sdk, rpc_cursor, outcome):
+    from tortoise.truncation import lost_leg_owners
+
+    _, cursor = rpc_cursor
+    now = 0.0
+    monkeypatch.setattr(record_lexical, "time", SimpleNamespace(monotonic=lambda: now))
+    calls = []
+    exact = point_row("exact", "Harbor charter")
+
+    def execute(sql, params):
+        nonlocal now
+        calls.append(params[2])
+        if params[2] is None:
+            cursor.fetchall.return_value = [exact]
+            if outcome == "skipped":
+                now += 1.45  # 50 ms left, below the cleanup reserve
+        elif outcome == "complete":
+            cursor.fetchall.return_value = [exact, point_row("more", "Harbor expansion")]
+        else:
+            cancel_statement()
+
+    cursor.execute.side_effect = execute
+    if outcome == "cancelled_with_bm25":
+        # An answering graph arm covers its own slot, not missing cold rows.
+        def rescore(*args, leg_trace, **kwargs):
+            leg_trace.append(search_engine._trace_entry(
+                "fts", ran=True, degraded=False, reason="ok", count=1))
+            return [("exact", 0.75)]
+
+        monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+        monkeypatch.setattr(search_engine, "run_bm25_query", rescore)
+
+    cold_sdk._get_proj()
+    cold_sdk._mark_cache_skipped_write()
+    trace, trunc = [], {}
+    hits = cold_sdk._tortoise_fts_query(
+        "harbor charter", limit=5, leg_trace=trace, _truncation_out=trunc)
+    complete = outcome == "complete"
+    assert calls == ([None] if outcome == "skipped" else [None, ["charter", "harbor"]])
+    assert [hit["id"] for hit in hits] == (["exact", "more"] if complete else ["exact"])
+    fts = [e for e in trace if e["leg"] == "fts"]
+    if outcome == "cancelled_with_bm25":
+        assert fts[-1]["reason"] == "ok"
+        assert not lost_leg_owners({"fts": True}, fts, skip_from=len(fts) - 1)
+        fts.pop()
+    assert [e["reason"] for e in fts] == (
+        ([] if complete else ["record_text_expansion_incomplete"]) + ["record_text", "ok"])
+    assert lost_leg_owners({"fts": True}, fts) == (set() if complete else {"fts"})
+    assert trunc["truncated"] is (not complete)
+    assert trunc["_exact"] is complete
 
 
 @pytest.mark.parametrize("spaces", [None, frozenset({"space-a"})])

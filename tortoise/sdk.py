@@ -70800,6 +70800,10 @@ class TortoiseSDK:
                 if (named_entity and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
                         and getattr(_pg_vector, "incomplete_eligibility", False) is True):
                     _eligibility_failed(label, _trunc, status_trace)
+                # A successful graph BM25 pass can cover a lost FTS slot,
+                # but cannot establish completeness of cold record matches.
+                if entry.get("reason") == "record_text_expansion_incomplete":
+                    _trunc["incomplete"] = True
                 if entry.get("reason") == "record_text":
                     _hit_props = _text_props
                     named_rows = text_named_rows

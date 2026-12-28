@@ -1429,25 +1429,33 @@ def text_search(
         raise RecordTextError(
             f"the record could not be opened ({type(e).__name__}) — the lexical "
             "fault-in leg did not answer") from e
-    def _combine_nominate(
+
+    # Only Sources share an SQL statement. Objects and Subjects need two
+    # independent post-filter loops to fold the status of each candidate.
+    prior_tiers: list[str] = []
+    if want_nominate and entity_type == "source" and kinds:
+        from .source_credibility import TIER_PRIORS
+
+        others = TIER_PRIORS.keys() - set(kinds)
+        if len(others) < len(TIER_PRIORS):
+            prior_tiers = sorted(others)
+
+    def _combine_source_tiers(
         primary: tuple[str, tuple[Any, ...]],
         secondary: tuple[str, tuple[Any, ...]] | None,
-        tie: str,
     ) -> tuple[str, tuple[Any, ...]]:
         if secondary is None:
             return primary
         sql, params = primary
-        # A retyped Object or Subject can be the only match.
-        # The SDK checks these IDs before deciding graph fallback.
-        require_hit = "" if named else "WHERE EXISTS (SELECT 1 FROM wanted)"
         # #16918 / Hindsight #7542: fence the candidate window MATERIALIZED.
-        # It is read twice on the non-named arm (SELECT + EXISTS), and inlining
+        # It is read twice (SELECT + EXISTS), and inlining
         # it lets the planner flatten the combined ranking into a nested loop.
         return (
             f"WITH wanted AS MATERIALIZED ({sql}) SELECT * FROM ("
             f"SELECT * FROM wanted UNION ALL SELECT * FROM ({secondary[0]}) AS prior "
-            f"{require_hit}) AS hits "
-            f"ORDER BY score DESC, {tie}",
+            "WHERE EXISTS (SELECT 1 FROM wanted)) AS hits "
+            "ORDER BY score DESC, coalesce(nullif(updated_at, ''), created_at, '') DESC, "
+            "key DESC, node_key",
             (*params, *secondary[1]),
         )
 
@@ -1457,7 +1465,6 @@ def text_search(
         batch_limit: int = limit,
         include_node_key: bool = False,
         only_secondary: bool = False,
-        combine_nominate: bool,
         allow_expansion: bool,
     ) -> tuple[str, tuple[Any, ...]] | None:
         if only_secondary:
@@ -1490,43 +1497,20 @@ def text_search(
         )
         if stmt is None:
             return None
-        if combine_nominate:
-            secondary = None
-            tie = ""
-            if named:
-                secondary = rpc_text_statement(
-                    entity_type, scope, query, batch_limit,
-                    allowed_space_ids=allowed_space_ids,
-                    graph_namespace=graph_namespace,
-                    excluded_keys=terminal_keys,
-                    excluded_kinds=kinds,
-                    excluded_kind_concept_ids=kind_concept_ids,
-                    include_hit_props=True,
-                    include_node_key=include_node_key,
-                    keep_numeric=keep_numeric,
-                    expansion_terms=expansion_terms,
-                    allow_expansion=allow_expansion,
-                )
-                tie = "coalesce(created_at, '') DESC, key DESC"
-            elif kinds:
-                from .source_credibility import TIER_PRIORS
-
-                others = TIER_PRIORS.keys() - set(kinds)
-                if others and len(others) < len(TIER_PRIORS):
-                    secondary = rpc_text_statement(
-                        entity_type, scope, query, batch_limit,
-                        allowed_space_ids=allowed_space_ids,
-                        graph_namespace=graph_namespace,
-                        kinds=sorted(others),
-                        excluded_statuses=excluded_statuses,
-                        include_hit_props=True,
-                        include_node_key=include_node_key,
-                        keep_numeric=keep_numeric,
-                        expansion_terms=expansion_terms,
-                        allow_expansion=allow_expansion,
-                    )
-                tie = "coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key"
-            stmt = _combine_nominate(stmt, secondary, tie)
+        if prior_tiers:
+            secondary = rpc_text_statement(
+                entity_type, scope, query, batch_limit,
+                allowed_space_ids=allowed_space_ids,
+                graph_namespace=graph_namespace,
+                kinds=prior_tiers,
+                excluded_statuses=excluded_statuses,
+                include_hit_props=True,
+                include_node_key=include_node_key,
+                keep_numeric=keep_numeric,
+                expansion_terms=expansion_terms,
+                allow_expansion=allow_expansion,
+            )
+            stmt = _combine_source_tiers(stmt, secondary)
         return stmt
 
     def _build_direct_stmt(
@@ -1537,7 +1521,6 @@ def text_search(
         batch_limit: int = limit,
         include_node_key: bool = False,
         only_secondary: bool = False,
-        combine_nominate: bool,
     ) -> tuple[str, tuple[Any, ...]] | None:
         if only_secondary:
             column = _KIND_COLUMNS[entity_type]
@@ -1580,55 +1563,33 @@ def text_search(
         )
         if stmt is None:
             return None
-        if combine_nominate:
-            # A resident can have a newer kind than the record. Give these
-            # candidates a separate bounded window so they cannot crowd out
-            # matching cold rows. The SDK verifies residency before fusion.
-            secondary = None
-            tie = ""
-            if named:
-                column = _KIND_COLUMNS[entity_type]
-                kcid_col = _KIND_CONCEPT_COLUMNS.get(entity_type)
-                neg_preds = []
-                neg_params = []
-                if kinds:
-                    neg_preds.append(f"{column} <> ALL(%s)")
-                    neg_params.append(list(kinds))
-                if kind_concept_ids and kcid_col:
-                    neg_preds.append(f"({kcid_col} IS NULL OR {kcid_col} <> ALL(%s))")
-                    neg_params.append(list(kind_concept_ids))
-                if neg_preds:
-                    secondary = text_statement(
-                        entity_type, scope, query, batch_limit,
-                        allowed_space_ids=allowed_space_ids,
-                        graph_namespace=graph_namespace,
-                        where=[*(cur_where or []), *neg_preds],
-                        key_params=(*cur_key_params, *neg_params), include_hit_props=True,
-                        include_node_key=include_node_key,
-                        keep_numeric=keep_numeric, expansion_terms=expansion_terms,
-                        engine=engine)
-                tie = "coalesce(created_at, '') DESC, key DESC"
-            elif kinds:
-                from .source_credibility import TIER_PRIORS
-
-                others = TIER_PRIORS.keys() - set(kinds)
-                if others and len(others) < len(TIER_PRIORS):
-                    secondary = text_statement(
-                        entity_type, scope, query, batch_limit, kinds=sorted(others),
-                        allowed_space_ids=allowed_space_ids,
-                        graph_namespace=graph_namespace,
-                        excluded_statuses=excluded_statuses, include_hit_props=True,
-                        include_node_key=include_node_key,
-                        keep_numeric=keep_numeric, expansion_terms=expansion_terms,
-                        engine=engine)
-                tie = "coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key"
-            stmt = _combine_nominate(stmt, secondary, tie)
+        if prior_tiers:
+            secondary = text_statement(
+                entity_type, scope, query, batch_limit, kinds=prior_tiers,
+                allowed_space_ids=allowed_space_ids,
+                graph_namespace=graph_namespace,
+                excluded_statuses=excluded_statuses, include_hit_props=True,
+                include_node_key=include_node_key,
+                keep_numeric=keep_numeric, expansion_terms=expansion_terms,
+                engine=engine)
+            stmt = _combine_source_tiers(stmt, secondary)
         return stmt
 
     engine = lexical_engine()
     use_direct_tsvector = False
     use_pg_search = engine == ENGINE_PG_SEARCH
     failed_backfill: RecordTextError | RecordTextDeclined | None = None
+
+    def _rollback_optional_read() -> None:
+        # No further SQL on this connection. Don't park a broken handle
+        # or let a failed rollback erase already verified rows.
+        try:
+            conn.rollback()
+        except Exception:
+            from .record_writer import discard_connection
+
+            with contextlib.suppress(Exception):
+                discard_connection(conn)
 
     def _reopen_after(cause: BaseException) -> None:
         """Rollback/reopen through the ONE door after a fallback error.
@@ -1659,7 +1620,7 @@ def text_search(
         excluded_keys: list[str] | None,
         include_node_key: bool = False,
         only_secondary: bool = False,
-        combine_nominate: bool = want_nominate,
+        protect_primary: bool = False,
         stream_exact: set[str] | None = None,
         backfill_deadline: float | None = deadline,
     ) -> tuple[list, bool]:
@@ -1674,7 +1635,6 @@ def text_search(
                     engine=ENGINE_PG_SEARCH, batch_limit=batch_limit,
                     include_node_key=include_node_key,
                     only_secondary=only_secondary,
-                    combine_nominate=combine_nominate,
                 )
                 if pg_stmt is None:
                     return [], False
@@ -1695,16 +1655,28 @@ def text_search(
                 use_pg_search = False
                 _reopen_after(pg_err)
         if not use_direct_tsvector:
+            def _optional_ms() -> int | None:
+                if backfill_deadline is None:
+                    return None
+                remaining_ms = int((backfill_deadline - time.monotonic()) * 1000)
+                if remaining_ms < _BACKFILL_RESERVE_MS:
+                    raise RecordTextDeclined("insufficient time for lexical backfill")
+                return remaining_ms - _BACKFILL_RESERVE_MS
+
             def _rpc(*, allow_expansion: bool, backfill_ms: int | None = None) -> list:
                 stmt = _build_rpc_stmt(
                     excluded_keys, batch_limit=batch_limit,
                     include_node_key=include_node_key,
-                    only_secondary=only_secondary, combine_nominate=combine_nominate,
+                    only_secondary=only_secondary,
                     allow_expansion=allow_expansion,
                 )
                 if stmt is None:
                     return []
                 sql, params = stmt
+                if protect_primary and backfill_ms is None:
+                    # Even the first statement in a supplemental stream
+                    # must return before the caller abandons the primary.
+                    backfill_ms = _optional_ms()
                 if backfill_ms is not None:
                     # Postgres times each statement separately. Tighten only
                     # the optional RPC, in the same round trip as the query.
@@ -1714,29 +1686,54 @@ def text_search(
 
             exact_rows = []
             try:
-                if not only_secondary and not combine_nominate:
-                    terms, _ = or_query_terms(
-                        query, keep_numeric=keep_numeric,
-                        expansion_terms=list(expansion_terms) if expansion_terms else None)
-                    if len(terms) > 1:
-                        exact_rows = _rpc(allow_expansion=False)
-                        if stream_exact is not None:
-                            stream_exact.update(str(row[0]) for row in exact_rows)
+                terms, _ = or_query_terms(
+                    query, keep_numeric=keep_numeric,
+                    expansion_terms=list(expansion_terms) if expansion_terms else None)
+                if len(terms) > 1:
+                    exact_rows = _rpc(allow_expansion=False)
+                    if stream_exact is not None:
+                        stream_exact.update(str(row[0]) for row in exact_rows)
+                # The two Source windows rank independently. A Source can
+                # match wanted by concept AND prior by tier. Its two copies
+                # occupy one slot in each window but yield just one hit.
+                slots = {"wanted": batch_limit}
+                if prior_tiers:
+                    slots["prior"] = batch_limit
+                seen = set()
+
+                def _take_unique(rows):
+                    for row in rows:
+                        if row[0] in seen:
+                            continue
+                        windows = ("wanted",)
+                        if prior_tiers:
+                            fields = _hit_properties("source", row[2:])
+                            if fields["sourceKind"] in prior_tiers:
+                                windows = ("prior",)
+                                if fields["kindConceptId"] in (kind_concept_ids or ()):
+                                    windows = ("wanted", "prior")
+                        if not any(slots[w] for w in windows):
+                            continue
+                        for w in windows:
+                            slots[w] = max(0, slots[w] - 1)
+                        seen.add(row[0])
+                        yield row
+
                 # A later candidate page can have zero new exact matches
                 # while earlier, already verified exact hits still survive.
                 if not exact_rows and not stream_exact:
-                    return _rpc(allow_expansion=True), include_node_key
-                if len(exact_rows) >= batch_limit:
+                    rows = _rpc(allow_expansion=True)
+                    return (list(_take_unique(rows)) if prior_tiers else rows), include_node_key
+
+                exact_rows = list(_take_unique(exact_rows))
+                if not any(slots.values()):
                     return exact_rows, include_node_key
-                backfill_ms = None
-                if backfill_deadline is not None:
-                    remaining_ms = int((backfill_deadline - time.monotonic()) * 1000)
-                    if remaining_ms < _BACKFILL_RESERVE_MS:
-                        if snapshot and failed_backfill is None:
-                            failed_backfill = RecordTextDeclined(
-                                "insufficient time for lexical backfill")
-                        return exact_rows, include_node_key
-                    backfill_ms = remaining_ms - _BACKFILL_RESERVE_MS
+                try:
+                    backfill_ms = _optional_ms()
+                except RecordTextDeclined as skipped:
+                    if failed_backfill is None:
+                        failed_backfill = skipped
+                    return exact_rows, include_node_key
 
                 # Lifecycle checks and subsequent pages must use the same
                 # REPEATABLE READ snapshot as the already folded candidates.
@@ -1750,18 +1747,9 @@ def text_search(
                         entity_type, type(bf_err.__cause__ or bf_err).__name__, bf_err)
                     if _is_rpc_missing_error(bf_err):
                         use_direct_tsvector = True
-                    if snapshot:
-                        failed_backfill = bf_err
-                    else:
-                        # No more statements on this arm. A broken handle
-                        # must not re-enter the pool or erase completed hits.
-                        try:
-                            conn.rollback()
-                        except Exception:
-                            from .record_writer import discard_connection
-
-                            with contextlib.suppress(Exception):
-                                discard_connection(conn)
+                    failed_backfill = bf_err
+                    if not snapshot:
+                        _rollback_optional_read()
                     return exact_rows, include_node_key
                 finally:
                     if snapshot:
@@ -1770,13 +1758,7 @@ def text_search(
                         cur.execute("ROLLBACK TO SAVEPOINT lexical_backfill; "
                                     "RELEASE SAVEPOINT lexical_backfill")
 
-                seen = {row[0] for row in exact_rows}
-                for row in backfill:
-                    if row[0] not in seen:
-                        seen.add(row[0])
-                        exact_rows.append(row)
-                        if len(exact_rows) >= batch_limit:
-                            break
+                exact_rows.extend(_take_unique(backfill))
                 return exact_rows, include_node_key
             except RecordTextError as rpc_err:
                 if not _is_rpc_missing_error(rpc_err):
@@ -1798,7 +1780,6 @@ def text_search(
             engine=ENGINE_TSVECTOR, batch_limit=batch_limit,
             include_node_key=include_node_key,
             only_secondary=only_secondary,
-            combine_nominate=combine_nominate,
         )
         if direct_stmt is None:
             return [], False
@@ -1826,6 +1807,7 @@ def text_search(
         prefetches that always overflow on large tenants (live-v4: 43k+ objects,
         498 ms full-table `public.event` scan).
         """
+        nonlocal failed_backfill
         needs_status_check = excluded_statuses != ()
         needs_folded_props = folded and named and hit_props is not None
         if not needs_status_check and not needs_folded_props:
@@ -1850,7 +1832,7 @@ def text_search(
             except _rv.RecordVectorDeclined as decl:
                 raise RecordTextDeclined(str(decl)) from decl
 
-        def _collect_stream(*, only_secondary: bool = False) -> list:
+        def _collect_stream(*, only_secondary: bool = False, protect_primary: bool = False) -> list:
             if not needs_status_check and target_limit > _rv._FOLDED_TERMINAL_KEY_BUDGET:
                 raise RecordTextDeclined(
                     f"the `{entity_type}` candidate fold limit ({target_limit}) "
@@ -1889,7 +1871,7 @@ def text_search(
                     excluded_keys=seen_keys or None,
                     include_node_key=want_node_key,
                     only_secondary=only_secondary,
-                    combine_nominate=False,
+                    protect_primary=protect_primary,
                     stream_exact=stream_exact, backfill_deadline=backfill_deadline,
                 )
                 if not batch:
@@ -1968,7 +1950,23 @@ def text_search(
         primary_rows = _collect_stream(only_secondary=False)
         if not want_nominate:
             return primary_rows
-        secondary_rows = _collect_stream(only_secondary=True)
+        try:
+            secondary_rows = _collect_stream(only_secondary=True, protect_primary=bool(primary_rows))
+        except Exception as secondary_err:
+            if not primary_rows:
+                raise
+            if isinstance(secondary_err, (RecordTextError, RecordTextDeclined)):
+                failed_backfill = secondary_err
+            elif getattr(secondary_err, "pgcode", None) == "57014":
+                # Lifecycle reads use the cursor directly, outside _search_rows.
+                failed_backfill = RecordTextError("secondary nomination cancelled (sqlstate=57014)")
+            else:
+                raise
+            _RPC_LOG.warning(
+                "record lexical secondary nomination failed for %s (%s), keeping primary hits: %s",
+                entity_type, type(secondary_err.__cause__ or secondary_err).__name__, failed_backfill)
+            _rollback_optional_read()
+            return primary_rows
         merged: list = []
         merged_keys: set[str] = set()
         for r in (*primary_rows, *secondary_rows):
@@ -1977,7 +1975,7 @@ def text_search(
                 continue
             merged_keys.add(rk)
             merged.append(r)
-        # Preserve `_combine_nominate`'s exact ordering for named entities:
+        # Preserve the shared ordering for named entities:
         # `ORDER BY score DESC, coalesce(created_at, '') DESC, key DESC`.
         merged.sort(
             key=lambda r: (
@@ -2017,6 +2015,12 @@ def text_search(
             # The first occurrence is the highest ranked for this search key.
             hit_props.setdefault(str(key), _hit_properties(entity_type, row[2:]))
         out.append((str(key), float(score or 0.0)))
+    if out and failed_backfill is not None and status_trace is not None:
+        status_trace.append({
+            "leg": "fts", "ran": True, "degraded": True,
+            "reason": "record_text_expansion_incomplete", "count": len(out),
+            "provenance": "record_lexical", "error_type": type(failed_backfill).__name__,
+        })
     return out
 
 

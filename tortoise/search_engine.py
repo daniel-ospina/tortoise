@@ -6583,12 +6583,13 @@ def degradation_chain(
         fts_timeout = runner_timeout
         if pg_text is not None and strategies.get("fts") and query and elevated_timeout_ms is None:
             fts_timeout = record_text_leg_budget_ms()
-        # R3 (#1542) D4: the per-strategy private list is passed ONLY when
-        # tracing is active — a default (leg_trace=None) caller sees
-        # byte-identical submit kwargs (the bench fakes in
-        # tests/bench/test_degradation_chain.py pin this).
+        # Keep the record verdict even without a public trace. Otherwise
+        # a stalled graph fallback would look like a stalled record RPC.
+        if pg_text is not None and not trace_active:
+            private["fts"] = []
+
         def _runner_kwargs(name: str) -> dict:
-            return ({"leg_trace": private.get(name)} if trace_active else {})
+            return {"leg_trace": private[name]} if name in private else {}
 
         # #1391: the caller's exclusion applies uniformly (best-match AND
         # full-scan). Full-scan completeness callers (the #1353 supersede-
@@ -6738,6 +6739,15 @@ def degradation_chain(
                                    fts_timeout, e)
                     _seal_uncollected(remaining, results, timed_out, abandonment)
 
+        record_entries = []
+        if "fts" in timed_out and pg_text is not None:
+            record_entries = [e for e in list(private["fts"])
+                              if e.get("provenance") == "record_lexical"]
+            if not record_entries:
+                logger.warning(
+                    "record lexical leg exceeded collector deadline: timeout_ms=%d",
+                    fts_timeout)
+
         # R3 (#1542) D4: merge the private lists in FIXED order (fts, vector,
         # structural) — as_completed yields in COMPLETION order, so the merge
         # must not follow it. Timed-out strategies get their self-recorded
@@ -6747,17 +6757,9 @@ def degradation_chain(
             for strategy_name in ("fts", "vector", "structural"):
                 if strategy_name in timed_out:
                     if strategy_name == "fts" and pg_text is not None:
-                        # A stalled graph fallback must not erase the record's
-                        # own verdict. Snapshot only completed diagnostics.
-                        fts_private = list(private.get("fts") or ())
-                        record_entries = [e for e in fts_private
-                                          if e.get("provenance") == "record_lexical"]
                         if record_entries:
                             leg_trace.extend(record_entries)
                         else:
-                            logger.warning(
-                                "record lexical leg exceeded collector deadline: timeout_ms=%d",
-                                fts_timeout)
                             leg_trace.append(_trace_entry(
                                 "fts", ran=True, degraded=True, reason="record_text_declined",
                                 count=0, declined=True, provenance="record_lexical",
