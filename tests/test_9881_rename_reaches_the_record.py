@@ -270,7 +270,7 @@ def test_the_public_rename_door_moves_the_records_name_live_and_on_replay(
         sdk = TortoiseSDK(str(tmp_path / "graph.db"),
                           event_log_path=str(journal_path))
         with use_record_tenant(*live):
-            created = sdk.create_entity("object", name="Acme", objectKind="org")
+            created = sdk.create_entity("object", name="Acme", objectKind="core:Object")
             object_id = created["node"]["id"]
             sdk.update_knowledge(object_id, name="AcmeRenamed")
 
@@ -309,7 +309,7 @@ def test_the_public_rename_door_moves_the_records_name_live_and_on_replay(
         # ── (c) the record→cache READ returns the new name ──
         import tortoise.cache_projection as cp
         row = {"id": live_rows[0][0], "node_key": live_rows[0][1],
-               "name": live_rows[0][2], "object_kind": "org"}
+               "name": live_rows[0][2], "object_kind": "core:Object"}
         assert cp.node_from_row("Object", row).props.get("name") == "AcmeRenamed", (
             "the record row carries the new name but the record's own read path "
             "does not return it")

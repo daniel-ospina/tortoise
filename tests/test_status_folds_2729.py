@@ -786,7 +786,9 @@ class TestFormWidenedDispatch:
     def test_case_varied_spelling_folds_and_is_owned(self):
         sdk = _fresh_sdk()
         try:
-            sdk.create_entity("object", "B5", objectKind="VENTURE:TRANCHE")
+            sdk.create_entity("object", "B5", objectKind="venture:tranche")
+            sdk._get_proj().g.query("MATCH (o:Object {name:'B5'}) "
+                                    "SET o.objectKind='VENTURE:TRANCHE'")
             sdk._create_event("B5 released", "Venture:Disbursement", object="B5")
             assert _object_stage(sdk, "B5") == "released"
             sdk.create_entity("object", "B6", objectKind="Tranche")
@@ -994,7 +996,9 @@ class TestMultiPackEventKeySharing:
         monkeypatch.setattr(ents, "_status_fold_index", lambda: idx)
         sdk = _fresh_sdk()
         try:
-            sdk.create_entity("object", "X1", objectKind="a:thing")
+            node = sdk.create_entity("object", "X1")["node"]
+            sdk._get_proj().g.query("MATCH (o:Object {id:$id}) SET o.objectKind='a:thing'",
+                                    params={"id": node["id"]})
             with caplog.at_level(logging.WARNING):
                 sdk._create_event("done", "thingDone", object="X1")
             assert _object_status(sdk, "X1") == "a-done"
@@ -1079,7 +1083,9 @@ class TestBareKindCollisionAcrossPacks:
         monkeypatch.setattr(ents, "_status_fold_index", lambda: idx)
         sdk = _fresh_sdk()
         try:
-            sdk.create_entity("object", "Z1", objectKind="thing")
+            node = sdk.create_entity("object", "Z1")["node"]
+            sdk._get_proj().g.query("MATCH (o:Object {id:$id}) SET o.objectKind='thing'",
+                                    params={"id": node["id"]})
             sdk._create_event("done", "thingDone", object="Z1")
             assert _object_status(sdk, "Z1") == "b-done"
         finally:

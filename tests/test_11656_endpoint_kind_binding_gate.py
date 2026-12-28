@@ -7,6 +7,7 @@ real-world `requirement --hasPart--> workflow` reversal regression.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
 
@@ -91,6 +92,69 @@ def sdk(tmp_path):
 
 def _obj(sdk: TortoiseSDK, name: str, kind: str) -> str:
     return sdk._create_object(name=name, objectKind=kind)["id"]
+
+
+@pytest.mark.parametrize("kind", ["product-strategy:component", "component"])
+def test_object_create_stores_the_current_kind_used_by_links(sdk, tmp_path, kind):
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    node = sdk.create_entity("object", "Billing engine", objectKind=kind)["node"]
+    concept_id = resolve_kind_concept_id(kind, table="object")
+    assert node["objectKind"] == kind
+    assert concept_id and node["kindConceptId"] == concept_id
+    assert sdk._endpoint_kind_map([node["id"]]) == {node["id"]: ("Object", kind)}
+    journal = tmp_path / "logs" / "events.jsonl"
+    records = [json.loads(line) for line in journal.read_text().splitlines()]
+    created = next(event for event in records
+                   if event.get("type") == "ObjectRegistered" and event["id"] == node["id"])
+    assert created["_skos_inferred"] == ["kind"]
+
+
+def test_object_create_uses_the_declared_concept_for_bare_issue(sdk):
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    node = sdk.create_entity("object", "A tracked issue", objectKind="issue")["node"]
+    assert node["objectKind"] == "issue"
+    assert node["kindConceptId"] == resolve_kind_concept_id("dev:issue", table="object")
+
+
+def test_object_create_treats_blank_snake_case_kind_as_omitted(sdk):
+    node = sdk.create_entity("object", "Untyped object", object_kind=" ")["node"]
+    assert node["objectKind"] == "other"
+
+
+@pytest.mark.parametrize("kind", ["product-strategy:architecture", "core:decision"])
+def test_object_create_refuses_retired_and_undeclared_kinds(sdk, kind):
+    with pytest.raises(ValueError, match="Object creation refused") as refused:
+        sdk.create_entity("object", "Untyped candidate", props={"object_kind": kind})
+    assert kind in str(refused.value)
+    if kind == "product-strategy:architecture":
+        assert "product-strategy:component" in str(refused.value)
+        assert "product-strategy:interface" in str(refused.value)
+        assert "unit of functionality" in str(refused.value)
+    assert not sdk._get_proj().g.ro_query(
+        "MATCH (n:Object {name: 'Untyped candidate'}) RETURN n.id"
+    ).result_set
+
+
+def test_object_create_refuses_conflicting_type_fields(sdk):
+    with pytest.raises(ValueError, match="give different types"):
+        sdk.create_entity("object", "Ambiguous item", objectKind="core:workflow",
+                          object_kind="product-strategy:architecture")
+
+
+def test_object_create_refuses_a_type_id_for_a_different_kind(sdk):
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    with pytest.raises(ValueError, match="supplied type ID"):
+        sdk.create_entity("object", "Wrong type ID", objectKind="core:workflow",
+                          kindConceptId=resolve_kind_concept_id("core:goal", table="object"))
+
+
+def test_name_based_routing_cannot_replace_a_retired_object_kind(sdk):
+    with pytest.raises(ValueError, match="product-strategy:architecture"):
+        sdk.create_entity("object", "issue:sample/repo#42",
+                          objectKind="product-strategy:architecture")
 
 
 def _subj(sdk: TortoiseSDK, name: str, kind: str = "naturalPerson") -> str:

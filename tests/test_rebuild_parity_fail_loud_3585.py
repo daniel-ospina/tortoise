@@ -491,7 +491,7 @@ class TestEntityParityBounds:
         registration (an unjournaled creation) — presence divergence."""
         sdk, events = env
         oid = sdk.create_entity("object", name="live-only",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         _raw(events, type="EntityMutated", op="delete", label="Object",
              id=oid, event_id="e-del")
         r = check_consistency(str(events / "events.jsonl"), sdk._get_proj())
@@ -504,7 +504,7 @@ class TestEntityParityBounds:
         (a false positive would make the invariant unusable).
         REACHABLE: create via the journaled SDK path, then compare."""
         sdk, events = env
-        sdk.create_entity("object", name="A", objectKind="k")
+        sdk.create_entity("object", name="A", objectKind="core:Object")
         r = check_consistency(str(events / "events.jsonl"), sdk._get_proj())
         assert r["divergent_entity_count"] == 0, r["divergent_entities"]
         assert r["ok"] is True, r["divergence"]
@@ -565,9 +565,9 @@ class TestReferenceFoldMirrorsTheWriters:
         REACHABLE: a second `ObjectRegistered` for the same name (the
         `EventAPI.add_object` shape mints a fresh id per call)."""
         sdk, events = env
-        sdk.create_entity("object", name="SAME", objectKind="k")
+        sdk.create_entity("object", name="SAME", objectKind="core:Object")
         _raw(events, type="ObjectRegistered", id="obj-second", name="SAME",
-             objectKind="k", status="live")
+             objectKind="core:Object", status="live")
         proj = sdk._get_proj()
         proj.rebuild_all(str(events), confirm_destructive=True)
         r = check_consistency(str(events / "events.jsonl"), proj)
@@ -583,9 +583,9 @@ class TestReferenceFoldMirrorsTheWriters:
         REACHABLE: two registrations of one name make a name-only
         `ObjectSuperseded` unresolvable (>1 carrier)."""
         sdk, events = env
-        sdk.create_entity("object", name="AMB", objectKind="k")
+        sdk.create_entity("object", name="AMB", objectKind="core:Object")
         _raw(events, type="ObjectRegistered", id="obj-amb-2", name="AMB",
-             objectKind="k", status="live")
+             objectKind="core:Object", status="live")
         _raw(events, type="ObjectSuperseded", name="AMB",
              supersedes_by="other", event_id="e-amb")
         r = check_consistency(str(events / "events.jsonl"), sdk._get_proj())
@@ -604,7 +604,7 @@ class TestReferenceFoldMirrorsTheWriters:
         compare against the graph the same journal produces."""
         sdk, events = env
         oid = sdk.create_entity("object", name="NC",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         _raw(events, type="EntityMutated", op="delete", label="Objects",
              id=oid, event_id="e-nc")
         sdk.close()
@@ -645,7 +645,7 @@ class TestOneClassifierForTheNonFoldedSet:
         member on an id that is) folded by the reference fold only."""
         sdk, events = env
         oid = sdk.create_entity("object", name="PEND",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         _raw(events, type="EntityMutated", op="retract", label="Object",
              id=oid, event_id="e-pend")
         r = check_consistency(str(events / "events.jsonl"), sdk._get_proj())
@@ -967,9 +967,9 @@ class TestReReviewRoundTwo:
         which is the property under test.
         """
         sdk, events = env
-        sdk.create_entity("object", name="AMB2", objectKind="k")
+        sdk.create_entity("object", name="AMB2", objectKind="core:Object")
         _raw(events, type="ObjectRegistered", id="obj-amb2-b", name="AMB2",
-             objectKind="k", status="live")
+             objectKind="core:Object", status="live")
         _raw(events, type="ObjectSuperseded", name="AMB2",
              supersedes_by="other", event_id="e-amb2")
         proj = sdk._get_proj()

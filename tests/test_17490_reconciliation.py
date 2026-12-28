@@ -90,10 +90,10 @@ def test_retrospective_cross_source_reconciliation_over_500_points(tmp_path):
 
         # Entity anchors: two low-impact non-spine notes + three Spine products.
         note_a = sdk.create_entity(
-            "object", "Zephyr Telemetry", objectKind="note"
+            "object", "Zephyr Telemetry"
         )["node"]["id"]
         note_b = sdk.create_entity(
-            "object", "Orbit Rollout", objectKind="note"
+            "object", "Orbit Rollout"
         )["node"]["id"]
         spine_1 = sdk.create_entity(
             "object", "Helio Billing Platform", objectKind="product"

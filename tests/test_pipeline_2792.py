@@ -570,7 +570,7 @@ class TestStageAdvance:
         sdk = _mk_sdk(tmp_path)
         try:
             g = sdk._get_proj().g
-            sdk._create_object("client-x", objectKind="core:client")
+            sdk._create_object("client-x")
             with pytest.raises(ValueError, match="does not apply"):
                 P.advance_stage(sdk, "client-x", KEY, "stg_won", declared=DECL)
             assert P.current_stage(g, "client-x")["stageId"] is None
@@ -628,7 +628,7 @@ class TestStageAdvance:
         sdk = _mk_sdk(tmp_path)
         try:
             g = sdk._get_proj().g
-            sdk._create_object("never-folded", objectKind="dev:thing")
+            sdk._create_object("never-folded")
             with pytest.raises(ValueError, match="does not apply"):
                 P.advance_stage(sdk, "never-folded",
                                 P.CORE_WORK_ITEM_PIPELINE_KEY, "todo")

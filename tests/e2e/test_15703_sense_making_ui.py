@@ -179,8 +179,8 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
     sdk.link_entities("refutes", zero_opt_claim, zero_opt_dec, operator=True, direction="->")
 
     # Seed realistic Object/Subject business-model topology for Unified Search & Model View
-    svc_api = sdk.create_entity("object", "Checkout API", objectKind="dev:service")["node"]["id"]
-    db_orders = sdk.create_entity("object", "Orders DB", objectKind="dev:dataStore")["node"]["id"]
+    svc_api = sdk.create_entity("object", "Checkout API", objectKind="dev:api")["node"]["id"]
+    db_orders = sdk.create_entity("object", "Orders DB", objectKind="dev:database")["node"]["id"]
     team_plat = sdk.create_entity("subject", "Platform Engineering", subjectKind="core:Team")["node"]["id"]
     arch_dec = sdk.create_entity("event", "Adopt circuit breaker for Checkout API", eventKind="decision")["node"]["id"]
     sdk.link_entities("dependsOn", svc_api, db_orders)

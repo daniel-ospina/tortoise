@@ -131,15 +131,20 @@ def _seed_messy_company_graph(sdk: TortoiseSDK) -> dict[str, str]:
     market = sdk.create_entity(
         "object",
         "Enterprise Finance Teams",
-        objectKind="segment",
         description="Enterprise finance leaders needing automated billing reconciliation",
     )["node"]["id"]
     pain = sdk.create_entity(
         "object",
         "Manual Invoice Reconciliation Delays",
-        objectKind="pain_point",
         description="Slow manual invoice reconciliation across enterprise billing workflows",
     )["node"]["id"]
+    # The live-v4 graph used these stored kinds. Its consolidation bridge
+    # selector recognises the historical spellings when choosing a predicate.
+    sdk._get_proj().g.query(
+        "MATCH (m:Object {id:$market}), (p:Object {id:$pain}) "
+        "SET m.objectKind = 'segment', p.objectKind = 'pain_point'",
+        params={"market": market, "pain": pain},
+    )
     goal = sdk.create_entity(
         "object",
         "Grow Enterprise Billing ARR",
@@ -297,8 +302,8 @@ def test_clarify_targeting_and_monthly_spend_persistence(consolidation_env):
         p2 = sdk.create_entity("object", "Widget Identical", objectKind="product")["node"]["id"]
         assert p1 != p2
         # Low-value pair (non-Spine, not established) -> not queued.
-        sdk.create_entity("object", "Loose Note Alpha One", objectKind="note")
-        sdk.create_entity("object", "Loose Note Alpha One v2", objectKind="note")
+        sdk.create_entity("object", "Loose Note Alpha One")
+        sdk.create_entity("object", "Loose Note Alpha One v2")
         # Uncertain + high-value near-duplicate -> queued.
         a = sdk.create_entity("object", "Billing Console", objectKind="product")["node"]["id"]
         b = sdk.create_entity("object", "Billing Console Pro", objectKind="product")["node"]["id"]

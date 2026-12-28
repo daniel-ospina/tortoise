@@ -15598,6 +15598,10 @@ class InvertedSupersedeWindow(ValueError):
         self.predecessor_valid_from = predecessor_valid_from
 
 
+class InvalidObjectKind(ValueError):
+    """A create request needs the caller to choose a current Object type."""
+
+
 class UnapprovedKindNamespace(ValueError):
     """#5475 — a kind write refused because it names a pack the graph lacks.
 
@@ -18701,6 +18705,7 @@ class _PreparedEntity:
     payload: dict | None = None
     role_holder: str | None = None
     holder_id: str | None = None
+    resolved_object_kind_id: str | None = None
     about: dict | None = None
 
 
@@ -80337,6 +80342,7 @@ class TortoiseSDK:
                        _release_entity_lock=None,
                        _provenance_source_url: str | None = None,
                        _provenance_source_kind: str | None = None,
+                       _resolved_object_kind_id: str | None = None,
                        _notify_ep_committed: bool = False,
                        _event_rejected_out: list[bool] | None = None) -> dict | tuple[dict, object]:
         """Generic entity creation. Applies to graph via projection
@@ -80462,7 +80468,7 @@ class TortoiseSDK:
         if label == "Object" and "objectKind" in props:
             event["object_kind"] = props["objectKind"]
             if "kindConceptId" not in event:
-                _kcid = self._resolve_sdk_kind_concept_id(
+                _kcid = _resolved_object_kind_id or self._resolve_sdk_kind_concept_id(
                     props["objectKind"], table="object",
                 )
                 if _kcid:
@@ -81769,6 +81775,102 @@ class TortoiseSDK:
             return set(known_kinds(_bucket))
         except Exception:  # noqa: BLE001, RUF100 — a refusal must never fail on this
             return set()
+
+    def _validate_object_create_kind(self, props: dict) -> str | None:
+        """Require a current Object kind before resolving or writing the entity."""
+        from difflib import get_close_matches
+
+        from .skos_kind_resolver import (
+            CORE_OBJECT_TYPES_SCHEME,
+            OBJECT_KIND_TO_CONCEPT_ID,
+            SCHEME_IDS,
+        )
+
+        camel_kind = named_kind(props.get("objectKind"))
+        snake_kind = named_kind(props.get("object_kind"))
+        if camel_kind and snake_kind and camel_kind != snake_kind:
+            raise InvalidObjectKind(
+                "Object creation refused because objectKind and object_kind "
+                "give different types. Pass objectKind once with the type you mean."
+            )
+        kind = camel_kind or snake_kind
+        if kind is None:
+            props.pop("object_kind", None)
+            return None
+        cache = self._get_proj()._active_concept_cache()
+        if cache is None:
+            raise ValueError(
+                "Object creation refused because the current Object types could "
+                "not be loaded. Retry once the type vocabulary is available."
+            )
+        scheme_id = SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]
+        catalog = {concept.slug: concept for concept in cache.concepts_in_scheme(scheme_id)}
+        short_kind = kind.casefold()
+        matches = [item for slug, item in catalog.items()
+                   if kind == slug or short_kind == slug.partition(":")[2].casefold()]
+        core_match = len(matches) == 1 and matches[0].slug.startswith("core:")
+        approved = None if core_match else _installed_namespaces_for_gate(self)
+        refusal = self._unapproved_kind_refusal("objectKind", kind, approved)
+        if refusal is not None:
+            raise refusal
+        namespaces = approved | {"core"} if approved is not None else None
+        allowed = {
+            slug: concept for slug, concept in catalog.items()
+            if namespaces is None or slug.partition(":")[0] in namespaces
+        }
+        matches = [item for item in matches if item.slug in allowed]
+        if len(matches) > 1:
+            preferred_id = OBJECT_KIND_TO_CONCEPT_ID.get(kind)
+            preferred = [item for item in matches if item.id == preferred_id]
+            if preferred:
+                matches = preferred
+        if len(matches) == 1:
+            concept = matches[0]
+            for key in ("kindConceptId", "kind_concept_id"):
+                supplied = props.get(key)
+                if supplied is None:
+                    props.pop(key, None)
+                elif not isinstance(supplied, str) or supplied.strip() != concept.id:
+                    raise InvalidObjectKind(
+                        f"Object creation refused because the supplied type ID "
+                        f"does not match `{kind}`. Omit the type ID and resubmit."
+                    )
+            props.pop("object_kind", None)
+            props["objectKind"] = kind
+            return concept.id
+
+        label_matches = cache.resolve_by_label(kind, scheme_id=scheme_id)
+        suggestions = [item.slug for item in matches or label_matches if item.slug in allowed]
+        if not matches:
+            for item in label_matches:
+                namespace = item.slug.partition(":")[0]
+                near_misses = item.behavior.get("nearMisses")
+                if not isinstance(near_misses, (list, tuple)):
+                    continue
+                for name in near_misses:
+                    if not isinstance(name, str):
+                        continue
+                    slug = name if ":" in name else f"{namespace}:{name}"
+                    if slug in allowed and slug not in suggestions:
+                        suggestions.append(slug)
+        if not suggestions:
+            names = {slug.partition(":")[2].casefold() for slug in allowed}
+            for name in get_close_matches(
+                kind.rsplit(":", 1)[-1].casefold(), names, cutoff=0.75
+            ):
+                suggestions.extend(slug for slug in allowed
+                                   if slug.partition(":")[2].casefold() == name)
+        choices = " ".join(
+            f"`{slug}` means {allowed[slug].definition}"
+            if allowed[slug].definition else f"`{slug}`."
+            for slug in suggestions[:3]
+        )
+        raise InvalidObjectKind(
+            f"Object creation refused because `{kind}` does not identify a current "
+            "Object type for this graph. Choose objectKind by its definition and resubmit. "
+            f"{choices + ' ' if choices else ''}"
+            "If the type is unknown, omit objectKind."
+        )
 
     def _entity_identity_for(self, label: str, name: str, *,
                              explicit_id: str | None = None) -> str:
@@ -87117,6 +87219,9 @@ class TortoiseSDK:
         # Fail-open (#1934): a guard that raised would refuse a write that
         # landed before it existed, so every failure degrades to "no guard".
         _guard = None
+        declared_object_types = {
+            key: props[key] for key in ("objectKind", "object_kind") if key in props
+        } if t == "object" else {}
         # ⛔ ONLY THE EXACT TOKEN IS A CONTROL; every other value stays a PROP.
         # `intent` is a plausible data key (the battery envelopes carry one), and
         # this door is reached by `**(props or {})` from the MCP tools and the
@@ -87156,6 +87261,13 @@ class TortoiseSDK:
                 _guard_exc,
             )
             _guard = None
+        if _guard is not None and _guard.changed and declared_object_types:
+            from .kind_layers import entity_route
+
+            declared_kind = named_kind(declared_object_types.get("objectKind"))
+            declared_kind = declared_kind or named_kind(declared_object_types.get("object_kind"))
+            if entity_route(declared_kind) != "subject":
+                self._validate_object_create_kind(declared_object_types)
         # ── #9964: the KIND decides the layer, then REPORT the disagreement ───
         # One authority answers which layer a kind is declared on; a kind that
         # belongs exclusively to the other entity layer ROUTES this write there
@@ -87283,6 +87395,8 @@ class TortoiseSDK:
                 if not isinstance(_role_holder, str) or not _role_holder.strip():
                     raise ValueError("holdsRole needs a holder (a Subject id or name)")
                 prepared.role_holder = _role_holder
+        if t == "object":
+            prepared.resolved_object_kind_id = self._validate_object_create_kind(props)
         if t in ("subject", "object"):
             prepared.payload = _entity_door_props(
                 f"{t}Kind", name, _with_folded_entity_name(name, dict(props))
@@ -87723,6 +87837,7 @@ class TortoiseSDK:
                         is_episodic=is_episodic,
                         _status_lands=_status_lands,
                         _release_entity_lock=_obj_lock.release,
+                        _resolved_object_kind_id=prepared.resolved_object_kind_id,
                         _notify_ep_committed=_obj_created,
                         _provenance_source_url=_provenance_source_url,
                         _provenance_source_kind=_provenance_source_kind,

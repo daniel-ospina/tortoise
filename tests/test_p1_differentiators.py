@@ -157,13 +157,13 @@ class TestEntityLinking:
         assert sub1["name"] == sub2["name"]
 
     def test_create_object(self, sdk):
-        obj = sdk._create_object("Chess", objectKind="game")
+        obj = sdk._create_object("Chess", objectKind="core:Object")
         assert obj["name"] == "Chess"
-        assert obj["objectKind"] == "game"
+        assert obj["objectKind"] == "core:Object"
 
     def test_object_dedup_by_name(self, sdk):
         obj1 = sdk._create_object("Python")
-        obj2 = sdk._create_object("Python", objectKind="language")
+        obj2 = sdk._create_object("Python")
         assert obj1["name"] == obj2["name"]
 
 
@@ -182,7 +182,7 @@ class TestEntityProjection:
 
     def test_object_registered_propagates_to_graph(self, sdk):
         proj = sdk._get_proj()
-        obj = sdk._create_object("FalkorDB", objectKind="technology")  # noqa: F841
+        obj = sdk._create_object("FalkorDB", objectKind="dev:database")  # noqa: F841
         rows = proj.g.query(
             "MATCH (o:Object {name:'FalkorDB'}) RETURN o.name, o.objectKind"
         ).result_set

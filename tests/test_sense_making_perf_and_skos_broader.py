@@ -330,7 +330,7 @@ def test_focus_bar_and_spine_drop_code_symbol_labels(sdk_factory) -> None:
             "object", "FalkorDB Graph Engine", objectKind="dev:software"
         )["node"]["id"]
         segment = sdk.create_entity(
-            "object", "Series A Technical Founders", objectKind="segment"
+            "object", "Series A Technical Founders", objectKind="product-strategy:customerSegment"
         )["node"]["id"]
         owner = sdk.create_entity(
             "subject", "Platform Reliability", subjectKind="core:Team"
@@ -347,7 +347,7 @@ def test_focus_bar_and_spine_drop_code_symbol_labels(sdk_factory) -> None:
                 ("cut_commit_verdict()", "product-strategy:component"),
                 ("entity_resolver.py", "dev:software"),
                 ("cut_commit_verdict()", "dev:software"),
-                ("_absorbed_point_result", "segment"),
+                ("_absorbed_point_result", "product-strategy:customerSegment"),
             )
         ]
         leak_owner = sdk.create_entity(

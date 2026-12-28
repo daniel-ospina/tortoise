@@ -1712,7 +1712,7 @@ class TestTheBundleValidationDoor:
                 return "event"
 
         node = sdk.create_entity(LieStrip("object"), "StripCreated",
-                                 objectKind="policy",
+                                 objectKind="core:rule",
                                  status="superseded")["node"]
         labels = sdk._get_proj().g.query(
             "MATCH (n {id:$id}) RETURN labels(n)",
@@ -2107,7 +2107,7 @@ class TestTheGuardDoesNotOverBlock:
         assert row[0][0] == "superseded"
 
     def test_an_object_still_takes_a_terminal_status(self, sdk):
-        oid = sdk.create_entity("object", "PolicyV1", objectKind="policy")["node"]["id"]
+        oid = sdk.create_entity("object", "PolicyV1", objectKind="core:rule")["node"]["id"]
         sdk.update_knowledge(oid, status="superseded", supersededBy="PolicyV2")
         row = sdk._get_proj().g.query(
             "MATCH (n:Object {id:$id}) RETURN n.status", params={"id": oid}
@@ -2126,7 +2126,7 @@ class TestTheGuardDoesNotOverBlock:
             node = sdk._create_point("statement", "bare", status="live")["id"]
         elif label == "Object":
             node = sdk.create_entity("object", "BarePolicy",
-                                     objectKind="policy")["node"]["id"]
+                                     objectKind="core:rule")["node"]["id"]
         else:
             node = sdk.create_entity("subject", "Bare Team",
                                      subjectKind="organization")["node"]["id"]

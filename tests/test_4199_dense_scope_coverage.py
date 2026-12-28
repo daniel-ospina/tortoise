@@ -348,7 +348,7 @@ def test_a_terminal_in_scope_object_arm_cannot_launder_the_read(
         # Object leg's own status clause excludes it, so it is NOT material
         # for this read even though it physically holds a dense vector.
         obj = sdk._create_object("auth dead-end website config",
-                                objectKind="event", status="retracted")
+                                status="retracted")
         rows = sdk._get_proj().g.query(
             "MATCH (o:Object {id: $i}) "
             "RETURN o.status, o.embedding IS NOT NULL",

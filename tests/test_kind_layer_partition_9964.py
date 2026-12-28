@@ -88,7 +88,7 @@ from tortoise.kind_layers import (
     section_of,
     undeclared_on,
 )
-from tortoise.sdk import TortoiseSDK, _kind_layer_note
+from tortoise.sdk import InvalidObjectKind, TortoiseSDK, _kind_layer_note
 from tortoise.value_extractor import _clear_kind_spec_cache, compile_kind_index_spec
 
 TEST_GRAPH = "tortoise_test_9964_kind_layer"
@@ -486,10 +486,19 @@ def test_an_entity_kind_on_the_event_door_names_the_entity_door(sdk):
 def test_a_declared_kind_on_its_own_layer_is_silent(sdk):
     point = sdk._create_point("statement", "a plain claim")
     assert _layer_notes(point) == [], point.get("advisories")
-    # a pack DOCUMENT kind is in the classifier's `objects` section — the same
-    # declaration says the object door is its layer, so no warning either.
-    obj = sdk._create_object("Runbook", objectKind="dev:runbook")
+    obj = sdk._create_object("Workflow", objectKind="core:workflow")
     assert _layer_notes(obj) == [], obj.get("advisories")
+
+
+def test_document_genre_is_writable_on_the_document_door(sdk):
+    with pytest.raises(InvalidObjectKind, match="dev:runbook"):
+        sdk._create_object("Runbook", objectKind="dev:runbook")
+    doc = sdk._create_document("Runbook", "dev:runbook")
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (s:Source {id:$id}) RETURN s.documentKind",
+        params={"id": doc["id"]},
+    ).result_set
+    assert rows == [["dev:runbook"]]
 
 
 def test_undeclared_nil_and_absent_kinds_are_silent(sdk):

@@ -43,7 +43,7 @@ from tortoise.sense_making import (
 
 def _seed_established_spine_object(sdk: TortoiseSDK, name: str) -> tuple[str, list[str]]:
     """Create an established Spine Object backed by 3 independent T1/T2 sources + a Goal link."""
-    obj = sdk.create_entity("object", name, objectKind="core:Product", status="live")["node"]
+    obj = sdk.create_entity("object", name, objectKind="product-strategy:product", status="live")["node"]
     oid = obj["id"]
     goal = sdk.create_entity("object", f"Goal for {name}", objectKind="core:goal", status="live")["node"]
     sdk.link_entities("addresses", oid, goal["id"], direction="->")
@@ -127,7 +127,7 @@ def test_eval_track3_three_band_progression_and_sprt_stopping(tmp_path):
     )
     try:
         old_id, _ = _seed_established_spine_object(sdk, "Pricing Engine v1")
-        new_obj = sdk.create_entity("object", "Pricing Engine v2", objectKind="core:Product", status="live")["node"]
+        new_obj = sdk.create_entity("object", "Pricing Engine v2", objectKind="product-strategy:product", status="live")["node"]
         new_id = new_obj["id"]
         _attach_source(
             sdk, new_id, "https://chat.example.test/casual-mention-1",
@@ -211,7 +211,7 @@ def test_eval_track3_three_band_progression_and_sprt_stopping(tmp_path):
 
         # 4. Door 2 (commit_ops.apply_supersessions) also guards established Objects
         old2_id, _ = _seed_established_spine_object(sdk, "Billing Service v1")
-        new2_obj = sdk.create_entity("object", "Billing Service v2", objectKind="core:Product", status="live")["node"]
+        new2_obj = sdk.create_entity("object", "Billing Service v2", objectKind="product-strategy:product", status="live")["node"]
         _attach_source(
             sdk, new2_obj["id"], "https://chat.example.test/casual-billing-1",
             tier="T4", kind="agentSession",
@@ -290,7 +290,7 @@ def test_eval_track3_authority_hooks_lock_in_restore_and_perm_d7_non_interferenc
     sdk = TortoiseSDK(db_path=db_file, namespace="test_team_w2c2")
     try:
         old_id, _ = _seed_established_spine_object(sdk, "Core Ledger v1")
-        cand_id = sdk.create_entity("object", "Core Ledger v2", objectKind="core:Product", status="live")["node"]["id"]
+        cand_id = sdk.create_entity("object", "Core Ledger v2", objectKind="product-strategy:product", status="live")["node"]["id"]
         restricted_src = _attach_source(
             sdk, cand_id, "https://secret.example.test/restricted-memo",
             tier="T4", kind="agentSession",
@@ -429,7 +429,7 @@ def test_eval_track3_mcp_supersession_deep_link_enrichment(tmp_path, monkeypatch
     tok_org = mcp_server._current_org_id.set(mcp_server.SELFHOST_ORG_ID)
     try:
         old_id, _ = _seed_established_spine_object(sdk, "Auth Gateway v1")
-        new_id = sdk.create_entity("object", "Auth Gateway v2", objectKind="core:Product", status="live")["node"]["id"]
+        new_id = sdk.create_entity("object", "Auth Gateway v2", objectKind="product-strategy:product", status="live")["node"]["id"]
         _attach_source(
             sdk, new_id, "https://chat.example.test/auth-mention",
             tier="T4", kind="agentSession",
@@ -450,7 +450,7 @@ def test_eval_track3_mcp_supersession_deep_link_enrichment(tmp_path, monkeypatch
         assert ui_meta is not None and ui_meta["band"] == BAND_UNVERIFIED_CHALLENGE
 
         # Search enrichment: visible caller gets ?drawer=supersession; hidden caller does NOT
-        search_payload = {"result": [{"id": old_id, "name": "Auth Gateway v1", "objectKind": "core:Product"}]}
+        search_payload = {"result": [{"id": old_id, "name": "Auth Gateway v1", "objectKind": "product-strategy:product"}]}
         s_meta_vis, s_url_vis = mcp_server._build_ui_enrichment_sync(
             "tortoise_search_knowledge", {"query": "Auth Gateway"}, search_payload
         )
@@ -514,7 +514,7 @@ def test_r1_visibility_stripping_route_non_interference_and_restore_cleanup(tmp_
 
     # 1. P0: raw sdk.get_entity under ep_visibility_scope strips SUPERSESSION_STATE_PROPS
     old_id, _ = _seed_established_spine_object(sdk, "Payments Engine v1")
-    new_id = sdk.create_entity("object", "Payments Engine v2", objectKind="core:Product", status="live")["node"]["id"]
+    new_id = sdk.create_entity("object", "Payments Engine v2", objectKind="product-strategy:product", status="live")["node"]["id"]
     src_new = _attach_source(
         sdk, new_id, "https://chat.example.test/payments-v2", tier="T4", kind="agentSession"
     )

@@ -836,7 +836,7 @@ def test_the_about_name_path_is_still_refused_until_its_lane_lands(
     sdk = sdk_with_journal
     proj = sdk._get_proj()
     assert proj._journal_backed is True, "the fixture did not arm §17.1"
-    sdk._create_object("residual-target-9195", "release")
+    sdk._create_object("residual-target-9195")
 
     probe = _instrument(monkeypatch, refuse=True, owner=proj)
     with pytest.raises(DirectCacheWriteRefused) as refused:

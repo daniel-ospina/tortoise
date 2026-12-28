@@ -1085,9 +1085,9 @@ def test_the_data_leg_keeps_existing_vocabulary_writable(
     sdk = dev_only_sdk
     sdk._get_proj().g.query(
         "CREATE (n:Object {id:'o-existing', name:'ExistingProbe', "
-        "objectKind:'marketing:product'})")
+        "objectKind:'marketing:campaign'})")
 
-    created = sdk._create_object("WritableProbe", objectKind="marketing:product")
+    created = sdk._create_object("WritableProbe", objectKind="marketing:campaign")
 
     assert created and created.get("id"), (
         "the data leg must keep the graph able to write the vocabulary its own "
