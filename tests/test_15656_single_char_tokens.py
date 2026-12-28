@@ -11,6 +11,7 @@ from tortoise.connection_dispatch import (
     _cased_tokens,
     _content_tokens,
     _mentions_name,
+    _sentence_tokens,
     _split_clauses_with_tokens,
     _states_containment,
     _tokenise,
@@ -47,12 +48,27 @@ def test_thousands_separator_is_preserved_as_one_number() -> None:
     clauses = _split_clauses_with_tokens(
         "Harbor contains 2,000 seats.", frozenset({"harbor", "2000", "seats"}))
     assert clauses[0][1] == ("harbor", "contains", "2000", "seats")
+    assert len(_split_clauses_with_tokens(
+        "Unlike 2024, Harbor contains Quickstart.",
+        frozenset({"harbor", "quickstart"}))) == 2
 
 
 def test_cased_tokens_keep_a_one_character_name_distinct() -> None:
     assert _cased_tokens("Product Y") == ["Product", "Y"]
     assert not _mentions_name(
         _cased_tokens("We shipped Product X"), _cased_tokens("Product Y"))
+
+
+def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
+    assert _sentence_tokens(
+        "Harbor, e.g. the flagship product, contains Quickstart."
+    ) == [["Harbor", "the", "flagship", "product", "contains", "Quickstart"]]
+    assert _sentence_tokens("The U.S. team has Quickstart.") == [
+        ["The", "team", "has", "Quickstart"]]
+    assert _sentence_tokens("We shipped Product X. Then Harbor arrived.") == [
+        ["We", "shipped", "Product", "X"], ["Then", "Harbor", "arrived"]]
+    assert _tokenise("Option A. Support is 4.") == [
+        "option", "a", "support", "is", "4"]
 
 
 def test_preposition_before_a_multi_token_container_is_not_a_subject() -> None:

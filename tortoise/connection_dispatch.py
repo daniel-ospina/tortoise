@@ -432,11 +432,18 @@ _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]*")
 #: tokens (#15656). A comma is a separator only when 3 digits follow it.
 _THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 
-#: Single-letter dotted abbreviations (``e.g.``, ``i.e.``, initialisms) contribute
-#: no tokens: with one-character tokens retained (#15656), their stray letters
-#: would otherwise enter the raw sequence and read as words between a subject
-#: and its cue.
-_DOTTED_INITIALISM_RE = re.compile(r"\b(?:[a-z]\.){2,}", re.IGNORECASE)
+#: Multi-letter dotted abbreviations (``e.g.``, ``i.e.``, ``U.S.``) contribute no
+#: tokens: with one-character tokens retained (#15656), their stray letters would
+#: otherwise enter the raw sequence and read as words between a subject and its
+#: cue. A single-character value followed by a sentence period (``Option A.``) is
+#: NOT an initialism and stays a token.
+_DOTTED_INITIALISM_RE = re.compile(r"\b(?:[A-Za-z]\.){2,}")
+
+
+def _normalise_token_text(text: str) -> str:
+    """Shared normalisation for token views (never for split boundaries)."""
+    s = _THOUSANDS_GROUP_RE.sub("", text)
+    return _DOTTED_INITIALISM_RE.sub(" ", s)
 
 #: Contracted forms expanded at TOKENISATION — before ANY cue reader sees the tokens
 #: (#15645 class (vi), the reported harm). *"…hasn't changed in substance but now covers
@@ -744,11 +751,10 @@ def _tokenise(text: object) -> list[str]:
     :func:`_raw_token_seq` keeps it whole for the declared cue sets and for the
     clause reads below.
     """
-    s = str(text or "").casefold()
+    s = _normalise_token_text(str(text or ""))
     if not s.isascii() and _APOSTROPHE_RE.search(s):
         s = s.translate(_APOSTROPHES)
-    s = _THOUSANDS_GROUP_RE.sub("", s)
-    s = _DOTTED_INITIALISM_RE.sub(" ", s)
+    s = s.casefold()
     out: list[str] = []
     for token in _TOKEN_RE.findall(s):
         out.extend(_expand_contraction(token))
@@ -765,14 +771,7 @@ _CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]*")
 
 def _cased_tokens(text: object) -> list[str]:
     """Punctuation-dropping, function-word-keeping, CASE-KEEPING tokens."""
-    s = _THOUSANDS_GROUP_RE.sub("", str(text or ""))
-    s = _DOTTED_INITIALISM_RE.sub(" ", s)
-    return _CASED_TOKEN_RE.findall(s)
-
-
-#: Sentence terminators + line breaks — the boundary a capital stops being evidence
-#: across. Declared, and deliberately narrow: it splits, it does not parse.
-_SENTENCE_SPLIT_RE = re.compile(r"[.!?;]+|\n+")
+    return _CASED_TOKEN_RE.findall(_normalise_token_text(str(text or "")))
 
 
 def _sentence_tokens(text: object) -> list[list[str]]:
@@ -786,7 +785,7 @@ def _sentence_tokens(text: object) -> list[list[str]]:
     stop from forming a contiguous run ("We benchmarked Acme. Corp shipped …").
     """
     out: list[list[str]] = []
-    for chunk in _SENTENCE_SPLIT_RE.split(str(text or "")):
+    for chunk, _delim in _split_sentences(text):
         tokens = _cased_tokens(chunk)
         if tokens:
             out.append(tokens)
@@ -2808,6 +2807,7 @@ def _choice_passage(
 _SENT_PROTECT_RE = re.compile(
     r"(?<=\d)\.(?=\d)"
     r"|\b(?:Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)\."
+    r"|\b(?:[A-Za-z]\.){2,}"
     r"|\b[ei]\.g\."
     r"|\b[ei]\.e\.",
     re.IGNORECASE,
