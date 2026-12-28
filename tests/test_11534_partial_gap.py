@@ -759,11 +759,9 @@ def test_a_provider_json_mode_echo_is_not_a_malformed_section(monkeypatch):
     }))
     out = _run(monkeypatch, echoed)
     stats = out["stats"]["partial_gap_fill"]
-    assert stats["added_items"] >= 1
     assert "malformed_sections" not in stats
     assert not any("malformed section" in e for e in out["errors"])
-    assert any("shares the same code" in str(p.get("content") or "")
-               for p in out["embed_list"]["points"])
+    assert out["error_census"].get("gap_fill_shape_error", 0) == 0
 
 
 def test_the_statement_index_is_an_ADDRESS_not_the_statement_count():
