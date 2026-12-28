@@ -6064,3 +6064,129 @@ def test_darwin_hash_in_direct_shebang_and_uv_relocatable_wrapper(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _synthetic_pe_with_rcdata(resources: dict[str, bytes]) -> bytes:
+    """Build a minimal PE32+ with named RT_RCDATA resources (uv trampoline layout)."""
+    import struct
+
+    items = list(resources.items())
+    section = bytearray()
+    root_off = 0
+    section += b"\x00" * 24
+    type_off = len(section)
+    section += b"\x00" * (16 + len(items) * 8)
+    lang_offs = []
+    de_offs = []
+    for _item in items:
+        lang_offs.append(len(section))
+        section += b"\x00" * 24
+        de_offs.append(len(section))
+        section += b"\x00" * 16
+    name_offs = []
+    for name, _data in items:
+        name_offs.append(len(section))
+        section += struct.pack("<H", len(name)) + name.encode("utf-16le")
+    data_offs = []
+    for _name, data in items:
+        data_offs.append(len(section))
+        section += data
+
+    struct.pack_into("<HH", section, root_off + 12, 0, 1)
+    struct.pack_into("<II", section, root_off + 16, 10, 0x80000000 | type_off)
+    struct.pack_into("<HH", section, type_off + 12, len(items), 0)
+    for i, (_name, data) in enumerate(items):
+        struct.pack_into("<HH", section, lang_offs[i] + 12, 0, 1)
+        struct.pack_into("<II", section, type_off + 16 + i * 8,
+                         0x80000000 | name_offs[i], 0x80000000 | lang_offs[i])
+        struct.pack_into("<II", section, lang_offs[i] + 16, 0, de_offs[i])
+        struct.pack_into("<IIII", section, de_offs[i],
+                         0x1000 + data_offs[i], len(data), 0, 0)
+
+    pe_off = 0x40
+    opt_size = 240
+    raw_ptr = 0x200
+    dos = bytearray(0x40)
+    dos[0:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, pe_off)
+    pe = bytearray(b"PE\x00\x00")
+    pe += struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, opt_size, 0x22E)
+    opt = bytearray(opt_size)
+    struct.pack_into("<H", opt, 0, 0x20B)
+    struct.pack_into("<II", opt, 112 + 2 * 8, 0x1000, len(section))
+    pe += opt
+    sec = bytearray(40)
+    sec[0:6] = b".rsrc\x00"
+    struct.pack_into("<IIII", sec, 8, len(section), 0x1000, len(section), raw_ptr)
+    pe += sec
+    return bytes(dos) + bytes(pe) + b"\x00" * (raw_ptr - len(dos) - len(pe)) + bytes(section)
+
+
+def test_deep_launcher_body_and_legacy_m_entry_point(project, tmp_path):
+    """#17674 R9: deep AST bodies abstain safely; legacy `-m` checks callable main."""
+    deep = project / "deep" / "tortoise-mcp-bridge"
+    deep.parent.mkdir()
+    deep.write_text(
+        f"#!{sys.executable}\n" + "x = a" + ".b" * 200000 + "\n",
+        encoding="utf-8",
+    )
+    deep.chmod(0o755)
+    _write_config(project, {
+        "type": "stdio",
+        "command": str(deep),
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_deep = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_deep.status == mcp_selfcheck.RESOLVES_UNPROBED, v_deep.line()
+
+    pkg = tmp_path / "pkg"
+    (pkg / "tortoise").mkdir(parents=True)
+    (pkg / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "tortoise" / "mcp_bridge.py").write_text("main = 123\n", encoding="utf-8")
+    _write_config(project, {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"PYTHONPATH": str(pkg),
+                "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_main = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_main.status == mcp_selfcheck.SERVER_ERROR, v_main.line()
+    assert "not callable" in v_main.detail, v_main.detail
+
+
+def test_uv_trampoline_windows_launcher_resources_verified(
+        project, tmp_path, monkeypatch):
+    """#17674 R9: uv Windows trampoline PE resources (UV_PYTHON_PATH/UV_SCRIPT_DATA) verify."""
+    import io
+    import zipfile
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        zf.writestr("__main__.py",
+                    "from tortoise.mcp_bridge import main\nmain()\n")
+    exe = tmp_path / "uv-tramp" / "tortoise-mcp-bridge.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(_synthetic_pe_with_rcdata({
+        "UV_TRAMPOLINE_KIND": b"\x01",
+        "UV_PYTHON_PATH": str(sys.executable).encode(),
+        "UV_SCRIPT_DATA": zip_buf.getvalue(),
+    }))
+    exe.chmod(0o755)
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+        res = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(exe), hooks=False
+        )
+        assert res.ok, res.verdict.line() if res.verdict else "no verdict"
+        assert (project / "AGENTS.md").exists()
+    finally:
+        server.shutdown()
+        server.server_close()

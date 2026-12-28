@@ -3358,7 +3358,7 @@ def _body_invokes_bridge_main(source: bytes) -> bool:
         return False
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError, TypeError):
+    except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
         return False
 
     main_names: set[str] = set()
@@ -3622,16 +3622,138 @@ def _parse_shebang_line(
     )
 
 
-def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
-    """Extract the shebang embedded in a pip/distlib Windows `.exe` launcher.
+def _pe_rcdata_resources(data: bytes) -> dict[str, bytes]:
+    """Extract named RT_RCDATA resources from a PE image; {} when absent/unreadable.
 
-    On Windows a console script is a PE (`MZ`) stub, immediately followed by
-    its `#!<python>` line, immediately followed by a valid ZIP archive
-    containing a readable `__main__.py`. Anchoring to the real ZIP payload and
-    verifying `__main__.py` can be opened and read ensures truncated stubs,
-    damaged local file headers, or incidental `#!` bytes abstain instead of
-    passing live checks (#17674 R2/R4/R5).
+    uv's Windows console-script trampoline stores `UV_PYTHON_PATH` and the
+    `UV_SCRIPT_DATA` ZIP inside PE resources instead of appending a `#!` line
+    before the ZIP (#17674).
     """
+    import struct
+
+    def u16(off: int) -> int:
+        return struct.unpack_from("<H", data, off)[0]
+
+    def u32(off: int) -> int:
+        return struct.unpack_from("<I", data, off)[0]
+
+    try:
+        if len(data) < 0x40 or data[:2] != b"MZ":
+            return {}
+        pe = u32(0x3C)
+        if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\x00\x00":
+            return {}
+        num_sections = u16(pe + 6)
+        opt_size = u16(pe + 20)
+        opt = pe + 24
+        if opt + opt_size > len(data):
+            return {}
+        magic = u16(opt)
+        if magic == 0x10B:
+            dd = opt + 96
+        elif magic == 0x20B:
+            dd = opt + 112
+        else:
+            return {}
+        res_rva = u32(dd + 2 * 8)
+        if res_rva == 0:
+            return {}
+        sections = []
+        sec_off = opt + opt_size
+        for idx in range(num_sections):
+            off = sec_off + idx * 40
+            if off + 40 > len(data):
+                return {}
+            vsize = u32(off + 8)
+            va = u32(off + 12)
+            raw_size = u32(off + 16)
+            raw_ptr = u32(off + 20)
+            sections.append((va, max(vsize, raw_size), raw_ptr))
+
+        def rva_to_off(rva: int) -> int | None:
+            for va, size, raw_ptr in sections:
+                if va <= rva < va + size:
+                    file_off = raw_ptr + (rva - va)
+                    if 0 <= file_off < len(data):
+                        return file_off
+            return None
+
+        res_base = rva_to_off(res_rva)
+        if res_base is None:
+            return {}
+
+        def entries(dir_rel: int):
+            base = res_base + dir_rel
+            if base + 16 > len(data):
+                return []
+            total = u16(base + 12) + u16(base + 14)
+            out = []
+            for idx in range(total):
+                entry_off = base + 16 + idx * 8
+                if entry_off + 8 > len(data):
+                    break
+                name_field = u32(entry_off)
+                off_field = u32(entry_off + 4)
+                name = None
+                if name_field & 0x80000000:
+                    name_off = res_base + (name_field & 0x7FFFFFFF)
+                    if name_off + 2 <= len(data):
+                        name_len = u16(name_off)
+                        name_end = name_off + 2 + name_len * 2
+                        if name_end <= len(data):
+                            try:
+                                name = data[name_off + 2:name_end].decode("utf-16le")
+                            except UnicodeDecodeError:
+                                name = None
+                out.append((name, name_field, off_field))
+            return out
+
+        rcdata_dir = None
+        for _name, name_field, off_field in entries(0):
+            if (not (name_field & 0x80000000) and name_field == 10
+                    and (off_field & 0x80000000)):
+                rcdata_dir = off_field & 0x7FFFFFFF
+                break
+        if rcdata_dir is None:
+            return {}
+        resources: dict[str, bytes] = {}
+        for name, _name_field, off_field in entries(rcdata_dir):
+            if not name or not name.startswith("UV_"):
+                continue
+            rel: int | None = off_field
+            for _depth in range(3):
+                if rel is None or not (rel & 0x80000000):
+                    break
+                sub = entries(rel & 0x7FFFFFFF)
+                if not sub:
+                    rel = None
+                    break
+                rel = sub[0][2]
+            if rel is None or rel & 0x80000000:
+                continue
+            de = res_base + rel
+            if de + 16 > len(data):
+                continue
+            data_rva = u32(de)
+            size = u32(de + 4)
+            file_off = rva_to_off(data_rva)
+            if (file_off is None or size > 4 * _MAX_EXE_MAIN_BYTES
+                    or file_off + size > len(data)):
+                continue
+            resources[name] = data[file_off:file_off + size]
+        return resources
+    except (IndexError, ValueError, struct.error):
+        return {}
+
+
+def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
+    """Extract the interpreter/body from a pip/distlib or uv Windows `.exe` launcher.
+
+    pip/distlib launchers are a PE (`MZ`) stub + `#!<python>` + ZIP; uv's
+    trampoline stores the Python path and ZIP in PE `RT_RCDATA` resources
+    (#17674 R2/R4/R5/R9).
+    """
+    import io
     import zipfile
     import zlib
 
@@ -3639,24 +3761,61 @@ def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
         return None
     try:
         with resolved.open("rb") as fh:
-            if fh.read(2) != b"MZ":
+            data = fh.read(8 << 20)
+            if len(data) == 8 << 20 and fh.read(1):
                 return None
-        with zipfile.ZipFile(resolved, "r") as zf:
+    except OSError:
+        return None
+    if data[:2] != b"MZ":
+        return None
+
+    def zip_main_payload(zf: zipfile.ZipFile) -> bytes | None:
+        infos = zf.infolist()
+        main_info = next((i for i in infos if i.filename == "__main__.py"), None)
+        if main_info is None or main_info.file_size > _MAX_EXE_MAIN_BYTES:
+            return None
+        with zf.open(main_info, "r") as member:
+            payload = member.read(_MAX_EXE_MAIN_BYTES + 1)
+        if (len(payload) > _MAX_EXE_MAIN_BYTES
+                or len(payload) != main_info.file_size):
+            return None
+        return payload
+
+    try:
+        resources = _pe_rcdata_resources(data)
+        if any(k in resources for k in (
+                "UV_TRAMPOLINE_KIND", "UV_PYTHON_PATH", "UV_SCRIPT_DATA")):
+            py_raw = resources.get("UV_PYTHON_PATH")
+            script_data = resources.get("UV_SCRIPT_DATA")
+            kind = resources.get("UV_TRAMPOLINE_KIND", b"")
+            if py_raw is None or script_data is None or kind[:1] != b"\x01":
+                return None
+            try:
+                py_cmd = py_raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+            if not py_cmd or "\x00" in py_cmd:
+                return None
+            with zipfile.ZipFile(io.BytesIO(script_data), "r") as zf:
+                payload = zip_main_payload(zf)
+            if payload is None or not _body_invokes_bridge_main(payload):
+                return None
+            return _ShebangLauncher(
+                required_execs=((py_cmd, False),),
+                python_cmd=py_cmd,
+                python_flags=(),
+                invokes_bridge_main=True,
+            )
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
             infos = zf.infolist()
-            main_info = next((i for i in infos if i.filename == "__main__.py"), None)
-            if main_info is None or main_info.file_size > _MAX_EXE_MAIN_BYTES:
-                return None
-            with zf.open(main_info, "r") as member:
-                payload = member.read(_MAX_EXE_MAIN_BYTES + 1)
-            if len(payload) > _MAX_EXE_MAIN_BYTES or len(payload) != main_info.file_size:
+            payload = zip_main_payload(zf)
+            if payload is None:
                 return None
             zip_start = min(i.header_offset for i in infos)
         if zip_start <= 2:
             return None
         window_start = max(0, zip_start - 516)
-        with resolved.open("rb") as fh:
-            fh.seek(window_start)
-            prefix = fh.read(zip_start - window_start)
+        prefix = data[window_start:zip_start]
     except (OSError, EOFError, RuntimeError, UnicodeError, zlib.error,
             zipfile.BadZipFile, zipfile.LargeZipFile):
         return None
@@ -4946,6 +5105,9 @@ def _classify(harness: str, *, project_dir: Path | None = None
                         cmd, child_env=child_env, probe_cwd=probe_cwd
                     )
                     run_py = str(resolved_py) if resolved_py is not None else cmd
+                    entry_attr = (
+                        "main" if module_name == "tortoise.mcp_bridge" else None
+                    )
                     verdict = _check_python_module_import(
                         run_py, module_name,
                         harness=harness, source=source,
@@ -4953,7 +5115,8 @@ def _classify(harness: str, *, project_dir: Path | None = None
                         entry_label=f"`{cmd} -m {module_name}`",
                         extra_args=py_flags,
                         probe_cwd=probe_cwd,
-                        probe_env=child_env)
+                        probe_env=child_env,
+                        entry_attr=entry_attr)
                     if verdict is not None:
                         return verdict
         return Verdict(
