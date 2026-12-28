@@ -558,6 +558,7 @@ jobs:
           VENICE_API_KEY: ${{ secrets.VENICE_API_KEY }}
           FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
           TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           STRIPE_PRICE_IDS: ${{ secrets.STRIPE_PRICE_IDS }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           BILLING_NOTIFY_TO: ${{ secrets.BILLING_NOTIFY_TO }}
@@ -696,6 +697,7 @@ jobs:
           [ -n "$VENICE_API_KEY" ] && GH_PRESENT="$GH_PRESENT VENICE_API_KEY"
           [ -n "$FIREWORKS_API_KEY" ] && GH_PRESENT="$GH_PRESENT FIREWORKS_API_KEY"
           [ -n "$TOGETHER_API_KEY" ] && GH_PRESENT="$GH_PRESENT TOGETHER_API_KEY"
+          [ -n "$TYPESAFE_API_KEY" ] && GH_PRESENT="$GH_PRESENT TYPESAFE_API_KEY"
           [ -n "$POSTHOG_API_KEY" ] && GH_PRESENT="$GH_PRESENT POSTHOG_API_KEY"
           [ -n "$POSTHOG_HOST" ] && GH_PRESENT="$GH_PRESENT POSTHOG_HOST"
           [ -n "$R2_ACCESS_KEY_ID" ] && GH_PRESENT="$GH_PRESENT R2_ACCESS_KEY_ID"
@@ -842,6 +844,7 @@ jobs:
           # so those variables must be bound here too (#4334).
           FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
           TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           # #4759: the bypass report's window start and its per-job audit marker.
           SKIP_FLY_SECRET_PROVENANCE_SET_AT: ${{ vars.SKIP_FLY_SECRET_PROVENANCE_SET_AT }}
           DEPLOY_BYPASS_MARKER: ${{ runner.temp }}/deploy-bypass-marker.txt
@@ -1006,6 +1009,7 @@ jobs:
           VENICE_API_KEY: ${{ secrets.VENICE_API_KEY }}
           FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
           TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TORTOISE_SESSION_LLM_MODEL: ${{ secrets.TORTOISE_SESSION_LLM_MODEL }}
           TORTOISE_BACKUP_KEY: ${{ secrets.TORTOISE_BACKUP_KEY }}
           TORTOISE_BACKUP_KEY_PREVIOUS: ${{ secrets.TORTOISE_BACKUP_KEY_PREVIOUS }}
@@ -1385,6 +1389,8 @@ jobs:
           [ -n "$AWS_ACCESS_KEY_ID" ] && ARGS+=(AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID")
           [ -n "$AWS_SECRET_ACCESS_KEY" ] && ARGS+=(AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY")
           [ -n "$TORTOISE_ORG_AWS_KMS_KEY_ID" ] && ARGS+=(TORTOISE_ORG_AWS_KMS_KEY_ID="$TORTOISE_ORG_AWS_KMS_KEY_ID")
+          # #16914: explicit hybrid search relevance filter key — optional, guarded (fail-open when unset).
+          [ -n "$TYPESAFE_API_KEY" ] && ARGS+=(TYPESAFE_API_KEY="$TYPESAFE_API_KEY")
           # #4126 adoption: the three remaining Fly-only secrets the deploy now
           # MANAGES. Their GitHub Actions secrets were created FROM the live Fly
           # value, so the first propagated deploy rewrites each to what the app

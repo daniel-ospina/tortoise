@@ -2768,6 +2768,12 @@ def _folded_vector_search(
     if kind_filter:
         base_where.append(kind_filter)
     base_predicate = " AND ".join(base_where)
+    _pref = _space_prefilter(scope)
+    _count_predicate = base_predicate
+    _count_params_tail: tuple[Any, ...] = ()
+    if _pref is not None:
+        _count_predicate = f"{base_predicate} AND {_pref[0]}"
+        _count_params_tail = _pref[1]
     cur.execute("SELECT set_config('hnsw.iterative_scan', %s, true)",
                 (HNSW_ITERATIVE_SCAN,))
 
@@ -2784,8 +2790,8 @@ def _folded_vector_search(
             arm.guard()
             cur.execute(
                 f"SELECT count(*) FROM public.{table} AS t "
-                f"WHERE t.org_id = %s AND t.graph_id = %s AND {base_predicate}",
-                (scope.org_id, scope.graph_id),
+                f"WHERE t.org_id = %s AND t.graph_id = %s AND {_count_predicate}",
+                (scope.org_id, scope.graph_id, *_count_params_tail),
             )
             counted = cur.fetchone()
             available = int(counted[0]) if counted else 0
@@ -2867,8 +2873,8 @@ def _folded_vector_search(
             arm.guard()
             cur.execute(
                 f"SELECT count(*) FROM public.{table} AS t "
-                f"WHERE t.org_id = %s AND t.graph_id = %s AND {base_predicate}",
-                (scope.org_id, scope.graph_id),
+                f"WHERE t.org_id = %s AND t.graph_id = %s AND {_count_predicate}",
+                (scope.org_id, scope.graph_id, *_count_params_tail),
             )
             counted = cur.fetchone()
             total_with_vec = int(counted[0]) if counted else 0
@@ -3861,6 +3867,20 @@ def _read_with_index_fallback(
     return rows
 
 
+def _space_prefilter(scope: _Scope) -> tuple[str, tuple[Any, ...]] | None:
+    """Optional Space-ID SQL pre-filter for the active visibility frame."""
+    from .ep_visibility import current_allowed_space_ids, current_graph_namespace
+
+    allowed = current_allowed_space_ids()
+    if allowed is None:
+        return None
+    return (
+        "public.record_item_allowed_by_space("
+        "%s, coalesce(t.id, t.node_key), %s::text[], %s::text)",
+        (scope.org_id, sorted(allowed), current_graph_namespace()),
+    )
+
+
 def knn_statement(
     entity_type: str,
     scope: _Scope,
@@ -3900,6 +3920,10 @@ def knn_statement(
             built.append(kind_filter)
         built.extend(_status_predicates(entity_type, None))
         where, key_params = built, ()
+    _pref = _space_prefilter(scope)
+    if _pref is not None:
+        where = [*where, _pref[0]]
+        key_params = (*key_params, *_pref[1])
     source = (
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
@@ -4099,6 +4123,12 @@ def vector_search(
             # `count(*)` below reuses the same PREDICATE, so the two statements
             # cannot disagree about which rows were selected.
             predicate = " AND ".join(where)
+            _pref = _space_prefilter(scope)
+            _count_predicate = predicate
+            _count_params_tail: tuple[Any, ...] = ()
+            if _pref is not None:
+                _count_predicate = f"{predicate} AND {_pref[0]}"
+                _count_params_tail = _pref[1]
             statement = knn_statement(entity_type, scope, vec, limit,
                                       where=where, key_params=key_params,
                                       halfvec=halfvec)
@@ -4123,8 +4153,8 @@ def vector_search(
             if len(rows) < int(limit):
                 cur.execute(
                     f"SELECT count(*) FROM public.{table} AS t "
-                    f"WHERE t.org_id = %s AND t.graph_id = %s AND {predicate}",
-                    (scope.org_id, scope.graph_id, *key_params),
+                    f"WHERE t.org_id = %s AND t.graph_id = %s AND {_count_predicate}",
+                    (scope.org_id, scope.graph_id, *key_params, *_count_params_tail),
                 )
                 counted = cur.fetchone()
                 available = int(counted[0]) if counted else 0

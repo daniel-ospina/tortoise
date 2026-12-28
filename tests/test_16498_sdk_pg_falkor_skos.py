@@ -99,7 +99,8 @@ def test_cache_fold_denial_journals_skos_and_tags_across_all_write_doors(
                 "subject", "Denied Alice", subjectKind="naturalPerson", tags=["Alpha Topic"],
             )["node"]
             evt = sdk.create_entity(
-                "event", "Denied Review", eventKind="decision", tags=["Alpha Topic"],
+                "event", "Denied Review", eventKind="decision",
+                status="live", tags=["Alpha Topic"],
             )["node"]
             doc = sdk.create_entity(
                 "document", "Denied Spec", documentKind="spec", tags=["Alpha Topic"],

@@ -1046,6 +1046,101 @@ if (!(r.provision_team === 1 && r.update_user_team === 0 && r.reveal_api_key ===
   console.error('✗ spot checks failed — see JSON above');
   process.exit(1);
 }
+// ── #17582 (Perm-W2): permission-v2 tables, policy epoch, Space pre-filter ──
+try {
+  await db.exec(`
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('17582-org', '17582-org', 'org_17582-org')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('17582-graph', '17582-org', '17582-graph',
+              'org_17582-org_17582-graph')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.org_permission_spaces (org_id, scope_id, preset)
+      VALUES ('17582-org', 'space-a', 'org_open'),
+             ('17582-org', 'space-b', 'org_open')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key)
+      VALUES ('17582-org', '17582-graph', 'Point', 'p-allowed'),
+             ('17582-org', '17582-graph', 'Point', 'p-hidden')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.point (org_id, graph_id, node_key, node_label, id, content, point_kind)
+      VALUES ('17582-org', '17582-graph', 'p-allowed', 'Point', 'p-allowed',
+              'needle alpha', 'statement'),
+             ('17582-org', '17582-graph', 'p-hidden', 'Point', 'p-hidden',
+              'needle needle needle secret', 'statement')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO public.org_item_scopes (org_id, graph_namespace, item_id, scope_id)
+      VALUES ('17582-org', 'org_17582-org_17582-graph', 'p-allowed', 'space-a'),
+             ('17582-org', 'org_17582-org_17582-graph', 'p-hidden', 'space-b')
+      ON CONFLICT DO NOTHING;
+  `);
+
+  const epoch1 = (await db.query(
+    `SELECT public.increment_policy_epoch('17582-org', '17582-graph') AS e`
+  )).rows[0].e;
+  const epoch2 = (await db.query(
+    `SELECT public.increment_policy_epoch('17582-org', '17582-graph') AS e`
+  )).rows[0].e;
+  const graphEpoch = (await db.query(
+    `SELECT policy_epoch FROM public.graphs WHERE id = '17582-graph'`
+  )).rows[0].policy_epoch;
+  if (Number(epoch1) !== 2 || Number(epoch2) !== 3 || Number(graphEpoch) !== 3) {
+    throw new Error(`policy_epoch ladder mismatch: ${epoch1}, ${epoch2}, graph=${graphEpoch}`);
+  }
+
+  await db.exec(`SELECT set_config('app.current_org_id', '17582-org', false);`);
+  // Limit 1 with the hidden row ranking higher: the filter runs inside the
+  // candidate window BEFORE LIMIT, so the allowed row must be returned.
+  const filtered = (await db.query(
+    `SELECT node_key, hit_key FROM public.record_lexical_search_point(
+       '17582-graph', 'needle', ARRAY['needle'], 1,
+       NULL, true, true, NULL, NULL, ARRAY['space-a'],
+       'org_17582-org_17582-graph')`
+  )).rows;
+  if (filtered.length !== 1 || filtered[0].hit_key !== 'p-allowed') {
+    throw new Error(`space pre-filter failed: ${JSON.stringify(filtered)}`);
+  }
+  const wrongNamespace = (await db.query(
+    `SELECT node_key FROM public.record_lexical_search_point(
+       '17582-graph', 'needle', ARRAY['needle'], 1,
+       NULL, true, true, NULL, NULL, ARRAY['space-a'], 'other-namespace')`
+  )).rows;
+  if (wrongNamespace.length !== 0) {
+    throw new Error(`namespace bleed: ${JSON.stringify(wrongNamespace)}`);
+  }
+  const unfiltered = (await db.query(
+    `SELECT hit_key FROM public.record_lexical_search_point(
+       '17582-graph', 'needle', ARRAY['needle'], 2,
+       NULL, true, true, NULL, NULL, NULL, NULL)`
+  )).rows.map((r) => r.hit_key).sort();
+  if (JSON.stringify(unfiltered) !== JSON.stringify(['p-allowed', 'p-hidden'])) {
+    throw new Error(`unfiltered lexical read changed: ${JSON.stringify(unfiltered)}`);
+  }
+  const v2Tables = (await db.query(
+    `SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_name = ANY($1::text[])
+      ORDER BY table_name`,
+    [['org_groups', 'org_group_members', 'org_agents', 'org_agent_grants', 'org_space_grants']],
+  )).rows.map((r) => r.table_name);
+  if (v2Tables.length !== 5) {
+    throw new Error(`missing permission-v2 tables: ${JSON.stringify(v2Tables)}`);
+  }
+  await db.exec(`
+    DELETE FROM public.org_item_scopes WHERE org_id = '17582-org';
+    DELETE FROM public.point WHERE org_id = '17582-org';
+    DELETE FROM public.node_identity WHERE org_id = '17582-org';
+    DELETE FROM public.org_permission_spaces WHERE org_id = '17582-org';
+    DELETE FROM public.graphs WHERE id = '17582-graph';
+    DELETE FROM public.org_permission_settings WHERE org_id = '17582-org';
+    DELETE FROM public.organizations WHERE id = '17582-org';
+  `);
+  console.log('✓ #17582: permission-v2 tables, policy_epoch ladder, and Space-ID lexical pre-filter (before LIMIT)');
+} catch (e) {
+  console.error(`✗ #17582 PERM-W2 DRILL FAILED:\n  ${e.message.split('\n').slice(0, 10).join('\n  ')}`);
+  process.exit(1);
+}
+
 // ── C8 #2117 rollback drill (apply → rollback → re-apply) ──────────────────
 // The epic's reversibility invariant (R18): migration 20260901000001 (C1)
 // drops CLEANLY — dropping the graphs table + the api_keys graph columns
@@ -4657,6 +4752,7 @@ try {
   console.error(`✗ #16575 ANALYTIC FEED STAGING DRILL FAILED:\n  ${e.message.split('\n').slice(0, 10).join('\n  ')}`);
   process.exit(1);
 }
+
 
 console.log('✅ ALL MIGRATIONS + BOTH TEST SUITES + SPOT CHECKS PASSED');
 await db.close();
