@@ -150,8 +150,13 @@ class _TenantHarness:
         self._current = "A"
         app.dependency_overrides[get_current_org] = lambda: dict(
             _ORG_DICTS[self._current])
-        app.dependency_overrides[get_current_user] = lambda: {
-            "user_id": _USER_IDS[self._current]}
+
+        def _session_user():
+            from datetime import UTC, datetime
+            return {"user_id": _USER_IDS[self._current],
+                    "auth_time": datetime.now(UTC).isoformat()}
+
+        app.dependency_overrides[get_current_user] = _session_user
 
     def as_tenant(self, tenant: str) -> TestClient:
         self._current = tenant

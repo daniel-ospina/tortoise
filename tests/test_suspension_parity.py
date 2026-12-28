@@ -85,6 +85,14 @@ def sb_client(monkeypatch):
         {"organizations": [], "api_keys": [], "org_memberships": [], "invitations": []}
     )
     _enable_supabase(monkeypatch, fake)
+    from datetime import UTC, datetime
+
+    import tortoise.hosted_api as ha_mod
+    monkeypatch.setattr(
+        ha_mod, "_identity_admin_user",
+        lambda uid: {"id": uid,
+                     "last_sign_in_at": datetime.now(UTC).isoformat()},
+    )
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = os.path.join(tmpdir, "susp.db")
         with patched_tortoise_sdk(db_path), TestClient(app) as tc:
@@ -96,7 +104,11 @@ def as_user():
     """Override get_current_user per test (JWT session user)."""
 
     def _set(user_id: str = OWNER):
-        app.dependency_overrides[get_current_user] = lambda: {"user_id": user_id}
+        from datetime import UTC, datetime
+        app.dependency_overrides[get_current_user] = lambda: {
+            "user_id": user_id,
+            "auth_time": datetime.now(UTC).isoformat(),
+        }
 
     yield _set
     app.dependency_overrides.pop(get_current_user, None)
@@ -166,6 +178,9 @@ def _seed_registry(db_path: str, *, suspended: bool = False, org_id: str = "reg-
 def reg_client(monkeypatch):
     """Registry-mode TestClient (TORTOISE_CONTROL_PLANE=registry) + temp DB."""
     monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "registry")
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_KEY", raising=False)
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = os.path.join(tmpdir, "susp-reg.db")
         with patched_tortoise_sdk(db_path), TestClient(app) as tc:
@@ -236,12 +251,31 @@ class TestSuspendedTeamLockdown:
         r = tc.get("/v1/organizations")
         _assert_suspended(r)
 
-    def test_export_403(self, sb_client, as_user):
+    def test_export_403(self, sb_client, as_user, monkeypatch):
+        import tortoise.hosted_api as hosted_api
         tc, fake, _ = sb_client
         _seed_team(fake, suspended=True)
         as_user()
+        audit_events = []
+
+        async def _capture_audit(request, org_id, action, **kw):
+            audit_events.append({"org_id": org_id, "action": action, **kw})
+
+        monkeypatch.setattr(hosted_api, "_async_audit", _capture_audit)
         r = tc.get(f"/v1/organizations/{ORG_ID}/export")
         _assert_suspended(r)
+        assert len(audit_events) == 1
+        assert audit_events[0]["action"] == "team_export"
+        assert audit_events[0]["detail"]["status"] == "refused"
+        assert audit_events[0]["detail"]["reason"] == "suspended"
+
+        r_graph = tc.get(f"/v1/graphs/g-susp/export?org_id={ORG_ID}")
+        _assert_suspended(r_graph)
+        assert len(audit_events) == 2
+        assert audit_events[1]["action"] == "graph_export"
+        assert audit_events[1]["detail"]["status"] == "refused"
+        assert audit_events[1]["detail"]["reason"] == "suspended"
+        assert audit_events[1]["detail"]["graph_id"] == "g-susp"
 
     def test_import_403(self, sb_client, as_user):
         """Full-graph overwrite surface — the suspension check fires in
@@ -382,12 +416,23 @@ class TestSuspendedTeamLockdownRegistry:
         r = tc.post("/v1/graphs", json={"org_id": "reg-team-1", "name": "g1"})
         _assert_suspended(r)
 
-    def test_export_403(self, reg_client, as_user):
+    def test_export_403(self, reg_client, as_user, monkeypatch):
+        import tortoise.hosted_api as hosted_api
         tc, db_path = reg_client
         _seed_registry(db_path, suspended=True)
         as_user()
+        audit_events = []
+
+        async def _capture_audit(request, org_id, action, **kw):
+            audit_events.append({"org_id": org_id, "action": action, **kw})
+
+        monkeypatch.setattr(hosted_api, "_async_audit", _capture_audit)
         r = tc.get("/v1/organizations/reg-team-1/export")
         _assert_suspended(r)
+        assert len(audit_events) == 1
+        assert audit_events[0]["action"] == "team_export"
+        assert audit_events[0]["detail"]["status"] == "refused"
+        assert audit_events[0]["detail"]["reason"] == "suspended"
 
     def test_list_my_teams_mixed_healthy_listable(self, reg_client, as_user):
         """#1912 registry branch: per-row suspended_at via properties(t) —
@@ -531,4 +576,5 @@ class TestHealthyTeamControl:
         as_user()
         r = tc.get(f"/v1/organizations/{ORG_ID}/export")
         assert r.status_code == 403
-        assert "owner" in r.json()["detail"]
+        assert r.json()["detail"]["error_code"] == "EXPORT_FORBIDDEN"
+        assert "owner" in r.json()["detail"]["message"]
