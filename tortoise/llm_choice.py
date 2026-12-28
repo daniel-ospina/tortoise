@@ -575,7 +575,8 @@ def _choice_required_endpoints(iid: str, text: str, label: str) -> list[str] | N
     if (not isinstance(endpoints, list) or not endpoints
             or not all(isinstance(n, str) and n for n in endpoints)):
         return None
-    if len(lines) > 1 and lines[1].startswith("Source endpoints: "):
+    if (len(lines) > 1 and iid.startswith("part_of:") and len(endpoints) == 1
+            and lines[1].startswith("Source endpoints: ")):
         try:
             source_endpoints = json.loads(lines[1].removeprefix("Source endpoints: "))
         except ValueError:

@@ -4905,7 +4905,7 @@ def _dispatch_declared(
             question = {
                 "item_id": f"declared:{src}->{dst}",
                 "text": (f"Endpoints: {json.dumps([src, dst], ensure_ascii=False)}\n"
-                         f"{src} ({src_kind}) -> {dst} ({dst_kind}) are stated together.\n"
+                         f"Relation: {src} ({src_kind}) -> {dst} ({dst_kind}) are stated together.\n"
                          f"Source passage:\n{result.passage}\n"
                          f"Which declared relation holds from {src} to {dst}?"),
                 "offered": [*offered, NONE],
