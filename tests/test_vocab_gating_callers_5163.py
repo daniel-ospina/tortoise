@@ -1072,6 +1072,10 @@ class TestCaller5KindLayerLookupGate:
             def __str__(self):
                 raise RuntimeError("boom")
 
+        class _BadStrip(str):
+            def strip(self):
+                raise RuntimeError("strip-boom")
+
         sdk = TortoiseSDK(db_path=str(tmp_path / "bundle_badstr.db"),
                           namespace="test_bundle_badstr_5163")
         try:
@@ -1084,18 +1088,19 @@ class TestCaller5KindLayerLookupGate:
             assert isinstance(violations, list)
             # The ref/connection path reaches `_bundle_endpoint_identities`,
             # which must stay fail-open on the same raising kind too.
-            violations = sdk._validate_bundle({
-                "points": [
-                    {"ref": "p1", "content": "claim one"},
-                    {"ref": "p2", "content": "claim two"},
-                ],
-                "entities": [{"ref": "e1", "type": "object", "name": "E1",
-                              "objectKind": _BadStr()}],
-                "connections": [
-                    {"from": "e1", "to": "p1", "operator": "IMPL"},
-                    {"from": "e1", "to": "p2", "operator": "IMPL"},
-                ],
-            })
-            assert isinstance(violations, list)
+            for _bad_kind in (_BadStr(), _BadStrip("dev:code")):
+                violations = sdk._validate_bundle({
+                    "points": [
+                        {"ref": "p1", "content": "claim one"},
+                        {"ref": "p2", "content": "claim two"},
+                    ],
+                    "entities": [{"ref": "e1", "type": "object", "name": "E1",
+                                  "objectKind": _bad_kind}],
+                    "connections": [
+                        {"from": "e1", "to": "p1", "operator": "IMPL"},
+                        {"from": "e1", "to": "p2", "operator": "IMPL"},
+                    ],
+                })
+                assert isinstance(violations, list)
         finally:
             sdk.close()

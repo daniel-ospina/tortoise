@@ -31035,7 +31035,6 @@ class TortoiseSDK:
         from tortoise.extractor_v2 import HOLD_VETOED as _HOLD_VETOED
 
         _payload_entities = payload.get("entities", []) or []
-        _advisory_gate = _advisory_installed_namespaces(self)
         _kind_refs: list[dict | None] = []
         for _ent in _payload_entities:
             if not isinstance(_ent, dict):
@@ -31090,9 +31089,10 @@ class TortoiseSDK:
                     and _endpoint_fold_hits(name, _event_folds)):
                 from tortoise.kind_layers import section_of
 
-                if (section_of(_ekind, installed_namespaces=_advisory_gate) == "events"
+                _section_gate = _advisory_installed_namespaces(self)
+                if (section_of(_ekind, installed_namespaces=_section_gate) == "events"
                         or section_of(f"core:{_ekind}",
-                                      installed_namespaces=_advisory_gate) == "events"):
+                                      installed_namespaces=_section_gate) == "events"):
                     warnings.append(
                         f"entity '{name[:60]}' also emitted in events[] — "
                         "not duplicated as an Object")
@@ -49893,9 +49893,11 @@ class TortoiseSDK:
                     continue
                 try:
                     relayed = _door_relayed_props(etype, props)
+                    _item_names_pack = _props_name_pack_kind(relayed)
                 except Exception:  # noqa: BLE001, RUF100 — probe only, never refuses
                     relayed = {}
-                if _props_name_pack_kind(relayed):
+                    _item_names_pack = False
+                if _item_names_pack:
                     if not _bundle_gate_cache:
                         _bundle_gate_cache.append(
                             _advisory_installed_namespaces(self))
