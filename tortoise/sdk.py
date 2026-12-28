@@ -22168,16 +22168,18 @@ class TortoiseSDK:
     @contextlib.contextmanager
     def _locked_record_dedup(self, *, point_kind: str, content: str,
                              key: str | None = None,
-                             explicit_id: str | None = None):
+                             explicit_id: str | None = None,
+                             lock_kinds: tuple[str, ...] | None = None):
         """Hold Postgres session advisory locks and resolve the record dedup hit.
 
         #9879: the in-process ``claim_write_locks`` serialises writers in one
         process, but the Postgres record is authoritative across processes.
         This opens ONE pooled connection, sets the tenant scope, takes a sorted
         set of SESSION-level advisory locks (``pg_advisory_lock``) for the
-        write's identities, and resolves the authoritative dedup hit
-        (``record_point_dedup_hit`` RPC, plus an explicit-id lookup when the
-        caller named an id) under those locks.
+        write's identities (covering both positional and stored/effective
+        kinds when they differ, matching the local lock set), and resolves the
+        authoritative dedup hit (``record_point_dedup_hit`` RPC, plus an
+        explicit-id lookup when the caller named an id) under those locks.
 
         On a create the caller invokes ``outcome.begin_tx()`` before its record
         writes and ``outcome.commit_early()`` right after the PointAdded record
@@ -22227,11 +22229,15 @@ class TortoiseSDK:
         tx_open = False
         commit_failed = False
         outcome = _RecordDedupOutcome()
-        keys = self._record_dedup_lock_keys(
-            org_id, graph_id, point_kind,
-            content_hash=_content_hash(content),
-            key=key, explicit_id=explicit_id,
-        )
+        content_hash = _content_hash(content)
+        keys: set[int] = set()
+        for lock_kind in (lock_kinds or (point_kind,)):
+            keys.update(self._record_dedup_lock_keys(
+                org_id, graph_id, lock_kind,
+                content_hash=content_hash,
+                key=key, explicit_id=explicit_id,
+            ))
+        keys = sorted(keys)
 
         def _begin_tx() -> None:
             """Enter the borrowed-tx context for a create's record writes."""
@@ -26311,9 +26317,12 @@ class TortoiseSDK:
         the caller's `key` when supplied, and a caller-named `id` (an address:
         two writes to one address must serialize across kinds too, because
         public.point's primary key is (org, graph, node_key), so address
-        identities are kind-independent). The stripes are acquired in sorted
-        order, so a key write and a content write of the same claim share a
-        stripe and the two concurrent writers #9879 describes serialize.
+        identities are kind-independent). When props pointKind differs from the
+        positional kind, both kind scopes are locked (the graph lookup resolves
+        by positional kind, the record guard by the stored kind, #9819). The
+        stripes are acquired in sorted order, so a key write and a content
+        write of the same claim share a stripe and the two concurrent writers
+        #9879 describes serialize.
 
         ⛔ It wraps RATHER THAN REINDENTS the body: the body is ~2,000 lines and
         re-indenting it would bury a three-line concurrency fix in an unreviewable
@@ -26389,10 +26398,25 @@ class TortoiseSDK:
                     self._get_proj().required_embedding_dim)
             except Exception:
                 pass  # Graceful — embedding is optional
-        with claim_write_locks(
-                str(getattr(self, "_graph_name", "") or ""),
-                str(_effective_kind),
-                _lock_identities):
+        # Lock BOTH kinds when props pointKind differs from the positional
+        # kind: graph dedup resolves by positional kind (#9819) while the
+        # record guard resolves by the stored/effective kind, so a write on
+        # either identity must serialize with its peers. The kind-independent
+        # address identity is its own acquisition first, so the total lock
+        # order stays consistent across writers (no address/kind cycle).
+        _graph_lock_key = str(getattr(self, "_graph_name", "") or "")
+        _address_identities = tuple(
+            i for i in _lock_identities if i.startswith("address:"))
+        _claim_identities = tuple(
+            i for i in _lock_identities if not i.startswith("address:"))
+        with contextlib.ExitStack() as _claim_stack:
+            if _address_identities:
+                _claim_stack.enter_context(claim_write_locks(
+                    _graph_lock_key, str(_effective_kind),
+                    _address_identities))
+            for _lock_kind in sorted({str(kind), str(_effective_kind)}):
+                _claim_stack.enter_context(claim_write_locks(
+                    _graph_lock_key, _lock_kind, _claim_identities))
             _record_scope_state = {
                 "stack": contextlib.ExitStack(),
                 "record_hit": None,
@@ -27007,7 +27031,9 @@ class TortoiseSDK:
                     self._locked_record_dedup(
                         point_kind=_effective_kind, content=content,
                         key=_supplied_key if _has_key else None,
-                        explicit_id=explicit_id))
+                        explicit_id=explicit_id,
+                        lock_kinds=tuple(sorted(
+                            {str(kind), str(_effective_kind)}))))
                 if _guard is not None and _guard.hit_id:
                     if (explicit_id is not None
                             and _guard.hit_id != explicit_id

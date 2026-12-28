@@ -888,6 +888,44 @@ def test_hit_fold_record_commit_precedes_cache_fold(tmp_path, monkeypatch):
         sdk.close()
 
 
+def test_guard_hit_fold_record_commits_under_held_lock(tmp_path, monkeypatch):
+    """A guard-hit fold record commits normally while the advisory lock is held.
+
+    #17646 review P3: the graph-hit ordering test never enters the guard. A
+    record hit on a cache miss with extractedFrom goes through guard-hit
+    repair and emits a PointAdded fold record; it must use a normal committed
+    connection (not the guard's borrowed tx) while the lock is still held.
+    """
+    store, _conns, org, graph = _install_fake_record(monkeypatch)
+    sdk = _fake_record_armed_sdk(tmp_path, store, org, graph, fake="ghfold")
+    content = "9879 guard hit fold record under lock"
+    store.rows.append({
+        "graph_id": graph, "point_kind": "statement", "content": content,
+        "key": None, "node_key": "guard-hit-id", "is_operator": False,
+    })
+    writes: list[tuple[str, bool, bool]] = []
+    orig_project = sdk._write_record_projection
+
+    def _traced_project(record, seq, *, journal_skipped=False):
+        active = record_writer._ANALYTIC_TX_CONN.get()
+        writes.append((record.get("type"), active is not None,
+                       bool(store._locks)))
+        return orig_project(record, seq, journal_skipped=journal_skipped)
+
+    sdk._write_record_projection = _traced_project
+    try:
+        point = sdk._create_point(
+            "statement", content, dedup=True,
+            extractedFrom="https://example.com/src-9879")
+        assert point.get("id") == "guard-hit-id", point
+        assert writes == [("PointAdded", False, True)], writes
+        assert "record_committed" in store.events, store.events
+        assert len(store.rows) == 1, store.rows
+        assert _point_count(sdk, content) == 1
+    finally:
+        sdk.close()
+
+
 def test_record_guard_hit_repairs_cache_miss(tmp_path, monkeypatch):
     """A surviving record hit on a cache miss heals the cache (#17646 P2)."""
     from tortoise import ep_visibility as ep
@@ -1006,8 +1044,10 @@ def test_explicit_id_props_kind_repeat_is_idempotent(
         assert first.get("id") == second.get("id") == "props-id"
         assert len(store.rows) == 1, store.rows
         assert store.rows[0]["point_kind"] == "statement"
-        assert lock_kinds and set(lock_kinds) == {"statement"}, lock_kinds
-        assert key_kinds and set(key_kinds) == {"statement"}, key_kinds
+        assert lock_kinds and set(lock_kinds) == {"claim", "statement"}, (
+            lock_kinds)
+        assert key_kinds and set(key_kinds) == {"claim", "statement"}, (
+            key_kinds)
     finally:
         sdk.close()
 
