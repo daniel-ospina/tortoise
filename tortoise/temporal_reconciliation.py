@@ -88,9 +88,24 @@ def evidence_instant(
                 "precision": precision,
                 "field": key,
             }
+    candidates = []
+    for source in _verified_sources(proj, pid, props):
+        raw = source.get("sourceDate")
+        epoch = _orderable_epoch(raw)
+        if epoch is not None:
+            candidates.append((epoch, str(source.get("url") or source.get("id")), raw))
+    if not candidates:
+        return None
+    epoch, _, raw = max(candidates)
+    return {"epoch": epoch, "value": raw, "precision": None, "field": "sourceDate"}
+
+
+def _verified_sources(proj, pid, props):
+    """Read only this claim's own versions for both ordering and authority."""
     from .projection.entities import _point_source_refs, _valid_transit_pairs
     from .source_identity import normalize_source_url
 
+    visible = resolve_visible_ids()
     refs = _point_source_refs(props.get("extractedFrom"))
     transit = props.get("sourceVersionTransit")
     versions = _valid_transit_pairs(transit)
@@ -102,18 +117,20 @@ def evidence_instant(
         rows = proj.g.query(
             "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
             "OPTIONAL MATCH (:Point {id:$id})-[r:extractedFrom]->(s) "
-            "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion",
+            "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion, "
+            "s.credibilityTier, s.sourceKind",
             params={"keys": refs, "id": pid},
         ).result_set
     else:
         rows = proj.g.query(
             "MATCH (:Point {id:$id})-[r:extractedFrom]->(s:Source) "
-            "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion",
+            "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion, "
+            "s.credibilityTier, s.sourceKind",
             params={"id": pid},
         ).result_set
-    candidates = []
+    sources = []
     matched: set[str] = set()
-    for url, sid, raw, digest, edge_hash in rows:
+    for url, sid, raw, digest, edge_hash, tier, kind in rows:
         if visible is not None and not (
             is_id_visible(url, visible) or is_id_visible(sid, visible)
         ):
@@ -129,15 +146,11 @@ def evidence_instant(
         if names & matched:
             raise ValueError("ambiguous evidence identity")
         matched.update(names)
-        epoch = _orderable_epoch(raw)
-        if epoch is not None:
-            candidates.append((epoch, str(url or sid), raw))
+        sources.append({"id": sid or url, "url": url, "sourceDate": raw,
+                        "credibilityTier": tier, "sourceKind": kind})
     if any(normalize_source_url(ref) not in matched for ref, _ in versions or ()):
         raise ValueError("recorded evidence version is unavailable")
-    if not candidates:
-        return None
-    epoch, _, raw = max(candidates)
-    return {"epoch": epoch, "value": raw, "precision": None, "field": "sourceDate"}
+    return sources
 
 
 def _lineage_ids(proj: Any, start_ids: list[str]) -> list[str]:
@@ -373,7 +386,13 @@ def _transition(proj, older, newer, props, now):
     same = old.get("supersessionCandidateId") == newer
     grounding, locked = fetch_node_grounding(proj, older)
     prior = _parse_stored_sources(old.get("supersessionSources")) if same else []
-    sources = _dedup_sources([*prior, *fetch_node_sources(proj, newer)])
+    # A middle claim may have lost its edge, while the winner may have
+    # inherited many unrelated links. Neither changes the challenge's weight.
+    if props[newer].get("extractedFrom") or props[newer].get("sourceVersionTransit"):
+        evidence = _verified_sources(proj, newer, props[newer])
+    else:
+        evidence = fetch_node_sources(proj, newer, vis_set=resolve_visible_ids())
+    sources = _dedup_sources([*prior, *evidence])
     result = evaluate_supersession_band(
         target_grounding=grounding, target_locked_in=locked,
         challenge_sources=sources,
@@ -429,6 +448,7 @@ def reconcile_point_supersession(
     # the explicit direction of a previously unrelated pair.
     if not edges:
         order = [old_id, new_id]
+
     def instant(pid):
         ev = times[pid]
         return ev["epoch"] if ev else float("-inf")
@@ -497,12 +517,11 @@ def reconcile_point_supersession(
             sdk._supersede_point(
                 pending[0], top, _bypass_probabilistic_gate=True, _reconciliation=plan,
             )
+        elif plan.commit(sdk, proj, {}):
+            plan.transfer_operators(proj)
+            plan.apply(proj)
         else:
-            if plan.commit(sdk, proj, {}):
-                plan.transfer_operators(proj)
-                plan.apply(proj)
-            else:
-                sdk._mark_cache_skipped_write()
+            sdk._mark_cache_skipped_write()
         if plan.folded:
             sdk._get_ep().invalidate_messages(order)
             sdk._get_ep().invalidate_factor_messages(order)

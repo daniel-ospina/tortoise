@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import json
 import os
 import shutil
 import tempfile
@@ -222,6 +223,12 @@ def _assert_converged(sdk: TortoiseSDK, ids: dict[str, str]) -> None:
         assert props["supersessionBand"] == "settled"
         assert props.get("supersessionCandidateId") == (ids[_CHRONO[idx + 1]] if idx < 3 else None)
         assert props.get("supersessionTargetId") == (ids[_CHRONO[idx - 1]] if idx else None)
+        if idx < 3:
+            source, = sdk._get_proj().g.query(
+                "MATCH (s:Source {url:$url}) RETURN coalesce(s.id,s.url)",
+                params={"url": _EVENTS[_CHRONO[idx + 1]]["url"]},
+            ).result_set
+            assert [item["id"] for item in json.loads(props["supersessionSources"])] == source
 
 
 @pytest.mark.parametrize(
@@ -327,7 +334,7 @@ def test_undated_claims_keep_the_explicit_direction_precision_honestly(sdk):
     assert _corrects_edges(sdk, [old, new]) == {(new, old)}
 
 
-def test_historical_insert_transfers_structural_edges_to_live_winner(): 
+def test_historical_insert_transfers_structural_edges_to_live_winner():
     """#17493 review P1: aboutObject/edge wiring converges on the live winner
     regardless of whether the older claim arrived late or chronologically."""
     def run(order):
@@ -389,7 +396,7 @@ def _replay_snapshot(local: TortoiseSDK, ids: dict[str, str]) -> dict:
         )
         out[key] = (ef, {k: props.get(k) for k in (
             "status", "validFrom", "validTo", "supersessionBand",
-            "supersessionCandidateId", "supersessionTargetId",
+            "supersessionCandidateId", "supersessionTargetId", "supersessionSources",
         )})
     out["edges"] = sorted(_corrects_edges(local, list(ids.values())))
     return out
@@ -410,7 +417,7 @@ def test_late_insert_live_and_journal_replay_converge(tmp_path):
         )
         try:
             proj = local._get_proj()
-            ids, _live, _warnings = _ingest_sequence(local, order)
+            ids, _live, _warnings = _ingest_sequence(local, order, dated=order[0] != "jun")
             _assert_converged(local, ids)
             before = _replay_snapshot(local, ids)
             proj.rebuild_all(str(logdir), confirm_destructive=True)
