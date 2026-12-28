@@ -2992,6 +2992,78 @@ def credentials_present(project_dir: Path | None = None) -> list[str]:
     return found
 
 
+#: Exact console-script basenames for the distribution-unique stdio bridge
+#: entry point declared in ``pyproject.toml`` (#17674). Matched by exact
+#: basename (case-insensitive for `.exe`), never by substring, so lookalikes
+#: like `tortoise-mcp-bridge-old` are never mistaken for the bridge.
+BRIDGE_SCRIPT_NAMES: frozenset[str] = frozenset({
+    "tortoise-mcp-bridge", "tortoise-mcp-bridge.exe",
+})
+
+#: Minimum Python version required by ``tortoise-graph`` (mirrors
+#: ``pyproject.toml`` ``requires-python = ">=3.12"``).
+MIN_PYTHON_VERSION: tuple[int, int] = (3, 12)
+
+
+def _is_bridge_command(command: str) -> bool:
+    """True when `command` is the distribution-unique `tortoise-mcp-bridge` script."""
+    if not command:
+        return False
+    return Path(command).name.lower() in BRIDGE_SCRIPT_NAMES
+
+
+def _shebang_python(command: str) -> str | None:
+    """Return the Python interpreter from a script's `#!` line, or None.
+
+    Setuptools/uv console scripts start with `#!<venv>/bin/python3` (or
+    `#!/usr/bin/env python3`, or pip's `#!/bin/sh` + `'''exec' '<python>'`
+    fallback for paths >127 chars). Reading that interpreter lets `classify()`
+    verify `import tortoise.mcp_bridge` for a `tortoise-mcp-bridge` entry the
+    same way it verifies `python3 -m tortoise.mcp_bridge` (#17674).
+    """
+    import shlex
+
+    resolved = Path(command) if "/" in command else (
+        Path(found) if (found := shutil.which(command)) else None
+    )
+    if resolved is None or not resolved.is_file():
+        return None
+    try:
+        with resolved.open("rb") as fh:
+            first_line = fh.readline(512)
+            second_line = fh.readline(512) if first_line.startswith(b"#!") else b""
+    except OSError:
+        return None
+    if not first_line.startswith(b"#!"):
+        return None
+    shebang = first_line[2:].decode("utf-8", errors="ignore").strip()
+    if not shebang:
+        return None
+    if Path(shebang).exists():
+        return shebang if _looks_like_python(shebang) else None
+    tokens = shebang.split()
+    if not tokens:
+        return None
+    if Path(tokens[0]).name == "env":
+        for tok in tokens[1:]:
+            if tok.startswith("-") or "=" in tok:
+                continue
+            return tok if _looks_like_python(tok) else None
+        return None
+    if Path(tokens[0]).name == "sh":
+        # pip/uv long-path wrapper: `#!/bin/sh` followed by `'''exec' '/path/to/python' "$0" "$@"`
+        line2 = second_line.decode("utf-8", errors="ignore").strip()
+        if line2.startswith("'''exec' "):
+            try:
+                exec_tokens = shlex.split(line2[len("'''exec' "):])
+            except ValueError:
+                return None
+            if exec_tokens and _looks_like_python(exec_tokens[0]):
+                return exec_tokens[0]
+        return None
+    return tokens[0] if _looks_like_python(tokens[0]) else None
+
+
 def _looks_like_python(command: str) -> bool:
     """True when `command` is a Python INTERPRETER, so `-c "import …"` means anything.
 
@@ -3041,6 +3113,124 @@ def _is_missing_module(reported: str) -> bool:
     """
     lowered = reported.lower()
     return "modulenotfounderror" in lowered or "no module named" in lowered
+
+
+def _probe_python_environment(
+    command: str,
+) -> tuple[tuple[int, int, int] | None, str | None]:
+    """Inspect a Python interpreter that failed `import tortoise.mcp_bridge` (#17674).
+
+    Returns ``(version_tuple, colliding_tortoise_path)``:
+    * ``version_tuple`` is ``(major, minor, micro)`` when ``command`` is a real
+      Python interpreter that answers the probe, else ``None``.
+    * ``colliding_tortoise_path`` is the file/marker of an importable top-level
+      ``tortoise`` package that lacks the requested submodule (e.g. the
+      unrelated PyPI ``tortoise`` / Tortoise ORM package), else ``None``.
+    """
+    import subprocess
+
+    probe_code = (
+        "import json, sys\n"
+        "v = list(sys.version_info[:3])\n"
+        "path = None\n"
+        "try:\n"
+        "    import tortoise\n"
+        "    path = getattr(tortoise, '__file__', None) or '<namespace>'\n"
+        "except Exception:\n"
+        "    pass\n"
+        "print(json.dumps({'version': v, 'tortoise_file': path}))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [command, "-c", probe_code],
+            capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    if proc.returncode != 0:
+        return None, None
+    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None, None
+    try:
+        data = json.loads(lines[-1])
+    except ValueError:
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    raw_ver = data.get("version")
+    version = (
+        (int(raw_ver[0]), int(raw_ver[1]), int(raw_ver[2]))
+        if isinstance(raw_ver, list) and len(raw_ver) == 3
+        and all(isinstance(n, int) and not isinstance(n, bool) for n in raw_ver)
+        else None
+    )
+    tortoise_file = data.get("tortoise_file")
+    if not isinstance(tortoise_file, str) or not tortoise_file:
+        tortoise_file = None
+    return version, tortoise_file
+
+
+def _check_python_module_import(
+    python_cmd: str, module_name: str, *, harness: str, source: str,
+    transport: str, configs_read: list[str],
+    entry_label: str | None = None,
+) -> Verdict | None:
+    """Verify `<python_cmd> -c "import <module_name>"` and return a Verdict on failure."""
+    missing = _missing_module(python_cmd, module_name)
+    if not missing:
+        return None
+    label = entry_label or f"`{python_cmd} -m {module_name}`"
+    if _is_missing_module(missing):
+        version, colliding_path = _probe_python_environment(python_cmd)
+        notes: list[str] = []
+        if version is not None:
+            ver_str = f"{version[0]}.{version[1]}.{version[2]}"
+            if version[:2] < MIN_PYTHON_VERSION:
+                notes.append(
+                    f"interpreter `{python_cmd}` is Python {ver_str}, "
+                    f"but `tortoise-graph` requires Python >= "
+                    f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]}"
+                )
+            else:
+                notes.append(f"interpreter `{python_cmd}` is Python {ver_str}")
+        if colliding_path and "." in module_name:
+            notes.append(
+                f"top-level `import tortoise` resolved to an unrelated "
+                f"`tortoise` package (such as PyPI `tortoise` / Tortoise ORM) "
+                f"at `{colliding_path}` without `{module_name}`"
+            )
+        extra = f"; {'; '.join(notes)}" if notes else ""
+        return Verdict(
+            status=PYTHON_LACKS_TORTOISE,
+            detail=(f"{label} cannot run: {missing} "
+                    f"— the command exists, so a spawn SUCCEEDS and "
+                    f"the import fails inside the child{extra}"),
+            fix=(f"install `tortoise-graph` (NOT PyPI `tortoise`) on Python >= "
+                 f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                 f"(`pip install tortoise-graph`), then use the "
+                 f"distribution-unique `tortoise-mcp-bridge` console script "
+                 f"(`tortoise onboard --harness {harness}`)"),
+            source=source, transport=transport, configs_read=configs_read)
+    # ⛔ NOT EVERY IMPORT FAILURE IS A MISSING MODULE. `python -c
+    # "import tortoise.mcp_server"` on an interpreter that HAS
+    # tortoise exits non-zero when the module refuses to load at
+    # import time — measured: with `TORTOISE_API_KEY` exported (the
+    # normal hosted install), the LOCAL stdio server raises
+    # `TORTOISE_API_KEY is the hosted/cloud key — it is not used by
+    # local stdio MCP`. Reporting that as `python-lacks-tortoise`
+    # and prescribing "install tortoise" sent the reader to install
+    # a package they already had. The class says the server will not
+    # start; the fix names the child's own cause.
+    return Verdict(
+        status=SERVER_ERROR,
+        detail=(f"{label} fails at import: {missing} "
+                f"— the interpreter HAS tortoise, so this is not a "
+                f"missing package: the module refuses to load"),
+        fix=("fix the cause the child reports above — e.g. a hosted "
+             "`TORTOISE_API_KEY` exported into a LOCAL stdio server's "
+             "environment (unset it for that server), or a broken "
+             "install of this interpreter"),
+        source=source, transport=transport, configs_read=configs_read)
 
 
 def _header_carries_credential(entry: dict) -> bool:
@@ -3812,11 +4002,19 @@ def _classify(harness: str, *, project_dir: Path | None = None
         raw_cmd = entry.get("command") or ""
         cmd = _expand(raw_cmd)[0] if raw_cmd else raw_cmd
         if cmd and ("/" in cmd) and not Path(cmd).exists():
+            fix_msg = (
+                f"install `tortoise-graph` on Python >= "
+                f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                f"(`pip install tortoise-graph`), or re-register it: "
+                f"`tortoise onboard --harness {harness}`"
+                if _is_bridge_command(cmd) else
+                f"point the entry at a real interpreter, or re-register it: "
+                f"`tortoise onboard --harness {harness}`"
+            )
             return Verdict(
                 status=COMMAND_MISSING,
                 detail=f"the entry's command `{cmd}` does not exist on this machine",
-                fix=("point the entry at a real interpreter, or re-register it: "
-                     f"`tortoise onboard --harness {harness}`"),
+                fix=fix_msg,
                 source=source, transport=transport, configs_read=read)
         if not cmd:
             return Verdict(
@@ -3826,10 +4024,18 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 fix=f"re-register it: `tortoise onboard --harness {harness}`",
                 source=source, transport=transport, configs_read=read)
         if not shutil.which(cmd) and "/" not in cmd:
+            fix_msg = (
+                f"install `tortoise-graph` on Python >= "
+                f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                f"(`pip install tortoise-graph` or `uv tool install tortoise-graph`) "
+                f"so `{cmd}` is on PATH, then re-verify with `tortoise mcp-status`"
+                if _is_bridge_command(cmd) else
+                f"re-register it: `tortoise onboard --harness {harness}`"
+            )
             return Verdict(
                 status=COMMAND_MISSING,
                 detail=f"the entry's command `{cmd}` is not on PATH",
-                fix=f"re-register it: `tortoise onboard --harness {harness}`",
+                fix=fix_msg,
                 source=source, transport=transport, configs_read=read)
         raw_cwd = entry.get("cwd")
         cwd = _expand(raw_cwd)[0] if isinstance(raw_cwd, str) and raw_cwd else raw_cwd
@@ -3841,6 +4047,27 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 fix=f"re-register it: `tortoise onboard --harness {harness}`",
                 source=_origin_of("cwd") or source, transport=transport,
                 configs_read=read)
+        if _is_bridge_command(cmd):
+            shebang_py = _shebang_python(cmd)
+            if shebang_py is not None:
+                if ("/" in shebang_py and not Path(shebang_py).exists()) or (
+                        "/" not in shebang_py and not shutil.which(shebang_py)):
+                    return Verdict(
+                        status=COMMAND_MISSING,
+                        detail=(f"the bridge script `{cmd}` points to missing "
+                                f"Python interpreter `{shebang_py}` in its shebang"),
+                        fix=(f"reinstall `tortoise-graph` on Python >= "
+                             f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                             f"(`pip install tortoise-graph`), then re-verify with "
+                             f"`tortoise mcp-status`"),
+                        source=source, transport=transport, configs_read=read)
+                verdict = _check_python_module_import(
+                    shebang_py, "tortoise.mcp_bridge",
+                    harness=harness, source=source,
+                    transport=transport, configs_read=read,
+                    entry_label=f"`{cmd}` (via `{shebang_py}`)")
+                if verdict is not None:
+                    return verdict
         args = entry.get("args")
         if isinstance(args, list) and "-m" in args:
             module = args[args.index("-m") + 1:] if len(args) > args.index("-m") + 1 else []
@@ -3852,38 +4079,12 @@ def _classify(harness: str, *, project_dir: Path | None = None
             # and the wrong layer for the reader. A wrapper falls through to
             # `resolves-unprobed`, which is the honest answer.
             if module_name.startswith("tortoise") and _looks_like_python(cmd):
-                missing = _missing_module(cmd, module_name)
-                if missing and _is_missing_module(missing):
-                    return Verdict(
-                        status=PYTHON_LACKS_TORTOISE,
-                        detail=(f"`{cmd} -m {module_name}` cannot run: {missing} "
-                                f"— the command exists, so a spawn SUCCEEDS and "
-                                f"the import fails inside the child"),
-                        fix=(f"install tortoise for `{cmd}`, or pin this box's "
-                             f"interpreter: `tortoise onboard --harness "
-                             f"{harness}` from the environment that has it"),
-                        source=source, transport=transport, configs_read=read)
-                if missing:
-                    # ⛔ NOT EVERY IMPORT FAILURE IS A MISSING MODULE. `python -c
-                    # "import tortoise.mcp_server"` on an interpreter that HAS
-                    # tortoise exits non-zero when the module refuses to load at
-                    # import time — measured: with `TORTOISE_API_KEY` exported (the
-                    # normal hosted install), the LOCAL stdio server raises
-                    # `TORTOISE_API_KEY is the hosted/cloud key — it is not used by
-                    # local stdio MCP`. Reporting that as `python-lacks-tortoise`
-                    # and prescribing "install tortoise" sent the reader to install
-                    # a package they already had. The class says the server will not
-                    # start; the fix names the child's own cause.
-                    return Verdict(
-                        status=SERVER_ERROR,
-                        detail=(f"`{cmd} -m {module_name}` fails at import: {missing} "
-                                f"— the interpreter HAS tortoise, so this is not a "
-                                f"missing package: the module refuses to load"),
-                        fix=("fix the cause the child reports above — e.g. a hosted "
-                             "`TORTOISE_API_KEY` exported into a LOCAL stdio server's "
-                             "environment (unset it for that server), or a broken "
-                             "install of this interpreter"),
-                        source=source, transport=transport, configs_read=read)
+                verdict = _check_python_module_import(
+                    cmd, module_name,
+                    harness=harness, source=source,
+                    transport=transport, configs_read=read)
+                if verdict is not None:
+                    return verdict
         return Verdict(
             status=RESOLVES_UNPROBED,
             detail="stdio entry resolves and would start (NOT probed — run with "
@@ -4096,15 +4297,20 @@ def declared_endpoint(harness: str, *, project_dir: Path | None = None
 def _forwards_over_http(harness: str, project_dir: Path | None = None) -> bool:
     """Does this stdio entry SHIM to an HTTP endpoint (i.e. is it the bridge)?
 
-    The bridge (`python3 -m tortoise.mcp_bridge`) is a stdio→HTTP shim, so a live
-    HTTP call is a fair proof of it. `python3 -m tortoise.mcp_server` is a LOCAL
-    server that speaks stdio only: an HTTP call grades an endpoint it never
-    contacts, which is how a self-hosted entry pointing at a dead port came back
-    green. Identified by the entry's own argv, the one thing the harness spawns.
+    The bridge (`tortoise-mcp-bridge`, or legacy `python3 -m tortoise.mcp_bridge`)
+    is a stdio→HTTP shim, so a live HTTP call is a fair proof of it.
+    `python3 -m tortoise.mcp_server` is a LOCAL server that speaks stdio only:
+    an HTTP call grades an endpoint it never contacts, which is how a
+    self-hosted entry pointing at a dead port came back green. Identified by the
+    entry's own argv, the one thing the harness spawns.
     """
     _source, entry, _read, _status = read_entry(harness, project_dir=project_dir)
     if not entry:
         return False
+    raw_cmd = entry.get("command") or ""
+    cmd = _expand(raw_cmd)[0] if isinstance(raw_cmd, str) and raw_cmd else ""
+    if _is_bridge_command(cmd):
+        return True
     # ⛔ THE PAIR, not a substring of any token. Matching `"tortoise.mcp_bridge" in
     # token` accepted `tortoise.mcp_bridge_old`, `--label=tortoise.mcp_bridge` and a
     # wrapper that merely mentions it — every one of which starts something that is

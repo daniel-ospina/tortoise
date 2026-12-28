@@ -18178,8 +18178,8 @@ def _print_harness_instructions(harness: str, *, hosted_url: str | None = None) 
                 "mcpServers": {
                     "tortoise": {
                         "type": "stdio",
-                        "command": "python3",
-                        "args": ["-m", "tortoise.mcp_bridge"],
+                        "command": "tortoise-mcp-bridge",
+                        "args": [],
                         "env": {"TORTOISE_MCP_URL": mcp_http_url},
                         "lazy": False,
                         "timeoutMs": 60000,

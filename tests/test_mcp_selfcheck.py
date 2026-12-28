@@ -400,12 +400,13 @@ def test_installer_writes_a_credential_free_bridge_entry(project):
     result = harness_onboard.write_config("pi", project)
     assert result.wrote, "the first install must write"
     assert result.diffs, "the diff is shown"
-    assert "tortoise.mcp_bridge" in result.diffs[0]
+    assert "tortoise-mcp-bridge" in result.diffs[0]
     assert "${" not in result.diffs[0], (
         "the diff must show a credential-FREE entry — an interpolated ${VAR} is "
         "the #14607 capture")
     entry = json.loads((project / ".mcp.json").read_text())["mcpServers"]["tortoise"]
-    assert entry["args"] == ["-m", "tortoise.mcp_bridge"]
+    assert entry["command"] == "tortoise-mcp-bridge"
+    assert entry["args"] == []
     assert "headers" not in entry
     assert "${" not in json.dumps(entry), (
         "the written entry must interpolate NOTHING — that is the #14607 fix")
@@ -436,7 +437,7 @@ def test_installer_preserves_the_rest_of_the_file_byte_for_byte(project):
     after = path.read_text(encoding="utf-8")
     assert '"keep my \\u2014 escaping"' in after, (
         "an unrelated entry was reformatted — the installer must splice, not dump")
-    assert "tortoise.mcp_bridge" in after
+    assert "tortoise-mcp-bridge" in after
 
 
 def test_a_FIRST_install_splices_into_an_existing_config_byte_for_byte(project):
@@ -468,7 +469,7 @@ def test_a_FIRST_install_splices_into_an_existing_config_byte_for_byte(project):
         "an unrelated entry was reformatted — a FIRST install must splice, not dump")
     assert '"unrelated": {"deep": [1,2,3]}' in after, (
         "an unrelated top-level member lost its bytes")
-    assert "tortoise.mcp_bridge" in after
+    assert "tortoise-mcp-bridge" in after
     parsed = json.loads(after)
     assert parsed["mcpServers"]["other"]["purpose"] == "keep my \u2014 escaping"
     assert parsed["unrelated"] == {"deep": [1, 2, 3]}
@@ -529,7 +530,7 @@ def test_a_CRLF_config_keeps_its_line_endings_through_the_install(project):
         f"the install flattened the file's line endings:\n{after!r}")
     assert '    "other": {"a": 1}' in after, "an unrelated member's bytes changed"
     assert '  "keep": "x"\r\n' in after, "an unrelated top-level member's bytes changed"
-    assert "tortoise.mcp_bridge" in after
+    assert "tortoise-mcp-bridge" in after
     assert json.loads(after)["mcpServers"]["other"] == {"a": 1}
     assert "\r" in "".join(result.diffs), (
         "the diff is not computed from the file's real bytes, so a reader approving it "
@@ -548,7 +549,7 @@ def test_a_CRLF_config_with_an_existing_entry_is_spliced_not_flattened(project):
     after = path.read_bytes().decode("utf-8")
     assert "\n" not in after.replace("\r\n", ""), f"flattened to LF:\n{after!r}"
     assert '"type": "http"' not in after, "the stale entry was not replaced"
-    assert "tortoise.mcp_bridge" in after
+    assert "tortoise-mcp-bridge" in after
 
 
 def test_the_fallback_says_WHY_the_document_could_not_be_spliced(project):
@@ -569,7 +570,7 @@ def test_the_fallback_says_WHY_the_document_could_not_be_spliced(project):
     result = harness_onboard.write_config("pi", project)
 
     assert result.wrote, result.refusals
-    assert "tortoise.mcp_bridge" in path.read_text(encoding="utf-8")
+    assert "tortoise-mcp-bridge" in path.read_text(encoding="utf-8")
     said = " ".join(result.actions)
     assert "no `mcpServers` object this installer can splice" in said, (
         f"the fallback's stated reason does not name the shape: {result.actions}")
@@ -601,7 +602,7 @@ def test_the_FALLBACK_re_dump_preserves_CRLF(project):
     assert after.count("\r") >= original.count("\r"), (
         f"a CRLF document lost terminators through the fallback:\n{after!r}")
     assert json.loads(after)["unrelated"] == {"a": 1}
-    assert "tortoise.mcp_bridge" in after
+    assert "tortoise-mcp-bridge" in after
 
 
 def test_the_fallback_message_is_TRUE_for_a_duplicate_mcpservers_key(project):
@@ -666,7 +667,7 @@ def test_a_NESTED_mcpservers_cannot_be_spliced_and_the_message_says_TOP_LEVEL(pr
     after = path.read_text(encoding="utf-8")
     assert json.loads(after)["projects"]["/home/u/repo"]["mcpServers"] == {
         "fs": {"command": "npx"}}, "the nested member's bytes changed"
-    assert "tortoise.mcp_bridge" in after
+    assert "tortoise-mcp-bridge" in after
 
 
 def test_the_redump_action_is_WRITTEN_where_the_write_lands(project, tmp_path):
@@ -760,7 +761,8 @@ def test_a_SHARED_closing_brace_layout_is_spliced_not_re_dumped(project):
     parsed = json.loads(after)
     assert parsed["mcpServers"]["playwright"] == {
         "command": "npx", "args": ["-y", "x"]}
-    assert parsed["mcpServers"]["tortoise"]["args"] == ["-m", "tortoise.mcp_bridge"]
+    assert parsed["mcpServers"]["tortoise"]["command"] == "tortoise-mcp-bridge"
+    assert parsed["mcpServers"]["tortoise"]["args"] == []
 
     # ⛔ The two fixes INTERSECT here: this layout splices, and every inserted line
     # uses the document's own terminator, so a CRLF config must stay CRLF.
@@ -828,8 +830,17 @@ def test_a_dry_run_shows_the_instruction_diff_without_writing(project, monkeypat
     assert any("SHOWN ONLY" in r for r in result.refusals)
 
 
-def test_onboard_writes_instructions_only_after_verification(project, monkeypatch):
+def test_onboard_writes_instructions_only_after_verification(project, tmp_path, monkeypatch):
     """The green path: a verified endpoint installs the sentences."""
+    import os
+
+    bin_dir = tmp_path / "bridge-bin"
+    bin_dir.mkdir()
+    bridge_script = bin_dir / "tortoise-mcp-bridge"
+    bridge_script.write_text(f"#!{sys.executable}\n", encoding="utf-8")
+    bridge_script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
     server = HTTPServer(("127.0.0.1", 0), _Ok)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1351,10 +1362,10 @@ def test_an_unrelated_object_named_tortoise_is_never_rewritten(project):
     assert written["profiles"]["tortoise"] == {
         "enabled": False, "note": "my personal profile"}, (
         "an unrelated `tortoise` object was overwritten with the server entry")
-    assert written["mcpServers"]["tortoise"]["args"] == [
-        "-m", "tortoise.mcp_bridge"], (
+    assert written["mcpServers"]["tortoise"]["command"] == "tortoise-mcp-bridge", (
         "the entry must land in `mcpServers` — reporting a write while the harness "
         "still has no tortoise server is the silent-failure class")
+    assert written["mcpServers"]["tortoise"]["args"] == []
     assert written["mcpServers"]["other"] == {"command": "x"}, (
         "a sibling server must survive the merge")
     assert result.wrote, "the entry WAS added, so the write must be reported"
@@ -1399,8 +1410,8 @@ def test_the_splice_targets_mcpservers_when_the_name_appears_twice(project):
 
     harness_onboard.write_config("pi", project)
     written = json.loads(path.read_text(encoding="utf-8"))
-    assert written["mcpServers"]["tortoise"]["args"] == [
-        "-m", "tortoise.mcp_bridge"]
+    assert written["mcpServers"]["tortoise"]["command"] == "tortoise-mcp-bridge"
+    assert written["mcpServers"]["tortoise"]["args"] == []
     assert "headers" not in written["mcpServers"]["tortoise"], (
         "the credential-carrying entry must be replaced, not merged into")
     assert written["profiles"]["tortoise"] == {"enabled": False}
@@ -4565,3 +4576,215 @@ def test_the_live_green_carries_the_tier_the_probe_cannot_see(project, sandbox_h
         "a green that cannot say the tools are absent until `mcp_load` IS the "
         f"#14897 false promise: {verdict.line()!r}")
     assert str(sandbox_home / ".pi/agent/.mcp.json") in verdict.line(), verdict.line()
+
+
+# ── #17674 · distribution-unique bridge console script + PyPI tortoise diagnosis ──
+
+
+def _make_fake_py39_with_orm_collision(tmp_path: Path) -> Path:
+    """A fake `python3` mimicking macOS CLT Python 3.9 with PyPI `tortoise` ORM.
+
+    Fails `import tortoise.mcp_bridge` with ModuleNotFoundError and answers the
+    environment probe with Python 3.9.6 + an unrelated `tortoise` package path.
+    Uses pure POSIX `case` so it works even under a stripped `PATH`.
+    """
+    fake_py = tmp_path / "python3"
+    fake_py.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "-c" ]; then\n'
+        '  case "$2" in\n'
+        '    *"import tortoise.mcp_bridge"*)\n'
+        '      echo "ModuleNotFoundError: No module named \'tortoise.mcp_bridge\'" >&2\n'
+        "      exit 1\n"
+        "      ;;\n"
+        "  esac\n"
+        "fi\n"
+        'printf \'%s\\n\' \'{"version": [3, 9, 6], "tortoise_file": "/fake/py39/site-packages/tortoise/__init__.py"}\'\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_py.chmod(0o755)
+    return fake_py
+
+
+def test_pyproject_exposes_tortoise_mcp_bridge_console_script():
+    """#17674: pyproject.toml exposes the distribution-unique `tortoise-mcp-bridge` script."""
+    import tomllib
+
+    from tortoise import mcp_bridge
+
+    repo_root = Path(__file__).resolve().parent.parent
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    scripts = pyproject.get("project", {}).get("scripts", {})
+    assert scripts.get("tortoise-mcp-bridge") == "tortoise.mcp_bridge:main", (
+        f"pyproject.toml must declare tortoise-mcp-bridge -> tortoise.mcp_bridge:main; "
+        f"got {scripts!r}"
+    )
+    assert callable(mcp_bridge.main)
+
+
+def test_bridge_entry_defaults_to_console_script_and_overrides_legacy_base_args(
+        project, sandbox_home):
+    """#17674: default entry emits `tortoise-mcp-bridge` + empty `args` (and keeps explicit python)."""
+    default_entry = harness_onboard.bridge_entry(harness="pi")
+    assert default_entry["command"] == harness_onboard.DEFAULT_BRIDGE_COMMAND
+    assert default_entry["command"] == "tortoise-mcp-bridge"
+    assert "/" not in default_entry["command"]
+    assert default_entry["args"] == []
+
+    explicit_py = harness_onboard.bridge_entry(harness="pi", python="python3.12")
+    assert explicit_py["command"] == "python3.12"
+    assert explicit_py["args"] == ["-m", "tortoise.mcp_bridge"]
+
+    explicit_script = harness_onboard.bridge_entry(
+        harness="pi", python="/opt/venv/bin/tortoise-mcp-bridge"
+    )
+    assert explicit_script["command"] == "/opt/venv/bin/tortoise-mcp-bridge"
+    assert explicit_script["args"] == []
+
+    # Under pi's per-field layer merge, a repo entry using `tortoise-mcp-bridge`
+    # must NOT inherit `args: ["-m", "tortoise.mcp_bridge"]` from a legacy base.
+    _base_layer(sandbox_home, {
+        "type": "stdio",
+        "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    harness_onboard.write_config("pi", project)
+    _src, merged, _read, _status = mcp_selfcheck.read_entry("pi", project_dir=project)
+    assert merged is not None
+    assert merged["command"] == "tortoise-mcp-bridge"
+    assert merged["args"] == [], (
+        f"repo console-script entry inherited legacy base args: {merged!r}"
+    )
+
+
+def test_forwards_over_http_recognizes_bridge_console_script_and_rejects_lookalikes(project):
+    """#17674: `_forwards_over_http` recognizes exact `tortoise-mcp-bridge` basenames only."""
+    for cmd in ("tortoise-mcp-bridge", "/opt/venv/bin/tortoise-mcp-bridge",
+                "C:/venv/Scripts/tortoise-mcp-bridge.exe"):
+        _write_config(project, {
+            "type": "stdio",
+            "command": cmd,
+            "args": [],
+            "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        })
+        assert mcp_selfcheck._forwards_over_http("pi", project_dir=project) is True, cmd
+
+    for cmd in ("tortoise-mcp-bridge-old", "my-tortoise-mcp-bridge", "python3"):
+        _write_config(project, {
+            "type": "stdio",
+            "command": cmd,
+            "args": [],
+            "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        })
+        assert mcp_selfcheck._forwards_over_http("pi", project_dir=project) is False, cmd
+
+    # Legacy `python3 -m tortoise.mcp_bridge` compatibility remains recognized.
+    _write_config(project, {
+        "type": "stdio",
+        "command": "python3",
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    assert mcp_selfcheck._forwards_over_http("pi", project_dir=project) is True
+
+
+def test_python_lacks_tortoise_names_version_and_pypi_tortoise_collision(
+        project, tmp_path):
+    """#17674: `python-lacks-tortoise` names interpreter, Python >= 3.12, and ORM collision."""
+    fake_py = _make_fake_py39_with_orm_collision(tmp_path)
+    _write_config(project, {
+        "type": "stdio",
+        "command": str(fake_py),
+        "args": ["-m", "tortoise.mcp_bridge"],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, verdict.line()
+    assert verdict.exit_code == 1
+    assert str(fake_py) in verdict.detail
+    assert "3.9.6" in verdict.detail and "3.12" in verdict.detail, verdict.detail
+    assert "Tortoise ORM" in verdict.detail, verdict.detail
+    assert "/fake/py39/site-packages/tortoise/__init__.py" in verdict.detail, verdict.detail
+    assert "tortoise-graph" in verdict.fix and "tortoise-mcp-bridge" in verdict.fix, verdict.fix
+
+
+def test_bridge_console_script_with_missing_or_broken_shebang_is_diagnosed(
+        project, tmp_path, monkeypatch):
+    """#17674: `tortoise-mcp-bridge` missing on PATH, dead shebang, or bad Python fails loudly."""
+    import os
+
+    # 1. Missing on PATH -> command-missing naming `pip install tortoise-graph` and >= 3.12.
+    empty_bin = tmp_path / "empty-bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))
+    _write_config(project, {
+        "type": "stdio",
+        "command": "tortoise-mcp-bridge",
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    missing = mcp_selfcheck.classify("pi", project_dir=project)
+    assert missing.status == mcp_selfcheck.COMMAND_MISSING, missing.line()
+    assert "tortoise-graph" in missing.fix and "3.12" in missing.fix, missing.fix
+
+    # 2. Script on PATH with deleted venv shebang -> command-missing naming the shebang path.
+    dead_bin = tmp_path / "dead-bin"
+    dead_bin.mkdir()
+    dead_script = dead_bin / "tortoise-mcp-bridge"
+    dead_script.write_text("#!/nonexistent/17674/venv/bin/python3\n", encoding="utf-8")
+    dead_script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{dead_bin}{os.pathsep}{empty_bin}")
+    broken = mcp_selfcheck.classify("pi", project_dir=project)
+    assert broken.status == mcp_selfcheck.COMMAND_MISSING, broken.line()
+    assert "/nonexistent/17674/venv/bin/python3" in broken.detail, broken.detail
+
+    # 3. Script on PATH whose shebang Python is 3.9 with PyPI tortoise -> python-lacks-tortoise.
+    fake_py = _make_fake_py39_with_orm_collision(tmp_path)
+    orm_bin = tmp_path / "orm-bin"
+    orm_bin.mkdir()
+    orm_script = orm_bin / "tortoise-mcp-bridge"
+    orm_script.write_text(f"#!{fake_py}\n", encoding="utf-8")
+    orm_script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{orm_bin}{os.pathsep}{empty_bin}")
+    lacks = mcp_selfcheck.classify("pi", project_dir=project)
+    assert lacks.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, lacks.line()
+    assert "3.9.6" in lacks.detail and "Tortoise ORM" in lacks.detail, lacks.detail
+
+
+def test_onboard_rejects_entries_whose_command_fails_import_tortoise_mcp_bridge(
+        project, tmp_path, monkeypatch):
+    """#17674 target: 0 entries accepted by `tortoise onboard` whose command fails import."""
+    from types import SimpleNamespace
+
+    from tortoise import __main__ as cli
+
+    fake_py = _make_fake_py39_with_orm_collision(tmp_path)
+    result = harness_onboard.onboard(
+        "pi", project_dir=project, python=str(fake_py), live=False, hooks=False
+    )
+    assert not result.ok
+    assert result.verdict is not None
+    assert result.verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, result.verdict.line()
+    assert result.verdict.exit_code == 1
+    assert not (project / "AGENTS.md").exists(), (
+        "onboard must not write MCP-first instructions when import tortoise.mcp_bridge fails"
+    )
+    assert any("NOT written" in r for r in result.refusals), result.refusals
+
+    # CLI path with `tortoise-mcp-bridge` missing on PATH must also exit non-zero.
+    empty_bin = tmp_path / "empty-cli-bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))
+    scratch = tmp_path / "scratch-cwd"
+    scratch.mkdir()
+    monkeypatch.chdir(scratch)
+    rc = cli._cmd_onboard_harness(SimpleNamespace(
+        harness="pi", dir=str(project), url=None,
+        dry_run=False, verify=False, no_verify=True,
+        no_hooks=True, no_instructions=False, uninstall=False,
+        scope="project",
+    ))
+    assert rc == 1, f"expected non-zero exit when bridge command cannot run, got {rc}"
+    assert not (project / "AGENTS.md").exists()
