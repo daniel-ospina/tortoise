@@ -710,8 +710,18 @@ def test_stale_generation_is_cancelled_at_claim_and_mid_poll() -> None:
     jobs = {j["connector_id"]: j for j in _job_rows(cp)}
     assert jobs[CONN_A2]["status"] == "cancelled"
 
-    # StaleSyncGenerationError is the exception class callers can branch on.
-    assert issubclass(StaleSyncGenerationError, Exception)
+    # (c) an adapter-raised StaleSyncGenerationError carrying an arbitrary
+    # snake_case secret is collapsed to the fixed code before persistence.
+    adapter.side_effect = None
+    adapter.error = StaleSyncGenerationError("sk_live_51abc: upstream")
+    worker.enqueue(ORG_A, CONN_A2, trigger="manual", now=T0 + timedelta(seconds=2))
+    leaked = worker.run_one(T0 + timedelta(seconds=2))
+    assert leaked is not None
+    assert leaked.error == "StaleSyncGenerationError: stale_config_generation"
+    assert "sk_live_51abc" not in json.dumps(
+        [leaked.as_metrics(), _job_rows(cp), _connector(cp, CONN_A2)])
+    assert _connector(cp, CONN_A2)["last_error"] == (
+        "StaleSyncGenerationError: stale_config_generation")
 
 
 # ── 7. per-tenant isolation + tenant running cap ────────────────────────────

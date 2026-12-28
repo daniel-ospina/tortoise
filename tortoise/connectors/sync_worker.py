@@ -1145,9 +1145,8 @@ class ConnectorSyncWorker:
                 table="connectors",
                 column="credential_enc",
             )
-        except Exception as exc:
-            raise SyncPermanentError(
-                f"credential_decrypt_failed: {type(exc).__name__}") from None
+        except Exception:
+            raise SyncPermanentError("credential_decrypt_failed") from None
 
     def _sdk_for(self, connector: Mapping[str, Any]) -> Any:
         if self._sdk_factory is not None:
