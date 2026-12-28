@@ -861,13 +861,18 @@ def test_point_superseded_change_feed_event_survives_cache_denial(journal):
     sdk, _directory = journal
     ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
     ids["mar"] = _ingest_claim(sdk, "mar")
+
+    def superseded_events() -> int:
+        rows = sdk._get_proj().g.query(
+            "MATCH (e:GraphEvent) WHERE e.type = 'PointSuperseded' RETURN count(e)",
+        ).result_set
+        return rows[0][0] if rows else 0
+
+    before = superseded_events()
     denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
     with cache_fold_denial_scope(denial):
         _fold(sdk, (ids["jun"], ids["mar"]))
-    rows = sdk._get_proj().g.query(
-        "MATCH (e:GraphEvent) WHERE e.type = 'PointSuperseded' RETURN count(e)",
-    ).result_set
-    assert rows and rows[0][0] >= 1
+    assert superseded_events() > before
 
 
 def test_unscoped_denial_survives_an_aborted_reconciliation_record(journal, monkeypatch):
