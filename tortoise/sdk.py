@@ -66693,6 +66693,23 @@ class TortoiseSDK:
         # opting out of the valid-time selection. One flag for both would force
         # that departure to choose.
         _rerank_candidates: bool = True,
+        # #16914 / Decision 1a2b7c363e4-67ae673bba98: PRIVATE — explicit-search
+        # off-topic relevance filter (decision-model 0..3 score, cutoff 2.0,
+        # pool max(limit, 25), fail-open). Tri-state contract:
+        #   * None (default): auto-armed iff `_record_reads and _rerank_candidates`
+        #     — automatically ON for explicit user search doors (`GET /v1/search`
+        #     hosted/self-hosted without widening `_EXPECTED_DOOR_ARGS`,
+        #     `search_knowledge(mode="hybrid")`, `tortoise_search`), and
+        #     automatically OFF for internal candidate pools, S3 capture priors
+        #     (`extractor_v2._fts_rows` sets `_record_reads=False`), entity
+        #     resolution (`tortoise_suggest_entry_points` sets
+        #     `_rerank_candidates=False`), and reflex context (`_volunteer_context`
+        #     sets `_rerank_candidates=False`).
+        #   * True: explicitly armed (forwards parent arming into the
+        #     supplemental decision Event leg, which passes `_record_reads=False`).
+        #   * False: explicitly disabled (e.g., `ask_lane.run_ask_lane` and
+        #     belt-and-suspenders in `_volunteer_context`).
+        _relevance_filter: bool | None = None,
         # #15947: PRIVATE volunteer-reflex internals (outside public surface &
         # `_retrieval_knobs()`): lexical-only mode (disables vector+structural
         # without marking degraded), multi-kind pre-truncation filter, internal
@@ -68040,6 +68057,11 @@ class TortoiseSDK:
         # a refused-org check could not tell apart from a live read's own leg.
         if _query_vec_cache is None:
             _query_vec_cache = {}
+        _rel_filter_armed = (
+            bool(_relevance_filter)
+            if _relevance_filter is not None
+            else bool(_record_reads and _rerank_candidates)
+        )
         if _arm_decision_leg:
             try:
                 _decision_rows = self._tortoise_fts_query(
@@ -68070,6 +68092,7 @@ class TortoiseSDK:
                     # #14238: the leg obeys the caller's own opt-out — an opted-out
                     # read must not have its decision Events re-picked either.
                     _rerank_candidates=_rerank_candidates,
+                    _relevance_filter=_rel_filter_armed,
                     leg_trace=(_decision_trace if (status_trace is not None or _truncation_out is not None or read_status_out is not None) else None),
                     read_status_out=(_decision_status if (read_status_out is not None or _truncation_out is not None) else None),
                     _truncation_out=(_decision_trunc if _truncation_out is not None else None),
@@ -70580,6 +70603,162 @@ class TortoiseSDK:
                        RERANK_SCORED_KEY: _rr_scored,
                        RERANK_UNSCORED_KEY: _rr_unscored}))
 
+        # 5d2. (#16914 / Decision 1a2b7c363e4-67ae673bba98) EXPLICIT-SEARCH
+        #      RELEVANCE FILTER — drop off-topic candidates below cutoff 2.0
+        #      over a widened candidate pool (default max(limit, 25)), fail-open
+        #      on outage/timeout/missing key. Auto-armed ONLY when
+        #      `_record_reads and _rerank_candidates` (or explicitly forwarded
+        #      for the supplemental decision Event leg) AND
+        #      `TORTOISE_SEARCH_RELEVANCE_FILTER=1`; POST /v1/context, capture
+        #      priors, ask_lane, and internal callers stay zero-LLM.
+        _rel_filter_ran = False
+        if (
+            _rel_filter_armed
+            and not ended_scope
+            and not is_full_scan
+            and order_by == "relevance"
+            and not _recency_applied
+            and bool(query and isinstance(query, str) and query.strip())
+            and result_ids
+        ):
+            from .monitoring import (
+                CONTROL_PLANE_READ_TIMEOUT_S as _READ_OFFLOAD_TIMEOUT_S,
+            )
+            from .read_stages import current_stages as _current_read_stages
+            from .s2_decision_seam import (
+                SEARCH_RELEVANCE_TIMEOUT as _REL_TIMEOUT,
+            )
+            from .s2_decision_seam import (
+                filter_off_topic_docs as _filter_off_topic_docs,
+            )
+            from .s2_decision_seam import (
+                search_relevance_cutoff as _rel_cutoff,
+            )
+            from .s2_decision_seam import (
+                search_relevance_filter_enabled as _rel_filter_enabled,
+            )
+            from .s2_decision_seam import (
+                search_relevance_pool_width as _rel_pool_width,
+            )
+
+            def _cold_hit_text(props: dict | None) -> str:
+                if not props:
+                    return ""
+                if entity_type == "point":
+                    return str(props.get("content") or "")
+                if entity_type == "event":
+                    return str(props.get("name") or "").strip() or str(props.get("subject") or "")
+                if entity_type in ("source", "document"):
+                    return str(props.get("title") or "")
+                if entity_type in ("object", "subject"):
+                    return str(props.get("name") or "")
+                return str(props.get("content") or "")
+
+            if _rel_filter_enabled():
+                _rel_timeout = _REL_TIMEOUT
+                _stages = _current_read_stages()
+                if _stages is not None:
+                    _remaining = (_READ_OFFLOAD_TIMEOUT_S - 0.75) - (
+                        _monotonic() - _stages._started_at
+                    )
+                    _rel_timeout = 0.0 if _remaining < 0.25 else min(_REL_TIMEOUT, _remaining)
+                if _rel_timeout <= 0.0:
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "relevance_filter", ran=False, degraded=False,
+                            reason="budget_exhausted", count=0,
+                        ))
+                else:
+                    _pre_rel_len = len(result_ids)
+                    _rel_pool_n = _rel_pool_width(limit)
+                    _rel_ids = result_ids[:_rel_pool_n]
+                    if named_entity:
+                        _rel_texts: dict[str, str] = {}
+                        for pid in _rel_ids:
+                            _etext = (
+                                (entity_data.get(pid) or {}).get("content")
+                                or _cold_hit_text(_hit_props.get(pid))
+                            )
+                            if _etext and str(_etext).strip():
+                                _rel_texts[pid] = str(_etext)
+                        _rel_cold = [
+                            pid for pid in _rel_ids
+                            if pid not in entity_data
+                            and not (_rel_texts.get(pid) or "").strip()
+                        ]
+                        if _rel_cold and _record_entities:
+                            load_cold_props(_rel_cold)
+                            for _cpid in _rel_cold:
+                                _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                if _ctext and _ctext.strip():
+                                    _rel_texts[_cpid] = _ctext
+                    else:
+                        _rel_texts = _fetch_rerank_pool_texts(
+                            graph, entity_type, graph_label, id_field, _rel_ids,
+                            **({"kinds": expanded_kinds} if _record_entities and expanded_kinds else {}),
+                            **({"kind_concept_ids": _filter_kcids} if _record_entities and _filter_kcids else {}),
+                        )
+                        _rel_cold = [
+                            pid for pid in _rel_ids
+                            if not (_rel_texts.get(pid) or "").strip()
+                        ]
+                        if _rel_cold:
+                            for _cpid in _rel_cold:
+                                _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                if _ctext and _ctext.strip():
+                                    _rel_texts[_cpid] = _ctext
+                            _still_cold = [
+                                pid for pid in _rel_cold
+                                if not (_rel_texts.get(pid) or "").strip()
+                            ]
+                            if _still_cold and (
+                                _record_points
+                                or _record_entities
+                                or (entity_type == "point" and _pg_vector is not None)
+                            ):
+                                load_cold_props(_still_cold)
+                                for _cpid in _still_cold:
+                                    _ctext = _cold_hit_text(_hit_props.get(_cpid))
+                                    if _ctext and _ctext.strip():
+                                        _rel_texts[_cpid] = _ctext
+                    _scorable_ids = [
+                        pid for pid in _rel_ids
+                        if (_rel_texts.get(pid) or "").strip()
+                    ]
+                    _scorable_docs = [_rel_texts[pid] for pid in _scorable_ids]
+                    if _scorable_docs:
+                        _kept_idx, _rel_scores, _rel_stats = _filter_off_topic_docs(
+                            query,
+                            _scorable_docs,
+                            threshold=_rel_cutoff(),
+                            timeout=_rel_timeout,
+                        )
+                        if _rel_scores is not None:
+                            if len(_scorable_ids) < _pre_rel_len:
+                                _trunc["incomplete"] = True
+                            _kept_sorted = sorted(
+                                _kept_idx,
+                                key=lambda i: (-_rel_scores[i], i),
+                            )
+                            result_ids = [_scorable_ids[i] for i in _kept_sorted]
+                            _rel_filter_ran = True
+                            if status_trace is not None:
+                                status_trace.append(_trace_entry(
+                                    "relevance_filter", ran=True, degraded=False,
+                                    reason="ok", count=len(result_ids),
+                                ))
+                        elif status_trace is not None:
+                            status_trace.append(_trace_entry(
+                                "relevance_filter", ran=False, degraded=False,
+                                reason=str(_rel_stats.get("degraded_reason") or "unavailable"),
+                                count=0,
+                            ))
+                    elif status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "relevance_filter", ran=False, degraded=False,
+                            reason="pool_text_empty", count=0,
+                        ))
+
         # 5e. (#8487) VALID-TIME SELECTION — prefer the CURRENTLY-VALID version.
         #     Runs at the SAME pre-truncation seam as ``exclude_status`` (#898)
         #     so ``limit`` counts already-selected candidates: a stale claim
@@ -70788,6 +70967,7 @@ class TortoiseSDK:
             # the legs filled their windows — the rows it drops scored below it,
             # so the survivors are not provably the whole match population.
             or threshold > 0
+            or _rel_filter_ran
             or _vis_ids is not None)
         # #8447 (review round 6, P2): WHY ``_lost_legs`` IS NOT COMPUTED HERE.
         # It is folded above, before this block's first early return, and asks the
@@ -73733,6 +73913,9 @@ class TortoiseSDK:
             _search_fn=self._tortoise_fts_query,
             _search_kwargs={
                 "_rerank_candidates": False,
+                # #16914: explicit belt-and-suspenders opt-out so POST /v1/context
+                # stays strictly zero-LLM even if `_rerank_candidates` ever changes.
+                "_relevance_filter": False,
                 "_skip_cold_embed_warmup": getattr(self, "_skip_embed_warmup", False),
                 "_include_decisions": False,
                 # #17441: volunteer never reads per-hit relationships (4 FalkorDB

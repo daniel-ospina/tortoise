@@ -618,17 +618,26 @@ class SupabaseControlPlane:
               filters: list[tuple[str, str, object]] | None = None,
               method: str = "GET", json_body: dict | None = None,
               order: str | None = None, limit: int | None = None,
-              timeout: httpx.Timeout | float | None = None) -> list[dict]:
+              timeout: httpx.Timeout | float | None = None,
+              on_conflict: str | None = None,
+              resolution: str | None = None) -> list[dict]:
         """Run one PostgREST call. Returns row dicts; [] for PATCH/no rows.
 
         Thin wrapper over :meth:`query_with_total` that DISCARDS the row total,
         so every existing caller keeps its exact shape. Reach for
         ``query_with_total`` when you need to know whether the page you got was
         the WHOLE result set (#5388).
+
+        ``on_conflict`` / ``resolution`` (#17566): PostgREST upsert controls for
+        a POST. ``on_conflict="org_id,question_version"`` with
+        ``resolution="ignore-duplicates"`` sends ``Prefer:
+        resolution=ignore-duplicates`` so the INSERT becomes ``ON CONFLICT
+        (...) DO NOTHING RETURNING ...`` — rows is empty on conflict.
         """
         rows, _total = self.query_with_total(
             table, select=select, filters=filters, method=method,
             json_body=json_body, order=order, limit=limit, timeout=timeout,
+            on_conflict=on_conflict, resolution=resolution,
         )
         return rows
 
@@ -638,6 +647,8 @@ class SupabaseControlPlane:
                          order: str | None = None, limit: int | None = None,
                          timeout: httpx.Timeout | float | None = None,
                          count_exact: bool = False,
+                         on_conflict: str | None = None,
+                         resolution: str | None = None,
                          ) -> tuple[list[dict], int | None]:
         """Run one PostgREST call and return ``(rows, total)``.
 
@@ -743,6 +754,8 @@ class SupabaseControlPlane:
             params["order"] = order
         if limit is not None:
             params["limit"] = str(limit)
+        if on_conflict:
+            params["on_conflict"] = on_conflict
 
         headers = {
             "apikey": self._key,
@@ -783,7 +796,10 @@ class SupabaseControlPlane:
                                             json=json_body or {}, **req_kwargs)
                 elif method == "POST":
                     headers["Content-Type"] = "application/json"
-                    headers["Prefer"] = "return=representation"
+                    prefer_parts = ["return=representation"]
+                    if resolution in ("ignore-duplicates", "merge-duplicates"):
+                        prefer_parts.append(f"resolution={resolution}")
+                    headers["Prefer"] = ",".join(prefer_parts)
                     resp = self._http.post(url, params=params, headers=headers,
                                            json=json_body or {}, **req_kwargs)
                 elif method == "DELETE":
