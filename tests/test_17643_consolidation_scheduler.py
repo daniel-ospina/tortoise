@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 from datetime import UTC, datetime, timedelta
 
 from tests.fake_control_plane import FakeControlPlane
@@ -25,6 +24,10 @@ GRAPH_B = cs.EligibleGraph(ORG_B, "g_17643_b", "org_17643_b")
 
 def _cp() -> FakeControlPlane:
     cp = FakeControlPlane()
+    cp.seed("organizations", [
+        {"id": ORG, "name": ORG, "graph_name": "org_17643_a", "deleted_at": None},
+        {"id": ORG_B, "name": ORG_B, "graph_name": "org_17643_b", "deleted_at": None},
+    ])
     cp.seed("graphs", [
         {"id": "g_17643_a", "org_id": ORG, "name": "default", "kind": "default",
          "namespace": "org_17643_a", "status": "active", "deleted_at": None},
@@ -86,23 +89,32 @@ def test_missed_windows_coalesce_into_one_claim():
         T0 + timedelta(days=4 + 1)).isoformat()
 
 
-def test_concurrent_workers_claim_once_and_other_sees_lease_held():
+def test_synchronized_cursor_reads_one_wins_other_cursor_moved_empty(monkeypatch):
+    """Review: concurrent sweeps that read the SAME cursor are deterministically
+    decided by the cursor CAS — one claims/observes, the loser gets
+    cursor_moved with EMPTY graphs (it never reaches a claim). Lease
+    contention is a separate, separately pinned path below."""
     cp = _cp()
     roster = [GRAPH_A]
-    started = threading.Barrier(2)
     observed = []
-    lock = threading.Lock()
+    barrier = threading.Barrier(2, timeout=5)
+    orig_read = sc.memory_consolidation_sweep_cursor_read
+
+    def synchronized_read(control):
+        read = orig_read(control)
+        barrier.wait()
+        return read
+
+    monkeypatch.setattr(sc, "memory_consolidation_sweep_cursor_read",
+                        synchronized_read)
 
     def observe(graph, now, control):
-        with lock:
-            observed.append(graph.graph_id)
-        time.sleep(0.15)
+        observed.append(graph.graph_id)
         return cs.Observation("completed_observed")
 
     results = {}
 
     def worker(name):
-        started.wait()
         results[name] = cs.run_due_sweep(
             cp=cp, roster=roster, observe=observe, now=T0,
             window_seconds=86400, worker_id=name, mode="observation")
@@ -111,15 +123,41 @@ def test_concurrent_workers_claim_once_and_other_sees_lease_held():
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(timeout=10)
+    assert all(not t.is_alive() for t in threads)
+    assert observed == [GRAPH_A.graph_id]  # exactly one claim/observation
+    winners = [r for r in results.values() if r["claimed_count"] == 1]
+    losers = [r for r in results.values() if r["claimed_count"] == 0]
+    assert len(winners) == 1 and len(losers) == 1
+    assert winners[0]["graphs"][0]["claimed"] is True
+    # The cursor CAS loser stops before claim: empty graphs + cursor_moved.
+    loser = losers[0]
+    assert loser["graphs"] == []
+    assert loser["cursor"]["conflict"]["reason"] == "cursor_moved"
+    assert _row(cp)["last_outcome"] == "completed_observed"
 
-    assert observed == [GRAPH_A.graph_id]  # exactly one claim observed
-    claim_reasons = [
-        r["graphs"][0].get("reason")
-        for r in results.values() if r["graphs"][0]["claimed"] is False
-    ]
-    assert len(claim_reasons) == 1
-    assert claim_reasons[0] in ("lease_held", "not_due")
+
+def test_actual_lease_contention_is_separately_refused():
+    """Lease contention (one worker holds the live lease) is refused as
+    lease_held by the claim path, independent of the cursor race."""
+    cp = _cp()
+    held = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="other",
+        claim_token="other-tok", ttl_seconds=300, window_seconds=86400, now=T0)
+    assert held["claimed"] is True
+    observed = []
+    summary = cs.run_due_sweep(
+        cp=cp, roster=[GRAPH_A],
+        observe=lambda g, n, c: (observed.append(g), cs.Observation("completed_observed"))[1],
+        now=T0, window_seconds=86400, worker_id="w1", mode="observation")
+    assert observed == []
+    assert summary["claimed_count"] == 0
+    assert summary["graphs"][0]["claimed"] is False
+    assert summary["graphs"][0]["reason"] == "lease_held"
+    row = _row(cp)
+    assert row["claim_token"] == "other-tok"
+    assert row["attempts"] == 1
 
 
 def test_replaced_worker_completion_is_refused_after_lease_expiry():
@@ -187,27 +225,25 @@ def test_failure_is_fair_retried_and_does_not_block_other_graphs():
     assert entry["retry_seconds"] == 120
 
 
-def test_observation_never_runs_worker_and_records_unapplied_outcome():
+def test_observation_never_runs_worker_and_records_unapplied_outcome(monkeypatch):
     cp = _cp()
-    worker_called = []
-
-    def bomb_worker(graph, now, control):
-        worker_called.append(graph)
-        raise AssertionError("observation must never run the writing worker")
-
+    from tortoise import memory_consolidation as mc
+    monkeypatch.setattr(
+        mc, "run_consolidation_cycle",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("observation must never run the writing worker")))
     summary = cs.run_due_sweep(
         cp=cp, roster=[GRAPH_A], observe=lambda g, n, c: cs.Observation("completed_empty"),
-        run_worker=bomb_worker, now=T0, window_seconds=86400, worker_id="w1",
+        now=T0, window_seconds=86400, worker_id="w1",
         mode=cs.consolidation_mode({}), env={})
     assert summary["mode"] == "observation"
     assert summary["applied"] is False
-    assert worker_called == []
     row = _row(cp)
     assert row["last_outcome"] == "completed_empty"
     assert row["last_applied"] is False
-    # Unknown mode values fail safe into observation.
+    # The OLD env switch can never select a non-observation mode.
     assert cs.consolidation_mode({cs.MODE_ENV: "APPLIED-ish"}) == "observation"
-    assert cs.consolidation_mode({cs.MODE_ENV: "applied"}) == "applied"
+    assert cs.consolidation_mode({cs.MODE_ENV: "applied"}) == "observation"
 
 
 def test_identity_change_and_production_observer_read_only(monkeypatch):
@@ -470,32 +506,49 @@ def test_delayed_heartbeat_cannot_reacquire_after_expiry_and_failed_retry():
     assert _row(cp, "g_17643_a")["last_outcome"] == "failed"
 
 
-def test_sweep_reads_wall_clock_per_graph_when_no_fixed_now(monkeypatch):
+def test_production_sweep_omits_client_clock_and_uses_local_per_graph_clock(monkeypatch):
+    """Production (now=None) must NOT send p_now/step_now/complete_now to SQL:
+    the local Python clock still advances per graph for observation timestamps
+    and deadlines, while claim/complete/cursor RPCs receive no client clock."""
+    import itertools
     cp = _cp()
-    counter = {"n": 0}
+    tick = itertools.count()
+    monkeypatch.setattr(
+        cs, "_ref_now",
+        lambda n: T0 + timedelta(seconds=next(tick)) if n is None else n)
+    claim_calls, complete_calls, cursor_calls = [], [], []
+    orig_claim = sc.memory_consolidation_window_claim
+    orig_complete = sc.memory_consolidation_window_complete
+    orig_cursor = sc.memory_consolidation_sweep_cursor_advance
 
-    def fake_ref_now(n):
-        if n is None:
-            t = T0 + timedelta(seconds=counter["n"])
-            counter["n"] += 1
-            return t
-        return n if n.tzinfo else n.replace(tzinfo=UTC)
+    def spy_claim(control, **kw):
+        claim_calls.append(kw)
+        return orig_claim(control, **kw)
 
-    monkeypatch.setattr(cs, "_ref_now", fake_ref_now)
+    def spy_complete(control, **kw):
+        complete_calls.append(kw)
+        return orig_complete(control, **kw)
+
+    def spy_cursor(control, **kw):
+        cursor_calls.append(kw)
+        return orig_cursor(control, **kw)
+
+    monkeypatch.setattr(sc, "memory_consolidation_window_claim", spy_claim)
+    monkeypatch.setattr(sc, "memory_consolidation_window_complete", spy_complete)
+    monkeypatch.setattr(sc, "memory_consolidation_sweep_cursor_advance", spy_cursor)
     seen = []
     summary = cs.run_due_sweep(
         cp=cp, roster=[GRAPH_A, GRAPH_B], observe=lambda g, n, c: (
             seen.append((g.graph_id, n)), cs.Observation("completed_empty"))[1],
         now=None, window_seconds=86400, worker_id="w1", mode="observation", env={})
-    # ref_now calls: start(0), A claim(1), A complete(2), B claim(3), B
-    # complete(4), end-of-pass(5) — each graph's work uses its OWN wall time.
-    assert [t for _, t in seen] == [
-        T0 + timedelta(seconds=1), T0 + timedelta(seconds=3)]
     assert summary["outcomes"] == {"completed_empty": 2}
-    # Completion stamped at completion time (not at claim time): next due =
-    # complete_now + window.
-    assert _row(cp, "g_17643_a")["due_at"] == (
-        T0 + timedelta(seconds=2 + 86400)).isoformat()
+    # Each graph's observer sees its own advancing local wall clock.
+    assert len(seen) == 2 and seen[0][1] < seen[1][1]
+    # Production sends NO client clock to any RPC (SQL samples clock_timestamp
+    # after its locks); deterministic tests are the only p_now callers.
+    assert claim_calls and all(c.get("now") is None for c in claim_calls)
+    assert complete_calls and all(c.get("now") is None for c in complete_calls)
+    assert cursor_calls and all(c.get("now") is None for c in cursor_calls)
 
 
 def test_write_free_projection_uses_both_flags(monkeypatch):
@@ -574,34 +627,6 @@ def test_roster_reports_incomplete_enumeration_and_read_failure(monkeypatch):
     assert meta["error_class"] == "RuntimeError"
 
 
-def test_applied_worker_opens_exact_namespace_and_reports_outcome(monkeypatch):
-    from tortoise import hosted_api as hosted
-    from tortoise import memory_consolidation as mc
-
-    cp = _cp()
-    opened = []
-
-    class _Sdk:
-        def close(self):
-            return None
-
-    def fake_make_sdk(*, graph_name=None):
-        opened.append(graph_name)
-        return _Sdk()
-
-    monkeypatch.setattr(cs, "_list_graph_names_write_free",
-                        lambda: {GRAPH_A.graph_namespace})
-    monkeypatch.setattr(sc, "_default_graph_row_with_status",
-                        lambda _cp, _org: ({"id": GRAPH_A.graph_id,
-                                            "namespace": GRAPH_A.graph_namespace}, False))
-    monkeypatch.setattr(hosted, "_make_sdk", fake_make_sdk)
-    monkeypatch.setattr(mc, "run_consolidation_cycle",
-                        lambda sdk, now=None, **kw: {"proposals_written": 2})
-    obs = cs.run_worker_applied(GRAPH_A, T0, cp)
-    assert obs == cs.Observation("completed_observed", applied=True, work=2)
-    assert opened == [GRAPH_A.graph_namespace]
-
-
 def test_lease_heartbeat_renews_bounded_and_stops_on_refusal(monkeypatch):
     cp = _cp()
     claims = []
@@ -617,7 +642,8 @@ def test_lease_heartbeat_renews_bounded_and_stops_on_refusal(monkeypatch):
     beat()
     assert len(claims) == 2
     assert all(c["claim_token"] == "tok-hb" for c in claims)
-    assert all(c["now"] is not None for c in claims)  # one Python clock domain
+    assert all(c["renew_only"] is True for c in claims)
+    assert all("now" not in c for c in claims)  # SQL samples after its lock
 
     # A refused renewal stops the heartbeat immediately (no further calls).
     calls2 = []
@@ -641,3 +667,59 @@ def test_lease_heartbeat_renews_bounded_and_stops_on_refusal(monkeypatch):
     before = len(calls2)
     beat3()
     assert len(calls2) == before
+
+def test_heartbeat_through_fake_rpc_valid_renewal_then_replacement_no_revival(
+        monkeypatch):
+    """Exercise the real heartbeat against the FakeControlPlane RPC: a live
+    lease renews with renew_only=True (attempt unchanged); after another worker
+    replaces the expired claim, the old token's heartbeat renewal is refused
+    and never revives the old claim."""
+    cp = _cp()
+    first = sc.memory_consolidation_window_claim(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="w-old",
+        claim_token="tok-old", ttl_seconds=300, window_seconds=86400,
+        now=None)
+    assert first["claimed"] is True
+    calls = []
+    orig = sc.memory_consolidation_window_claim
+
+    def spy(control, **kw):
+        result = orig(control, **kw)
+        calls.append((kw, result))
+        return result
+
+    monkeypatch.setattr(sc, "memory_consolidation_window_claim", spy)
+    _stop, beat = cs._lease_heartbeat(
+        cp, GRAPH_A, "tok-old", worker_id="w-old", window_seconds=86400,
+        ttl_seconds=300, renew_interval_s=0.01, max_renewals=1)
+    beat()
+    assert len(calls) == 1
+    kw, renewed = calls[0]
+    assert kw["renew_only"] is True
+    assert renewed["claimed"] is True and renewed["renewed"] is True
+    row = _row(cp)
+    assert row["claim_token"] == "tok-old" and row["attempts"] == 1
+    # Another worker replaces only after expiry: expire the row deterministically
+    # in the store, then take over with a new token (acquisition path).
+    row["lease_expires_at"] = "2000-01-01T00:00:00+00:00"
+    replacement = orig(
+        cp, org_id=ORG, graph_id=GRAPH_A.graph_id,
+        graph_namespace=GRAPH_A.graph_namespace, worker_id="w-new",
+        claim_token="tok-new", ttl_seconds=300, window_seconds=86400,
+        now=None)
+    assert replacement["claimed"] is True and replacement["attempt"] == 2
+    assert _row(cp)["claim_token"] == "tok-new"
+    # The old token's next heartbeat renewal is stale_claim; no revival.
+    _, beat_old = cs._lease_heartbeat(
+        cp, GRAPH_A, "tok-old", worker_id="w-old", window_seconds=86400,
+        ttl_seconds=300, renew_interval_s=0.01, max_renewals=1)
+    before = len(calls)
+    beat_old()
+    assert len(calls) == before + 1
+    kw2, refused = calls[-1]
+    assert kw2["renew_only"] is True
+    assert refused["claimed"] is False and refused["renewed"] is False
+    assert refused["reason"] == "stale_claim"
+    row = _row(cp)
+    assert row["claim_token"] == "tok-new" and row["attempts"] == 2

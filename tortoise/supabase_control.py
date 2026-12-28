@@ -1589,8 +1589,8 @@ def _default_graph_row_with_status(
     ``public.graphs`` row. ``unreadable`` is True ONLY on a non-drift read
     failure so ``/v1/context?intent=auto`` fails closed rather than silently
     bypassing a Graph-OFF override."""
-    select = (["id", "namespace", "auto_inject"]
-              if include_auto_inject else ["id", "namespace"])
+    select = (["id", "namespace", "auto_inject", "deleted_at"]
+              if include_auto_inject else ["id", "namespace", "deleted_at"])
     try:
         rows = cp.query(
             "graphs", select=select,
@@ -1602,7 +1602,7 @@ def _default_graph_row_with_status(
         if include_auto_inject and _is_schema_drift_error(e):
             try:
                 rows = cp.query(
-                    "graphs", select=["id", "namespace"],
+                    "graphs", select=["id", "namespace", "deleted_at"],
                     filters=[("org_id", "eq", org_id), ("kind", "eq", "default"),
                              ("status", "eq", "active")],
                 )

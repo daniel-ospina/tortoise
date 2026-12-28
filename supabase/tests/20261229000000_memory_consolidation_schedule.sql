@@ -29,7 +29,9 @@ INSERT INTO public.organizations (id, name, graph_name) VALUES
     ('sched-17642', 'sched-17642', 'org_sched-17642'),
     ('sched-17642b', 'sched-17642b', 'org_sched-17642b'),
     ('sched-17642c', 'sched-17642c', 'org_sched-17642c'),
-    ('sched-17642e', 'sched-17642e', 'org_sched-17642e')
+    ('sched-17642e', 'sched-17642e', 'org_sched-17642e'),
+    ('sched-17642f', 'sched-17642f', 'org_sched-17642f'),
+    ('sched-17642g', 'sched-17642g', 'org_sched-17642g')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.graphs (id, org_id, name, kind, namespace, status) VALUES
@@ -38,7 +40,9 @@ INSERT INTO public.graphs (id, org_id, name, kind, namespace, status) VALUES
     ('g_sched_deleted', 'sched-17642', 'gone', 'custom', 'org_sched_deleted', 'deleted'),
     ('g_sched_b', 'sched-17642b', 'default', 'default', 'org_sched_b', 'active'),
     ('g_sched_c', 'sched-17642c', 'default', 'default', 'org_sched_c', 'active'),
-    ('g_sched_e', 'sched-17642e', 'default', 'default', 'org_sched_e', 'active')
+    ('g_sched_e', 'sched-17642e', 'default', 'default', 'org_sched_e', 'active'),
+    ('g_sched_f', 'sched-17642f', 'default', 'default', 'org_sched_f', 'active'),
+    ('g_sched_g', 'sched-17642g', 'default', 'default', 'org_sched_g', 'active')
 ON CONFLICT (id) DO NOTHING;
 
 DO $$
@@ -457,6 +461,49 @@ BEGIN
         RAISE EXCEPTION '#17645: renewal-on-absent must not seed a row (found %)', n;
     END IF;
 
+    -- ── 9b. graph.deleted_at alone / deleted org are ineligible ─────────
+    UPDATE public.graphs SET deleted_at = t0 WHERE id = 'g_sched_f';
+    r := public.claim_memory_consolidation_window(
+        'sched-17642f', 'g_sched_f', 'org_sched_f', 'w', 't', 300, 86400, t0);
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'graph_unlisted' THEN
+        RAISE EXCEPTION '#17645: graph.deleted_at alone claim must be graph_unlisted: %', r;
+    END IF;
+    r := public.complete_memory_consolidation_window(
+        'sched-17642f', 'g_sched_f', 'org_sched_f', 't', 'completed_empty',
+        NULL, 86400, NULL, false, t0);
+    IF (r -> 'completed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'graph_unlisted' THEN
+        RAISE EXCEPTION '#17645: graph.deleted_at alone complete must be graph_unlisted: %', r;
+    END IF;
+    UPDATE public.organizations SET deleted_at = t0 WHERE id = 'sched-17642g';
+    r := public.claim_memory_consolidation_window(
+        'sched-17642g', 'g_sched_g', 'org_sched_g', 'w', 't', 300, 86400, t0);
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'graph_unlisted' THEN
+        RAISE EXCEPTION '#17645: deleted org claim must be graph_unlisted: %', r;
+    END IF;
+    r := public.complete_memory_consolidation_window(
+        'sched-17642g', 'g_sched_g', 'org_sched_g', 't', 'completed_empty',
+        NULL, 86400, NULL, false, t0);
+    IF (r -> 'completed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'graph_unlisted' THEN
+        RAISE EXCEPTION '#17645: deleted org complete must be graph_unlisted: %', r;
+    END IF;
+    -- Restoring both eligibility fields makes the graph claimable again.
+    UPDATE public.graphs SET deleted_at = NULL WHERE id = 'g_sched_f';
+    UPDATE public.organizations SET deleted_at = NULL WHERE id = 'sched-17642g';
+    r := public.claim_memory_consolidation_window(
+        'sched-17642f', 'g_sched_f', 'org_sched_f', 'w', 't', 300, 86400, t0);
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb THEN
+        RAISE EXCEPTION '#17645: restored graph claim must succeed: %', r;
+    END IF;
+    r := public.claim_memory_consolidation_window(
+        'sched-17642g', 'g_sched_g', 'org_sched_g', 'w', 't', 300, 86400, t0);
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb THEN
+        RAISE EXCEPTION '#17645: restored org claim must succeed: %', r;
+    END IF;
+
     -- ── 10. Grants: service_role only; RLS enabled ─────────────────────
     IF NOT (SELECT relrowsecurity FROM pg_class
              WHERE oid = 'public.memory_consolidation_schedule'::regclass) THEN
@@ -494,8 +541,14 @@ BEGIN
 END $$;
 
 DELETE FROM public.memory_consolidation_schedule WHERE org_id IN
-    ('sched-17642', 'sched-17642b', 'sched-17642c', 'sched-17642e');
+    ('sched-17642', 'sched-17642b', 'sched-17642c', 'sched-17642e',
+     'sched-17642f', 'sched-17642g');
+DELETE FROM public.memory_consolidation_eligibility WHERE org_id IN
+    ('sched-17642', 'sched-17642b', 'sched-17642c', 'sched-17642e',
+     'sched-17642f', 'sched-17642g');
 DELETE FROM public.graphs WHERE org_id IN
-    ('sched-17642', 'sched-17642b', 'sched-17642c', 'sched-17642e');
+    ('sched-17642', 'sched-17642b', 'sched-17642c', 'sched-17642e',
+     'sched-17642f', 'sched-17642g');
 DELETE FROM public.organizations WHERE id IN
-    ('sched-17642', 'sched-17642b', 'sched-17642c', 'sched-17642e');
+    ('sched-17642', 'sched-17642b', 'sched-17642c', 'sched-17642e',
+     'sched-17642f', 'sched-17642g');

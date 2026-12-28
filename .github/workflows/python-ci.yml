@@ -5311,6 +5311,7 @@ jobs:
             tests/test_16228_direct_edge_endpoint_types.py \
             tests/test_17507_cold_structural_edges.py \
             tests/test_17511_cold_endpoint_doors.py \
+            tests/test_17645_scheduler_postgres.py \
             tests/test_memory_injection_feedback_17224.py \
             tests/test_9567_record_capstone.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \

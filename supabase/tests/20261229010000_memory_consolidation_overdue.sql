@@ -15,11 +15,13 @@
 --   7. service_role-only grants.
 
 INSERT INTO public.organizations (id, name, graph_name) VALUES
-    ('sched-17644', 'sched-17644', 'org_sched-17644')
+    ('sched-17644', 'sched-17644', 'org_sched-17644'),
+    ('sched-17644-del', 'sched-17644-del', 'org_sched-17644-del')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.graphs (id, org_id, name, kind, namespace, status) VALUES
-    ('g_sched_ov', 'sched-17644', 'default', 'default', 'org_sched_ov', 'active')
+    ('g_sched_ov', 'sched-17644', 'default', 'default', 'org_sched_ov', 'active'),
+    ('g_sched_ov_del', 'sched-17644-del', 'default', 'default', 'org_sched_ov_del', 'active')
 ON CONFLICT (id) DO NOTHING;
 
 DO $$
@@ -113,15 +115,16 @@ BEGIN
         RAISE EXCEPTION '#17644: 30m past due must be not_yet_overdue: %', r;
     END IF;
 
-    -- ── 5. After one full window past due the flag fires, once ──────────
+    -- ── 5. At EXACTLY one full window past due the flag fires, once ─────
+    -- Equality is overdue: due_at == window_start (due_at + window == now).
     r := public.flag_memory_consolidation_overdue(
         'sched-17644', 'g_sched_ov', 'org_sched_ov', 'operator:epistemic-team',
-        86400, v_due_plus_window + interval '1 second');
+        86400, v_due_plus_window);
     IF (r -> 'flagged') IS DISTINCT FROM 'true'::jsonb
        OR (r -> 'overdue') IS DISTINCT FROM 'true'::jsonb
        OR (r ->> 'owner') IS DISTINCT FROM 'operator:epistemic-team'
        OR (r ->> 'overdue_count') IS DISTINCT FROM '1' THEN
-        RAISE EXCEPTION '#17644: first overdue flag wrong: %', r;
+        RAISE EXCEPTION '#17644: first overdue flag at exact due+window wrong: %', r;
     END IF;
     SELECT * INTO row FROM public.memory_consolidation_schedule
      WHERE org_id = 'sched-17644' AND graph_id = 'g_sched_ov';
@@ -153,6 +156,33 @@ BEGIN
         RAISE EXCEPTION '#17644: next silent window must flag again: %', r;
     END IF;
 
+    -- ── 6b. Active org + active nondeleted default graph required ───────
+    UPDATE public.graphs SET deleted_at = t0 WHERE id = 'g_sched_ov_del';
+    r := public.flag_memory_consolidation_overdue(
+        'sched-17644-del', 'g_sched_ov_del', 'org_sched_ov_del',
+        'operator:team', 86400, t0);
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'not_eligible' THEN
+        RAISE EXCEPTION '#17645: graph.deleted_at alone must be not_eligible: %', r;
+    END IF;
+    UPDATE public.graphs SET deleted_at = NULL WHERE id = 'g_sched_ov_del';
+    UPDATE public.organizations SET deleted_at = t0 WHERE id = 'sched-17644-del';
+    r := public.flag_memory_consolidation_overdue(
+        'sched-17644-del', 'g_sched_ov_del', 'org_sched_ov_del',
+        'operator:team', 86400, t0);
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'not_eligible' THEN
+        RAISE EXCEPTION '#17645: deleted org must be not_eligible: %', r;
+    END IF;
+    UPDATE public.organizations SET deleted_at = NULL WHERE id = 'sched-17644-del';
+    r := public.flag_memory_consolidation_overdue(
+        'sched-17644-del', 'g_sched_ov_del', 'org_sched_ov_del',
+        'operator:team', 86400, t0);
+    IF (r -> 'flagged') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'not_scheduled' THEN
+        RAISE EXCEPTION '#17645: restored org/graph must regain eligibility: %', r;
+    END IF;
+
     -- ── 7. Grants: service_role only ────────────────────────────────────
     IF EXISTS (
         SELECT 1 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
@@ -166,6 +196,7 @@ BEGIN
     END IF;
 END $$;
 
-DELETE FROM public.memory_consolidation_schedule WHERE org_id = 'sched-17644';
-DELETE FROM public.graphs WHERE org_id = 'sched-17644';
-DELETE FROM public.organizations WHERE id = 'sched-17644';
+DELETE FROM public.memory_consolidation_schedule WHERE org_id IN ('sched-17644', 'sched-17644-del');
+DELETE FROM public.memory_consolidation_eligibility WHERE org_id IN ('sched-17644', 'sched-17644-del');
+DELETE FROM public.graphs WHERE org_id IN ('sched-17644', 'sched-17644-del');
+DELETE FROM public.organizations WHERE id IN ('sched-17644', 'sched-17644-del');

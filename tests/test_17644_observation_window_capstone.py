@@ -37,10 +37,6 @@ def _seed_tenant(cp, org: str, graph: str, namespace: str, *,
     return cs.EligibleGraph(org, graph, namespace)
 
 
-def _bomb_worker(graph, now, control):
-    raise AssertionError("observation must never run the writing worker")
-
-
 def _row(cp, graph_id):
     return next(r for r in cp.tables["memory_consolidation_schedule"]
                 if r["graph_id"] == graph_id)
@@ -70,8 +66,7 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
 
     # Partial sweep roster: the sweep enumerates a,b,c,e but misses d.
     summary = cs.run_due_sweep(
-        cp=cp, roster=[a, b, c, e], observe=observe, run_worker=_bomb_worker,
-        now=T0, window_seconds=WINDOW, worker_id="w1",
+        cp=cp, roster=[a, b, c, e], observe=observe,         now=T0, window_seconds=WINDOW, worker_id="w1",
         mode=cs.OBSERVATION_MODE, env={})
 
     cov = summary["coverage"]
@@ -121,8 +116,7 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
 
     # Repeat in the same window: still no alert, no log.
     again = cs.run_due_sweep(
-        cp=cp, roster=[a, b, c, e], observe=observe, run_worker=_bomb_worker,
-        now=T0, window_seconds=WINDOW, worker_id="w2",
+        cp=cp, roster=[a, b, c, e], observe=observe,         now=T0, window_seconds=WINDOW, worker_id="w2",
         mode=cs.OBSERVATION_MODE, env={})
     assert again["overdue_action"]["actioned"] is False
     assert len([r for r in caplog.records if "OVERDUE" in r.getMessage()]) == 0
@@ -133,8 +127,7 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
     # T0+2*window; c failed with retry due T0+60 -> overdue_after T0+60+window.
     caplog.clear()
     later = cs.run_due_sweep(
-        cp=cp, roster=[], observe=observe, run_worker=_bomb_worker,
-        now=T0 + timedelta(seconds=WINDOW + 1), window_seconds=WINDOW,
+        cp=cp, roster=[], observe=observe,         now=T0 + timedelta(seconds=WINDOW + 1), window_seconds=WINDOW,
         worker_id="w3", mode=cs.OBSERVATION_MODE, env={})
     cov2 = later["coverage"]
     assert cov2["counts"] == {
@@ -162,8 +155,7 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
     # PAST DUE; scheduled rows get durable flags (owner + next retry).
     caplog.clear()
     later2 = cs.run_due_sweep(
-        cp=cp, roster=[], observe=observe, run_worker=_bomb_worker,
-        now=T0 + timedelta(seconds=2 * WINDOW + 2), window_seconds=WINDOW,
+        cp=cp, roster=[], observe=observe,         now=T0 + timedelta(seconds=2 * WINDOW + 2), window_seconds=WINDOW,
         worker_id="w4", mode=cs.OBSERVATION_MODE, env={})
     cov3 = later2["coverage"]
     assert cov3["counts"]["unknown"] == 5
@@ -191,8 +183,7 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
     # dedupe): no duplicate flag count, no new operator ERROR.
     caplog.clear()
     repeat = cs.run_due_sweep(
-        cp=cp, roster=[], observe=observe, run_worker=_bomb_worker,
-        now=T0 + timedelta(seconds=2 * WINDOW + 2 + 3600),
+        cp=cp, roster=[], observe=observe,         now=T0 + timedelta(seconds=2 * WINDOW + 2 + 3600),
         window_seconds=WINDOW, worker_id="w5", mode=cs.OBSERVATION_MODE, env={})
     assert repeat["overdue_action"]["actioned"] is False
     assert [r for r in caplog.records if "OVERDUE" in r.getMessage()] == []
@@ -444,8 +435,7 @@ def test_capstone_partial_unavailable_empty_capped_and_no_spend(monkeypatch):
         return cs.Observation("capped")
 
     summary = cs.run_due_sweep(
-        cp=cp, roster=[a, b], observe=observe, run_worker=_bomb_worker,
-        now=T0, window_seconds=WINDOW, worker_id="w1",
+        cp=cp, roster=[a, b], observe=observe,         now=T0, window_seconds=WINDOW, worker_id="w1",
         mode=cs.OBSERVATION_MODE, env={})
     assert summary["outcomes"] == {"unavailable": 1, "capped": 1}
     cov = summary["coverage"]

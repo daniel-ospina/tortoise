@@ -57,10 +57,6 @@ def _anchor(cp, graph_id):
                 if r["graph_id"] == graph_id)
 
 
-def _bomb_worker(*_a, **_k):
-    raise AssertionError("observation must never run the writing worker")
-
-
 def test_overdue_needs_full_window_past_due_and_anchors_never_scheduled(
         caplog, monkeypatch):
     caplog.set_level(logging.INFO, logger="tortoise.consolidation_scheduler")
@@ -78,7 +74,7 @@ def test_overdue_needs_full_window_past_due_and_anchors_never_scheduled(
     # Budget defers b, c (and p): inspect/claim only a at T0.
     summary = cs.run_due_sweep(
         cp=cp, roster=roster, observe=lambda g, n, ctl: cs.Observation("completed_observed"),
-        run_worker=_bomb_worker, now=T0, window_seconds=WINDOW,
+        now=T0, window_seconds=WINDOW,
         worker_id="w1", mode=cs.OBSERVATION_MODE, max_claims=1,
         max_inspections=1, env={})
     assert summary["claimed_count"] == 1 and summary["inspected"] == 1
@@ -236,125 +232,76 @@ def test_stale_walk_stops_on_cursor_moved_and_never_rolls_cursor_back():
         assert _row(cp, gid)["last_outcome"] == "completed_observed"
 
 
-def test_worker_work_counters_separate_from_scheduling_outcome(monkeypatch):
+def test_observation_only_old_mode_switch_cannot_activate_publication(monkeypatch):
+    """#17645 review: the hosted scheduler is observation-only. The old
+    TORTOISE_MEMORY_CONSOLIDATION_MODE=applied env switch and mode='applied'
+    cannot run the writing worker; DB scheduling outcome stays separate from
+    last_applied, which observation always records false."""
+    import asyncio
+
     from tortoise import hosted_api as hosted
     from tortoise import memory_consolidation as mc
 
+    assert cs.consolidation_mode({cs.MODE_ENV: "applied"}) == "observation"
     cp = FakeControlPlane()
     graph = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    monkeypatch.setenv(cs.MODE_ENV, "applied")
+    monkeypatch.setattr(
+        mc, "run_consolidation_cycle",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("old env switch must not run writing worker")))
+    monkeypatch.setattr(
+        hosted, "_make_sdk",
+        lambda **k: (_ for _ in ()).throw(
+            AssertionError("observation must not open a writing SDK")))
 
-    class _Sdk:
-        def close(self):
-            return None
-
-    monkeypatch.setattr(cs, "_list_graph_names_write_free",
-                        lambda: {graph.graph_namespace})
-    monkeypatch.setattr(sc, "_default_graph_row_with_status",
-                        lambda _cp, _org: ({"id": graph.graph_id,
-                                            "namespace": graph.graph_namespace}, False))
-    monkeypatch.setattr(hosted, "_make_sdk", lambda **_k: _Sdk())
-
-    def classify(result):
-        monkeypatch.setattr(mc, "run_consolidation_cycle",
-                            lambda sdk, now=None, **kw: result)
-        return cs.run_worker_applied(graph, T0, cp)
-
-    # Only proposals_written, clarify_queued and duplicates_folded are summed:
-    # the worker's top-level proposals/clarify already count successful NANDs
-    # exactly once, so nands_* must NOT be added again (no double counting).
-    assert cs.WORK_MUTATION_COUNTERS == (
-        "proposals_written", "clarify_queued", "duplicates_folded")
-    for counter in cs.WORK_MUTATION_COUNTERS:
-        obs = classify({counter: 2})
-        assert obs.outcome == "completed_observed"
-        assert obs.applied is True and obs.work == 2
-    assert cs.worker_work_count({"duplicates_folded": 3}) == 3
-    assert cs.worker_work_count({"contradictions_found": 5}) == 0  # detection only
-    assert cs.worker_work_count(
-        {"nands_written": 5, "nands_clarified": 5}) == 0  # overlapping counters ignored
-    overlapping = classify({
-        "proposals_written": 3, "clarify_queued": 2,
-        "nands_written": 2, "nands_clarified": 1,
-        "duplicates_folded": 1,
-    })
-    assert overlapping == cs.Observation(
-        "completed_observed", applied=True, work=6)  # 3 + 2 + 1 only
-
-    # Duplicate-only pass is real work.
-    dup = classify({"duplicates_folded": 1})
-    assert dup == cs.Observation("completed_observed", applied=True, work=1)
-
-    # Capped ALONE is not applied; capped WITH actual changes is.
-    capped_alone = classify({"budget_capped": True})
-    assert capped_alone == cs.Observation("capped", applied=False, work=0)
-    capped_work = classify({"budget_capped": True, "duplicates_folded": 1,
-                            "proposals_written": 2})
-    assert capped_work == cs.Observation("capped", applied=True, work=3)
-    empty = classify({})
-    assert empty == cs.Observation("completed_empty", applied=False, work=0)
-    # Dry-run preview counters represent PLANS, not applied writes -> zero work.
-    dry = classify({"dry_run": True, "proposals_written": 3,
-                    "clarify_queued": 2, "duplicates_folded": 1})
-    assert dry.applied is False and dry.work == 0
-    assert dry.outcome == "completed_empty"
-    # Failed/refused write attempts (including reconciliation nand_write_failures)
-    # surface as failed so the graph retries; partial success stays accurate.
-    failed_clean = classify({"proposals_written": 0, "proposal_write_failures": 1})
-    assert failed_clean == cs.Observation(
-        "failed", "proposal_write_failed", applied=False, work=0)
-    partial = classify({"proposals_written": 2, "clarify_queued": 1,
-                        "proposal_write_failures": 1})
-    assert partial == cs.Observation(
-        "failed", "proposal_write_failed", applied=True, work=3)
-    # A capped pass with a write failure is still failed (retry), preserving
-    # the partial work count/applied flag.
-    capped_failed = classify({"proposals_written": 1, "budget_capped": True,
-                              "proposal_write_failures": 2})
-    assert capped_failed == cs.Observation(
-        "failed", "proposal_write_failed", applied=True, work=1)
-    # Non-dry-run with zero failures and real work stays completed_observed.
-    assert cs.worker_work_count({"proposal_write_failures": 5}) == 0
-
-    # ── Integration through run_due_sweep applied mode ──────────────────
-    cp2 = FakeControlPlane()
-    g2 = _seed_tenant(cp2, "org-a", "g_a", "ns_a")
-
-    def sweep_applied(worker_obs):
-        return cs.run_due_sweep(
-            cp=cp2, roster=[g2], observe=_bomb_worker,
-            run_worker=lambda g, n, c: worker_obs, now=T0,
-            window_seconds=WINDOW, worker_id="w1",
-            mode=cs.APPLIED_MODE, env={})
-
-    # Capped with no actual changes: outcome capped, applied False.
-    s_capped = sweep_applied(cs.Observation("capped", applied=False, work=0))
-    assert s_capped["applied"] is False
-    assert _row(cp2, "g_a")["last_outcome"] == "capped"
-    assert _row(cp2, "g_a")["last_applied"] is False
-    assert s_capped["graphs"][0]["applied"] is False
-
-    # Reset due for next pass and test capped WITH actual changes.
-    row = _row(cp2, "g_a")
-    row["due_at"] = T0.isoformat()
-    s_capped_work = sweep_applied(
-        cs.Observation("capped", applied=True, work=4))
-    assert s_capped_work["applied"] is True
-    assert _row(cp2, "g_a")["last_applied"] is True
-    assert s_capped_work["graphs"][0]["work"] == 4
-
-    # Observation mode never records applied effects even if an observer
-    # mislabels its result.
-    cp3 = FakeControlPlane()
-    g3 = _seed_tenant(cp3, "org-a", "g_a", "ns_a")
-    s_obs = cs.run_due_sweep(
-        cp=cp3, roster=[g3],
+    summary = cs.run_due_sweep(
+        cp=cp, roster=[graph],
         observe=lambda g, n, c: cs.Observation(
-            "completed_observed", applied=True, work=5),
-        run_worker=_bomb_worker, now=T0, window_seconds=WINDOW,
-        worker_id="w1", mode=cs.OBSERVATION_MODE, env={})
-    assert s_obs["applied"] is False
-    assert s_obs["graphs"][0]["applied"] is False
-    assert _row(cp3, "g_a")["last_applied"] is False
+            "completed_observed", applied=True),
+        now=T0, window_seconds=WINDOW, worker_id="w1",
+        mode="applied", env={cs.MODE_ENV: "applied"})
+    assert summary["mode"] == "observation"
+    assert summary["applied"] is False
+    assert summary["graphs"][0]["applied"] is False
+    row = _row(cp, "g_a")
+    assert row["last_outcome"] == "completed_observed"
+    assert row["last_applied"] is False
+
+    # Hosted loop delegates to the durable scheduler on its DEDICATED named
+    # worker (separate from shared boot maintenance) and stays observation-only
+    # even with the old env switch set.
+    cp2 = FakeControlPlane()
+    _seed_tenant(cp2, "org-x", "g_x", "ns_x")
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: cp2)
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_x"})
+    monkeypatch.setattr(cs, "observe_graph_readonly",
+                        lambda g, n, c: cs.Observation("completed_empty"))
+    monkeypatch.setattr(
+        hosted, "_iter_registered_orgs",
+        lambda require_complete=False: [{"org_id": "org-x", "graph_name": "ns_x"}])
+
+    async def fake_loop(interval, *, run_pass, **_kw):
+        await run_pass()
+
+    async def fake_daemon(fn, *, name, timeout=None):
+        return fn()
+
+    worker_names = []
+    monkeypatch.setattr(cs, "sweep_loop", fake_loop)
+
+    async def spy_daemon(fn, *, name, timeout=None):
+        worker_names.append(name)
+        return fn()
+
+    monkeypatch.setattr(hosted, "run_on_daemon_worker", spy_daemon)
+    asyncio.run(hosted._memory_consolidation_sweep_loop(86400))
+    assert worker_names == ["tortoise-memory-consolidation-sweep"]
+    row2 = _row(cp2, "g_x")
+    assert row2["last_outcome"] == "completed_empty"
+    assert row2["last_applied"] is False
+
 
 def test_write_free_graph_listing_cold_boot_and_uri_flags(tmp_path, monkeypatch):
     """Review blocker: listing must go through a write-free GRAPH.LIST, close
@@ -455,24 +402,29 @@ def test_overdue_crossed_during_enumeration_and_at_exact_threshold(monkeypatch, 
     assert entry["overdue"] is True and entry["overdue_after"] == threshold.isoformat()
     assert report["overdue"][0]["graph_id"] == "g_a"
 
-    # Mid-sweep crossing: pre-sweep clock is threshold-1s (not overdue);
-    # roster/enumeration takes 2s so the claim-time clock is threshold+1s.
+    # Mid-sweep crossing: pre-sweep clock is threshold-1s (not overdue); the
+    # clock advances to threshold+1s during enumeration. The caller supplies
+    # an explicit deterministic test clock (so p_now is injected in tests),
+    # while _ref_now models the wall-clock advance across the callback.
     pre = threshold - timedelta(seconds=1)
     step = threshold + timedelta(seconds=1)
-    end = step + timedelta(seconds=1)
-    times = iter([pre, step, step, end])
+    clock = {"now": pre}
 
     def fake_ref_now(n):
-        if n is not None:
-            return n if n.tzinfo else n.replace(tzinfo=UTC)
-        return next(times)
+        del n
+        return clock["now"]
 
     monkeypatch.setattr(cs, "_ref_now", fake_ref_now)
+
+    def roster_with_slow_enumeration(control):
+        clock["now"] = step
+        return [a], {}
+
     caplog.clear()
     summary = cs.run_due_sweep(
-        cp=cp, roster=[a],
+        cp=cp, roster=roster_with_slow_enumeration,
         observe=lambda g, n, c: cs.Observation("completed_observed"),
-        now=None, window_seconds=WINDOW, worker_id="w1",
+        now=pre, window_seconds=WINDOW, worker_id="w1",
         mode=cs.OBSERVATION_MODE, env={})
     assert summary["overdue_action_pre"]["actioned"] is False
     assert summary["overdue_action_mid"] is not None
@@ -488,6 +440,7 @@ def test_overdue_crossed_during_enumeration_and_at_exact_threshold(monkeypatch, 
 
     # Interruption at the exact threshold: the claim-time overdue check runs
     # BEFORE the blocking observer, so a kill preserves the durable flag.
+    monkeypatch.setattr(cs, "_ref_now", lambda n: n)
     cp2 = FakeControlPlane()
     b = _seed_tenant(cp2, "org-b", "g_b", "ns_b")
     cs.run_due_sweep(
@@ -496,14 +449,13 @@ def test_overdue_crossed_during_enumeration_and_at_exact_threshold(monkeypatch, 
         mode=cs.OBSERVATION_MODE, env={})
     pre2 = threshold - timedelta(seconds=1)
     exact = threshold
-    times2 = iter([pre2, exact])
+    clock2 = {"now": pre2}
+    monkeypatch.setattr(cs, "_ref_now", lambda n: clock2["now"])
 
-    def fake_ref_now2(n):
-        if n is not None:
-            return n if n.tzinfo else n.replace(tzinfo=UTC)
-        return next(times2)
+    def roster_exact(control):
+        clock2["now"] = exact
+        return [b], {}
 
-    monkeypatch.setattr(cs, "_ref_now", fake_ref_now2)
     caplog.clear()
 
     def killed_observer(graph, now, control):
@@ -511,8 +463,8 @@ def test_overdue_crossed_during_enumeration_and_at_exact_threshold(monkeypatch, 
 
     with pytest.raises(KeyboardInterrupt):
         cs.run_due_sweep(
-            cp=cp2, roster=[b], observe=killed_observer,
-            now=None, window_seconds=WINDOW, worker_id="w1b",
+            cp=cp2, roster=roster_exact, observe=killed_observer,
+            now=pre2, window_seconds=WINDOW, worker_id="w1b",
             mode=cs.OBSERVATION_MODE, env={})
     brow = _row(cp2, "g_b")
     assert brow["overdue_owner"] == cs.DEFAULT_OWNER
@@ -709,3 +661,377 @@ def test_re_promotion_period_reset_and_eligibility_refusals_on_fake():
     assert row["last_outcome"] == "completed_empty"
     assert row["overdue_owner"] is None and row["overdue_count"] == 0
     assert row["due_at"] == (fresh + timedelta(seconds=WINDOW)).isoformat()
+
+def test_mid_overdue_lease_expiring_exactly_at_threshold_preserves_action():
+    """Review midlease: pre-sweep snapshot sees lease_live=true when the lease
+    expires exactly at due+window; at claim time the RAW lease expiry equals
+    the fresh clock (not live) and the missed window is durably flagged before
+    the takeover/completion can overwrite the evidence."""
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    first = sc.memory_consolidation_window_claim(
+        cp, org_id="org-a", graph_id="g_a", graph_namespace="ns_a",
+        worker_id="first", claim_token="first", ttl_seconds=300,
+        window_seconds=WINDOW, now=T0)
+    assert first["claimed"] is True
+    threshold = T0 + timedelta(seconds=WINDOW)
+    nxt = sc.memory_consolidation_window_claim(
+        cp, org_id="org-a", graph_id="g_a", graph_namespace="ns_a",
+        worker_id="next", claim_token="next", ttl_seconds=300,
+        window_seconds=WINDOW, now=threshold - timedelta(seconds=300))
+    assert nxt["claimed"] is True
+    assert nxt["lease_expires_at"] == threshold.isoformat()
+    # Pre-sweep sees a live lease at threshold-1s; at threshold the lease and
+    # the overdue boundary coincide.
+    pre = threshold - timedelta(seconds=1)
+    clock = {"now": pre}
+    monkeypatch = pytest.MonkeyPatch()
+
+    def fake_ref_now(n):
+        del n
+        return clock["now"]
+
+    monkeypatch.setattr(cs, "_ref_now", fake_ref_now)
+    try:
+        def roster_at_threshold(control):
+            clock["now"] = threshold
+            return [a], {}
+
+        summary = cs.run_due_sweep(
+            cp=cp, roster=roster_at_threshold,
+            observe=lambda g, n, c: cs.Observation("completed_observed"),
+            now=pre, window_seconds=WINDOW, worker_id="w1",
+            mode=cs.OBSERVATION_MODE, env={})
+        assert summary["overdue_action_pre"]["actioned"] is False
+        assert summary["overdue_action_mid"] is not None
+        assert summary["overdue_action_mid"]["actioned"] is True
+        row = _row(cp, "g_a")
+        assert row["last_outcome"] == "completed_observed"
+        assert row["overdue_count"] == 1
+        assert row["overdue_owner"] == cs.DEFAULT_OWNER
+        assert row["overdue_flagged_at"] == threshold.isoformat()
+    finally:
+        monkeypatch.undo()
+
+
+def test_soft_deletion_after_enumeration_and_before_open_refuses_safely(
+        caplog, monkeypatch):
+    """Review org/deletion: soft-deleting an org/graph after roster enumeration
+    must not claim/observe/open the graph. Fake PATCH transition triggers clear
+    schedule/eligibility; observation revalidates active org + nondeleted
+    default immediately before opening; restoring later starts fresh."""
+    caplog.set_level(logging.INFO, logger="tortoise.consolidation_scheduler")
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a"})
+    opened = []
+    monkeypatch.setattr(
+        cs, "_open_write_free_projection",
+        lambda name: (opened.append(name), (_ for _ in ()).throw(
+            AssertionError("soft-deleted graph/org must not be opened")))[1])
+
+    def roster_then_delete_org(control):
+        rows, meta = cs.load_eligible_roster(
+            control, org_iter=lambda: [{"org_id": "org-a"}],
+            listed_graphs=lambda: {"ns_a"})
+        control.query(
+            "organizations", method="PATCH",
+            filters=[("id", "eq", "org-a")],
+            json_body={"deleted_at": T0.isoformat()})
+        return rows, meta
+
+    summary = cs.run_due_sweep(
+        cp=cp, roster=roster_then_delete_org,
+        observe=lambda *a: (_ for _ in ()).throw(
+            AssertionError("soft-deleted org must not be observed")),
+        now=T0, window_seconds=WINDOW, worker_id="w1",
+        mode=cs.OBSERVATION_MODE, env={})
+    assert summary["graphs"][0]["claimed"] is False
+    assert summary["graphs"][0]["reason"] == "graph_unlisted"
+    assert summary["coverage"]["roster_size"] == 0  # deleted org excluded
+    assert opened == []
+    assert cp.tables.get("memory_consolidation_schedule", []) == []
+    assert cp.tables.get("memory_consolidation_eligibility", []) == []
+    assert cs.observe_graph_readonly(a, T0, cp) == cs.Observation(
+        "unavailable", "org_not_active")
+
+    # Restoring the org makes the graph eligible again with a fresh period.
+    cp.query(
+        "organizations", method="PATCH",
+        filters=[("id", "eq", "org-a")],
+        json_body={"deleted_at": None})
+    restored = cs.run_due_sweep(
+        cp=cp, roster=[a], observe=lambda *a: cs.Observation("completed_observed"),
+        now=T0 + timedelta(seconds=10), window_seconds=WINDOW,
+        worker_id="w2", mode=cs.OBSERVATION_MODE, env={})
+    assert restored["graphs"][0]["claimed"] is True
+    assert restored["graphs"][0]["attempt"] == 1
+    assert _row(cp, "g_a")["last_outcome"] == "completed_observed"
+
+    # Graph-level soft delete after enumeration: PATCH status transition resets
+    # fake state (parity with SQL trigger); observation guard refuses before
+    # opening; restore gives a fresh claim attempt 1.
+    cp.query(
+        "graphs", method="PATCH", filters=[("id", "eq", "g_a")],
+        json_body={"status": "deleted", "deleted_at": T0.isoformat()})
+    assert cp.tables.get("memory_consolidation_schedule", []) == []
+    assert cs.observe_graph_readonly(a, T0, cp) == cs.Observation(
+        "unavailable", "graph_not_active")
+    cp.query(
+        "graphs", method="PATCH", filters=[("id", "eq", "g_a")],
+        json_body={"status": "active", "deleted_at": None})
+    assert cp.tables.get("memory_consolidation_schedule", []) == []
+    again = cs.run_due_sweep(
+        cp=cp, roster=[a], observe=lambda *a: cs.Observation("completed_observed"),
+        now=T0 + timedelta(seconds=20), window_seconds=WINDOW,
+        worker_id="w3", mode=cs.OBSERVATION_MODE, env={})
+    assert again["graphs"][0]["claimed"] is True
+    assert again["graphs"][0]["attempt"] == 1
+    assert _row(cp, "g_a")["last_outcome"] == "completed_observed"
+
+    # Namespace change alone via PATCH resets eligibility/schedule too.
+    cp.query(
+        "graphs", method="PATCH", filters=[("id", "eq", "g_a")],
+        json_body={"namespace": "ns_a_renamed"})
+    assert cp.tables.get("memory_consolidation_schedule", []) == []
+    assert cp.tables.get("memory_consolidation_eligibility", []) == []
+    # Graph deleted_at alone (status still active) is refused by identity guard
+    # AND by the fake claim/anchor RPC parity checks.
+    cp.query(
+        "graphs", method="PATCH", filters=[("id", "eq", "g_a")],
+        json_body={"namespace": "ns_a", "deleted_at": T0.isoformat()})
+    assert cs.observe_graph_readonly(a, T0, cp) == cs.Observation(
+        "unavailable", "graph_not_active")
+    deleted_claim = sc.memory_consolidation_window_claim(
+        cp, org_id="org-a", graph_id="g_a", graph_namespace="ns_a",
+        worker_id="w-del", claim_token="tok-del", ttl_seconds=300,
+        window_seconds=WINDOW, now=T0)
+    assert deleted_claim["claimed"] is False
+    assert deleted_claim["reason"] == "graph_unlisted"
+    deleted_anchor = sc.memory_consolidation_eligibility_anchor(
+        cp, org_id="org-a", graph_id="g_a", graph_namespace="ns_a", now=T0)
+    assert deleted_anchor["anchored"] is False
+    assert deleted_anchor["reason"] == "not_eligible"
+    # Batched independent roster excludes graph.deleted_at alone too.
+    roster_now, complete, reason = cs.load_independent_roster(cp)
+    assert roster_now == [] and complete is True and reason is None
+    assert opened == []
+
+
+def test_bounded_observation_deadline_moves_to_b_and_ignores_late_result(
+        monkeypatch):
+    """Review stall/bounded: a stuck observation A times out, B runs while A is
+    still stuck, and A's late result can never overwrite A's recorded
+    unavailable outcome (no late completion)."""
+    import threading
+
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    b = _seed_tenant(cp, "org-b", "g_b", "ns_b")
+    entered = threading.Event()
+    release = threading.Event()
+    b_seen = threading.Event()
+    a_done = threading.Event()
+
+    def observe(graph, now, control):
+        if graph.graph_id == "g_a":
+            entered.set()
+            release.wait(timeout=5)
+            a_done.set()
+            return cs.Observation("completed_observed")
+        b_seen.set()
+        return cs.Observation("completed_observed")
+
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(
+            cs.run_due_sweep, cp=cp, roster=[a, b], observe=observe,
+            now=T0, window_seconds=WINDOW, worker_id="w1",
+            mode=cs.OBSERVATION_MODE, observation_timeout_s=0.15, env={})
+        try:
+            assert entered.wait(timeout=2)
+            # B observed even though A is still blocked/release unset.
+            assert b_seen.wait(timeout=2)
+            summary = fut.result(timeout=3)
+            by_graph = {e["graph_id"]: e for e in summary["graphs"]}
+            assert by_graph["g_a"]["outcome"] == "unavailable"
+            assert by_graph["g_a"]["error_class"] == "observation_timeout"
+            assert by_graph["g_b"]["outcome"] == "completed_observed"
+            row_a = _row(cp, "g_a")
+            assert row_a["last_outcome"] == "unavailable"
+            assert row_a["last_error_class"] == "observation_timeout"
+            assert row_a["last_completed_at"] is None
+        finally:
+            release.set()
+    assert a_done.wait(timeout=2)
+    # The late observer return did NOT complete/overwrite A's schedule row.
+    row_a = _row(cp, "g_a")
+    assert row_a["last_outcome"] == "unavailable"
+    assert row_a["last_completed_at"] is None
+
+
+def test_observation_pool_is_bounded_and_fails_fast_when_saturated(monkeypatch):
+    """Bounded resource usage: at most max_workers observations exist. With
+    one stuck observation and a 1-slot pool, the next graph fails fast
+    observation_pool_exhausted without spawning another thread; after release
+    the slot recovers."""
+    import threading
+
+    pool = cs._BoundedObservationPool(1)
+    monkeypatch.setattr(cs, "_OBSERVATION_POOL", pool)
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    b = _seed_tenant(cp, "org-b", "g_b", "ns_b")
+    release = threading.Event()
+    done = threading.Event()
+    calls = []
+
+    def observe(graph, now, control):
+        calls.append(graph.graph_id)
+        if graph.graph_id == "g_a":
+            release.wait(timeout=5)
+            done.set()
+        return cs.Observation("completed_observed")
+
+    try:
+        summary = cs.run_due_sweep(
+            cp=cp, roster=[a, b], observe=observe,
+            now=T0, window_seconds=WINDOW, worker_id="w1",
+            mode=cs.OBSERVATION_MODE, observation_timeout_s=0.08, env={})
+        # A was started; B could not get a slot and was NOT invoked.
+        assert calls == ["g_a"]
+        by_graph = {e["graph_id"]: e for e in summary["graphs"]}
+        assert by_graph["g_a"]["outcome"] == "unavailable"
+        assert by_graph["g_a"]["error_class"] == "observation_timeout"
+        assert by_graph["g_b"]["error_class"] == "observation_pool_exhausted"
+    finally:
+        release.set()
+    assert done.wait(timeout=2)
+    # Give the worker thread a moment to release the slot, then prove recovery.
+    for _ in range(100):
+        if pool._slots.acquire(blocking=False):
+            pool._slots.release()
+            break
+        import time
+        time.sleep(0.01)
+    else:
+        raise AssertionError("observation pool slot did not recover")
+    # Reset A's due state so next sweep can claim it; pool accepts observation.
+    row = _row(cp, "g_a")
+    row["due_at"] = T0.isoformat()
+    row["last_outcome"] = None
+    recovered = cs.run_due_sweep(
+        cp=cp, roster=[a], observe=lambda g, n, c: cs.Observation("completed_empty"),
+        now=T0 + timedelta(seconds=1), window_seconds=WINDOW,
+        worker_id="w2", mode=cs.OBSERVATION_MODE, observation_timeout_s=0.5, env={})
+    assert recovered["graphs"][0]["outcome"] == "completed_empty"
+
+
+def test_observation_under_deadline_sets_actual_read_timeout(monkeypatch):
+    """Bounded read-only observation must pass an explicit finite timeout to
+    real projection reads (not rely on an unbounded/env-disabled default)."""
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    timeouts = []
+
+    class _TimedGraph:
+        def ro_query(self, cypher, params=None, timeout=None):
+            timeouts.append(timeout)
+            from types import SimpleNamespace
+            return SimpleNamespace(result_set=[])
+
+    class _Proj:
+        def __init__(self):
+            self.g = _TimedGraph()
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a"})
+    monkeypatch.setattr(sc, "_default_graph_row_with_status", lambda _cp, _org: (
+        {"id": "g_a", "namespace": "ns_a", "deleted_at": None}, False))
+    monkeypatch.setattr(cs, "_open_write_free_projection", lambda ns: _Proj())
+    obs = cs._run_observation_bounded(
+        cs.observe_graph_readonly, a, T0, cp, 0.75)
+    assert obs == cs.Observation("completed_empty")
+    assert timeouts and all(t == 750 for t in timeouts)
+
+
+def test_hosted_sweep_isolated_from_boot_worker_and_bounded_under_stall(
+        monkeypatch):
+    """Review stall: hosted durable sweep runs on a dedicated named daemon
+    worker (separate from tortoise-boot-sweep); with graph A's observation
+    blocked, graph B still completes AND shared boot maintenance runs while A
+    is still stuck."""
+    import asyncio
+    import threading
+
+    from tortoise import hosted_api as hosted
+    from tortoise.monitoring import run_on_daemon_worker as real_daemon
+
+    cp = FakeControlPlane()
+    _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    _seed_tenant(cp, "org-b", "g_b", "ns_b")
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: cp)
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a", "ns_b"})
+    monkeypatch.setattr(cs, "OBSERVATION_TIMEOUT_S", 0.15)
+    entered = threading.Event()
+    release = threading.Event()
+    second = threading.Event()
+    a_done = threading.Event()
+
+    def observe(graph, now, control):
+        if graph.graph_id == "g_a":
+            entered.set()
+            release.wait(timeout=5)
+            a_done.set()
+            return cs.Observation("completed_observed")
+        second.set()
+        return cs.Observation("completed_observed")
+
+    monkeypatch.setattr(cs, "observe_graph_readonly", observe)
+    monkeypatch.setattr(
+        hosted, "_iter_registered_orgs",
+        lambda require_complete=False: [
+            {"org_id": "org-a", "graph_name": "ns_a"},
+            {"org_id": "org-b", "graph_name": "ns_b"}])
+
+    async def once(interval, *, run_pass):
+        await run_pass()
+
+    monkeypatch.setattr(cs, "sweep_loop", once)
+    worker_names = []
+
+    async def spy_daemon(fn, *, name, timeout=None):
+        worker_names.append(name)
+        return await real_daemon(fn, name=name, timeout=timeout)
+
+    monkeypatch.setattr(hosted, "run_on_daemon_worker", spy_daemon)
+    maintenance = threading.Event()
+
+    async def main():
+        sweep = asyncio.create_task(hosted._memory_consolidation_sweep_loop(86400))
+        assert await asyncio.to_thread(entered.wait, 2)
+        # Independent boot maintenance on the shared boot worker runs while
+        # the durable sweep worker is stuck inside A's observation.
+        await asyncio.wait_for(
+            hosted.run_on_daemon_worker(
+                maintenance.set, name="tortoise-boot-sweep"), timeout=1.5)
+        assert maintenance.is_set()
+        assert await asyncio.to_thread(second.wait, 2)
+        assert second.is_set()
+        assert not release.is_set()
+        await asyncio.wait_for(sweep, timeout=3)
+
+    try:
+        asyncio.run(main())
+    finally:
+        release.set()
+    assert a_done.wait(timeout=2)
+    assert "tortoise-memory-consolidation-sweep" in worker_names
+    # The durable sweep itself was not submitted to shared boot worker.
+    assert worker_names[0] == "tortoise-memory-consolidation-sweep"
+    assert _row(cp, "g_a")["last_outcome"] == "unavailable"
+    assert _row(cp, "g_a")["last_error_class"] == "observation_timeout"
+    assert _row(cp, "g_b")["last_outcome"] == "completed_observed"

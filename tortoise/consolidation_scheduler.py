@@ -14,17 +14,20 @@ startup check plus a periodic check against durable Postgres schedule state:
 * each eligible ``(org_id, graph_id)`` is claimed through the fenced,
   expiring claim RPCs from migration 20261229000000; missed windows coalesce
   into one claim and interrupted claims are retried after lease expiry;
-* the default mode is **observation**: read-only probe, no memory links, no
-  model calls, no customer messages. Applied mode (the existing
-  ``run_consolidation_cycle`` worker) requires an explicit
-  ``TORTOISE_MEMORY_CONSOLIDATION_MODE=applied`` opt-in;
+* the scheduler is **observation-only**: a bounded, read-only probe with no
+  memory links, no model calls, no customer messages and no applied-mode
+  switch. Publication worker wiring is intentionally out of scope (#17643);
 * scheduling outcomes are recorded separately from applied graph changes
-  (``applied=False`` in observation), and one graph's failure never blocks
-  another (per-graph guard, bounded retry backoff).
+  (observation always records ``applied=False``), and one graph's failure or
+  stall never blocks another (per-graph guard, finite observation deadline,
+  bounded retry backoff).
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
+import contextvars
+import inspect
 import logging
 import os
 import socket
@@ -37,7 +40,6 @@ from . import supabase_control as _sc
 
 _logger = logging.getLogger(__name__)
 
-MODE_ENV = "TORTOISE_MEMORY_CONSOLIDATION_MODE"
 POLL_ENV = "TORTOISE_MEMORY_CONSOLIDATION_POLL_S"
 DEFAULT_POLL_SECONDS = 300.0
 DEFAULT_CLAIM_TTL_SECONDS = 300
@@ -47,7 +49,6 @@ MAX_CLAIMS_PER_PASS = 500
 DEFAULT_INSPECTION_FACTOR = 2
 
 OBSERVATION_MODE = "observation"
-APPLIED_MODE = "applied"
 
 
 @dataclass(frozen=True)
@@ -63,62 +64,91 @@ class EligibleGraph:
 class Observation:
     """The classified result of one claimed graph pass.
 
-    ``outcome`` is the SCHEDULING outcome (closed vocabulary); ``applied`` and
-    ``work`` describe ACTUAL graph changes separately (#17645): a capped pass
-    with no changes is ``applied=False``, and duplicate folds / proposals /
-    queued Clarify items / NANDs all count as work.
+    ``outcome`` is the SCHEDULING outcome (closed vocabulary). ``applied`` is
+    kept as an explicit DB-outcome-vs-applied-changes distinction; the hosted
+    scheduler is observation-only and always records ``applied=False``.
     """
 
     outcome: str
     error_class: str | None = None
     applied: bool = False
-    work: int = 0
 
 
-#: run_consolidation_cycle top-level counters that record a real graph
-#: mutation. The worker's proposals_written / clarify_queued already count
-#: successful NANDs (exactly once), so nands_written / nands_clarified are NOT
-#: summed here — doing so would double-count overlapping counters.
-WORK_MUTATION_COUNTERS: tuple[str, ...] = (
-    "proposals_written",
-    "clarify_queued",
-    "duplicates_folded",
-)
+#: Legacy/deprecated env key name, kept so callers/tests can name the switch
+#: that MUST NOT activate publication. The scheduler is observation-only and
+#: never reads this key to choose a writing path.
+MODE_ENV = "TORTOISE_MEMORY_CONSOLIDATION_MODE"
 
-
-def worker_work_count(result: object) -> int:
-    """Total ACTUAL graph mutations reported by one worker cycle.
-
-    A dry-run preview's counters intentionally represent PLANS, not applied
-    writes: ``dry_run=True`` contributes 0. The counters summed are disjoint
-    (proposals_written / clarify_queued / duplicates_folded); nands_* are not
-    added because the worker already counts successful NANDs once in the
-    top-level proposals/clarify counters.
-    """
-    if not isinstance(result, dict):
-        return 0
-    if result.get("dry_run") is True:
-        return 0
-    total = 0
-    for name in WORK_MUTATION_COUNTERS:
-        value = result.get(name)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            continue
-        if value > 0:
-            total += int(value)
-    return total
+#: Finite deadline for one graph observation. A stuck graph read is recorded
+#: as unavailable (bounded retry) and the sweep moves to the next graph; the
+#: observation runs in a bounded daemon pool so repeated stalls cannot create
+#: unbounded abandoned threads or late completions.
+OBSERVATION_TIMEOUT_S = 15.0
+OBSERVATION_MAX_WORKERS = 4
 
 
 def consolidation_mode(env: dict[str, str] | None = None) -> str:
-    """Observation unless explicitly opted into applied mode.
+    """Always observation.
 
-    Fail-safe: an unknown value is observation — observation cannot write
-    memory links, spend model budget or notify anyone.
+    The hosted scheduler is observation-only: the old
+    ``TORTOISE_MEMORY_CONSOLIDATION_MODE`` env value (including ``applied``)
+    cannot activate publication or any writing path.
     """
-    raw = str((env if env is not None else os.environ).get(MODE_ENV, "") or "")
-    if raw.strip().lower() == APPLIED_MODE:
-        return APPLIED_MODE
+    del env
     return OBSERVATION_MODE
+
+
+class _BoundedObservationPool:
+    """Bounded daemon-thread runner for one observation at a time.
+
+    At most ``max_workers`` observations can be in flight. A timed-out
+    observation's daemon thread may finish later, but its result is IGNORED:
+    the caller records the timeout outcome and never lets a late completion
+    overwrite scheduling state. If every slot is occupied by permanently
+    stuck reads, new submissions fail fast (pool_exhausted) rather than
+    spawning unbounded threads.
+    """
+
+    def __init__(self, max_workers: int):
+        self._slots = threading.BoundedSemaphore(max(1, int(max_workers)))
+
+    def submit(self, fn):
+        if not self._slots.acquire(blocking=False):
+            raise RuntimeError("observation_pool_exhausted")
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        if not future.set_running_or_notify_cancel():
+            self._slots.release()
+            return future
+
+        def _run():
+            try:
+                result = fn()
+            except BaseException as exc:
+                future.set_exception(exc)
+            else:
+                future.set_result(result)
+            finally:
+                self._slots.release()
+
+        thread = threading.Thread(
+            target=_run, name="consolidation-observation", daemon=True)
+        try:
+            thread.start()
+        except Exception:
+            self._slots.release()
+            raise
+        return future
+
+
+_OBSERVATION_POOL = _BoundedObservationPool(OBSERVATION_MAX_WORKERS)
+_OBSERVATION_TIMEOUT_CTX: contextvars.ContextVar[float | None] = (
+    contextvars.ContextVar("memory_consolidation_observation_timeout", default=None))
+
+
+def _consume_future_exception(future: concurrent.futures.Future) -> None:
+    with contextlib.suppress(BaseException):
+        if not future.cancelled():
+            future.exception()
 
 
 def poll_interval_s(window_seconds: int, env: dict[str, str] | None = None) -> float:
@@ -224,7 +254,8 @@ def load_eligible_roster(
     try:
         rows, complete = cp.query_all(
             "graphs", select=["id", "org_id", "namespace"],
-            filters=[("kind", "eq", "default"), ("status", "eq", "active")],
+            filters=[("kind", "eq", "default"), ("status", "eq", "active"),
+                     ("deleted_at", "is", None)],
             cursor="id")
     except Exception as exc:
         meta["reason"] = "default_graph_read_failed"
@@ -240,6 +271,9 @@ def load_eligible_roster(
         org_id = str(org.get("org_id") or "")
         if not org_id:
             skipped.append({"org_id": "", "reason": "missing_org_id"})
+            continue
+        if org.get("deleted_at") is not None:
+            skipped.append({"org_id": org_id, "reason": "org_deleted"})
             continue
         row = defaults.get(org_id)
         graph_id = str((row or {}).get("id") or "")
@@ -317,15 +351,78 @@ def _list_graph_names_write_free() -> set[str] | None:
                 proj.close()
 
 
+class _TimedGraph:
+    """Forward ro_query with a bounded explicit server query timeout when supported."""
+
+    def __init__(self, inner, timeout_ms: int):
+        self._inner = inner
+        self._timeout_ms = timeout_ms
+        accepts = False
+        try:
+            params = inspect.signature(inner.ro_query).parameters
+            accepts = "timeout" in params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (AttributeError, TypeError, ValueError):
+            accepts = False
+        self._accepts_timeout = accepts
+
+    def ro_query(self, cypher, params=None, timeout=None):
+        chosen = self._timeout_ms if timeout is None else timeout
+        if self._accepts_timeout:
+            return self._inner.ro_query(cypher, params=params, timeout=chosen)
+        return self._inner.ro_query(cypher, params=params)
+
+
+class _TimedObservationProjection:
+    def __init__(self, inner, timeout_ms: int):
+        self._inner = inner
+        self.g = _TimedGraph(inner.g, timeout_ms)
+
+    def close(self):
+        return None
+
+
+def _graph_identity_guard(cp, graph: EligibleGraph) -> Observation | None:
+    """Revalidate active org + active nondeleted default identity immediately
+    before opening a graph. Returns a non-success Observation when the org or
+    graph is soft-deleted/demoted/moved or the control-plane read fails."""
+    try:
+        org_rows = cp.query(
+            "organizations", select=["id", "deleted_at"],
+            filters=[("id", "eq", graph.org_id)])
+    except Exception as exc:  #  - control-plane unavailable
+        return Observation(
+            "unavailable", f"identity_read_{type(exc).__name__}")
+    if not org_rows or org_rows[0].get("deleted_at") is not None:
+        return Observation("unavailable", "org_not_active")
+    try:
+        current, unreadable = _sc._default_graph_row_with_status(cp, graph.org_id)
+    except Exception as exc:  #  - control-plane unavailable
+        return Observation(
+            "unavailable", f"identity_read_{type(exc).__name__}")
+    if unreadable:
+        return Observation("unavailable", "identity_read_failed")
+    if current is None:
+        return Observation("unavailable", "graph_not_active")
+    if current.get("deleted_at") is not None:
+        return Observation("unavailable", "graph_not_active")
+    if (current.get("id") != graph.graph_id
+            or current.get("namespace") != graph.graph_namespace):
+        return Observation("identity_changed", "default_graph_changed")
+    return None
+
+
 def observe_graph_readonly(
     graph: EligibleGraph, now: datetime, cp,
 ) -> Observation:
     """Read-only observation probe: no graph writes, model calls or messages.
 
     Opens the graph only when it is listed (pin-4: a read must never mint a
-    graph), revalidates the default-graph identity, then reads the monthly
-    budget state and spine/claim counts through a write-free projection
-    (``skip_health_check=True, ensure_indexes=False``) and ``ro_query`` only.
+    graph), revalidates active org + active nondeleted default graph identity,
+    then reads the monthly budget state and spine/claim counts through a
+    write-free projection (``skip_health_check=True, ensure_indexes=False``)
+    and ``ro_query`` only. Under the scheduler's finite observation deadline,
+    queries also receive an explicit timeout when the projection supports it.
     Outcome vocabulary is the closed set in ``MEMORY_CONSOLIDATION_OUTCOMES``.
     """
     from .memory_consolidation import (
@@ -340,15 +437,9 @@ def observe_graph_readonly(
     if graph.graph_namespace not in listed:
         return Observation("unavailable", "graph_not_listed")
 
-    try:
-        current, unreadable = _sc._default_graph_row_with_status(cp, graph.org_id)
-    except Exception as exc:  #  - control plane unavailable
-        return Observation("unavailable", f"identity_read_{type(exc).__name__}")
-    if unreadable:
-        return Observation("unavailable", "identity_read_failed")
-    if (current or {}).get("id") != graph.graph_id or (
-            current or {}).get("namespace") != graph.graph_namespace:
-        return Observation("identity_changed", "default_graph_changed")
+    guard = _graph_identity_guard(cp, graph)
+    if guard is not None:
+        return guard
 
     proj = None
     try:
@@ -356,8 +447,13 @@ def observe_graph_readonly(
         # not run schema DDL / health probe, so observation issues no graph
         # writes and cannot materialize a graph.
         proj = _open_write_free_projection(graph.graph_namespace)
-        spend = _read_monthly_spend_usd(proj, now)
-        connectedness = measure_spine_connectedness(_ProjectionShim(proj))
+        read_proj = proj
+        deadline_s = _OBSERVATION_TIMEOUT_CTX.get()
+        if deadline_s is not None and float(deadline_s) > 0:
+            timeout_ms = max(1, min(600_000, int(float(deadline_s) * 1000)))
+            read_proj = _TimedObservationProjection(proj, timeout_ms)
+        spend = _read_monthly_spend_usd(read_proj, now)
+        connectedness = measure_spine_connectedness(_ProjectionShim(read_proj))
     except Exception as exc:  #  - graph unavailable / probe failed
         _logger.warning(
             "memory consolidation observation unavailable for %s/%s: %s",
@@ -376,67 +472,6 @@ def observe_graph_readonly(
     return Observation("completed_observed")
 
 
-def run_worker_applied(
-    graph: EligibleGraph, now: datetime, cp,
-) -> Observation:
-    """Applied mode (explicit opt-in only): run the existing worker read-write."""
-    from . import hosted_api as _hosted
-    from .memory_consolidation import run_consolidation_cycle
-
-    listed = _list_graph_names_write_free()
-    if listed is None:
-        return Observation("unavailable", "graph_probe_failed")
-    if graph.graph_namespace not in listed:
-        return Observation("unavailable", "graph_not_listed")
-    try:
-        current, unreadable = _sc._default_graph_row_with_status(cp, graph.org_id)
-    except Exception as exc:
-        return Observation("unavailable", f"identity_read_{type(exc).__name__}")
-    if unreadable:
-        return Observation("unavailable", "identity_read_failed")
-    if (current or {}).get("id") != graph.graph_id or (
-            current or {}).get("namespace") != graph.graph_namespace:
-        return Observation("identity_changed", "default_graph_changed")
-
-    sdk = None
-    try:
-        # Exact listed namespace (see observe_graph_readonly): never the
-        # default-resolution heuristic that can redirect a legacy team_ default.
-        sdk = _hosted._make_sdk(graph_name=graph.graph_namespace)
-        result = run_consolidation_cycle(sdk, now=now)
-    except Exception as exc:  #  - worker failure is per graph
-        _logger.warning(
-            "memory consolidation worker failed for %s/%s: %s",
-            graph.org_id, graph.graph_id, exc)
-        return Observation("failed", type(exc).__name__)
-    finally:
-        if sdk is not None:
-            with contextlib.suppress(Exception):
-                sdk.close()
-
-    work = worker_work_count(result)
-    applied = work > 0
-    # Failed/refused write attempts are reported separately from successful
-    # writes (including reconciliation["nand_write_failures"]). Any failure
-    # makes the pass outcome "failed" so the graph retries, while applied/work
-    # still preserve any partial success exactly.
-    failures = result.get("proposal_write_failures")
-    if not isinstance(failures, bool) and isinstance(failures, (int, float)) and failures > 0:
-        return Observation(
-            "failed", "proposal_write_failed", applied=applied, work=work)
-    # Scheduling outcome and applied work are SEPARATE: a capped pass with no
-    # actual mutation is outcome="capped", applied=False; a capped pass that
-    # did mutate is outcome="capped", applied=True. duplicates_folded counts as
-    # real work.
-    if result.get("budget_capped"):
-        return Observation("capped", applied=applied, work=work)
-    return Observation(
-        "completed_observed" if applied else "completed_empty",
-        applied=applied,
-        work=work,
-    )
-
-
 LEASE_MAX_RENEWALS = 6
 
 
@@ -446,13 +481,15 @@ def _lease_heartbeat(
     renew_interval_s: float | None = None,
     max_renewals: int = LEASE_MAX_RENEWALS,
 ):
-    """Run a claimed graph's work while renewing its lease every ttl/3.
+    """Run a claimed graph's observation while renewing its lease every ttl/3.
 
     The fence only rejects a REPLACED worker's completion; a pass longer than
-    the TTL must keep its lease live so another worker cannot take over and
-    run the same graph concurrently (in applied mode that would duplicate
-    graph writes and model spend). Renewal is skipped when the caller passes a
+    the TTL must keep its lease live so another worker cannot take over the
+    same graph concurrently. Renewal is skipped when the caller passes a
     deterministic fixed clock (``now`` given) so tests stay deterministic.
+    Production renewal sends NO p_now: SQL samples clock_timestamp() after
+    its row lock, so a delayed heartbeat cannot revive/reacquire an expired
+    claim.
     """
     stop = threading.Event()
     interval = (max(0.01, float(renew_interval_s))
@@ -462,8 +499,8 @@ def _lease_heartbeat(
     def _beat():
         # Bounded renewals (not forever): a hung pass stops extending its lease
         # so takeover/overdue can fire instead of hiding the graph behind a
-        # permanently live lease. One clock domain: p_now is the same Python
-        # wall clock the claim and completion use (never SQL now()).
+        # permanently live lease. Production sends no client clock: the SQL
+        # renewal branch samples clock_timestamp() after its row lock.
         for _ in range(max(0, int(max_renewals))):
             if stop.wait(interval):
                 return
@@ -477,7 +514,6 @@ def _lease_heartbeat(
                     claim_token=claim_token,
                     ttl_seconds=ttl_seconds,
                     window_seconds=window_seconds,
-                    now=_ref_now(None),
                     renew_only=True,
                 )
                 if not renewed.get("claimed"):
@@ -534,6 +570,38 @@ def _rotate_roster(
     return roster
 
 
+def _run_observation_bounded(
+    observer, graph: EligibleGraph, step_now: datetime, cp, timeout_s: float,
+) -> Observation:
+    """Run one observation with a finite deadline in the bounded daemon pool.
+
+    A timeout returns ``unavailable/observation_timeout`` and the late result
+    is IGNORED (its future has no completion side effect), so the sweep moves
+    to the next graph with no late state overwrite and no unbounded threads.
+    """
+    def _call():
+        token = _OBSERVATION_TIMEOUT_CTX.set(timeout_s)
+        try:
+            return observer(graph, step_now, cp)
+        finally:
+            _OBSERVATION_TIMEOUT_CTX.reset(token)
+
+    try:
+        future = _OBSERVATION_POOL.submit(_call)
+    except RuntimeError:
+        return Observation("unavailable", "observation_pool_exhausted")
+    done, _ = concurrent.futures.wait([future], timeout=timeout_s)
+    if not done:
+        future.add_done_callback(_consume_future_exception)
+        return Observation("unavailable", "observation_timeout")
+    try:
+        result = future.result()
+    except Exception as exc:  #  - per-graph guard
+        return Observation("failed", type(exc).__name__)
+    return result if isinstance(result, Observation) else Observation(
+        "failed", "invalid_observation_result")
+
+
 def run_due_sweep(
     *,
     now: datetime | None = None,
@@ -544,10 +612,10 @@ def run_due_sweep(
     claim_ttl_seconds: int = DEFAULT_CLAIM_TTL_SECONDS,
     max_claims: int = MAX_CLAIMS_PER_PASS,
     max_inspections: int | None = None,
+    observation_timeout_s: float | None = None,
     env: dict[str, str] | None = None,
     roster=None,
     observe=None,
-    run_worker=None,
 ) -> dict:
     """One due-state sweep over the eligible roster (startup or periodic).
 
@@ -566,11 +634,17 @@ def run_due_sweep(
     the overdue action before the claim's blocking work/outcome.
 
     Never raises for one graph: a claim/observe/complete failure is recorded
-    as that graph's outcome and the sweep continues to the others. Returns a
-    JSON-friendly summary; in observation mode it performs NO graph writes, NO
-    model calls and sends NO customer messages.
+    as that graph's outcome and the sweep continues to the others. This
+    scheduler is OBSERVATION-ONLY: mode/env/`mode='applied'` cannot activate a
+    writing worker. Returns a JSON-friendly summary and performs NO graph
+    writes, NO model calls and sends NO customer messages.
     """
-    active_mode = mode or consolidation_mode(env)
+    del mode  # observation-only: supplied mode can never activate writes
+    active_mode = OBSERVATION_MODE
+    deterministic = now is not None
+    obs_timeout = (OBSERVATION_TIMEOUT_S if observation_timeout_s is None
+                   else float(observation_timeout_s))
+    obs_timeout = max(0.01, min(3600.0, obs_timeout))
     window = int(window_seconds if window_seconds is not None
                  else _sweep_window_s(env))
     window = max(60, min(2678400, window))
@@ -596,8 +670,10 @@ def run_due_sweep(
     # later success overwrite the missed-window evidence.
     pre_now = _ref_now(now)
     pre_coverage = observation_window_report(
-        cp, now=pre_now, window_seconds=window, owner=owner_name)
-    pre_action = run_overdue_action(pre_coverage, cp=cp, now=pre_now)
+        cp, now=(pre_now if deterministic else None),
+        window_seconds=window, owner=owner_name)
+    pre_action = run_overdue_action(
+        pre_coverage, cp=cp, now=(pre_now if deterministic else None))
     ref_now = pre_now
 
     if roster is None:
@@ -619,7 +695,6 @@ def run_due_sweep(
         inspection_budget = 0
 
     observer = observe or observe_graph_readonly
-    worker_runner = run_worker or run_worker_applied
     summary: dict[str, object] = {
         "scheduler": "ran",
         "mode": active_mode,
@@ -676,7 +751,7 @@ def run_due_sweep(
                 after_graph_id=graph.graph_id,
                 expected_org_id=cursor_expected_org,
                 expected_graph_id=cursor_expected_graph,
-                now=step_now,
+                now=(step_now if deterministic else None),
             )
         except Exception as exc:  # progress still bounded; recorded visibly
             receipt = {"advanced": False,
@@ -735,11 +810,21 @@ def run_due_sweep(
             return
         if entry.get("bucket") not in ("unknown", "failed"):
             return
-        if entry.get("lease_live"):
-            return
-        overdue_after = _parse_iso_dt(entry.get("overdue_after"))
-        if overdue_after is None or at_now < overdue_after:
-            return
+        # The pre-sweep snapshot's lease_live and local overdue_after are NOT
+        # authoritative at claim time. Compare raw lease expiry against the
+        # fresh clock for non-scheduled rows, and for a scheduled row let the
+        # durable flag RPC revalidate lease expiry + due+window AFTER locking
+        # the schedule row (its production clock is sampled post-lock), even
+        # when the local clock is still before the threshold: if the RPC waits
+        # on a row lock through the threshold it still preserves the missed
+        # window before the claim/observation can overwrite it.
+        lease_expires = _parse_iso_dt(entry.get("lease_expires_at"))
+        if not entry.get("scheduled"):
+            if lease_expires is not None and lease_expires > at_now:
+                return
+            overdue_after = _parse_iso_dt(entry.get("overdue_after"))
+            if overdue_after is None or at_now < overdue_after:
+                return
         updated = dict(entry)
         updated.update({
             "overdue": True,
@@ -756,7 +841,8 @@ def run_due_sweep(
             "overdue": [updated],
             "entries": [updated],
         }
-        act = run_overdue_action(report, cp=cp, now=at_now)
+        act = run_overdue_action(
+            report, cp=cp, now=(at_now if deterministic else None))
         if act.get("actioned"):
             mid_actions.append(act)
             summary["overdue_action_mid"] = act
@@ -839,7 +925,7 @@ def run_due_sweep(
                 claim_token=claim_token,
                 ttl_seconds=claim_ttl_seconds,
                 window_seconds=window,
-                now=step_now,
+                now=(step_now if deterministic else None),
             )
         except Exception as exc:
             summary["errors"] = int(summary["errors"]) + 1
@@ -878,13 +964,8 @@ def run_due_sweep(
                 target=beat_fn, name="consolidation-lease-heartbeat", daemon=True)
             beat_thread.start()
         try:
-            obs = (
-                worker_runner(graph, step_now, cp)
-                if active_mode == APPLIED_MODE
-                else observer(graph, step_now, cp)
-            )
-        except Exception as exc:  #  - per-graph guard
-            obs = Observation("failed", type(exc).__name__)
+            obs = _run_observation_bounded(
+                observer, graph, step_now, cp, obs_timeout)
         finally:
             if stop_beat is not None:
                 stop_beat.set()
@@ -896,13 +977,12 @@ def run_due_sweep(
             retry_seconds = retry_delay_s(attempt, window)
         elif outcome in ("identity_changed", "skipped"):
             retry_seconds = window
-        applied = bool(active_mode == APPLIED_MODE and obs.applied)
+        # Observation-only: applied changes are ALWAYS false. The DB scheduling
+        # outcome still records last_applied=false separately from the outcome.
         completion: dict = {}
-        # Completion is stamped at completion time (fresh wall clock unless a
-        # fixed test clock was supplied), so next_due/retry is computed from
-        # the end of the pass — a long pass must not hand back an already-due
-        # or already-expired retry.
-        complete_now = _ref_now(now)
+        # Deterministic tests may supply a fixed clock; production sends NO
+        # p_now so SQL samples clock_timestamp() after its row lock.
+        complete_now = _ref_now(now) if deterministic else None
         try:
             completion = _sc.memory_consolidation_window_complete(
                 cp,
@@ -914,7 +994,7 @@ def run_due_sweep(
                 error_class=obs.error_class,
                 window_seconds=window,
                 retry_seconds=retry_seconds,
-                applied=applied,
+                applied=False,
                 now=complete_now,
             )
         except Exception as exc:
@@ -924,8 +1004,6 @@ def run_due_sweep(
         if not completion.get("completed"):
             outcomes["completion_refused"] = outcomes.get("completion_refused", 0) + 1
         outcomes[outcome] = outcomes.get(outcome, 0) + 1
-        if applied:
-            summary["applied"] = True
         entries.append({
             "org_id": graph.org_id,
             "graph_id": graph.graph_id,
@@ -939,8 +1017,7 @@ def run_due_sweep(
             "completion_reason": completion.get("reason"),
             "next_due_at": completion.get("next_due_at"),
             "retry_seconds": retry_seconds,
-            "applied": applied,
-            "work": int(getattr(obs, "work", 0) or 0),
+            "applied": False,
         })
 
     if entries or summary["errors"]:
@@ -953,7 +1030,7 @@ def run_due_sweep(
     summary["claimed_count"] = claimed_count
     summary["deferred"] = max(0, len(eligible) - inspected)
 
-    end_now = _ref_now(now)
+    end_now = _ref_now(now) if deterministic else None
 
     # Post-sweep coverage is maintained for the summary; the overdue action is
     # evaluated pre-sweep (evidence-preserving), at claim time when the
@@ -962,7 +1039,8 @@ def run_due_sweep(
     # throttling (durable flag RPC + operator dedupe).
     coverage = observation_window_report(
         cp, now=end_now, window_seconds=window, owner=owner_name)
-    post_action = run_overdue_action(coverage, cp=cp, now=end_now)
+    post_action = run_overdue_action(
+        coverage, cp=cp, now=end_now)
     mid_action = mid_actions[-1] if mid_actions else None
     summary["coverage"] = coverage
     summary["overdue_action_pre"] = pre_action
@@ -1059,7 +1137,8 @@ def load_independent_roster(
             cursor="id")
         graphs, graphs_complete = cp.query_all(
             "graphs", select=["id", "org_id", "namespace"],
-            filters=[("kind", "eq", "default"), ("status", "eq", "active")],
+            filters=[("kind", "eq", "default"), ("status", "eq", "active"),
+                     ("deleted_at", "is", None)],
             cursor="id")
     except Exception as exc:  #  - unknown coverage, never green
         return [], False, f"roster_unavailable:{type(exc).__name__}"
@@ -1111,6 +1190,8 @@ def _load_or_anchor_eligibility(
     cp,
     roster_entries: list[EligibleGraph],
     ref_now: datetime,
+    *,
+    explicit_now: bool = False,
 ) -> tuple[dict[tuple[str, str], dict], bool, str | None]:
     """Durable eligibility anchors for every roster graph (#17644/#17645).
 
@@ -1151,7 +1232,8 @@ def _load_or_anchor_eligibility(
         try:
             receipt = _sc.memory_consolidation_eligibility_anchor(
                 cp, org_id=graph.org_id, graph_id=graph.graph_id,
-                graph_namespace=graph.graph_namespace, now=ref_now)
+                graph_namespace=graph.graph_namespace,
+                now=(ref_now if explicit_now else None))
         except Exception as exc:  #  - unknown clock, no false alert
             anchors_complete = False
             reason = f"eligibility_anchor_error:{type(exc).__name__}"
@@ -1200,6 +1282,7 @@ def observation_window_report(
     separately). ``reconciled`` is True only when the roster and schedule walks
     are complete and every roster graph is classified.
     """
+    explicit_now = now is not None
     ref_now = _ref_now(now)
     window = int(window_seconds)
     owner_name = owner or accountable_owner()
@@ -1241,7 +1324,7 @@ def observation_window_report(
         return base
 
     anchors, anchors_complete, anchor_reason = _load_or_anchor_eligibility(
-        cp, roster_entries, ref_now)
+        cp, roster_entries, ref_now, explicit_now=explicit_now)
     base["eligibility_complete"] = bool(anchors_complete)
     base["eligibility_reason"] = anchor_reason
 
@@ -1372,6 +1455,7 @@ def run_overdue_action(
     """
     overdue = list(report.get("overdue") or [])
     owner = report.get("owner") or DEFAULT_OWNER
+    explicit_now = now is not None
     ref_now = _ref_now(now)
     window = max(60, min(2678400, int(report.get("window_seconds") or 86400)))
     window_index = int(ref_now.timestamp() // window)
@@ -1404,7 +1488,8 @@ def run_overdue_action(
                 receipt.update(_sc.memory_consolidation_overdue_flag(
                     cp, org_id=org_id, graph_id=graph_id,
                     graph_namespace=namespace, owner=owner,
-                    window_seconds=window, now=ref_now))
+                    window_seconds=window,
+                    now=(ref_now if explicit_now else None)))
             except Exception as exc:  # operator alert still reports on failure
                 receipt.update({"flagged": False,
                                 "reason": f"flag_error:{type(exc).__name__}"})

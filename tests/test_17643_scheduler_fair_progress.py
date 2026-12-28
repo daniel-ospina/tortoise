@@ -65,7 +65,6 @@ def test_starvation_repro_later_graph_scheduled_within_bounded_polls():
     summaries = [
         cs.run_due_sweep(
             cp=cp, roster=[a, b, c], observe=_observed,
-            run_worker=lambda *a, **k: (_ for _ in ()).throw(AssertionError("no worker")),
             now=T0 + timedelta(minutes=5 * i), window_seconds=WINDOW,
             worker_id=f"poll-{i}", mode=cs.OBSERVATION_MODE, max_claims=2, env={})
         for i in range(6)

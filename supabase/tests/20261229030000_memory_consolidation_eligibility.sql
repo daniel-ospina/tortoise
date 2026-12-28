@@ -269,6 +269,112 @@ BEGIN
         RAISE EXCEPTION '#17645: fresh period completion must succeed: %', r;
     END IF;
 
+    -- ── 4b. Namespace change ALONE ends the eligibility period ──────────
+    UPDATE public.graphs SET namespace = 'org_elig-17644_ga2'
+     WHERE id = 'g_elig_old';
+    SELECT count(*) INTO n FROM public.memory_consolidation_eligibility
+     WHERE org_id = 'elig-17644' AND graph_id = 'g_elig_old';
+    IF n <> 0 THEN
+        RAISE EXCEPTION '#17645: eligibility anchor survived namespace-only change (found %)', n;
+    END IF;
+    SELECT count(*) INTO n FROM public.memory_consolidation_schedule
+     WHERE org_id = 'elig-17644' AND graph_id = 'g_elig_old';
+    IF n <> 0 THEN
+        RAISE EXCEPTION '#17645: schedule row survived namespace-only change (found %)', n;
+    END IF;
+    UPDATE public.graphs SET namespace = 'org_elig-17644_ga'
+     WHERE id = 'g_elig_old';
+
+    -- ── 4c. graph.deleted_at alone is ineligible and trigger-resets ─────
+    UPDATE public.graphs SET deleted_at = t_fresh + interval '2 days'
+     WHERE id = 'g_elig_old';
+    SELECT count(*) INTO n FROM public.memory_consolidation_eligibility
+     WHERE org_id = 'elig-17644' AND graph_id = 'g_elig_old';
+    IF n <> 0 THEN
+        RAISE EXCEPTION '#17645: eligibility anchor survived deleted_at-only change (found %)', n;
+    END IF;
+    SELECT count(*) INTO n FROM public.memory_consolidation_schedule
+     WHERE org_id = 'elig-17644' AND graph_id = 'g_elig_old';
+    IF n <> 0 THEN
+        RAISE EXCEPTION '#17645: schedule row survived deleted_at-only change (found %)', n;
+    END IF;
+    -- Status is still active, so only a deleted_at IS NULL check refuses these.
+    r := public.anchor_memory_consolidation_eligibility(
+        'elig-17644', 'g_elig_old', 'org_elig-17644_ga',
+        t_fresh + interval '2 days');
+    IF (r -> 'anchored') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'not_eligible' THEN
+        RAISE EXCEPTION '#17645: graph.deleted_at alone anchor must be not_eligible: %', r;
+    END IF;
+    r := public.claim_memory_consolidation_window(
+        'elig-17644', 'g_elig_old', 'org_elig-17644_ga', 'w-del', 'tok-del',
+        300, 86400, t_fresh + interval '2 days', false);
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'graph_unlisted' THEN
+        RAISE EXCEPTION '#17645: graph.deleted_at alone claim must be graph_unlisted: %', r;
+    END IF;
+    -- Restoring deleted_at makes it eligible again with a fresh period.
+    UPDATE public.graphs SET deleted_at = NULL WHERE id = 'g_elig_old';
+    r := public.anchor_memory_consolidation_eligibility(
+        'elig-17644', 'g_elig_old', 'org_elig-17644_ga',
+        t_fresh + interval '3 days');
+    IF (r -> 'anchored') IS DISTINCT FROM 'true'::jsonb
+       OR (r -> 'created') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'first_seen_at')::timestamptz IS DISTINCT FROM t_fresh + interval '3 days' THEN
+        RAISE EXCEPTION '#17645: restored graph must anchor fresh: %', r;
+    END IF;
+    r := public.claim_memory_consolidation_window(
+        'elig-17644', 'g_elig_old', 'org_elig-17644_ga', 'w-rest', 'tok-rest',
+        300, 86400, t_fresh + interval '3 days', false);
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'attempt')::int IS DISTINCT FROM 1 THEN
+        RAISE EXCEPTION '#17645: restored graph fresh claim wrong: %', r;
+    END IF;
+
+    -- ── 4d. Org soft-delete ends periods, refuses, then restore is fresh ─
+    UPDATE public.organizations SET deleted_at = t_fresh + interval '4 days'
+     WHERE id = 'elig-17644';
+    SELECT count(*) INTO n FROM public.memory_consolidation_eligibility
+     WHERE org_id = 'elig-17644';
+    IF n <> 0 THEN
+        RAISE EXCEPTION '#17645: eligibility rows survived org soft-delete (found %)', n;
+    END IF;
+    SELECT count(*) INTO n FROM public.memory_consolidation_schedule
+     WHERE org_id = 'elig-17644';
+    IF n <> 0 THEN
+        RAISE EXCEPTION '#17645: schedule rows survived org soft-delete (found %)', n;
+    END IF;
+    r := public.anchor_memory_consolidation_eligibility(
+        'elig-17644', 'g_elig_old', 'org_elig-17644_ga',
+        t_fresh + interval '4 days');
+    IF (r -> 'anchored') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'not_eligible' THEN
+        RAISE EXCEPTION '#17645: deleted org anchor must be not_eligible: %', r;
+    END IF;
+    r := public.claim_memory_consolidation_window(
+        'elig-17644', 'g_elig_old', 'org_elig-17644_ga', 'w-org', 'tok-org',
+        300, 86400, t_fresh + interval '4 days', false);
+    IF (r -> 'claimed') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'graph_unlisted' THEN
+        RAISE EXCEPTION '#17645: deleted org claim must be graph_unlisted: %', r;
+    END IF;
+    UPDATE public.organizations SET deleted_at = NULL WHERE id = 'elig-17644';
+    r := public.anchor_memory_consolidation_eligibility(
+        'elig-17644', 'g_elig_old', 'org_elig-17644_ga',
+        t_fresh + interval '5 days');
+    IF (r -> 'anchored') IS DISTINCT FROM 'true'::jsonb
+       OR (r -> 'created') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'first_seen_at')::timestamptz IS DISTINCT FROM t_fresh + interval '5 days' THEN
+        RAISE EXCEPTION '#17645: restored org must anchor fresh: %', r;
+    END IF;
+    r := public.claim_memory_consolidation_window(
+        'elig-17644', 'g_elig_old', 'org_elig-17644_ga', 'w-org2', 'tok-org2',
+        300, 86400, t_fresh + interval '5 days', false);
+    IF (r -> 'claimed') IS DISTINCT FROM 'true'::jsonb
+       OR (r ->> 'attempt')::int IS DISTINCT FROM 1 THEN
+        RAISE EXCEPTION '#17645: restored org fresh claim wrong: %', r;
+    END IF;
+
     -- ── 5. Grants / RLS / trigger installed ────────────────────────────
     IF NOT (SELECT relrowsecurity FROM pg_class
              WHERE oid = 'public.memory_consolidation_eligibility'::regclass) THEN
@@ -296,14 +402,22 @@ BEGIN
     ) THEN
         RAISE EXCEPTION '#17645: eligibility transition trigger missing';
     END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_trigger t
+         WHERE t.tgname = 'trg_memory_consolidation_org_eligibility_transition'
+           AND t.tgrelid = 'public.organizations'::regclass
+    ) THEN
+        RAISE EXCEPTION '#17645: organization eligibility transition trigger missing';
+    END IF;
     IF EXISTS (
         SELECT 1 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
          WHERE ns.nspname = 'public'
-           AND p.proname = 'memory_consolidation_graph_eligibility_transition'
+           AND p.proname IN ('memory_consolidation_graph_eligibility_transition',
+                             'memory_consolidation_org_eligibility_transition')
            AND (has_function_privilege('anon', p.oid, 'EXECUTE')
                 OR has_function_privilege('authenticated', p.oid, 'EXECUTE'))
     ) THEN
-        RAISE EXCEPTION '#17645: trigger function must not be public executable';
+        RAISE EXCEPTION '#17645: trigger functions must not be public executable';
     END IF;
 END $$;
 

@@ -18,7 +18,8 @@
 --   failure state.
 --
 -- `advance_memory_consolidation_sweep_cursor` is a compare-and-set on the
--- cursor read at pass start: a slower concurrent worker cannot roll the
+-- cursor read at pass start (p_now DEFAULT NULL samples clock_timestamp()
+-- after its row lock/insert wait; non-NULL p_now is test-only): a slower concurrent worker cannot roll the
 -- cursor backwards (it gets `cursor_moved` with the current value, and its
 -- already-claimed work is still valid because claims are fenced on the
 -- schedule row). The cursor is advisory ordering state only — it never gates
@@ -53,7 +54,7 @@ CREATE OR REPLACE FUNCTION public.advance_memory_consolidation_sweep_cursor(
     p_after_graph_id TEXT,
     p_expected_org_id TEXT DEFAULT NULL,
     p_expected_graph_id TEXT DEFAULT NULL,
-    p_now timestamptz DEFAULT now()
+    p_now timestamptz DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -62,7 +63,7 @@ SET search_path = public, pg_catalog
 AS $$
 DECLARE
     v_row public.memory_consolidation_sweep_cursor%ROWTYPE;
-    v_now timestamptz := COALESCE(p_now, now());
+    v_now timestamptz;
     v_inserted INTEGER := 0;
 BEGIN
     IF p_after_org_id IS NULL OR btrim(p_after_org_id) = ''
@@ -79,6 +80,7 @@ BEGIN
        FOR UPDATE;
 
     IF FOUND THEN
+        v_now := COALESCE(p_now, clock_timestamp());
         IF v_row.after_org_id IS DISTINCT FROM p_expected_org_id
            OR v_row.after_graph_id IS DISTINCT FROM p_expected_graph_id THEN
             RETURN jsonb_build_object(
@@ -125,11 +127,16 @@ BEGIN
     -- under lock (no 23505 unique_violation escapes to the caller).
     INSERT INTO public.memory_consolidation_sweep_cursor
         (id, after_org_id, after_graph_id, updated_at)
-    VALUES ('global', p_after_org_id, p_after_graph_id, v_now)
+    VALUES ('global', p_after_org_id, p_after_graph_id,
+            COALESCE(p_now, clock_timestamp()))
     ON CONFLICT (id) DO NOTHING;
     GET DIAGNOSTICS v_inserted = ROW_COUNT;
 
     IF v_inserted = 1 THEN
+        v_now := COALESCE(p_now, clock_timestamp());
+        UPDATE public.memory_consolidation_sweep_cursor
+           SET updated_at = v_now
+         WHERE id = 'global';
         RETURN jsonb_build_object(
             'advanced', true,
             'after_org_id', p_after_org_id,

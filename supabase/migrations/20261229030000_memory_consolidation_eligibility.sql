@@ -16,24 +16,28 @@
 -- 1. public.memory_consolidation_eligibility (org_id, graph_id) ->
 --    first_seen_at: the instant the independent roster first observed this
 --    eligibility period. anchor_memory_consolidation_eligibility validates
---    that (org, graph, namespace) is an ACTUAL active nondeleted DEFAULT graph
---    before inserting (FOR SHARE, serialized against promotion), refuses
---    wrong org / wrong namespace / deleted / demoted graphs WITHOUT creating
---    or overwriting a row, and is idempotent on repeats (preserves first
---    seen).
+--    that the organization is active and nondeleted and (org, graph,
+--    namespace) is an ACTUAL active nondeleted DEFAULT graph before inserting.
+--    It locks in the SAME order as promote_default_graph: nondeleted
+--    organization FOR SHARE -> active DEFAULT graph FOR SHARE -> insert (no
+--    graph->organization FK deadlock). It refuses wrong org / deleted org /
+--    wrong namespace / deleted / demoted graphs WITHOUT creating or
+--    overwriting a row, and is idempotent on repeats (preserves first seen).
+--    p_now DEFAULT NULL: production samples clock_timestamp() AFTER all locks
+--    and the first-insert wait; non-NULL p_now is a deterministic test-only
+--    override.
 --
--- 2. Trigger on public.graphs: any transition of the active-default
---    eligibility predicate (kind='default' AND status='active' AND
---    deleted_at IS NULL) — or a namespace change while active-default —
---    ENDS the old eligibility period and DISCARDS its durable state
---    (schedule row: lease, completion status, due_at, attempts, overdue
---    flags; eligibility anchor). The trigger fires inside
---    promote_default_graph's transaction on every transition, so an
---    A -> B -> A promotion that happens entirely between two sweep polls
---    still starts a brand-new eligibility period for A: first sight after
---    the transition anchors fresh and the first claim inserts a fresh
---    schedule row due immediately, with no old lease and no old completed
---    status. Historical migrations are untouched.
+-- 2. Triggers on public.graphs and public.organizations: any transition of
+--    the active-default graph predicate (kind='default' AND status='active'
+--    AND deleted_at IS NULL) — or a namespace change while active-default —
+--    or an organization's deleted_at active-state transition ENDS the old
+--    eligibility period and DISCARDS its durable state (schedule row: lease,
+--    completion status, due_at, attempts, overdue flags; eligibility anchor).
+--    The triggers fire inside the promotion / soft-delete / restore
+--    transaction on every transition, so an A -> B -> A promotion or a
+--    delete -> restore entirely between two sweep polls still starts a brand
+--    new eligibility period with a fresh anchor and a fresh due deadline.
+--    Historical migrations are untouched.
 --
 -- 3. Treatment of transient control-plane failures stays in the Python
 --    report/sweep: an unreadable eligibility/roster/schedule walk is reported
@@ -68,7 +72,7 @@ CREATE OR REPLACE FUNCTION public.anchor_memory_consolidation_eligibility(
     p_org_id TEXT,
     p_graph_id TEXT,
     p_graph_namespace TEXT,
-    p_now timestamptz DEFAULT now()
+    p_now timestamptz DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -77,7 +81,7 @@ SET search_path = public, pg_catalog
 AS $$
 DECLARE
     v_row public.memory_consolidation_eligibility%ROWTYPE;
-    v_now timestamptz := COALESCE(p_now, now());
+    v_now timestamptz;
     v_inserted INTEGER := 0;
     v_listed_namespace TEXT;
 BEGIN
@@ -91,10 +95,22 @@ BEGIN
         RETURN jsonb_build_object('anchored', false, 'reason', 'missing_graph_namespace');
     END IF;
 
+    -- Lock order: nondeleted organization FOR SHARE -> active DEFAULT graph
+    -- FOR SHARE -> eligibility row / insert. Matches promote_default_graph
+    -- and prevents the graph->organization FK-key-share deadlock (40P01).
+    PERFORM 1
+       FROM public.organizations o
+      WHERE o.id = p_org_id
+        AND o.deleted_at IS NULL
+        FOR SHARE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('anchored', false, 'reason', 'not_eligible');
+    END IF;
+
     -- Validate the ACTUAL active nondeleted default (org, graph, namespace)
     -- before inserting anything. FOR SHARE serializes against promotion /
-    -- status updates, which take the graph row FOR UPDATE and whose trigger
-    -- deletes eligibility state on transitions.
+    -- status / deleted_at updates, whose triggers delete eligibility state on
+    -- transitions.
     SELECT g.namespace
       INTO v_listed_namespace
       FROM public.graphs g
@@ -120,15 +136,29 @@ BEGIN
         );
     END IF;
 
+    -- First insert may WAIT on a concurrent first-insert transaction. Placeholder
+    -- first_seen_at is replaced by the fresh post-insert clock below when THIS
+    -- insert created the row; a loser returns the winner's stored anchor.
     INSERT INTO public.memory_consolidation_eligibility
         (org_id, graph_id, graph_namespace, first_seen_at, updated_at)
-    VALUES (p_org_id, p_graph_id, p_graph_namespace, v_now, v_now)
+    VALUES (p_org_id, p_graph_id, p_graph_namespace,
+            COALESCE(p_now, clock_timestamp()),
+            COALESCE(p_now, clock_timestamp()))
     ON CONFLICT (org_id, graph_id) DO NOTHING;
     GET DIAGNOSTICS v_inserted = ROW_COUNT;
 
-    SELECT * INTO v_row
-      FROM public.memory_consolidation_eligibility
-     WHERE org_id = p_org_id AND graph_id = p_graph_id;
+    IF v_inserted = 1 THEN
+        v_now := COALESCE(p_now, clock_timestamp());
+        UPDATE public.memory_consolidation_eligibility
+           SET first_seen_at = v_now,
+               updated_at = v_now
+         WHERE org_id = p_org_id AND graph_id = p_graph_id
+         RETURNING * INTO v_row;
+    ELSE
+        SELECT * INTO v_row
+          FROM public.memory_consolidation_eligibility
+         WHERE org_id = p_org_id AND graph_id = p_graph_id;
+    END IF;
     IF NOT FOUND THEN
         RETURN jsonb_build_object('anchored', false, 'reason', 'unsupported');
     END IF;
@@ -191,6 +221,32 @@ CREATE TRIGGER trg_memory_consolidation_graph_eligibility_transition
     FOR EACH ROW
     EXECUTE FUNCTION public.memory_consolidation_graph_eligibility_transition();
 
+-- Organization soft-delete/restore also ends/re-starts eligibility state for
+-- that org's graphs, so a later restore cannot inherit an old lease/deadline.
+CREATE OR REPLACE FUNCTION public.memory_consolidation_org_eligibility_transition()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+BEGIN
+    IF (OLD.deleted_at IS NULL) IS DISTINCT FROM (NEW.deleted_at IS NULL) THEN
+        DELETE FROM public.memory_consolidation_schedule
+         WHERE org_id = NEW.id;
+        DELETE FROM public.memory_consolidation_eligibility
+         WHERE org_id = NEW.id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_memory_consolidation_org_eligibility_transition
+    ON public.organizations;
+CREATE TRIGGER trg_memory_consolidation_org_eligibility_transition
+    AFTER UPDATE OF deleted_at ON public.organizations
+    FOR EACH ROW
+    EXECUTE FUNCTION public.memory_consolidation_org_eligibility_transition();
+
 REVOKE ALL ON FUNCTION public.anchor_memory_consolidation_eligibility(
     TEXT, TEXT, TEXT, timestamptz
 ) FROM public, anon, authenticated;
@@ -199,4 +255,7 @@ GRANT EXECUTE ON FUNCTION public.anchor_memory_consolidation_eligibility(
 ) TO service_role;
 
 REVOKE ALL ON FUNCTION public.memory_consolidation_graph_eligibility_transition()
+    FROM public, anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.memory_consolidation_org_eligibility_transition()
     FROM public, anon, authenticated;

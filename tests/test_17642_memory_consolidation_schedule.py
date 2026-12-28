@@ -21,6 +21,9 @@ T0 = datetime(2026, 12, 29, tzinfo=UTC)
 
 def _cp() -> FakeControlPlane:
     cp = FakeControlPlane()
+    cp.seed("organizations", [
+        {"id": ORG, "name": ORG, "graph_name": "org_17642_a", "deleted_at": None},
+    ])
     cp.seed("graphs", [
         {"id": "g_17642_a", "org_id": ORG, "name": "default", "kind": "default",
          "namespace": "org_17642_a", "status": "active", "deleted_at": None},

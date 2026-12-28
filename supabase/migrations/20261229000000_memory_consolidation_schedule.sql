@@ -25,21 +25,33 @@
 --     last_applied record the scheduling outcome separately from graph state.
 --
 -- Coherent claim lifecycle (#17645 review):
---   * CLAIM (p_renew_only=false) is acquisition only: it requires the graph
---     to be an actual active nondeleted DEFAULT graph for this org with the
---     stated namespace (row locked FOR SHARE, serialized against promotion),
---     creates the row on first sight (INSERT ON CONFLICT DO NOTHING, due
---     immediately), refuses a live lease (`lease_held`, even for the same
---     token), coalesces windows and starts a new attempt.
+--   * Every RPC locks in the SAME order as promote_default_graph:
+--     nondeleted organization FOR SHARE -> active nondeleted DEFAULT graph
+--     FOR SHARE -> schedule row FOR UPDATE. Locking the organization first
+--     serializes against promotion (which takes organizations FOR UPDATE then
+--     graphs FOR UPDATE) and prevents the FK-key-share deadlock (40P01) that
+--     graph-first locking produced on first insert.
+--   * Production calls pass no clock: p_now is NULL and each RPC samples
+--     clock_timestamp() AFTER all potentially blocking locks (including the
+--     schedule row FOR UPDATE and a first-insert ON CONFLICT wait), so a
+--     lease acquired/renewed/completed after a lock wait is judged against
+--     the post-wait instant rather than transaction start (now()). A non-NULL
+--     p_now is an explicit deterministic test-only override.
+--   * CLAIM (p_renew_only=false) is acquisition only: it requires the
+--     organization and graph to be active and nondeleted and the graph to be
+--     the org's DEFAULT with the stated namespace, creates the row on first
+--     sight (INSERT ON CONFLICT DO NOTHING, due immediately at the fresh
+--     post-lock instant), refuses a live lease (`lease_held`, even for the
+--     same token), coalesces windows and starts a new attempt.
 --   * RENEWAL (p_renew_only=true) extends ONLY an existing, live claim held
 --     by the SAME token AND owner for the SAME identity/eligibility and an
---     UNEXPIRED lease. It never creates a row and never acquires work: a
---     completed, superseded, expired or demoted worker cannot reacquire or
---     extend its old claim (a delayed heartbeat after expiry returns
---     lease_expired/stale_claim/not_claimed instead of resurrecting the token).
+--     UNEXPIRED lease judged after the row lock. It never creates a row and
+--     never acquires work: a completed, superseded, expired or demoted worker
+--     cannot reacquire or extend its old claim.
 --   * COMPLETION is fenced on the current claim token AND an unexpired lease
---     AND current eligibility, so an expired/completed/superseded/replaced
---     worker can never record an outcome.
+--     (judged after all locks) AND current organization/graph eligibility, so
+--     an expired/completed/superseded/replaced worker can never record an
+--     outcome.
 --
 -- Grants: service_role only. No anon/authenticated read or write; the schedule
 -- is not a customer-facing surface.
@@ -120,7 +132,7 @@ CREATE OR REPLACE FUNCTION public.claim_memory_consolidation_window(
     p_claim_token TEXT,
     p_ttl_seconds INTEGER DEFAULT 300,
     p_window_seconds INTEGER DEFAULT 86400,
-    p_now timestamptz DEFAULT now(),
+    p_now timestamptz DEFAULT NULL,
     p_renew_only BOOLEAN DEFAULT false
 )
 RETURNS JSONB
@@ -130,10 +142,11 @@ SET search_path = public, pg_catalog
 AS $$
 DECLARE
     v_row public.memory_consolidation_schedule%ROWTYPE;
-    v_now timestamptz := COALESCE(p_now, now());
+    v_now timestamptz;
     v_coalesced INTEGER := 0;
     v_lease_expires timestamptz;
     v_listed_namespace TEXT;
+    v_inserted INTEGER := 0;
     v_renew_only BOOLEAN := COALESCE(p_renew_only, false);
 BEGIN
     IF p_org_id IS NULL OR btrim(p_org_id) = '' THEN
@@ -158,10 +171,22 @@ BEGIN
         RETURN jsonb_build_object('claimed', false, 'reason', 'invalid_window_seconds');
     END IF;
 
+    -- Lock order: organizations -> graphs -> schedule row (same as
+    -- promote_default_graph). A soft-deleted organization is not eligible;
+    -- FOR SHARE on the nondeleted organization blocks a concurrent promotion
+    -- before any graph/row lock is taken (no graph->org deadlock on FK insert).
+    PERFORM 1
+       FROM public.organizations o
+      WHERE o.id = p_org_id
+        AND o.deleted_at IS NULL
+        FOR SHARE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('claimed', false, 'reason', 'graph_unlisted');
+    END IF;
+
     -- Current eligibility + identity, locked FOR SHARE to serialize with a
-    -- concurrent promotion (which locks the graph row and resets eligibility
-    -- state through its trigger). A deleted/demoted/custom graph is NOT
-    -- eligible; a namespace mismatch is an identity refusal.
+    -- concurrent promotion (which locks the organization FOR UPDATE then the
+    -- graph row, and whose trigger resets eligibility state on transitions).
     SELECT g.namespace
       INTO v_listed_namespace
       FROM public.graphs g
@@ -193,6 +218,9 @@ BEGIN
             RETURN jsonb_build_object(
                 'claimed', false, 'renewed', false, 'reason', 'not_claimed');
         END IF;
+        -- Sample AFTER the row lock: a renewal that waited past the lease
+        -- expiry must be judged at the post-wait instant and refused.
+        v_now := COALESCE(p_now, clock_timestamp());
         IF v_row.graph_namespace IS DISTINCT FROM p_graph_namespace THEN
             RETURN jsonb_build_object(
                 'claimed', false, 'renewed', false,
@@ -234,18 +262,28 @@ BEGIN
     END IF;
 
     -- Acquisition path. Create the row on first sight (concurrent first
-    -- claims coalesce via ON CONFLICT DO NOTHING — no 23505), then serialize
-    -- every claim/completion on the row (FOR UPDATE).
+    -- claims coalesce via ON CONFLICT DO NOTHING — no 23505; this INSERT may
+    -- WAIT on a competing uncommitted first insert), then serialize every
+    -- claim/completion on the row (FOR UPDATE). due_at placeholder is replaced
+    -- with the fresh post-lock clock for a newly inserted row below.
     INSERT INTO public.memory_consolidation_schedule
         (org_id, graph_id, graph_namespace, due_at, window_seconds, updated_at)
     VALUES
-        (p_org_id, p_graph_id, p_graph_namespace, v_now, p_window_seconds, v_now)
+        (p_org_id, p_graph_id, p_graph_namespace,
+         COALESCE(p_now, clock_timestamp()), p_window_seconds,
+         COALESCE(p_now, clock_timestamp()))
     ON CONFLICT (org_id, graph_id) DO NOTHING;
+    GET DIAGNOSTICS v_inserted = ROW_COUNT;
 
     SELECT * INTO v_row
       FROM public.memory_consolidation_schedule
      WHERE org_id = p_org_id AND graph_id = p_graph_id
        FOR UPDATE;
+
+    -- Sample ONLY after the insert wait + row lock: a lease whose clock was
+    -- sampled before a wait could already be expired at return, and a fresh
+    -- first lease must start from the post-lock instant.
+    v_now := COALESCE(p_now, clock_timestamp());
 
     IF v_row.graph_namespace IS DISTINCT FROM p_graph_namespace THEN
         RETURN jsonb_build_object(
@@ -266,6 +304,10 @@ BEGIN
         );
     END IF;
 
+    IF v_inserted = 1 THEN
+        -- First sight: due immediately at the fresh post-lock instant.
+        v_row.due_at := v_now;
+    END IF;
     IF v_row.due_at > v_now THEN
         RETURN jsonb_build_object(
             'claimed', false,
@@ -284,7 +326,8 @@ BEGIN
     v_lease_expires := v_now + make_interval(secs => p_ttl_seconds);
 
     UPDATE public.memory_consolidation_schedule
-       SET claim_token = p_claim_token,
+       SET due_at = CASE WHEN v_inserted = 1 THEN v_now ELSE due_at END,
+           claim_token = p_claim_token,
            claimed_by = p_worker_id,
            lease_expires_at = v_lease_expires,
            attempts = attempts + 1,
@@ -321,8 +364,8 @@ $$;
 -- Graph-identity mismatch clears the claim as before and refuses the outcome.
 --
 -- On success the claim is cleared and:
---   * due_at = p_now + COALESCE(p_retry_seconds, p_window_seconds);
---   * last_outcome = p_outcome, last_outcome_at = p_now;
+--   * due_at = v_now + COALESCE(p_retry_seconds, p_window_seconds);
+--   * last_outcome = p_outcome, last_outcome_at = v_now;
 --   * last_applied = p_applied (scheduling outcome recorded separately from
 --     applied graph changes; observation always passes false);
 --   * attempts resets to 0 only for a scheduling pass that completed
@@ -339,7 +382,7 @@ CREATE OR REPLACE FUNCTION public.complete_memory_consolidation_window(
     p_window_seconds INTEGER DEFAULT 86400,
     p_retry_seconds INTEGER DEFAULT NULL,
     p_applied BOOLEAN DEFAULT false,
-    p_now timestamptz DEFAULT now()
+    p_now timestamptz DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -348,7 +391,7 @@ SET search_path = public, pg_catalog
 AS $$
 DECLARE
     v_row public.memory_consolidation_schedule%ROWTYPE;
-    v_now timestamptz := COALESCE(p_now, now());
+    v_now timestamptz;
     v_retry_seconds INTEGER;
     v_next_due timestamptz;
     v_listed_namespace TEXT;
@@ -384,7 +427,18 @@ BEGIN
         RETURN jsonb_build_object('completed', false, 'reason', 'invalid_retry_seconds');
     END IF;
 
-    -- Current eligibility (FOR SHARE), consistent lock order: graph -> row.
+    -- Lock order: nondeleted organization -> active nondeleted DEFAULT graph
+    -- -> schedule row. FOR SHARE serializes with promotion's FOR UPDATE on
+    -- organizations (then graphs) without any graph->org inversion.
+    PERFORM 1
+       FROM public.organizations o
+      WHERE o.id = p_org_id
+        AND o.deleted_at IS NULL
+        FOR SHARE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('completed', false, 'reason', 'graph_unlisted');
+    END IF;
+
     SELECT g.namespace
       INTO v_listed_namespace
       FROM public.graphs g
@@ -407,6 +461,10 @@ BEGIN
     IF NOT FOUND THEN
         RETURN jsonb_build_object('completed', false, 'reason', 'not_claimed');
     END IF;
+
+    -- Sample after all locks: a completion that waited past the lease expiry
+    -- is lease_expired and never records its outcome.
+    v_now := COALESCE(p_now, clock_timestamp());
 
     IF v_row.claim_token IS NULL OR v_row.claim_token IS DISTINCT FROM p_claim_token THEN
         RETURN jsonb_build_object(

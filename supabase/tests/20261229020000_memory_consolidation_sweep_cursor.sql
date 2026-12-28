@@ -104,6 +104,30 @@ BEGIN
         RAISE EXCEPTION '#17643: refused advance must not change cursor: %', row_to_json(row);
     END IF;
 
+    -- ── 5b. Differing in EACH key singly is cursor_moved (not just both) ─
+    r := public.advance_memory_consolidation_sweep_cursor(
+        'org-c', 'g_c', 'org-a', 'g_b', t0 + interval '11 minutes');
+    IF (r -> 'advanced') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'cursor_moved'
+       OR (r ->> 'after_org_id') IS DISTINCT FROM 'org-b'
+       OR (r ->> 'after_graph_id') IS DISTINCT FROM 'g_b' THEN
+        RAISE EXCEPTION '#17643: org-only cursor difference must be cursor_moved: %', r;
+    END IF;
+    r := public.advance_memory_consolidation_sweep_cursor(
+        'org-c', 'g_c', 'org-b', 'g_a', t0 + interval '12 minutes');
+    IF (r -> 'advanced') IS DISTINCT FROM 'false'::jsonb
+       OR (r ->> 'reason') IS DISTINCT FROM 'cursor_moved'
+       OR (r ->> 'after_org_id') IS DISTINCT FROM 'org-b'
+       OR (r ->> 'after_graph_id') IS DISTINCT FROM 'g_b' THEN
+        RAISE EXCEPTION '#17643: graph-only cursor difference must be cursor_moved: %', r;
+    END IF;
+    SELECT * INTO row FROM public.memory_consolidation_sweep_cursor WHERE id = 'global';
+    IF NOT FOUND OR row.after_org_id IS DISTINCT FROM 'org-b'
+       OR row.after_graph_id IS DISTINCT FROM 'g_b' THEN
+        RAISE EXCEPTION '#17643: single-key stale CAS must not change cursor: %',
+            row_to_json(row);
+    END IF;
+
     -- ── 6. Unchanged advance is a no-op ─────────────────────────────────
     r := public.advance_memory_consolidation_sweep_cursor(
         'org-b', 'g_b', 'org-b', 'g_b', t0 + interval '15 minutes');

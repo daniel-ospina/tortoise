@@ -644,15 +644,6 @@ def ensure_consolidation_source(sdk: Any) -> str:
 _ALLOWED_CITE_LABELS = frozenset({"Object", "Subject", "Point", "Event"})
 
 
-def _link_committed(receipt: Any) -> bool:
-    """Structural edges return a creation flag, operators return their ID."""
-    if not isinstance(receipt, Mapping):
-        return False
-    if "created" in receipt:
-        return receipt["created"] is True
-    return bool(receipt.get("id"))
-
-
 def _cite_agent_source(
     sdk: Any,
     node_id: str,
@@ -2235,7 +2226,6 @@ def run_retrospective_reconciliation(
         "pairs_truncated": False,
         "contradictions_found": 0,
         "nands_written": 0,
-        "nand_write_failures": 0,
         "nands_clarified": 0,
         "duplicates_found": 0,
         "duplicates_folded": 0,
@@ -2552,7 +2542,7 @@ def run_retrospective_reconciliation(
             continue
 
         # Low-impact deterministic conflict -> autonomous T4-cited NAND (#14924).
-        if len(nand_proposals) + stats["nand_write_failures"] >= cfg.max_proposals:
+        if len(nand_proposals) + len(stats["proposals"]) >= cfg.max_proposals:
             stats["budget_capped"] = True
             defer_watermark = True
             assessment["action"] = "nand_write_capped"
@@ -2564,23 +2554,18 @@ def run_retrospective_reconciliation(
             try:
                 sid = _ensure_sid()
                 res = sdk.link_entities("refutes", ida, idb)
-                op_id = res.get("id") if isinstance(res, Mapping) else None
-                if not op_id or not _link_committed(res):
-                    raise RuntimeError("refutes returned no committed operator")
-                # The operator is committed before the separate provenance writes.
+                if isinstance(res, Mapping):
+                    op_id = res.get("id")
+                _cite_agent_source(sdk, ida, sid, edge_type="references", node_label="Point")
+                _cite_agent_source(sdk, idb, sid, edge_type="references", node_label="Point")
+                if op_id:
+                    _cite_agent_source(sdk, str(op_id), sid, edge_type="references", node_label="Point")
                 existing_nand.add(pair_key)
                 written = True
                 stats["nands_written"] += 1
-                _cite_agent_source(sdk, ida, sid, edge_type="references", node_label="Point")
-                _cite_agent_source(sdk, idb, sid, edge_type="references", node_label="Point")
-                _cite_agent_source(sdk, str(op_id), sid, edge_type="references", node_label="Point")
             except Exception as exc:  # noqa: BLE001, RUF100
                 assessment["write_error"] = f"{type(exc).__name__}: {exc}"
                 defer_watermark = True
-                if not written:
-                    stats["nand_write_failures"] += 1
-                    stats["assessments"].append(assessment | {"action": "nand_write_failed"})
-                    continue
         else:
             stats["nands_written"] += 1
         proposal: dict[str, Any] = {
@@ -2595,7 +2580,9 @@ def run_retrospective_reconciliation(
             "operator_id": op_id,
         }
         nand_proposals.append(proposal)
-        stats["assessments"].append(assessment | {"action": "nand_written"})
+        stats["assessments"].append(assessment | {
+            "action": "nand_written" if written or dry_run else "nand_write_failed"
+        })
 
     stats["proposals"] = nand_proposals
     stats["clarify_items"] = queued_clarify
@@ -2696,7 +2683,6 @@ def run_consolidation_cycle(
             "dry_run": dry_run,
             "agent_source_id": None,
             "proposals_written": 0,
-            "proposal_write_failures": 0,
             "proposals": [],
             "clarify_queued": 0,
             "clarify_items": [],
@@ -2763,8 +2749,6 @@ def run_consolidation_cycle(
     )
     if reconciliation.get("agent_source_id"):
         agent_source_id = reconciliation["agent_source_id"]
-    # Failed attempts consume the same cycle budget, but are never reported as writes.
-    proposal_write_failures = reconciliation.get("nand_write_failures", 0)
     written_proposals.extend(reconciliation.get("proposals") or [])
     queued_clarify.extend(reconciliation.get("clarify_items") or [])
     if reconciliation.get("budget_capped"):
@@ -2870,7 +2854,7 @@ def run_consolidation_cycle(
     spine_id_set = {o["id"] for o in spine_objects}
 
     for src in spine_objects:
-        if len(written_proposals) + proposal_write_failures >= cfg.max_proposals:
+        if len(written_proposals) >= cfg.max_proposals:
             budget_capped = True
             break
         # Check if disconnected from other Spine nodes
@@ -2969,9 +2953,7 @@ def run_consolidation_cycle(
         else:
             if not dry_run:
                 sid = _ensure_source()
-                if not _link_committed(sdk.link_entities(best_pred, from_node["id"], to_node["id"])):
-                    proposal_write_failures += 1
-                    continue
+                sdk.link_entities(best_pred, from_node["id"], to_node["id"])
                 _cite_agent_source(sdk, src["id"], sid, edge_type="references", node_label="Object")
                 existing_pairs.add((from_node["id"], to_node["id"]))
                 existing_pairs.add((to_node["id"], from_node["id"]))
@@ -2989,7 +2971,7 @@ def run_consolidation_cycle(
 
     # ── Detector 3: Unlinked High-Signal Claim Promoter ──────────────────────
     for claim in unlinked_claims:
-        if len(written_proposals) + proposal_write_failures >= cfg.max_proposals:
+        if len(written_proposals) >= cfg.max_proposals:
             budget_capped = True
             break
         # Require corroboration: either >= 1 source or confidence >= 0.60
@@ -3076,9 +3058,7 @@ def run_consolidation_cycle(
         else:
             if not dry_run:
                 sid = _ensure_source()
-                if not _link_committed(sdk.link_entities("aboutObject", claim["id"], best_ent["id"])):
-                    proposal_write_failures += 1
-                    continue
+                sdk.link_entities("aboutObject", claim["id"], best_ent["id"])
                 _cite_agent_source(sdk, claim["id"], sid, edge_type="references", node_label="Point")
             written_proposals.append({
                 "kind": "link_claim",
@@ -3107,7 +3087,6 @@ def run_consolidation_cycle(
         "dry_run": dry_run,
         "agent_source_id": agent_source_id,
         "proposals_written": len(written_proposals),
-        "proposal_write_failures": proposal_write_failures,
         "proposals": written_proposals,
         "clarify_queued": len(queued_clarify),
         "clarify_items": queued_clarify,

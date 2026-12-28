@@ -857,6 +857,14 @@ class FakeControlPlane:
                 return {"claimed": False, "reason": "invalid_window_seconds"}
             now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
             now_iso = now_dt.isoformat()
+            org = next(
+                (o for o in self.tables.get("organizations", [])
+                 if o.get("id") == org_id
+                 and o.get("deleted_at") is None),
+                None,
+            )
+            if org is None:
+                return {"claimed": False, "reason": "graph_unlisted"}
             listed = next(
                 (g for g in self.tables.get("graphs", [])
                  if g.get("id") == graph_id
@@ -1018,6 +1026,14 @@ class FakeControlPlane:
                 return {"completed": False, "reason": "invalid_retry_seconds"}
             now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
             now_iso = now_dt.isoformat()
+            org = next(
+                (o for o in self.tables.get("organizations", [])
+                 if o.get("id") == org_id
+                 and o.get("deleted_at") is None),
+                None,
+            )
+            if org is None:
+                return {"completed": False, "reason": "graph_unlisted"}
             listed = next(
                 (g for g in self.tables.get("graphs", [])
                  if g.get("id") == graph_id
@@ -1107,6 +1123,28 @@ class FakeControlPlane:
                 return {"flagged": False, "reason": "invalid_window_seconds"}
             now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
             now_iso = now_dt.isoformat()
+            org = next(
+                (o for o in self.tables.get("organizations", [])
+                 if o.get("id") == org_id
+                 and o.get("deleted_at") is None),
+                None,
+            )
+            if org is None:
+                return {"flagged": False, "reason": "not_eligible"}
+            listed = next(
+                (g for g in self.tables.get("graphs", [])
+                 if g.get("id") == graph_id
+                 and g.get("org_id") == org_id
+                 and g.get("kind") == "default"
+                 and g.get("status") == "active"
+                 and g.get("deleted_at") is None),
+                None,
+            )
+            if listed is None:
+                return {"flagged": False, "reason": "not_eligible"}
+            if listed.get("namespace") != graph_namespace:
+                return {"flagged": False, "reason": "identity_mismatch",
+                        "listed_graph_namespace": listed.get("namespace")}
             rows = self.tables.setdefault("memory_consolidation_schedule", [])
             row = next(
                 (r for r in rows
@@ -1216,6 +1254,14 @@ class FakeControlPlane:
                 return {"anchored": False, "reason": "missing_graph_namespace"}
             now_dt = _ts(raw_now) if raw_now is not None else _utcnow()
             now_iso = now_dt.isoformat()
+            org = next(
+                (o for o in self.tables.get("organizations", [])
+                 if o.get("id") == org_id
+                 and o.get("deleted_at") is None),
+                None,
+            )
+            if org is None:
+                return {"anchored": False, "reason": "not_eligible"}
             listed = next(
                 (g for g in self.tables.get("graphs", [])
                  if g.get("id") == graph_id
@@ -4086,6 +4132,21 @@ class FakeControlPlane:
                                 and r.get("graph_id") == row.get("id"))
                     ]
 
+    def _org_eligibility_transition(
+        self, row: dict, *, old_deleted_at: object,
+    ) -> None:
+        """Mirror the 20261229030000 trigger on organizations.deleted_at."""
+        old_active = old_deleted_at is None
+        new_active = row.get("deleted_at") is None
+        if old_active is not new_active:
+            for table in ("memory_consolidation_schedule",
+                          "memory_consolidation_eligibility"):
+                if table in self.tables:
+                    self.tables[table] = [
+                        r for r in self.tables[table]
+                        if r.get("org_id") != row.get("id")
+                    ]
+
     def _rpc_promote_default_graph(self, p: dict) -> dict:
         org_id = p.get("p_org_id")
         graph_id = p.get("p_graph_id")
@@ -4663,7 +4724,17 @@ class FakeControlPlane:
             with self._patch_lock:
                 for r in self.tables.get(table, []):
                     if _matches(r, filters or []):
+                        old = dict(r)
                         r.update(json_body or {})
+                        if table == "graphs":
+                            self._graph_eligibility_transition(
+                                r, old_kind=old.get("kind"),
+                                old_status=old.get("status"),
+                                old_deleted_at=old.get("deleted_at"),
+                                old_namespace=old.get("namespace"))
+                        elif table == "organizations":
+                            self._org_eligibility_transition(
+                                r, old_deleted_at=old.get("deleted_at"))
                         if select is not None:
                             updated.append({k: r.get(k) for k in select})
             return updated if select is not None else []
