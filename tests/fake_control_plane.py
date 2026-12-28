@@ -281,6 +281,17 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("capacity_census_snapshot", "captured_at"),
     ("connector_logical_source_state", "lease_expires_at"),
     ("connector_logical_source_state", "updated_at"),
+    # #17642/#17643 (migrations 20261229000000, 20261229020000): the durable
+    # consolidation schedule + sweep cursor timestamptz columns.
+    ("memory_consolidation_schedule", "due_at"),
+    ("memory_consolidation_schedule", "lease_expires_at"),
+    ("memory_consolidation_schedule", "last_outcome_at"),
+    ("memory_consolidation_schedule", "last_attempt_at"),
+    ("memory_consolidation_schedule", "last_completed_at"),
+    ("memory_consolidation_schedule", "overdue_flagged_at"),
+    ("memory_consolidation_schedule", "updated_at"),
+    ("memory_consolidation_sweep_cursor", "updated_at"),
+    # #17644/#17645 (migration 20261229030000): eligibility anchor columns.
     ("memory_consolidation_eligibility", "first_seen_at"),
     ("memory_consolidation_eligibility", "updated_at"),
     ("memory_feedback_judgements", "created_at"),
