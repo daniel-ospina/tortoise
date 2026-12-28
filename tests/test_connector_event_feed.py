@@ -382,6 +382,42 @@ def test_stale_open_snapshot_does_not_regress_closed_pr(sdk) -> None:
     assert state[1] == "2026-07-20T09:00:00Z"
 
 
+def test_replay_closed_transition_without_created_node_does_not_mint_stub(
+    sdk,
+) -> None:
+    cp = _cp()
+    proj = sdk._get_proj()
+    issue_closed = _issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")
+    obj = github_map.issue_to_object(issue_closed, REPO, include_canonical=True)
+    closed = github_map.issue_to_event(
+        issue_closed, REPO, previous_state="open")
+    assert obj and closed
+    sdk._apply_and_journal(proj, obj)
+    sdk._apply_and_journal(proj, closed)
+    cursor = {
+        "repo": REPO,
+        "states": {"issue:1": "open"},
+        "issues_updated_at": "2026-07-19T12:00:00Z",
+        "issues_number": 1,
+    }
+    adapter = _FakeGitHub(issues=[issue_closed])
+    worker = _worker(cp, sdk, adapter)
+    _connector_row(cp)["sync_cursor"] = cursor
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_created == 0
+    assert outcome.events_deduped == 1
+    # No phantom contentless -created stub was minted.
+    rows = proj.g.query(
+        "MATCH (e:Event) WHERE e.eventId STARTS WITH "
+        "'github-issue-acme/repo1-1' RETURN e.eventId ORDER BY e.eventId"
+    ).result_set
+    assert rows == [["github-issue-acme/repo1-1-closed"]]
+
+
 def test_stale_replay_with_absent_resolved_event_reports_no_creation(
     sdk,
 ) -> None:

@@ -1098,8 +1098,6 @@ class GitHubConnector:
             pending_baseline = list(pending_set)[:100]
         else:
             scan_offset = _safe_int(cur.get("check_run_scan_offset"))
-        webhook_nudge = cur.get("__trigger_event") == "check_run"
-
         # Bound the maps as LRU (updating an existing key moves it to the end);
         # admission also repairs a missing state via the frozen creation event.
         if len(states) > 2000:

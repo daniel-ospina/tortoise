@@ -656,7 +656,13 @@ def _resolve_event_record(
     base = eid[:match.start()]
     desired_closed = event_kind == "github.issue.closed"
     if desired_closed:
-        found = _closed_occurrence(proj, base, rec.get("endedAt"), existing)
+        if (str(existing.get("eventKind") or "") == "github.issue.closed"
+                and str(existing.get("endedAt") or "")
+                == str(rec.get("endedAt") or "")):
+            return rec, True
+        created_node = _event_node(proj, base + "-created") or {}
+        found = _closed_occurrence(
+            proj, base, rec.get("endedAt"), created_node)
         if found is not None:
             _set_event_id(rec, found, "github.issue.closed")
             return rec, True
