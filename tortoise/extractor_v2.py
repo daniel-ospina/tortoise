@@ -4998,6 +4998,11 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
                 authoritative = bool(has_unproj())
             except Exception:  # noqa: BLE001, RUF100
                 authoritative = False
+    try:
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+        _rec_vis = resolve_visible_ids()
+    except Exception:
+        _rec_vis = frozenset()
     if authoritative:
         lookup = getattr(sdk, "_lookup_entity_ids_by_name_in_record", None)
         if callable(lookup):
@@ -5005,6 +5010,11 @@ def _exact_entity_prior_rows(sdk, entity_type: str, query: str, *,
                 ids = list(lookup(label, query) or [])
             except Exception:  # noqa: BLE001, RUF100 — fall back to fuzzy leg
                 ids = []
+            if _rec_vis is not None:
+                ids = [
+                    rid for rid in ids
+                    if isinstance(rid, str) and is_id_visible(rid, _rec_vis)
+                ]
             if ids:
                 nodes_lookup = getattr(sdk, "_lookup_nodes_by_label_in_record", None)
                 by_node = None
@@ -5218,6 +5228,19 @@ def _current_entity_priors(sdk, rows: list[dict],
     """
     if not rows:
         return []
+    try:
+        from .ep_visibility import is_id_visible as _is_prior_visible
+        from .ep_visibility import resolve_visible_ids as _resolve_prior_vis
+        _prior_vis = _resolve_prior_vis()
+    except Exception:
+        _prior_vis = frozenset()
+    if _prior_vis is not None:
+        rows = [
+            r for r in rows
+            if _is_prior_visible(str(r.get("id") or ""), _prior_vis)
+        ]
+        if not rows:
+            return []
     get_proj = getattr(sdk, "_get_proj", None)
     if not callable(get_proj):
         return list(rows)
@@ -5300,6 +5323,10 @@ def _current_entity_priors(sdk, rows: list[dict],
             continue
         fact = facts.get((label, current))
         if fact is None or not fact[1]:
+            if fact is None and _prior_vis is not None:
+                # A scoped read withheld this entity's facts: fail closed and
+                # never pass the hidden row through (#17495).
+                continue
             if current != rid:
                 # The walk hopped at least once and its target is not readable on
                 # the label — a DANGLING `resolved_from` (`delete_entity` leaves

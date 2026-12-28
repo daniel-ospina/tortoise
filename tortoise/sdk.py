@@ -83687,6 +83687,16 @@ class TortoiseSDK:
         )
         from .projection import _writable_id
 
+        try:
+            from .ep_visibility import (
+                is_id_visible as _scope_id_visible,
+            )
+            from .ep_visibility import (
+                resolve_visible_ids as _scope_resolve_visible,
+            )
+            _scope_vis = _scope_resolve_visible()
+        except Exception:
+            _scope_vis = frozenset()
         if isinstance(raw_about, str):
             raw_items = [raw_about]
         elif isinstance(raw_about, (list, tuple)):
@@ -83796,6 +83806,12 @@ class TortoiseSDK:
                 # Step A — direct id lookup (Object only; Subject skipped per #1370-D1).
                 rec_by_lbl = self._lookup_nodes_by_label_in_record(
                     [entry], labels=("Subject", "Object"))
+                if _scope_vis is not None and rec_by_lbl:
+                    rec_by_lbl = {
+                        k: v for k, v in rec_by_lbl.items()
+                        if isinstance(k[1], str)
+                        and _scope_id_visible(k[1], _scope_vis)
+                    }
                 if rec_by_lbl:
                     raw_obj_ids: list[str] = []
                     known_props: dict[str, dict] = {}
@@ -83807,9 +83823,21 @@ class TortoiseSDK:
                         if isinstance(tid, str) and tid:
                             raw_obj_ids.append(tid)
                             known_props[tid] = props
+                    if _scope_vis is not None:
+                        raw_obj_ids = [
+                            oid for oid in raw_obj_ids
+                            if _scope_id_visible(oid, _scope_vis)
+                        ]
+                        known_props = {
+                            k: v for k, v in known_props.items()
+                            if _scope_id_visible(k, _scope_vis)
+                        }
                     if raw_obj_ids:
                         for oid in _collapse_record_ids(
                                 "Object", raw_obj_ids, known_props):
+                            if (_scope_vis is not None
+                                    and not _scope_id_visible(oid, _scope_vis)):
+                                continue
                             _add_obj(oid, from_record=True)
                     continue
                 if _is_entity_id(entry):
@@ -83822,11 +83850,23 @@ class TortoiseSDK:
                 # and status-aware merge collapse.
                 rec_sids = self._lookup_entity_ids_by_name_in_record(
                     "Subject", entry)
+                if _scope_vis is not None:
+                    rec_sids = [
+                        sid for sid in rec_sids
+                        if isinstance(sid, str)
+                        and _scope_id_visible(sid, _scope_vis)
+                    ]
                 rec_sub_by_id = (
                     self._lookup_nodes_by_label_in_record(
                         rec_sids, labels=("Subject",))
                     if rec_sids else {}
                 )
+                if _scope_vis is not None and rec_sub_by_id:
+                    rec_sub_by_id = {
+                        k: v for k, v in rec_sub_by_id.items()
+                        if isinstance(k[1], str)
+                        and _scope_id_visible(k[1], _scope_vis)
+                    }
                 live_rec_subs = [
                     props for props in rec_sub_by_id.values()
                     if _hit_is_live({"label": "Subject", "properties": props})
@@ -83836,11 +83876,23 @@ class TortoiseSDK:
                     continue
                 rec_oids = self._lookup_entity_ids_by_name_in_record(
                     "Object", entry)
+                if _scope_vis is not None:
+                    rec_oids = [
+                        oid for oid in rec_oids
+                        if isinstance(oid, str)
+                        and _scope_id_visible(oid, _scope_vis)
+                    ]
                 rec_obj_by_id = (
                     self._lookup_nodes_by_label_in_record(
                         rec_oids, labels=("Object",))
                     if rec_oids else {}
                 )
+                if _scope_vis is not None and rec_obj_by_id:
+                    rec_obj_by_id = {
+                        k: v for k, v in rec_obj_by_id.items()
+                        if isinstance(k[1], str)
+                        and _scope_id_visible(k[1], _scope_vis)
+                    }
                 live_rec_objs: list[tuple[str, dict]] = []
                 obj_props_map: dict[str, dict] = {}
                 for oid in rec_oids:
@@ -83857,6 +83909,9 @@ class TortoiseSDK:
                 if exact_rec_oids:
                     for oid in _collapse_record_ids(
                             "Object", exact_rec_oids, obj_props_map):
+                        if (_scope_vis is not None
+                                and not _scope_id_visible(oid, _scope_vis)):
+                            continue
                         _add_obj(oid, from_record=True)
                     continue
                 # R3: F5 folded live :Subject guard — blocks folded Object fallback.
@@ -83867,6 +83922,9 @@ class TortoiseSDK:
                 if folded_rec_oids:
                     for oid in _collapse_record_ids(
                             "Object", folded_rec_oids, obj_props_map):
+                        if (_scope_vis is not None
+                                and not _scope_id_visible(oid, _scope_vis)):
+                            continue
                         _add_obj(oid, from_record=True)
                     continue
                 continue
@@ -84110,6 +84168,16 @@ class TortoiseSDK:
         """
         _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _scope_denial = _published_cache_fold_denial()
+        try:
+            from .ep_visibility import (
+                is_id_visible as _ce_is_visible,
+            )
+            from .ep_visibility import (
+                resolve_visible_ids as _ce_resolve_visible,
+            )
+            _ce_scope_vis = _ce_resolve_visible()
+        except Exception:
+            _ce_scope_vis = frozenset()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         if "enforcement" in props and props["enforcement"] is not None:
             from .decide_wiring import normalize_enforcement
@@ -84396,7 +84464,10 @@ class TortoiseSDK:
                                 "Subject", name)
                         else:
                             _rec_sid = _pre_rec_sid
-                        if _rec_sid:
+                        if _rec_sid and (
+                            _ce_scope_vis is None
+                            or _ce_is_visible(str(_rec_sid), _ce_scope_vis)
+                        ):
                             _subject_id = _rec_sid
                             _subject_created = False
                     _identity = {
@@ -84547,7 +84618,10 @@ class TortoiseSDK:
                                 "Object", name)
                         else:
                             _rec_oid = _pre_rec_oid
-                        if _rec_oid:
+                        if _rec_oid and (
+                            _ce_scope_vis is None
+                            or _ce_is_visible(str(_rec_oid), _ce_scope_vis)
+                        ):
                             _obj_target = _rec_oid
                             _obj_created = False
                     # #15144 / I1: the reply says WHICH happened.

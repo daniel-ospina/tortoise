@@ -2793,3 +2793,122 @@ def test_17495_round18_create_source_url_supersession_and_hold_ambient(
         assert store2.get(skey)["state"] == "claimed"
     assert store2.reclaim_stale() == [skey]
 
+
+def test_17495_round19_record_authoritative_visibility(mixed_env, monkeypatch):
+    """Round-19: record-authoritative entity lookups honor visibility scope."""
+    import tortoise.extractor_v2 as ext_mod
+
+    env = mixed_env
+    sdk = env["sdk"]
+    g = sdk._get_proj().g
+    vis_anchor = "obj-r19-visible-anchor-17495"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name='R19 Visible Anchor', "
+        "n.canonical_name='r19 visible anchor', n.objectKind='core:company', "
+        "n.status='live', n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": vis_anchor},
+    )
+    hidden_id = "obj-r19-hidden-entity-17495"
+    hidden_name = "R19 Hidden Extractor Prior"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name=$name, "
+        "n.canonical_name='r19 hidden extractor prior', "
+        "n.objectKind='core:company', n.status='live', "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": hidden_id, "name": hidden_name},
+    )
+
+    class _RecordFakeSdk:
+        def _pg_record_scope(self):
+            return object()
+
+        def _has_unprojected_jsonl_writes(self):
+            return False
+
+        def _lookup_entity_ids_by_name_in_record(self, label, query):
+            return [hidden_id] if query == hidden_name else []
+
+        def _lookup_nodes_by_label_in_record(self, ids, labels=None):
+            if hidden_id in ids:
+                return {("Object", hidden_id): {
+                    "id": hidden_id, "name": hidden_name,
+                    "objectKind": "core:company",
+                }}
+            return {}
+
+    with ep_visibility_scope(frozenset({vis_anchor})):
+        assert ext_mod._exact_entity_prior_rows(
+            _RecordFakeSdk(), "object", hidden_name, limit=5,
+        ) == []
+        rows = [{"id": hidden_id, "name": hidden_name, "kind": "core:company"}]
+        assert ext_mod._current_entity_priors(
+            sdk, rows, {hidden_id: "Object"},
+        ) == []
+    assert ext_mod._exact_entity_prior_rows(
+        _RecordFakeSdk(), "object", hidden_name, limit=5,
+    ) and ext_mod._exact_entity_prior_rows(
+        _RecordFakeSdk(), "object", hidden_name, limit=5,
+    )[0]["id"] == hidden_id
+
+    # create_entity record-adoption path must not adopt a hidden entity id.
+    hidden_create_id = "obj-r19-hidden-create-17495"
+    hidden_create_name = "R19 Hidden Create Name"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name=$name, "
+        "n.canonical_name='r19 hidden create name', "
+        "n.objectKind='core:company', n.status='live', "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": hidden_create_id, "name": hidden_create_name},
+    )
+    monkeypatch.setattr(sdk, "_has_unprojected_jsonl_writes", lambda: True)
+    def _lookup_by_name(label, query):
+        if query == hidden_create_name:
+            return hidden_create_id
+        return None
+    monkeypatch.setattr(sdk, "_lookup_entity_id_by_name_in_record", _lookup_by_name)
+    with ep_visibility_scope(frozenset({vis_anchor})):
+        created = sdk.create_entity(
+            "object", hidden_create_name, objectKind="core:company",
+        )
+        assert created["identity"]["id"] != hidden_create_id
+        assert hidden_create_id not in json.dumps(created, default=str)
+
+    # Event about-entity resolution record path must not resolve hidden targets.
+    hidden_about_id = "obj-r19-hidden-about-17495"
+    hidden_about_name = "R19 Hidden About Entity"
+    _graph_query(
+        g,
+        "MERGE (n:Object {id:$id}) SET n.name=$name, "
+        "n.canonical_name='r19 hidden about entity', "
+        "n.objectKind='core:company', n.status='live', "
+        "n.createdAt='2026-12-01T00:00:00+00:00'",
+        {"id": hidden_about_id, "name": hidden_about_name},
+    )
+    def _pg_scope():
+        return object()
+    monkeypatch.setattr(sdk, "_pg_record_scope", _pg_scope)
+    def _lookup_name_label(label, query):
+        if label == "Object" and query == hidden_about_name:
+            return [hidden_about_id]
+        return []
+    monkeypatch.setattr(
+        sdk, "_lookup_entity_ids_by_name_in_record", _lookup_name_label,
+    )
+    def _lookup_nodes(ids, labels=None):
+        if hidden_about_id in ids:
+            return {("Object", hidden_about_id): {
+                "id": hidden_about_id, "name": hidden_about_name,
+                "objectKind": "core:company", "status": "live",
+            }}
+        return {}
+    monkeypatch.setattr(sdk, "_lookup_nodes_by_label_in_record", _lookup_nodes)
+    with ep_visibility_scope(frozenset({vis_anchor})):
+        resolved, _idless, record_targets = sdk._resolve_event_about_entities(
+            sdk._get_proj(), [hidden_about_name],
+        )
+        assert hidden_about_id not in json.dumps(resolved, default=str)
+        assert hidden_about_id not in json.dumps(record_targets, default=str)
+
