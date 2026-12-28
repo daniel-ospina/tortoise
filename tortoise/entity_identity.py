@@ -319,47 +319,13 @@ def _adopt_idless_holder(g, label: str, names: str | tuple[str, ...],
     # rung and the next variant spelling mints the twin the adoption just avoided
     # (an id-less row is `n.id IS NULL`, so nothing had ever written the key).
     folded = normalize_entity_name(names[0] if isinstance(names, tuple) else names)
-    # ⛔ #17487: the `names` arms can include a spelling that only found the row
-    # through the pre-#17487 fold (``c`` for ``C++``); if two id-less rows share
-    # that stale canonical key (``C++`` and ``C#`` both stored as ``c``), a raw
-    # `SET ... WHERE n.canonical_name IN $names` would stamp ONE id onto BOTH
-    # (duplicate-id corruption). Filter the candidate rows with the SAME fold
-    # rule the resolving read used (`_row_holds_name`), require exactly one,
-    # and address it by its own internal id.
-    rows = g.query(
-        f"MATCH (n:{label}) "
-        f"WHERE ({arms}) "
-        f"AND {_terminal_excluded('n.status')} "
-        "AND n.id IS NULL "
-        "RETURN ID(n), n.name, n.canonical_name, n.aliases",
-        params={"names": spellings},
-    ).result_set
-    targets: list = []
-    for row in rows:
-        if not row:
-            continue
-        if not _row_holds_name(
-                row[1] if len(row) > 1 else None,
-                row[2] if len(row) > 2 else None,
-                row[3] if len(row) > 3 else None,
-                spellings=spellings,
-                alias_spellings=spellings,
-                folded=folded,
-                case_insensitive=False):
-            continue
-        targets.append(row[0])
-    if len(targets) != 1:
-        return False
-    canonical_set = (
-        "    n.canonical_name = CASE WHEN n.canonical_name IS NULL "
-        "OR n.canonical_name = $legacy THEN $cn ELSE n.canonical_name END"
-        if legacy else
-        "    n.canonical_name = coalesce(n.canonical_name, $cn)"
-    )
     # #17487: the legacy spelling widens the CANDIDATE query only. The row that
     # gets adopted must legitimately hold the requested name (`_row_holds_name`),
     # or a stale canonical (`C++` stored as `c`) would adopt an unrelated row
-    # (`C`) and stamp it with the same id.
+    # (`C`) and stamp it with the same id. Two distinct id-less rows sharing that
+    # stale canonical key (`C++` and `C#` both stored as `c`) must never receive
+    # ONE id (duplicate-id corruption) — require exactly one and address it by
+    # its own internal id.
     candidate_rows = g.query(
         f"MATCH (n:{label}) "
         f"WHERE ({arms}) "
@@ -381,11 +347,14 @@ def _adopt_idless_holder(g, label: str, names: str | tuple[str, ...],
                 folded=folded,
                 case_insensitive=False):
             keep.append(row[0])
-    # Exactly one readable carrier: two distinct id-less rows sharing the old
-    # canonical key (`C++` and `C#` both stored as `c`) must never receive one id
-    # (duplicate-id corruption) — fail closed instead.
     if len(keep) != 1:
         return False
+    canonical_set = (
+        "    n.canonical_name = CASE WHEN n.canonical_name IS NULL "
+        "OR n.canonical_name = $legacy THEN $cn ELSE n.canonical_name END"
+        if legacy else
+        "    n.canonical_name = coalesce(n.canonical_name, $cn)"
+    )
     params = {"iid": keep[0], "id": node_id, "cn": folded}
     if legacy:
         params["legacy"] = legacy
