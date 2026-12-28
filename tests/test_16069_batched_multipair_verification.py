@@ -445,6 +445,13 @@ def test_endpoint_span_fallback_rejects_partial_and_injected_headers():
         out = dispatch_connections(batch)
         assert out["relations"] == [], (part, out["decisions"])
 
+    # The span fallback refuses a run across a terminator the name does not carry.
+    from tortoise.connection_dispatch import _endpoint_spans_by_tokens
+    assert _endpoint_spans_by_tokens(
+        "We benchmarked Acme Corp. Beta shipped hot-region compaction.", "Corp Beta") == []
+    assert _endpoint_spans_by_tokens(
+        "We use H.B. Fuller for hot-region compaction.", "H.B. Fuller")
+
     class _Reply:
         def __init__(self, entry):
             self.entry = entry

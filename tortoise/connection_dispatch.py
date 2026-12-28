@@ -779,30 +779,6 @@ def _cased_tokens(text: object) -> list[str]:
     return [token for token, _s, _e in _cased_token_spans(text)]
 
 
-#: Sentence terminators + line breaks — the boundary a capital stops being evidence
-#: across. The split itself is :func:`_split_sentences` (decimals / abbreviations /
-#: initials protected, CJK and Arabic terminators included) — one splitter, so the
-#: mention gate and the cue readers can never disagree about where a sentence ends.
-
-
-def _sentence_tokens(text: object) -> list[list[str]]:
-    """The text's tokens, ONE LIST PER SENTENCE — the unit a capital proves anything in.
-
-    ⛔ A capital proves a proper noun only WITHIN a sentence: "…last quarter. Platform
-    teams shipped it" opens a sentence, so that capital is the SENTENCE's, not the
-    name's. Splitting only on the ITEM boundary left every later sentence's first word
-    reading as a name (`#15701` review round 4, measured: one prepended sentence
-    re-opened the false write). The same split stops two words either side of a full
-    stop from forming a contiguous run ("We benchmarked Acme. Corp shipped …").
-    """
-    out: list[list[str]] = []
-    for chunk, _delimiter in _split_sentences(text):
-        tokens = _cased_tokens(chunk)
-        if tokens:
-            out.append(tokens)
-    return out
-
-
 def _terminators_between(text: str, left: int, right: int) -> frozenset[str]:
     """The sentence terminators in ``text[left:right]`` (the gap between two tokens)."""
     return frozenset(ch for ch in text[left:right] if ch in _SENTENCE_TERMINATORS)
@@ -3927,8 +3903,8 @@ def _endpoint_spans_by_tokens(unit: str, name: str) -> list[tuple[int, int]]:
     punctuation-folded span in "Acme Inc ships …" even though the mention gate
     (which tokenises, dropping punctuation) admitted the pair — and the pair then
     held as "missing endpoint" before any chooser was asked (`#15701`). Locate a
-    contiguous token run of EVERY name token, one sentence chunk at a time so a
-    run can never cross a sentence break.
+    contiguous token run of EVERY name token whose gaps carry no sentence terminator
+    the name itself lacks (:func:`_run_gaps_are_the_names`).
     """
     # `_SPAN_TOKEN_RE` holds an ASCII `'` inside a token, so typographic apostrophes
     # fold to ASCII first (a 1:1 map: the offsets stay source offsets).
@@ -4111,9 +4087,9 @@ def _assess_containment_pair(
             contested |= correction
             raw.append(turn.raw_turn)
         # ⛔ An EMPTY selected set is not a budget overflow: `_turns_fit_budget([])`
-        # is False, so treating it as one reported "passage budget" and dropped the
-        # item evidence the choice rung was meant to read (`source_turns=[]` held
-        # where `None` escalated). Only a NON-EMPTY set can exceed the budget.
+        # is False, so treating it as one reported "passage budget" instead of the
+        # truthful "no complete source passage within budget". Only a NON-EMPTY set
+        # can exceed the budget.
         if raw and not _turns_fit_budget(raw):
             return _Assessment(_Outcome.HOLD, "passage budget")
     passage = _choice_passage(index.batch, selected, [] if turns is not None else None,
@@ -4733,8 +4709,8 @@ def _dispatch_declared(
         declared = declared_relation_pairs() or {}
     emitted = _existing_edges(embed_list)
     batch_folds = {_fold(e.get("name")) for e in entities}
-    # The document's own words, one token list PER SENTENCE — the mention test a stored
-    # partner must pass, on BOTH sides in ONE token space (`_cased_tokens`).
+    # The document's own words — the mention test a stored partner must pass, on BOTH
+    # sides in ONE token space (`_cased_tokens`).
     #
     # ⛔ THREE PROPERTIES, each earned by a measured miss (`#15701` review):
     #  * PUNCTUATION is dropped on both sides — `_fold` keeps it, so a `_fold`-ed
@@ -4746,9 +4722,6 @@ def _dispatch_declared(
     #    other than the start of the item — a lowercased fold matched the ordinary
     #    word ("the platform team"), and even a case-preserving one matched
     #    "Platform teams shipped …", whose capital is the SENTENCE's, not the name's.
-    # ⛔ PER ITEM, never one joined string: joining the batch's items put a space
-    # between two documents' words and manufactured a contiguous run no item stated
-    # (`"…benchmarked Acme."` + `"Corp shipped…"` matched `Acme Corp`).
     # ⛔ PER ITEM, never one joined string, and never across a sentence the name does
     # not itself carry: see `_mentions_name_in_text`.
     item_contents = [

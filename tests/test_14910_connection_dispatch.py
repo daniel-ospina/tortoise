@@ -2710,7 +2710,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             out_hold = dispatch_connections(batch, declared=declared, source_turns=turns, escalate=choose)
             assert _edges(out_hold) == set()
             assert not calls
-            assert any(d["band"] == "held" for d in out_hold["decisions"])
+            held = [d for d in out_hold["decisions"] if d["band"] == "held"]
+            assert held
+            expected = ("passage budget" if turns and len(turns[0]) > 500
+                        else "no complete source passage within budget")
+            assert any(expected in str(d.get("evidence")) for d in held), held
 
         out_ok = dispatch_connections(
             batch, declared=declared, source_turns=["SSO targets Banks."], escalate=choose)
