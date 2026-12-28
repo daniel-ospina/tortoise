@@ -674,7 +674,7 @@ def reconcile_point_supersession(
         # decision fields from when it was superseded.
         patches[top] = {
             "status": "live",
-            "outdated": False,
+            "outdated": None,
             "updatedAt": now,
             "validTo": None,
             "validToPrecision": None,

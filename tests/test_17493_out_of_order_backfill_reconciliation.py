@@ -2023,7 +2023,8 @@ def test_all_undated_revival_clears_supersession_decision_fields():
                  _props(client, pid).get("supersessionPriorStatus"),
                  _props(client, pid).get("confidence"),
                  _props(client, pid).get("posterior_alpha"),
-                 _props(client, pid).get("posterior_beta"))
+                 _props(client, pid).get("posterior_beta"),
+                 _props(client, pid).get("outdated"))
                 for pid in sorted((a, u, c))
             )
             return (
@@ -2045,12 +2046,14 @@ def test_all_undated_revival_clears_supersession_decision_fields():
         assert state == reference, (order, state, reference)
     assert reference[0] == {("pt_rev_c", "pt_rev_u"), ("pt_rev_u", "pt_rev_a")}
     for row in reference[4]:
-        pid, _st, _cand, _band, _chal, _llr, _tgt, locked, by, prior, conf, a_, b_ = row
+        (pid, _st, _cand, _band, _chal, _llr, _tgt, locked, by, prior,
+         conf, a_, b_, outdated) = row
         assert locked is False, row
         assert by is None, row
         if pid == "pt_rev_c":
             assert conf is None and a_ is None and b_ is None, row
             assert prior is None, row
+            assert outdated is None, row
 
 
 def test_supersession_transition_uses_actual_old_status_and_lock(sdk):
