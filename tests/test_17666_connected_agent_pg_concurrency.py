@@ -18,6 +18,7 @@ isolated scratch database carrying the control-plane migrations, verifying:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -62,10 +63,9 @@ def _db_uri_with_name(base_uri: str, db_name: str) -> str:
     return urlunparse(parsed._replace(path=f"/{db_name}"))
 
 
-@pytest.fixture
-def pg_control_plane_dsn():
+@contextlib.contextmanager
+def _scratch_control_plane_db(base_uri: str, *, _setup_hook=None):
     psycopg2 = pytest.importorskip("psycopg2")
-    base_uri = os.environ["TEST_RECORD_DB_URI"]
     db_name = f"tt_17666_{uuid.uuid4().hex[:12]}"
 
     admin = psycopg2.connect(base_uri)
@@ -88,6 +88,8 @@ def pg_control_plane_dsn():
                 bootstrap_body = _CREATE_ROLE_LINE_RE.sub(
                     "", BOOTSTRAP_SQL.read_text(encoding="utf-8"))
                 cur.execute(bootstrap_body)
+                if _setup_hook is not None:
+                    _setup_hook(db_name)
                 # Apply the complete control-plane baseline through the OAuth mint
                 # RPCs (20261013000002), then the connected-agent migrations.
                 for mig_path in sorted(MIGRATIONS_DIR.glob("*.sql")):
@@ -96,6 +98,7 @@ def pg_control_plane_dsn():
                 for name in (
                     "20261228030000_agent_grants.sql",
                     "20261229040000_connected_agent_rpcs.sql",
+                    "20261229050000_redeem_oauth_code_grant_clamp.sql",
                 ):
                     cur.execute((MIGRATIONS_DIR / name).read_text(encoding="utf-8"))
                 cur.execute(
@@ -117,6 +120,12 @@ def pg_control_plane_dsn():
                 cur.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
         finally:
             teardown.close()
+
+
+@pytest.fixture
+def pg_control_plane_dsn():
+    with _scratch_control_plane_db(os.environ["TEST_RECORD_DB_URI"]) as dsn:
+        yield dsn
 
 
 def _wait_for_advisory_waiter(dsn: str, waiter_pid: int, timeout: float = 5.0) -> None:
@@ -471,7 +480,10 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
                             "resource_id": "agt_pg16_redeem",
                             "detail": {"kind": "oauth"},
                         },
-                        initial_graph_scope={"mode": "all"},
+                        initial_graph_scope={
+                            "mode": "selected",
+                            "graphs": {"g_prev": ["read"]},
+                        },
                     )
                 conn_pr.commit()
             except BaseException as exc:
@@ -485,7 +497,10 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
         assert not t4.is_alive()
         assert not pr_err, pr_err
         assert pr_out["res"]["capabilities"] == ["read", "write"]
-        assert pr_out["res"]["before"]["graph_scope"] == {"mode": "all"}
+        assert pr_out["res"]["before"]["graph_scope"] == {
+            "mode": "selected",
+            "graphs": {"g_prev": ["read"]},
+        }
     finally:
         conn_red.close()
         conn_pr.close()
@@ -499,7 +514,10 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
             assert cur.fetchone()[0] == "mcp:read mcp:write offline_access"
             cur.execute("SELECT detail FROM public.audit_events WHERE id = 'aud-pg16-first-graph'")
             det = cur.fetchone()[0]
-            assert det["before"]["graph_scope"] == {"mode": "all"}
+            assert det["before"]["graph_scope"] == {
+                "mode": "selected",
+                "graphs": {"g_prev": ["read"]},
+            }
             assert det["after"]["graph_scope"] == {
                 "mode": "selected", "graphs": {"g_one": ["read", "write"]},
             }
@@ -603,3 +621,133 @@ def test_pg16_concurrent_rotation_and_patch_never_lose_write(pg_control_plane_ds
             assert cur.fetchone()[0] == "burned"
     finally:
         verify_del_red.close()
+
+    # ── Case 6: PATCH-first narrowing starts first (uncommitted) while waiting
+    #    redeem_oauth_code blocks on shared `_oauth_agent_xact_lock`, PATCH
+    #    commits Read-only, and waiting redeem_oauth_code mints ONLY narrowed
+    #    `mcp:read offline_access` (zero wide `mcp:write` tokens). Also covers
+    #    deliberate re-authorization after Case 5's revocation. ──
+    seed_narrow = _connect()
+    try:
+        with seed_narrow.cursor() as cur:
+            # Deliberate re-authorization reactivates the revoked grant at
+            # consent time before inserting the new code.
+            cur.execute(
+                """
+                UPDATE public.agent_grants
+                   SET status = 'active',
+                       revoked_at = NULL,
+                       capabilities = '["read","write"]'::jsonb
+                 WHERE agent_id = 'agt_pg16_redeem'
+                """
+            )
+            cur.execute(
+                """
+                INSERT INTO public.oauth_codes
+                    (code_hash, client_id, user_id, org_id, redirect_uri,
+                     code_challenge, scope, expires_at)
+                VALUES ('ch-race-narrow', 'cid-pg16-redeem', 'usr-pg16', 'org-pg16',
+                        'http://127.0.0.1/cb', 'cc-race-narrow',
+                        'mcp:read mcp:write offline_access', now() + interval '10 minutes')
+                RETURNING id
+                """
+            )
+            narrow_code_id = cur.fetchone()[0]
+        seed_narrow.commit()
+    finally:
+        seed_narrow.close()
+
+    conn_patch_n = _connect()
+    conn_red_n = _connect()
+    red_n_out: dict[str, object] = {}
+    red_n_err: list[BaseException] = []
+    try:
+        with conn_patch_n.cursor() as cur:
+            pn_res = _call_patch_rpc(
+                cur,
+                agent_id="agt_pg16_redeem",
+                client_id="cid-pg16-redeem",
+                capabilities=["read"],
+                update_capabilities=True,
+                update_graph_scope=False,
+                update_status=False,
+            )
+            assert pn_res["capabilities"] == ["read"]
+
+        red_n_pid = conn_red_n.get_backend_pid()
+
+        def _run_red_n():
+            try:
+                with conn_red_n.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT public.redeem_oauth_code(
+                            %s, 'ch-race-narrow', 'cid-pg16-redeem', 'usr-pg16', 'org-pg16',
+                            'mcp:read mcp:write offline_access', 'red-race-narrow',
+                            'rt-narrow-mint', 'rth-nm', 'at-narrow-mint', 'ath-nm',
+                            now(), now() + interval '1 day', now() + interval '1 hour', false
+                        )
+                        """,
+                        (narrow_code_id,),
+                    )
+                    red_n_out["res"] = cur.fetchone()[0]
+                conn_red_n.commit()
+            except BaseException as exc:
+                red_n_err.append(exc)
+
+        t6 = threading.Thread(target=_run_red_n)
+        t6.start()
+        _wait_for_advisory_waiter(pg_control_plane_dsn, red_n_pid)
+        conn_patch_n.commit()
+        t6.join(timeout=5.0)
+        assert not t6.is_alive()
+        assert not red_n_err, red_n_err
+        assert red_n_out["res"]["status"] == "minted"
+        assert red_n_out["res"]["scope"] == "mcp:read offline_access"
+    finally:
+        conn_patch_n.close()
+        conn_red_n.close()
+
+    verify_narrow = _connect()
+    try:
+        with verify_narrow.cursor() as cur:
+            cur.execute(
+                "SELECT scope FROM public.oauth_refresh_tokens WHERE id = 'rt-narrow-mint'"
+            )
+            assert cur.fetchone()[0] == "mcp:read offline_access"
+            cur.execute(
+                "SELECT scope FROM public.oauth_access_tokens WHERE id = 'at-narrow-mint'"
+            )
+            assert cur.fetchone()[0] == "mcp:read offline_access"
+    finally:
+        verify_narrow.close()
+
+
+def test_pg16_scratch_db_cleanup_on_setup_failure():
+    """Verify the fixture drops the scratch database even when setup raises."""
+    psycopg2 = pytest.importorskip("psycopg2")
+    base_uri = os.environ["TEST_RECORD_DB_URI"]
+    created: list[str] = []
+
+    def _boom(db_name: str) -> None:
+        created.append(db_name)
+        raise RuntimeError("injected setup failure")
+
+    with (
+        pytest.raises(RuntimeError, match="injected setup failure"),
+        _scratch_control_plane_db(base_uri, _setup_hook=_boom),
+    ):
+        pass
+
+    assert len(created) == 1
+    check = psycopg2.connect(base_uri)
+    check.autocommit = True
+    try:
+        with check.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM pg_database WHERE datname = %s",
+                (created[0],),
+            )
+            assert cur.fetchone()[0] == 0, f"leaked scratch database {created[0]}"
+    finally:
+        check.close()

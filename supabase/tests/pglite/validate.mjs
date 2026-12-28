@@ -847,6 +847,10 @@ const suites = [
   // missing/revoked api_key or oauth token, revoked-grant non-resurrection,
   // and 1,926-char CIMD URL lookup without client_secret_hash exposure).
   '20261229040000_connected_agent_rpcs.sql',  // #17666
+  // #17700 — append-only redeem_oauth_code update clamping minted token scopes
+  // against concurrently narrowed agent_grants (and burning on zero overlap).
+  // NOTE: this list is EXPLICIT, not a glob.
+  '20261229050000_redeem_oauth_code_grant_clamp.sql',  // #17700
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite

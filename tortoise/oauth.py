@@ -2127,7 +2127,8 @@ def _redeem_code_rpc(cp, *, observed: dict, code: str, scope: str,
     # assert that the function wrote nothing.
     status = res.get("status") if isinstance(res, dict) else None
     if status == "minted":
-        return {**_token_response(material, scope),
+        effective_scope = res.get("scope") or scope
+        return {**_token_response(material, effective_scope),
                 "_status": "minted", "_redemption_id": redemption_id}
     if status in ("burned", "not_claimable"):
         return {"_status": status, "_redemption_id": redemption_id}
