@@ -955,20 +955,26 @@ def _build_unicode_punct_tables() -> tuple[re.Pattern[str], re.Pattern[str], re.
         if unicodedata.category(ch)[0] not in ("P", "S"):
             continue
         name = unicodedata.name(ch, "")
-        if "QUESTION MARK" in name or "INTERROBANG" in name:
-            q_chars.append(ch)
-            if "INVERTED" not in name:
-                d_chars.append(ch)
-        elif ch in "\u2236\u0589\u02f8\ua789" or (
+        is_q = (
+            ("QUESTION" in name and "MARK" in name)
+            or "INTERROBANG" in name
+            or ch in "\u2047\u2048\u2049"
+        )
+        is_c = ch in "\u2236\u0589\u02f8\ua789" or (
             "COLON" in name and "SEMICOLON" not in name and "COLON SIGN" not in name
-        ):
-            c_chars.append(ch)
-        elif "INVERTED" not in name and (
-            ch in "\u3002\uff0e\uff61\ufe52\u06d4\u061b\u0964\u0965\u1362\u104b\u0f0d\u203d"
+        )
+        is_d = "INVERTED" not in name and (
+            is_q
+            or ch in "\u3002\uff0e\uff61\ufe52\u06d4\u061b\u0964\u0965\u1362\u104b\u0f0d\u203d\u0589"
             or "FULL STOP" in name
             or "EXCLAMATION MARK" in name
             or "SEMICOLON" in name
-        ):
+        )
+        if is_q:
+            q_chars.append(ch)
+        if is_c:
+            c_chars.append(ch)
+        if is_d:
             d_chars.append(ch)
     q_re = re.compile("[" + "".join(re.escape(ch) for ch in q_chars) + "]")
     c_re = re.compile("[" + "".join(re.escape(ch) for ch in c_chars) + "]")
@@ -2088,11 +2094,15 @@ def _contiguous_entity_spans(
     return spans
 
 
-_CONTINUATION_OPENERS: tuple[str, ...] = (
+_CONDITIONAL_OPENERS: tuple[str, ...] = (
     "only if", "only on", "only when", "only for",
-    "unless", "except", "however", "actually", "wait",
+    "unless", "except",
+)
+_DISCOURSE_ADVERBS: tuple[str, ...] = (
+    "however", "actually", "wait",
     "nevermind", "never mind", "scratch that", "disregard",
 )
+_CONTINUATION_OPENERS: tuple[str, ...] = _CONDITIONAL_OPENERS + _DISCOURSE_ADVERBS
 _BARE_ANAPHOR_OPENERS: tuple[str, ...] = (
     "it", "it's", "its", "that", "that's", "this is", "they", "they're",
     "no, it", "no, that", "no, it's", "no, that's",
@@ -2257,30 +2267,6 @@ def _is_followup_continuation(
         if name and _contains_anchor(raw, name):
             return False
     low = _normalize_width_and_fold(raw).replace("\u2019", "'").strip()
-    m_col = _COLON_LIKE_RE.search(low)
-    colon_pos = m_col.start() if m_col else -1
-    if colon_pos >= 0:
-        header = low[:colon_pos].strip()
-        if header not in {"correction", "update", "note"}:
-            return False
-        body = low[colon_pos + 1:].strip()
-        if not body or _has_colon_like(body):
-            return False
-        words = re.findall(r"[a-z]+", body)
-        if not words or words[0] not in _CORRECTION_ANAPHOR_WORDS:
-            return False
-        if _followup_has_signal(low, extra_cues):
-            return True
-        body_toks = _raw_token_seq(body)
-        return (
-            ("$" in body or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks))
-            and all(
-                t.isdigit()
-                or t in _FOLLOWUP_FINANCIAL_ALLOWED
-                or any(_cue_prefix_match(t, c) for c in extra_cues)
-                for t in _content_tokens(body)
-            )
-        )
     has_digit = any(ch.isdigit() for ch in low)
     non_empty_sents = [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
     if not non_empty_sents:
@@ -2291,24 +2277,91 @@ def _is_followup_continuation(
         if not clow:
             return False
         pos_ok = s_idx == 0 or not has_digit
-        if _starts_with_opener(clow, _CONTINUATION_OPENERS) and pos_ok:
+        m_col = _COLON_LIKE_RE.search(clow)
+        if m_col is not None:
+            colon_pos = m_col.start()
+            header = clow[:colon_pos].strip()
+            if header not in {"correction", "update", "note"}:
+                return False
+            body = clow[colon_pos + 1:].strip()
+            if not body or _has_colon_like(body):
+                return False
+            words = re.findall(r"[a-z]+", body)
+            if not words or words[0] not in _CORRECTION_ANAPHOR_WORDS:
+                return False
+            if _followup_has_signal(clow, extra_cues):
+                return True
+            body_toks = _raw_token_seq(body)
+            return (
+                ("$" in body or any(t in _FOLLOWUP_OBLIGATION_CUES for t in body_toks))
+                and all(
+                    t.isdigit()
+                    or t in _FOLLOWUP_FINANCIAL_ALLOWED
+                    or any(_cue_prefix_match(t, c) for c in extra_cues)
+                    for t in _content_tokens(body)
+                )
+            )
+        rem_raw = chunk.strip()
+        rem_low = clow
+        for adv in _DISCOURSE_ADVERBS:
+            if _starts_with_opener(rem_low, (adv,)):
+                after_low = rem_low[len(adv):].lstrip(" ,;:-—–")
+                if not _strip_sent_punct(after_low):
+                    return pos_ok
+                if _normalize_width_and_fold(rem_raw[:len(adv)]) != adv:
+                    return False
+                rem_low = after_low
+                rem_raw = rem_raw[len(adv):].lstrip(" ,;:-—–")
+                break
+        if _starts_with_opener(rem_low, _CONDITIONAL_OPENERS) and pos_ok:
+            cond_rem_low = rem_low
+            cond_rem_raw = ""
+            for op in _CONDITIONAL_OPENERS:
+                if _starts_with_opener(rem_low, (op,)):
+                    cond_rem_low = rem_low[len(op):].lstrip(" ,;:-—–")
+                    cond_rem_raw = (
+                        rem_raw[len(op):].lstrip(" ,;:-—–")
+                        if _normalize_width_and_fold(rem_raw[:len(op)]) == op
+                        else ""
+                    )
+                    break
+            if not _strip_sent_punct(cond_rem_low):
+                return False
+            cond_toks = _raw_token_seq(cond_rem_low)
+            cond_content = _content_tokens(cond_rem_low)
+            if cond_content and all(
+                t.isdigit()
+                or t in _FOLLOWUP_FINANCIAL_ALLOWED
+                or any(_cue_prefix_match(t, c) for c in extra_cues)
+                for t in cond_content
+            ):
+                return True
+            return bool(
+                cond_toks
+                and cond_toks[0] in {"they", "it", "that", "this", "you"}
+                and cond_rem_raw
+                and not any(ch.isupper() for ch in cond_rem_raw)
+                and any(
+                    t in _FOLLOWUP_OBLIGATION_CUES or t in _FOLLOWUP_SIGNAL_WORDS
+                    for t in cond_toks
+                )
+            )
+        if (_starts_with_opener(rem_low, _BARE_ANAPHOR_OPENERS) and pos_ok
+                and _followup_has_signal(rem_low, extra_cues)):
             return True
-        if (_starts_with_opener(clow, _BARE_ANAPHOR_OPENERS) and pos_ok
-                and _followup_has_signal(clow, extra_cues)):
+        if _strip_sent_punct(rem_low) in _BARE_FRAGMENT_PHRASES and pos_ok:
             return True
-        if _strip_sent_punct(clow) in _BARE_FRAGMENT_PHRASES and pos_ok:
-            return True
-        stoks = _raw_token_seq(chunk)
+        stoks = _raw_token_seq(rem_raw)
         if (not has_digit
                 and not _has_question_mark(delim)
-                and _sentence_is_contested(chunk, delim)
+                and _sentence_is_contested(rem_raw, delim)
                 and 1 <= len(stoks) <= 2
                 and (
                     len(non_empty_sents) == 1
-                    or all(t in _FOLLOWUP_ALLOWED_TOKENS for t in _content_tokens(chunk))
+                    or all(t in _FOLLOWUP_ALLOWED_TOKENS for t in _content_tokens(rem_raw))
                 )):
             return True
-        chunk_s = chunk.strip()
+        chunk_s = rem_raw.strip()
         if not chunk_s or not chunk_s[0].isalpha():
             return False
         oblig_hits = {t for t in stoks if t in _FOLLOWUP_OBLIGATION_CUES}
@@ -2318,7 +2371,7 @@ def _is_followup_continuation(
             t.isdigit()
             or t in _FOLLOWUP_FINANCIAL_ALLOWED
             or any(_cue_prefix_match(t, c) for c in extra_cues)
-            for t in _content_tokens(chunk)
+            for t in _content_tokens(rem_raw)
         ):
             return False
         if stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS:
@@ -2948,31 +3001,19 @@ def _part_span_ends_np(
     other_entity_names: Sequence[str] = (),
 ) -> bool:
     """True when ``part_name`` terminates its noun phrase (blocks ``SSO migration guides``)."""
-    name_str = str(part_name or "").strip()
     if part_end == len(tokens):
-        if name_str:
-            m_end = re.search(
-                re.escape(name_str) + r"([^\S\n]*)(.?)\s*$",
-                chunk,
-                flags=re.IGNORECASE,
-            )
-            if m_end:
-                next_ch = m_end.group(2)
-                return (not next_ch) or next_ch in ".;!)]"
         raw_seq = _raw_token_seq(part_name)
         if not raw_seq:
             return False
-        m_last = None
-        for match in re.finditer(
-            re.escape(raw_seq[-1]) + r"\b(.*)$",
+        m_last = re.search(
+            re.escape(raw_seq[-1]) + r"([^\w]*)$",
             chunk,
             flags=re.IGNORECASE,
-        ):
-            m_last = match
+        )
         if m_last is None:
             return True
-        tail = m_last.group(1).lstrip()
-        return (not tail) or tail[0] in ".;)!]"
+        tail = m_last.group(1).strip()
+        return (not tail) or all(ch in ".;)!]" or ch.isspace() for ch in tail)
     if part_end < len(tokens):
         if part_end + 1 == len(tokens) and tokens[part_end] in _NP_END_FOLLOWERS:
             return True
@@ -3685,7 +3726,8 @@ def containment_proposal_grounding(
                         or _contains_anchor(val, container)
                     )
                     if (mentions_pair and _text_is_contested(val)) or (
-                        not has_tags and _is_followup_continuation(val, other_names)
+                        not has_tags
+                        and _is_followup_continuation(val, other_names, for_disclosure=False)
                     ):
                         cue = None
                         break
@@ -3781,6 +3823,9 @@ def _dispatch_part_of(
     prepared_by_raw: dict[str, _PreparedTurn] = {
         pt.raw_turn: pt for pt in (prepared_turns or ())
     }
+    prepared_idxs_by_raw: dict[str, list[int]] = {}
+    for _k_pt, _pt_cand in enumerate(prepared_turns or ()):
+        prepared_idxs_by_raw.setdefault(_pt_cand.raw_turn, []).append(_k_pt)
     precomputed_norms: dict[str, str] = {
         pt.raw_turn: pt.norm_turn for pt in (prepared_turns or ())
     }
@@ -3808,7 +3853,9 @@ def _dispatch_part_of(
             val = str(item.get(field_name) or "")
             if not val:
                 continue
-            if not item.get("about_entities") and _is_followup_continuation(val, other_names):
+            if not item.get("about_entities") and _is_followup_continuation(
+                val, other_names, for_disclosure=False
+            ):
                 return True
             if _text_is_contested(val):
                 return True
@@ -4062,18 +4109,30 @@ def _dispatch_part_of(
                     for child_ent, cn_norm, child_name in downward_children
                 )
 
+            undisclosable_followup = False
             for idx, it in item_texts.items():
                 if idx in evidence_items:
                     continue
                 blob = f"{it.get('content') or ''} {it.get('quote') or ''}"
                 if (_contains_anchor(blob, _part_name)
-                        or any(_contains_anchor(blob, cn) for cn in cand_names_list)
-                        or (not it.get("about_entities")
-                            and any(
-                                v and _is_followup_continuation(str(v), other_names)
-                                for v in (it.get("content"), it.get("quote"))
-                            ))):
+                        or any(_contains_anchor(blob, cn) for cn in cand_names_list)):
                     evidence_items.add(idx)
+                elif not it.get("about_entities"):
+                    non_empty_fields = [
+                        str(v).strip()
+                        for v in (it.get("content"), it.get("quote"))
+                        if str(v or "").strip()
+                    ]
+                    if non_empty_fields and all(
+                        _is_followup_continuation(v, other_names, for_disclosure=True)
+                        for v in non_empty_fields
+                    ):
+                        evidence_items.add(idx)
+                    elif any(
+                        _is_followup_continuation(v, other_names, for_disclosure=False)
+                        for v in non_empty_fields
+                    ):
+                        undisclosable_followup = True
             downward_only_items = {
                 idx for idx in evidence_items
                 if idx in item_texts
@@ -4129,7 +4188,23 @@ def _dispatch_part_of(
                     relevant_turns = filtered_turns
             for t in extra_turns:
                 required_quotes.append(t)
-            if source_turns is not None and not _turns_fit_budget(relevant_turns):
+            if not undisclosable_followup and prepared_turns is not None and relevant_turns:
+                relevant_set = set(relevant_turns)
+                for rt in relevant_turns:
+                    for k_pt in prepared_idxs_by_raw.get(rt, ()):
+                        if k_pt + 1 < len(prepared_turns):
+                            nxt_turn = prepared_turns[k_pt + 1].raw_turn
+                            if (nxt_turn not in relevant_set
+                                    and _is_followup_continuation(
+                                        nxt_turn, other_names, for_disclosure=False
+                                    )):
+                                undisclosable_followup = True
+                                break
+                    if undisclosable_followup:
+                        break
+            if undisclosable_followup or (
+                source_turns is not None and not _turns_fit_budget(relevant_turns)
+            ):
                 passage = None
             else:
                 _other_norms = [
@@ -4154,7 +4229,9 @@ def _dispatch_part_of(
                     val = str(it.get(field_name) or "")
                     if not val:
                         continue
-                    if not it.get("about_entities") and _is_followup_continuation(val, other_names):
+                    if not it.get("about_entities") and _is_followup_continuation(
+                        val, other_names, for_disclosure=False
+                    ):
                         return True
                     for sc_idx, (sc, sd) in enumerate(_split_sentences(val)):
                         if not sc.strip():
@@ -4176,7 +4253,9 @@ def _dispatch_part_of(
                         if not is_contested:
                             continue
                         if (idx in part_items_ev
-                                or (sc_idx == 0 and _is_followup_continuation(sc, other_names))
+                                or (sc_idx == 0 and _is_followup_continuation(
+                                    sc, other_names, for_disclosure=False
+                                ))
                                 or (any(t in CONTAINMENT_ANAPHORA for t in stoks)
                                     and (len(stoks) <= 6
                                          or any(_contains_anchor(sc, cn)
@@ -4185,8 +4264,8 @@ def _dispatch_part_of(
                 return False
 
             contested = any(_item_has_part_or_anaphor_contest(idx) for idx in evidence_items)
-            source_turn_contested = False
-            if source_turns is not None and len(relevant_turns) == 1:
+            source_turn_contested = undisclosable_followup
+            if source_turns is not None and len(relevant_turns) == 1 and not source_turn_contested:
                 pt_single = prepared_by_raw.get(relevant_turns[0])
                 if pt_single is not None:
                     part_norm = _norm_anchor_key(_part_name)
@@ -4206,16 +4285,6 @@ def _dispatch_part_of(
                     )
                 else:
                     source_turn_contested = _text_is_contested(relevant_turns[0])
-                if not source_turn_contested and not extra_turns and prepared_turns is not None:
-                    for k_pt, pt_cand in enumerate(prepared_turns):
-                        if pt_cand.raw_turn == relevant_turns[0]:
-                            if k_pt + 1 < len(prepared_turns) and _is_followup_continuation(
-                                prepared_turns[k_pt + 1].raw_turn,
-                                other_names,
-                                for_disclosure=False,
-                            ):
-                                source_turn_contested = True
-                            break
             pair_items_ev = {
                 idx for idx in part_items_ev
                 if any(
@@ -4246,7 +4315,9 @@ def _dispatch_part_of(
                             and not (lead_cand and _contains_anchor(blob, lead_cand))
                             and not (not it.get("about_entities")
                                      and any(
-                                         v and _is_followup_continuation(str(v), other_names)
+                                         v and _is_followup_continuation(
+                                             str(v), other_names, for_disclosure=False
+                                         )
                                          for v in (it.get("content"), it.get("quote"))
                                      ))):
                         continue
@@ -4255,7 +4326,7 @@ def _dispatch_part_of(
                         if not val:
                             continue
                         if not it.get("about_entities") and _is_followup_continuation(
-                            val, other_names
+                            val, other_names, for_disclosure=False
                         ):
                             possessive_contested = True
                             break
@@ -4853,6 +4924,9 @@ def _dispatch_declared(
     prepared_by_raw: dict[str, _PreparedTurn] = {
         pt.raw_turn: pt for pt in (prepared_turns or ())
     }
+    prepared_idxs_by_raw: dict[str, list[int]] = {}
+    for _k_pt, _pt_cand in enumerate(prepared_turns or ()):
+        prepared_idxs_by_raw.setdefault(_pt_cand.raw_turn, []).append(_k_pt)
     precomputed_norms: dict[str, str] = {
         pt.raw_turn: pt.norm_turn for pt in (prepared_turns or ())
     }
@@ -4868,7 +4942,9 @@ def _dispatch_declared(
             val = str(item.get(field_name) or "")
             if not val:
                 continue
-            if not item.get("about_entities") and _is_followup_continuation(val, other_names):
+            if not item.get("about_entities") and _is_followup_continuation(
+                val, other_names, for_disclosure=False
+            ):
                 return True
             if _text_is_contested(val):
                 return True
@@ -4979,18 +5055,34 @@ def _dispatch_declared(
             n for n in all_entity_names
             if _fold(n) != _fold(src) and _fold(n) != _fold(dst)
         ]
+        undisclosable_followup = False
         for idx, it in item_texts.items():
             if idx in evidence_items:
                 continue
             blob = f"{it.get('content') or ''} {it.get('quote') or ''}"
             if (_contains_anchor(blob, src)
-                    or _contains_anchor(blob, dst)
-                    or (not it.get("about_entities")
-                        and any(
-                            v and _is_followup_continuation(str(v), other_names, declared_cue_tokens)
-                            for v in (it.get("content"), it.get("quote"))
-                        ))):
+                    or _contains_anchor(blob, dst)):
                 evidence_items.add(idx)
+            elif not it.get("about_entities"):
+                non_empty_fields = [
+                    str(v).strip()
+                    for v in (it.get("content"), it.get("quote"))
+                    if str(v or "").strip()
+                ]
+                if non_empty_fields and all(
+                    _is_followup_continuation(
+                        v, other_names, declared_cue_tokens, for_disclosure=True
+                    )
+                    for v in non_empty_fields
+                ):
+                    evidence_items.add(idx)
+                elif any(
+                    _is_followup_continuation(
+                        v, other_names, declared_cue_tokens, for_disclosure=False
+                    )
+                    for v in non_empty_fields
+                ):
+                    undisclosable_followup = True
         decl_anchors = [src, dst]
         decl_required_quotes: list[str] = []
         for idx in sorted(evidence_items):
@@ -5013,29 +5105,31 @@ def _dispatch_declared(
             anchor_turn_cache=anchor_turn_cache)
         for t in extra_turns:
             decl_required_quotes.append(t)
-        source_turn_contested = False
-        followup_over_budget = False
-        if source_turns is not None and len(relevant_turns) == 1:
+        if not undisclosable_followup and prepared_turns is not None and relevant_turns:
+            relevant_set = set(relevant_turns)
+            for rt in relevant_turns:
+                for k_pt in prepared_idxs_by_raw.get(rt, ()):
+                    if k_pt + 1 < len(prepared_turns):
+                        nxt_turn = prepared_turns[k_pt + 1].raw_turn
+                        if (nxt_turn not in relevant_set
+                                and _is_followup_continuation(
+                                    nxt_turn,
+                                    other_names,
+                                    declared_cue_tokens,
+                                    for_disclosure=False,
+                                )):
+                            undisclosable_followup = True
+                            break
+                if undisclosable_followup:
+                    break
+        source_turn_contested = undisclosable_followup
+        followup_over_budget = undisclosable_followup
+        if source_turns is not None and len(relevant_turns) == 1 and not source_turn_contested:
             pt_decl = prepared_by_raw.get(relevant_turns[0])
             source_turn_contested = (
                 pt_decl.is_contested if pt_decl is not None
                 else _text_is_contested(relevant_turns[0])
             )
-            if not extra_turns and prepared_turns is not None:
-                for k_pt, pt_cand in enumerate(prepared_turns):
-                    if pt_cand.raw_turn == relevant_turns[0]:
-                        if k_pt + 1 < len(prepared_turns) and _is_followup_continuation(
-                            prepared_turns[k_pt + 1].raw_turn,
-                            other_names,
-                            declared_cue_tokens,
-                            for_disclosure=False,
-                        ):
-                            source_turn_contested = True
-                            if not _turns_fit_budget(
-                                [relevant_turns[0], prepared_turns[k_pt + 1].raw_turn]
-                            ):
-                                followup_over_budget = True
-                        break
         multi_or_contested = (
             (source_turns is not None and len(relevant_turns) > 1)
             or bool(extra_turns)
@@ -5049,7 +5143,7 @@ def _dispatch_declared(
             and _states_declared_directly(src, dst, offered[0], both_items)
         )
         passage: str | None = None
-        if source_turns is not None and (followup_over_budget or not _turns_fit_budget(relevant_turns)):
+        if followup_over_budget or (source_turns is not None and not _turns_fit_budget(relevant_turns)):
             passage = None
             declared_single_ok = False
         elif declared_single_ok and source_turns is not None:
@@ -5076,7 +5170,7 @@ def _dispatch_declared(
             # in this batch); it must not reach a pair whose other end is a graph
             # node the document merely mentioned.
             if passage is None and not (
-                source_turns is not None and (followup_over_budget or not _turns_fit_budget(relevant_turns))
+                followup_over_budget or (source_turns is not None and not _turns_fit_budget(relevant_turns))
             ):
                 _decl_other_norms = [
                     na for on in other_names
