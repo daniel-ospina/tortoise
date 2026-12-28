@@ -5003,3 +5003,141 @@ def test_missing_transitive_dependency_and_namespace_package_not_misdiagnosed_as
     assert v_ns.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, v_ns.line()
     assert "namespace package" in v_ns.detail, v_ns.detail
     assert "Tortoise ORM" not in v_ns.detail, v_ns.detail
+
+
+def test_probe_preserves_harness_cwd_for_relative_pythonpath(
+        project, tmp_path, monkeypatch):
+    """#17674 R2 F1: relative `PYTHONPATH` resolves in harness cwd, not `bin/`."""
+    import os
+    import venv
+
+    fresh_venv = tmp_path / "rel-pp-venv"
+    venv.create(fresh_venv, with_pip=False, symlinks=True)
+    venv_py = fresh_venv / "bin" / "python"
+    site_pkgs = next((fresh_venv / "lib").glob("python*/site-packages"))
+    (site_pkgs / "tortoise").mkdir(parents=True)
+    (site_pkgs / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    (site_pkgs / "tortoise" / "mcp_bridge.py").write_text(
+        "def main(): return 0\n", encoding="utf-8"
+    )
+
+    # Create a shadowing `tortoise/__init__.py` (no mcp_bridge) under `project/src`.
+    shadow_pkg = project / "src" / "tortoise"
+    shadow_pkg.mkdir(parents=True)
+    (shadow_pkg / "__init__.py").write_text("", encoding="utf-8")
+
+    bin_dir = tmp_path / "rel-bin"
+    bin_dir.mkdir()
+    launcher = bin_dir / "tortoise-mcp-bridge"
+    launcher.write_text(f"#!{venv_py}\n", encoding="utf-8")
+    launcher.chmod(0o755)
+
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("PYTHONPATH", "src")
+    _write_config(project, {
+        "type": "stdio",
+        "command": "tortoise-mcp-bridge",
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, verdict.line()
+    assert str((shadow_pkg / "__init__.py").resolve()) in verdict.detail, verdict.detail
+
+
+def test_unusable_outer_shebang_and_relative_direct_shebang_are_rejected(
+        project, tmp_path, monkeypatch):
+    """#17674 R2 F2: broken `env`/`sh` shebangs and relative `#!python3` fail `command-missing`."""
+    import os
+
+    for idx, (header, expected_token) in enumerate((
+        (f"#!/missing/17674/env {sys.executable}\n", "/missing/17674/env"),
+        (f"#!/missing/17674/sh\n'''exec' \"{sys.executable}\" \"$0\" \"$@\"\n' '''\n",
+         "/missing/17674/sh"),
+        ("#!python3\n", "not an absolute path"),
+    )):
+        bin_dir = tmp_path / f"outer-bin-{idx}"
+        bin_dir.mkdir()
+        launcher = bin_dir / "tortoise-mcp-bridge"
+        launcher.write_text(header, encoding="utf-8")
+        launcher.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+        _write_config(project, {
+            "type": "stdio",
+            "command": "tortoise-mcp-bridge",
+            "args": [],
+            "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+        })
+        verdict = mcp_selfcheck.classify("pi", project_dir=project)
+        assert verdict.status == mcp_selfcheck.COMMAND_MISSING, (header, verdict.line())
+        assert expected_token in verdict.detail, (header, verdict.detail)
+
+
+def test_console_script_requires_callable_main_entry_point(
+        project, tmp_path, monkeypatch):
+    """#17674 R2 F3: console-script probe rejects `tortoise.mcp_bridge` lacking callable `main`."""
+    import os
+    import venv
+
+    empty_venv = tmp_path / "ep-venv"
+    venv.create(empty_venv, with_pip=False, symlinks=True)
+    empty_py = empty_venv / "bin" / "python"
+
+    bin_dir = tmp_path / "ep-bin"
+    bin_dir.mkdir()
+    (bin_dir / "tortoise").mkdir()
+    (bin_dir / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    bridge_mod = bin_dir / "tortoise" / "mcp_bridge.py"
+    bridge_mod.write_text("# missing main\n", encoding="utf-8")
+    launcher = bin_dir / "tortoise-mcp-bridge"
+    launcher.write_text(f"#!{empty_py}\n", encoding="utf-8")
+    launcher.chmod(0o755)
+
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    _write_config(project, {
+        "type": "stdio",
+        "command": "tortoise-mcp-bridge",
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    v_missing_main = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_missing_main.status == mcp_selfcheck.SERVER_ERROR, v_missing_main.line()
+    assert "cannot import name 'main'" in v_missing_main.detail, v_missing_main.detail
+
+    # Non-callable `main` also fails.
+    bridge_mod.write_text("main = 123\n", encoding="utf-8")
+    v_not_callable = mcp_selfcheck.classify("pi", project_dir=project)
+    assert v_not_callable.status == mcp_selfcheck.SERVER_ERROR, v_not_callable.line()
+    assert "not callable" in v_not_callable.detail, v_not_callable.detail
+
+
+def test_verbose_python_flag_preserves_missing_module_diagnosis(
+        project, tmp_path, monkeypatch):
+    """#17674 R2 F4: `-v` cleanup output on stderr must not mask `ModuleNotFoundError`."""
+    import os
+    import venv
+
+    empty_venv = tmp_path / "verbose-venv"
+    venv.create(empty_venv, with_pip=False, symlinks=True)
+    empty_py = empty_venv / "bin" / "python"
+
+    bin_dir = tmp_path / "verbose-bin"
+    bin_dir.mkdir()
+    launcher = bin_dir / "tortoise-mcp-bridge"
+    launcher.write_text(f"#!{empty_py} -v\n", encoding="utf-8")
+    launcher.chmod(0o755)
+
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    _write_config(project, {
+        "type": "stdio",
+        "command": "tortoise-mcp-bridge",
+        "args": [],
+        "env": {"TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/"},
+    })
+    verdict = mcp_selfcheck.classify("pi", project_dir=project)
+    assert verdict.status == mcp_selfcheck.PYTHON_LACKS_TORTOISE, verdict.line()
+    assert "No module named 'tortoise'" in verdict.detail, verdict.detail
+    assert "# clear" not in verdict.detail, verdict.detail
