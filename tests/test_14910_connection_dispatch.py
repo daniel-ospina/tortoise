@@ -1690,6 +1690,13 @@ class TestCoMentionIsNotContainment:
             "Acme includes Harbor, which contains Quickstart.",
         ):
             found = dispatch_connections(_batch(part_text))
+            if part_text in {
+                "Harbor contains Quickstart.",
+                "Quickstart is part of Harbor.",
+                "Harbor contains search and Quickstart.",
+                "Within Harbor, Quickstart is included.",
+            }:
+                assert _edges(found) == {("Harbor", "Quickstart")}, part_text
             if not _edges(found):
                 seen: list[str] = []
                 found = dispatch_connections(

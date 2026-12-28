@@ -4500,13 +4500,14 @@ def _dispatch_part_of(
             if len(groups) > 1:
                 iid = "part_of:" + json.dumps([name, group[0]["name"]], ensure_ascii=False)
             details = ", ".join(
-                f"{c['name']} ({c['kind']})" + (f" — {c['summary']}" if c.get("summary") else "")
+                f"{_one_line(c['name'])} ({_one_line(c['kind'])})"
+                + (f" — {_one_line(c['summary'])}" if c.get("summary") else "")
                 for c in group)
             text = (f"Endpoints: {json.dumps([name], ensure_ascii=False)}\n"
                     + (f"Source endpoints: {json.dumps([name], ensure_ascii=False)}\n"
                        if store_backed else "")
-                    + f"Element (potential part): {name} ({part['kind']})\n"
-                    f"Source passage:\n{passage}\n"
+                    + f"Element (potential part): {_one_line(name)} ({_one_line(part['kind'])})\n"
+                    + f"Source passage:\n{passage}\n"
                     + ("Candidate EXISTING parent(s) already in the graph: " if store_backed else
                        "Candidate parent(s) that might contain or include this element: ")
                     + details)
@@ -4905,9 +4906,9 @@ def _dispatch_declared(
             question = {
                 "item_id": f"declared:{src}->{dst}",
                 "text": (f"Endpoints: {json.dumps([src, dst], ensure_ascii=False)}\n"
-                         f"Relation: {src} ({src_kind}) -> {dst} ({dst_kind}) are stated together.\n"
+                         f"Relation: {_one_line(src)} ({_one_line(src_kind)}) -> {_one_line(dst)} ({_one_line(dst_kind)}) are stated together.\n"
                          f"Source passage:\n{result.passage}\n"
-                         f"Which declared relation holds from {src} to {dst}?"),
+                         f"Which declared relation holds from {_one_line(src)} to {_one_line(dst)}?"),
                 "offered": [*offered, NONE],
             }
         pending.append((a, b, src, dst, from_store, offered, result, question))
