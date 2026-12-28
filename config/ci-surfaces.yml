@@ -12501,11 +12501,6 @@ surfaces:
   # #17570/#17578: update_knowledge projection sync suite; subjects are
   # `tortoise/sdk.py`/`record_serve.py`/`projection/__init__.py` (all `core`).
   - test_17570_update_knowledge_projection_sync.py
-  # Declared so their `durations` rows are classified (they were derived into
-  # `core` at read time only; main's #17608/#17610 added the files unrowed).
-  - test_17490_reconciliation.py
-  - test_17491_stage1_nli_triage_funnel.py
-  - test_11713_phase2_kind_check.py
   ep:
   # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
   # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
@@ -15698,12 +15693,6 @@ durations:
   test_11935_capstone_prereg_contract.py: 0.2  # new in #11935 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core` + `tier1` registrations above put the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is hermetic: the pre-registration bundle read + sha256, the ordering gate over three temp git repos and one `--depth=1` clone, the verdict renderer/parser/checker rules and the entry-point guard — `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 1.3
   test_11935_reasoning_loop_capstone.py: 17.3  # new in #11935 (this PR) — flat `DEFAULT_FAST_WEIGHT` for the same reason as the row above (a file this PR ADDS cannot carry a CI reading). The row must EXIST because the `core` registration puts the file in `fast_pool()`. What it covers: ONE end-to-end L1-L7 run on throwaway embedded graphs with per-criterion JSONL journals (L2's 576 pure cells, five read legs, the 4- and 6-level cascades, target revision, four `rebuild_all` parity replays, four explain phases) plus the rendered verdict log's round trip through the offline `--require-green` checker — no docker, no network key, no model call. `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep. ⛔ No local seconds figure and no case count are quoted on purpose. — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 16.3
   test_17570_update_knowledge_projection_sync.py: 2.0  # new in #17570 (#17578), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
-  test_17490_reconciliation.py: 2.0  # new in #17490 (#17608), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
-  test_17491_stage1_nli_triage_funnel.py: 2.0  # new in #17491 (#17610), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
-  test_11713_phase2_kind_check.py: 2.0  # existing unmeasured fast file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
-  test_12211_entity_mutation_label_str_subclass.py: 2.0  # existing unmeasured fast file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
-  test_13632_persisted_identity_coverage.py: 2.0  # existing unmeasured fast file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
-  test_13722_part_b_offload.py: 2.0  # existing unmeasured fast file, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17483_decision_event_no_status.py: 2.0  # new in #17483, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17582_permission_w2_enforcement.py: 2.0  # new in #17582 (#17595), flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_15597_index_placement.py: 0.1  # new in #15597 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep. No local seconds figure is quoted on purpose. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2
