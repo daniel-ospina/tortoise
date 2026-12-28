@@ -314,3 +314,58 @@ def test_lane_calls_without_usage_disclosed():
     assert lane["priced"] is False
     assert lane["reason"] == "usage_present_false"
     assert usd == 0.0
+
+
+# ── Western zero-retention lanes (#14348) ──────────────────────────────────
+
+def test_western_zero_retention_rate_rows_resolve_and_price():
+    """#14348: Fireworks and Together had no row, so their calls priced at
+    $0.0. Every wire id and snapshot resolves — via the bare-model fallback
+    and directly — and price_usage_envelope prices the lane with the cache
+    discount applied."""
+    from tortoise.model_adapters import (
+        _FIREWORKS_FLASH_MODEL,
+        _TOGETHER_FLASH_MODEL,
+    )
+
+    expected_rates = {
+        ("fireworks", _FIREWORKS_FLASH_MODEL): (
+            "deepseek-v4p1-flash", (0.30, 1.20, 0.006), "2026-12-28"),
+        ("fireworks", f"{_FIREWORKS_FLASH_MODEL}-1017"): (
+            "deepseek-v4p1-flash-1017", (0.30, 1.20, 0.006), "2026-12-28"),
+        ("fireworks", f"{_FIREWORKS_FLASH_MODEL}-1214"): (
+            "deepseek-v4p1-flash-1214", (0.15, 0.60, 0.003), "2026-12-28"),
+        ("together", _TOGETHER_FLASH_MODEL): (
+            "DeepSeek-V4.1-Flash", (0.30, 1.20, 0.006), "2026-12-28"),
+        ("together", f"{_TOGETHER_FLASH_MODEL}-1017"): (
+            "DeepSeek-V4.1-Flash-1017", (0.30, 1.20, 0.006), "2026-12-28"),
+        ("together", f"{_TOGETHER_FLASH_MODEL}-1214"): (
+            "DeepSeek-V4.1-Flash-1214", (0.24, 0.96, 0.0048), "2026-12-28"),
+    }
+    for (provider, wire_id), (bare, rates, verified) in expected_rates.items():
+        entry = lookup_rate(provider, wire_id)
+        assert entry is not None, (provider, wire_id)
+        assert entry is lookup_rate(provider, bare)
+        assert (entry["prompt_per_1m"], entry["completion_per_1m"],
+                entry["cache_read_per_1m"]) == rates
+        assert entry["verified_on"] == verified
+        assert entry["estimated"] is False
+
+    provider, wire_id = "fireworks", _FIREWORKS_FLASH_MODEL
+    entry = lookup_rate(provider, wire_id)
+    usd, priced, breakdown = price_usage_envelope(_env({
+        ("extract", provider, wire_id): {
+            "prompt_tokens": 24599, "completion_tokens": 2892,
+            "prompt_cache_hit_tokens": 16256,
+            "prompt_cache_miss_tokens": 24599 - 16256,
+            "calls": 1, "usage_present": True},
+    }))
+    assert priced is True
+    assert breakdown["unpriced"] == []
+    expected_usd = round(((24599 - 16256) * entry["prompt_per_1m"]
+                          + 16256 * entry["cache_read_per_1m"]
+                          + 2892 * entry["completion_per_1m"]) / 1e6, 6)
+    assert math.isclose(usd, expected_usd, abs_tol=1e-9)
+    all_miss = round((24599 * entry["prompt_per_1m"]
+                      + 2892 * entry["completion_per_1m"]) / 1e6, 6)
+    assert usd < all_miss
