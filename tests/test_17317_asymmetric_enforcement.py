@@ -465,8 +465,9 @@ def test_mcp_restricted_key_rejected_on_org_surface(tmp_path, monkeypatch):
         read_scope_mode="selected",
         read_graph_ids=[gs["a"]["graph_id"]])["api_key"]
     with tc:
-        r, body = _mcp_call(tc, key, "tortoise_manage_sources",
-                            {"action": "list"})
+        r, body = _mcp_call(tc, key, "tortoise_admin_tool",
+                            {"name": "configure_workspace_source",
+                             "arguments": {"source": "github", "action": "list"}})
         assert r.status_code == 200, r.text
         result = (body or {}).get("result") or {}
         assert result.get("isError") is True, body
@@ -1053,8 +1054,10 @@ def test_mcp_recording_bound_manager_sibling_graph_denied(tmp_path, monkeypatch)
         team["id"], "bound-mgr", scopes=["team:manage", "graphs:write"],
         graph_id=gs["a"]["graph_id"])["api_key"]
     with tc:
-        r, body = _mcp_call(tc, key, "tortoise_graph_set_recording", {
-            "recording": True, "graph_id": gs["b"]["graph_id"]})
+        r, body = _mcp_call(tc, key, "tortoise_admin_tool", {
+            "name": "configure_workspace_source",
+            "arguments": {"source": "recording", "action": "set_recording",
+                          "recording": True, "graph_id": gs["b"]["graph_id"]}})
         assert r.status_code == 200, r.text
         result = (body or {}).get("result") or {}
         assert result.get("isError") is True, body

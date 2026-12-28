@@ -1,5 +1,7 @@
 # Phase 0.1 — the bridge table
 
+**GENERATED — do not edit.**
+
 **HISTORICAL PRE-V2 SNAPSHOT — superseded by MCP v2 (#17543).** `tools/bridge_table.py --check` is retired and exits non-zero; do not treat this file as a live drift gate.
 
 Every `file:line` in this document is **read from the source at build time**, so it cannot

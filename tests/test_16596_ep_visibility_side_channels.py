@@ -3186,6 +3186,9 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
             )
             conf_payload = _extract_mcp_payload(conf_res)
             assert conf_payload
+            conf_dumped = json.dumps(conf_payload, default=str)
+            assert c_hidden_attack in conf_dumped
+            assert "Classified stellarcore postmortem" not in conf_dumped
             for forbidden_key in ("variance", "alpha", "beta", "effective_n"):
                 assert forbidden_key not in conf_payload
 
@@ -3248,6 +3251,9 @@ def test_16596_production_resolver_binding_http_and_mcp_end_to_end(
                 )
             )
             conf_fail_payload = _extract_mcp_payload(conf_fail)
+            fail_dumped = json.dumps(conf_fail_payload, default=str)
+            assert c_hidden_attack not in fail_dumped
+            assert "Classified stellarcore postmortem" not in fail_dumped
             for forbidden_key in ("variance", "alpha", "beta", "effective_n"):
                 assert forbidden_key not in conf_fail_payload
         finally:

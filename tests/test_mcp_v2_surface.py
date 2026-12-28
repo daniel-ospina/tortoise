@@ -398,6 +398,7 @@ def test_registry_and_live_surface_match_and_all_targets_resolve():
 
 def test_live_core_sdk_bindings_are_consumed():
     """#3904 carried to v2: every declared core sdk_method is approved and read."""
+    import ast
     import importlib
     import inspect
 
@@ -405,11 +406,13 @@ def test_live_core_sdk_bindings_are_consumed():
     from tortoise.tool_registry import TOOL_REGISTRY
 
     approved = importlib.import_module("tortoise.__all__").__all__
-    src = inspect.getsource(mcp_v2) + inspect.getsource(mcp_server)
+    attrs: set[str] = set()
+    for module in (mcp_v2, mcp_server):
+        for node in ast.walk(ast.parse(inspect.getsource(module))):
+            if isinstance(node, ast.Attribute):
+                attrs.add(node.attr)
     for t in TOOL_REGISTRY:
         if not t.sdk_method:
             continue
         assert t.sdk_method in approved, t.name
-        import re
-        assert re.search(rf"\.{re.escape(t.sdk_method)}\b", src), (
-            t.name, t.sdk_method)
+        assert t.sdk_method in attrs, (t.name, t.sdk_method)

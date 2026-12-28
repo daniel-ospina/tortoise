@@ -3857,8 +3857,8 @@ _V2_RETIRED_TEST_MODULES = {
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(session, config, items):
     for item in items:
-        mod = getattr(item, "module", None)
-        mod_name = getattr(mod, "__name__", "") if mod is not None else ""
-        stem = mod_name.rsplit(".", 1)[-1]
-        if mod_name == f"tests.{stem}" and stem in _V2_RETIRED_TEST_MODULES:
+        from pathlib import Path as _Path
+        fspath = _Path(str(getattr(item, "fspath", ""))).resolve()
+        stem = fspath.stem
+        if stem in _V2_RETIRED_TEST_MODULES and fspath.parent == _Path(__file__).resolve().parent:
             item.add_marker(pytest.mark.skip(reason=_V2_RETIRED_TEST_MODULES[stem]))
