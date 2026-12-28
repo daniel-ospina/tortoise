@@ -859,11 +859,12 @@ def test_replay_reuses_journal_and_dedups_existing_nodes(sdk, monkeypatch) -> No
     counts = _node_counts(proj)
 
     calls.clear()
-    # Composite cursor at the same timestamp but a HIGHER item number: item 1
-    # is behind the composite bound and must be skipped even with empty states
-    # (without the composite filter it would re-emit a creation event).
+    # Items strictly older than the committed cursor timestamp are skipped
+    # even with empty states (without the cursor filter they would re-emit a
+    # creation event).
     _connector_row(cp)["sync_cursor"] = {
-        **cursor_first, "issues_number": 99, "states": {},
+        **cursor_first, "issues_updated_at": "2026-07-19T12:00:01Z",
+        "issues_number": 99, "states": {},
     }
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
     steady = worker.run_one(T0)
@@ -1603,6 +1604,12 @@ def test_historical_check_runs_beyond_first_scan_window_are_baselined(
                 "html_url": "https://github.com/acme/repo1/runs/9300",
             },
             {
+                "id": 9250, "name": "boundary-job", "status": "completed",
+                "conclusion": "success",
+                "completed_at": "2026-07-20T08:00:00Z",
+                "html_url": "https://github.com/acme/repo1/runs/9250",
+            },
+            {
                 "id": 9400, "name": "new-job", "status": "completed",
                 "conclusion": "success",
                 "completed_at": "2026-07-20T09:00:00Z",
@@ -1621,6 +1628,11 @@ def test_historical_check_runs_beyond_first_scan_window_are_baselined(
     proj = sdk._get_proj()
     assert proj.g.query(
         "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9300-success'}) "
+        "RETURN count(e)").result_set[0][0] == 0
+    # Same instant expressed with a Z suffix (vs +00:00 baseline) is still
+    # historical and suppressed.
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9250-success'}) "
         "RETURN count(e)").result_set[0][0] == 0
     # A completion newer than the baseline instant on the same pending SHA is
     # genuine and must emit (not be suppressed as baseline).
@@ -1668,3 +1680,56 @@ def test_indexer_reopened_event_dedups_without_reopened_2(sdk) -> None:
         "'github-issue-acme/repo1-1-reopened' RETURN e.eventId"
     ).result_set == [["github-issue-acme/repo1-1-reopened"]]
     assert _node_counts(proj) == counts_before
+
+
+def test_same_second_lower_number_update_is_not_dropped(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(5, state="open", updated_at="2026-07-19T12:00:00Z"),
+        _issue(10, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    # Issue #5 closes at the SAME second the cursor advanced past #10.
+    adapter.issues = [
+        _issue(5, state="closed", closed_at="2026-07-19T12:00:00Z",
+               updated_at="2026-07-19T12:00:00Z"),
+        _issue(10, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_created == 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-5-closed'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.issue.closed"
+
+
+def test_webhook_secret_decrypt_failure_fails_closed(sdk, monkeypatch) -> None:
+    cp = _cp()
+    _connector_row(cp)["credential_enc"] = "ciphertext-that-fails"
+    worker = _worker(cp, sdk, _FakeGitHub(issues=[]))
+    payload = {"action": "closed", "repository": {"full_name": REPO},
+               "issue": {"number": 1}}
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    headers = {
+        "X-GitHub-Event": "issues",
+        "X-GitHub-Delivery": "decrypt-fail",
+        "X-Hub-Signature-256": _sign("global-secret", body),
+    }
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "global-secret")
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("kms down")
+
+    monkeypatch.setattr("tortoise.crypto.decrypt_token_for", _boom)
+    result = EventFeedIngress(worker).handle_webhook(
+        org_id=ORG, connector_id=CONN, source_type="github",
+        event_type="issues", payload=payload, headers=headers, body=body,
+    )
+    assert result["status_code"] == 503
+    assert result["reason"] == "connector_secret_decrypt_failed"
+    assert result["accepted"] is False and result["enqueued"] is False
+    assert cp.tables["connector_sync_jobs"] == []

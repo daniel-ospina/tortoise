@@ -808,6 +808,13 @@ class EventFeedIngress:
                 _logger.warning(
                     "connector webhook secret decrypt failed type=%s",
                     type(exc).__name__)
+                return {
+                    "status_code": 503,
+                    "accepted": False,
+                    "enqueued": False,
+                    "duplicate": False,
+                    "reason": "connector_secret_decrypt_failed",
+                }
         effective_source_type = (
             str(connector.get("source_type") or "")
             if isinstance(connector, Mapping) else ""

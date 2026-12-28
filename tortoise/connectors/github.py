@@ -30,6 +30,20 @@ logger = logging.getLogger(__name__)
 #: busy repo cannot outrun the 120 s sync-job lease or the API budget.
 _MAX_CHECK_RUN_SCANS_PER_POLL = 10
 
+
+def _iso_instant(value: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
+    except (ValueError, TypeError):
+        return None
+
+
+def _iso_le(left: str, right: str) -> bool:
+    ldt, rdt = _iso_instant(left), _iso_instant(right)
+    if ldt is not None and rdt is not None:
+        return ldt <= rdt
+    return left <= right
+
 from tortoise import github_map  # noqa: E402 — the shared #1725 mapper
 from tortoise.connectors.event_feed import (  # noqa: E402
     ConnectorEvent,
@@ -909,10 +923,7 @@ class GitHubConnector:
                 continue
             if not number:
                 continue
-            if prev_updated and (
-                updated < prev_updated
-                or (updated == prev_updated and number <= prev_number)
-            ):
+            if prev_updated and updated < prev_updated:
                 continue
             is_pr = isinstance(item.get("pull_request"), dict)
             if is_pr:
@@ -1025,7 +1036,7 @@ class GitHubConnector:
                     _touch(check_run_seen, seen_key, conclusion)
                     if (is_pending_baseline and completed_at
                             and baseline_at
-                            and completed_at <= baseline_at):
+                            and _iso_le(completed_at, baseline_at)):
                         # Historical completion on a SHA first observed at the
                         # connector baseline: record seen, do not emit.
                         continue
