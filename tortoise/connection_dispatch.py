@@ -436,7 +436,7 @@ _THOUSANDS_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 #: no tokens: with one-character tokens retained (#15656), their stray letters
 #: would otherwise enter the raw sequence and read as words between a subject
 #: and its cue.
-_DOTTED_INITIALISM_RE = re.compile(r"\b(?:[a-z]\.){2,}")
+_DOTTED_INITIALISM_RE = re.compile(r"\b(?:[a-z]\.){2,}", re.IGNORECASE)
 
 #: Contracted forms expanded at TOKENISATION — before ANY cue reader sees the tokens
 #: (#15645 class (vi), the reported harm). *"…hasn't changed in substance but now covers
@@ -760,12 +760,14 @@ def _tokenise(text: object) -> list[str]:
 #: the evidence that the word is a PROPER NOUN and therefore a name rather than the
 #: ordinary noun it spells (`#15701` review): a lowercased fold made a one-word
 #: container name match any use of that word in prose.
-_CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]+")
+_CASED_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]*")
 
 
 def _cased_tokens(text: object) -> list[str]:
     """Punctuation-dropping, function-word-keeping, CASE-KEEPING tokens."""
-    return _CASED_TOKEN_RE.findall(str(text or ""))
+    s = _THOUSANDS_GROUP_RE.sub("", str(text or ""))
+    s = _DOTTED_INITIALISM_RE.sub(" ", s)
+    return _CASED_TOKEN_RE.findall(s)
 
 
 #: Sentence terminators + line breaks — the boundary a capital stops being evidence
@@ -2090,9 +2092,11 @@ def _token_set_with_possessives(tokens: Sequence[str]) -> set[str]:
 
 
 def _subject_span_ok(tokens: Sequence[str], index: int, j: int,
-                     container_tokens: frozenset[str]) -> bool:
-    """Is the container at ``j`` the verb cue's grammatical SUBJECT?"""
-    if j > 0 and tokens[j - 1] in _PREP_BEFORE_CONTAINER:
+                     container_tokens: frozenset[str], *,
+                     span_start: int | None = None) -> bool:
+    """Is the container span ending at ``j`` the verb cue's subject?"""
+    start = j if span_start is None else span_start
+    if start > 0 and tokens[start - 1] in _PREP_BEFORE_CONTAINER:
         return False
     between = tokens[j + 1:index]
     if any(t in _RELATIVE_MARKERS for t in between):
@@ -3217,7 +3221,9 @@ def _cross_kind_pair_supported(
                         if tokens[v] not in _CROSS_KIND_DELIVERY_VERBS:
                             continue
                         if (
-                            _subject_span_ok(tokens, v, c_end, container_tokens)
+                            _subject_span_ok(
+                                tokens, v, c_end, container_tokens,
+                                span_start=c_start)
                             and all(t in delivery_obj_allowed for t in tokens[v + 1:p_start])
                             and not any(
                                 t in _CONTAINMENT_BLOCK_BEFORE
@@ -3434,7 +3440,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         and not _contrast_before(tokens, j_start)
                         and not _has_complementizer_before(tokens, j_start)
                         and _subject_span_ok(tokens, index, j,
-                                              container_tokens)
+                                              container_tokens,
+                                              span_start=j_start)
                         for j_start, j in zip(container_at, container_end_at,
                                               strict=True))
                     if not container_before:
@@ -3503,7 +3510,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         and not _contrast_before(tokens, j_start)
                         and not _has_complementizer_before(tokens, j_start)
                         and _subject_span_ok(tokens, index, j,
-                                             container_tokens)
+                                             container_tokens,
+                                             span_start=j_start)
                         for j_start, j in zip(container_at, container_end_at, strict=True))
                     # Passive locative fronting ("In Harbor, Quickstart is
                     # included"): container inside the locative PP before the
@@ -3588,7 +3596,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                and (any(0 < index - j <= 8
                                         and not _has_complementizer_before(tokens, j_start)
                                         and _subject_span_ok(
-                                            tokens, index, j, part_tokens)
+                                            tokens, index, j, part_tokens,
+                                            span_start=j_start)
                                         and not any(
                                             t in _INDIRECT_TOPIC_PREPS
                                             for t in tokens[:j_start])
@@ -5305,6 +5314,7 @@ def _split_clause_parts(
     tuple[str, ...],
     tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...], bool], ...],
 ]:
+    chunk = _THOUSANDS_GROUP_RE.sub("", chunk)
     parts = _CLAUSE_BREAK_RE.split(chunk)
     head = parts[0]
     head_toks = tuple(_raw_token_seq(head))
@@ -5783,7 +5793,9 @@ def _dispatch_declared(
                                     src_end = src_end_excl - 1
                                     dst_start, dst_end = min(dst_spans)
                                     if (
-                                        _subject_span_ok(ctoks, p0, src_end, src_tokens)
+                                        _subject_span_ok(
+                                            ctoks, p0, src_end, src_tokens,
+                                            span_start=src_start)
                                         and not _contrast_before(ctoks, p0)
                                         and not any(
                                             t in _CONTAINMENT_BLOCK_BEFORE

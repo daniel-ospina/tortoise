@@ -8,7 +8,11 @@ restatement. And a thousands-grouped number lost its leading digit (``2,000`` ->
 from __future__ import annotations
 
 from tortoise.connection_dispatch import (
+    _cased_tokens,
     _content_tokens,
+    _mentions_name,
+    _split_clauses_with_tokens,
+    _states_containment,
     _tokenise,
     question_scope,
     triage_pairs,
@@ -40,3 +44,22 @@ def test_single_digit_values_are_retained_and_answers_differ() -> None:
 
 def test_thousands_separator_is_preserved_as_one_number() -> None:
     assert _tokenise("2,000 seats") == _tokenise("2000 seats") == ["2000", "seats"]
+    clauses = _split_clauses_with_tokens(
+        "Harbor contains 2,000 seats.", frozenset({"harbor", "2000", "seats"}))
+    assert clauses[0][1] == ("harbor", "contains", "2000", "seats")
+
+
+def test_cased_tokens_keep_a_one_character_name_distinct() -> None:
+    assert _cased_tokens("Product Y") == ["Product", "Y"]
+    assert not _mentions_name(
+        _cased_tokens("We shipped Product X"), _cased_tokens("Product Y"))
+
+
+def test_preposition_before_a_multi_token_container_is_not_a_subject() -> None:
+    batch = {
+        "points": [{"content": "The plan for Product Y has Quickstart.",
+                    "about_entities": []}],
+        "events": [],
+    }
+    assert _states_containment(
+        batch, {"items": set()}, "Quickstart", "Product Y") is None
