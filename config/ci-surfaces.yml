@@ -4411,6 +4411,7 @@ surfaces:
   - test_16668_altitude_residency.py
   - test_16668_structural_grounding.py
   - test_16672_probabilistic_supersession.py
+  - test_17493_out_of_order_backfill_reconciliation.py
   - test_16673_entity_criteria_and_decision_ui.py
   - test_16675_create_entity_and_event_search_latency.py
   - test_16684_embed_seam_interactive_priority.py
@@ -14899,6 +14900,8 @@ tier1:
 # ── #9017 (2026-10-18): the slow pool's weights and its leg split are MEASURED
 #
 slow_files:
+# All 24 ingestion orders and journal rebuilds use private FalkorDB graphs.
+- test_17493_out_of_order_backfill_reconciliation.py
 # #10194: this list is a DECLARATION (the file exists, is slow, and needs a
 # `durations` weight + a classification), not the leg membership. The legs run
 # `slow_gating_files()` — this list minus `carve_out` minus the non-gating lane —
@@ -15708,6 +15711,7 @@ durations:
   test_17490_reconciliation.py: 2.0  # new in #17490, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17491_stage1_nli_triage_funnel.py: 2.0  # new in #17491, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_onboarding_attribution.py: 2.0  # new in #17595, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17493_out_of_order_backfill_reconciliation.py: 2.0  # new in #17493, DEFAULT_FAST_WEIGHT until a push-to-main junit sweep
   test_connector_sync_worker.py: 2.0  # new in #2639, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_11935_capstone_prereg_contract.py: 0.2  # new in #11935 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core` + `tier1` registrations above put the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is hermetic: the pre-registration bundle read + sha256, the ordering gate over three temp git repos and one `--depth=1` clone, the verdict renderer/parser/checker rules and the entry-point guard — `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 1.3
   test_11935_reasoning_loop_capstone.py: 17.3  # new in #11935 (this PR) — flat `DEFAULT_FAST_WEIGHT` for the same reason as the row above (a file this PR ADDS cannot carry a CI reading). The row must EXIST because the `core` registration puts the file in `fast_pool()`. What it covers: ONE end-to-end L1-L7 run on throwaway embedded graphs with per-criterion JSONL journals (L2's 576 pure cells, five read legs, the 4- and 6-level cascades, target revision, four `rebuild_all` parity replays, four explain phases) plus the rendered verdict log's round trip through the offline `--require-green` checker — no docker, no network key, no model call. `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep. ⛔ No local seconds figure and no case count are quoted on purpose. — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 16.3
