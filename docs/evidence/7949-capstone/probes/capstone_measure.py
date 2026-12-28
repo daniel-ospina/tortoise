@@ -199,14 +199,9 @@ def _sdk_line(code: str) -> int:
 #: The meta fold's cite, in the exact shape the causes below print it — derived
 #: from the tree at run time (see ``_sdk_line``), never typed.
 #:
-#: The anchor is the POST-#9116 fold (``"stats":
-#: _capture_stats_with_step_witness(out, len(extracted))``), because the merge
-#: that brought ``_sdk_line`` in also brought the seam this PR lands: the
-#: pre-seam ``"stats": out.get("stats")`` occurs on NO line of the merged tree,
-#: so a cite derived from it would raise at import. Deriving it means the number
-#: below stays right on every tree; typing the OLD code would have frozen the
-#: probe to a fold the branch deletes.
-META_FOLD_CITE = f"tortoise/sdk.py:{_sdk_line('"stats": _capture_stats_with_step_witness(')}"
+#: Since #17555, the meta fold captures the stats in a local assignment:
+#: ``_stats_out = _capture_stats_with_step_witness(out, len(extracted))``.
+META_FOLD_CITE = f"tortoise/sdk.py:{_sdk_line('_stats_out = _capture_stats_with_step_witness(')}"
 
 #: The other two ``sdk.py`` sites this probe PRINTS (the emitted composition line
 #: and ``E3_RULE``), derived from the tree for exactly the reason ``_sdk_line``
