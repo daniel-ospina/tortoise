@@ -24,12 +24,16 @@ mirroring the SQL semantics the real functions execute
 """
 from __future__ import annotations
 
+import contextlib
 import copy
+import hashlib
 import itertools
 import json
 import re
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 
@@ -72,6 +76,10 @@ UUID_FILTER_COLUMNS: set[tuple[str, str]] = {
     ("connector_snapshot_rows", "connector_id"),
     ("connector_erasure_tombstones", "id"),
     ("connector_erasure_tombstones", "connector_id"),
+    # #2639 (migration 20261227020000): durable connector sync job queue.
+    ("connector_sync_jobs", "job_id"),
+    ("connector_sync_jobs", "connector_id"),
+    ("connector_sync_jobs", "lock_token"),
 }
 
 
@@ -166,6 +174,25 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("connector_snapshot_rows", "expires_at"),
     ("connector_snapshot_rows", "created_at"),
     ("connector_erasure_tombstones", "erased_at"),
+    # #2639 (migration 20261227020000): durable connector sync job queue.
+    ("connector_sync_jobs", "available_at"),
+    ("connector_sync_jobs", "locked_until"),
+    ("connector_sync_jobs", "started_at"),
+    ("connector_sync_jobs", "finished_at"),
+    ("org_group_members", "created_at"),
+    ("org_groups", "created_at"),
+    ("org_agents", "created_at"),
+    ("org_agents", "revoked_at"),
+    ("org_agent_grants", "created_at"),
+    ("org_agent_grants", "revoked_at"),
+    ("org_agent_grants", "expires_at"),
+    ("org_space_grants", "created_at"),
+    ("org_space_grants", "revoked_at"),
+    ("org_space_grants", "expires_at"),
+    ("connector_sync_jobs", "created_at"),
+    ("connector_sync_jobs", "updated_at"),
+    ("connector_sync_admitted_points", "created_at"),
+    ("connector_sync_idempotency_keys", "created_at"),
     ("deck_views", "viewed_at"),
     # #13094 steps 1-2 (migration 20261201000001): `public.graph_event`, the change
     # feed's record home. `ts` is the node's own instant stored as `timestamptz`
@@ -248,6 +275,31 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("waitlist_subscribers", "consented_at"),
     ("waitlist_subscribers", "created_at"),
     ("webhook_events", "first_seen"),
+    # Pre-existing main-red registry drift (the #13316/#16056 class): these
+    # timestamptz columns landed via recent migrations without a registry entry,
+    # so `test_registry_matches_the_migrations` was red on main before #2639.
+    ("capacity_census_snapshot", "captured_at"),
+    ("connector_logical_source_state", "lease_expires_at"),
+    ("connector_logical_source_state", "updated_at"),
+    ("memory_feedback_judgements", "created_at"),
+    ("memory_injection_events", "created_at"),
+    ("org_encryption_keys", "created_at"),
+    ("org_encryption_keys", "destroyed_at"),
+    ("org_encryption_keys", "rotated_at"),
+    ("org_item_scopes", "created_at"),
+    ("org_item_scopes", "updated_at"),
+    ("org_permission_audit", "created_at"),
+    ("org_permission_grants", "created_at"),
+    ("org_permission_grants", "expires_at"),
+    ("org_permission_grants", "revoked_at"),
+    ("org_permission_key_bindings", "created_at"),
+    ("org_permission_key_bindings", "revoked_at"),
+    ("org_permission_quarantine", "created_at"),
+    ("org_permission_quarantine", "reviewed_at"),
+    ("org_permission_settings", "updated_at"),
+    ("org_permission_spaces", "created_at"),
+    ("record_vector_coverage", "updated_at"),
+    ("record_vector_coverage", "verified_at"),
 }
 
 
@@ -439,13 +491,62 @@ def _tombstone_tokens(coords: set[str]) -> set[str]:
 def _cursor_matches_tombstone(cursor: object, tokens: set[str]) -> bool:
     if cursor is None or not tokens:
         return False
-    cursor_text = json.dumps(cursor, sort_keys=True)
+    numeric_re = re.compile(
+        r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$")
+
+    def _texts(node):
+        if isinstance(node, str):
+            yield node
+        elif isinstance(node, bool):
+            yield "true" if node else "false"
+        elif isinstance(node, Mapping):
+            for key, value in node.items():
+                yield from _texts(key)
+                yield from _texts(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                yield from _texts(value)
+
+    def _numbers(node):
+        if isinstance(node, bool):
+            return
+        if isinstance(node, (int, float)):
+            try:
+                value = Decimal(str(node))
+            except (InvalidOperation, ValueError):
+                return
+            if value.is_finite():
+                yield value
+        elif isinstance(node, str):
+            if len(node) <= 200 and numeric_re.fullmatch(node):
+                try:
+                    value = Decimal(node)
+                except (InvalidOperation, ValueError):
+                    return
+                if value.is_finite():
+                    yield value
+        elif isinstance(node, Mapping):
+            for value in node.values():
+                yield from _numbers(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                yield from _numbers(value)
+
+    texts = list(_texts(cursor))
+    numbers = list(_numbers(cursor))
     for tok in tokens:
         pat = re.compile(
-            rf"(?<![A-Za-z0-9_-]){re.escape(tok)}(?![A-Za-z0-9_-])"
+            rf"(?<![A-Za-z0-9_]){re.escape(tok)}(?![A-Za-z0-9_])"
         )
-        if pat.search(cursor_text):
+        if any(pat.search(text) for text in texts):
             return True
+        if len(tok) <= 200 and numeric_re.fullmatch(tok):
+            try:
+                tok_num = Decimal(tok)
+            except (InvalidOperation, ValueError):
+                continue
+            if any(value == tok_num for value in numbers):
+                return True
     return False
 
 
@@ -988,6 +1089,896 @@ class FakeControlPlane:
                     "overdue_count": row["overdue_count"],
                     "owner": owner, "next_retry_at": row.get("due_at")}
 
+    # ── #2639 connector sync queue RPCs (migration 20261227020000) ──────────
+    def _emulate_connector_sync_queue_rpc(
+            self, fn: str, p: dict) -> object:
+        """Model the five durable queue RPCs over in-memory rows.
+
+        Called under ``self._patch_lock`` so concurrent worker threads
+        serialize the way concurrent SQL statements do: a claim takes the
+        row/lease atomically, so two workers can never claim one job.
+        """
+        from datetime import timedelta
+
+        jobs = self.tables.setdefault("connector_sync_jobs", [])
+        idem_keys = self.tables.setdefault("connector_sync_idempotency_keys", [])
+        conns = self.tables.get("connectors", [])
+        now_raw = p.get("p_at")
+        now = _as_dt(now_raw) if now_raw is not None else _utcnow()
+        if now is None:
+            now = _utcnow()
+
+        def iso(dt):
+            return dt.isoformat() if isinstance(dt, datetime) else str(dt)
+
+        def find_conn(org_id, connector_id):
+            return next(
+                (c for c in conns
+                 if str(c.get("id")) == str(connector_id)
+                 and c.get("org_id") == org_id),
+                None,
+            )
+
+        def gen_of(conn) -> int:
+            g = conn.get("config_generation")
+            return int(g) if g is not None else 1
+
+        def job_copy(job):
+            return copy.deepcopy(job)
+
+        if fn == "enqueue_connector_sync_job":
+            trigger = p.get("p_trigger", "schedule")
+            if trigger not in ("schedule", "webhook", "manual", "backfill"):
+                return {"enqueued": False, "reason": "invalid_trigger"}
+            max_attempts = p.get("p_max_attempts", 5)
+            if (isinstance(max_attempts, bool)
+                    or not isinstance(max_attempts, int)
+                    or max_attempts < 1 or max_attempts > 50):
+                return {"enqueued": False, "reason": "invalid_max_attempts"}
+            org_id = p.get("p_org_id")
+            connector_id = p.get("p_connector_id")
+            key_raw = p.get("p_idempotency_key")
+            key = key_raw.strip() if isinstance(key_raw, str) else ""
+            key = key or None
+            conn = find_conn(org_id, connector_id)
+            if conn is None:
+                return {"enqueued": False, "reason": "connector_not_found"}
+            if key is not None:
+                key_row = next(
+                    (k for k in idem_keys
+                     if k.get("idempotency_key") == key
+                     and k.get("org_id") == org_id
+                     and str(k.get("connector_id")) == str(connector_id)),
+                    None,
+                )
+                dup = None
+                if key_row is not None:
+                    dup = next(
+                        (j for j in jobs
+                         if str(j.get("job_id")) == str(key_row.get("job_id"))),
+                        None,
+                    )
+                if dup is None:
+                    dup = next(
+                        (j for j in jobs
+                         if j.get("idempotency_key") == key
+                         and j.get("org_id") == org_id
+                         and str(j.get("connector_id")) == str(connector_id)),
+                        None,
+                    )
+                if dup is not None:
+                    return {
+                        "enqueued": False,
+                        "reason": "duplicate_idempotency_key",
+                        "job_id": dup.get("job_id"),
+                        "status": dup.get("status"),
+                        "config_generation": dup.get("config_generation"),
+                    }
+            if trigger == "schedule":
+                parked = []
+                for j in jobs:
+                    if not (
+                        j.get("org_id") == org_id
+                        and str(j.get("connector_id")) == str(connector_id)
+                        and j.get("status") == "dead_letter"
+                        and int(j.get("config_generation") or 0) == gen_of(conn)
+                    ):
+                        continue
+                    dead_at = j.get("finished_at") or j.get("updated_at") or ""
+                    later_done = any(
+                        d.get("org_id") == org_id
+                        and str(d.get("connector_id")) == str(connector_id)
+                        and int(d.get("config_generation") or 0) == gen_of(conn)
+                        and d.get("status") == "done"
+                        and (d.get("finished_at") or d.get("updated_at") or "") > dead_at
+                        for d in jobs
+                    )
+                    if not later_done:
+                        parked.append(j)
+                if parked:
+                    parked.sort(
+                        key=lambda j: (j.get("finished_at") or "", j.get("created_at") or ""),
+                        reverse=True,
+                    )
+                    newest = parked[0]
+                    return {
+                        "enqueued": False,
+                        "reason": "dead_letter_parked",
+                        "job_id": newest.get("job_id"),
+                        "status": newest.get("status"),
+                        "config_generation": newest.get("config_generation"),
+                    }
+            active = next(
+                (j for j in jobs
+                 if j.get("org_id") == org_id
+                 and str(j.get("connector_id")) == str(connector_id)
+                 and j.get("status") == "queued"
+                 and int(j.get("config_generation") or 0) == gen_of(conn)),
+                None,
+            )
+            if active is not None:
+                if key is not None and not any(
+                    k.get("idempotency_key") == key
+                    and k.get("org_id") == org_id
+                    and str(k.get("connector_id")) == str(connector_id)
+                    for k in idem_keys
+                ):
+                    idem_keys.append({
+                        "id": str(uuid.uuid4()),
+                        "org_id": org_id,
+                        "connector_id": str(connector_id),
+                        "idempotency_key": key,
+                        "job_id": active.get("job_id"),
+                        "created_at": iso(now),
+                    })
+                return {
+                    "enqueued": False,
+                    "reason": "active_job_exists",
+                    "job_id": active.get("job_id"),
+                    "status": active.get("status"),
+                    "config_generation": active.get("config_generation"),
+                }
+            job = {
+                "job_id": str(uuid.uuid4()),
+                "org_id": org_id,
+                "connector_id": str(connector_id),
+                "trigger": trigger,
+                "idempotency_key": key,
+                "config_generation": gen_of(conn),
+                "status": "queued",
+                "attempt": 0,
+                "max_attempts": max_attempts,
+                "available_at": iso(now),
+                "locked_by": None,
+                "lock_token": None,
+                "locked_until": None,
+                "started_at": None,
+                "finished_at": None,
+                "last_error": None,
+                "result": None,
+                "created_at": iso(now),
+                "updated_at": iso(now),
+            }
+            jobs.append(job)
+            if key is not None:
+                idem_keys.append({
+                    "id": str(uuid.uuid4()),
+                    "org_id": org_id,
+                    "connector_id": str(connector_id),
+                    "idempotency_key": key,
+                    "job_id": job["job_id"],
+                    "created_at": iso(now),
+                })
+            return {
+                "enqueued": True,
+                "reason": "enqueued",
+                "job_id": job["job_id"],
+                "org_id": org_id,
+                "connector_id": job["connector_id"],
+                "trigger": trigger,
+                "status": "queued",
+                "config_generation": job["config_generation"],
+                "max_attempts": max_attempts,
+                "available_at": job["available_at"],
+            }
+
+        if fn == "claim_connector_sync_job":
+            worker_id = p.get("p_worker_id")
+            if not isinstance(worker_id, str) or not worker_id.strip():
+                return {"claimed": False, "reason": "missing_worker_id"}
+            lease = p.get("p_lease_seconds", 120)
+            if (isinstance(lease, bool) or not isinstance(lease, int)
+                    or lease < 1 or lease > 3600):
+                return {"claimed": False, "reason": "invalid_lease_seconds"}
+            max_tenant = p.get("p_max_tenant_running", 1)
+            if (isinstance(max_tenant, bool) or not isinstance(max_tenant, int)
+                    or max_tenant < 1 or max_tenant > 100):
+                return {"claimed": False, "reason": "invalid_max_tenant_running"}
+
+            source_types = p.get("p_source_types")
+            allowed = set(source_types) if source_types is not None else None
+            org_filter = p.get("p_org_id")
+            graph_filter = p.get("p_graph_id")
+
+            def job_in_scope(j, c) -> bool:
+                if org_filter is not None and j.get("org_id") != org_filter:
+                    return False
+                if graph_filter is not None and (
+                        c is None
+                        or str(c.get("graph_id") or "") != str(graph_filter)):
+                    return False
+                return not (
+                    allowed is not None
+                    and (c is None
+                         or str(c.get("source_type") or "") not in allowed)
+                )
+
+            reaped = 0
+            for j in jobs:
+                if j.get("status") == "running" and j.get("locked_until") is not None:
+                    c = find_conn(j.get("org_id"), j.get("connector_id"))
+                    if not job_in_scope(j, c):
+                        continue
+                    lu = _as_dt(j.get("locked_until"))
+                    if lu is not None and lu <= now:
+                        reaped += 1
+                        exhausted = int(j.get("attempt") or 0) >= int(j.get("max_attempts") or 0)
+                        j["status"] = "dead_letter" if exhausted else "queued"
+                        j["finished_at"] = iso(now) if exhausted else None
+                        j["available_at"] = iso(now)
+                        j["last_error"] = (
+                            "lease_expired_after_max_attempts" if exhausted
+                            else "lease_expired"
+                        )
+                        j["locked_by"] = None
+                        j["lock_token"] = None
+                        j["locked_until"] = None
+                        j["updated_at"] = iso(now)
+                        if exhausted:
+                            c = find_conn(j.get("org_id"), j.get("connector_id"))
+                            if c is not None and gen_of(c) == int(j.get("config_generation") or 0):
+                                c["sync_status"] = "error"
+                                c["last_error"] = "lease_expired_after_max_attempts"
+                                c["updated_at"] = iso(now)
+
+            cancelled = 0
+            for j in jobs:
+                if j.get("status") in ("queued", "running"):
+                    c = find_conn(j.get("org_id"), j.get("connector_id"))
+                    if not job_in_scope(j, c):
+                        continue
+                    if c is None or gen_of(c) != int(j.get("config_generation") or 0):
+                        cancelled += 1
+                        j["status"] = "cancelled"
+                        j["finished_at"] = iso(now)
+                        j["last_error"] = "stale_config_generation"
+                        j["locked_by"] = None
+                        j["lock_token"] = None
+                        j["locked_until"] = None
+                        j["updated_at"] = iso(now)
+
+            due = []
+            for j in jobs:
+                if j.get("status") != "queued":
+                    continue
+                if _as_dt(j.get("available_at")) > now:
+                    continue
+                c = find_conn(j.get("org_id"), j.get("connector_id"))
+                if not job_in_scope(j, c):
+                    continue
+                due.append(j)
+            orgs = sorted({j.get("org_id") for j in due})
+            org_order = sorted(
+                orgs,
+                key=lambda o: (
+                    min(_as_dt(j["available_at"]) for j in due if j.get("org_id") == o),
+                    min(_as_dt(j["created_at"]) for j in due if j.get("org_id") == o),
+                    str(o),
+                ),
+            )
+            for org_id in org_order:
+                running = sum(
+                    1 for r in jobs
+                    if r.get("org_id") == org_id
+                    and r.get("status") == "running"
+                    and (r.get("locked_until") is None
+                         or _as_dt(r.get("locked_until")) > now)
+                )
+                if running >= max_tenant:
+                    continue
+                candidates = sorted(
+                    (j for j in due
+                     if j.get("org_id") == org_id),
+                    key=lambda j: (
+                        _as_dt(j["available_at"]),
+                        _as_dt(j["created_at"]),
+                        str(j["job_id"]),
+                    ),
+                )
+                picked = None
+                for j in candidates:
+                    has_running = any(
+                        r.get("org_id") == org_id
+                        and str(r.get("connector_id")) == str(j.get("connector_id"))
+                        and r.get("status") == "running"
+                        and (r.get("locked_until") is None
+                             or _as_dt(r.get("locked_until")) > now)
+                        for r in jobs
+                    )
+                    if has_running:
+                        continue
+                    c = find_conn(org_id, j.get("connector_id"))
+                    if c is not None and gen_of(c) == int(j.get("config_generation") or 0):
+                        picked = j
+                        break
+                if picked is None:
+                    continue
+                picked["status"] = "running"
+                picked["attempt"] = int(picked.get("attempt") or 0) + 1
+                picked["locked_by"] = worker_id
+                picked["lock_token"] = str(uuid.uuid4())
+                picked["locked_until"] = iso(now + timedelta(seconds=lease))
+                if picked.get("started_at") is None:
+                    picked["started_at"] = iso(now)
+                picked["updated_at"] = iso(now)
+                return {
+                    "claimed": True,
+                    "reaped": reaped,
+                    "cancelled_stale": cancelled,
+                    "job": job_copy(picked),
+                }
+            return {
+                "claimed": False,
+                "reaped": reaped,
+                "cancelled_stale": cancelled,
+                "job": None,
+            }
+
+        if fn == "renew_connector_sync_job":
+            lease = p.get("p_lease_seconds", 120)
+            if (isinstance(lease, bool) or not isinstance(lease, int)
+                    or lease < 1 or lease > 3600):
+                return {"renewed": False, "reason": "invalid_lease_seconds"}
+            token = p.get("p_lock_token")
+            if token is None:
+                return {"renewed": False, "reason": "missing_lock_token"}
+            job = next(
+                (j for j in jobs
+                 if str(j.get("job_id")) == str(p.get("p_job_id"))
+                 and j.get("org_id") == p.get("p_org_id")
+                 and str(j.get("connector_id")) == str(p.get("p_connector_id"))),
+                None,
+            )
+            if (job is None or job.get("status") != "running"
+                    or str(job.get("lock_token")) != str(token)):
+                return {
+                    "renewed": False,
+                    "reason": "not_running_or_lock_lost",
+                }
+            job["locked_until"] = iso(now + timedelta(seconds=lease))
+            job["updated_at"] = iso(now)
+            return {
+                "renewed": True,
+                "job_id": job["job_id"],
+                "locked_until": job["locked_until"],
+            }
+
+        if fn == "complete_connector_sync_job":
+            job = next(
+                (j for j in jobs
+                 if str(j.get("job_id")) == str(p.get("p_job_id"))
+                 and j.get("org_id") == p.get("p_org_id")
+                 and str(j.get("connector_id")) == str(p.get("p_connector_id"))),
+                None,
+            )
+            new_cursor = p.get("p_new_cursor")
+            if new_cursor is not None and not isinstance(new_cursor, dict):
+                return {
+                    "completed": False,
+                    "cursor_advanced": False,
+                    "reason": "invalid_cursor_shape",
+                }
+            if new_cursor is not None:
+                conn_row = find_conn(p.get("p_org_id"), p.get("p_connector_id"))
+                logical_key = None
+                if conn_row is not None:
+                    logical_key = (
+                        str(conn_row.get("logical_source_key") or "").strip()
+                        or f"{conn_row.get('source_type') or ''}:"
+                           f"{conn_row.get('id')}"
+                    )
+                coords = set()
+                for t in self.tables.get("connector_erasure_tombstones", []):
+                    if t.get("org_id") != p.get("p_org_id"):
+                        continue
+                    if ((str(t.get("connector_id")) == str(p.get("p_connector_id"))
+                            or (logical_key
+                                and t.get("logical_source_key") == logical_key))
+                            and t.get("external_coordinate")):
+                        coords.add(str(t["external_coordinate"]))
+                if _cursor_matches_tombstone(
+                        new_cursor, _tombstone_tokens(coords)):
+                    return {
+                        "completed": False,
+                        "cursor_advanced": False,
+                        "reason": "erased_cursor_tombstoned",
+                    }
+            if job is None:
+                return {
+                    "completed": False,
+                    "cursor_advanced": False,
+                    "reason": "job_not_found",
+                }
+            token = p.get("p_lock_token")
+            if (job.get("status") == "cancelled"
+                    and job.get("last_error") == "stale_config_generation"):
+                return {
+                    "completed": False,
+                    "cursor_advanced": False,
+                    "reason": "stale_config_generation",
+                }
+            if job.get("status") == "done":
+                if token is not None and job.get("lock_token") == str(token):
+                    return {
+                        "completed": True,
+                        "already_completed": True,
+                        "reason": "already_completed",
+                        "cursor_advanced": False,
+                        "job_id": job.get("job_id"),
+                        "config_generation": job.get("config_generation"),
+                    }
+                return {
+                    "completed": False,
+                    "cursor_advanced": False,
+                    "reason": "already_completed",
+                }
+            if job.get("status") != "running":
+                return {
+                    "completed": False,
+                    "cursor_advanced": False,
+                    "reason": "invalid_job_status",
+                    "job_status": job.get("status"),
+                }
+            if token is None or job.get("lock_token") != str(token):
+                return {
+                    "completed": False,
+                    "cursor_advanced": False,
+                    "reason": "lock_token_mismatch",
+                }
+            conn = find_conn(p.get("p_org_id"), p.get("p_connector_id"))
+            if conn is None or gen_of(conn) != int(job.get("config_generation") or 0):
+                job["status"] = "cancelled"
+                job["finished_at"] = iso(now)
+                job["last_error"] = "stale_config_generation"
+                job["locked_by"] = None
+                job["lock_token"] = None
+                job["locked_until"] = None
+                job["updated_at"] = iso(now)
+                return {
+                    "completed": False,
+                    "cursor_advanced": False,
+                    "reason": "stale_config_generation",
+                    "actual_config_generation": (
+                        gen_of(conn) if conn is not None else None
+                    ),
+                }
+            prev_cursor = conn.get("sync_cursor")
+            advanced = new_cursor is not None and new_cursor != prev_cursor
+            if new_cursor is not None:
+                conn["sync_cursor"] = copy.deepcopy(new_cursor)
+            conn["sync_status"] = "idle"
+            conn["last_error"] = None
+            conn["last_sync_at"] = iso(now)
+            conn["updated_at"] = iso(now)
+            job["status"] = "done"
+            job["finished_at"] = iso(now)
+            job["locked_until"] = None
+            job["last_error"] = None
+            job["result"] = copy.deepcopy(p.get("p_result") or {})
+            job["updated_at"] = iso(now)
+            return {
+                "completed": True,
+                "already_completed": False,
+                "cursor_advanced": advanced,
+                "job_id": job.get("job_id"),
+                "config_generation": job.get("config_generation"),
+                "attempt": job.get("attempt"),
+            }
+
+        if fn == "fail_connector_sync_job":
+            raw_err = p.get("p_error")
+            err = (raw_err.strip() if isinstance(raw_err, str) else "") or "unknown_error"
+            err = err[:2000]
+            delay_raw = p.get("p_retry_delay_seconds", 0)
+            delay = 0.0 if delay_raw is None else float(delay_raw)
+            if delay != delay or delay < 0 or delay > 86400:
+                return {"failed": False, "reason": "invalid_retry_delay"}
+            job = next(
+                (j for j in jobs
+                 if str(j.get("job_id")) == str(p.get("p_job_id"))
+                 and j.get("org_id") == p.get("p_org_id")
+                 and str(j.get("connector_id")) == str(p.get("p_connector_id"))),
+                None,
+            )
+            if job is None:
+                return {"failed": False, "reason": "job_not_found"}
+            if (job.get("status") == "cancelled"
+                    and job.get("last_error") == "stale_config_generation"):
+                return {
+                    "failed": True,
+                    "status": "cancelled",
+                    "reason": "stale_config_generation",
+                }
+            if job.get("status") == "done":
+                return {"failed": False, "reason": "already_completed"}
+            if job.get("status") != "running":
+                return {
+                    "failed": False,
+                    "reason": "invalid_job_status",
+                    "job_status": job.get("status"),
+                }
+            token = p.get("p_lock_token")
+            if token is None or job.get("lock_token") != str(token):
+                return {"failed": False, "reason": "lock_token_mismatch"}
+            conn = find_conn(p.get("p_org_id"), p.get("p_connector_id"))
+            if conn is None or gen_of(conn) != int(job.get("config_generation") or 0):
+                job["status"] = "cancelled"
+                job["finished_at"] = iso(now)
+                job["last_error"] = "stale_config_generation"
+                job["locked_by"] = None
+                job["lock_token"] = None
+                job["locked_until"] = None
+                job["updated_at"] = iso(now)
+                return {
+                    "failed": True,
+                    "status": "cancelled",
+                    "reason": "stale_config_generation",
+                    "actual_config_generation": (
+                        gen_of(conn) if conn is not None else None
+                    ),
+                }
+            retryable = p.get("p_retryable", True)
+            if retryable is None:
+                retryable = True
+            if bool(retryable) and int(job.get("attempt") or 0) < int(job.get("max_attempts") or 0):
+                status = "queued"
+                available_at = iso(now + timedelta(seconds=delay))
+                job["status"] = "queued"
+                job["available_at"] = available_at
+                job["locked_by"] = None
+                job["lock_token"] = None
+                job["locked_until"] = None
+                job["last_error"] = err
+                job["updated_at"] = iso(now)
+            else:
+                status = "dead_letter"
+                available_at = iso(now)
+                job["status"] = "dead_letter"
+                job["finished_at"] = iso(now)
+                job["locked_by"] = None
+                job["lock_token"] = None
+                job["locked_until"] = None
+                job["last_error"] = err
+                job["updated_at"] = iso(now)
+            if conn is not None and gen_of(conn) == int(job.get("config_generation") or 0):
+                conn["sync_status"] = "error"
+                conn["last_error"] = err
+                conn["updated_at"] = iso(now)
+            return {
+                "failed": True,
+                "status": status,
+                "attempt": job.get("attempt"),
+                "max_attempts": job.get("max_attempts"),
+                "available_at": available_at,
+                "retry_delay_seconds": delay,
+            }
+
+        if fn == "record_connector_sync_admitted_points":
+            points = p.get("p_points")
+            if not isinstance(points, list):
+                return {"recorded": 0, "reason": "invalid_points"}
+            rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            recorded = 0
+            for e in points:
+                if not isinstance(e, dict):
+                    continue
+                coord = str(e.get("coordinate") or "")
+                pid = str(e.get("point_id") or "")
+                if not coord or not pid:
+                    continue
+                rows.append({
+                    "id": str(uuid.uuid4()),
+                    "job_id": str(p.get("p_job_id")),
+                    "org_id": p.get("p_org_id"),
+                    "connector_id": str(p.get("p_connector_id")),
+                    "external_coordinate": hashlib.sha256(
+                        coord.encode("utf-8")).hexdigest(),
+                    "point_id": pid,
+                    "created_at": iso(now),
+                })
+                recorded += 1
+            return {"recorded": recorded}
+
+        if fn == "list_connector_sync_admitted_points":
+            rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            coord_hash = hashlib.sha256(
+                str(p.get("p_coordinate") or "").encode("utf-8")).hexdigest()
+            return {
+                "point_ids": [
+                    str(row.get("point_id"))
+                    for row in rows
+                    if row.get("org_id") == p.get("p_org_id")
+                    and str(row.get("connector_id")) == str(p.get("p_connector_id"))
+                    and row.get("external_coordinate") == coord_hash
+                ]
+            }
+
+        if fn == "delete_connector_sync_admitted_point":
+            rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            coord_hash = hashlib.sha256(
+                str(p.get("p_coordinate") or "").encode("utf-8")).hexdigest()
+            kept = []
+            deleted = 0
+            for row in rows:
+                if (row.get("org_id") == p.get("p_org_id")
+                        and str(row.get("connector_id")) == str(p.get("p_connector_id"))
+                        and row.get("external_coordinate") == coord_hash
+                        and str(row.get("point_id")) == str(p.get("p_point_id"))):
+                    deleted += 1
+                else:
+                    kept.append(row)
+            self.tables["connector_sync_admitted_points"] = kept
+            return {"deleted": deleted}
+
+        if fn == "clear_connector_sync_job_admissions":
+            rows = self.tables.setdefault("connector_sync_admitted_points", [])
+            kept = [
+                row for row in rows
+                if str(row.get("job_id")) != str(p.get("p_job_id"))
+            ]
+            cleared = len(rows) - len(kept)
+            self.tables["connector_sync_admitted_points"] = kept
+            return {"cleared": cleared}
+
+        if fn == "scrub_connector_sync_erasure":
+            org_id = p.get("p_org_id")
+            conn_id = str(p.get("p_connector_id"))
+            tokens = [str(t) for t in (p.get("p_tokens") or []) if t]
+            numeric_re = re.compile(
+                r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$")
+            patterns = [
+                re.compile(
+                    rf"(?<![A-Za-z0-9_]){re.escape(tok)}(?![A-Za-z0-9_])")
+                for tok in sorted(tokens, key=len, reverse=True)
+            ]
+            num_tokens = []
+            for tok in tokens:
+                if len(tok) <= 200 and numeric_re.fullmatch(tok):
+                    with contextlib.suppress(InvalidOperation, ValueError):
+                        num_tokens.append(Decimal(tok))
+
+            def _num(node):
+                if isinstance(node, bool):
+                    return None
+                if isinstance(node, (int, float, Decimal)):
+                    try:
+                        value = Decimal(str(node))
+                    except (InvalidOperation, ValueError):
+                        return None
+                    return value if value.is_finite() else None
+                if (isinstance(node, str) and len(node) <= 200
+                        and numeric_re.fullmatch(node)):
+                    try:
+                        value = Decimal(node)
+                    except (InvalidOperation, ValueError):
+                        return None
+                    return value if value.is_finite() else None
+                return None
+
+            def scrub_node(node):
+                if isinstance(node, str):
+                    out = node
+                    for pat in patterns:
+                        out = pat.sub("[ERASED]", out)
+                    if out == node:
+                        value = _num(node)
+                        if value is not None and any(
+                                value == tok for tok in num_tokens):
+                            return "[ERASED]"
+                    return out
+                if isinstance(node, (int, float, Decimal)) and not isinstance(node, bool):
+                    value = _num(node)
+                    if value is not None and any(
+                            value == tok for tok in num_tokens):
+                        return "[ERASED]"
+                    return node
+                if isinstance(node, dict):
+                    return {
+                        scrub_node(k) if isinstance(k, str) else k: scrub_node(v)
+                        for k, v in node.items()
+                    }
+                if isinstance(node, list):
+                    return [scrub_node(v) for v in node]
+                return node
+
+            scrubbed = 0
+            cursor_scrubbed = False
+            error_scrubbed = False
+            conn = find_conn(org_id, conn_id)
+            if conn is not None:
+                if conn.get("sync_cursor") is not None:
+                    new = scrub_node(conn["sync_cursor"])
+                    if new != conn["sync_cursor"]:
+                        conn["sync_cursor"] = new
+                        scrubbed += 1
+                        cursor_scrubbed = True
+                if conn.get("last_error") is not None:
+                    new = scrub_node(conn["last_error"])
+                    if new != conn["last_error"]:
+                        conn["last_error"] = new
+                        scrubbed += 1
+                        error_scrubbed = True
+            for j in jobs:
+                if j.get("org_id") != org_id or str(j.get("connector_id")) != conn_id:
+                    continue
+                if j.get("last_error") is not None:
+                    new = scrub_node(j["last_error"])
+                    if new != j["last_error"]:
+                        j["last_error"] = new
+                        scrubbed += 1
+                if j.get("result") is not None:
+                    new = scrub_node(j["result"])
+                    if new != j["result"]:
+                        j["result"] = new
+                        scrubbed += 1
+                if j.get("idempotency_key") is not None:
+                    new = scrub_node(j["idempotency_key"])
+                    if new != j["idempotency_key"]:
+                        j["idempotency_key"] = None
+                        scrubbed += 1
+            kept_keys = []
+            for k in self.tables.get("connector_sync_idempotency_keys", []):
+                if (k.get("org_id") == org_id
+                        and str(k.get("connector_id")) == conn_id
+                        and isinstance(k.get("idempotency_key"), str)
+                        and scrub_node(k["idempotency_key"]) != k["idempotency_key"]):
+                    scrubbed += 1
+                else:
+                    kept_keys.append(k)
+            self.tables["connector_sync_idempotency_keys"] = kept_keys
+            return {
+                "scrubbed": scrubbed,
+                "cursor_scrubbed": cursor_scrubbed,
+                "error_scrubbed": error_scrubbed,
+            }
+
+        if fn == "prune_connector_sync_jobs":
+            before_raw = p.get("p_before")
+            before = _as_dt(before_raw) if before_raw is not None else now
+            if before is None:
+                before = now
+            org_filter = p.get("p_org_id")
+            deleted = 0
+            remaining_jobs = []
+            for j in jobs:
+                finished = _as_dt(j.get("finished_at") or j.get("updated_at"))
+                if (j.get("status") == "dead_letter"
+                        and finished is not None and finished < before
+                        and (org_filter is None or j.get("org_id") == org_filter)):
+                    dead_at = j.get("finished_at") or j.get("updated_at") or ""
+                    later_done = any(
+                        d.get("org_id") == j.get("org_id")
+                        and str(d.get("connector_id")) == str(j.get("connector_id"))
+                        and int(d.get("config_generation") or 0)
+                            >= int(j.get("config_generation") or 0)
+                        and d.get("status") == "done"
+                        and (d.get("finished_at") or d.get("updated_at") or "")
+                            > dead_at
+                        for d in jobs
+                    )
+                    if later_done:
+                        deleted += 1
+                        continue
+                remaining_jobs.append(j)
+            jobs = remaining_jobs
+            kept = []
+            for j in jobs:
+                finished = _as_dt(j.get("finished_at") or j.get("updated_at"))
+                if (j.get("status") in ("done", "cancelled")
+                        and finished is not None and finished < before
+                        and (org_filter is None or j.get("org_id") == org_filter)):
+                    deleted += 1
+                else:
+                    kept.append(j)
+            self.tables["connector_sync_jobs"] = kept
+            idem = self.tables.get("connector_sync_idempotency_keys", [])
+            if idem:
+                kept_ids = {str(j.get("job_id")) for j in kept}
+                self.tables["connector_sync_idempotency_keys"] = [
+                    k for k in idem if str(k.get("job_id")) in kept_ids
+                ]
+            return {"deleted": deleted}
+
+        if fn == "connector_sync_queue_health":
+            org_filter = p.get("p_org_id")
+            scoped = [
+                j for j in jobs
+                if org_filter is None or j.get("org_id") == org_filter
+            ]
+            org_ids = sorted({j.get("org_id") for j in scoped})
+            by_org = []
+            totals = {
+                "queued": 0, "running": 0, "done": 0,
+                "dead_letter": 0, "cancelled": 0,
+                "expired_leases": 0, "oldest_queued_age_seconds": 0,
+            }
+            for org_id in org_ids:
+                rows = [j for j in scoped if j.get("org_id") == org_id]
+                def _count(status, _rows=rows):
+                    return sum(1 for j in _rows if j.get("status") == status)
+                expired = sum(
+                    1 for j in rows
+                    if j.get("status") == "running"
+                    and j.get("locked_until") is not None
+                    and _as_dt(j.get("locked_until")) <= now
+                )
+                queued_created = [
+                    _as_dt(j.get("created_at")) for j in rows
+                    if j.get("status") == "queued" and j.get("created_at")
+                ]
+                oldest = min(queued_created) if queued_created else None
+                lag = (
+                    int(max(0, (now - oldest).total_seconds()))
+                    if oldest is not None else 0
+                )
+                done_finished = [
+                    j.get("finished_at") for j in rows
+                    if j.get("status") == "done" and j.get("finished_at")
+                ]
+                dead_rows = [
+                    j for j in rows
+                    if j.get("status") == "dead_letter" and j.get("last_error")
+                ]
+                last_dead_error = (
+                    max(
+                        dead_rows,
+                        key=lambda j: (
+                            j.get("finished_at") or j.get("updated_at") or "",
+                            j.get("created_at") or "",
+                        ),
+                    ).get("last_error")
+                    if dead_rows else None
+                )
+                entry = {
+                    "org_id": org_id,
+                    "queued": _count("queued"),
+                    "running": _count("running"),
+                    "done": _count("done"),
+                    "dead_letter": _count("dead_letter"),
+                    "cancelled": _count("cancelled"),
+                    "expired_leases": expired,
+                    "oldest_queued_age_seconds": lag,
+                    "last_success_at": max(done_finished) if done_finished else None,
+                    "last_dead_letter_error": last_dead_error,
+                }
+                by_org.append(entry)
+                totals["queued"] += entry["queued"]
+                totals["running"] += entry["running"]
+                totals["done"] += entry["done"]
+                totals["dead_letter"] += entry["dead_letter"]
+                totals["cancelled"] += entry["cancelled"]
+                totals["expired_leases"] += expired
+                totals["oldest_queued_age_seconds"] = max(
+                    totals["oldest_queued_age_seconds"], lag)
+            return {
+                "generated_at": iso(now),
+                "org_id": org_filter,
+                "totals": totals,
+                "by_org": by_org,
+            }
+
+        raise AssertionError(f"unhandled connector sync queue RPC {fn!r}")
+
     def rpc(self, fn: str, body: dict | None = None, *,
             representation: bool = False) -> object | None:
         """The PostgREST TRANSPORT, modelled — `Prefer: return=minimal` does not
@@ -1034,6 +2025,22 @@ class FakeControlPlane:
             return self._rpc_memory_consolidation_complete(body or {})
         if fn == "flag_memory_consolidation_overdue":
             return self._rpc_memory_consolidation_overdue(body or {})
+        if fn in (
+            "enqueue_connector_sync_job",
+            "claim_connector_sync_job",
+            "renew_connector_sync_job",
+            "complete_connector_sync_job",
+            "fail_connector_sync_job",
+            "record_connector_sync_admitted_points",
+            "list_connector_sync_admitted_points",
+            "delete_connector_sync_admitted_point",
+            "clear_connector_sync_job_admissions",
+            "scrub_connector_sync_erasure",
+            "prune_connector_sync_jobs",
+            "connector_sync_queue_health",
+        ):
+            with self._patch_lock:
+                return self._emulate_connector_sync_queue_rpc(fn, dict(body or {}))
         if fn == "complete_connector_snapshot_run":
             with self._patch_lock:
                 p = body or {}

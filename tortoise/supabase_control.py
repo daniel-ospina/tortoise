@@ -3899,6 +3899,249 @@ def connector_list_by_sync_eligible(cp) -> list[dict]:
     return rows
 
 
+# ── Connector sync job queue (migration 20261228000001, #2639) ──────────────
+#
+# Durable Postgres lease queue for the connector sync engine (AD-1: SELECT ...
+# FOR UPDATE SKIP LOCKED — no Temporal / Inngest / Redis). Every RPC is
+# service_role only. The queue carries SCOPED WORK REFERENCES ONLY (org_id,
+# connector_id, trigger, config_generation) — never credentials or payloads.
+
+def _connector_sync_rpc(cp, fn: str, body: dict) -> dict:
+    result = cp.rpc_value(fn, body)
+    if not isinstance(result, dict):
+        raise RuntimeError(f"{fn} returned non-dict result: {result!r}")
+    return result
+
+
+def connector_sync_job_enqueue(cp, *, org_id: str, connector_id: str,
+                               trigger: str = "schedule",
+                               idempotency_key: str | None = None,
+                               max_attempts: int = 5,
+                               now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_trigger": trigger,
+        "p_idempotency_key": idempotency_key,
+        "p_max_attempts": max_attempts,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "enqueue_connector_sync_job", body)
+
+
+def connector_sync_job_claim(cp, *, worker_id: str, lease_seconds: int = 120,
+                             max_tenant_running: int = 1,
+                             source_types: list[str] | None = None,
+                             now: str | None = None,
+                             org_id: str | None = None,
+                             graph_id: str | None = None) -> dict:
+    body: dict = {
+        "p_worker_id": worker_id,
+        "p_lease_seconds": lease_seconds,
+        "p_max_tenant_running": max_tenant_running,
+    }
+    if source_types is not None:
+        body["p_source_types"] = list(source_types)
+    if org_id is not None:
+        body["p_org_id"] = org_id
+    if graph_id is not None:
+        body["p_graph_id"] = graph_id
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "claim_connector_sync_job", body)
+
+
+def connector_sync_job_complete(cp, *, org_id: str, connector_id: str,
+                                job_id: str, lock_token: str,
+                                new_cursor: dict | None = None,
+                                result: dict | None = None,
+                                now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_job_id": job_id,
+        "p_lock_token": lock_token,
+        "p_new_cursor": new_cursor,
+        "p_result": result,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "complete_connector_sync_job", body)
+
+
+def connector_sync_job_fail(cp, *, org_id: str, connector_id: str,
+                            job_id: str, lock_token: str, error: str,
+                            retryable: bool = True,
+                            retry_delay_seconds: float = 0.0,
+                            now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_job_id": job_id,
+        "p_lock_token": lock_token,
+        "p_error": error,
+        "p_retryable": retryable,
+        "p_retry_delay_seconds": retry_delay_seconds,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "fail_connector_sync_job", body)
+
+
+def connector_sync_job_renew(cp, *, org_id: str, connector_id: str,
+                             job_id: str, lock_token: str,
+                             lease_seconds: int, now: str | None = None) -> dict:
+    body: dict = {
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_job_id": job_id,
+        "p_lock_token": lock_token,
+        "p_lease_seconds": lease_seconds,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "renew_connector_sync_job", body)
+
+
+def connector_sync_record_admitted_points(cp, *, job_id: str, org_id: str,
+                                          connector_id: str,
+                                          points: list[dict],
+                                          now: str | None = None) -> dict:
+    body: dict = {
+        "p_job_id": job_id,
+        "p_org_id": org_id,
+        "p_connector_id": connector_id,
+        "p_points": points,
+    }
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "record_connector_sync_admitted_points", body)
+
+
+def connector_sync_list_admitted_points(cp, *, org_id: str, connector_id: str,
+                                        coordinate: str) -> list[str]:
+    result = _connector_sync_rpc(
+        cp, "list_connector_sync_admitted_points",
+        {"p_org_id": org_id, "p_connector_id": connector_id,
+         "p_coordinate": coordinate})
+    ids = result.get("point_ids")
+    if not isinstance(ids, list):
+        raise RuntimeError(
+            "list_connector_sync_admitted_points returned invalid point_ids: "
+            f"{result!r}")
+    return [str(x) for x in ids if x]
+
+
+def connector_sync_delete_admitted_point(cp, *, org_id: str, connector_id: str,
+                                        coordinate: str, point_id: str) -> dict:
+    return _connector_sync_rpc(
+        cp, "delete_connector_sync_admitted_point",
+        {"p_org_id": org_id, "p_connector_id": connector_id,
+         "p_coordinate": coordinate, "p_point_id": point_id})
+
+
+def connector_sync_clear_job_admissions(cp, *, job_id: str) -> dict:
+    return _connector_sync_rpc(
+        cp, "clear_connector_sync_job_admissions", {"p_job_id": job_id})
+
+
+def connector_sync_jobs_scrub(cp, *, org_id: str, scrub, key_scrub=None,
+                              connector_id: str | None = None) -> int:
+    """Scrub erased tokens from queue-job error/result/key payloads for an org."""
+    key_scrub = key_scrub or scrub
+    base_filters: list[tuple[str, str, object]] = [("org_id", "eq", org_id)]
+    if connector_id is not None:
+        base_filters.append(("connector_id", "eq", connector_id))
+    rows = _keyset_iter_all(
+        cp, "connector_sync_jobs",
+        id_col="job_id",
+        select=["job_id", "last_error", "result", "idempotency_key"],
+        base_filters=base_filters,
+    )
+    changed = 0
+    for row in rows:
+        patch: dict[str, object] = {}
+        last_error = row.get("last_error")
+        if isinstance(last_error, str):
+            scrubbed = scrub(last_error)
+            if scrubbed != last_error:
+                patch["last_error"] = scrubbed
+        result = row.get("result")
+        if result is not None:
+            scrubbed = scrub(result)
+            if scrubbed != result:
+                patch["result"] = scrubbed
+        key = row.get("idempotency_key")
+        if isinstance(key, str):
+            scrubbed = key_scrub(key)
+            if scrubbed != key:
+                # Clear rather than rewrite the key so scrubbing can never
+                # collide with another retained delivery key.
+                patch["idempotency_key"] = None
+        if not patch:
+            continue
+        _cp_rows(
+            cp, "connector_sync_jobs", method="PATCH",
+            filters=[("org_id", "eq", org_id),
+                     ("job_id", "eq", row.get("job_id"))],
+            json_body=patch,
+        )
+        changed += 1
+    return changed
+
+
+def connector_sync_idempotency_keys_scrub(cp, *, org_id: str, scrub,
+                                          connector_id: str | None = None) -> int:
+    """Scrub erased tokens from retained webhook delivery keys for an org."""
+    base_filters: list[tuple[str, str, object]] = [("org_id", "eq", org_id)]
+    if connector_id is not None:
+        base_filters.append(("connector_id", "eq", connector_id))
+    rows = _keyset_iter_all(
+        cp, "connector_sync_idempotency_keys",
+        id_col="id",
+        select=["id", "idempotency_key"],
+        base_filters=base_filters,
+    )
+    changed = 0
+    for row in rows:
+        key = row.get("idempotency_key")
+        if not isinstance(key, str):
+            continue
+        scrubbed = scrub(key)
+        if scrubbed == key:
+            continue
+        _cp_rows(
+            cp, "connector_sync_idempotency_keys", method="DELETE",
+            filters=[("org_id", "eq", org_id),
+                     ("id", "eq", row.get("id"))],
+        )
+        changed += 1
+    return changed
+
+
+def connector_sync_queue_health(cp, *, org_id: str | None = None,
+                                now: str | None = None) -> dict:
+    body: dict = {"p_org_id": org_id}
+    if now is not None:
+        body["p_at"] = now
+    return _connector_sync_rpc(cp, "connector_sync_queue_health", body)
+
+
+def connector_sync_prune_jobs(cp, *, before: str,
+                              org_id: str | None = None) -> dict:
+    body: dict = {"p_before": before, "p_org_id": org_id}
+    return _connector_sync_rpc(cp, "prune_connector_sync_jobs", body)
+
+
+def scrub_connector_sync_erasure(cp, *, org_id: str, connector_id: str,
+                                 tokens: list[str]) -> dict:
+    return _connector_sync_rpc(
+        cp, "scrub_connector_sync_erasure",
+        {"p_org_id": org_id, "p_connector_id": connector_id,
+         "p_tokens": list(tokens)})
+
+
 # ── Analytic-feed staging (migration 20261217020000, #16575) ───────────────
 #
 # Shared Postgres staging bridge for provider-neutral analytic feeds. Strictly

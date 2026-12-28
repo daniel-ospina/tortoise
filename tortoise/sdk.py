@@ -10314,6 +10314,40 @@ def _key_matches(key, name: str) -> bool:
         return True
 
 
+_MERGE_PROVENANCE_PROP_NAMES = ("merge_receipt", "merge_history")
+
+
+def _forbidden_merge_provenance_keys(props: object) -> list[str]:
+    """Return merge provenance keys hidden anywhere in a nested props tree.
+
+    Uses raw dict items and `_key_matches` so dict subclasses, str-subclass
+    keys and nested `props=` layers cannot slip merge_receipt/merge_history
+    past the caller-write guard (#17488).
+    """
+    bad: set[str] = set()
+    seen: set[int] = set()
+
+    def _walk(mapping: object, depth: int = 0) -> None:
+        if not isinstance(mapping, Mapping) or depth > 32:
+            return
+        if id(mapping) in seen:
+            return
+        seen.add(id(mapping))
+        for key, value in _raw_items(mapping):
+            rendered = set(_key_rendering_names(key))
+            for managed in _MERGE_PROVENANCE_PROP_NAMES:
+                if managed in rendered or _key_matches(key, managed):
+                    bad.add(managed)
+            is_nested_props = (
+                "props" in rendered or _key_matches(key, "props")
+            )
+            if is_nested_props and isinstance(value, Mapping):
+                _walk(value, depth + 1)
+
+    _walk(props)
+    return sorted(bad)
+
+
 def _key_rendering_names(key) -> tuple[str, ...]:
     """Both renderer names for one key (#12446), delegated to live.py's rule."""
     from .live import _event_state_key_names
@@ -23443,6 +23477,12 @@ class TortoiseSDK:
         org_id, graph_id = pg_scope
         import json as _json
 
+        from .record_projection import NODE_TABLES
+
+        # Both relation indexes put the endpoint label before its key.
+        # Bind the whole node_identity domain (#16804): IDs can collide
+        # across labels, and Concept lives outside the ordinary node tables.
+        labels = sorted({label for label, _ in NODE_TABLES.values()} | {"Concept"})
         rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
         bare: list[tuple[str, str, str]] = []
         with self._scoped_pg_record(org_id) as (_conn, cur):
@@ -23464,9 +23504,10 @@ class TortoiseSDK:
                 "  AND r_hit.graph_id = %s "
                 "  AND r_hit.src_label = 'Point' "
                 "  AND r_hit.rel_type IN ('IMPL', 'NAND') "
+                "  AND r_hit.tgt_label = ANY(%s) "
                 "  AND r_hit.tgt_key = ANY(%s) "
                 "  AND (p.is_operator = TRUE OR p.op_type IS NOT NULL)",
-                (org_id, graph_id, sorted_ids),
+                (org_id, graph_id, labels, sorted_ids),
             )
             for _oid, _otype, _odir, _st, _outd, _props, _qid, _idx in cur.fetchall():
                 if isinstance(_props, dict):
@@ -23504,12 +23545,13 @@ class TortoiseSDK:
                     "WHERE r.org_id = %s "
                     "  AND r.graph_id = %s "
                     "  AND r.rel_type IN ('IMPL', 'NAND') "
+                    "  AND r.src_label = ANY(%s) "
                     "  AND r.src_key = ANY(%s) "
                     "  AND r.tgt_key = ANY(%s) "
                     "  AND (p.node_key IS NULL "
                     "       OR (p.op_type IS NULL "
                     "           AND (p.is_operator IS NULL OR p.is_operator = FALSE)))",
-                    (org_id, graph_id, sorted_ids, sorted_ids),
+                    (org_id, graph_id, labels, sorted_ids, sorted_ids),
                 )
                 for _a, _b, _t in cur.fetchall():
                     bare.append((_a, _b, _t))
@@ -26948,6 +26990,65 @@ class TortoiseSDK:
                 for _value_key in keys_rendering_as(props, _value_guarded):
                     if props[_value_key] is None:
                         props.pop(_value_key, None)
+                # A dedup hit never reassigns connector ownership/provenance:
+                # a content collision between two connectors (or with an
+                # unowned point) must not transfer the existing point to the
+                # incoming connector's coordinate/scope, or a later erasure of
+                # one connector would delete the other's knowledge. This runs
+                # before extractedFrom folding so a cross-connector collision
+                # cannot attach the incoming connector's :Source either.
+                _prov_keys = (
+                    "externalCoordinate", "connectorId", "logicalSourceKey",
+                    "orgId", "graphId", "admissionScope", "sourceUrl",
+                    "configGeneration",
+                )
+                _identity_keys = (
+                    "externalCoordinate", "connectorId", "orgId", "graphId",
+                )
+                _provenance_conflict = False
+
+                def _collect_incoming_prov(node: Mapping, depth: int = 0) -> dict:
+                    from .live import _event_state_key_names
+
+                    found: dict = {}
+                    items = list(_raw_items(node))
+                    # Deeper nested props first; explicit outer keys win
+                    # (same precedence as _coerce_props flattening). Only one
+                    # remaining nested props level is applied by the writer.
+                    if depth < 1:
+                        for _k, _v in items:
+                            if (("props" in _event_state_key_names(_k)
+                                 or _key_matches(_k, "props"))
+                                    and isinstance(_v, Mapping)):
+                                found.update(
+                                    _collect_incoming_prov(_v, depth + 1))
+                    for _k, _v in items:
+                        for _name in _prov_keys:
+                            if (_name in _event_state_key_names(_k)
+                                    or _key_matches(_k, _name)):
+                                found[_name] = _v
+                    return found
+
+                _incoming_prov = _collect_incoming_prov(props)
+                if _incoming_prov:
+                    _existing_owner = self._get_point(pid)
+                    _existing_has_identity = any(
+                        str(_existing_owner.get(_pk) or "")
+                        for _pk in _identity_keys
+                    )
+                    _same_owner = _existing_has_identity and all(
+                        str(_existing_owner.get(_pk) or "")
+                        == str(_incoming_prov.get(_pk) or "")
+                        for _pk in _identity_keys
+                    )
+                    if not _same_owner:
+                        _provenance_conflict = True
+                        _logger.warning(
+                            "create_point: dedup hit on point %s belongs to "
+                            "another connector/coordinate/scope — keeping "
+                            "existing provenance and dropping incoming props",
+                            pid)
+                        props.clear()
                 # ── #7704 (OWNER RULING 2026-10-25): a dedup hit KEEPS the new
                 # evidence. The owner ruled the W4-b "twin" case a DUPLICATION
                 # defect — "The dedup is the key here to solve the problem you
@@ -27055,7 +27156,8 @@ class TortoiseSDK:
                 # "all-or-nothing" reason the #7819 comment above states. The
                 # drop is reported by the one `terminal_fold_refused` advisory
                 # below, not by a second code.
-                if cred_prior is not None and _terminal is None:
+                if (cred_prior is not None and _terminal is None
+                        and not _provenance_conflict):
                     from tortoise.source_credibility import (
                         AUTHOR_ASSERTION_WEAK_PC,
                         canonical_tier,
@@ -27220,6 +27322,8 @@ class TortoiseSDK:
                             _incoming_tags and _tag_edge_cnt > 0
                         ):
                             props.pop("tags", None)
+                # A dedup hit never reassigns connector ownership/provenance:
+                # (guard runs before extractedFrom folding above).
                 if (props and not _terminal_fold_refused) or _word_applied:
                     # Only touch the existing point when the caller passed
                     # other props (or an applied word) — a pure dedup hit (no
@@ -33913,6 +34017,12 @@ class TortoiseSDK:
         spellings of the same ``validTo``, so two DIFFERENT values in one call are
         a conflict and are refused as well, rather than one of them being dropped.
         """
+        _internal_merge_keys = _forbidden_merge_provenance_keys(props)
+        if _internal_merge_keys:
+            raise ValueError(
+                f"update_knowledge: {_internal_merge_keys} are internal merge "
+                "provenance and cannot be set directly — use approve_merge / "
+                "reverse_entity_merge")
         if annotation is not None:
             if not isinstance(annotation, dict):
                 raise ValueError(
@@ -51498,8 +51608,26 @@ class TortoiseSDK:
             # create_point and the stamp, position (f), is completed on retry).
             # _stamp_batch_id itself decides: full stamp vs (h) record-repair
             # vs no-op (a point already stamped with a DIFFERENT batch_id keeps
-            # it — dedup never rewrites provenance).
-            self._stamp_batch_id(pid, batch_id, content_hash=_content_hash(content))
+            # it — dedup never rewrites provenance). A cross-owner content
+            # collision must not adopt the incoming batch either.
+            _stamp_batch = True
+            if point.get("folded_into") or existed:
+                _stamp_keys = (
+                    "externalCoordinate", "connectorId",
+                    "logicalSourceKey", "orgId", "graphId",
+                )
+                _point_depth = _item_flatten_depth(item, "points")
+                for _sk in _stamp_keys:
+                    _has_inc, _inc_val = _item_prop_at_depth(
+                        item, _sk, _point_depth)
+                    _existing_val = point.get(_sk)
+                    if ((_has_inc or _existing_val not in (None, ""))
+                            and str(_existing_val or "")
+                            != str((_inc_val or "") if _has_inc else "")):
+                        _stamp_batch = False
+                        break
+            if _stamp_batch:
+                self._stamp_batch_id(pid, batch_id, content_hash=_content_hash(content))
             _was_deduped = bool(existed or point.get("folded_into"))
             if _was_deduped:
                 deduped["points"] += 1
@@ -83888,6 +84016,12 @@ class TortoiseSDK:
         _clear_cache_fold_skipped()  # #17485 — only THIS write may disclose
         _scope_denial = _published_cache_fold_denial()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
+        _internal_merge_keys = _forbidden_merge_provenance_keys(props)
+        if _internal_merge_keys:
+            raise ValueError(
+                f"create_entity: {_internal_merge_keys} are internal merge "
+                "provenance and cannot be set directly — use approve_merge / "
+                "reverse_entity_merge")
         if "enforcement" in props and props["enforcement"] is not None:
             from .decide_wiring import normalize_enforcement
             props["enforcement"] = normalize_enforcement(
@@ -93788,6 +93922,10 @@ class TortoiseSDK:
         return self._update_entity(id_val, _reserved_supplied=_reserved,
                                    _stamp_updated_at=_stamp_updated_at,
                                    **props)
+
+    def _update_merge_provenance(self, id_val: str, **props) -> dict:
+        """Internal writer for server-managed merge provenance properties."""
+        return self._update_entity_any(id_val, **props)
 
     def _delete_entity__svc(self, id_val: str) -> bool:
         """Delete any entity by ID. Implementation behind delete(id) — the

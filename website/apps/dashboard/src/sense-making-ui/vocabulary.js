@@ -392,6 +392,7 @@ export function plainSignalCredibilityLabel(tier) {
 
 const CLARIFY_KIND_LABELS = {
   merge_entities: 'Possible duplicate',
+  entity_hold: 'Possible entity match',
   bridge_to_spine: 'Suggested connection',
   promote_claim: 'Suggested update',
 }

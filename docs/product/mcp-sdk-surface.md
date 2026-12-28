@@ -446,9 +446,9 @@ Grouped by **who reaches them**. This is the ranking that matters for cutting: e
 | `TortoiseSDK.get_organisation_account` | reached by no registered MCP tool; caller categories: engine | tooling, docs | **review** | no MCP tool binds it; callers: engine |
 | `TortoiseSDK.delete_knowledge` | reached by no registered MCP tool; caller categories: engine, other-tooling | tooling, skill-docs, docs | **review** | no MCP tool binds it; callers: engine, other-tooling |
 | `TortoiseSDK.list_memory_graphs` | reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest | tooling, docs | **review** | no MCP tool binds it; callers: engine, other-tooling, tenant-rest |
+| `TortoiseSDK.write_knowledge_batch` | reached by no registered MCP tool; caller categories: engine, other-tooling, tenant-rest | tooling, docs | **review** | no MCP tool binds it; callers: engine, other-tooling, tenant-rest |
 | `TortoiseSDK.adjust_relationship` | reached by no registered MCP tool; caller categories: other-tooling | tooling, skill-docs, docs | **review** | no MCP tool binds it; callers: other-tooling |
 | `TortoiseSDK.refresh_confidence` | reached by no registered MCP tool; caller categories: other-tooling | tooling, skill-docs, docs | **review** | no MCP tool binds it; callers: other-tooling |
-| `TortoiseSDK.write_knowledge_batch` | reached by no registered MCP tool; caller categories: other-tooling, tenant-rest | tooling, docs | **review** | no MCP tool binds it; callers: other-tooling, tenant-rest |
 
 ### no-caller-found — 12
 

@@ -721,6 +721,21 @@ routes:
   - method: POST
     path: /v1/sense-making/entities/{entity_id:path}/retract
     class: tenant
+  - method: POST
+    path: /v1/sense-making/entities/{entity_id:path}/unmerge
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/entity-holds
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/entity-holds/{item_id}/keep-separate
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/entity-holds/{item_id}/merge
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/entity-holds/{item_id}/snooze
+    class: tenant
   - method: GET
     path: /v1/sense-making/focus-options
     class: tenant
