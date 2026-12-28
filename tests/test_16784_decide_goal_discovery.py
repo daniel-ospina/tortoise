@@ -731,6 +731,24 @@ def test_canonical_fanout_and_hidden_operator(sdk_factory):
         sdk.close()
 
 
+def _mask_operator_ids(sdk, monkeypatch) -> set[str]:
+    graph = sdk._get_proj().g
+    read = type(graph).ro_query
+    missing: set[str] = set()
+
+    def read_with_missing_ids(*args, **kwargs):
+        # Simulate legacy mediated rows without an id in BOTH projections.
+        result = read(*args, **kwargs)
+        for row in result.result_set:
+            for i, value in enumerate(row):
+                if isinstance(value, str) and value in missing:
+                    row[i] = None
+        return result
+
+    monkeypatch.setattr(type(graph), "ro_query", read_with_missing_ids)
+    return missing
+
+
 def test_missing_operator_id_cannot_reenter_via_projected_measurements(sdk_factory, monkeypatch):
     from tortoise.decide_wiring import discover_goal_criteria
 
@@ -748,20 +766,7 @@ def test_missing_operator_id_cannot_reenter_via_projected_measurements(sdk_facto
         ]
         first = sdk._create_operator("IMPL", goal, [indicator], label="measuredBy", direction="->")["id"]
         second = sdk._create_operator("IMPL", indicator, [target], label="hasTarget", direction="->")["id"]
-        graph = sdk._get_proj().g
-        read = type(graph).ro_query
-        missing: set[str] = set()
-
-        def read_with_missing_ids(*args, **kwargs):
-            # Simulate legacy mediated rows without an id in BOTH projections.
-            result = read(*args, **kwargs)
-            for row in result.result_set:
-                for i, value in enumerate(row):
-                    if isinstance(value, str) and value in missing:
-                        row[i] = None
-            return result
-
-        monkeypatch.setattr(type(graph), "ro_query", read_with_missing_ids)
+        missing = _mask_operator_ids(sdk, monkeypatch)
 
         def discover():
             result = discover_goal_criteria(sdk, "Fulfillment dispatch", visibility=Visible())
@@ -831,5 +836,110 @@ def test_equal_indicator_titles_report_overlap_without_merging_sources(sdk_facto
         assert {c["id"]: c["match_evidence"][0]["id"] for c in result["candidates"]} == sources
         assert any(o["source"] == "growth rate" and set(o["criteria"]) == set(sources)
                    for o in result["overlaps"])
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("entry", ["script", "cli"])
+def test_discovered_key_preserves_caller_namespace_and_resolves_to_goal(tmp_path, entry):
+    from tortoise import __main__ as cli
+    from tortoise.sdk import TortoiseSDK
+
+    db = str(tmp_path / "key-collision.db")
+    sdk = TortoiseSDK(db)
+    try:
+        goal, option, criterion, finding = [
+            sdk.create_entity("object", title, objectKind=kind)["node"]["id"]
+            for title, kind in (
+                ("Service reliability", "core:goal"), ("Canary rollout", "WorkItem"),
+                ("Budget cap", "core:rule"), ("Runbook coverage", "core:standard"),
+            )
+        ]
+        key = f"goal:{goal}"
+        data = {
+            "context": "Service reliability",
+            "options": {key: {"id": option}},
+            "criteria": {key + "_": {"id": criterion}},
+            "findings": {key + "__": {"id": finding}},
+            "edges": [
+                [key + "_", "NAND", key],
+                [key + "__", "IMPL", key],
+                [key + "___", "IMPL", key],
+            ],
+        }
+        if entry == "script":
+            _load_decide_script().file_decision(sdk, data)
+        else:
+            sdk.close()
+            path = tmp_path / "collision.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            assert cli.main(["decide", "--input", str(path), "--db", db]) == 0
+            sdk = TortoiseSDK(db)
+        # The operator also projects to its input. Inspect the option-facing edges.
+        rows = _operators_from(sdk, {goal, criterion, finding}, {option})
+        assert {(r["source"], r["op_type"], r["target"]) for r in rows} == {
+            (criterion, "NAND", option), (finding, "IMPL", option), (goal, "IMPL", option),
+        }
+    finally:
+        sdk.close()
+
+
+def test_primary_match_credits_shared_indicator_before_limit(sdk_factory):
+    from tortoise.decide_wiring import discover_goal_criteria
+
+    sdk = sdk_factory()
+    try:
+        alpha, beta, zulu = [
+            sdk.create_entity("object", name, objectKind="core:goal")["node"]["id"]
+            for name in ("Alpha revenue", "Beta", "Zulu")
+        ]
+        growth, reach = [
+            sdk.create_entity("object", name, objectKind="core:indicator")["node"]["id"]
+            for name in ("Growth", "Reach")
+        ]
+        for goal, indicator in ((alpha, growth), (beta, growth), (zulu, reach)):
+            sdk.link_entities("measuredBy", goal, indicator)
+
+        result = discover_goal_criteria(sdk, "Revenue growth reach", limit=2)
+        assert [c["id"] for c in result["candidates"]] == [alpha, zulu]
+        assert any(o["source"] == "growth" and set(o["criteria"]) == {alpha, beta}
+                   for o in result["overlaps"])
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("predicate", ["hasPart", "addresses"])
+def test_hierarchy_requires_operator_id_in_both_directions(sdk_factory, monkeypatch, predicate):
+    from tortoise.decide_wiring import discover_goal_criteria
+
+    class Visible:
+        def allows_node(self, entity_id):
+            return True
+
+    sdk = sdk_factory()
+    try:
+        parent, child = [
+            sdk.create_entity("object", name, objectKind="core:goal")["node"]["id"]
+            for name in ("Reliability portfolio", "Reliability delivery")
+        ]
+        if predicate == "hasPart":
+            op = sdk._create_operator("coherence", parent, [child], label=predicate, direction="<-")
+        else:
+            op = sdk._create_operator("IMPL", child, [parent], label=predicate, direction="->")
+        missing = _mask_operator_ids(sdk, monkeypatch)
+
+        def hierarchy():
+            result = discover_goal_criteria(sdk, "Reliability", visibility=Visible())
+            candidates = {c["id"]: c for c in result["candidates"]}
+            return (
+                [n["id"] for n in candidates[parent]["cascade_descendants"]],
+                [n["id"] for n in candidates[child]["cascade_ancestry"]],
+            )
+
+        assert hierarchy() == ([child], [parent])
+        missing.add(op["id"])
+        descendants, ancestors = hierarchy()
+        assert descendants == []
+        assert ancestors == []
     finally:
         sdk.close()
