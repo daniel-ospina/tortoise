@@ -775,12 +775,12 @@ jobs:
       # `cancel-in-progress` is keyed per PR (`refs/pull/N/merge`), so a cap
       # protects OTHER PRs from this one. It does not make a capped PR finish
       # sooner; the target is "no single PR holds more than 9 MATRIX slots" —
-      # 8 of this workflow's 12 non-matrix jobs are eligible concurrently with
-      # the matrices (3 carry no `needs:`; the fourth `needs:`-less job is
+      # 9 of this workflow's 13 non-matrix jobs are eligible concurrently with
+      # the matrices (4 carry no `needs:`; the fifth `needs:`-less job is
       # `changes`, which the matrices wait on and so cannot overlap them; 5 need
-      # only `changes`). On a full selection a PR REQUESTS 40 jobs (29 matrix
-      # legs + 11 non-matrix; `canary-streak` is push-gated), at most 17 of them
-      # in flight at once (9 capped matrix slots + the 8 eligible non-matrix).
+      # only `changes`). On a full selection a PR REQUESTS 41 jobs (29 matrix
+      # legs + 12 non-matrix; `canary-streak` is push-gated), at most 18 of them
+      # in flight at once (9 capped matrix slots + the 9 eligible non-matrix).
       # The POOL does not bound that -- it bounds only the subset that lands on
       # it. `test`/`test-carve-out` ask for `ubuntu-latest` and `test-slow` pins
       # `ubuntu-24.04`, but on this repo BOTH labels can be answered by the pool

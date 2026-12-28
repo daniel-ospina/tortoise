@@ -739,11 +739,11 @@ same step with the same tail is the investigation.
 No matrix in this repo declared `strategy.max-parallel` before #6744, so a single PR's whole shard
 set — up to 17 matrix jobs (9 fast + 5 slow + 3 carve-out) at the measured #6744 shape; this
 head's shipped shape is 29 (19 fast + 6 slow + 4 carve-out) — was free to **start** at the same
-instant, on top of the **8** non-matrix jobs that are co-eligible with them. The fan-out was in
+instant, on top of the **9** non-matrix jobs that are co-eligible with them. The fan-out was in
 simultaneous RUNNING slots, not in enqueueing: GitHub creates every matrix cell either way (see
 "The re-derivation cannot use per-job queue wait", below), so the cap changes only how many of
 those already-created cells may run at once — and that is precisely what let one run hold the
-pool. (It is 8 and not 11 because four of the 12 non-matrix jobs cannot run alongside the
+pool. (It is 9 and not 12 because four of the 13 non-matrix jobs cannot run alongside the
 matrices: `changes` is their own prerequisite, `canary-streak` needs `test` and is `push`-only,
 and `ci-introduced-failure` / `python-ci-gate` both `need:` the matrices.)
 
@@ -863,14 +863,14 @@ sooner, and a later reading that judges it that way is reading the wrong clock: 
 "no single PR holds more than 9 **matrix** slots", not "each PR is faster".
 
 ⛔ **What the cap does NOT bound: the total.** `max-parallel` limits matrix legs only. This
-workflow also has 12 non-matrix jobs, and **8 of them are eligible to run concurrently with the
-matrices**: `manifest-integrity`, `surface-guard` and `workflow-lint` carry no `needs:` at all,
+workflow also has 13 non-matrix jobs, and **9 of them are eligible to run concurrently with the
+matrices**: `manifest-integrity`, `surface-guard`, `workflow-lint` and `ruff` carry no `needs:` at all,
 and `test-concurrency-falkor`, `packs-compile`, `test-track-b`, `test-d14-hosted-api` and
 `test-record-postgres` need only `changes` — the same trigger the three matrices wait on.
-(`changes` is itself a fourth `needs:`-less job and is excluded from the 8 deliberately: the
-matrices wait on it, so it cannot overlap them.) On a full selection a PR therefore **requests 40
-jobs** (29 matrix legs + 11 non-matrix — the 12th, `canary-streak`, is `push`-gated), of which at
-most **17 can be in flight at once** (9 capped matrix slots + the 8 eligible non-matrix). **The
+(`changes` is itself a fifth `needs:`-less job and is excluded from the 9 deliberately: the
+matrices wait on it, so it cannot overlap them.) On a full selection a PR therefore **requests 41
+jobs** (29 matrix legs + 12 non-matrix — the 13th, `canary-streak`, is `push`-gated), of which at
+most **18 can be in flight at once** (9 capped matrix slots + the 9 eligible non-matrix). **The
 pool does not bound that** — it bounds only the subset that lands on it. `test` and
 `test-carve-out` ask for `ubuntu-latest`, and `test-slow` pins `ubuntu-24.04` — but on this repo
 **both** labels can be answered by the self-hosted pool while their mitigations are engaged
