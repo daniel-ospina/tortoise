@@ -425,6 +425,8 @@ class TestTheDecisionLadder:
         escalated = _Escalate("Tortoise")
         out = dispatch_connections(
             _doc_b(), decider=decider, escalate=escalated,
+            # A parent write needs Stage-2 source confirmation before it lands.
+            confirm=lambda *args: args[-1],
             store_entities=[STORED_PRODUCT])
         assert len(out["relations"]) == 1
         assert out["stats"]["bands"]["part_of"]["choice"] == 1
@@ -934,6 +936,8 @@ class TestPostMergeFixes15953:
         }
         res_order = dispatch_connections(
             embed_order, decider=_decider,
+            # A parent write needs Stage-2 source confirmation before it lands.
+            confirm=lambda *args: args[-1],
             store_entities={"reliability theme": dict(stored_theme)})
         rels_order = {(r["src"], r["dst"], r["predicate"])
                       for r in res_order["relations"]}
@@ -949,6 +953,7 @@ class TestPostMergeFixes15953:
         }]
         res_child = dispatch_connections(
             embed_child, decider=_decider,
+            confirm=lambda *args: args[-1],
             store_entities={"reliability theme": dict(stored_theme)})
         rels_child = {(r["src"], r["dst"], r["predicate"])
                       for r in res_child["relations"]}
@@ -993,6 +998,7 @@ class TestPostMergeFixes15953:
 
         res_pf = dispatch_connections(
             embed_part_first, decider=_inv_decider,
+            confirm=lambda *args: args[-1],
             store_entities={"horizon fund": dict(stored_inv)})
         rels_pf = {(r["src"], r["dst"], r["predicate"])
                    for r in res_pf["relations"]}

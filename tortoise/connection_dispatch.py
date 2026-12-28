@@ -3839,11 +3839,44 @@ class _EvidenceIndex:
         return self.continuations[key]
 
 
+#: Characters the sentence splitter breaks on — a token run may not cross one.
+_SENTENCE_BREAK_CHARS = frozenset(".!?;\n")
+
+
+def _endpoint_spans_by_tokens(unit: str, name: str) -> list[tuple[int, int]]:
+    """Punctuation-dropping span lookup in the token space `_mentions_name` uses.
+
+    ⛔ `_norm_anchor_key` KEEPS punctuation, so a stored `Acme, Inc.` has no
+    punctuation-folded span in "Acme Inc ships …" even though the mention gate
+    (which tokenises, dropping punctuation) admitted the pair — and the pair then
+    held as "missing endpoint" before any chooser was asked (`#15701`). Locate
+    the same contiguous, case-exact token run the mention gate accepts, never
+    letting a run cross a sentence break (the mention gate's own unit).
+    """
+    text = str(unit or "")
+    wanted = _cased_tokens(name)
+    if not wanted:
+        return []
+    tokens = [(m.group(0), m.start(), m.end()) for m in _CASED_TOKEN_RE.finditer(text)]
+    span = len(wanted)
+    spans: list[tuple[int, int]] = []
+    for start in range(len(tokens) - span + 1):
+        run = tokens[start:start + span]
+        if [token for token, _s, _e in run] != wanted:
+            continue
+        if any(ch in text[run[0][1] : run[-1][2]] for ch in _SENTENCE_BREAK_CHARS):
+            continue
+        spans.append((run[0][1], run[-1][2]))
+    return spans
+
+
 def _endpoint_spans(unit: str, name: str) -> list[tuple[int, int]]:
     """Locate the actual source slice, including width and composition variants."""
     key = _norm_anchor_key(name)
-    if not key or not _contains_anchor(unit, key):
+    if not key:
         return []
+    if not _contains_anchor(unit, key):
+        return _endpoint_spans_by_tokens(unit, name)
     # Track the original offset of each folded code point. Decomposition
     # keeps composed and decomposed spellings aligned without ever treating
     # folded offsets as indexes into the source.
@@ -3867,7 +3900,7 @@ def _endpoint_spans(unit: str, name: str) -> list[tuple[int, int]]:
         after = _normalize_width_and_fold(unit[end:end + 1])
         if _anchor_boundary(before + key + after, len(before), len(before) + len(key)):
             spans.append((start, end))
-    return spans
+    return spans or _endpoint_spans_by_tokens(unit, name)
 
 
 def _assess_containment_pair(
