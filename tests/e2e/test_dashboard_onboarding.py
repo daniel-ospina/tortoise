@@ -956,7 +956,7 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     done.get_by_role("button", name="Which assumption should we test next?").click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text("which assumption about our product")
     done.get_by_role("button", name="Import repository docs and decisions").click()
-    expect(done.locator(".wizard-prompt-text")).to_contain_text("tortoise_ingest_knowledge")
+    expect(done.locator(".wizard-prompt-text")).to_contain_text("tortoise_ingest")
     done.get_by_role("button", name="Should we build or buy?").click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "build a capability in-house or adopt an existing tool", timeout=5_000)
@@ -2123,7 +2123,7 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     verify = page.get_by_role("region", name="the verify prompt for Antigravity")
     expect(verify).to_contain_text("org_" + projection["org_id"])
     text = verify.inner_text()
-    assert text.index('section="graphs"') < text.index("stop without writing") < text.index("tortoise_create_entity")
+    assert text.index('section="graphs"') < text.index("stop without writing") < text.index("tortoise_admin_tool")
     local.check()
     expect(recording).to_be_visible()
     expect(recheck).to_be_visible()

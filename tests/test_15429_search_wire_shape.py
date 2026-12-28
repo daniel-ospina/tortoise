@@ -440,7 +440,7 @@ ARM_TARGETS = {
         "threshold": "threshold", "relationship_filter": "relationship_filter",
         "traversal_path": "traversal_path",
         "include_retracted": "include_terminal"}),
-    "full_text": ("list_knowledge", {
+    "full_text": ("_list_knowledge", {
         "kind": "point_kind", "offset": "offset",
         "include_retracted": "include_retracted"}),
     "sessions": ("_search_sessions", {

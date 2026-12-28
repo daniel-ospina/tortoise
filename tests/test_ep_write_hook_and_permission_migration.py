@@ -176,12 +176,13 @@ def test_graph_ingest_checks_whole_batch_and_reports_resolved_ids(sb, monkeypatc
     ("tortoise_record_decision", {"approver_id": "u", "artifact_id": "a", "point_ids": ["old"]},
      {"event_id": "new"}, ["new"]),
 ])
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat tool handler retired")
 def test_mcp_checks_before_call_and_reports_written_ids(monkeypatch, tool, kwargs, receipt, expected):
     from tortoise import mcp_server as mcp
 
     write = Mock(return_value=receipt)
     class SDK:
-        def write_question(self, *args, **kwargs):
+        def _write_question(self, *args, **kwargs):
             if "p" in receipt.get("evidence_ids", []):
                 ep._QUESTION_EVIDENCE_WRITER.get()("p")
             if kwargs.get("option_entities") is None:
@@ -189,7 +190,7 @@ def test_mcp_checks_before_call_and_reports_written_ids(monkeypatch, tool, kwarg
                     ep._QUESTION_EVIDENCE_WRITER.get()(oid)
             return write(*args, **kwargs)
 
-        def record_decision(self, *args, **kwargs):
+        def _record_decision(self, *args, **kwargs):
             return write(*args, **kwargs)
 
     monkeypatch.setattr(mcp, "_get_org_sdk", SDK)
@@ -1146,6 +1147,7 @@ def test_mcp_create_entity_point_and_diary_are_governed_and_dedup_silent(tmp_pat
         sdk.close()
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat tool handler retired")
 def test_repeated_write_question_does_not_re_report_existing_option_ids(tmp_path, monkeypatch):
     from tortoise import mcp_server as mcp
 
@@ -1263,6 +1265,7 @@ def test_mcp_create_entity_notifies_before_post_commit_edge_failure_and_skips_qu
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat tool handler retired")
 async def test_retired_mcp_point_and_diary_shims_enforce_write_hook(tmp_path, monkeypatch):
     import json as _json
 

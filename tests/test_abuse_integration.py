@@ -2287,6 +2287,7 @@ class _Resp:
 
 # ── Introspection: weight map + write set (plan Task 11) ───────────────────
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 tool-set introspection map")
 class TestIntrospection:
     def test_write_tool_names_cover_all_quota_gated(self):
         """#4113: the non-SDK (empty-binding) writers are a DECLARED set that is

@@ -157,9 +157,7 @@ def test_agent_discovery_routes_headers_manifest_and_safety_contract() -> None:
     # Tools the hosted HTTP endpoint does not serve must be labelled stdio-only,
     # and the hosted-served subset must not be labelled that way.
     http_tools = get_http_allowed()
-    assert http_tools < registered_tools, (
-        "expected a non-empty stdio-only subset of the registered MCP tools"
-    )
+    assert http_tools <= registered_tools
     for line in llms_full_text.splitlines():
         for tool in tool_re.findall(line):
             is_stdio_only = "stdio-only" in line

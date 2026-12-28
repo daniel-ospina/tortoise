@@ -151,16 +151,11 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-import pytest as _v2_pytest
 
 import tortoise.mcp_server as mcp_server
 from tortoise.sdk import TortoiseSDK
 from tortoise.tool_registry import TOOL_REGISTRY
 
-_v2_pytest.skip(
-    "MCP v2 clean break (#17543) retired the pre-v2 flat surface and Phase-0 bridge/rename tables; coverage lives in tests/test_mcp_v2_surface.py and tests/test_13036_capstone_v2.py",
-    allow_module_level=True,
-)
 
 def _resolve(entry):
     """Resolve one registry entry to the object its declaration names.

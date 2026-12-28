@@ -165,7 +165,6 @@ import pytest
 #: (`create_entity`'s `type="point"`/`type="diary"`), and lane P6 added four more in two
 #: units (the `rest_spec` pair, then the DELETE pair). Every assertion here is
 #: parametrized over this table, so a door added here is covered without a second edit.
-import pytest as _v2_pytest
 import regex
 from markdown_it import MarkdownIt
 
@@ -175,11 +174,6 @@ from tortoise.tool_registry import (
     RETIRED_TOOL_REGISTRY,
     RETIRED_USE_INSTEAD,
     TOOL_REGISTRY,
-)
-
-_v2_pytest.skip(
-    "MCP v2 clean break (#17543) retired the pre-v2 flat surface and Phase-0 bridge/rename tables; coverage lives in tests/test_mcp_v2_surface.py and tests/test_13036_capstone_v2.py",
-    allow_module_level=True,
 )
 
 RETIRED_THIS_WAVE: dict[str, tuple[str, str]] = {

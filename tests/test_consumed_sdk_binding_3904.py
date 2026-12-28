@@ -107,16 +107,10 @@ from unittest import mock
 import pytest
 
 # ── the recording stub ───────────────────────────────────────────────────────
-import pytest as _v2_pytest
-
 import tortoise.mcp_server as mcp_server
 from tortoise.sdk import TortoiseSDK
 from tortoise.tool_registry import TOOL_REGISTRY
 
-_v2_pytest.skip(
-    "MCP v2 clean break (#17543) retired the pre-v2 flat surface and Phase-0 bridge/rename tables; coverage lives in tests/test_mcp_v2_surface.py and tests/test_13036_capstone_v2.py",
-    allow_module_level=True,
-)
 
 class _Permissive:
     """A benign sentinel: every attribute/call/index yields another one and never raises.
@@ -341,158 +335,14 @@ def drive_handler(name: str, fn: Any) -> DriveResult:
 # returns before touching the SDK when no org context is set. That is an explicit,
 # LISTED condition, closed in both directions — an unlisted no-read entry fails,
 # and a listed entry that starts reading fails as a stale ledger row.
-_HANDLER_SERVED_NO_SDK_READ: dict[str, str] = {
-    # #11609 Phase 2 lane C (`#12948` review B1 finding 7): `tortoise_session_capture`
-    # was RETIRED into `tortoise_mine_knowledge_from_session`, so it is no longer a
-    # registry entry and this ledger row became an orphan — which is exactly what the
-    # import-time orphan gate below caught (it redded COLLECTION, so the whole suite
-    # ran nowhere). The live successor reads the SDK, so it belongs in neither arm: a
-    # row for it here would fail the reverse direction the ledger is closed in.
-    "tortoise_graph_set_recording": (
-        "hosted control-plane (#2302): returns the requires-hosted-mode error when "
-        "there is no org, before reading the SDK."
-    ),
-    # #3540: the two per-source switches were RETIRED into the consolidated
-    # operation below. The ledger follows the LIVE name — leaving the retired
-    # names here is what the import-time orphan gate exists to catch.
-    "tortoise_manage_sources": (
-        "hosted-only (org context required): returns the no-team-context error on stdio."
-    ),
-    # #4282 Phase 3.2 removed the five remaining `run_onboarding` entries from this
-    # ledger together with the tools they described (`demo_create`, `state`,
-    # `seed`, `github_connect`, `github_status`). The import-time orphan gate below
-    # is what forced that edit — a ledger row for a tool that is no longer
-    # registered is a stale claim, not documentation.
-}
+_HANDLER_SERVED_NO_SDK_READ: dict[str, str] = {}
 
 # Targeted vectors for the handlers whose declared read sits behind an
 # early-return branch a generic vector cannot satisfy — one per such handler, so
 # the count is whatever the population is, never a typed number that can drift
 # with the suite green. Each is explained; the import-time gate below refuses an
 # override that names no registry entry.
-_DRIVE_OVERRIDES: dict[str, tuple[tuple[str, tuple, dict], ...]] = {
-    # #11609 Phase 2 lane C (`#12948` review B1 finding 7): `tortoise_index_files` was
-    # RETIRED into `tortoise_index_sources_from_directory`, so the override is
-    # RE-POINTED rather than deleted — the successor keeps the same early return
-    # (`if not os.path.isdir(directory): return …` at `mcp_server.py`), which is the
-    # branch this vector exists to satisfy. Deleting it would drop the only vector that
-    # reaches the handler's SDK read at all.
-    "tortoise_index_sources_from_directory": (
-        (
-            "real-directory",
-            (),
-            {"directory": "."},  # the handler returns early unless os.path.isdir(directory)
-        ),
-    ),
-    # #11609 Phase 2 lane C (`#12948` review B1 finding 7): the two MINE containers
-    # need vectors for the same reason their INDEX sibling does — each returns an error
-    # BEFORE touching the SDK unless the arm it dispatches on is actually selected.
-    "tortoise_ingest_knowledge": (
-        (
-            "distilled-batch",
-            (),
-            # `items=` is the BATCH arm; with neither `text`, `items`, nor
-            # `conversation` the handler replies about the missing argument and
-            # reads nothing.
-            {"items": [{"wing": "w", "room": "r", "content": "c"}]},
-        ),
-    ),
-    "tortoise_mine_knowledge_from_directory": (
-        (
-            "real-directory",
-            (),
-            {"directory": "."},  # early return unless os.path.isdir(directory)
-        ),
-    ),
-    "tortoise_get_entity": (
-        (
-            "entity-id",
-            (),
-            {"id": "x"},  # with id=None the handler delegates to tortoise_get and never reads get_entity
-        ),
-    ),
-    # #4282 Phase 2: the MCP name moved to the container, `tortoise_adjust_relationship`,
-    # which delegates to the same handler (`mcp_server.py::tortoise_adjust_relationship`
-    # → `tortoise_operator_action`). The keyword names are unchanged, so the two
-    # vectors carry over verbatim; the OLD key is kept out of this map because the
-    # gate drives `TOOL_REGISTRY`, and `tortoise_operator_action` is now a RETIRED
-    # name served only through the #3883 shim (`RETIRED_TOOL_REGISTRY`).
-    "tortoise_adjust_relationship": (
-        (
-            "mitigate",
-            (),
-            # the generic vectors pass ``action="x"`` (the benign str sample),
-            # which is an UNKNOWN action: the handler returns the unknown-action
-            # error BEFORE reading the SDK. A real action is required to enter a
-            # branch, and this vector enters the mitigate one.
-            {"action": "mitigate", "id": "x", "reason": "r"},
-        ),
-        (
-            "annotate",
-            (),
-            # the annotate branch reads ``annotate_operator`` only when ALL FOUR
-            # dimensions are non-None (else it returns the validation error first,
-            # mcp_server.py::tortoise_operator_action), so the override must fill
-            # them; this is the second half of the recorded union.
-            {
-                "action": "annotate",
-                "id": "x",
-                "bias": 0.1,
-                "precision": 0.5,
-                "consistency": 0.5,
-                "directness": 0.5,
-            },
-        ),
-    ),
-    # #14169 added `tortoise_link_entities` to the registry with a `*` in its
-    # signature, and its declared `link_entities` read is the SCALAR-target arm's —
-    # the generic vectors sample every `Any` argument as the benign string `"x"`, so
-    # `target_ids="x"` selects the OPERATOR arm, whose FIRST act is the `operator`
-    # validation error (it never reaches either SDK read). This vector pins the
-    # singular arm: a scalar `to_id`, no `target_ids`, no `operator`, no `semantics`.
-    #
-    # #11609 lane P7: the ONE linking verb that absorbed `tortoise_create_edge` and
-    # `tortoise_create_operator`. Its declared binding is `link_entities`, and NO generic
-    # vector reaches it. Two independent reasons, both measured: the `minimal` vector
-    # supplies only the two required arguments, so the handler answers "link_entities
-    # requires a target" and reads nothing; and the `typed` vector is a NO-OP for this
-    # handler — `_vectors_for` builds it as a POSITIONAL tuple over every parameter,
-    # keyword-only ones included, so `tortoise_link_entities() takes from 2 to 3
-    # positional arguments but 14 were given` is raised before the body runs (recorded as
-    # `swallowed: ('typed:TypeError',)`). That early-return shape is exactly what
-    # `_DRIVE_OVERRIDES` exists for. Two vectors, one per arm: the relation-decided arm
-    # reads the declared `link_entities`, and the LIST arm reads `_create_operator`, the
-    # second writer behind the same declaration.
-    # ⛔ THE UNION IS PINNED, not merely described — `tortoise_link_entities` is a key in
-    # `_EXPECTED_SDK_READS` with exactly `{link_entities, _create_operator}`. Without that
-    # row this pair was HALF dead weight: the declared-binding gate below is satisfied by
-    # the relation arm ALONE, so deleting the LIST arm left the suite green (measured, a
-    # fresh review's mutation pass). Each arm now has its own red: dropping either one
-    # changes the recorded union and reds `test_declared_sdk_read_set_is_exact`. This is
-    # the same closed-map shape `tortoise_adjust_relationship` already carries for its two
-    # operator writers, for the same reason.
-    # ⛔ ONE key, THREE vectors: the #14232 lane's scalar-`to_id` arm and main's
-    # relation/operator pair are all this handler's driven arms, and a second
-    # `"tortoise_link_entities"` key here would be a silent DUPLICATE — the later
-    # entry wins and the earlier arm stops being driven at all.
-    "tortoise_link_entities": (
-        (
-            "relation-decided-EDGE",
-            (),
-            {"relation": "related", "from_id": "a", "to_id": "b"},
-        ),
-        (
-            "relation-arm",
-            ("performs", "x", "y"),  # scalar `to_id` -> the SDK's own dispatch
-            {},
-        ),
-        (
-            "operator-arm-list",
-            ("NAND", "x", ["y"]),  # a LIST `to_id` -> the operator writer
-            {},
-        ),
-    ),
-}
+_DRIVE_OVERRIDES: dict[str, tuple[tuple[str, tuple, dict], ...]] = {}
 
 
 # ── the exact SDK-read expectation (dynamic reach, closed both ways) ─────────
@@ -531,37 +381,7 @@ _DRIVE_OVERRIDES: dict[str, tuple[tuple[str, tuple, dict], ...]] = {
 # new reach. Pinning the FULL recorded set is strictly STRONGER than the old pin
 # (it can no longer ignore a read), and on the one entry still listed the two sets
 # are identical because the handler reads nothing else.
-_EXPECTED_SDK_READS: dict[str, frozenset[str]] = {
-    # ``tortoise_traverse`` used to sit here with an EMPTY expectation: the #3904
-    # divergence was that it DECLARED ``traverse`` — a live but unrelated method,
-    # signature ``(id, relationship_type, direction)`` — which its handler never
-    # read. #11609 Phase 2 RETIRED that door into
-    # ``tortoise_explore_connections``, so the key named no registry entry and the
-    # collection gate below flagged it (correctly). The pin is not dropped, it
-    # MOVED with the door: the successor declares ``explore_connections``, and the
-    # parametrized scoreboard still fails it if that declaration is not consumed
-    # (``DECLARED_BINDING_NOT_CONSUMED``) — the #3904 shape is caught there, on a
-    # registry entry that actually exists.
-    # dispatches to ``mitigate_operator`` / ``annotate_operator``; the union is
-    # exactly what the blanked consumed declaration was made honest about (the
-    # consolidated ``operator_action`` SDK method is never reached).
-    # #4282 Phase 2: re-pointed from the retired MCP name `tortoise_operator_action` to
-    # the container that now owns the entry, `tortoise_adjust_relationship`. Same
-    # handler, same two reads.
-    # #12901 FINAL batch: both were PRIVATISED — the body (and therefore the READ) is
-    # unchanged; only the spelling the handler calls moved. The expectation is the set
-    # of reads the handler makes, so it moves with them.
-    "tortoise_adjust_relationship": frozenset({"_mitigate_operator", "_annotate_operator"}),
-    # #11609 lane P7: the one linking verb that absorbed `tortoise_create_edge` and
-    # `tortoise_create_operator` dispatches on the SHAPE of `to_id` — a scalar goes to the
-    # SDK's own `link_entities`, a LIST goes to the operator writer. Both arms are driven by
-    # `_DRIVE_OVERRIDES` (the generic vectors cannot reach this handler: see that block) and
-    # both reads are therefore REQUIRED. Pinning the union is what stops either vector from
-    # being dead weight: the declared-binding gate needs only `link_entities`, so a LIST-only
-    # regression, or a dropped LIST vector, would otherwise stay green (measured by a fresh
-    # review's mutation pass before this row existed).
-    "tortoise_link_entities": frozenset({"link_entities", "_create_operator"}),
-}
+_EXPECTED_SDK_READS: dict[str, frozenset[str]] = {}
 
 
 # ── the gate ─────────────────────────────────────────────────────────────────
