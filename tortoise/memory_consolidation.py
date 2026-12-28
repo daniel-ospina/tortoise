@@ -492,6 +492,14 @@ _PAYLOAD_ID_KEYS: tuple[str, ...] = (
     "claim_b_id",
 )
 
+#: A ``resolving`` claim on a Clarify ``entity_hold`` older than this is treated
+#: as stale and reclaimed/re-openable so a crashed worker cannot strand it (#17488).
+RESOLVING_LEASE_SECONDS = 300
+
+
+def _stale_resolving_before(ref_now: datetime) -> str:
+    return (ref_now - timedelta(seconds=RESOLVING_LEASE_SECONDS)).isoformat()
+
 
 def _is_clarify_item_visible(item: Mapping[str, Any], *, visibility: Any = None) -> bool:
     """Return True iff EVERY entity_id, source_id, and payload target ID on the
@@ -512,7 +520,15 @@ def _is_clarify_item_visible(item: Mapping[str, Any], *, visibility: Any = None)
             val = payload.get(key)
             if isinstance(val, str) and val:
                 refs.append(val)
+        # #17488: candidate ids may live only in the nested candidate list.
+        for cand in payload.get("candidates") or ():
+            if isinstance(cand, Mapping):
+                cid = cand.get("id")
+                if isinstance(cid, str) and cid:
+                    refs.append(cid)
     if not refs:
+        # Fail closed: a ref-less item states withheld source content (mention,
+        # quote, session) with no node the visibility policy can check.
         return False
     return all(_is_id_admitted(rid, visibility=visibility) for rid in refs)
 
@@ -805,6 +821,20 @@ def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
 
 # ── Clarify Queue Persistence (:ConsolidationClarify) ────────────────────────
 
+def _hold_occurrences(payload: dict[str, Any], sources: list[str]) -> list[dict[str, Any]]:
+    """Read grouped evidence, lifting a pre-grouping hold into one occurrence."""
+    if not payload:
+        return []
+    if payload.get("occurrences"):
+        return list(payload["occurrences"])
+    return [{
+        "source_ids": sorted(set(sources)),
+        **{key: payload.get(key) for key in (
+            "session_id", "source_quote", "source_span", "mention", "hold_reason", "vetoes",
+        )},
+    }]
+
+
 def _upsert_clarify_item(
     proj: Any,
     *,
@@ -826,9 +856,18 @@ def _upsert_clarify_item(
     """
     existing = proj.g.ro_query(
         "MATCH (c:ConsolidationClarify) WHERE c.id = $cid "
-        "RETURN c.status, c.snoozedUntil LIMIT 1",
+        "RETURN c.status, c.snoozedUntil, c.sourceIdsJson, c.payloadJson LIMIT 1",
         params={"cid": item_id},
     ).result_set
+    if kind == "entity_hold":
+        old_sources = _parse_json_list(existing[0][2]) if existing else []
+        old_payload = _parse_json_dict(existing[0][3]) if existing else {}
+        occurrences = _hold_occurrences(old_payload, old_sources)
+        for occurrence in _hold_occurrences(payload, source_ids):
+            if occurrence not in occurrences:
+                occurrences.append(occurrence)
+        payload = {**payload, "occurrences": occurrences}
+        source_ids = list(dict.fromkeys([*old_sources, *source_ids]))
     if existing:
         ex_status = str(existing[0][0] or "open")
         ex_snooze = str(existing[0][1] or "")
@@ -843,6 +882,15 @@ def _upsert_clarify_item(
             snooze_dt = _parse_iso(ex_snooze)
             now_dt = _parse_iso(now_iso)
             if snooze_dt and now_dt and snooze_dt > now_dt:
+                if kind == "entity_hold":
+                    # Accumulate evidence without changing the snooze deadline.
+                    _graph_query(
+                        proj.g,
+                        "MATCH (c:ConsolidationClarify {id:$cid}) "
+                        "SET c.sourceIdsJson=$sources, c.payloadJson=$payload",
+                        {"cid": item_id, "sources": json.dumps(source_ids),
+                         "payload": json.dumps(payload)},
+                    )
                 return {
                     "id": item_id,
                     "kind": kind,
@@ -851,6 +899,11 @@ def _upsert_clarify_item(
                     "skipped_existing": True,
                 }, False
 
+    now_dt = _parse_iso(now_iso)
+    stale_before = (
+        _stale_resolving_before(now_dt)
+        if now_dt is not None else (now_iso or "")
+    )
     _graph_query(
         proj.g,
         "MERGE (c:ConsolidationClarify {id: $cid}) "
@@ -863,7 +916,10 @@ def _upsert_clarify_item(
         "    c.sourceIdsJson = $source_ids_json, "
         "    c.payloadJson = $payload_json, "
         "    c.patternKey = $pattern_key, "
-        "    c.status = coalesce(c.status, 'open'), "
+        "    c.status = CASE "
+        "        WHEN c.status = 'resolving' AND (c.updatedAt IS NULL "
+        "             OR c.updatedAt = '' OR c.updatedAt < $stale_before) "
+        "        THEN 'open' ELSE coalesce(c.status, 'open') END, "
         "    c.snoozedUntil = coalesce(c.snoozedUntil, ''), "
         "    c.createdAt = coalesce(c.createdAt, $now_iso), "
         "    c.updatedAt = $now_iso",
@@ -879,6 +935,7 @@ def _upsert_clarify_item(
             "payload_json": json.dumps(payload),
             "pattern_key": pattern_key,
             "now_iso": now_iso,
+            "stale_before": stale_before,
         },
     )
     return {
@@ -964,7 +1021,10 @@ def list_clarify_queue(
     rows = proj.g.ro_query(
         "MATCH (c:ConsolidationClarify) "
         "WHERE coalesce(c.status, 'open') = 'open' "
+        "   OR (c.status = 'resolving' AND (c.updatedAt IS NULL "
+        "       OR c.updatedAt = '' OR c.updatedAt < $stale_before)) "
         "RETURN properties(c)",
+        params={"stale_before": _stale_resolving_before(ref_now)},
     ).result_set
 
     visible_open: list[dict[str, Any]] = []
@@ -1062,6 +1122,12 @@ def _apply_clarify_action(
             "result": res,
         }
 
+    if kind == "entity_hold":
+        # #17488: held entity disambiguation needs an explicit human choice
+        # (Merge vs Keep Separate); batch-accept must never guess an identity.
+        raise ValueError(
+            "entity_hold items require explicit resolution: merge or keep_separate")
+
     raise ValueError(f"Unsupported Clarify item kind: {kind!r}")
 
 
@@ -1089,7 +1155,10 @@ def batch_accept_clarify_items(
     rows = proj.g.ro_query(
         "MATCH (c:ConsolidationClarify) "
         "WHERE coalesce(c.status, 'open') = 'open' "
+        "   OR (c.status = 'resolving' AND (c.updatedAt IS NULL "
+        "       OR c.updatedAt = '' OR c.updatedAt < $stale_before)) "
         "RETURN properties(c)",
+        params={"stale_before": _stale_resolving_before(ref_now)},
     ).result_set
 
     explicit_set = {str(i) for i in item_ids if i} if item_ids is not None else None
@@ -2533,6 +2602,45 @@ def run_retrospective_reconciliation(
 run_reconciliation_pass = run_retrospective_reconciliation
 
 
+def _pair_guard_blocked(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """True when a reviewer recorded ``a`` and ``b`` as NOT a merge pair (#17488).
+
+    The never-merge guard (Keep Separate / Unmerge) and the older per-pair
+    reject verdict both suppress the pair here — the Clarify producer must not
+    re-offer a pair a human already answered.
+    """
+
+    def _ids(raw: object) -> set[str]:
+        if raw is None:
+            return set()
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return set()
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                return {text}
+            raw = parsed if isinstance(parsed, list) else [parsed]
+        if isinstance(raw, (list, tuple, set)):
+            return {str(x).strip() for x in raw
+                    if x is not None and str(x).strip()}
+        return {str(raw).strip()}
+
+    for side, other in ((a, b), (b, a)):
+        props = side.get("props") if isinstance(side.get("props"), Mapping) else {}
+        other_id = str(other.get("id") or "")
+        if other_id and (
+                other_id in _ids(props.get("never_merge_with"))
+                or other_id in _ids(props.get("dedup_rejected_targets"))):
+            return True
+        if (other_id
+                and str(props.get("dedup_reviewed") or "") == "reject"
+                and str(props.get("dedup_target_id") or "") == other_id):
+            return True
+    return False
+
+
 def run_consolidation_cycle(
     sdk: Any,
     *,
@@ -2664,6 +2772,8 @@ def run_consolidation_cycle(
             nbr_bonus = min(0.20, 0.10 * shared_nbrs)
             sim = min(1.0, max(tok_sim, 0.72 if prefix_match else 0.0) + nbr_bonus)
             if sim < 0.55:
+                continue
+            if _pair_guard_blocked(a, b):
                 continue
 
             pair_key = tuple(sorted((a["id"], b["id"])))

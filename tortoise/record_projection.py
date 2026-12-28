@@ -2065,7 +2065,8 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     "PointRetracted": Mutation(
         NodePatch(Node("point", "Point", "id"), key_from="id",
                   literals=(("status", "retracted"),),
-                  from_payload=frozenset({"valid_to"})),
+                  from_payload=frozenset({"valid_to"}),
+                  renames=(("updated_at", "ts"),)),
         note="tombstone — the node is KEPT (the hard delete is EntityMutated). "
              "#4282: `valid_to` rides the payload when the retraction named a "
              "WINDOW END (the `valid_until`/`invalid_at` field on "
@@ -2090,7 +2091,8 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
                   # successor's start here would invert/rewrite the window.
                   from_payload=frozenset({"valid_to", "expired_at",
                                           "valid_to_precision"}),
-                  renames=(("superseded_by", "new_id"),)),
+                  renames=(("superseded_by", "new_id"),
+                           ("updated_at", "ts"))),
         note="§17.5 names this record as the carrier of `validTo`/`expiredAt`/"
              "`outdated`; the fold replays them verbatim "
              "(`SET n.status='superseded', n.outdated=true, n.validTo=$vt, "
@@ -2102,7 +2104,8 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
                   literals=(("outdated", True),),
                   from_payload=frozenset({"valid_to", "expired_at",
                                           "valid_to_precision"}),
-                  renames=(("superseded_by", "corrected_by"),)),
+                  renames=(("superseded_by", "corrected_by"),
+                           ("updated_at", "ts"))),
         note="#2488 — `outdated` flag + CORRECTS; no status change. §17.5's "
              "carrier for `validTo`/`expiredAt` — the fold replays both "
              "verbatim, so the record's columns carry them too",

@@ -843,7 +843,6 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "point.temporal_reviewed",
     "point.temporal_target_id",
     "point.temporal_target_ids",
-    "point.updated_at",
     "point.valid_from",
     "point.verbatim",
     "point.when",

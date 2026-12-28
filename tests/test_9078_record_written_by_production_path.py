@@ -6261,6 +6261,66 @@ def test_the_public_capture_path_writes_the_epistemic_layer(capture_sdk,
         conn.close()
 
 
+def test_mechanism_population_preserves_all_record_labels(tenant, monkeypatch):
+    """#16804: the label predicates must retain every legal endpoint."""
+    from tortoise import record_serve
+
+    org, graph = tenant
+    with contextlib.closing(_record_db()) as admin, admin.cursor() as cur:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+        _seed_tenant(admin, (org, graph + "-other"))
+        cur.execute("SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conrelid='public.node_identity'::regclass "
+                    "AND conname='node_identity_node_label_check'")
+        labels = re.findall(r"'([^']+)'", cur.fetchone()[0])
+        assert {"Session", "Concept", "Point"} <= set(labels)
+
+        def identity(label, key, scope=graph):
+            cur.execute("INSERT INTO public.node_identity "
+                        "(org_id, graph_id, node_label, node_key) VALUES (%s,%s,%s,%s)",
+                        (org, scope, label, key))
+
+        def edge(label, src, target_label, tgt, idx=0, scope=graph):
+            cur.execute("INSERT INTO public.relation "
+                        "(org_id, graph_id, src_label, src_key, rel_type, tgt_label, tgt_key, idx) "
+                        "VALUES (%s,%s,%s,%s,'IMPL',%s,%s,%s)",
+                        (org, scope, label, src, target_label, tgt, idx))
+
+        def operator(op, label, ended, scope=graph):
+            identity("Point", op, scope)
+            cur.execute("INSERT INTO public.point "
+                        "(org_id, graph_id, node_key, id, is_operator, op_type, outdated) "
+                        "VALUES (%s,%s,%s,%s,true,'IMPL',%s)", (org, scope, op, op, ended))
+            edge("Point", op, label, "shared", scope=scope)
+            edge("Point", op, "Point", "outside", 1, scope)
+
+        identity("Point", "outside")
+        for label in labels:
+            # Every label shares the same key. Distinct operator IDs and
+            # bare targets make a missing label visible despite DISTINCT.
+            identity(label, "shared")
+            identity("Point", label)
+            edge(label, "shared", "Point", label)
+            for ended in (False, True):
+                operator(f"op-{label}-{ended}", label, ended)
+
+        other = graph + "-other"
+        identity("Point", "shared", other)
+        identity("Point", "outside", other)
+        operator("other-graph-op", "Point", False, other)
+        edge("Point", "shared", "Point", "shared", scope=other)
+
+    sdk = object.__new__(TortoiseSDK)
+    monkeypatch.setattr(record_serve, "open_record", _record_replay_db)
+    expected = {f"op-{label}-False": ("IMPL", {frozenset(("shared", "outside"))})
+                for label in labels}
+    assert sdk._mechanism_population_pg(tenant, ["shared"]) == (expected, [])
+    operators, bare = sdk._mechanism_population_pg(tenant, sorted(["shared", *labels]))
+    assert operators == expected
+    assert sorted(bare) == sorted(("shared", label, "IMPL") for label in labels)
+
+
 def test_batched_turn_carrier_replays_mixed_shapes_against_postgres(tenant):
     """#13722: the batched turns-carrier SQL executes on a real Postgres.
 
