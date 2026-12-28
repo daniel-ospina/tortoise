@@ -190,9 +190,35 @@ BEGIN
           JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
          WHERE nsp.nspname = 'public' AND rel.relname = 'org_attribution'
            AND con.contype = 'c'
-           AND pg_get_constraintdef(con.oid) LIKE '%prefer_not_to_say%'
-           AND pg_get_constraintdef(con.oid) LIKE '%word_of_mouth%'
-           AND pg_get_constraintdef(con.oid) LIKE '%unknown%'
+           AND pg_get_constraintdef(con.oid)
+               ~ '^CHECK \(\(+attribution_source = ANY \(ARRAY\[[^]]+\]\)\)+\)$'
+           AND COALESCE((
+               SELECT bool_and(btrim(elem) ~ '^''[a-z_]+''(::text)?$')
+                      AND array_agg(
+                              regexp_replace(
+                                  regexp_replace(btrim(elem), '::text$', ''),
+                                  '^''|''$', '', 'g'
+                              )
+                              ORDER BY regexp_replace(
+                                  regexp_replace(btrim(elem), '::text$', ''),
+                                  '^''|''$', '', 'g'
+                              )
+                          ) = ARRAY[
+                              'ai_assistant', 'blog_docs', 'community', 'event',
+                              'github', 'linkedin', 'newsletter', 'other',
+                              'podcast_video', 'prefer_not_to_say', 'search',
+                              'unknown', 'word_of_mouth', 'x'
+                          ]::text[]
+                 FROM unnest(
+                          string_to_array(
+                              substring(
+                                  pg_get_constraintdef(con.oid)
+                                  FROM '^CHECK \(\(+attribution_source = ANY \(ARRAY\[([^]]+)\]\)\)+\)$'
+                              ),
+                              ','
+                          )
+                      ) AS elem
+           ), false)
     ) THEN
         RAISE EXCEPTION 'org_attribution migration drift: canonical source CHECK missing';
     END IF;

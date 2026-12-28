@@ -1026,10 +1026,35 @@ async function weakenedDriftRun() {
   return true;
 }
 
+async function sourceDriftRuns() {
+  const cases = [
+    ['missing x', reference.replace("'x', 'linkedin'", "'linkedin'")],
+    ['extra bogus_channel', reference.replace("'prefer_not_to_say', 'unknown'", "'prefer_not_to_say', 'unknown', 'bogus_channel'")],
+    ['compound OR true', reference.replace(
+      "'prefer_not_to_say', 'unknown'\n                            ))",
+      "'prefer_not_to_say', 'unknown'\n                            ) OR true)",
+    )],
+  ];
+  for (const [label, ddl] of cases) {
+    if (ddl === reference) throw new Error('fixture did not mutate source CHECK for ' + label);
+    const db = new PGlite();
+    await db.exec(bootstrap);
+    await db.exec(ddl);
+    let err = null;
+    try { await db.exec(migration); } catch (e) { err = String(e?.message ?? e); }
+    await db.close();
+    if (!err) throw new Error('drifted source CHECK (' + label + ') was accepted silently');
+    if (!err.includes('org_attribution migration drift'))
+      throw new Error('unexpected error for source drift (' + label + '): ' + err);
+  }
+  return true;
+}
+
 const fresh = await freshRun();
 const pre = await preAppliedRun();
 const weakenedRejected = await weakenedDriftRun();
-console.log(JSON.stringify({ fresh, preApplied: pre, weakenedRejected }));
+const sourceDriftRejected = await sourceDriftRuns();
+console.log(JSON.stringify({ fresh, preApplied: pre, weakenedRejected, sourceDriftRejected }));
 """
 
 _REFERENCE_DDL = r"""
@@ -1092,4 +1117,9 @@ def test_migration_fresh_db_and_twice_over_preapplied_ddl_rls_and_cascade(tmp_pa
     assert proc.returncode == 0, (
         f"PGlite migration drill failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
     out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert out == {"fresh": True, "preApplied": True, "weakenedRejected": True}
+    assert out == {
+        "fresh": True,
+        "preApplied": True,
+        "weakenedRejected": True,
+        "sourceDriftRejected": True,
+    }
