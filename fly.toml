@@ -709,6 +709,11 @@ kill_timeout = 30
   # reads and writes exclusively to `public.graph_event`, freezing FalkorDB's
   # `:GraphEvent` set for final delta backfill + digest-bound strip.
   TORTOISE_RECORD_GRAPH_EVENT_MODE = "record_only"
+  # ── #16914 / Decision 1a2b7c363e4-67ae673bba98 — explicit search relevance ─
+  # Armed ONLY on explicit hybrid search (search_knowledge + GET /v1/search),
+  # fail-open when TYPESAFE_API_KEY is absent or degraded. POST /v1/context
+  # stays strictly zero-LLM.
+  TORTOISE_SEARCH_RELEVANCE_FILTER = "1"
 
 [deploy]
   wait_timeout = "5m"

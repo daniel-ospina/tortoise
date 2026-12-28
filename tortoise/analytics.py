@@ -50,6 +50,26 @@ import posthog
 POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
 POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://us.i.posthog.com")
 
+# D8 post-signup attribution taxonomy (premise-labs#667 spec §3). ONE definition
+# shared by the dashboard option list (via the API contract) and server-side
+# validation: the exact UI labels in rendered order, keyed by canonical source.
+ATTRIBUTION_QUESTION_VERSION = "d8_v1"
+ATTRIBUTION_SOURCE_LABELS: dict[str, str] = {
+    "x": "X / Twitter",
+    "linkedin": "LinkedIn",
+    "word_of_mouth": "Friend or colleague",
+    "search": "Google or other search",
+    "github": "GitHub",
+    "blog_docs": "Blog or docs",
+    "newsletter": "Newsletter or email",
+    "community": "Community (Discord, Slack, forum, Reddit, Hacker News, Product Hunt)",
+    "event": "Event or conference",
+    "ai_assistant": "AI assistant / chatbot answer",
+    "podcast_video": "Podcast or video",
+    "other": "Other",
+    "prefer_not_to_say": "Prefer not to say",
+}
+
 posthog.project_api_key = POSTHOG_API_KEY
 posthog.host = POSTHOG_HOST
 # Disabled when the key is missing or a placeholder ("__..." — the same
@@ -167,6 +187,60 @@ def onboarding_seed_complete(
         distinct_id,
         {"org_id": org_id, "source": source},
     )
+
+
+def _attribution_props(org_id: str) -> dict:
+    """Base D8 attribution properties (spec §4) — includes the org group."""
+    return {
+        "org_id": org_id,
+        "question_version": ATTRIBUTION_QUESTION_VERSION,
+        "step": "signup_attribution",
+        "surface": "dashboard_onboarding",
+        "screen_position": "post_signup_first",
+        "$groups": {"company": org_id},
+    }
+
+
+def onboarding_attribution_shown(distinct_id: str, org_id: str) -> None:
+    """D8 attribution prompt rendered (once per org/version/session, server-deduped)."""
+    capture(
+        "onboarding_attribution_shown",
+        distinct_id,
+        _attribution_props(org_id),
+    )
+
+
+def onboarding_attribution_skipped(distinct_id: str, org_id: str) -> None:
+    """D8 attribution prompt skipped (first committed skip only)."""
+    capture(
+        "onboarding_attribution_skipped",
+        distinct_id,
+        _attribution_props(org_id),
+    )
+
+
+def onboarding_attribution_answered(
+    distinct_id: str,
+    org_id: str,
+    *,
+    attribution_source: str,
+    attribution_detail: str | None = None,
+    answer_method: str = "select",
+) -> None:
+    """D8 attribution answered (first committed answer only).
+
+    Free text stays in Supabase only — never forwarded here (privacy
+    minimization, spec §4). ``attribution_source_raw`` is the exact UI label for
+    the canonical source.
+    """
+    props = _attribution_props(org_id)
+    props.update({
+        "attribution_source": attribution_source,
+        "attribution_source_raw": ATTRIBUTION_SOURCE_LABELS.get(attribution_source, ""),
+        "attribution_detail": attribution_detail,
+        "answer_method": answer_method,
+    })
+    capture("onboarding_attribution_answered", distinct_id, props)
 
 
 def onboarding_decide_complete(
