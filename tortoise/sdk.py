@@ -23672,6 +23672,12 @@ class TortoiseSDK:
         org_id, graph_id = pg_scope
         import json as _json
 
+        from .record_projection import NODE_TABLES
+
+        # Both relation indexes put the endpoint label before its key.
+        # Bind the whole node_identity domain (#16804): IDs can collide
+        # across labels, and Concept lives outside the ordinary node tables.
+        labels = sorted({label for label, _ in NODE_TABLES.values()} | {"Concept"})
         rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
         bare: list[tuple[str, str, str]] = []
         with self._scoped_pg_record(org_id) as (_conn, cur):
@@ -23693,9 +23699,10 @@ class TortoiseSDK:
                 "  AND r_hit.graph_id = %s "
                 "  AND r_hit.src_label = 'Point' "
                 "  AND r_hit.rel_type IN ('IMPL', 'NAND') "
+                "  AND r_hit.tgt_label = ANY(%s) "
                 "  AND r_hit.tgt_key = ANY(%s) "
                 "  AND (p.is_operator = TRUE OR p.op_type IS NOT NULL)",
-                (org_id, graph_id, sorted_ids),
+                (org_id, graph_id, labels, sorted_ids),
             )
             for _oid, _otype, _odir, _st, _outd, _props, _qid, _idx in cur.fetchall():
                 if isinstance(_props, dict):
@@ -23733,12 +23740,13 @@ class TortoiseSDK:
                     "WHERE r.org_id = %s "
                     "  AND r.graph_id = %s "
                     "  AND r.rel_type IN ('IMPL', 'NAND') "
+                    "  AND r.src_label = ANY(%s) "
                     "  AND r.src_key = ANY(%s) "
                     "  AND r.tgt_key = ANY(%s) "
                     "  AND (p.node_key IS NULL "
                     "       OR (p.op_type IS NULL "
                     "           AND (p.is_operator IS NULL OR p.is_operator = FALSE)))",
-                    (org_id, graph_id, sorted_ids, sorted_ids),
+                    (org_id, graph_id, labels, sorted_ids, sorted_ids),
                 )
                 for _a, _b, _t in cur.fetchall():
                     bare.append((_a, _b, _t))
