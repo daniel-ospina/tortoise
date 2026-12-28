@@ -513,53 +513,48 @@ def reconcile_point_supersession(
         ev = times[pid]
         return ev["epoch"] if ev else float("-inf")
 
-    def has_undated(members) -> bool:
-        return any(times[pid] is None for pid in members)
-
     node_ids = set(ids)
     old_comp = _component_ids(old_id, node_ids, edges)
     new_comp = _component_ids(new_id, node_ids, edges)
+    base_index = {pid: idx for idx, pid in enumerate(
+        _existing_chain_order(ids, edges))}
+    adj: dict[str, list[str]] = {pid: [] for pid in ids}
+    indeg: dict[str, int] = {pid: 0 for pid in ids}
+    for newer, older in edges:
+        if newer in node_ids and older in node_ids:
+            adj[older].append(newer)
+            indeg[newer] += 1
+    old_t, new_t = times[old_id], times[new_id]
+    # The explicit old->new direction is a constraint unless both ends carry
+    # evidence dates and the successor's date is earlier (historical insert).
+    evidence_overrides = bool(
+        old_t and new_t and new_t["epoch"] < old_t["epoch"])
+    if (not evidence_overrides
+            and (new_id, old_id) not in edges
+            and (old_id, new_id) not in edges):
+        adj[old_id].append(new_id)
+        indeg[new_id] += 1
     if old_id in new_comp:
-        # Already connected in the recorded lineage: topological order carries it.
-        order = _existing_chain_order(ids, edges)
-        if not has_undated(ids):
-            order.sort(key=instant)
+        comp_rank = {pid: 0 for pid in ids}
     else:
-        # The arriving pair joins two recorded components. Order each by
-        # evidence time (preserving its recorded direction at equal instants),
-        # then merge: on an equal instant the predecessor's component precedes
-        # the successor's, so the record's explicit old->new direction holds.
-        old_order = _existing_chain_order(
-            sorted(old_comp), {e for e in edges if e[0] in old_comp and e[1] in old_comp})
-        new_order = _existing_chain_order(
-            sorted(new_comp), {e for e in edges if e[0] in new_comp and e[1] in new_comp})
-        if not has_undated(old_comp):
-            old_order.sort(key=instant)
-        if not has_undated(new_comp):
-            new_order.sort(key=instant)
+        comp_rank = {pid: (0 if pid in old_comp else 1) for pid in ids}
 
-        def merge_key(pid) -> float:
-            ev = times[pid]
-            if ev is not None:
-                return ev["epoch"]
-            if pid == new_id:
-                # Explicit successor boundary: an undated new claim follows its
-                # dated predecessor instead of jumping to the front.
-                anchor = times[old_id]
-                return anchor["epoch"] if anchor is not None else float("-inf")
-            return float("-inf")
+    def priority(pid: str):
+        return (instant(pid), comp_rank.get(pid, 0), base_index[pid])
 
-        order = []
-        i = j = 0
-        while i < len(old_order) and j < len(new_order):
-            if merge_key(old_order[i]) <= merge_key(new_order[j]):
-                order.append(old_order[i])
-                i += 1
-            else:
-                order.append(new_order[j])
-                j += 1
-        order.extend(old_order[i:])
-        order.extend(new_order[j:])
+    import heapq
+    heap = [(priority(pid), pid) for pid in ids if indeg[pid] == 0]
+    heapq.heapify(heap)
+    order: list[str] = []
+    while heap:
+        _, pid = heapq.heappop(heap)
+        order.append(pid)
+        for nxt in adj[pid]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                heapq.heappush(heap, (priority(nxt), nxt))
+    if len(order) != len(ids):
+        raise ValueError("cyclic correction history")
     top = order[-1]
     if _is_terminal(props[top]):
         raise ValueError("no live winner in correction history")
@@ -587,10 +582,19 @@ def reconcile_point_supersession(
                 _WRITER_CLOCK,
                 _supersede_window_start_source,
             )
+            from .search_engine import _created_sort_key
             resolved = _supersede_window_start_source(
                 None, props[newer].get("createdAt"))
             precision = None
-            bound = now if resolved is _WRITER_CLOCK else resolved
+            if resolved is _WRITER_CLOCK:
+                existing = old.get("validTo")
+                if (existing is not None
+                        and _created_sort_key(existing)[0] == 0):
+                    bound = existing
+                else:
+                    bound = now
+            else:
+                bound = resolved
         if precision == "unknown":
             bound = None
         replaced = (newer, older) not in edges or old.get("supersessionCandidateId") != newer

@@ -1479,6 +1479,19 @@ def test_undated_successor_unparseable_created_at_uses_writer_clock(sdk):
         history = sdk.get_historical_knowledge(n, "2027-01-01")
         assert history["status"] == "found", arrival
         assert history["valid_point"]["id"] == n, arrival
+        if arrival == "du-then-un":
+            settled = _props(sdk, d)["validTo"]
+            warnings: list[str] = []
+            skipped: list[dict] = []
+            applied = apply_supersessions(
+                sdk._get_proj(), sdk,
+                [{"superseded": d, "supersedes_by": u}],
+                session_id="session-tbd-retry",
+                warn=warnings.append, skipped=skipped,
+            )
+            assert applied == 0 and not warnings and not skipped
+            assert _props(sdk, d)["validTo"] == settled
+
 
 
 def test_dated_backfill_into_undated_historical_member_merges_chronologically(sdk):
@@ -1535,3 +1548,33 @@ def test_dated_backfill_into_chain_with_undated_member_keeps_recorded_order(sdk)
     assert _props(sdk, u)["validTo"] == "2026-03-01"
     assert _props(sdk, x)["validTo"] == "2026-06-01"
 
+
+
+def test_undated_successor_branch_preserves_dated_cross_component_order(sdk):
+    """A dated claim joining an undated successor's chain must still sort by
+    evidence time against the other dated member, never invert its window."""
+    from tortoise.search_engine import _created_sort_key
+
+    v = sdk._create_point(
+        "statement", "Undated merge v", id="pt_undated_merge_v",
+        validFrom="2026-12-01", dedup=False,
+    )["id"]
+    u = sdk._create_point(
+        "statement", "Undated merge u", id="pt_undated_merge_u",
+        dedup=False,
+    )["id"]
+    x = sdk._create_point(
+        "statement", "Undated merge x", id="pt_undated_merge_x",
+        validFrom="2026-12-15", dedup=False,
+    )["id"]
+    _fold(sdk, (v, u))
+    _fold(sdk, (x, u))
+    assert _props(sdk, u)["status"] == "live"
+    assert _props(sdk, v)["status"] == "superseded"
+    assert _props(sdk, x)["status"] == "superseded"
+    assert _corrects_edges(sdk, [v, u, x]) == {(x, v), (u, x)}
+    for pid in (v, x):
+        props = _props(sdk, pid)
+        start, end = props.get("validFrom"), props.get("validTo")
+        if start and end and _created_sort_key(start)[0] == 0 and _created_sort_key(end)[0] == 0:
+            assert _created_sort_key(start) <= _created_sort_key(end), (pid, props)
