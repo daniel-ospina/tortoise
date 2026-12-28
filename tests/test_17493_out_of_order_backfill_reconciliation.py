@@ -1433,7 +1433,7 @@ def test_undated_lineage_order_independent_and_preserves_explicit_direction(sdk)
         assert _corrects_edges(sdk, [d, u, n]) == {
             (u, d), (n, u),
         }, arrival
-        assert _props(sdk, d).get("validTo") == _props(sdk, u).get("createdAt"), arrival
+        assert _props(sdk, d).get("validTo") == "2026-06-01", arrival
         history = sdk.get_historical_knowledge(n, "2027-01-01")
         assert history["status"] == "found", arrival
         assert history["valid_point"]["id"] == n, arrival
@@ -1775,3 +1775,63 @@ def test_undated_successor_of_terminal_dated_claim_keeps_settled_window(sdk):
     _fold(sdk, (b2, u2))
     assert _props(sdk, c2)["status"] == "live"
     assert _props(sdk, b2)["validTo"] == "2027-03-01"
+
+
+def test_undated_successor_bound_stays_monotone_across_arrival_orders(sdk):
+    """A dated successor caps an undated predecessor bound in every arrival
+    order, keeping the chain monotone and preserving the declared precision."""
+    for n, order in enumerate((("bc", "bu", "uc"), ("bu", "bc", "uc"))):
+        b = sdk._create_point(
+            "statement", f"Monotone b {n}", id=f"pt_mono_b_{n}",
+            validFrom="2025-06-01", validFromPrecision="month", dedup=False,
+        )["id"]
+        c = sdk._create_point(
+            "statement", f"Monotone c {n}", id=f"pt_mono_c_{n}",
+            validFrom="2025-09-01", validFromPrecision="month", dedup=False,
+        )["id"]
+        u = sdk._create_point(
+            "statement", f"Monotone u {n}", id=f"pt_mono_u_{n}",
+            createdAt="2026-12-28T00:00:00Z", dedup=False,
+        )["id"]
+        records = {"bc": (b, c), "bu": (b, u), "uc": (u, c)}
+        for key in order:
+            old, new = records[key]
+            warnings: list[str] = []
+            skipped: list[dict] = []
+            apply_supersessions(
+                sdk._get_proj(), sdk,
+                [{"superseded": old, "supersedes_by": new}],
+                session_id="session-monotone",
+                warn=warnings.append, skipped=skipped,
+            )
+            assert not warnings and not skipped, (order, key, warnings, skipped)
+        props = _props(sdk, b)
+        assert props["validTo"] == "2025-09-01", (order, props)
+        assert props.get("validToPrecision") == "month", (order, props)
+        assert _props(sdk, c)["status"] == "live"
+        assert sdk.get_historical_knowledge(c, "2025-10-01")["status"] != "ambiguous"
+
+    # A dated claim inserted after the undated member keeps bounds monotone.
+    b = sdk._create_point(
+        "statement", "Monotone insert b", id="pt_mono_i_b",
+        validFrom="2025-06-01", dedup=False,
+    )["id"]
+    c = sdk._create_point(
+        "statement", "Monotone insert c", id="pt_mono_i_c",
+        validFrom="2025-09-01", dedup=False,
+    )["id"]
+    u = sdk._create_point(
+        "statement", "Monotone insert u", id="pt_mono_i_u",
+        createdAt="2026-12-28T00:00:00Z", dedup=False,
+    )["id"]
+    d = sdk._create_point(
+        "statement", "Monotone insert d", id="pt_mono_i_d",
+        validFrom="2025-08-01", dedup=False,
+    )["id"]
+    _fold(sdk, (b, c))
+    _fold(sdk, (b, u))
+    _fold(sdk, (u, d))
+    assert _props(sdk, b)["validTo"] == "2025-08-01"
+    assert _props(sdk, u)["validTo"] == "2025-08-01"
+    assert _props(sdk, d)["validTo"] == "2025-09-01"
+    assert sdk.get_historical_knowledge(c, "2025-08-15")["status"] != "ambiguous"
