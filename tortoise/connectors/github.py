@@ -25,6 +25,10 @@ from typing import Any, Callable  # noqa: UP035
 
 logger = logging.getLogger(__name__)
 
+#: Bound the sequential ``gh api .../check-runs`` calls one poll makes so a
+#: busy repo cannot outrun the 120 s sync-job lease or the API budget.
+_MAX_CHECK_RUN_SCANS_PER_POLL = 10
+
 from tortoise import github_map  # noqa: E402 — the shared #1725 mapper
 from tortoise.connectors.event_feed import (  # noqa: E402
     ConnectorEvent,
@@ -753,14 +757,19 @@ class GitHubConnector:
 
     def _fetch_pull_head_shas(
         self, repo: str, *, credential: str | None = None,
-    ) -> dict[int, str]:
+    ) -> dict[int, str] | None:
+        """Return PR head SHAs, or ``None`` when the listing could not be read.
+
+        ``None`` is distinct from ``{}`` (a legitimately empty listing): the
+        caller must not latch a check-run baseline on an unreadable listing.
+        """
         try:
             rows = self._gh_api_json(
                 f"repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100",
                 credential=credential,
             )
         except Exception:
-            return {}
+            return None
         out: dict[int, str] = {}
         if isinstance(rows, list):
             for row in rows:
@@ -859,8 +868,8 @@ class GitHubConnector:
         states = dict(cur.get("states") or {})
         check_run_seen = dict(cur.get("check_run_seen") or {})
         watched_shas = [str(s) for s in (cur.get("check_run_shas") or []) if s]
-        check_run_watermark = str(cur.get("check_run_watermark") or "")
-        check_run_baseline_done = bool(cur.get("check_run_baseline_done"))
+        sha_watermarks = dict(cur.get("check_run_sha_watermarks") or {})
+        scan_offset = int(cur.get("check_run_scan_offset") or 0)
 
         def _touch(mapping: dict, key: str, value) -> None:
             mapping.pop(key, None)
@@ -951,57 +960,79 @@ class GitHubConnector:
                 max_updated, max_number = updated, number
 
         # ── check-run completions (cursor-recovered, webhook-independent) ──
-        # Always reconcile the current PR head SHAs: a check-run completion
-        # does not bump the PR's updated_at, so a webhook nudge must still
-        # find the SHA from the PR listing. A failed listing keeps the prior
-        # cursor SHAs rather than silently dropping recovery.
+        # A completion does not bump the PR's updated_at, so a webhook nudge
+        # must still find the SHA from the PR listing. A failed listing (`None`)
+        # leaves the check-run cursor state untouched so the next poll retries
+        # instead of latching a baseline over an unreadable listing.
         head_by_pr = self._fetch_pull_head_shas(repo, credential=token)
-        if head_by_pr:
-            watched_shas = list(dict.fromkeys(head_by_pr.values()))
-        else:
-            watched_shas = list(dict.fromkeys(watched_shas))
-        # One bounded pulls page caps the per-poll SHAs at 100.
-        watched_shas = watched_shas[:100]
-        max_completed = check_run_watermark
-        for sha in watched_shas:
-            for check_run in self._fetch_check_runs(
-                repo, sha, credential=token,
-            ):
-                ev = github_map.check_run_to_event(check_run, repo)
-                if ev is None:
-                    continue
-                cr_id = str(check_run.get("id") or "")
-                conclusion = str(ev.get("conclusion") or "")
-                completed_at = str(
-                    ev.get("endedAt") or check_run.get("completed_at") or "")
-                seen_key = f"{cr_id}:{conclusion}"
-                if not check_run_baseline_done:
-                    # First poll establishes the completion watermark instead
-                    # of dumping the repo's entire historical CI log.
+        if head_by_pr is not None:
+            watched_shas = (
+                list(dict.fromkeys(head_by_pr.values()))
+                if head_by_pr else []
+            )
+            watched_shas = watched_shas[:100]
+            # Bound sequential gh api calls: always scan the 5 most recent
+            # heads plus a rotating 5 from the rest; all 100 are eventually
+            # scanned (and a webhook nudge recovers the recent PR immediately).
+            n = len(watched_shas)
+            primary = watched_shas[:min(5, n)]
+            rest = watched_shas[5:]
+            scan_shas = list(primary)
+            if rest:
+                start = scan_offset % len(rest)
+                take = min(
+                    _MAX_CHECK_RUN_SCANS_PER_POLL - len(primary), len(rest))
+                scan_shas.extend(
+                    rest[(start + i) % len(rest)] for i in range(take))
+                scan_offset = (start + take) % len(rest)
+            else:
+                scan_offset = 0
+            for sha in scan_shas:
+                first_scan = sha not in sha_watermarks
+                sha_watermark = str(sha_watermarks.get(sha) or "")
+                max_sha_completed = sha_watermark
+                for check_run in self._fetch_check_runs(
+                    repo, sha, credential=token,
+                ):
+                    ev = github_map.check_run_to_event(check_run, repo)
+                    if ev is None:
+                        continue
+                    cr_id = str(check_run.get("id") or "")
+                    conclusion = str(ev.get("conclusion") or "")
+                    completed_at = str(
+                        ev.get("endedAt")
+                        or check_run.get("completed_at") or "")
+                    seen_key = f"{sha}:{cr_id}:{conclusion}"
+                    if first_scan:
+                        # First scan of a PR head establishes that head's
+                        # completion baseline instead of dumping history.
+                        _touch(check_run_seen, seen_key, conclusion)
+                        if completed_at > max_sha_completed:
+                            max_sha_completed = completed_at
+                        continue
+                    if (completed_at and sha_watermark
+                            and completed_at < sha_watermark):
+                        continue
+                    if seen_key in check_run_seen:
+                        continue
                     _touch(check_run_seen, seen_key, conclusion)
-                    if completed_at > max_completed:
-                        max_completed = completed_at
-                    continue
-                if completed_at and max_completed and completed_at <= max_completed:
-                    continue
-                if seen_key in check_run_seen:
-                    continue
-                _touch(check_run_seen, seen_key, conclusion)
-                if completed_at > max_completed:
-                    max_completed = completed_at
-                events.append(ConnectorEvent(
-                    provider="github",
-                    event_id=str(ev["eventId"]),
-                    event_kind=str(ev["eventKind"]),
-                    subject=str(ev.get("subject") or ""),
-                    occurred_at=ev.get("endedAt") or None,
-                    delivery_key=f"poll:{ev['eventId']}",
-                    records=(ev,),
-                    world_coordinate=f"check_run:{repo}#{cr_id}",
-                    signature=f"{conclusion}|{check_run.get('completed_at') or ''}",
-                ))
-        check_run_watermark = max_completed
-        check_run_baseline_done = True
+                    if completed_at > max_sha_completed:
+                        max_sha_completed = completed_at
+                    events.append(ConnectorEvent(
+                        provider="github",
+                        event_id=str(ev["eventId"]),
+                        event_kind=str(ev["eventKind"]),
+                        subject=str(ev.get("subject") or ""),
+                        occurred_at=ev.get("endedAt") or None,
+                        delivery_key=f"poll:{ev['eventId']}",
+                        records=(ev,),
+                        world_coordinate=f"check_run:{repo}#{cr_id}",
+                        signature=f"{conclusion}|"
+                                  f"{check_run.get('completed_at') or ''}",
+                    ))
+                _touch(sha_watermarks, sha, max_sha_completed)
+        else:
+            scan_offset = int(cur.get("check_run_scan_offset") or 0)
 
         # Bound the maps as LRU (updating an existing key moves it to the end);
         # admission also repairs a missing state via the frozen creation event.
@@ -1009,6 +1040,8 @@ class GitHubConnector:
             states = dict(list(states.items())[-2000:])
         if len(check_run_seen) > 2000:
             check_run_seen = dict(list(check_run_seen.items())[-2000:])
+        if len(sha_watermarks) > 200:
+            sha_watermarks = dict(list(sha_watermarks.items())[-200:])
 
         next_cursor = {
             "repo": repo,
@@ -1017,8 +1050,8 @@ class GitHubConnector:
             "states": states,
             "check_run_shas": watched_shas,
             "check_run_seen": check_run_seen,
-            "check_run_watermark": check_run_watermark,
-            "check_run_baseline_done": check_run_baseline_done,
+            "check_run_sha_watermarks": sha_watermarks,
+            "check_run_scan_offset": scan_offset,
         }
         return ConnectorEventBatch(
             events=tuple(events),

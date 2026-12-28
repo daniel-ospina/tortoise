@@ -59,6 +59,8 @@ __all__ = [
     "EventFeedIngress",
     "WebhookNudge",
     "admit_connector_events",
+    "build_connector_event_worker",
+    "event_record_identities",
 ]
 
 _logger = logging.getLogger(__name__)
@@ -202,6 +204,16 @@ def _record_identity(record: Mapping[str, Any]) -> tuple[str, str]:
     if rtype == "SubjectAdded":
         return "Subject", str(record.get("id") or "")
     return "Entity", str(record.get("id") or record.get("eventId") or "")
+
+
+def event_record_identities(event: ConnectorEvent) -> tuple[str, ...]:
+    """Every deterministic node identity an event's records address."""
+    out: list[str] = []
+    for record in event.records:
+        _label, identity = _record_identity(record)
+        if identity:
+            out.append(identity)
+    return tuple(out)
 
 
 def _node_exists(proj: Any, label: str, key: str) -> bool:
@@ -374,24 +386,37 @@ def _resolve_event_record(
     if eid.endswith("-created") and event_kind in (
             "github.issue.open", "github.issue.closed"):
         existing_kind = str(existing.get("eventKind") or "")
-        if existing_kind == event_kind:
-            base = eid[:-len("-created")]
-            transition_rows = proj.g.query(
-                "MATCH (e:Event) WHERE e.eventId STARTS WITH $prefix "
-                "AND e.eventId <> $created RETURN count(e) AS n",
-                params={"prefix": base + "-", "created": eid},
-            ).result_set
-            has_transitions = bool(transition_rows and transition_rows[0][0])
-            if not has_transitions:
-                # No later transition exists: this is the frozen creation
-                # record (#1792 P1-2), so a replay is a true no-op.
-                return rec, True
-        # The cursor lost this issue's previous state (eviction/overflow) and
-        # a later transition exists (or the kind differs). Convert the record
-        # to the matching transition instead of overwriting history.
         base = eid[:-len("-created")]
-        suffix = ("-closed" if event_kind == "github.issue.closed"
-                  else "-reopened")
+        transition_rows = proj.g.query(
+            "MATCH (e:Event) WHERE e.eventId STARTS WITH $prefix "
+            "AND e.eventKind IN ['github.issue.closed', 'github.issue.reopened'] "
+            "RETURN e.eventId, e.eventKind, e.endedAt, e.observedAt "
+            "ORDER BY coalesce(e.observedAt, e.endedAt, '') DESC, "
+            "e.eventId DESC LIMIT 1",
+            params={"prefix": base + "-"},
+        ).result_set
+        if not transition_rows and existing_kind == event_kind:
+            # No later transition exists: this is the frozen creation record
+            # (#1792 P1-2), so a replay is a true no-op.
+            return rec, True
+        desired_state = ("closed" if event_kind == "github.issue.closed"
+                         else "open")
+        if transition_rows:
+            latest_kind = str(transition_rows[0][1] or "")
+            latest_state = ("closed"
+                            if latest_kind == "github.issue.closed"
+                            else "open")
+            if latest_state == desired_state:
+                # The graph already carries the current state (cursor states
+                # were evicted while the item stayed in the same state).
+                return rec, True
+        # Convert the creation record to the matching transition instead of
+        # overwriting history or leaving the wrong eventKind on it.
+        new_kind = ("github.issue.closed" if desired_state == "closed"
+                    else "github.issue.reopened")
+        suffix = "-closed" if desired_state == "closed" else "-reopened"
+        event_kind = new_kind
+        rec["eventKind"] = new_kind
         eid = base + suffix
         rec["eventId"] = eid
         if rec.get("id") != eid:
@@ -427,6 +452,7 @@ def admit_connector_events(
     *,
     coordinate_gate: Callable[[ConnectorEvent], bool] | None = None,
     admission_scope: Mapping[str, Any] | None = None,
+    ledger_record: Callable[[str, str], None] | None = None,
 ) -> EventAdmissionReport:
     """Admit canonical connector events through the journaled SDK door.
 
@@ -486,6 +512,8 @@ def admit_connector_events(
                 event_was_created = event_was_created or not existed
                 event_was_existing = event_was_existing or existed
             changed = _record_changed(proj, record, label, identity) if existed else True
+            if not existed and identity and ledger_record is not None:
+                ledger_record(coordinate, identity)
             # A frozen creation record is never re-folded over an existing
             # node (the #1792 P1-2 freeze); other existing nodes re-fold with
             # journal=True only when their content actually changed.
@@ -502,6 +530,8 @@ def admit_connector_events(
         for url in pre_source_urls:
             sid = _source_id(proj, url)
             if sid:
+                if ledger_record is not None:
+                    ledger_record(coordinate, sid)
                 records_created += 1
                 created_ids.append(sid)
                 event_created_ids.append(sid)
@@ -734,3 +764,26 @@ def stable_delivery_key(*parts: Any) -> str:
     """Deterministic digest fallback when a provider sends no delivery header."""
     material = json.dumps(parts, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]
+
+
+def build_connector_event_worker(cp: Any, *, sdk: Any = None,
+                                 sdk_factory: Any = None,
+                                 adapters: Mapping[str, Any] | None = None,
+                                 **worker_kwargs: Any) -> Any:
+    """Construct a durable worker with the built-in GitHub event adapter.
+
+    The GitHub adapter is registered under the ``github`` connector source
+    type; it resolves each connector's repo from its own row, so one adapter
+    serves all tenants. Additional provider adapters (Linear/Slack) plug in
+    through ``adapters`` without touching the shared path.
+    """
+    from tortoise.connectors.github import GitHubConnector
+    from tortoise.connectors.sync_worker import ConnectorSyncWorker
+
+    merged: dict[str, Any] = {"github": GitHubConnector()}
+    if adapters:
+        merged.update(adapters)
+    return ConnectorSyncWorker(
+        cp, sdk=sdk, sdk_factory=sdk_factory, adapters=merged,
+        **worker_kwargs,
+    )

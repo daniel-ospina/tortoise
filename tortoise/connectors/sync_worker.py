@@ -74,6 +74,7 @@ from tortoise.connectors.event_feed import (
     ConnectorEventBatch,
     EventAdmissionReport,
     admit_connector_events,
+    event_record_identities,
 )
 
 __all__ = [
@@ -1414,9 +1415,39 @@ class ConnectorSyncWorker:
             )
 
         events = tuple(events)
+        # Durable admission ledger (the #2639 crash-recovery contract): every
+        # newly created event record is recorded under its coordinate so a
+        # crashed/retried attempt can clean tombstoned residue even after the
+        # pre-write gate withholds the event.
+        def _ledger_record(coordinate: str, record_id: str) -> None:
+            try:
+                sc.connector_sync_record_admitted_points(
+                    self.cp, job_id=job.job_id, org_id=org_id,
+                    connector_id=connector_id,
+                    points=[{"coordinate": coordinate,
+                             "point_id": record_id}],
+                )
+            except Exception as exc:
+                raise SyncRetryableError(
+                    f"admission_ledger_failed: {type(exc).__name__}") from exc
+
+        def _coord(event: ConnectorEvent) -> str:
+            return (event.world_coordinate or event.subject
+                    or event.event_id or "").strip()
+
+        # Clean any prior worker-created residue for coordinates already
+        # tombstoned (a previous crashed attempt left ledger rows).
+        for event in events:
+            coordinate = _coord(event)
+            if coordinate and not _gate(event):
+                self._cleanup_admitted_points(
+                    sdk, job=job, org_id=org_id,
+                    connector_id=connector_id, coordinate=coordinate)
+
         report = admit_connector_events(
             sdk, events, coordinate_gate=_gate,
             admission_scope=admission_scope,
+            ledger_record=_ledger_record,
         )
         # Post-write compensation for a tombstone landing mid-write: delete
         # ONLY nodes created for the blocked event(s), never peers or
@@ -1430,40 +1461,76 @@ class ConnectorSyncWorker:
         ]
         if not post_ids:
             return report
+        post_set = set(post_ids)
+        coord_by_key = {
+            (event.event_id or event.subject): _coord(event)
+            for event in events
+        }
+        # Shared nodes an allowed peer in the same batch still addresses are
+        # protected from deletion (their ledger row is still dropped so a later
+        # retry cannot delete the peer's node either).
+        protected_ids: set[str] = set()
+        for event in events:
+            key = event.event_id or event.subject
+            if key in post_set or key in reported_withheld:
+                continue
+            protected_ids.update(event_record_identities(event))
         created_by_event = dict(report.created_record_ids_by_event)
-        ids_to_delete: list[str] = []
+        blocked_ids: list[str] = []
         for key in post_ids:
-            ids_to_delete.extend(created_by_event.get(key, ()))
+            blocked_ids.extend(created_by_event.get(key, ()))
+        ids_to_delete = [rid for rid in blocked_ids
+                         if rid not in protected_ids]
         if ids_to_delete:
             deleter = getattr(sdk, "delete_knowledge", None)
             if not callable(deleter):
                 raise SyncPermanentError(
                     "admission_door_cannot_compensate_erasure")
-            for record_id in ids_to_delete:
+        for record_id in ids_to_delete:
+            try:
+                deleter(record_id)
+            except Exception as exc:
+                raise SyncRetryableError(
+                    f"erasure_cleanup_delete_failed: "
+                    f"{type(exc).__name__}") from exc
+        for key in post_ids:
+            coordinate = coord_by_key.get(key, "")
+            for record_id in created_by_event.get(key, ()):
                 try:
-                    deleter(record_id)
+                    sc.connector_sync_delete_admitted_point(
+                        self.cp, org_id=org_id,
+                        connector_id=connector_id,
+                        coordinate=coordinate, point_id=record_id)
                 except Exception as exc:
                     raise SyncRetryableError(
-                        f"erasure_cleanup_delete_failed: "
+                        f"erasure_cleanup_ledger_failed: "
                         f"{type(exc).__name__}") from exc
-        post_set = set(post_ids)
         created_event_ids = tuple(
             key for key in report.created_event_ids if key not in post_set)
+        deleted_set = set(ids_to_delete)
         remaining_ids = tuple(
             rid for rid in report.created_record_ids
-            if rid not in set(ids_to_delete)
+            if rid not in deleted_set
+        )
+        remaining_by_event = tuple(
+            (key, tuple(rid for rid in ids if rid not in deleted_set))
+            for key, ids in report.created_record_ids_by_event
+        )
+        post_deduped = sum(
+            1 for key in post_ids
+            if key not in set(report.created_event_ids)
         )
         return EventAdmissionReport(
             submitted=max(0, report.submitted - len(post_ids)),
             created=len(created_event_ids),
-            deduped=report.deduped,
+            deduped=max(0, report.deduped - post_deduped),
             withheld=report.withheld + len(post_ids),
             records_created=max(0, report.records_created - len(ids_to_delete)),
             records_deduped=report.records_deduped,
             created_record_ids=remaining_ids,
             created_event_ids=created_event_ids,
             withheld_event_ids=report.withheld_event_ids + tuple(post_ids),
-            created_record_ids_by_event=report.created_record_ids_by_event,
+            created_record_ids_by_event=remaining_by_event,
         )
 
     def _default_admit_items(
