@@ -92,8 +92,8 @@
 # multi-part absence — `sufficiency_router` is the live case: its pin watches the
 # read-path caller, and the row's `note` owns the tier walk and the Tier-1
 # store. A row that narrows its pin this way says which part in its `note`:
-# `atomic_point_write`'s pin is not narrowed by PART (it targets the single
-# constraint claim; its SCAN scope is bounded in its note); `span_link` (1 of 4 gates),
+# (The retired `atomic_point_write` row used to illustrate this; it is now
+# implemented and its absence pin is dropped.) `span_link` (1 of 4 gates),
 # `failure_policy` (1 of 3 declared parts) and `sufficiency_router` (the caller)
 # narrow theirs, and each NOTE names the part — so no row's `pins:` line can be
 # read as wider than its note.
@@ -274,7 +274,7 @@ version: 1
 #     audited dedup could not arrive without a row; that comparison is now UNPINNED —
 #     a fifth audited dedup arrives silently, which is a residual of the retirement;
 #   - §4.2's "the against-store exact dedup has FOUR preconditions" paragraph
-#     declares the fourth — an ATOMIC write — and says it does not exist. It had
+#     declared the fourth — an ATOMIC write — as absent at the time. It had
 #     no row and no tracking issue anywhere; it is now `atomic_point_write`
 #     (#9879);
 #   - §4.3 G3 / §4.4 declare the per-step FAILURE POLICY, and §4.4 states its own
@@ -406,11 +406,11 @@ mechanisms:
       this now). That was a stated residual of the symbol anchor, NOT a
       claim that either leg is absent.
       ⚠️ `implemented` also does NOT mean the mechanism is CLOSED: §4.2 states
-      the against-store exact dedup has FOUR preconditions and that the FOURTH —
-      an ATOMIC write — does not exist. That precondition is its OWN row
-      (`atomic_point_write`, `not-implemented`); it is deliberately NOT a
-      `preconditions:` edge on this one, because that edge would force this row
-      to `not-implemented` and so record legs that exist, with tests, as absent.
+      the against-store exact dedup has FOUR preconditions, and the FOURTH —
+      an ATOMIC write — has its OWN row (`atomic_point_write`, `implemented`
+      since #9879); it is deliberately NOT a `preconditions:` edge on this one,
+      because that edge would force this row to `not-implemented` and so record
+      legs that exist, with tests, as absent.
       ⚠️ The capture seam's paraphrase leg is scoped separately and is NOT read
       as closed here: `dedup_classify.rephrase_hit` returns only the verdict
       (`(canonical_id, overlap)`) and does NO graph I/O — it is pure by its own
@@ -534,10 +534,10 @@ mechanisms:
       through to ADD with both claims surviving.
       ⚠️ The OTHER half of the ordering is registered too, and NOT as an edge
       here: the against-store exact dedup's fourth precondition — an ATOMIC write
-      (`create_point(dedup=True)` is a check-then-CREATE with no uniqueness
-      constraint on `Point`; EXTRACTOR-V4-ARCHITECTURE.md §4.2) — is
-      `not-implemented` and uncoupled from this row, with its OWN row
-      (`atomic_point_write`) and tracking issue (#9879). Until this lane it had
+      (sdk._create_point + dedup_service.claim_write_locks + Postgres advisory
+      locks on the record lane; EXTRACTOR-V4-ARCHITECTURE.md §4.2) — is
+      `implemented` (#9879) and uncoupled from this row, with its OWN row
+      (`atomic_point_write`) and tracking issue (#9879). Until that lane it had
       neither, which is the state the row now records as past.
 
   - id: against_priors_consolidation
@@ -1599,96 +1599,51 @@ mechanisms:
     name: "an ATOMIC point write — §4.2's FOURTH precondition for the against-store exact dedup"
     declared_in:
       - docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md  # §4.2 "The against-store exact dedup has FOUR preconditions"
-    state: not-implemented
+    state: implemented
     tracking_issue: 9879
-    pins:
-      - tests/test_v4_declared_mechanisms.py::test_the_atomic_write_absence_is_pinned_to_the_schema
+    code:
+      - tortoise/dedup_service.py
+      - tortoise/sdk.py
+    tests:
+      - tests/test_9879_atomic_point_write.py
+      - tests/test_15700_unified_dedup.py
+    symbols:
+      - claim_write_locks
+      - _locked_record_dedup
     note: >-
-      The declared requirement, in §4.2's own words: *"`create_point(dedup=True)`
-      is a check-then-CREATE, and there is no uniqueness constraint on `Point`.
-      Two concurrent writers both see 'absent' and both create. Nothing in the
-      current write path closes that window."*
-      MEASURED in the code, not quoted from the design: the resolve is
-      `SDK._resolve_dedup_hit` → `SDK._find_point_by_content` and the CREATE is a
-      separate statement after it; the capture v2 seam does the same and says so
-      in its own comment (*"graph-level content-hash resolution … run BEFORE the
-      create"*). ⚠️ This is an absent USE, not an absent CAPABILITY in this
-      repository: a UNIQUE graph constraint is already created for another label
-      (`GRAPH.CONSTRAINT CREATE tortoise_ge_uid UNIQUE NODE GraphEvent`,
-      `tortoise/event_store.py`).
-      ⚠️ It had NO row and NO tracking issue before this one — the registry's own
-      `near_dup_merge` note recorded it as untracked, which is the
-      declared-and-absent-with-nobody-tracking shape #5064 exists to make
-      visible. Its pin (`test_the_atomic_write_absence_is_pinned_to_the_schema`,
-      RETIRED in #14948) USED TO red the
-      day a `Point` uniqueness constraint appears in the spellings this repo's
-      DDL uses (`CONSTRAINT CREATE` or `CREATE CONSTRAINT`, scanning
-      `tortoise/**/*.py`) — so the row could not quietly outlive its own absence.
-      ⛔ With the pin retired nothing reds on that, so the absence below is a
-      READING of the code, not a watched one.
-      ⚠️ That pin's scope WAS STATED, not universal: a constraint created outside
-      `tortoise/**/*.py` (a script, a migration, a console session) would not be
-      seen, a statement ASSEMBLED at runtime is REFUSED as unverifiable rather
-      than read as absent — an f-string / `+` / `%` / `.format` / `.format_map` /
-      `.join` / `+=`, a statement SPLIT across operands at ANY point — the
-      keyword boundary included, since the operands are JOINED in source order
-      before the statement is looked for (an `+=` ACCUMULATES: what the target
-      already held is joined with the right-hand side, so the two halves of a
-      keyword split across the two statements are re-joined rather than read as
-      one half), and a half carried by a name is folded
-      in too however many bindings it takes (no single literal holds it), with a
-      class-body binding resolved under the SAME key the taint rule uses, so the
-      two cannot disagree about how a binding is spelled — and a hop the join
-      cannot follow at all (a repeated binding on a path, or a chain past its
-      runaway cap) is REFUSED as unverifiable whenever a constraint word is
-      reachable from it, never read as short; the same shape WITHOUT such a word
-      is left alone, because an unresolvable cycle in ordinary string building
-      (`url = url + "…"`) is not a constraint question — and any name, attribute,
-      subscript or
-      tuple target BOUND to an
-      incomplete one (`AnnAssign`, walrus, `for` target, a CLASS-BODY binding used
-      as `Cls.name` — including a tuple target, a subscript target and a NESTED
-      class `Outer.Inner.name`, or a class body that GUARDS its binding with
-      `if` / `for` / `try` / `with` — or a collection that mixes a complete
-      statement with an incomplete fragment) wherever it is used — ACROSS MODULES
-      TOO, and not only along an import edge: the taint is the UNION of every scanned
-      file's tainted spellings, so a fragment bound in one module and used in another
-      is refused even when the two modules never import each other — with ONE shape
-      excepted, which this pin does NOT reach: a SUBSCRIPT target (`D["k"] = …`)
-      mints only a receiver-qualified `expr:` key, so `carrier.D["k"]` completed in
-      another module is reported as neither found nor assembled (measured: `found`
-      holds the binding, `assembled` is empty; identical on `main`, which makes it a
-      DETECTOR gap and not a property of this pin — tracked, with two remedies, on
-      #9901). Keying on the
-      SPELLING is what makes that reach, and it is deliberately fail-CLOSED: a
-      coincident name in an unrelated module refuses too (a false block on a name
-      nobody assembled, never a false pass on one that was). A RENAME that hides the
-      spelling — `from a import X as Y` re-exported and used as `Y` — is followed to a
-      fixpoint over the import graph, with a RELATIVE import resolved through
-      `node.level` (its dots live there and not in `node.module`, so a
-      `module.startswith(".")` test never fires). An attribute target also mints its
-      FINAL name FOR THE TAINT TEST, so `self._ddl` bound here and `OBJ._ddl` used
-      there is refused too; the JOIN that names the completed statement keeps the
-      receiver-qualified spelling only (a final name in the join's binding map made a
-      colliding key `rebound` and took the keyword-split join with it — measured, and
-      pinned). That join therefore stays per-module, so a cross-module fragment is
-      reported as an unverifiable USE rather than classified — the refusal polarity,
-      never a reading of absence. The JOIN is the one place that is per-module: a
-      statement SPLIT across two modules, where the keyword half is not itself a
-      fragment the scan recognises (`carrier.PREFIX = "CREATE "` joined with
-      `"CONSTRAINT pt UNIQUE NODE Point"` in another module), is NOT joined and is
-      therefore not reported — measured, identical on main before this change, and no
-      such shape exists under `tortoise/`; it is a detector gap on #9901, not a
-      property of the refusal. What no static
-      scan reaches is stated as EXAMPLES rather than as a closed list — a fragment
-      whose keyword lives entirely outside the scanned module (handed in by a
-      helper or a default argument), a lookup resolved dynamically
-      (`globals()["X"]`, `getattr(obj, name)`), and — for a MATCH — whether the
-      string is a statement or an explanatory MENTION of the DDL spelling
-      (docstrings are skipped; any other string that spells the statement out reds
-      and must be reworded). It is the reachable surface the claim lives in, not
-      the whole world.
-
+      Implemented in #9879 across BOTH backends, and deliberately without a new
+      Postgres column/constraint: a unique partial index on `public.point`
+      content would reject the declared `dedup=False` behaviour (which mints a
+      second Point by design), so the atomicity is enforced at the two write
+      boundaries instead. EMBEDDED: `dedup_service.claim_write_locks` (the
+      striped process-local lock, wired through `sdk._create_point`) serialises
+      EVERY identity of the claim — content hash (always), the ASCII-trimmed
+      `key` when supplied, and an explicit `id` — acquired in sorted stripe
+      order so a key write and a content write of the same claim share a stripe
+      and cannot deadlock. The dedup read (`_resolve_dedup_hit`) and the CREATE
+      both run inside that lock. RECORD-ARMED / HOSTED: on a graph miss the same
+      wrapper opens one pooled Postgres connection and takes SESSION-level
+      advisory locks (`pg_advisory_lock`) for the same identity set, then
+      resolves the authoritative dedup hit from `public.point` via the #17371
+      `record_point_dedup_hit` RPC under those locks; on a miss the PointAdded
+      record write borrows that SAME connection through
+      `record_writer._use_analytic_tx_conn`, commits BEFORE the cache fold
+      (`outcome.commit_early`, preserving §17.1's outbox ordering), and the
+      session locks are released after the cache fold — so a concurrent writer
+      in another process waits, then resolves to the committed row and the
+      folded cache node instead of minting. On BOTH hit and miss the locks
+      stay held through the fold (an explicit-id caller can discard a content
+      hit and mint at its id, which must still be serialised). A guard connection that cannot be opened/scoped degrades
+      to the process-local lock with a WARNING (the record write itself is
+      fail-soft; a record outage is already counted there); lock/query errors
+      on a healthy record fail closed (propagate) rather than minting unguarded. Residual, stated rather than implied: embedded deployments rely on
+      the process-local lock (a `db_path` engine is single-process by
+      construction); a record outage leaves the cross-process guard inactive
+      while the record write is failing and counted. Regression:
+      `tests/test_9879_atomic_point_write.py` (embedded barrier writers, the
+      key/content cross-identity pair, the 2026-11-17 overlapping-abandoned-
+      retry shape, a shared-record cross-process double, and a live-Postgres
+      leg when `TEST_RECORD_DB_URI` is set).
   - id: failure_policy
     name: "per-step FAILURE POLICY (G3) — HOLD the unresolved identity, never assert `new`"
     declared_in:

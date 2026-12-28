@@ -6967,6 +6967,19 @@ def _composite_write_scope():
 
 _PRECOMPUTE_UNSET = object()
 
+#: Per-call record-dedup guard state for ``_create_point`` (#9879).
+#:
+#: The wrapper opens the stack inside the process-local claim lock and closes it
+#: after ``_create_point_locked`` returns. A Postgres session advisory lock
+#: acquired lazily inside the dedup branch is held across the resolve, the
+#: PointAdded record commit (``outcome.commit_early``, before the cache fold)
+#: and the cache fold, then released when the wrapper closes the stack. A
+#: ContextVar (not an SDK attribute) because one TortoiseSDK is shared by
+#: concurrent writers (#5612).
+_POINT_DEDUP_RECORD_SCOPE: contextvars.ContextVar[dict | None] = (
+    contextvars.ContextVar("tortoise_point_dedup_record_scope", default=None)
+)
+
 
 def _entity_door_props(kind_key: str, name: str, props: dict) -> dict:
     """The entity door's property bag, with an UNSENT discriminator left out.
@@ -17843,6 +17856,19 @@ def _query_point_dedup_hit(
     return row[0] if row and isinstance(row[0], str) else None
 
 
+class _RecordDedupOutcome:
+    """What the Postgres record dedup resolve found while holding the lock."""
+
+    __slots__ = ("begin_tx", "commit_early", "hit_id", "snapshot")
+
+    def __init__(self, *, hit_id: str | None = None,
+                 snapshot: dict | None = None) -> None:
+        self.hit_id = hit_id
+        self.snapshot = snapshot
+        self.begin_tx: object = None
+        self.commit_early: object = None
+
+
 #: #17492 AD-3 derivation-neighborhood walk bounds (per cited-URL set).
 _SOURCE_DERIVATION_MAX_HOPS = 3
 _SOURCE_DERIVATION_MAX_NODES = 2000
@@ -22108,6 +22134,289 @@ class TortoiseSDK:
                 out.append({"type": e["type"], "from": e["from"], "to": e["to"]})
         return out
 
+    @staticmethod
+    def _record_dedup_lock_keys(org_id: str, graph_id: str, point_kind: str, *,
+                                content_hash: str, key: str | None = None,
+                                explicit_id: str | None = None) -> list[int]:
+        """The Postgres advisory-lock keys for one exact-dedup write (#9879).
+
+        One key per identity the write can resolve on: its content hash (always),
+        its ASCII-trimmed ``key`` when supplied, and a caller-named ``id``. A
+        key write and a content write of the same claim therefore share the
+        content key instead of racing on different locks. The keys are 64-bit
+        blake2b digests of ``(org, graph, kind, identity)`` sorted ascending, so
+        every writer acquires a shared set in the same total order and two
+        writers cannot deadlock on each other.
+        """
+        import hashlib
+
+        identities = [f"content:{content_hash}"]
+        if isinstance(key, str) and key.strip():
+            identities.append(f"key:{_key_seek_term(key)}")
+        if isinstance(explicit_id, str) and explicit_id:
+            identities.append(f"id:{explicit_id}")
+        keys: set[int] = set()
+        for ident in identities:
+            raw = f"{org_id}\x00{graph_id}\x00{point_kind}\x00{ident}".encode()
+            digest = hashlib.blake2b(raw, digest_size=8).digest()
+            keys.add(int.from_bytes(digest, "big", signed=True))
+        return sorted(keys)
+
+    @contextlib.contextmanager
+    def _locked_record_dedup(self, *, point_kind: str, content: str,
+                             key: str | None = None,
+                             explicit_id: str | None = None):
+        """Hold Postgres session advisory locks and resolve the record dedup hit.
+
+        #9879: the in-process ``claim_write_locks`` serialises writers in one
+        process, but the Postgres record is authoritative across processes.
+        This opens ONE pooled connection, sets the tenant scope, takes a sorted
+        set of SESSION-level advisory locks (``pg_advisory_lock``) for the
+        write's identities, and resolves the authoritative dedup hit
+        (``record_point_dedup_hit`` RPC, plus an explicit-id lookup when the
+        caller named an id) under those locks.
+
+        On a create the caller invokes ``outcome.begin_tx()`` before its record
+        writes and ``outcome.commit_early()`` right after the PointAdded record
+        is written — committing the record BEFORE the cache fold (preserving
+        §17.1's outbox ordering) and exiting the borrowed-transaction context so
+        any LATER fold records use normal committed-before-fold connections.
+        The session advisory locks stay held through the fold and release in
+        the finally when the wrapper closes this context. A dedup-hit fold does
+        not open a borrowed transaction at all: its own record writes commit
+        normally, while the locks stay held via this connection.
+
+        On BOTH hit and miss the locks stay held through the fold (an
+        explicit-id caller can discard a content hit and mint at its id, which
+        must still be serialised).
+
+        Why an advisory lock rather than a UNIQUE index on ``public.point``:
+        ``dedup=False`` is a declared behaviour that mints a second Point with
+        identical content, and the record carries no dedup-claimed marker to
+        scope a partial index with — a table-wide content/key uniqueness
+        constraint would break that contract. The lock makes the resolve+create
+        atomic for every dedup=True writer without changing the schema.
+
+        A guard connection that cannot be opened/scoped degrades to the
+        process-local lock only (warned, never silent): the record write itself
+        is fail-soft, and a record outage must not turn every point create into
+        a refusal. Once the connection is up, errors acquiring the lock or
+        resolving the hit PROPAGATE (fail-closed) instead of minting unguarded.
+
+        Residual: because the create's record writes borrow this transaction, a
+        retryable Postgres error surfaces as ``_RetryableAnalyticTxError`` (the
+        analytic-tx contract) rather than being retried inside
+        ``write_live_record``; the caller sees the failed write.
+        """
+        scope = self._pg_record_scope()
+        if scope is None:
+            yield None
+            return
+        org_id, graph_id = scope
+        from . import record_projection, record_serve, record_writer
+
+        conn = None
+        cur = None
+        guard_ctx = None
+        hooks: list | None = None
+        locked: list[int] = []
+        closed = False
+        tx_open = False
+        commit_failed = False
+        outcome = _RecordDedupOutcome()
+        keys = self._record_dedup_lock_keys(
+            org_id, graph_id, point_kind,
+            content_hash=_content_hash(content),
+            key=key, explicit_id=explicit_id,
+        )
+
+        def _begin_tx() -> None:
+            """Enter the borrowed-tx context for a create's record writes."""
+            nonlocal guard_ctx, hooks, tx_open
+            if guard_ctx is not None or conn is None or closed:
+                return
+            guard_ctx = record_writer._use_analytic_tx_conn(
+                conn, org_id, graph_id)
+            hooks = guard_ctx.__enter__()
+            tx_open = True
+
+        def _flush_record_commit() -> None:
+            """Commit the borrowed tx (if open), exit it, and run its hooks."""
+            nonlocal tx_open, guard_ctx, commit_failed
+            if conn is None or closed or not tx_open:
+                return
+            try:
+                conn.commit()
+            except BaseException:
+                commit_failed = True
+                raise
+            tx_open = False
+            if guard_ctx is not None:
+                ctx = guard_ctx
+                guard_ctx = None
+                with contextlib.suppress(Exception):
+                    ctx.__exit__(None, None, None)
+            if hooks:
+                done = list(hooks)
+                hooks.clear()
+                for hook in done:
+                    with contextlib.suppress(Exception):
+                        hook()
+
+        def _unlock_and_close() -> None:
+            nonlocal conn, cur, guard_ctx, closed
+            if guard_ctx is not None:
+                with contextlib.suppress(Exception):
+                    guard_ctx.__exit__(None, None, None)
+                guard_ctx = None
+            if cur is not None:
+                with contextlib.suppress(Exception):
+                    cur.close()
+                cur = None
+            if conn is not None:
+                unlocked = True
+                if locked:
+                    try:
+                        conn.rollback()
+                        ucur = conn.cursor()
+                        try:
+                            for lock_key in reversed(locked):
+                                ucur.execute(
+                                    "SELECT pg_advisory_unlock(%s)",
+                                    (lock_key,))
+                                row = ucur.fetchone()
+                                if not row or row[0] is not True:
+                                    unlocked = False
+                            conn.commit()
+                        finally:
+                            with contextlib.suppress(Exception):
+                                ucur.close()
+                    except Exception:
+                        unlocked = False
+                if unlocked:
+                    with contextlib.suppress(Exception):
+                        conn.close()
+                else:
+                    _logger.warning(
+                        "create_point: could not release a record dedup "
+                        "advisory lock cleanly — discarding the connection "
+                        "(#9879)")
+                    with contextlib.suppress(Exception):
+                        record_writer.discard_connection(conn)
+                conn = None
+            closed = True
+
+        try:
+            try:
+                conn = record_serve.open_record()
+                cur = record_projection.scope_connection(conn, org_id)
+            except Exception as exc:  # noqa: BLE001, RUF100 — degraded lane
+                _logger.warning(
+                    "create_point: record dedup guard unavailable (%s: %s) — "
+                    "falling back to the process-local claim lock; a concurrent "
+                    "cross-process identical write may mint a second Point "
+                    "(#9879)",
+                    type(exc).__name__, exc,
+                )
+                if cur is not None:
+                    with contextlib.suppress(Exception):
+                        cur.close()
+                    cur = None
+                if conn is not None:
+                    with contextlib.suppress(Exception):
+                        conn.rollback()
+                    with contextlib.suppress(Exception):
+                        conn.close()
+                    conn = None
+                closed = True
+                yield outcome
+                return
+
+            # Lock/query errors are fail-closed: do NOT degrade to an unguarded
+            # mint while the record is reachable (finding 3 on PR #17646).
+            for lock_key in keys:
+                cur.execute("SELECT pg_advisory_lock(%s)", (lock_key,))
+                locked.append(lock_key)
+            hit_key = None
+            if explicit_id is not None:
+                # A caller-named id is an ADDRESS: if the record already holds
+                # that row with this content, fold onto it rather than minting a
+                # second Point at the same id when an older content-matching row
+                # would otherwise win the content lookup (#17646 review P1).
+                cur.execute(
+                    "SELECT node_key, content FROM public.point "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = %s "
+                    "AND point_kind = %s "
+                    "AND (is_operator IS NULL OR is_operator = false) "
+                    "AND (op_type IS NULL OR is_operator = false) "
+                    "LIMIT 1",
+                    (org_id, graph_id, explicit_id, point_kind),
+                )
+                id_row = cur.fetchone()
+                if (id_row and isinstance(id_row[0], str)
+                        and id_row[1] == content):
+                    hit_key = id_row[0]
+            if hit_key is None:
+                hit_key = _query_point_dedup_hit(
+                    conn, cur,
+                    org_id=org_id, graph_id=graph_id,
+                    point_kind=point_kind, content=content,
+                    key=(key if isinstance(key, str) and key.strip() else None),
+                    key_only=False,
+                )
+            snapshot = None
+            if hit_key is not None:
+                try:
+                    snap = record_serve.read_node(
+                        conn, org_id=org_id, graph_id=graph_id,
+                        label="Point", key=hit_key,
+                    )
+                except Exception:  # noqa: BLE001, RUF100
+                    snap = None
+                if isinstance(snap, dict):
+                    snapshot = dict(snap)
+                    snapshot.setdefault("id", hit_key)
+            outcome = _RecordDedupOutcome(
+                hit_id=hit_key if isinstance(hit_key, str) else None,
+                snapshot=snapshot,
+            )
+
+            # End the resolve read transaction (SESSION advisory locks stay
+            # held). A create path begins a fresh borrowed tx on this same
+            # connection for its record writes.
+            conn.commit()
+            outcome.begin_tx = _begin_tx
+            outcome.commit_early = _flush_record_commit
+            yield outcome
+            # Success no-op when commit_early already ran; if a create never
+            # committed early (e.g. no record write), commit any open tx here.
+            _flush_record_commit()
+        except BaseException:
+            if conn is not None:
+                if commit_failed:
+                    with contextlib.suppress(Exception):
+                        conn.rollback()
+                elif hooks:
+                    # A record write applied before the failure: commit it so
+                    # the journal line and record row agree (the same posture
+                    # the shared door had when it committed before the fold).
+                    try:
+                        conn.commit()
+                        done = list(hooks)
+                        hooks.clear()
+                        for hook in done:
+                            with contextlib.suppress(Exception):
+                                hook()
+                    except Exception:
+                        with contextlib.suppress(Exception):
+                            conn.rollback()
+                else:
+                    with contextlib.suppress(Exception):
+                        conn.rollback()
+            raise
+        finally:
+            _unlock_and_close()
+
     def _resolve_record_dedup_hit(
         self,
         content: str,
@@ -25951,7 +26260,7 @@ class TortoiseSDK:
         ⛔ WHY THIS WRAPPER EXISTS (#15700 review P2). `_create_point` resolves a
         dedup hit and then CREATES — a check-then-create window with no lock
         around it, so two writers on one claim could both miss and both mint a
-        Point for the same fact (#9879). `dedup_service.claim_write_lock` is the
+        Point for the same fact (#9879). `dedup_service.claim_write_locks` is the
         striped lock that closes it, and it was exported and unit-tested but
         wired into NOTHING: an inert enforcer, the same category-A shape as a
         guard whose verdict is never read. This wrapper is the wiring.
@@ -25967,13 +26276,18 @@ class TortoiseSDK:
         diff. The rename keeps every caller and every `self._create_point(...)`
         spelling unchanged.
 
-        Scope, stated rather than overstated: this serialises writers in THIS
-        process (see `claim_write_lock`). Across processes the backstop is the
-        identity itself — a content-addressed id makes a duplicate impossible to
-        create — and the caller's idempotent MERGE. A distributed lock is not
-        claimed.
+        Scope, stated rather than overstated: the process-local lock serialises
+        writers in THIS process on every identity of the claim (content hash,
+        key, explicit id). Across processes on the Postgres record lane,
+        `_locked_record_dedup` adds Postgres session advisory locks for the same
+        identities and resolves the authoritative dedup hit under them before
+        minting; the PointAdded record commits before the cache fold and the
+        locks release after the fold.
+        An embedded (`db_path`) engine is single-process by construction; a
+        record outage degrades the cross-process guard to the local lock with a
+        WARNING (the record write itself is fail-soft and counted there).
         """
-        from .dedup_service import claim_write_lock
+        from .dedup_service import claim_write_locks
 
         _folds = bool(props.get("dedup", True)) and kind not in _JOURNAL_KINDS
         if not _folds or not isinstance(content, str):
@@ -25986,8 +26300,15 @@ class TortoiseSDK:
                 kind, content, is_episodic=is_episodic,
                 credibility=credibility, claim_class=claim_class,
                 _defer_mark_dirty=_defer_mark_dirty, **props)
-        _identity = str(
-            props.get("id") or props.get("key") or _content_hash(content))
+        _nested_props = props.get("props")
+        _nested_props = _nested_props if isinstance(_nested_props, dict) else {}
+        _raw_key = props.get("key", _nested_props.get("key"))
+        _raw_id = props.get("id", _nested_props.get("id"))
+        _lock_identities = [str(_content_hash(content))]
+        if isinstance(_raw_key, str) and _raw_key.strip():
+            _lock_identities.append(str(_key_seek_term(_raw_key)))
+        if _raw_id is not None:
+            _lock_identities.append(str(_raw_id))
         _pre_resolved_tags: tuple[dict, list[dict]] | None = None
         _raw_tags = props.get("tags")
         if _raw_tags is None and isinstance(props.get("props"), dict):
@@ -26008,7 +26329,7 @@ class TortoiseSDK:
             )
         # #16804: a Point's truth-vector encode is UNBOUNDED by design (#5004)
         # and can wait on the embedder/write-lane for seconds; compute it
-        # BEFORE taking `claim_write_lock` so the check-then-create critical
+        # BEFORE taking `claim_write_locks` so the check-then-create critical
         # section is never held across that slow I/O.
         _pre_embedding: object = _PRECOMPUTE_UNSET
         if "embedding" not in props:
@@ -26020,21 +26341,32 @@ class TortoiseSDK:
                     self._get_proj().required_embedding_dim)
             except Exception:
                 pass  # Graceful — embedding is optional
-        with claim_write_lock(
-                str(getattr(self, "_graph_name", "") or ""), kind, _identity):
-            if _pre_resolved_tags is not None:
-                return self._create_point_locked(
-                    kind, content, is_episodic=is_episodic,
-                    credibility=credibility, claim_class=claim_class,
-                    _pre_resolved_tags=_pre_resolved_tags,
-                    _precomputed_embedding=_pre_embedding,
-                    _defer_mark_dirty=_defer_mark_dirty,
-                    **props)
-            return self._create_point_locked(
-                kind, content, is_episodic=is_episodic,
-                credibility=credibility, claim_class=claim_class,
-                _precomputed_embedding=_pre_embedding,
-                _defer_mark_dirty=_defer_mark_dirty, **props)
+        with claim_write_locks(
+                str(getattr(self, "_graph_name", "") or ""), kind,
+                _lock_identities):
+            _record_scope_state = {
+                "stack": contextlib.ExitStack(),
+                "record_hit": None,
+            }
+            _record_scope_token = _POINT_DEDUP_RECORD_SCOPE.set(
+                _record_scope_state)
+            try:
+                with _record_scope_state["stack"]:
+                    if _pre_resolved_tags is not None:
+                        return self._create_point_locked(
+                            kind, content, is_episodic=is_episodic,
+                            credibility=credibility, claim_class=claim_class,
+                            _pre_resolved_tags=_pre_resolved_tags,
+                            _precomputed_embedding=_pre_embedding,
+                            _defer_mark_dirty=_defer_mark_dirty,
+                            **props)
+                    return self._create_point_locked(
+                        kind, content, is_episodic=is_episodic,
+                        credibility=credibility, claim_class=claim_class,
+                        _precomputed_embedding=_pre_embedding,
+                        _defer_mark_dirty=_defer_mark_dirty, **props)
+            finally:
+                _POINT_DEDUP_RECORD_SCOPE.reset(_record_scope_token)
 
     def _create_point_locked(self, kind: str, content: str, *,
                              is_episodic: bool | None = None,
@@ -26578,6 +26910,7 @@ class TortoiseSDK:
         _nested_claim_class = props.pop(_claim_class.PROP, None)
         _claim_class_value = _claim_class.validate(
             claim_class if claim_class is not None else _nested_claim_class)
+        _record_guard: _RecordDedupOutcome | None = None
         if dedup and not _repaired_from_record:
             # P1 #49: dedup by content_hash + pointKind (NOT context, which is
             # no longer written). The A10 hash-less content+kind fallback now
@@ -26599,6 +26932,48 @@ class TortoiseSDK:
             existing_id, _key_hits = self._resolve_dedup_hit(
                 content, pointKind=kind,
                 key=_supplied_key if _has_key else None)
+            # Apply the #15700 explicit-id override BEFORE the record guard
+            # decision: a graph content hit the caller will discard (explicit id
+            # + implicit dedup) is still a mint at that id and must be guarded
+            # and serialised across processes (#17646 review finding 1).
+            if (explicit_id is not None and existing_id != explicit_id
+                    and not _dedup_asked):
+                existing_id = None
+            # #9879 — the graph read above is the fast path; on a miss, resolve
+            # the authoritative Postgres record under a cross-process advisory
+            # lock and keep that lock held until this create returns (released by
+            # the `_create_point` wrapper's ExitStack). A concurrent identical
+            # writer therefore blocks, then sees the row this write committed
+            # instead of reading absent and minting a second Point.
+            _record_survivor_snapshot: dict | None = None
+            _rec_state = _POINT_DEDUP_RECORD_SCOPE.get()
+            if (
+                not existing_id
+                and not _repaired_from_record
+                and _rec_state is not None
+                and _rec_state.get("stack") is not None
+            ):
+                _guard = _rec_state["stack"].enter_context(
+                    self._locked_record_dedup(
+                        point_kind=kind, content=content,
+                        key=_supplied_key if _has_key else None,
+                        explicit_id=explicit_id))
+                if _guard is not None and _guard.hit_id:
+                    if (explicit_id is not None
+                            and _guard.hit_id != explicit_id
+                            and not _dedup_asked):
+                        # The explicit-id override discards this record hit;
+                        # mint at the caller's id under the still-held lock.
+                        pass
+                    elif _guard.snapshot is not None:
+                        # A surviving record hit routes into the record->cache
+                        # repair arm so a cache miss is healed under this lock.
+                        _repaired_from_record = True
+                        _repaired_snapshot = _guard.snapshot
+                    else:
+                        existing_id = _guard.hit_id
+                    _record_survivor_snapshot = _guard.snapshot
+                _record_guard = _guard
             # ⛔ #15700 — A CALLER-SUPPLIED `id` IS AN ADDRESS, and the DEFAULT
             # dedup does not outrank it. An IMPLICIT fold here RETURNS a different
             # node than the caller named: the reply's id is the survivor's, the
@@ -26617,6 +26992,9 @@ class TortoiseSDK:
             # contract, and a blanket rule here broke all six of its rows.
             # Folding onto the node that ALREADY carries the caller's own id is
             # untouched either way, which is what keeps a re-run idempotent.
+            # Re-apply after the record hit: an explicit-id caller can also
+            # discard a record content hit and mint at its id — under the lock,
+            # which is now held through this create.
             if (explicit_id is not None and existing_id != explicit_id
                     and not _dedup_asked):
                 existing_id = None
@@ -26661,7 +27039,8 @@ class TortoiseSDK:
             # TestEquivalence::test_batch_equals_naive`). An id-bearing re-write is
             # the idempotency case, and the exact leg above already serves it.
             if (
-                (not existing_id or (_has_key and not _key_hits))
+                not _repaired_from_record
+                and (not existing_id or (_has_key and not _key_hits))
                 and (
                     _ep.get_ep_write_hook() is not None
                     or _ep._QUESTION_EVIDENCE_WRITER.get() is not None
@@ -26871,8 +27250,13 @@ class TortoiseSDK:
                     # capped — the "publish without a guaranteed consumer" edge the
                     # sibling `else:` arm below closes for the bare/refused hit.
                     _discard_published_cache_fold_denial()
+                    _survivor = self._get_point(pid)
+                    if not _survivor.get("id") and _record_survivor_snapshot:
+                        _survivor = {**_record_survivor_snapshot, **_survivor}
+                    if not _survivor.get("id"):
+                        _survivor = {**_survivor, "id": pid}
                     return _with_end_receipt({
-                        **self._get_point(pid),
+                        **_survivor,
                         **_dedup_fields,
                         **_merge_advisories(
                             self._temporal_not_applied_advisory(pid),
@@ -27375,8 +27759,13 @@ class TortoiseSDK:
                 # `_update_point` does not merge its transient disclosure keys
                 # into `_revision_applied` — the container discloses at top level
                 # and a tenant prop (even one valued like a disclosure) stays.
+                _survivor = self._get_point(pid)
+                if not _survivor.get("id") and _record_survivor_snapshot:
+                    _survivor = {**_record_survivor_snapshot, **_survivor}
+                if not _survivor.get("id"):
+                    _survivor = {**_survivor, "id": pid}
                 return _with_end_receipt(
-                    {**self._get_point(pid), **_revision_applied,
+                    {**_survivor, **_revision_applied,
                      **_dedup_fields,
                      # `_merge_advisories`, never a second `**` splat: BOTH the
                      # kind↔layer note and the #10368 refusal ride the one
@@ -27471,7 +27860,7 @@ class TortoiseSDK:
             pid = ulid()
 
         if _precomputed_embedding is not _PRECOMPUTE_UNSET:
-            # #16804: precomputed by `_create_point` BEFORE `claim_write_lock`.
+            # #16804: precomputed by `_create_point` BEFORE `claim_write_locks`.
             embedding = _precomputed_embedding
         else:
             # Compute embedding (Phase 1A, #7698) — stored as Point property.
@@ -27807,6 +28196,12 @@ class TortoiseSDK:
         _cp_tags_for_sync = tags
         _cp_committed_skos: list[dict] = []
         if not _repaired_from_record:
+            if _record_guard is not None and callable(_record_guard.begin_tx):
+                # The PointAdded/SKOS record writes borrow the guard's
+                # connection; commit_early below commits them before the cache
+                # fold and exits the borrowed context so any later fold records
+                # use normal committed-before-fold connections.
+                _record_guard.begin_tx()
             if isinstance(tags, (list, tuple)):
                 if _pre_resolved_tags is not None:
                     _cp_concept_map, _cp_skos_events = _pre_resolved_tags
@@ -27828,6 +28223,13 @@ class TortoiseSDK:
             if _record_committed is False:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(pid, getattr(proj, "graph_name", None), _ws)
+            if _record_guard is not None and callable(_record_guard.commit_early):
+                # Commit the PointAdded record BEFORE the cache fold (the §17.1
+                # outbox ordering) while the session advisory locks stay held
+                # until the wrapper closes the guard after the fold (#17646
+                # review findings 2): the record row is authoritative first,
+                # and the cache never leads it.
+                _record_guard.commit_early()
             if _record_committed is True:
                 _pt_report = _ep._QUESTION_EVIDENCE_WRITER.get()
                 if _pt_report is not None and pid:

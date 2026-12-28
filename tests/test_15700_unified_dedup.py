@@ -873,25 +873,25 @@ def test_create_point_enters_the_claim_write_lock(sdk_factory, monkeypatch):
     `sdk._create_point` were deleted. So this spies on the service's lock and
     asserts the PUBLIC create door actually acquires it, on the claim's identity.
     """
-    seen: list[tuple[str, str, str]] = []
-    real = svc.claim_write_lock
+    seen: list[tuple[str, str, tuple[str, ...]]] = []
+    real = svc.claim_write_locks
 
     def _spy(graph_key: str = "", point_kind: str = "",
-             identity: str = ""):
-        seen.append((graph_key, point_kind, identity))
-        return real(graph_key, point_kind, identity)
+             identities=()):
+        seen.append((graph_key, point_kind, tuple(identities)))
+        return real(graph_key, point_kind, identities)
 
-    monkeypatch.setattr(svc, "claim_write_lock", _spy)
+    monkeypatch.setattr(svc, "claim_write_locks", _spy)
     sdk = sdk_factory()
     try:
         content = "the claim write lock is wired into the create door"
         sdk.create_entity(type="point", name=content)
         assert seen, (
-            "the create door never entered dedup_service.claim_write_lock — the "
+            "the create door never entered dedup_service.claim_write_locks — the "
             "#9879 check-then-create window is open")
         identity_calls = [c for c in seen if c[1] == "statement"]
         assert identity_calls, seen
-        assert all(c[2] for c in identity_calls), (
+        assert all(all(c[2]) for c in identity_calls), (
             f"the lock was acquired with no claim identity: {seen}")
     finally:
         sdk.close()

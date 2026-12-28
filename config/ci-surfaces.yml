@@ -4376,6 +4376,10 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  # #9879: atomic point write — embedded/SDK concurrency, the overlapping
+  # abandoned-retry reproducer, and the record-lane advisory-lock double
+  # (+ a live Postgres leg when TEST_RECORD_DB_URI is set).
+  - test_9879_atomic_point_write.py
   - test_11237_mitigates_event_reason.py
   - test_11656_endpoint_kind_binding_gate.py
   - test_11713_phase2_kind_check.py
@@ -18722,6 +18726,7 @@ durations:
   test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17488_hold_vetoed_reversible_unmerge.py: 2.0  # new in #17488, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_9879_atomic_point_write.py: 2.0  # new in #9879, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge

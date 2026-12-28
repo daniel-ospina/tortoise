@@ -563,6 +563,17 @@ def _submitted_to_worker(*, event: Mapping[str, Any], seq: int | None,
     """
     if journal_skipped or record_sink is not None or not durable:
         return False
+    # #9879: a borrowed analytic transaction (the atomic-point-write dedup
+    # guard) must stay on THIS thread — its advisory lock and record write are
+    # one transaction owned by the caller. A queued write on another thread
+    # would outlive the guard and reopen the cross-process duplicate window.
+    try:
+        from . import record_writer as _record_writer
+
+        if _record_writer._ANALYTIC_TX_CONN.get() is not None:
+            return False
+    except Exception:  # noqa: BLE001, RUF100 — fall through to the normal guards
+        pass
     if isinstance(event, Mapping) and event.get("type") in ("SessionRecorded", "SessionDeleted"):
         # Session retry durability needs the record's delivery decision before
         # the cache fold, so these records always fold inline.

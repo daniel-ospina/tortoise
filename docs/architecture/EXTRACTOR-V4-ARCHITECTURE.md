@@ -923,12 +923,12 @@ S6a EMBED-DECISION     per row, before its write clause is built — the second
 S6  COMMIT
 ```
 
-#### ⚠️ The against-store exact dedup has FOUR preconditions, and the fourth does not exist
+#### ⚠️ The against-store exact dedup has FOUR preconditions (the fourth is implemented, #9879)
 
 1. **Key unification** — one hash, one normalization.
 2. **Sound-only** — applies only where the key is provably exact.
 3. **Union-merge** — merging **unions the attachments** (edges, provenance, sources).
-4. ⛔ **An ATOMIC write** — `create_point(dedup=True)` is a **check-then-CREATE**, and there is **no uniqueness constraint on `Point`**. **Two concurrent writers both see "absent" and both create.** **Nothing in the current write path closes that window**; the Postgres target's single transaction does. <!-- v4-mechanism: atomic_point_write state: not-implemented -->
+4. ✅ **An ATOMIC write** — implemented in `#9879`: `dedup_service.claim_write_locks` serialises every identity of a claim (content hash, key, explicit id) in-process, and on the Postgres record lane `sdk._create_point` additionally holds Postgres session advisory locks for those identities while resolving the authoritative dedup hit from `public.point` (`record_point_dedup_hit`) before minting; the PointAdded record commits before the cache fold while the locks stay held until after the fold, so a concurrent cross-process writer waits and folds onto the committed row and folded cache node. Embedded (`db_path`) deployments are single-process by construction; the regression tests are `tests/test_9879_atomic_point_write.py`. <!-- v4-mechanism: atomic_point_write state: implemented -->
 
 **⛔ AND THE MERGE RULE IS NOT NEGOTIABLE — UNION THE ATTACHMENTS; NEVER LOSE EITHER SIDE'S EVIDENCE.** Near-duplicate claims **may** be merged, arbitrated by **Jev over the claim plus the narrative and raw data**, **on a high bar and only when nothing distinguishing is lost** (→ §16.4). **A merge never crosses a difference in a number, a name, a negation or a condition, and both sides' evidence survives.**
 
