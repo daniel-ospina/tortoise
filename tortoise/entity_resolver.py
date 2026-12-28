@@ -1694,9 +1694,35 @@ def _write_merge_provenance(sdk, entity_id: str, **props) -> dict:
     return sdk.update_knowledge(entity_id, **props)
 
 
+def _active_guard_contributions(graph, survivor_id: str, *, exclude: str = "") -> tuple[set[str], set[str]]:
+    """Read active contributors from their own receipts, even past the history cap.
+
+    A partner can be required by multiple merges. Track separately whether
+    the survivor already owned that guard independently of the merges.
+    """
+    required: set[str] = set()
+    transferred: set[str] = set()
+    for label in ("Object", "Subject"):
+        rows = graph.ro_query(
+            f"MATCH (m:{label}) WHERE m.resolved_from = $sid "
+            "AND m.merge_receipt IS NOT NULL RETURN m.id, m.merge_receipt",
+            params={"sid": survivor_id},
+        ).result_set
+        for mid, raw in rows:
+            rec = _decode_merge_receipt(raw)
+            if (not rec or rec.get("reversed") or rec.get("merge_id") == exclude
+                    or rec.get("merged_id") != mid or rec.get("survivor_id") != survivor_id):
+                continue
+            transferred.update(rec.get("propagated_guard_ids") or [])
+            required.update(entry["id"] for entry in rec.get("guard_partner_prior") or [])
+    return required | transferred, transferred
+
+
 def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
                        method: str, similarity: float,
-                       filter_generic: bool = False) -> dict:
+                       filter_generic: bool = False,
+                       hold_item_id: str | None = None,
+                       accepted_kind: str | None = None) -> dict:
     """Fold ``candidate_id`` onto ``survivor_id`` WITHOUT deleting either node.
 
     The merge is recorded, not performed destructively (#2730 §6.7.3 — "record
@@ -1849,7 +1875,13 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # the writer drops. So the canonical-name exclusion applies to the CALLER's
     # aliases only, and the fold is added after it — under the same cap, but with
     # a slot RESERVED for it (see the block below: it is the contract spelling).
-    if folded:
+    if hold_item_id:
+        # Clarify accepts the literal mention. A same-name kind decision
+        # adds only the preference, never an alias of the canonical name.
+        alias_list = union_entity_aliases(
+            alias_list, [candidate_name], canonical_name=survivor_name,
+            filter_generic=False)
+    elif folded:
         # ⛔ THE FOLD OWNS A SLOT AT THE CAP (#15708 review P2-D). `alias_list` is
         # already capped at `MAX_ENTITY_ALIASES` by every union above, and its
         # rule is "existing spellings first" — so on a survivor already holding
@@ -1906,6 +1938,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     merged_accepted = list(dict.fromkeys([
         *survivor_accepted_before,
         *_never_merge_ids(candidate_accepted_raw),
+        *([accepted_kind] if accepted_kind else []),
     ]))
     added_accepted_mentions = [
         key for key in merged_accepted
@@ -1919,9 +1952,14 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         gid for gid in _never_merge_ids(candidate_never_merge)
         if gid not in (str(survivor_id), str(candidate_id))
     ]
+    # Each contributor inherits responsibility for a transferred guard.
+    # Otherwise only the first receipt could ever remove it.
+    inherited = set()
+    if set(candidate_guards).intersection(survivor_guards_before):
+        _, inherited = _active_guard_contributions(graph, survivor_id)
     propagated_guard_ids = [
         gid for gid in candidate_guards
-        if gid not in set(survivor_guards_before)
+        if gid not in survivor_guards_before or gid in inherited
     ]
     merged_guard_ids = list(dict.fromkeys([
         *survivor_guards_before, *candidate_guards,
@@ -1961,6 +1999,8 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         "repointed_dependents": list(dependents),
         "reversed": False,
     }
+    if hold_item_id:
+        receipt["hold_item_id"] = hold_item_id
     history = _decode_merge_history(survivor_merge_history_raw)
     history.append(receipt)
     if len(history) > _MAX_MERGE_HISTORY:
@@ -2147,7 +2187,6 @@ def reverse_entity_merge(
     _survivor_name, survivor_aliases_raw, survivor_ext_raw, survivor_hist_raw = (
         survivor_row[:4]
     )
-    survivor_never_raw = survivor_row[4] if len(survivor_row) > 4 else None
     survivor_accepted_raw = survivor_row[5] if len(survivor_row) > 5 else None
     history = _decode_merge_history(survivor_hist_raw)
     for item in history:
@@ -2252,12 +2291,24 @@ def reverse_entity_merge(
         cur_acc = _never_merge_ids(survivor_accepted_raw)
         restored_acc = [a for a in cur_acc if a not in removed_acc]
         survivor_update["acceptedMentionKinds"] = restored_acc or None
-    propagated_guard_ids = {
-        str(g) for g in (receipt.get("propagated_guard_ids") or [])}
-    if propagated_guard_ids:
-        cur_guard = _never_merge_ids(survivor_never_raw)
-        restored_guard = [g for g in cur_guard if g not in propagated_guard_ids]
-        survivor_update["never_merge_with"] = restored_guard or None
+    removable = set(receipt.get("propagated_guard_ids") or [])
+    if receipt.get("guard_partner_prior"):
+        required, _ = _active_guard_contributions(
+            graph, rec_survivor_id, exclude=rec_merge_id)
+        removable.difference_update(required)
+
+    # All receipt/link checks have passed. Install the idempotent pair FIRST:
+    # a failure on either endpoint leaves the merge active, so the same
+    # merge_id can retry without replaying an edge move or a reversal.
+    from .entity_hold import write_never_merge_guard
+
+    guard = write_never_merge_guard(
+        sdk, rec_survivor_id, rec_merged_id, reason="unmerge")
+    if removable:
+        guards = guard["never_merge_with"]
+        guards[rec_survivor_id] = [
+            gid for gid in guards[rec_survivor_id] if gid not in removable]
+        survivor_update["never_merge_with"] = guards[rec_survivor_id]
     _write_merge_provenance(sdk, rec_survivor_id, **survivor_update)
     for entry in receipt.get("guard_partner_prior") or []:
         if not isinstance(entry, dict):
@@ -2265,18 +2316,17 @@ def reverse_entity_merge(
         gid = str(entry.get("id") or "")
         if not gid or _entity_label(graph, gid) is None:
             continue
-        prior_guard = [
-            str(g) for g in (entry.get("prior_never_merge_with") or [])]
         grow = _identity_row(
             graph, gid, "g", "RETURN g.never_merge_with")
         if grow is None:
             continue
         cur_guard = _never_merge_ids(grow[0] if grow else None)
-        restored_guard = list(dict.fromkeys(prior_guard))
-        for g in cur_guard:
-            if g in restored_guard or g == str(rec_survivor_id):
-                continue
-            restored_guard.append(g)
+        # Invert only this redirect. Replaying the entire prior list would
+        # resurrect other retired candidates and clobber subsequent decisions.
+        restored_guard = [
+            g for g in cur_guard if g != rec_survivor_id or gid not in removable]
+        if rec_merged_id not in restored_guard:
+            restored_guard.append(rec_merged_id)
         if restored_guard != cur_guard:
             sdk.update_knowledge(
                 gid, never_merge_with=restored_guard or None)
@@ -2303,23 +2353,9 @@ def reverse_entity_merge(
     prior_status = str(receipt.get("prior_merged_status") or "live")
     if ending_axes(prior_status):
         prior_status = "live"
-    prior_rejected = [
-        str(t) for t in (merged_props.get("dedup_rejected_targets") or [])
-        if t is not None
-    ]
-    prior_scalar = merged_props.get("dedup_target_id")
-    if prior_scalar is not None and str(prior_scalar) not in prior_rejected:
-        prior_rejected.append(str(prior_scalar))
-    if rec_survivor_id not in prior_rejected:
-        prior_rejected.append(rec_survivor_id)
-
     merged_update: dict = {
         "status": prior_status,
         "resolved_from": None,
-        "dedup_reviewed": "reject",
-        "dedup_target_id": rec_survivor_id,
-        "dedup_rejected_targets": prior_rejected,
-        "reviewed": True,
         _MERGE_RECEIPT_PROP: _encode_json_scalar(updated_receipt),
     }
     for clear_key in (
@@ -2347,6 +2383,7 @@ def reverse_entity_merge(
         sdk._emit_event("EntityMergeReversed", id=rec_merge_id, **reversal_event)
 
     return {
+        "never_merge_guard": guard,
         "reversed": True,
         "merge_id": rec_merge_id,
         "survivor_id": rec_survivor_id,

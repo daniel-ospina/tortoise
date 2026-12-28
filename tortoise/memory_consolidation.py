@@ -821,6 +821,20 @@ def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
 
 # ── Clarify Queue Persistence (:ConsolidationClarify) ────────────────────────
 
+def _hold_occurrences(payload: dict[str, Any], sources: list[str]) -> list[dict[str, Any]]:
+    """Read grouped evidence, lifting a pre-grouping hold into one occurrence."""
+    if not payload:
+        return []
+    if payload.get("occurrences"):
+        return list(payload["occurrences"])
+    return [{
+        "source_ids": sorted(set(sources)),
+        **{key: payload.get(key) for key in (
+            "session_id", "source_quote", "source_span", "mention", "hold_reason", "vetoes",
+        )},
+    }]
+
+
 def _upsert_clarify_item(
     proj: Any,
     *,
@@ -842,9 +856,18 @@ def _upsert_clarify_item(
     """
     existing = proj.g.ro_query(
         "MATCH (c:ConsolidationClarify) WHERE c.id = $cid "
-        "RETURN c.status, c.snoozedUntil LIMIT 1",
+        "RETURN c.status, c.snoozedUntil, c.sourceIdsJson, c.payloadJson LIMIT 1",
         params={"cid": item_id},
     ).result_set
+    if kind == "entity_hold":
+        old_sources = _parse_json_list(existing[0][2]) if existing else []
+        old_payload = _parse_json_dict(existing[0][3]) if existing else {}
+        occurrences = _hold_occurrences(old_payload, old_sources)
+        for occurrence in _hold_occurrences(payload, source_ids):
+            if occurrence not in occurrences:
+                occurrences.append(occurrence)
+        payload = {**payload, "occurrences": occurrences}
+        source_ids = list(dict.fromkeys([*old_sources, *source_ids]))
     if existing:
         ex_status = str(existing[0][0] or "open")
         ex_snooze = str(existing[0][1] or "")
@@ -859,6 +882,15 @@ def _upsert_clarify_item(
             snooze_dt = _parse_iso(ex_snooze)
             now_dt = _parse_iso(now_iso)
             if snooze_dt and now_dt and snooze_dt > now_dt:
+                if kind == "entity_hold":
+                    # Accumulate evidence without changing the snooze deadline.
+                    _graph_query(
+                        proj.g,
+                        "MATCH (c:ConsolidationClarify {id:$cid}) "
+                        "SET c.sourceIdsJson=$sources, c.payloadJson=$payload",
+                        {"cid": item_id, "sources": json.dumps(source_ids),
+                         "payload": json.dumps(payload)},
+                    )
                 return {
                     "id": item_id,
                     "kind": kind,

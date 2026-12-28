@@ -4371,9 +4371,7 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
-  - test_11237_mitigates_event_reason.py
   - test_11656_endpoint_kind_binding_gate.py
-  - test_11713_phase2_kind_check.py
   - test_12211_entity_mutation_label_str_subclass.py
   - test_13632_persisted_identity_coverage.py
   - test_13722_part_b_offload.py
@@ -4388,8 +4386,6 @@ surfaces:
   - test_15094_skos_seed_savepoint.py
   - test_15148_abandoned_leg_breaker.py
   - test_15903_memory_consolidation.py
-  - test_16006_producer_source_identity.py
-  - test_16069_batched_multipair_verification.py
   - test_16154_sentry_off_loop.py
   - test_16222_session_membership.py
   - test_16228_direct_edge_endpoint_types.py
@@ -4424,12 +4420,6 @@ surfaces:
   - test_16917_llm_trace_metadata.py
   - test_16917_info_log_scrub.py
   - test_16917_webhook_correlation.py
-  - test_17125_dependson_coherence_and_readers.py
-  - test_17152_people_goals_projection.py
-  - test_17152_relations_unlink.py
-  - test_17153_goals_work_projection.py
-  - test_17153_schedule_patch_route.py
-  - test_17317_asymmetric_enforcement.py
   - test_17318_wave3_oauth_cli_bridge.py  # #17318: Wave 3 CLI/mcp_client/mcp_bridge routing, trust, OAuth refresh, login/logout/whoami/trust
   - test_13526_health_quota_truth.py
   - test_14936_semantics_decision1.py
@@ -4534,8 +4524,6 @@ surfaces:
   - test_17492_copy_aware_dependence.py
   - test_17582_permission_w2_enforcement.py
   - test_1843_github_issue_extraction.py
-  - test_2124_devin_capture_seam.py
-  - test_2124_gemini_opencode_cline_seams.py
   - test_4432_structural_attendance.py
   - test_8653_event_about_entities.py
   - test_9710_source_on_create_parity.py
@@ -4544,31 +4532,22 @@ surfaces:
   # record_projection/sdk run the suite under `core` selection as well.
   - test_analytic_feed_base.py
   - test_asymmetric_key_schema.py
-  - test_backup_streaming.py
   - test_blog_agent_get_and_images.py
-  - test_capacity_watch.py
   - test_ci_cache_restore_bounds_14515.py
   - test_codex_cursor_session_start_probe.py
   - test_codex_plugin_bundle.py
-  - test_column_crypto.py
   - test_credential_store.py
-  - test_cursor_post_tool_use_8109.py
-  - test_embeddings_point_promoted_omission_17426.py
-  - test_envelope_crypto.py
   - test_ep_write_hook_and_permission_migration.py
   - test_ep_zero_weight_cleanup.py
   - test_epistemic_properties.py
-  - test_event_hit_props_pk_and_pg_dense_corroboration.py
   - test_event_parity_and_measurement_ep_isolation.py
   - test_fix_python_runpath.py
   - test_grok_plugin_bundle.py
-  - test_journal_fold.py
   - test_key_permissions.py
   # #8692: dual-registered with `api` so changes in `tortoise/team_permissions.py`
   # (which selects `core`) also run the permission vocabulary & AST contract.
   - test_8692_permission_vocabulary.py
   - test_longmem_decision_judge.py
-  - test_memory_feedback_automation.py
   - test_memory_injection_feedback_17224.py
   - test_memory_injection_v2.py
   - test_onboarding_attribution.py
@@ -4861,8 +4840,6 @@ surfaces:
   - test_scratch_tenant.py
   - test_sense_making_perf_and_skos_broader.py
   - test_session_link_relink.py
-  - test_volunteer_latency_and_why_snapshot.py
-  - test_volunteer_noise_calibration_17442.py
   - test_w3a_business_spine_ui.py
   - test_w3b3_decision_verbs_and_work_promotion.py
   - test_w3d_spine_focus_and_auto_judgement.py

@@ -14,7 +14,7 @@ can choose:
   the automatic resolver and the dedup scan never re-propose the pair.
 
 Unmerge (``POST /v1/sense-making/entities/{id}/unmerge``) uses the same
-symmetric guard writer after ``reverse_entity_merge`` restores the merged node.
+symmetric guard writer before ``reverse_entity_merge`` commits the reversal.
 """
 from __future__ import annotations
 
@@ -150,6 +150,16 @@ def _hold_key(mention: str, kind: str, candidates: list[dict[str, str]]) -> str:
     return f"{_norm_mention(mention)}|{kind or ''}|{ids}"
 
 
+def hold_identity(rec: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """The durable queue id and candidate set for one resolver verdict."""
+    from .memory_consolidation import _stable_clarify_id
+
+    candidates = _candidates_of(rec)
+    key = _hold_key(str(rec.get("name") or "").strip(),
+                    str(rec.get("kind") or "").strip(), candidates)
+    return _stable_clarify_id(HOLD_ITEM_KIND, key), [c["id"] for c in candidates]
+
+
 def persist_entity_holds(
     sdk: Any,
     held: Iterable[Mapping[str, Any]],
@@ -165,7 +175,6 @@ def persist_entity_holds(
     item (``_upsert_clarify_item`` owns that policy).
     """
     from .memory_consolidation import (
-        _stable_clarify_id,
         _upsert_clarify_item,
         compute_voi,
     )
@@ -218,9 +227,7 @@ def persist_entity_holds(
             "source_span": span,
             "session_id": session_id,
         }
-        entity_ids = [c["id"] for c in candidates]
-        item_id = _stable_clarify_id(
-            HOLD_ITEM_KIND, _hold_key(mention, mention_kind, candidates))
+        item_id, entity_ids = hold_identity(rec)
         confidence = 0.5
         impact = 0.8
         try:
@@ -480,6 +487,24 @@ def _load_hold_item(sdk: Any, item_id: str, *, visibility: Any = None) -> dict[s
     return item
 
 
+def _create_held_entity(sdk: Any, mention: str, mention_kind: str) -> str:
+    """Mint a distinct identity even when the spelling matches a live holder."""
+    from .ids import ulid
+    from .subject_binding import is_subject_kind
+
+    subject = is_subject_kind(mention_kind)
+    props = {}
+    if mention_kind:
+        props["subjectKind" if subject else "objectKind"] = mention_kind
+    created = sdk.create_entity(
+        "subject" if subject else "object", mention,
+        is_episodic=False, _server_id=ulid(), **props)
+    entity_id = str(((created or {}).get("node") or {}).get("id") or "")
+    if not entity_id:
+        raise ValueError(f"could not create distinct entity for {mention!r}")
+    return entity_id
+
+
 def resolve_entity_hold_merge(
     sdk: Any,
     item_id: str,
@@ -582,29 +607,22 @@ def resolve_entity_hold_merge(
                         f"mention preference {accepted_kind!r} is already "
                         f"accepted by entity {other_s!r} — refusing to record "
                         "a conflicting preference; the hold stays open")
-    # Snapshot the fields this resolution may write so a failure after the
-    # claim (e.g. the hold was concurrently dismissed) restores the candidate.
-    prior_aliases = row.get("aliases")
-    if isinstance(prior_aliases, (list, tuple)):
-        prior_aliases = list(prior_aliases)
-    prior_accepted_raw = row.get("acceptedMentionKinds")
-    prior_accepted = (
-        list(prior_accepted_raw)
-        if isinstance(prior_accepted_raw, (list, tuple))
-        else prior_accepted_raw
-    )
-    # Claim the hold atomically BEFORE any mutation so two concurrent merges (or
-    # a merge racing a Keep Separate) cannot both apply.
+    from .entity_resolver import _write_merge_provenance, apply_entity_merge
+
+    # The held mention has no graph identity yet. Give it the same distinct
+    # identity Keep Separate would create, then use the normal reversible
+    # merge path. The hold id links back to all source occurrences without
+    # copying restricted quotes into public entity history.
+    prior = {key: row.get(key) for key in (
+        "aliases", "acceptedMentionKinds", "merge_history", "canonical_name",
+    )}
     _claim_hold(proj, item_id)
-    wrote_aliases = False
-    wrote_accepted = False
+    entity_id = ""
     try:
-        if added:
-            sdk.update_knowledge(chosen, aliases=alias_list)
-            wrote_aliases = True
-        if accepted_to_write is not None:
-            sdk.update_knowledge(chosen, acceptedMentionKinds=accepted_to_write)
-            wrote_accepted = True
+        entity_id = _create_held_entity(sdk, mention, mention_kind)
+        merged = apply_entity_merge(
+            sdk, entity_id, chosen, method="clarify", similarity=1.0,
+            hold_item_id=item_id, accepted_kind=accepted_kind)
         now_iso = _now_iso()
         _mark_hold_resolved(
             proj,
@@ -615,14 +633,11 @@ def resolve_entity_hold_merge(
             now_iso=now_iso,
         )
     except Exception:
-        if wrote_aliases or wrote_accepted:
-            restore: dict[str, Any] = {}
-            if wrote_aliases:
-                restore["aliases"] = prior_aliases
-            if wrote_accepted:
-                restore["acceptedMentionKinds"] = prior_accepted
+        if entity_id:
             with contextlib.suppress(Exception):
-                sdk.update_knowledge(chosen, **restore)
+                _write_merge_provenance(sdk, chosen, **prior)
+            with contextlib.suppress(Exception):
+                sdk.delete_knowledge(entity_id)
         with contextlib.suppress(Exception):
             proj.g.query(
                 "MATCH (c:ConsolidationClarify {id: $cid}) "
@@ -635,10 +650,12 @@ def resolve_entity_hold_merge(
         "action": "merge",
         "status": "accepted",
         "target_id": chosen,
+        "merged_id": entity_id,
+        "merge_id": merged["merge_id"],
         "mention": mention,
-        "added_aliases": added,
+        "added_aliases": merged["merge_receipt"]["added_aliases"],
         "accepted_kind": accepted_kind,
-        "aliases": alias_list,
+        "aliases": merged["aliases"],
         "resolved_at": now_iso,
     }
 
@@ -652,8 +669,6 @@ def resolve_entity_hold_keep_separate(
     authorize: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Resolve a held mention as a DISTINCT entity and guard the pair."""
-    from .subject_binding import is_subject_kind
-
     proj = sdk._get_proj()
     item = _load_hold_item(sdk, item_id, visibility=visibility)
     payload = item.get("payload") or {}
@@ -687,34 +702,11 @@ def resolve_entity_hold_keep_separate(
             val = row.get(field)
             snap[field] = list(val) if isinstance(val, (list, tuple)) else val
         guard_snapshots[live_id] = snap
-    is_subject = is_subject_kind(mention_kind)
-    props: dict[str, Any] = {}
-    if mention_kind:
-        props["subjectKind" if is_subject else "objectKind"] = mention_kind
-    # Claim the hold atomically so two concurrent resolutions cannot both
-    # mint a distinct entity for the same mention.
     _claim_hold(proj, item_id)
-    # Keep Separate must create a genuinely DISTINCT node. A name-resolved
-    # create_entity would fold onto an existing live holder (possibly one of
-    # the hold's own candidates) and overwrite its kind before anything is
-    # checked. The server-only explicit-id channel mints a new opaque id, so
-    # no pre-existing node is mutated by this call.
-    from .ids import ulid
-
     entity_id = ""
     guards: list[dict[str, Any]] = []
     try:
-        created = sdk.create_entity(
-            "subject" if is_subject else "object",
-            mention,
-            is_episodic=False,
-            _server_id=ulid(),
-            **props,
-        )
-        node = (created or {}).get("node") or {}
-        entity_id = str(node.get("id") or "")
-        if not entity_id:
-            raise ValueError(f"could not create distinct entity for {mention!r}")
+        entity_id = _create_held_entity(sdk, mention, mention_kind)
         if entity_id in live_candidate_ids:
             raise ValueError(
                 f"created entity {entity_id!r} is one of the hold's candidates — "

@@ -18159,6 +18159,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "ref": name,
                 "where": f"entity '{name}'",
                 "session_ref": session_id,
+                "mention_kind": raw_kind or kind,
                 "reason": _entity_holds[_norm(name)],
                 "persisted": False,
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
@@ -18185,6 +18186,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "ref": name,
                 "where": f"entity '{name}'",
                 "session_ref": session_id,
+                "mention_kind": _matched_hold_kind,
                 "reason": _kh_reason,
                 "persisted": False,
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
@@ -18244,6 +18246,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "ref": name,
                 "where": f"entity '{name}'",
                 "session_ref": session_id,
+                "mention_kind": _canon_hold_kind or raw_kind or kind,
                 "reason": _canon_hold_reason,
                 "persisted": False,
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
@@ -25711,7 +25714,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # the reviewer resolves Merge / Keep Separate / Snooze.
     if resolution_held and sdk is not None:
         try:
-            from .entity_hold import locate_mention, persist_entity_holds
+            from .entity_hold import hold_identity, locate_mention, persist_entity_holds
 
             _src_turns = (
                 [str(t.get("content") or "")
@@ -25731,18 +25734,31 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             result["held_persistence"] = _hp
             result.setdefault("stats", {})["held_persisted"] = int(
                 _hp.get("count") or 0)
-            _by_mention = {
-                _norm(str(it.get("mention") or "")): it
-                for it in (_hp.get("items") or [])
-                if isinstance(it, dict) and "error" not in it
+            # S5 gates creation by spelling and kind. One such gate can
+            # represent several candidate sets, each with its own outcome.
+            _persisted_ids = {
+                it["id"] for it in _hp["items"] if "error" not in it
             }
+            _identities: dict[tuple[str, str], dict[str, list[str]]] = {}
+            for _h in resolution_held:
+                _key = (_norm(_h["name"]), _full_kind(_h.get("kind")))
+                _item_id, _candidate_ids = hold_identity(_h)
+                _identities.setdefault(_key, {})[_item_id] = _candidate_ids
+            _reported = []
             for _rec in result.get("held") or []:
-                if not isinstance(_rec, dict) or _rec.get("kind") != _HELD_ENTITY_KIND:
+                if _rec.get("kind") != _HELD_ENTITY_KIND:
+                    _reported.append(_rec)
                     continue
-                _hit = _by_mention.get(_norm(str(_rec.get("content") or "")))
-                if _hit is not None:
-                    _rec["persisted"] = True
-                    _rec["hold_item_id"] = _hit.get("id")
+                _key = (_norm(_rec["content"]), _full_kind(_rec["mention_kind"]))
+                _matches = _identities.get(_key, {})
+                if not _matches:
+                    _reported.append(_rec)
+                for _item_id, _candidate_ids in _matches.items():
+                    _record = {**_rec, "candidate_ids": _candidate_ids}
+                    if _item_id in _persisted_ids:
+                        _record.update(persisted=True, hold_item_id=_item_id)
+                    _reported.append(_record)
+            result["held"] = _reported
         except Exception as _hpe:
             result.setdefault("warnings", []).append(
                 f"entity hold persistence failed: {type(_hpe).__name__}: {_hpe}")

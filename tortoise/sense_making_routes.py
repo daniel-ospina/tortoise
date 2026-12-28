@@ -5088,7 +5088,6 @@ async def post_unmerge_entity(
     )
 
     def _do(sdk):
-        from .entity_hold import write_never_merge_guard
         from .entity_resolver import get_merge_receipt, merge_receipt_is_anchored
         from .memory_consolidation import _is_id_admitted
 
@@ -5225,13 +5224,7 @@ async def post_unmerge_entity(
             if "No recorded merge provenance" in msg or "no longer exists" in msg:
                 raise HTTPException(status_code=404, detail=msg) from exc
             raise HTTPException(status_code=422, detail=msg) from exc
-        guard = write_never_merge_guard(
-            sdk,
-            str(rev.get("survivor_id") or ""),
-            str(rev.get("merged_id") or ""),
-            reason="unmerge",
-            actor_id=scoped_org.get("actor_user_id"),
-        )
+        guard = {**rev["never_merge_guard"], "actor_id": scoped_org.get("actor_user_id")}
         stored_guards = guard.get("never_merge_with")
         if isinstance(stored_guards, Mapping):
             guard = {
