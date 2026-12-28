@@ -2241,7 +2241,7 @@ _BARE_ANAPHOR_OPENERS: tuple[str, ...] = (
     "it", "it's", "its", "that", "that's", "this is", "they", "they're",
     "no, it", "no, that", "no, it's", "no, that's",
     "is it", "does it", "was it",
-    "not", "no longer", "does not", "do not",
+    "not", "never", "no longer", "does not", "do not",
 )
 _SPEAKER_ANAPHOR_OPENERS: tuple[str, ...] = ("we", "i")
 _BARE_FRAGMENT_PHRASES: frozenset[str] = frozenset({
@@ -2577,7 +2577,8 @@ _FOLLOWUP_CONTEST_CUES: frozenset[str] = (
     | _FAST_PREP_SINGLE
     | _GENERIC_PART_NOUNS
     | frozenset({
-        "included", "contained", "part", "member",
+        "included", "contained", "bundled", "embedded", "comprised",
+        "shipped", "delivered", "provided", "offered", "part", "member",
         "true", "right", "correct", "available", "supported",
         "longer", "anymore", "case", "mistake", "apply", "applies",
         "exist", "exists", "belongs", "belong",
@@ -3970,7 +3971,7 @@ class _EvidenceIndex:
         self.cache = {} if cache is None else cache
         self.keys = keys
         self.hits: dict[str, frozenset[str]] = {}
-        self.continuations: dict[tuple[str, frozenset[str]], bool] = {}
+        self.continuations: dict[tuple[str, frozenset[str], tuple[str, ...]], bool] = {}
         self.oversized: dict[str, bool] = {}
 
     def potential_followup(self, turn: _PreparedTurn) -> bool:
@@ -3993,10 +3994,10 @@ class _EvidenceIndex:
                 name for name in self.names if _contains_anchor_precomputed(norm, name))
         return self.hits[text]
 
-    def follows(self, text: str, cues: frozenset[str]) -> bool:
-        key = (text, cues)
+    def follows(self, text: str, cues: frozenset[str], other_entities: tuple[str, ...] = ()) -> bool:
+        key = (text, cues, other_entities)
         if key not in self.continuations:
-            self.continuations[key] = _followup_vetoes_fast_path(text, (), cues)
+            self.continuations[key] = _followup_vetoes_fast_path(text, other_entities, cues)
         return self.continuations[key]
 
 
@@ -4086,19 +4087,21 @@ def _assess_containment_pair(
                          for sc, sd in _split_sentences(text, initialism_boundaries=True)
                          if sc.strip())
             return True, signal or zero or subordinate, bool(others - parent_names)
-        # Never discard a correction already established for the complete unit.
-        # A parent header can introduce a bare denial without a tag or pronoun.
         correction = zero or subordinate
         if has_c and not has_p and not declared:
-            # Require a sentence-local link to the parent. An unrelated sentence
-            # elsewhere in its description cannot contest the part.
-            correction = correction or any(
-                _starts_with_opener(_norm_ws_fold(sc), _ELLIPTICAL_CONTINUATION_OPENERS)
-                or (_contains_anchor(sc, c) and (
-                    _followup_has_contest_signal(sc, sd) or (tagged and _sentence_is_contested(sc, sd))))
-                or (_cand_sentence_relates_to_part(sc, sd, _raw_tokens(sc))
-                    and (_contains_anchor(sc, c) or bool(_raw_tokens(sc) & _FOLLOWUP_CONTEST_CUES)))
-                for sc, sd in _split_sentences(text, initialism_boundaries=True))
+            header, separator, body = _normalize_width(text).partition(":")
+            if separator and _norm_anchor_key(header) == c:
+                # A separate denial still contests the pair, but a clause
+                # about another registered entity cannot supply that denial.
+                correction = correction or index.follows(body.strip(), cues, tuple(sorted(others)))
+            else:
+                correction = correction or any(
+                    _starts_with_opener(_norm_ws_fold(sc), _ELLIPTICAL_CONTINUATION_OPENERS)
+                    or (_contains_anchor(sc, c) and (
+                        _followup_has_contest_signal(sc, sd) or (tagged and _sentence_is_contested(sc, sd))))
+                    or (_cand_sentence_relates_to_part(sc, sd, _raw_tokens(sc))
+                        and (_contains_anchor(sc, c) or bool(_raw_tokens(sc) & _FOLLOWUP_CONTEST_CUES)))
+                    for sc, sd in _split_sentences(text, initialism_boundaries=True))
         else:
             signal = _text_is_contested(text) or _has_entitlement_restriction(tokens, text)
             correction |= index.follows(text, cues) or (signal and (has_p or tagged or (has_c and anaphoric)))

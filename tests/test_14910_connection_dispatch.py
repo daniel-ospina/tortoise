@@ -5904,10 +5904,27 @@ def test_zero_quantity_grounding_dispatch_parity(quantity, part):
 
 
 @pytest.mark.parametrize("raw", [False, True])
-@pytest.mark.parametrize("outsider", [False, True])
-def test_untagged_parent_header_preserves_correction(raw, outsider):
-    intro = "Basic actually includes SSO." if outsider else "Basic includes SSO."
-    correction = "Basic: Not included." + (" Payroll closes Friday." if outsider else "")
+@pytest.mark.parametrize("intro, outsider", [
+    ("Basic includes SSO.", False),
+    ("Basic includes SSO.", True),
+    ("Basic actually includes SSO.", True),
+])
+@pytest.mark.parametrize("denial", [
+    "Basic: Not included.",
+    "Basic: Never included.",
+    "Basic: Correction. Not included.",
+    "Basic: Correction. Nope.",
+    "Basic: Nope.",
+    "Basic: Not bundled.",
+    "Basic: Not embedded.",
+    "Basic: Not shipped.",
+    "Basic: Not delivered.",
+    "Basic: Not provided.",
+    "Basic: Not offered.",
+    "Basic: Not comprised.",
+])
+def test_untagged_parent_header_preserves_correction(raw, intro, outsider, denial):
+    correction = denial + (" Payroll closes Friday." if outsider else "")
     batch = _containment_fixture(intro, payroll=outsider)
     turns = [intro, correction] if raw else None
     if not raw:
@@ -5925,8 +5942,47 @@ def test_untagged_parent_header_preserves_correction(raw, outsider):
     assert ("Basic", "SSO") not in _edges(out)
     if outsider:
         assert "part_of:SSO" not in prompts
+        assert any(d["family"] == "part_of" and d["src"] == "SSO" and d["band"] == "held"
+                   and "isolated correction" in d["evidence"] for d in out["decisions"])
     else:
         assert correction in prompts["part_of:SSO"]
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("detail, payroll", [
+    ("Basic: Latency is not measured.", False),
+    ("Basic: Latency is 20 ms. Payroll does not run on Friday.", False),
+    ("Basic: Payroll runs monthly. That schedule may change.", True),
+    ("Basic: No payroll runs Friday.", True),
+    ("Basic: Not every Payroll run finishes Friday.", True),
+    ("Basic: Not every Payroll module ships Friday.", True),
+    ("Basic: Not every Payroll run is bundled.", True),
+    ("Basic: Not every shipment arrives Friday.", False),
+    ("Basic: Not every delivery arrives Friday.", False),
+    ("Basic: Not every provider responds Friday.", False),
+])
+def test_parent_description_does_not_contest_the_part(raw, detail, payroll):
+    intro = "Basic includes SSO."
+    batch = _containment_fixture(intro, payroll=payroll)
+    if not raw:
+        batch["points"].append({"content": detail})
+        assert _grounded(batch)
+    out = dispatch_connections(batch, source_turns=[intro, detail] if raw else None)
+    assert _edges(out) == {("Basic", "SSO")}
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_parent_followup_cache_respects_other_entities(raw):
+    intro = "Basic includes SSO."
+    detail = "Not every Payroll run is bundled."
+    # The bare turn and the header body have identical text but different entity scope.
+    turns = [intro, detail, f"Basic: {detail}"]
+    batch = _containment_fixture(intro, payroll=True)
+    if not raw:
+        batch["points"].extend({"content": line} for line in turns[1:])
+        assert _grounded(batch)
+    out = dispatch_connections(batch, source_turns=turns if raw else None)
+    assert _edges(out) == {("Basic", "SSO")}
 
 
 @pytest.mark.parametrize("text", [
