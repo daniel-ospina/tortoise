@@ -1557,14 +1557,15 @@ def test_export_reauth_fresh_fails_closed_and_honours_window():
     assert sa.reauth_fresh((now + timedelta(seconds=60)).isoformat(), now=now) is False
     assert sa.reauth_fresh((now + timedelta(seconds=120)).isoformat(), now=now) is False
     assert sa.reauth_fresh(now.isoformat(), max_age_seconds=0, now=now) is False
-    assert sa.reauth_fresh((now - timedelta(seconds=10)).isoformat(),
-                           max_age_seconds=True, now=now) is False
+    assert sa.reauth_fresh(now.isoformat(), max_age_seconds=True, now=now) is False
+    assert sa.reauth_fresh(now.isoformat(), max_age_seconds=float("inf"), now=now) is False
     assert sa.reauth_fresh(True, max_age_seconds=10**12, now=now) is False
     assert sa.reauth_fresh(float("inf"), now=now) is False
     assert sa.reauth_fresh(float("nan"), now=now) is False
     naive = (now - timedelta(seconds=10)).replace(tzinfo=None)
     assert sa.reauth_fresh(naive, now=now) is False
     assert sa.reauth_fresh(naive.isoformat(), now=now) is False
+    assert sa.reauth_fresh(now.isoformat(), now=naive) is False
 
 
 def test_verify_session_jwt_surfaces_reauth_at_alias(monkeypatch):
@@ -1573,3 +1574,12 @@ def test_verify_session_jwt_surfaces_reauth_at_alias(monkeypatch):
     payload = base_payload(reauth_at=int(time.time()))
     token = u.mint_es256_token(priv, "kid-1", payload, iss=FIXED_ISSUER)
     assert verify_ok(token)["auth_time"] == payload["reauth_at"]
+
+
+def test_verify_session_jwt_rejects_non_scalar_auth_time_claim(monkeypatch):
+    priv, pub = u.make_ec_keypair()
+    warm_cache(monkeypatch, u.build_ec_jwks(pub, "kid-1"))
+    for bad in (True, [int(time.time())], {"t": int(time.time())}):
+        payload = base_payload(auth_time=bad)
+        token = u.mint_es256_token(priv, "kid-1", payload, iss=FIXED_ISSUER)
+        assert verify_ok(token)["auth_time"] is None
