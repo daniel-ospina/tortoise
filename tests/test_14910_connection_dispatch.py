@@ -6003,6 +6003,36 @@ def test_correction_after_unheaded_parent_mention(raw, intro, denial, payroll):
 
 @pytest.mark.parametrize("mode", ["raw", "items", "grounding", "edu", "raw-choice", "items-choice"])
 @pytest.mark.parametrize("followup, contested", [
+    ("Only Pro, not Basic.", True),
+    ("Not Basic, only Pro.", True),
+    ("Pro, not Basic.", True),
+    ("Not Basic.", True),
+    ("Never Basic.", True),
+    ("Not in Basic.", True),
+    ("Not on Basic.", True),
+    ("Not for Basic.", True),
+    ("Only Pro.", True),
+    ("Pro only.", True),
+    ("Exclusively Pro.", True),
+    ("Solely Pro.", True),
+    ("Payroll: Runs Friday. SSO is not included.", True),
+    ("Payroll: Runs Friday. Basic does not include it.", True),
+    ("Payroll: Runs Friday. SSO was removed.", True),
+    ("Payroll: Runs Friday. SSO is only in Pro.", True),
+    ("Payroll: Runs Friday. Basic does not include SSO.", True),
+    ("Basic is not expensive.", False),
+    ("Not a problem for Basic.", False),
+    ("No issues on Basic.", False),
+    ("Not Basic's fault.", False),
+    ("Basic does not crash.", False),
+    ("Pro is only in beta.", False),
+    ("Pro is only for Enterprise.", False),
+    ("Pro: Only Pro.", False),
+    ("Payroll: Runs Friday. SSO runs on Linux.", False),
+    ("Payroll: Does not include SSO.", False),
+    ("Payroll: Runs Friday. Not included.", False),
+    ("Payroll: Runs Friday. Payroll does not include SSO.", False),
+    ("Payroll: Runs Friday. Pro: SSO is not included.", False),
     ("Only in Pro.", True),
     ("Only being offered on Pro.", True),
     ("Only on Pro.", True),
@@ -6044,7 +6074,7 @@ def test_registered_followup_scope(mode, followup, contested):
     intro = "Basic actually includes SSO." if choice else "Basic includes SSO."
     payroll = "Payroll" in followup
     batch = _containment_fixture(intro, payroll=payroll)
-    if not payroll:
+    if not payroll or "Pro" in followup:
         batch["entities"].append({"name": "Pro", "kind": "product-strategy:product"})
     details = followup.splitlines()
     units = [intro, *details]
@@ -6064,9 +6094,14 @@ def test_registered_followup_scope(mode, followup, contested):
     prompts = []
 
     def choose(items):
-        # A separate question offering only Pro cannot supply evidence for Basic.
-        prompts.extend(("choose", prompt) for _, prompt, labels in items if "Basic" in labels)
-        return {iid: "Basic" if "Basic" in labels else NONE for iid, _, labels in items}, {}
+        # A separate question about Payroll or offering only Pro is not evidence for Basic → SSO.
+        answers = {}
+        for iid, prompt, labels in items:
+            target = "Basic" in labels and iid.startswith(("part_of:SSO", 'part_of:["SSO",'))
+            if target:
+                prompts.append(("choose", prompt))
+            answers[iid] = "Basic" if target else NONE
+        return answers, {}
 
     def confirm(iid, prompt, offered, proposed):
         prompts.append(("confirm", prompt))
@@ -6082,7 +6117,9 @@ def test_registered_followup_scope(mode, followup, contested):
             assert any(d["src"] == "SSO" and "isolated correction" in d["evidence"] for d in out["decisions"])
         else:
             assert {stage for stage, _ in prompts} == {"choose", "confirm"}
-            assert all(intro in prompt and (details[-1] in prompt) is contested for _, prompt in prompts)
+            # An unambiguous parent-only statement is retained as source context.
+            visible = contested or ("Basic" in followup and "Pro" not in followup)
+            assert all(intro in prompt and (details[-1] in prompt) is visible for _, prompt in prompts)
             if len(details) > 1:
                 assert all(details[0] not in prompt for _, prompt in prompts)
 

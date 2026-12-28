@@ -2560,10 +2560,7 @@ _CONTAINMENT_PARTICIPLES = frozenset({
     "shipped", "delivered", "provided", "offered",
 })
 _FOLLOWUP_CONTEST_CUES: frozenset[str] = (
-    _FAST_VERB_CUES
-    | _CONTAINMENT_PARTICIPLES | _TRUTH_CHECK_CUES
-    | _FAST_PREP_SINGLE
-    | _GENERIC_PART_NOUNS
+    _FAST_VERB_CUES | _CONTAINMENT_PARTICIPLES | _TRUTH_CHECK_CUES | _FAST_PREP_SINGLE | _GENERIC_PART_NOUNS
     | frozenset({
         "part", "member",
         "available", "supported", "longer", "anymore", "mistake", "apply", "applies",
@@ -2616,6 +2613,8 @@ _FINITE_AUXILIARIES = frozenset({
 })
 _CLITIC_AUX_TOKENS = frozenset({"'s", "'re", "'ll", "'ve", "'d", "'m"})
 _FOLLOWUP_AUX = _FINITE_AUXILIARIES | _CLITIC_AUX_TOKENS
+_PARENT_EXCLUSIVITY = _EXCLUSIVITY_WORDS | {"exclusive"}
+_PARENT_FRAGMENT = _FOLLOWUP_ELLIPTICAL_ALLOWED | {"in", "on", "for"}
 _ENTITLEMENT_SUBJECTS = _ENTITLEMENT_STANDALONE_WORDS | _ENTITLEMENT_OBJECT_NOUNS | {"separate", "additional"}
 _FOLLOWUP_PREDICATES = (
     _FOLLOWUP_AUX | _PASSIVE_AUX | _FAST_VERB_CUES | _CONTAINMENT_PARTICIPLES
@@ -2644,10 +2643,7 @@ def _split_clauses_with_tokens(
     anchors: frozenset[str] = frozenset(),
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Return ``(clause_text, raw_tokens)`` pairs; grouped numbers stay one token."""
-    return tuple(
-        (clause, tuple(_raw_token_seq(clause)))
-        for clause in _split_clauses(chunk)
-    )
+    return tuple((clause, tuple(_raw_token_seq(clause))) for clause in _split_clauses(chunk))
 
 
 def _split_clauses(text: str) -> list[str]:
@@ -2672,14 +2668,21 @@ def _subject_tokens(toks: list[str]) -> list[str]:
     return result
 
 
+def _without_entities(tokens: Sequence[str], names: Iterable[str]) -> set[str]:
+    covered = {i for n in names for a, b in _contiguous_entity_spans(tokens, n) for i in range(a, b)}
+    return {t for i, t in enumerate(tokens) if i not in covered}
+
+
+def _exclusive_parent_fragment(tokens: Sequence[str], alternatives: Collection[str]) -> bool:
+    rem = _without_entities(tokens, alternatives)
+    return (bool(rem & _PARENT_EXCLUSIVITY) and rem.isdisjoint(_FOLLOWUP_AUX)
+            and rem <= _PARENT_FRAGMENT | _PARENT_EXCLUSIVITY | {"to"})
+
+
 def _subject_is_allowed(span: list[str], container: str, extra: frozenset[str] = frozenset()) -> bool:
-    if container:
-        span = span.copy()
-        for start, end in reversed(_contiguous_entity_spans(span, container)):
-            del span[start:end]
     # The scope modifier "only" needs explicit admission even though it ends in -ly.
     return all(t in _FOLLOWUP_SUBJECT_WORDS or t in extra or (t != "only" and t.endswith("ly"))
-               for t in span)
+               for t in (_without_entities(span, (container,)) if container else span))
 
 
 def _has_subject_head(subject: list[str], container: str) -> bool:
@@ -2730,27 +2733,15 @@ def _clause_has_contest_signal(
     if ("we" in subject or "i" in subject) and _OBJECT_ANAPHORS.isdisjoint(toks):
         return False
     allowed_after_verb = _OBJECT_ANAPHORS | {"in", "on", "for", "by", "with"}
-    if any(
-        tok in _FAST_VERB_CUES
-        and idx + 1 < len(toks)
-        and toks[idx + 1] not in allowed_after_verb
-        for idx, tok in enumerate(toks)
-    ):
+    if any(tok in _FAST_VERB_CUES and nxt not in allowed_after_verb for tok, nxt in pairwise(toks)):
         return False
     for idx, tok in enumerate(toks):
         if tok not in _TRANSITIVE_CONTEST_VERBS or idx + 1 >= len(toks):
             continue
-        prev_window = toks[:idx]
-        is_passive = any(t in _PASSIVE_AUX for t in prev_window)
-        if not is_passive and toks[idx + 1] not in _OBJECT_ANAPHORS:
+        if _PASSIVE_AUX.isdisjoint(toks[:idx]) and toks[idx + 1] not in _OBJECT_ANAPHORS:
             return False
-    if any(
-        tok in {"wrong", "incorrect", "mistaken"}
-        and idx + 2 < len(toks)
-        and toks[idx + 1] == "about"
-        and toks[idx + 2] not in _OBJECT_ANAPHORS
-        for idx, tok in enumerate(toks)
-    ):
+    if any(tok in {"wrong", "incorrect", "mistaken"} and toks[i + 1] == "about"
+           and toks[i + 2] not in _OBJECT_ANAPHORS for i, tok in enumerate(toks[:-2])):
         return False
     has_question = _is_question_text(delim) or _is_question_text(clause)
     cue = next((i for i, t in enumerate(words)
@@ -2777,13 +2768,14 @@ def _clause_has_contest_signal(
         return False
     if has_cue:
         return True
+    if container:
+        rem = _without_entities(toks, (container,))
+        return (allow_bare_fragment or has_head) and bool(rem) and rem <= _PARENT_FRAGMENT
     return (allow_bare_fragment or has_head) and all(t in _FOLLOWUP_ELLIPTICAL_ALLOWED for t in toks)
 
 
 def _followup_has_contest_signal(
-    chunk: str,
-    delim: str = "",
-    extra_cues: Sequence[str] | frozenset[str] = (),
+    chunk: str, delim: str = "", extra_cues: Sequence[str] | frozenset[str] = (),
     *, allow_bare_fragment: bool = True,
 ) -> bool:
     """True when ANY clause of a follow-up sentence structurally contests the prior claim."""
@@ -2794,11 +2786,8 @@ def _followup_has_contest_signal(
 
 
 def _sentence_qualifies_followup(
-    chunk: str,
-    delim: str,
-    extra_cues: Sequence[str] | frozenset[str] = (),
-    *,
-    allow_bare_fragment: bool = True,
+    chunk: str, delim: str, extra_cues: Sequence[str] | frozenset[str] = (),
+    *, allow_bare_fragment: bool = True,
 ) -> bool:
     clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
     clow_body = _DISCOURSE_STRIP_RE.sub("", clow).strip()
@@ -2820,6 +2809,9 @@ def _scoped_sentences(
     owner: str | None = None
     for sc, sd in _split_sentences(text, initialism_boundaries=True):
         norm, start = _normalize_width(sc), 0
+        if (owner and owner not in ours and any(_contains_anchor(norm, k) for k in ours)
+                and not _contains_anchor(norm, owner)):
+            owner = None
         for match in re.finditer(r"(?:^|[,;—–])([^:,;—–]+):", norm):
             key = _norm_anchor_key(match[1])
             if key not in keys:
@@ -4130,7 +4122,8 @@ def _assess_containment_pair(
             tokens = _raw_tokens(sc)
             anaphoric = bool(tokens & _PART_REF_ANAPHORA)
             sc_others = index.mentions(sc) - pair
-            parent_excl = bool(sc_others & parent_names and tokens & (_EXCLUSIVITY_WORDS | {"exclusive"}))
+            alternatives = sc_others & parent_names
+            parent_excl = bool(alternatives and tokens & _PARENT_EXCLUSIVITY)
             follow_others = non_parent if parent_excl else other_tuple
             sc_has_p = owner == p or (has_p and (bool(_endpoint_spans_by_tokens(sc, part))
                                       if part == stored_partner else _contains_anchor(sc, p)))
@@ -4145,7 +4138,12 @@ def _assess_containment_pair(
                 if ((linked or tagged) and _has_zero_quantifier(sc)) or (linked and tokens & _SUBORDINATORS):
                     correction = True
                     break
-            if possessive and has_p:
+            if parent_excl and any(
+                _exclusive_parent_fragment(ctoks, alternatives) for cl, ctoks in _split_clauses_with_tokens(sc)
+                if index.mentions(cl) & alternatives and index.mentions(cl).isdisjoint(non_parent)
+            ):
+                correction = True
+            elif possessive and has_p:
                 correction = _possessive_clause_is_contested(sc, sd, part, container)
             elif has_c and not has_p and not declared:
                 if sc_has_c:
