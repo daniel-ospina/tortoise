@@ -529,6 +529,8 @@ def _resolve_scope(carried: tuple[str, str] | None = None):
 # can silently return a different row. Never fetch a vector for hydration.
 _POINT_FIELDS = {
     "content": "t.content",
+    "is_operator": "t.is_operator",
+    "op_type": "t.op_type",
     "pointKind": "t.point_kind",
     "kindConceptId": "t.kind_concept_id",
     "status": "t.status",
@@ -555,6 +557,14 @@ _POINT_FIELDS = {
                           "ELSE t.props->>'validFromPrecision' END",
     "validToPrecision": "CASE WHEN t.props ? 'valid_to_precision' THEN t.props->>'valid_to_precision' "
                         "ELSE t.props->>'validToPrecision' END",
+    # The scoped alias check needs both the indexed spelling and its sources
+    # from this same snapshot. Object/Subject already fold the full props map.
+    "name": "t.props->>'name'",
+    "canonical_name": "t.props->>'canonical_name'",
+    "title": "t.props->>'title'",
+    "aliases": "t.props->'aliases'",
+    "_aliasText": "t.props->>'_aliasText'",
+    "aliasSources": "t.props->'aliasSources'",
 }
 _HIT_FIELDS = {
     "point": _POINT_FIELDS,
@@ -596,8 +606,10 @@ def _search_rows(cur: Any, sql: str, params: tuple) -> list:
 def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str] | None,
                     timeout_ms: int) -> dict[str, dict]:
     """Read the bounded set of cold candidates absent from the text response."""
+    from .ep_visibility import _bind_record_space_scope
     from .record_projection import scope_connection
     from .record_serve import open_record
+    from .record_vector import _space_prefilter
     from .search_engine import _leg_executor
 
     # Resolve on the request thread. A worker has no ambient tenant.
@@ -608,7 +620,13 @@ def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str
     if entity_type == "point":
         key = "t.node_key"  # use the indexed primary key for the Point batch
     predicate = f" AND {partition}" if partition else ""
+    space_filter = _space_prefilter(scope) if entity_type == "point" else None
+    space_params = ()
+    if space_filter:
+        clause, space_params = space_filter
+        predicate += f" AND {clause}"
 
+    @_bind_record_space_scope
     def fetch() -> dict[str, dict]:
         folded = entity_type in ("object", "subject")
         with contextlib.closing(open_record(statement_timeout_ms=timeout_ms, consistent_read=folded)) as conn:
@@ -646,7 +664,7 @@ def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str
                 f"SELECT DISTINCT ON ({key}) {key}, {', '.join(fields.values())} "
                 f"FROM public.{table} AS t WHERE t.org_id = %s AND t.graph_id = %s "
                 f"AND {key} = ANY(%s){predicate} ORDER BY {key}, t.node_key",
-                (scope.org_id, scope.graph_id, ids))
+                (scope.org_id, scope.graph_id, ids, *space_params))
             return {row[0]: _hit_properties(entity_type, row[1:]) for row in rows}
 
     # The statement timeout starts after connection setup. Bound the entire
@@ -1868,6 +1886,9 @@ def searcher(
         return None
     trace_sink: list[dict] = status_trace if status_trace is not None else []
 
+    from .ep_visibility import _bind_record_space_scope
+
+    @_bind_record_space_scope
     def _search(
         entity_type: str, query: str, limit: int,
         excluded_statuses: tuple | None = None,

@@ -2391,13 +2391,15 @@ def _folded_props_for_ids(
 
     label = entity_type.capitalize()
     table, id_column = LABEL_SERVED[entity_type][0], LABEL_SERVED[entity_type][1]
+    predicate, params = _space_prefilter(scope) or ("", ())
     cur.execute(
         f"SELECT {_fold_prefetch_select(table)} "
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
         f"  AND t.node_key = ANY(%s) "
-        f"  AND t.{id_column} IS NOT NULL AND t.{id_column} <> ''",
-        (scope.org_id, scope.graph_id, wanted),
+        f"  AND t.{id_column} IS NOT NULL AND t.{id_column} <> ''"
+        + (f" AND {predicate}" if predicate else ""),
+        (scope.org_id, scope.graph_id, wanted, *params),
     )
     rows = _rows_as_dicts(cur)
     if not rows:
@@ -2437,7 +2439,10 @@ def _folded_props_for_ids(
     if fold_nodes is None:
         return None
     folded = apply_event_stream_folds(fold_nodes, events)
-    return {node.key: node.props for node in folded if node.key in wanted_set}
+    # Siblings used to resolve a name can include requested IDs that failed
+    # the Space predicate. Only the original SQL result may supply a hit.
+    scoped_ids = set(target_ids)
+    return {node.key: node.props for node in folded if node.key in scoped_ids}
 
 
 def score_record_dense_similarity(
@@ -3662,6 +3667,9 @@ def searcher(
             scope.org_id, scope.graph_id)
         return None
 
+    from .ep_visibility import _bind_record_space_scope
+
+    @_bind_record_space_scope
     def _search(
         entity_type: str, query_vec: Sequence[float], limit: int,
         excluded_statuses: tuple | None = None,

@@ -16856,20 +16856,45 @@ _ROW_VECTOR_PROPS = (
 )
 
 
-def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
+def _eligibility_failed(label, trunc, status_trace):
+    if trunc is not None:
+        trunc["incomplete"] = True
+    if status_trace is not None:
+        from .search_engine import _trace_entry
+
+        status_trace.append(_trace_entry(
+            "point_eligibility" if label == "Point" else "entity_eligibility",
+            ran=False, degraded=True, reason="query_failed", count=0))
+
+
+def _scoped_search_rows(graph, statement, ids, timeout_ms):
+    try:
+        result = graph.ro_query(statement, params={"ids": ids}, timeout=timeout_ms)
+    except TypeError as exc:
+        # Older graph doubles only accept statement and params. Never retry
+        # an actual query failure without its deadline.
+        if "unexpected keyword argument 'timeout'" not in str(exc):
+            raise
+        result = graph.ro_query(statement, params={"ids": ids})
+    return result.result_set
+
+
+def _filter_scoped_entity_search_ids(
+    graph, label, ids, query, visible_ids, *, timeout_ms=None,
+    load_cold_props=None, trunc=None, status_trace=None,
+):
     """Drop entity hits whose only match was a hidden-source alias (#17495).
 
-    Entity FTS indexes ``name`` + ``_aliasText``. Under an active caller scope a
-    query that matches only a private alias must not surface the shared entity
-    (an existence side-channel). Keep a hit when any query token matches the
-    caller-visible name/canonical/aliases, or when the query did not match the
-    alias mirror at all (e.g. a vector/structural leg). Fail closed when the
-    entity's props cannot be read.
+    A query token found only in private aliases must not surface the shared
+    entity. Grade resident and record-only hits against the same visible
+    spelling and raw alias tokens. Only a successful graph read can establish
+    absence and permit a bounded record lookup (#17671).
     """
     import re as _re
 
     from .entity_visibility import filter_scoped_entity_payload
     from .ep_visibility import is_id_visible
+    from .search_engine import VECTOR_LEG_BUDGET_MS
 
     query_text = str(query or "").casefold()
     tokens = [t for t in _re.findall(r"[^\W_]+", query_text, flags=_re.UNICODE) if t]
@@ -16877,17 +16902,38 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
     clean_ids = [str(i) for i in ids if isinstance(i, str) and i and i in visible]
     if not clean_ids:
         return []
-    try:
-        rows = graph.ro_query(
-            f"MATCH (n:{label}) WHERE n.id IN $ids RETURN n.id, properties(n)",
-            params={"ids": clean_ids},
-        ).result_set
-    except Exception:
-        return []
+    # A row limit must never turn a resident into a cold hit authorised by
+    # older record properties. A single aggregate proves which IDs are absent.
     by_id: dict[str, dict] = {}
-    for row in rows or ():
-        if len(row) >= 2 and isinstance(row[0], str) and isinstance(row[1], dict):
-            by_id[row[0]] = dict(row[1])
+    try:
+        rows = _scoped_search_rows(
+            graph, f"MATCH (n:{label}) WHERE n.id IN $ids RETURN collect([n.id, properties(n)])",
+            clean_ids, timeout_ms or VECTOR_LEG_BUDGET_MS,
+        )
+        [[residents]] = rows
+        if not isinstance(residents, list):
+            raise ValueError("Incomplete resident lookup")
+        for eid, props in residents:
+            if not isinstance(eid, str) or not isinstance(props, dict) or not props:
+                raise ValueError("Invalid resident properties")
+            by_id[eid] = props
+    except Exception:
+        _eligibility_failed(label, trunc, status_trace)
+        return []
+
+    missing = [eid for eid in clean_ids if eid not in by_id]
+    if missing and load_cold_props is not None:
+        cold = load_cold_props(missing)
+        for eid in missing:
+            props = cold.get(eid)
+            if not isinstance(props, dict) or not props:
+                continue
+            # A record-only operator has no graph endpoints for the caller's
+            # visibility check. Its own ID cannot establish their visibility.
+            if label == "Point" and (props.get("is_operator") or props.get("op_type") is not None):
+                continue
+            by_id[eid] = props
+
     def _search_terms(text: str) -> set[str] | None:
         terms = {
             t.casefold()
@@ -16908,8 +16954,10 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
     if expanded_query is None:
         # Tokenization failure must fail closed, not degrade to regex-only
         # comparison (which misses hidden identifier composites) (#17495).
+        _eligibility_failed(label, trunc, status_trace)
         return []
     out: list[str] = []
+    tokenization_failed = False
     for eid in clean_ids:
         props = by_id.get(eid)
         if props is None or not is_id_visible(eid, visible):
@@ -16942,11 +16990,14 @@ def _filter_scoped_entity_search_ids(graph, label, ids, query, visible_ids):
         visible_tokens = _search_terms(visible_text)
         full_tokens = _search_terms(full_alias_text)
         if visible_tokens is None or full_tokens is None:
+            tokenization_failed = True
             continue
         hidden_tokens = full_tokens - visible_tokens
         if any(t in hidden_tokens for t in expanded_query):
             continue
         out.append(eid)
+    if tokenization_failed:
+        _eligibility_failed(label, trunc, status_trace)
     return out
 
 
@@ -70697,7 +70748,8 @@ class TortoiseSDK:
         if (entity_key_expansion and entity_type == "point"
                 and (raw_results.get("fts") or _eek_dense_ok)):
             _eek_aliases = self._entity_key_alias_harvest(
-                query, keep_numeric=keep_numeric)
+                query, keep_numeric=keep_numeric, timeout_ms=_leg_budget_ms,
+                trunc=_trunc, status_trace=status_trace)
             if _eek_aliases and _eek_dense_ok:
                 expanded_vec = self._entity_key_dense_pass(
                     _dense_query, raw_results["vector"],
@@ -70862,6 +70914,27 @@ class TortoiseSDK:
         # (keyword-only, no-embeddings) arm is bracketed identically.
         _mark_read_stage(STAGE_RETRIEVAL)
 
+        def load_cold_props(ids):
+            nonlocal _hit_props
+            missing = [pid for pid in ids if pid not in _hit_props]
+            if missing:
+                from .record_lexical import _read_hit_props
+
+                try:
+                    _hit_props |= _read_hit_props(
+                        entity_type, missing, carried=getattr(self, "_record_tenant", None),
+                        timeout_ms=_leg_budget_ms)
+                except Exception:
+                    _logger.warning("Could not read nonresident %s hits", entity_type, exc_info=True)
+                if (named_entity or _record_entities or _record_points) and any(
+                        pid not in _hit_props for pid in missing):
+                    _trunc["incomplete"] = True
+                    if status_trace is not None:
+                        status_trace.append(_trace_entry(
+                            "point_content" if _record_points else "entity_content",
+                            ran=False, degraded=True, reason="query_failed", count=0))
+            return _hit_props
+
         # 5. Apply caller visibility filter BEFORE recency, rerank, valid-time,
         #    and `[:limit]` truncation across ALL entity types (#16596): hidden
         #    candidates must neither survive hydration nor consume page slots.
@@ -70947,13 +71020,14 @@ class TortoiseSDK:
                 ]
                 if result_ids:
                     try:
-                        _op_rows = graph.ro_query(
+                        _op_rows = _scoped_search_rows(
+                            graph,
                             "MATCH (n:Point) "
                             "WHERE n.id IN $ids "
                             "  AND (n.is_operator = true OR n.op_type IS NOT NULL) "
                             "RETURN n.id",
-                            params={"ids": result_ids},
-                        ).result_set
+                            result_ids, _leg_budget_ms,
+                        )
                         _cand_ops = [
                             str(r[0]) for r in (_op_rows or ()) if r and r[0]
                         ]
@@ -70967,25 +71041,19 @@ class TortoiseSDK:
                                     if cid not in _ops_hidden
                                 ]
                     except Exception:
+                        _eligibility_failed("Point", _trunc, status_trace)
                         result_ids = []
-                if result_ids and query:
-                    result_ids = _filter_scoped_entity_search_ids(
-                        graph, "Point", result_ids, query, _vis_ids,
-                    )
-            elif entity_type in ("object", "subject"):
-                result_ids = [
-                    cid for cid in result_ids
-                    if _is_id_visible(cid, _vis_ids)
-                ]
-                if result_ids and query:
-                    result_ids = _filter_scoped_entity_search_ids(
-                        graph, graph_label, result_ids, query, _vis_ids,
-                    )
             else:
                 result_ids = [
                     cid for cid in result_ids
                     if _is_id_visible(cid, _vis_ids)
                 ]
+            if result_ids and query and (entity_type == "point" or named_entity):
+                result_ids = _filter_scoped_entity_search_ids(
+                    graph, graph_label, result_ids, query, _vis_ids,
+                    timeout_ms=_leg_budget_ms, trunc=_trunc, status_trace=status_trace,
+                    load_cold_props=load_cold_props if _record_points or named_entity else None,
+                )
             fused = {pid: fused[pid] for pid in result_ids if pid in fused}
 
         # 4b. Recency re-rank (#1544 R5): optional date weight on the fused
@@ -71073,24 +71141,6 @@ class TortoiseSDK:
                     and (claim_class is None or _claim_class.normalize(marker) == claim_class)
                     and not turn_echo(pid, point_kind, text))
 
-        def load_cold_props(ids):
-            nonlocal _hit_props
-            missing = [pid for pid in ids if pid not in _hit_props]
-            if missing:
-                from .record_lexical import _read_hit_props
-
-                try:
-                    _hit_props |= _read_hit_props(
-                        entity_type, missing, carried=getattr(self, "_record_tenant", None),
-                        timeout_ms=_leg_budget_ms)
-                except Exception:
-                    _logger.warning("Could not read nonresident %s hits", entity_type, exc_info=True)
-                if (named_entity or _record_entities) and any(pid not in _hit_props for pid in missing):
-                    _trunc["incomplete"] = True
-                    if status_trace is not None:
-                        status_trace.append(_trace_entry(
-                            "entity_content", ran=False, degraded=True, reason="query_failed", count=0))
-
         def eligible_cold_points(ids):
             load_cold_props(ids)
             allowed = []
@@ -71098,7 +71148,7 @@ class TortoiseSDK:
             for pid in ids:
                 props = _hit_props.get(pid)
                 if props is None:
-                    unresolved = True
+                    # load_cold_props already reported the missing record.
                     continue
                 status = props.get("status")
                 terminal = is_terminal_status(
@@ -73671,6 +73721,9 @@ class TortoiseSDK:
         query: str,
         *,
         keep_numeric: bool = False,
+        timeout_ms: int | None = None,
+        trunc: dict | None = None,
+        status_trace: list[dict] | None = None,
     ) -> list[str] | None:
         """C2 (#2518) steps 1-2: the ONE harvest both expansion legs consume.
 
@@ -73745,7 +73798,7 @@ class TortoiseSDK:
         if _harvest_vis is not None:
             _allowed_anchors = set(_filter_scoped_entity_search_ids(
                 proj.g, "Object", [pid for pid, _s in anchor_rows], query,
-                _harvest_vis,
+                _harvest_vis, timeout_ms=timeout_ms, trunc=trunc, status_trace=status_trace,
             ))
             anchor_rows = [
                 (pid, score) for pid, score in anchor_rows
