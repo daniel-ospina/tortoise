@@ -1,5 +1,5 @@
 -- ============================================================================
--- SQL-level verification for migration 20261227020000 (issue #2639, epic #17497)
+-- SQL-level verification for migration 20261228000001 (issue #2639, epic #17497)
 -- Durable connector sync queue: enqueue -> SKIP LOCKED claim -> lease-expiry
 -- recovery -> retry with backoff -> dead-letter -> atomic cursor completion,
 -- per-tenant isolation, fencing, and health/lag metrics.
@@ -882,6 +882,15 @@ BEGIN
     (SELECT last_error FROM public.connectors WHERE id = v_conn)
       = 'err [ERASED],[ERASED]',
     '2639: scrub RPC scrubs last_error occurrences');
+  UPDATE public.connectors
+     SET sync_cursor = '{"note":"acct:item:1234","num":"1e3"}'::jsonb
+   WHERE id = v_conn AND org_id = 'org-d-2639';
+  r := public.scrub_connector_sync_erasure(
+    'org-d-2639', v_conn, ARRAY['1234', 'acct:item:1234', '1000']);
+  PERFORM tests.assert(
+    (SELECT sync_cursor FROM public.connectors WHERE id = v_conn)
+      = '{"note":"[ERASED]","num":"[ERASED]"}'::jsonb,
+    '2639: scrub RPC longest-token and numeric-string equivalence');
 END $$;
 
 -- ── Cleanup ─────────────────────────────────────────────────────────────────

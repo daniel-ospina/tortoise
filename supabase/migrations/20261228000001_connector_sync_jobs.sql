@@ -669,6 +669,7 @@ AS $$
 DECLARE
     v_txt TEXT;
     v_out_txt TEXT;
+    v_tokens TEXT[];
     v_tok TEXT;
     v_pat TEXT;
     v_hit BOOLEAN;
@@ -676,6 +677,13 @@ DECLARE
     v_k TEXT;
 BEGIN
     IF p_val IS NULL OR p_tokens IS NULL OR array_length(p_tokens, 1) IS NULL THEN
+        RETURN p_val;
+    END IF;
+    SELECT COALESCE(array_agg(tok ORDER BY length(tok) DESC, tok), ARRAY[]::TEXT[])
+      INTO v_tokens
+      FROM unnest(p_tokens) tok
+     WHERE tok IS NOT NULL AND tok <> '';
+    IF array_length(v_tokens, 1) IS NULL THEN
         RETURN p_val;
     END IF;
     IF jsonb_typeof(p_val) = 'object' THEN
@@ -702,10 +710,7 @@ BEGIN
     v_hit := false;
     IF jsonb_typeof(p_val) IN ('string', 'boolean') THEN
         v_out_txt := v_txt;
-        FOREACH v_tok IN ARRAY p_tokens LOOP
-            IF v_tok IS NULL OR v_tok = '' THEN
-                CONTINUE;
-            END IF;
+        FOREACH v_tok IN ARRAY v_tokens LOOP
             v_pat := '(?<![A-Za-z0-9_])'
                 || regexp_replace(v_tok, '([.^$*+?(){}|\\[-]|\\])', '\\\1', 'g')
                 || '(?![A-Za-z0-9_])';
@@ -717,12 +722,18 @@ BEGIN
         IF v_hit THEN
             RETURN to_jsonb(v_out_txt);
         END IF;
+        FOREACH v_tok IN ARRAY v_tokens LOOP
+            IF length(v_tok) <= 200
+               AND v_tok ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'
+               AND length(v_txt) <= 200
+               AND v_txt ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'
+               AND v_txt::numeric = v_tok::numeric THEN
+                RETURN to_jsonb('[ERASED]'::text);
+            END IF;
+        END LOOP;
         RETURN p_val;
     END IF;
-    FOREACH v_tok IN ARRAY p_tokens LOOP
-        IF v_tok IS NULL OR v_tok = '' THEN
-            CONTINUE;
-        END IF;
+    FOREACH v_tok IN ARRAY v_tokens LOOP
         IF length(v_tok) <= 200
            AND v_tok ~ '^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$'
            AND length(v_txt) <= 200
