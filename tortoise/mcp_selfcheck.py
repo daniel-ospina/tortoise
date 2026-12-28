@@ -3256,6 +3256,80 @@ _UV_RELOCATABLE_HEAD_RE = re.compile(
     r"(?:[ \t]+(.+))?$"
 )
 
+_SH_UNQUOTED_META = frozenset("$`*?[~;|&<>()#")
+
+
+def _split_literal_sh_words(text: str) -> list[str] | None:
+    """Split POSIX `/bin/sh` words ONLY when every word is a literal (no expansions).
+
+    * Inside `'...'`: every character is literal (`uv`'s single-quoted paths
+      such as `'/…/uv Project $2026/bin/python'` stay intact).
+    * Inside `"..."`: unescaped `$` and `` ` `` trigger parameter/command
+      expansion in `/bin/sh` (e.g. pip's `"/…/Project $2026/bin/python"`), so
+      return `None` to abstain rather than probing an unexpanded path; POSIX
+      double-quote escapes (`\\$`, `\\"`, `\\\\`, ``\\` ``) resolve literally.
+    * Outside quotes: split on ASCII space/tab only; `\\c` escapes literal `c`,
+      and unescaped shell metacharacters/globs return `None` (#17674 R10).
+    """
+    words: list[str] = []
+    buf: list[str] = []
+    in_word = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in (" ", "\t"):
+            if in_word:
+                words.append("".join(buf))
+                buf = []
+                in_word = False
+            i += 1
+        elif ch == "'":
+            in_word = True
+            end = text.find("'", i + 1)
+            if end < 0:
+                return None
+            buf.append(text[i + 1:end])
+            i = end + 1
+        elif ch == '"':
+            in_word = True
+            i += 1
+            while i < n and text[i] != '"':
+                c = text[i]
+                if c in ("$", "`"):
+                    return None
+                if c == "\\":
+                    if i + 1 >= n:
+                        return None
+                    nxt = text[i + 1]
+                    if nxt in ("$", "`", '"', "\\"):
+                        buf.append(nxt)
+                    else:
+                        buf.append("\\")
+                        buf.append(nxt)
+                    i += 2
+                else:
+                    buf.append(c)
+                    i += 1
+            if i >= n:
+                return None
+            i += 1
+        elif ch == "\\":
+            if i + 1 >= n:
+                return None
+            in_word = True
+            buf.append(text[i + 1])
+            i += 2
+        elif ch in _SH_UNQUOTED_META:
+            return None
+        else:
+            in_word = True
+            buf.append(ch)
+            i += 1
+    if in_word:
+        words.append("".join(buf))
+    return words
+
 
 def _parse_pip_exec_wrapper(
     second_line: bytes,
@@ -3263,8 +3337,6 @@ def _parse_pip_exec_wrapper(
     script_path: Path | None = None,
 ) -> tuple[str, tuple[str, ...], tuple[tuple[str, bool], ...]] | None:
     """Parse pip/uv's `'''exec' '<python>' [flags...] \"$0\" [\"$@\"]` line-2 wrapper."""
-    import shlex
-
     raw_line2 = second_line[:-1] if second_line.endswith(b"\n") else second_line
     if b"\r" in raw_line2 or b"\x00" in raw_line2:
         return None
@@ -3303,9 +3375,8 @@ def _parse_pip_exec_wrapper(
             return None
         extra_str = (m_reloc.group(4) or "").strip(" \t")
         if extra_str:
-            try:
-                extra_tokens = shlex.split(extra_str)
-            except ValueError:
+            extra_tokens = _split_literal_sh_words(extra_str)
+            if extra_tokens is None:
                 return None
             flags = _extract_python_flags(extra_tokens)
             if flags is None:
@@ -3319,10 +3390,7 @@ def _parse_pip_exec_wrapper(
         if "\n" in str(real_dir):
             return None
         return str(real_dir / py_name), flags, (("dirname", True), ("realpath", True))
-    try:
-        exec_tokens = shlex.split(head)
-    except ValueError:
-        return None
+    exec_tokens = _split_literal_sh_words(head)
     if not exec_tokens or not _looks_like_python(exec_tokens[0]):
         return None
     flags = _extract_python_flags(exec_tokens[1:])

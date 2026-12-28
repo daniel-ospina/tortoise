@@ -6190,3 +6190,71 @@ def test_uv_trampoline_windows_launcher_resources_verified(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_pip_double_quoted_dollar_abstains_while_uv_single_quoted_dollar_verifies_ok(
+        project, tmp_path, monkeypatch):
+    """#17674 R10: double-quoted `$2026` expands in `/bin/sh` -> abstain; single-quoted literal -> OK."""
+    import os
+    import venv
+
+    launcher_body = (
+        "import sys\n"
+        "from tortoise.mcp_bridge import main\n"
+        "if __name__ == '__main__':\n"
+        "    sys.exit(main())\n"
+    )
+    venv_dir = tmp_path / "Project $2026"
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(venv_dir)
+    site_pkgs = next(venv_dir.glob("lib/python*/site-packages"))
+    (site_pkgs / "tortoise").mkdir()
+    (site_pkgs / "tortoise" / "__init__.py").write_text("", encoding="utf-8")
+    (site_pkgs / "tortoise" / "mcp_bridge.py").write_text(
+        "def main():\n    return 0\n", encoding="utf-8"
+    )
+    venv_py = venv_dir / "bin" / "python"
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+        base_path = os.environ.get("PATH", "")
+
+        # 1. pip-style double-quoted path with `$2026` expands `$2` in `/bin/sh` -> abstain.
+        pip_bin = tmp_path / "pip-dollar-bin"
+        pip_bin.mkdir()
+        pip_launcher = pip_bin / "tortoise-mcp-bridge"
+        pip_launcher.write_text(
+            f"#!/bin/sh\n'''exec' \"{venv_py}\" \"$0\" \"$@\"\n' '''\n{launcher_body}",
+            encoding="utf-8",
+        )
+        pip_launcher.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{pip_bin}{os.pathsep}{base_path}")
+        res_pip = harness_onboard.onboard("pi", project_dir=project, hooks=False)
+        assert not res_pip.ok
+        assert res_pip.verdict is not None
+        assert res_pip.verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, res_pip.verdict.line()
+        assert not (project / "AGENTS.md").exists()
+
+        # 2. uv-style single-quoted path with `$2026` is literal in `/bin/sh` -> OK + AGENTS.md.
+        uv_bin = tmp_path / "uv-dollar-bin"
+        uv_bin.mkdir()
+        uv_launcher = uv_bin / "tortoise-mcp-bridge"
+        uv_launcher.write_text(
+            f"#!/bin/sh\n'''exec' '{venv_py}' \"$0\" \"$@\"\n' '''\n{launcher_body}",
+            encoding="utf-8",
+        )
+        uv_launcher.chmod(0o755)
+        proj_uv = tmp_path / "proj-uv-dollar"
+        proj_uv.mkdir()
+        (proj_uv / ".git").mkdir()
+        monkeypatch.setenv("PATH", f"{uv_bin}{os.pathsep}{base_path}")
+        res_uv = harness_onboard.onboard("pi", project_dir=proj_uv, hooks=False)
+        assert res_uv.ok, res_uv.verdict.line() if res_uv.verdict else "no verdict"
+        assert (proj_uv / "AGENTS.md").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
