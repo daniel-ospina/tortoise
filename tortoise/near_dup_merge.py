@@ -577,7 +577,7 @@ def apply_merge_union(proj: Any, record: dict, *, session_id: str | None = None,
             # The WIDE space is kept beside the narrowed one: the reporting branch
             # below has to tell "a fold-equal carrier exists but was not narrowed in"
             # from "nothing holds this name in any spelling" (review round 13).
-            _wide_space, _wide_params = name_key_space_same_entity("o", _n)
+            _wide_space, _wide_params = name_key_space_same_entity("o", _n, graph=proj.g, labels=("Object",))
             _space, _space_params = _wide_space, _wide_params
             if _fold_only and _space:
                 _space = f"({_space}) AND o.name = $exact"

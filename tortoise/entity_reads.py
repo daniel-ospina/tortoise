@@ -406,7 +406,7 @@ def list_layer(
     # at all (see the docstring). ``count(n)`` above is deliberately UNCHANGED by
     # that rule: the row is redacted, not dropped, so the total still counts the
     # rows the page can return.
-    from .ep_visibility import strip_raw_source_fields
+    from .ep_visibility import strip_internal_ep_props
     from .projection.entities import publishable_payload
 
     rows = proj.g.ro_query(
@@ -418,10 +418,13 @@ def list_layer(
     # label set is then unknowable, and the branch label is the strongest thing
     # the row states — the same fallback the by-id routes take for an entry that
     # carries no ``labels``, rather than a silent skip of the rule.
-    return [strip_raw_source_fields(
-                publishable_payload(dict(r[0]),
-                                    r[1] if len(r) > 1 else [label]))
-            for r in rows], total
+    return [
+        strip_internal_ep_props(
+            publishable_payload(dict(r[0]), r[1] if len(r) > 1 else [label]),
+            visible_ids=_vis,
+        )
+        for r in rows
+    ], total
 
 
 def kind_equivalents(kind: str) -> list[str]:

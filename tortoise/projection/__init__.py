@@ -9758,6 +9758,7 @@ def plan_point_restamp_folds(
     # the ONE shared reader so the graph fold and this plan cannot drift.
     first_materialize: dict[tuple[str, str], int] = journal_first_materialization(events)
     last_drop: dict[tuple[str, str], int] = {}
+    revive_seqs: dict[str, list[int]] = {}
     pending_deleted: set[tuple[str, str]] = set()
     terminalizers: list[tuple[int, dict]] = []
     for seq, raw in enumerate(events):
@@ -9767,6 +9768,14 @@ def plan_point_restamp_folds(
             rid = ev.get("id")
             if isinstance(rid, str) and _owns_point(ev.get("label")):
                 pending_deleted.add(("Point", rid))
+            continue
+        if (t == "EntityMutated" and ev.get("op") == "revise"
+                and _owns_point(ev.get("label"))):
+            rid = ev.get("id")
+            state = ev.get("state")
+            if (isinstance(rid, str) and isinstance(state, dict)
+                    and str(state.get("status") or "").strip().lower() == "live"):
+                revive_seqs.setdefault(rid, []).append(seq)
             continue
         if t == "PointsMerged":
             for mid in ev.get("merge_ids") or []:
@@ -9809,10 +9818,13 @@ def plan_point_restamp_folds(
         rid = ev.get("id")
         eligible[seq] = bool(rid) and _writable_id(rid)
 
-    # BELIEF half. A supersede's decay is the LAST applicable supersede's
-    # (canonicalization subsumes the earlier instance); EVERY applicable
-    # invalidate decays.
-    supersede_decay: dict[str, int] = {}
+    # BELIEF half. A point decays to vacuity ONCE per live incarnation, at its
+    # FIRST applicable supersede (later historical hops re-stamp/CORRECTS but
+    # must not re-decay or overwrite the saved prior belief after a later
+    # belief write). A reconciliation revival is an EntityMutated revise that
+    # restores status='live', opening a new incarnation for decay just like a
+    # hard delete/recreate; EVERY applicable invalidate decays.
+    supersede_decay: dict[str, tuple[tuple[int | None, int | None], int]] = {}
     decays: set[int] = set()
     for seq, ev in terminalizers:
         if not eligible[seq]:
@@ -9828,10 +9840,15 @@ def plan_point_restamp_folds(
         if first is not None and seq < first:
             continue
         if ev.get("type") == "PointSuperseded":
-            supersede_decay[rid] = seq
+            revives = [r for r in revive_seqs.get(rid, ())
+                       if r < seq and (drop is None or r > drop)]
+            incarnation = (drop, max(revives) if revives else None)
+            prev = supersede_decay.get(rid)
+            if prev is None or prev[0] != incarnation:
+                supersede_decay[rid] = (incarnation, seq)
+                decays.add(seq)
         else:
             decays.add(seq)
-    decays |= set(supersede_decay.values())
 
     # STAMP half: the recreate boundary, the EXISTENCE gate, then the supersede
     # canonicalization.
@@ -19695,6 +19712,8 @@ class FalkorProjection(
                 # status='live'). See ``_fold_point_restamp``.
                 _decay, _stamp = restamp_plan.get(seq, (False, False))
                 if _decay:
+                    if ev.get("type") == "PointSuperseded":
+                        self._save_supersession_belief(ev["id"])
                     self._decay_point_belief(ev["id"])
                 if _stamp:
                     point_re_stamp_folds.append((seq, ev))
@@ -22066,167 +22085,7 @@ class FalkorProjection(
             replayed_at_terminal: set[tuple[str, str, int]] = set()
 
             if supersede_last:
-                def _op_would_collapse(
-                        _op_id: str, _oid: str, _nid: str,
-                        _by_node: dict[str, set],
-                        _typed_pairs: set[tuple[str, str]]) -> bool:
-                    _new_idxs = _by_node.get(_nid, set())
-                    if not _new_idxs:
-                        return False
-                    if ((_op_id, _oid) not in _typed_pairs
-                            and (_op_id, _nid) not in _typed_pairs):
-                        return False
-                    _union = _by_node.get(_oid, set()) | _new_idxs
-                    return (0 in _union
-                            and any(_i is not None and _i != 0
-                                    for _i in _union))
-
-                # #2423 + #14894: replay operator edges HOP-BY-HOP in journal
-                # order with the SAME collapse guard as live's 2a / 2a-INPUT.
-                # When moving old→new would leave new_id occupying more than
-                # one slot of the operator (the motivating-correction shape),
-                # keep old's edges on the superseded prior as provenance
-                # instead of re-pointing them (§3.1). Hop-by-hop — not
-                # _final — is load-bearing: a fold skipped at one hop leaves
-                # the edge on the intermediate prior where a later hop sees
-                # only the other slot; resolving every fold to _final would
-                # re-point it anyway and diverge from live.
-                for _hseq, _hev in sorted(
-                        supersede_last.values(), key=lambda _item: _item[0]):
-                    oid = _hev.get("id")
-                    nid = _hev.get("new_id")
-                    if not isinstance(oid, str) or not isinstance(nid, str):
-                        continue
-                    if oid == nid:
-                        continue
-                    # ⛔ The CANONICAL operator population, not ``is_operator``
-                    # alone — the same disjunction the live 2a leg reads (#10418
-                    # review P3).
-                    typed_rows = self.g.query(
-                        "MATCH (op:Point)-[r]->(old:Point {id:$id}) "
-                        "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
-                        "RETURN op.id, type(r), r.idx, ID(r), op.label",
-                        params={"id": oid},
-                    ).result_set
-                    input_rows = self.g.query(
-                        "MATCH (old:Point {id:$id})-[ri:INPUT]->(op:Point) "
-                        "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
-                        "RETURN op.id, ri.idx, ID(ri), op.label",
-                        params={"id": oid},
-                    ).result_set
-                    if not typed_rows and not input_rows:
-                        continue
-                    _cand_ops = {
-                        row[0] for row in typed_rows
-                        if isinstance(row[0], str)}
-                    _cand_ops |= {
-                        row[0] for row in input_rows
-                        if isinstance(row[0], str)}
-                    _slot_rows = self.g.query(
-                        "MATCH (op:Point) WHERE op.id IN $op_ids "
-                        "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
-                        "WITH op "
-                        "MATCH (op)-[r]-(p) "
-                        "WHERE (p.id = $old_id OR p.id = $new_id) "
-                        "AND type(r) IN ['IMPL','NAND','hasPart','coherence','INPUT'] "
-                        "RETURN op.id, p.id, r.idx, type(r)",
-                        params={"op_ids": sorted(_cand_ops), "old_id": oid,
-                                "new_id": nid},
-                    ).result_set
-                    _slots: dict[str, dict[str, set]] = {}
-                    _typed_pairs: set[tuple[str, str]] = set()
-                    for _op_id, _pid, _idx, _rtype in _slot_rows:
-                        _slots.setdefault(_op_id, {}).setdefault(
-                            _pid, set()).add(_idx)
-                        if _rtype != "INPUT":
-                            _typed_pairs.add((_op_id, _pid))
-
-                    collapsed_ops = {
-                        _op_id for _op_id, _by_node in _slots.items()
-                        if _op_would_collapse(
-                            _op_id, oid, nid, _by_node, _typed_pairs)
-                    }
-                    repointed_seen: set[tuple] = set()
-                    for row in typed_rows:
-                        op_id, rtype, idx, rid = (
-                            row[0], row[1], row[2], row[3])
-                        op_label = row[4] if len(row) > 4 else None
-                        # Validate ONLY the rel type here.
-                        validate_rel_type(rtype)
-                        if op_label == "alreadyDecided":
-                            continue
-                        op_seq = operator_created_seq.get(op_id)
-                        if op_seq is not None and op_seq > _hseq:
-                            continue  # operator postdates the supersede
-                        if op_id in collapsed_ops:
-                            continue
-                        # #2423 review P2-3 (id-reuse double-supersede):
-                        # dedupe on the exact (op, type, idx, new) key.
-                        key = (op_id, rtype, idx, nid)
-                        if key in repointed_seen:
-                            continue
-                        repointed_seen.add(key)
-                        # #6180: MERGE, not CREATE — mirror live's 2a exactly.
-                        # null-idx merges on the bare pattern.
-                        if idx is None:
-                            self.g.query(
-                                f"MATCH (op:Point {{id:$op_id}}), "
-                                f"(new:Point {{id:$nid}}) "
-                                f"MERGE (op)-[:{rtype}]->(new)",
-                                params={"op_id": op_id, "nid": nid},
-                            )
-                        else:
-                            self.g.query(
-                                f"MATCH (op:Point {{id:$op_id}}), "
-                                f"(new:Point {{id:$nid}}) "
-                                f"MERGE (op)-[:{rtype} {{idx:$idx}}]->(new)",
-                                params={"op_id": op_id, "nid": nid,
-                                        "idx": idx},
-                            )
-                        self.g.query(
-                            f"MATCH (op:Point {{id:$op_id}})-[r:{rtype}]->"
-                            f"(old:Point {{id:$oid}}) WHERE ID(r)=$rid DELETE r",
-                            params={"op_id": op_id, "oid": oid,
-                                    "rid": rid},
-                        )
-                    input_seen: set[tuple] = set()
-                    for row in input_rows:
-                        op_id, idx, rid = row[0], row[1], row[2]
-                        op_label = row[3] if len(row) > 3 else None
-                        if op_label == "alreadyDecided":
-                            continue
-                        op_seq = operator_created_seq.get(op_id)
-                        if op_seq is not None and op_seq > _hseq:
-                            continue  # operator postdates the supersede
-                        if op_id in collapsed_ops:
-                            continue
-                        key = (op_id, idx, nid)
-                        if key in input_seen:
-                            continue
-                        input_seen.add(key)
-                        # #6180 null-idx leg (mirror live's 2a-INPUT).
-                        if idx is None:
-                            self.g.query(
-                                "MATCH (new:Point {id:$nid}), "
-                                "(op:Point {id:$op_id}) "
-                                "MERGE (new)-[:INPUT]->(op)",
-                                params={"nid": nid, "op_id": op_id},
-                            )
-                        else:
-                            self.g.query(
-                                "MATCH (new:Point {id:$nid}), "
-                                "(op:Point {id:$op_id}) "
-                                "MERGE (new)-[:INPUT {idx:$idx}]->(op)",
-                                params={"nid": nid, "op_id": op_id,
-                                        "idx": idx},
-                            )
-                        self.g.query(
-                            "MATCH (old:Point {id:$oid})-[ri:INPUT]->"
-                            "(op:Point {id:$op_id}) "
-                            "WHERE ID(ri) = $rid DELETE ri",
-                            params={"oid": oid, "op_id": op_id,
-                                    "rid": rid},
-                        )
+                self._repoint_operator_hops(supersede_last, operator_created_seq)
 
             # #2489: per-rebuild seen-set for STRUCTURAL descriptor dedupe
             # (below) — keyed on (src, edge_type, RESOLVED target node
@@ -22550,12 +22409,13 @@ class FalkorProjection(
                     if key in structural_seen:
                         continue
                     structural_seen.add(key)
-                    src_f = _final(src)
-                    if src_f == src:
-                        continue
                     _dest = pl.get("dest")
                     if not _dest:
                         continue
+                    if not pl.get("dest_explicit"):
+                        src_f = _final(src)
+                        if src_f == src:
+                            continue
                     if (pl.get("resolve_label_kind") == "Point"
                             and resolved.get("logical") == _dest):
                         continue

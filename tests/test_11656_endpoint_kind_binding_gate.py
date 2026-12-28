@@ -684,6 +684,7 @@ _EXEMPT_WRITERS = {
     ("tortoise/projection/edges.py", "_mint_source_identity"): "provenance source identity edge",
     ("tortoise/projection/edges.py", "wire_about_link"): "about* structural link helper",
     ("tortoise/projection/edges.py", "_fold_concept_linked"): "SKOS concept link fold",
+    ("tortoise/projection/edges.py", "_repoint_operator_hops"): "repoints existing operator edges during supersede replay/reconciliation",
     ("tortoise/projection/entities.py", "_fold_entity_linked_reason"): "internal reason edge fold",
     ("tortoise/projection/entities.py", "_link_entity_kind_concept"): "SKOS kind-concept link",
     ("tortoise/projection/entities.py", "_repoint_superseded_concept_tags"): "concept tag repoint",

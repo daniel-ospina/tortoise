@@ -310,6 +310,7 @@ __all__ = [
     "meter_is_live",
     "read_dimension",
     "reset_signal_state_for_tests",
+    "restore_published_cache_fold_denial",
     "unarmed_served_counts",
 ]
 
@@ -2171,6 +2172,18 @@ def clear_cache_fold_skipped() -> None:
     """Forget the fold-skip disclosure (door entry / after the reply is built)."""
     _FOLD_SKIPPED_FOR_WRITE.set(None)
     _LAST_DENIAL_CONSUMED.set(None)
+
+
+def restore_published_cache_fold_denial(denial: CacheFoldDenial | None) -> None:
+    """Restore a denial consumed by a scoped door that aborted mid-record (#17493).
+
+    A scope's ``finally`` clears the consumed verdict; a multi-record door that
+    catches a failed record and continues must still hold the same over-cap
+    verdict for the remaining records. Never overwrites a live scope/pending
+    verdict, so an enclosing door's own verdict stays authoritative.
+    """
+    if denial is not None and not has_cache_fold_denial():
+        _CACHE_FOLD_DENIED.set(denial)
 
 
 def discard_published_cache_fold_denial() -> None:

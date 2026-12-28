@@ -46,15 +46,17 @@ def _pt(sdk, tag, valid_from):
                             validFrom=valid_from)
 
 
-def _inverted_pair(sdk, tag):
-    """A (predecessor, successor) pair whose supersession #4021 REFUSES.
+def _refused_pair(sdk, tag):
+    """A (predecessor, successor) pair whose supersession REFUSES.
 
-    The successor's resolved window start precedes the predecessor's, so
-    ``supersede_point`` raises before any mutation. This is the exact input
-    class that #4021 turned from "succeeds with a bad window" into "raises".
+    The successor is already terminal, so the lifecycle guard raises before
+    any mutation — a genuine refused record (#17493 now inserts an older
+    dated arrival historically, so that shape is no longer a refusal).
     """
-    return (_pt(sdk, f"{tag} old", "2026-06-10"),
-            _pt(sdk, f"{tag} new", "2026-06-01"))
+    old = _pt(sdk, f"{tag} old", "2026-06-10")
+    new = _pt(sdk, f"{tag} new", "2026-06-01")
+    sdk._retract_point(new["id"])
+    return old, new
 
 
 def test_apply_supersessions_records_a_refused_supersede_as_skipped(sdk):
@@ -62,7 +64,7 @@ def test_apply_supersessions_records_a_refused_supersede_as_skipped(sdk):
     from tortoise.commit_ops import apply_supersessions
 
     proj = sdk._get_proj()
-    old, new = _inverted_pair(sdk, "refused")
+    old, new = _refused_pair(sdk, "refused")
 
     skipped = []
     applied = apply_supersessions(
@@ -93,7 +95,7 @@ def test_apply_supersessions_skipped_defaults_to_none_and_is_backwards_safe(sdk)
     from tortoise.commit_ops import apply_supersessions
 
     proj = sdk._get_proj()
-    old, new = _inverted_pair(sdk, "optin")
+    old, new = _refused_pair(sdk, "optin")
 
     # No `skipped=` — must not raise, must still return the int.
     applied = apply_supersessions(
@@ -116,7 +118,7 @@ def test_apply_supersessions_skipped_lists_only_unapplied_records(sdk):
     proj = sdk._get_proj()
     good_old = _pt(sdk, "good old", "2026-06-01")
     good_new = _pt(sdk, "good new", "2026-06-10")
-    bad_old, bad_new = _inverted_pair(sdk, "mixed")
+    bad_old, bad_new = _refused_pair(sdk, "mixed")
 
     skipped = []
     applied = apply_supersessions(
@@ -199,7 +201,7 @@ def test_apply_supersessions_summary_warn_sizes_the_skips(sdk):
     from tortoise.commit_ops import apply_supersessions
 
     proj = sdk._get_proj()
-    old, new = _inverted_pair(sdk, "warn")
+    old, new = _refused_pair(sdk, "warn")
 
     warns = []
     skipped = []

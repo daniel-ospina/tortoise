@@ -169,7 +169,7 @@ def app_override_or_default(request: Request, target: Callable[..., Any]) -> Cal
 
 async def _authorize_workspace_access(
     org: dict,
-    action: Literal["read", "write"],
+    action: Literal["read", "write", "delete"],
     surface: str,
     *,
     graph_id: str | None = None,
@@ -177,7 +177,9 @@ async def _authorize_workspace_access(
 ) -> tuple[dict, dict[str, bool], ReadVisibilityPolicy | None]:
     """Unified hosted auth, scope, role, graph lock, and visibility resolver."""
     ha = _ha()
-    required_scope = "graphs:write" if action == "write" else "graphs:read"
+    required_scope = (
+        "graphs:delete_content" if action == "delete"
+        else "graphs:write" if action == "write" else "graphs:read")
     try:
         ha._require_scope(org, required_scope, surface,
                           skip_policy_target=True)
@@ -195,9 +197,22 @@ async def _authorize_workspace_access(
             or (org.get("key_id") is None and bool(org.get("org_id")))
             or "graphs:write" in scopes
         )
-        can_write = bool(role_allows_write and scope_allows_write)
+        if action == "delete":
+            scope_allows_action = (
+                bool(org.get("legacy_full_access"))
+                or (org.get("key_id") is None and bool(org.get("org_id")))
+                or bool(org.get("agent_scoped")
+                        and "delete" in set(org.get("agent_capabilities") or ()))
+                or "graphs:delete_content" in scopes
+                or "graphs:write" in scopes
+            )
+        else:
+            scope_allows_action = scope_allows_write
+        can_write = bool(
+            role_allows_write and (scope_allows_action if action != "read"
+                                   else scope_allows_write))
 
-        if action == "write" and not role_allows_write:
+        if action in ("write", "delete") and not role_allows_write:
             raise HTTPException(
                 status_code=403,
                 detail={
@@ -206,10 +221,11 @@ async def _authorize_workspace_access(
                     "role": role,
                 },
             )
-        if action == "write" and not scope_allows_write:
+        if action in ("write", "delete") and not scope_allows_action:
             raise HTTPException(
                 status_code=403,
-                detail={"error_code": "INSUFFICIENT_SCOPE", "message": f"'{surface}' requires graphs:write"},
+                detail={"error_code": "INSUFFICIENT_SCOPE",
+                        "message": f"'{surface}' requires {required_scope}"},
             )
 
         req_gid = graph_id.strip() if isinstance(graph_id, str) and graph_id.strip() else None
@@ -218,10 +234,19 @@ async def _authorize_workspace_access(
         # must be permitted by the credential's effective policy (and the
         # policy is carried onto scoped_org so _data_sdk cannot re-normalize and
         # widen an unbound selected grant).
-        from tortoise.key_permissions import can_read_graph, can_write_graph
+        from tortoise.key_permissions import (
+            can_delete_graph,
+            can_read_graph,
+            can_write_graph,
+        )
         policy = ha._effective_policy_for_org(org)
-        mode_attr = "write_mode" if action == "write" else "read_mode"
-        mode_val = getattr(policy, mode_attr, "none")
+        if action == "delete":
+            mode_val = (policy.delete_mode
+                        if getattr(policy, "delete_mode", None) is not None
+                        else policy.write_mode)
+        else:
+            mode_attr = "write_mode" if action == "write" else "read_mode"
+            mode_val = getattr(policy, mode_attr, "none")
         target_real_id = None
         if bound_gid:
             if req_gid is not None and req_gid != bound_gid:
@@ -235,7 +260,7 @@ async def _authorize_workspace_access(
                         "message": f"Credential is bound to graph {bound_gid!r} and cannot access {req_gid!r}.",
                     },
                 )
-                if action == "write":
+                if action != "read":
                     raise _locked
                 _rmode = getattr(policy, "read_mode", "none")
                 _granted_ids = getattr(policy, "read_graph_ids", frozenset())
@@ -314,7 +339,12 @@ async def _authorize_workspace_access(
                         target_real_id = req_gid
                 scoped_org = {**org, "graph_id": target_real_id or req_gid,
                               "graph_namespace": resolved_ns}
-        _checker = can_write_graph if action == "write" else can_read_graph
+        if action == "delete":
+            _checker = can_delete_graph
+        elif action == "write":
+            _checker = can_write_graph
+        else:
+            _checker = can_read_graph
         if target_real_id is not None:
             if not _checker(policy, target_real_id):
                 raise HTTPException(
@@ -332,6 +362,12 @@ async def _authorize_workspace_access(
                                     "resolvable target for this graph.")},
             )
         scoped_org["_effective_policy"] = policy
+        ha._bind_agent_spaces(
+            scoped_org,
+            scoped_org.get("graph_id") or target_real_id
+            or ha._policy_data_target_id(scoped_org),
+            action,
+        )
 
         visibility = _resolve_read_visibility(scoped_org)
         return (
@@ -2471,7 +2507,7 @@ async def post_relations_unlink(
     org: dict = Depends(_session_org_dep),  # noqa: B008
 ):
     scoped_org, _, visibility = await _authorize_workspace_access(
-        org, "write", "relations.unlink", graph_id=req.graph_id or graph_id
+        org, "delete", "relations.unlink", graph_id=req.graph_id or graph_id
     )
     raw_pred = (req.predicate or "").strip()
     if not raw_pred:
@@ -3420,7 +3456,7 @@ async def post_retract_entity(
     org: dict = Depends(_session_org_dep),  # noqa: B008
 ):
     scoped_org, _, visibility = await _authorize_workspace_access(
-        org, "write", "sense_making.entity_retract", graph_id=(req.graph_id if req else None) or graph_id
+        org, "delete", "sense_making.entity_retract", graph_id=(req.graph_id if req else None) or graph_id
     )
 
     def _do(sdk):
@@ -3455,6 +3491,7 @@ async def post_retract_entity(
                 _target_label=target_layer,
                 status="archived",
                 goalState="abandoned",
+                _delete_action=True,
             )
             if not res:
                 raise HTTPException(
@@ -3494,7 +3531,8 @@ async def post_retract_entity(
             )
 
         res = sdk._update_entity(
-            canonical_id, _target_label=target_layer, status="archived"
+            canonical_id, _target_label=target_layer, status="archived",
+            _delete_action=True,
         )
         if not res:
             raise HTTPException(
@@ -3547,7 +3585,7 @@ async def delete_operator_endpoint(
     org: dict = Depends(_session_org_dep),  # noqa: B008
 ):
     scoped_org, _, visibility = await _authorize_workspace_access(
-        org, "write", "operators.delete", graph_id=graph_id
+        org, "delete", "operators.delete", graph_id=graph_id
     )
 
     def _do(sdk):
@@ -5102,10 +5140,13 @@ async def post_unmerge_entity(
         # Unmerge rewrites the SURVIVOR's aliases/externalIds/merge_history and
         # writes the guard on it too — admit and authorize the survivor BEFORE
         # mutating anything.
+        # Admission/mutation targets must be read unfiltered: a scoped read
+        # would strip the hidden guard/edge/dependent ids these loops must
+        # refuse before any mutation (#17495).
         pre_receipt = (
-            get_merge_receipt(g, merge_id=merge_id)
+            get_merge_receipt(g, merge_id=merge_id, _unfiltered=True)
             if merge_id is not None
-            else get_merge_receipt(g, merged_id=canonical)
+            else get_merge_receipt(g, merged_id=canonical, _unfiltered=True)
         )
         reverse_target = canonical
         if pre_receipt is not None:

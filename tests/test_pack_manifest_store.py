@@ -902,3 +902,22 @@ class TestVerdictContract:
         message = str(excinfo.value)
         assert "INCONCLUSIVE [#5049]" in message
         assert f"{method} {path}" in message
+
+
+class TestReservedCatalogNamespace2728:
+    """#2728 — the hosted manifest validator refuses a shipped catalog
+    namespace too (same shared guard as `tortoise pack new`)."""
+
+    @pytest.mark.parametrize("ns", ["venture", "finance", "gtm", "portfolio"])
+    def test_shipped_catalog_namespace_rejected(self, ns):
+        from tortoise.pack_manifest_store import validate_manifest
+        r = validate_manifest(
+            f"namespace: {ns}\nname: X\nversion: 0.1.0\ntier: free\n")
+        assert not r.ok, f"{ns} was accepted as a tenant namespace"
+        assert "reserved catalog pack" in r.errors[0], r.errors
+
+    def test_non_catalog_namespace_still_accepted(self):
+        from tortoise.pack_manifest_store import validate_manifest
+        r = validate_manifest(
+            "namespace: acme\nname: Acme\nversion: 0.1.0\ntier: free\n")
+        assert r.ok, r.errors

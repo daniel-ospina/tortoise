@@ -23,7 +23,7 @@ page/table), ``verified_on`` (the ISO date it was checked) and ``estimated``
 found is **unpriced**, and unpriced is a DECLARED UNKNOWN — never a ``$0``
 (see ``price_tokens``).
 
-PRICING MAP (USD per 1M tokens; verified 2026-09):
+PRICING MAP (USD per 1M tokens; verified 2026-09, newest rows 2026-12-28):
 
   openrouter / deepseek/deepseek-flash          in 0.14  out 0.28  cache 0.028
       ALIAS of the v4-flash row — the id the #8486 pilot's reader served.
@@ -40,6 +40,12 @@ PRICING MAP (USD per 1M tokens; verified 2026-09):
   openai / gpt-4o-2024-08-06                    in 2.50  out 10.00
   openrouter / gpt-4o-2024-08-06                in 2.625 out 10.50 (ESTIMATED: OpenAI list + ~5% platform fee)
   venice / deepseek-v4-flash                    in 0.138 out 0.275 (ESTIMATED)
+  fireworks / deepseek-v4p1-flash               in 0.30  out 1.20  cache 0.006
+  fireworks / deepseek-v4p1-flash-1017          in 0.30  out 1.20  cache 0.006
+  fireworks / deepseek-v4p1-flash-1214          in 0.15  out 0.60  cache 0.003
+  together / DeepSeek-V4.1-Flash                in 0.30  out 1.20  cache 0.006
+  together / DeepSeek-V4.1-Flash-1017           in 0.30  out 1.20  cache 0.006
+  together / DeepSeek-V4.1-Flash-1214           in 0.24  out 0.96  cache 0.0048
 
 (The block above summarises; ``PRICING_MAP`` is the authority — if the two ever
 disagree, the map is what prices and this header is the defect.)
@@ -84,10 +90,12 @@ RATE_TABLE = "tortoise.token_rates.PRICING_MAP"
 #:
 #: History: bumped 2026-09-04 (openrouter gpt-4o row, round-2 review);
 #: 2026-10-25 (``deepseek-flash`` alias, #8486 F1 — the id a measured pilot
-#: served had no row, so the meter priced that lane at $0.0); unchanged when
-#: the map moved here (#5058) — the VALUES did not move, so the version did
-#: not move, and a row priced before the move stays comparable.
-RATE_TABLE_VERSION = "2026-10-25"
+#: served had no row, so the meter priced that lane at $0.0); 2026-12-28
+#: (``fireworks`` + ``together`` Western zero-retention lanes, #14348 — no
+#: row existed so 100% of those calls were unpriced); unchanged when the map
+#: moved here (#5058) — the VALUES did not move, so the version did not
+#: move, and a row priced before the move stays comparable.
+RATE_TABLE_VERSION = "2026-12-28"
 
 PRICING_MAP: dict[str, dict[str, dict]] = {
     "openrouter": {
@@ -186,6 +194,58 @@ PRICING_MAP: dict[str, dict[str, dict]] = {
                        "venice.ai DIRECT API not separately verified"),
             "verified_on": "2026-09-03", "estimated": True,
             "note": "VeniceModel calls venice.ai native — verify"},
+    },
+    "fireworks": {
+        "deepseek-v4p1-flash": {
+            "prompt_per_1m": 0.30, "completion_per_1m": 1.20,
+            "cache_read_per_1m": 0.006,
+            "source": "fireworks.ai/pricing (Standard serverless tier)",
+            "verified_on": "2026-12-28", "estimated": False,
+            "note": ("bare key matches the full wire slug "
+                     "accounts/fireworks/models/deepseek-v4p1-flash and "
+                     "the bare name via bare_model()")},
+        "deepseek-v4p1-flash-1017": {
+            "prompt_per_1m": 0.30, "completion_per_1m": 1.20,
+            "cache_read_per_1m": 0.006,
+            "source": "fireworks.ai/pricing (Standard serverless tier)",
+            "verified_on": "2026-12-28", "estimated": False,
+            "note": ("bare key matches the full wire slug "
+                     "accounts/fireworks/models/deepseek-v4p1-flash-1017 "
+                     "and the bare name via bare_model()")},
+        "deepseek-v4p1-flash-1214": {
+            "prompt_per_1m": 0.15, "completion_per_1m": 0.60,
+            "cache_read_per_1m": 0.003,
+            "source": "fireworks.ai/pricing (Standard serverless tier)",
+            "verified_on": "2026-12-28", "estimated": False,
+            "note": ("bare key matches the full wire slug "
+                     "accounts/fireworks/models/deepseek-v4p1-flash-1214 "
+                     "and the bare name via bare_model()")},
+    },
+    "together": {
+        "DeepSeek-V4.1-Flash": {
+            "prompt_per_1m": 0.30, "completion_per_1m": 1.20,
+            "cache_read_per_1m": 0.006,
+            "source": "together.ai/pricing (Standard serverless tier)",
+            "verified_on": "2026-12-28", "estimated": False,
+            "note": ("bare key matches the full wire slug "
+                     "deepseek-ai/DeepSeek-V4.1-Flash and the bare name "
+                     "via bare_model()")},
+        "DeepSeek-V4.1-Flash-1017": {
+            "prompt_per_1m": 0.30, "completion_per_1m": 1.20,
+            "cache_read_per_1m": 0.006,
+            "source": "together.ai/pricing (Standard serverless tier)",
+            "verified_on": "2026-12-28", "estimated": False,
+            "note": ("bare key matches the full wire slug "
+                     "deepseek-ai/DeepSeek-V4.1-Flash-1017 and the bare "
+                     "name via bare_model()")},
+        "DeepSeek-V4.1-Flash-1214": {
+            "prompt_per_1m": 0.24, "completion_per_1m": 0.96,
+            "cache_read_per_1m": 0.0048,
+            "source": "together.ai/pricing (Standard serverless tier)",
+            "verified_on": "2026-12-28", "estimated": False,
+            "note": ("bare key matches the full wire slug "
+                     "deepseek-ai/DeepSeek-V4.1-Flash-1214 and the bare "
+                     "name via bare_model()")},
     },
 }
 

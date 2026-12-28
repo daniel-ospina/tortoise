@@ -968,3 +968,157 @@ class TestUpsertStatusParam:
         with pytest.raises(ValueError, match="invalid pack status"):
             upsert_tenant_manifest(sdk, CUSTOM_MANIFEST, status="removed")
         assert _install_status(sdk, "tenant-ops") is None
+
+
+class TestPackSelectionRoundTrip2728:
+    """#2728 reconciled acceptance item 4 — the per-graph pack selection
+    (:PackSelection / :PackInstall) round-trips through export → import.
+
+    The node dump carries the marker on a Falkor export, but the record-first
+    export path does not carry config nodes — `pack_config` is the only
+    carrier there, so `selection` rides additively inside schema_version 1.
+    """
+
+    @staticmethod
+    def _fresh(tmp_path, name="restored"):
+        return TortoiseSDK(db_path=str(tmp_path / f"{name}.db"),
+                           namespace=f"test_sel_rt_{name}")
+
+    def test_collect_exports_the_selection_marker(self, sdk):
+        from tortoise.export import collect_pack_config
+        from tortoise.hosted_api import _pack_config_shape_error
+        from tortoise.pack_state import set_graph_packs
+
+        # Unconfigured graph: explicit null selection (no marker manufactured).
+        assert collect_pack_config(sdk._get_proj())["selection"] is None
+
+        set_graph_packs(sdk, packs=[{"namespace": "dev"}],
+                        expected_revision=0, updated_by="alice")
+        pc = collect_pack_config(sdk._get_proj())
+        assert _pack_config_shape_error(pc) is None
+        sel = pc["selection"]
+        assert sel["revision"] == 1
+        assert sel["updated_by"] == "alice"
+        assert sel["configured_at"], "configured_at must ride with the marker"
+
+    def test_round_trip_preserves_configured_empty_set(self, sdk, tmp_path):
+        """An explicit EMPTY set is the case the marker exists for: without
+        it the restored graph would read as unconfigured and fall back to the
+        catalog union."""
+        from tortoise.export import collect_pack_config
+        from tortoise.hosted_api import _apply_import_pack_config
+        from tortoise.pack_state import resolved_pack_set, set_graph_packs
+
+        set_graph_packs(sdk, packs=[], expected_revision=0,
+                        updated_by="alice")
+        pc = collect_pack_config(sdk._get_proj())
+        assert pc["packs"] == [] and pc["selection"]["revision"] == 1
+
+        fresh = self._fresh(tmp_path, "empty")
+        try:
+            assert resolved_pack_set(fresh).configured is False
+            _apply_import_pack_config(fresh, {"pack_config": pc})
+            restored = resolved_pack_set(fresh)
+            assert restored.configured is True
+            assert restored.revision == 1
+            assert restored.namespaces == frozenset()
+        finally:
+            fresh.close()
+
+    def test_round_trip_preserves_active_and_disabled_selection(
+            self, sdk, tmp_path):
+        from tortoise.export import collect_pack_config
+        from tortoise.hosted_api import _apply_import_pack_config
+        from tortoise.pack_state import resolved_pack_set, set_graph_packs
+
+        set_graph_packs(
+            sdk,
+            packs=[{"namespace": "dev"},
+                   {"namespace": "marketing", "status": "disabled"}],
+            expected_revision=0, updated_by="alice")
+        pc = collect_pack_config(sdk._get_proj())
+        fresh = self._fresh(tmp_path, "active_disabled")
+        try:
+            _apply_import_pack_config(fresh, {"pack_config": pc})
+            restored = resolved_pack_set(fresh)
+            assert restored.configured is True
+            assert restored.revision == 1
+            assert restored.namespaces == frozenset({"dev"})
+            assert _install_status(fresh, "marketing") == "disabled"
+        finally:
+            fresh.close()
+
+    def test_import_does_not_overwrite_a_restored_marker(self, sdk, tmp_path):
+        """ON CREATE only: a restored/concurrent marker is kept, never rewound
+        to the artifact's older revision (#9752)."""
+        from tortoise.export import collect_pack_config
+        from tortoise.hosted_api import _apply_import_pack_config
+        from tortoise.pack_state import (
+            read_pack_selection,
+            set_graph_packs,
+        )
+
+        set_graph_packs(sdk, packs=[{"namespace": "dev"}],
+                        expected_revision=0)
+        pc = collect_pack_config(sdk._get_proj())  # revision 1
+
+        fresh = self._fresh(tmp_path, "newer")
+        try:
+            set_graph_packs(fresh, packs=[{"namespace": "dev"}],
+                            expected_revision=0)
+            set_graph_packs(fresh, packs=[{"namespace": "dev"},
+                                          {"namespace": "marketing"}],
+                            expected_revision=1)  # revision 2
+            _apply_import_pack_config(fresh, {"pack_config": pc})
+            assert read_pack_selection(fresh).revision == 2
+        finally:
+            fresh.close()
+
+    def test_legacy_artifact_without_selection_keeps_graph_unconfigured(
+            self, sdk, tmp_path):
+        """A pre-selection artifact must NOT manufacture a marker — doing so
+        would turn the legacy union into a configured set."""
+        from tortoise.hosted_api import _apply_import_pack_config
+        from tortoise.pack_state import resolved_pack_set
+
+        payload = {"pack_config": {"schema_version": 1, "packs": [
+            {"namespace": "dev", "version": "0.2.0",
+             "activated": True, "status": "active", "yaml": None},
+        ]}}
+        fresh = self._fresh(tmp_path, "legacy")
+        try:
+            _apply_import_pack_config(fresh, payload)
+            assert _install_status(fresh, "dev") == "active"
+            restored = resolved_pack_set(fresh)
+            assert restored.configured is False
+        finally:
+            fresh.close()
+
+    @pytest.mark.parametrize("selection", [
+        "not-a-dict",
+        [],
+        42,
+        {"revision": "1"},
+        {"revision": True},
+        {"revision": -1},
+        {"revision": 1.5},
+        {"revision": 1, "configured_at": 7},
+        {"revision": 1, "updated_by": ["alice"]},
+    ])
+    def test_malformed_selection_is_rejected_by_the_shape_gate(self, selection):
+        from tortoise.hosted_api import _pack_config_shape_error
+        pc = {"schema_version": 1, "packs": [], "selection": selection}
+        assert _pack_config_shape_error(pc) is not None, selection
+
+    @pytest.mark.parametrize("selection", [
+        None,
+        {},
+        {"revision": 0},
+        {"revision": 2, "configured_at": "2026-01-01T00:00:00+00:00",
+         "updated_by": "alice"},
+        {"revision": 2, "configured_at": None, "updated_by": None},
+    ])
+    def test_legal_selection_shapes_pass_the_shape_gate(self, selection):
+        from tortoise.hosted_api import _pack_config_shape_error
+        pc = {"schema_version": 1, "packs": [], "selection": selection}
+        assert _pack_config_shape_error(pc) is None, selection

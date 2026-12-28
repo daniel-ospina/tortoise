@@ -37,11 +37,9 @@ from typing import Any
 
 from ..entity_identity import (
     AmbiguousEntityName,
-    _name_key_predicate,
-    _pre_17487_fold,
     display_holder_ids,
+    name_key_space_same_entity,
     name_space_row_ok,
-    normalize_entity_name,
     record_non_folded,
 )
 
@@ -178,7 +176,9 @@ def _run(handle: Any, cypher: str, params: dict[str, Any] | None = None):
         return handle.query(cypher, params=params)
 
 
-def _name_key_space(name: str) -> tuple[str, dict]:
+def _name_key_space(
+    name: str, *, graph: Any = None,
+) -> tuple[str, dict]:
     """(WHERE clause, params) selecting EVERY holder of ``name`` — the writer's key space.
 
     #12120 finding 3 (P2): ``create_subject_anchor`` — the write this module's
@@ -192,14 +192,8 @@ def _name_key_space(name: str) -> tuple[str, dict]:
     Returns ``("", {})`` for a blank name: nothing holds it, and a degenerate
     ``WHERE ()`` would raise rather than answer.
     """
-    folded = normalize_entity_name(name)
-    if not folded:
-        return _name_key_predicate("s", name)
-    legacy = _pre_17487_fold(name)
-    return _name_key_predicate(
-        "s", name, name_props=("name", "canonical_name"),
-        also=(folded,), alias_of=(folded,),
-        canonical_also=((legacy,) if legacy and legacy != folded else ()))
+    return name_key_space_same_entity(
+        "s", name, graph=graph, labels=("Subject",))
 
 
 def find_subject_by_name(handle: Any, name: str) -> dict[str, Any] | None:
@@ -224,7 +218,12 @@ def find_subject_by_name(handle: Any, name: str) -> dict[str, Any] | None:
 
     Subject-only: an Object/Statement with the same name is a different label
     and can never collide with an anchor (B1)."""
-    where, params = _name_key_space(name)
+    raw_graph = getattr(handle, "g", None)
+    graph_handle = (
+        raw_graph if raw_graph is not None and hasattr(raw_graph, "query")
+        else handle if hasattr(handle, "query") else None
+    )
+    where, params = _name_key_space(name, graph=graph_handle)
     if not where:
         # A blank name holds nothing — and `WHERE ()` would raise, not answer.
         return None
@@ -261,6 +260,24 @@ def find_subject_by_name(handle: Any, name: str) -> dict[str, Any] | None:
     # whose anchor was ever merged raised `SubjectCollision` for a name the write
     # resolves to a single node.
     holders = _collapse_merged_anchor_rows(handle, props)
+    try:
+        from ..ep_visibility import is_id_visible, resolve_visible_ids
+        _vis = resolve_visible_ids()
+    except Exception:
+        _vis = frozenset()
+    if _vis is not None:
+        holders = [
+            h for h in holders
+            if isinstance(h.get("id"), str) and is_id_visible(h.get("id"), _vis)
+        ]
+        try:
+            from ..entity_visibility import filter_scoped_entity_payload
+            holders = [
+                filter_scoped_entity_payload(dict(h), visible_ids=_vis, entity=True)
+                for h in holders
+            ]
+        except Exception:
+            holders = []
     if len(holders) > 1:
         # Record the non-folded entry BEFORE refusing (the module's contract:
         # a refusal is always accompanied by its evidence), and keep the
