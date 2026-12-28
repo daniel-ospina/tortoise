@@ -514,13 +514,17 @@ def reconcile_point_supersession(
         return ev["epoch"] if ev else float("-inf")
 
     boundary_undated = times[old_id] is None or times[new_id] is None
+
+    def has_undated(members) -> bool:
+        return any(times[pid] is None for pid in members)
+
     node_ids = set(ids)
     old_comp = _component_ids(old_id, node_ids, edges)
     new_comp = _component_ids(new_id, node_ids, edges)
     if old_id in new_comp:
         # Already connected in the recorded lineage: topological order carries it.
         order = _existing_chain_order(ids, edges)
-        if not boundary_undated:
+        if not has_undated(ids):
             order.sort(key=instant)
     else:
         # The arriving pair joins two recorded components. Order each by
@@ -536,8 +540,10 @@ def reconcile_point_supersession(
             # component's own direction and put the explicit predecessor first.
             order = [*old_order, *new_order]
         else:
-            old_order.sort(key=instant)
-            new_order.sort(key=instant)
+            if not has_undated(old_comp):
+                old_order.sort(key=instant)
+            if not has_undated(new_comp):
+                new_order.sort(key=instant)
             order = []
             i = j = 0
             while i < len(old_order) and j < len(new_order):
@@ -566,8 +572,14 @@ def reconcile_point_supersession(
     for older, newer in pairwise(order):
         old = props[older]
         clock = times[newer]
-        precision = clock["precision"] if clock else old.get("validToPrecision")
-        bound = clock["value"] if clock else old.get("validTo")
+        if clock:
+            precision = clock["precision"]
+            bound = clock["value"]
+        else:
+            # Match the canonical undated-successor bound so both arrival
+            # orders converge on the same historical window.
+            precision = None
+            bound = props[newer].get("createdAt") or old.get("validTo")
         if precision == "unknown":
             bound = None
         replaced = (newer, older) not in edges or old.get("supersessionCandidateId") != newer

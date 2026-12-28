@@ -1433,3 +1433,17 @@ def test_undated_lineage_order_independent_and_preserves_explicit_direction(sdk)
         assert _corrects_edges(sdk, [d, u, n]) == {
             (u, d), (n, u),
         }, arrival
+        assert _props(sdk, d).get("validTo") == _props(sdk, u).get("createdAt"), arrival
+        history = sdk.get_historical_knowledge(n, "2027-01-01")
+        assert history["status"] == "found", arrival
+        assert history["valid_point"]["id"] == n, arrival
+        m = sdk._create_point(
+            "statement", f"Undated lineage m {suffix}",
+            id=f"pt_undated_m_{suffix}", validFrom="2026-08-01", dedup=False,
+        )["id"]
+        _fold(sdk, (n, m))
+        assert _corrects_edges(sdk, [d, u, n, m]) == {
+            (u, d), (n, u), (m, n),
+        }, arrival
+        assert _props(sdk, u)["validTo"] == "2026-06-01", arrival
+        assert _props(sdk, m)["status"] == "live", arrival
