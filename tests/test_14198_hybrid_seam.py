@@ -38,6 +38,7 @@ from tortoise.connection_dispatch import (
     _same_source,
     dispatch_connections,
     question_scope,
+    stated_opposition,
     triage_pairs,
 )
 
@@ -1336,6 +1337,47 @@ class TestNothingElseInterceptsAPair:
                                     [{"name": "billing policy", "kind": ""}]),
                      escalate=stub_label(NLI_CONTRADICTION, calls=calls))
         assert len(calls) == 1
+
+
+class TestADenialInAnotherClause15665:
+    """#15665: a denial in a clause about ANOTHER attribute must not refuse the pair.
+
+    The retired #15645 cue layer's denial bar had no anchor scope: the `no` of *"There
+    is no other tier."* counted as a denial, blocked the deterministic supersession leg,
+    and left the model rungs to answer `contradiction` — writing a NAND between a claim
+    and its own replacement. #15808 deleted that cue layer in favour of this seam, so
+    the pair reaches the model, a `replacement` answer supersedes with no NAND, and a
+    denial that DOES target the pair's own answer stays a refusal.
+    """
+
+    OLD = "Support is 24 hours for all tiers."
+    REPLACEMENT = "Support is no longer 24 hours. There is no other tier."
+    DENIAL = "Support is no longer 24 hours for all tiers."
+
+    def test_a_denial_in_another_clause_does_not_refuse_the_replacement(self) -> None:
+        calls: list[dict] = []
+        out = dispatch_connections(
+            batch(self.OLD, self.REPLACEMENT, entity="support"),
+            escalate=stub_label("replacement", calls=calls))
+        assert calls, "a denial in another clause decided the pair before the model"
+        assert out["nand"][0]["verdict"] == NLI_SUPERSEDE, out["nand"][0]
+        assert out["supersede_pairs"], "the replacement was not recorded"
+        assert [o for o in out["operators"] if o["op_type"] == "NAND"] == []
+        # The write door's deterministic contradiction door does not fire on it either.
+        assert stated_opposition(self.OLD, self.REPLACEMENT) == (False, frozenset())
+        # With no model the pair is HELD and nothing is written.
+        held = dispatch_connections(
+            batch(self.OLD, self.REPLACEMENT, entity="support"))
+        assert held["nand"][0]["verdict"] == "held"
+        assert held["operators"] == []
+
+    def test_a_denial_of_the_pairs_own_answer_stays_a_refusal(self) -> None:
+        assert stated_opposition(self.OLD, self.DENIAL)[0] is True
+        out = dispatch_connections(
+            batch(self.OLD, self.DENIAL, entity="support"),
+            escalate=stub_label(NLI_CONTRADICTION))
+        assert out["nand"][0]["verdict"] == NLI_CONTRADICTION
+        assert [o["op_type"] for o in out["operators"]] == ["NAND"]
 
 
 # ── the capture's batch states NO source, so the seam's provenance arms ──────
