@@ -238,9 +238,14 @@ can span several cycles without repeating the first Point. Eligibility,
 existing NAND and Clarify pairs, and completed negative assessments are
 checked before the pair budget. A separate
 `ConsolidationWatermark` entry stores examined pairs and a cursor for each
-dirty Point. Each cursor fingerprints that Point and the ordered members of
-its own postings within the same anchor set and claim kind. An edit to an
-unrelated Point in the same batch leaves the cursor intact.
+dirty Point. Each cursor fingerprints its own Point version and the ordered
+IDs of source-independent peers in each posting it actually uses, within
+the same anchor set and claim kind. The same ordered list determines the
+density threshold, the cursor fingerprint and each page slice. An anchor
+covers a token posting only when its eligible count exceeds the token cap.
+Adding or removing a same-source peer cannot change paging mode. A peer
+edit that preserves eligible membership and order leaves the cursor intact.
+Assessments track both endpoint versions separately.
 
 Each dirty Point ranks eligible pairs by fewest attempts in the current
 scan, then by descending retrieval score and finally by stable pair ID.
@@ -249,11 +254,28 @@ so a repeatedly edited pair ranks behind untried pairs in the same queue.
 Counts drop when either Point leaves the live index or the scan finishes.
 The worker starts with distinct first choices and takes one unique pair
 per turn in round-robin order. A pair shared by two queues costs one slot.
-The next turn goes to a queue with remaining work even if another queue
-already served its first choice. Each Point advances its own
-page or marks it complete once its comparisons and writes finish. Unselected
-pairs, a failed retrieval leg, stale endpoints or a capped or failed write
-hold the affected cursors. Other Points can still advance.
+Each queue retains responsibility for its own unranked tail. If a shorter
+queue can advance because its remaining comparisons also occur in another
+queue, the worker checkpoints those pairs in `deferred`. They survive a
+restart or completion of either Point's cursor. On the next pass the worker
+checks that both endpoints are live, still match in kind and anchors, have
+independent Sources and remain unresolved. The deferred queue takes its own
+round-robin turn, ordered by fewest attempts and then stable pair ID.
+An unselected deferred pair keeps the watermark open. Every intermediate
+checkpoint also retains each selected deferred pair until its own graph
+write succeeds or the checkpoint records its negative assessment. A fold
+journal takes responsibility for that exact pair only. If the worker stops
+between journaling a fold and attaching its evidence, recovery can still
+resume the other selected comparisons. Failed retrieval legs, stale
+endpoints and capped writes hold the affected cursors while other Points
+can advance.
+
+For disjoint pages of `W` comparisons, `K` busy queues and a pair budget
+`B >= K`, each queue gets at least `floor(B / K)` turns per pass. With stable
+membership, no shared backlog, write or retrieval failures and one such page per
+queue, the first comparison on page two runs by pass
+`ceil(W / floor(B / K)) + 1`. For two busy queues and a 32-pair window,
+candidate 33 is reached on pass three at budget 32 and pass two at budget 64.
 
 Dense postings resume by page. Record retrieval excludes previously seen
 IDs because expanding either search can promote an unseen result to the top
@@ -271,11 +293,22 @@ progress nor graph changes.
 
 AD-2 separates candidate generation, deterministic classification and
 confirmation. Every path, including arithmetic constraints and duplicate
-folds, first requires two declarative claims. The worker abstains on
-recognized question forms, proposal labels, hypothetical or modal language,
-and conditional phrases such as `in case` and `provided that` anywhere in
-either claim. It recognizes contracted auxiliaries and allows an ordinary
-past-tense verb in a claim such as `Kestrel provided 10 seats.`
+folds, first requires two declarative claims. The worker normalizes curly
+quotes, skips list markers and checks consecutive leading labels. It uses
+adjacent whitespace to distinguish a bullet in `* **Draft**:` from nested
+emphasis in `*Note: **Draft***`. Quotes, brackets and parentheses can also
+nest. A benign first label does not end the scan. For example,
+`**“Draft”**:`, `**Note** **Draft**:` and `**Note** [Draft]:` all cause
+abstention. A colon or an en or em dash can end a multiword label such as
+`Draft for review —`. The scanner also looks past up to six leading words
+before a wrapped label, as in `Project status note **Draft**:`. Without a
+separator, a benign emphasized subject stays in the claim, as in
+`**Kestrel** provided 10 seats.`
+The worker also abstains on recognized questions, hypothetical language,
+modals including `must` and
+`shall`, and embedded conditions such as `in case` and `provided that`.
+Bare `provided` and `providing` require a simple subject and direct object,
+as in `Kestrel provided 10 seats.` A second clause does not qualify.
 A difference that vetoes an O4 fold does not establish a
 contradiction. Confirmation requires matching context and an independent
 witness for the changed value or polarity. Scalar confirmation requires a
@@ -285,17 +318,23 @@ Both scalar claims must start with the complete name of a shared resolved
 anchor. Without an anchor, each must start with a single capitalized name.
 Only technical qualifiers (`api`, `queue`, `depth`, `rate`, `retention` or
 `telemetry`) may follow that name before the attribute or retention verb.
-The worker checks both original subject spans before case folding.
+After checking both raw claims for labels, the worker ignores matched
+leading Markdown emphasis or inline code around the subject when comparing
+measurements. For example, `**Kestrel** timeout is 10 seconds.` can conflict
+with `Kestrel timeout is 20 seconds.` Each subject retains its original
+capitalization for validation. Scalar confirmation abstains on strikethrough,
+scare quotes and differing scope prefixes such as `Region A:` and `Region B:`.
 
-The retained object and any `for` scope each allow one alphabetic noun
-after an optional `all`, `every` or `the`. For example, `for pipelines`
-and `for all customers` qualify. Bare pronouns, adverbs and recognized
-temporal nouns, including calendar plurals and relative scopes such as
-`for Mondays` and `for the moment`, cause abstention. A time unit can
-still measure a duration or serve as the denominator of a rate.
-The deterministic pass makes no model calls. It abstains on `for pipeline runs`
-and `for enterprise customers` because word shape alone cannot distinguish
-a definite subclass from an unspecified subset.
+The retained object may be a single alphabetic head, optionally preceded
+by `all` or `every`. A timeout, latency or duration with a `for` scope
+requires the name of a shared resolved entity distinct from the subject.
+The worker removes an optional `all` or `every` before matching that name.
+Both Points must reference Pipelines for `for all pipelines` to qualify,
+just as both must reference Checkout for `for Checkout`. Unanchored
+scopes including `for every customer` and `for every sunrise`,
+definite descriptions such as `the customer`, pronouns, adverbs and
+recognized temporal heads such as `noon`, `Mondays` and `holidays` cause
+abstention. The deterministic pass makes no model calls.
 Bounds, samples, partitions and available configurations also cause
 abstention. Retention, timeout, latency and duration require a recognized
 time unit. Limits require an explicit unit and, for rates, a valid denominator
@@ -315,7 +354,14 @@ versions before attaching evidence. The journal and graph retain those
 versions even when a Source has since changed. An unversioned read stays
 unversioned. The worker checks the Source edges, `extractedFromAll` and
 `sourceVersionTransit` against the saved union before marking the duplicate.
-Only the interrupted pair can use those saved witnesses on retry.
+Only the interrupted pair can use those saved witnesses on retry. The
+worker rechecks both live Points, their claim kinds, contexts, anchors,
+declarative content and review status. A digest binds both endpoints to
+their original content, kind, context and anchors. The original witnesses
+must still be independent, the incoming Sources unchanged and the survivor's
+Sources between its original set and the intended union. The worker discards
+a stale journal entry before allocating a retry slot. Unrelated comparisons
+keep their turns and any remaining progress stays checkpointed.
 The original claim and its wording remain available. Automatic folds do not
 create user-approved aliases. This worker runs outside `dream.py`.
 

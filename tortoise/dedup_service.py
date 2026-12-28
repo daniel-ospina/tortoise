@@ -629,6 +629,11 @@ def canonical_fold(canonical: str, candidate: str) -> tuple[bool, str, float]:
 
 # ── Rung 3 — the guard, the deterministic arm, then the adjudicator ────────
 
+def independent_sources(left: set[str] | frozenset[str], right: set[str]) -> bool:
+    """Each claim must contribute a witness missing from the other before a cross-source union."""
+    return bool(left - right) and bool(right - left)
+
+
 def _source_outcome(prior_id: str, *, prior_sources, source: str | None,
                     mode: CallerMode, union_entities: Sequence[str] = ()
                     ) -> tuple[DedupOutcome, str]:

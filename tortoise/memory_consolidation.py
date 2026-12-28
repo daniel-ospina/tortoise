@@ -1615,32 +1615,170 @@ _NONASSERTION_LABELS = frozenset({
     "assumption", "tentative", "consider", "suppose", "example",
 })
 _NONASSERTION_MARKERS = _OPTION_MARKERS | frozenset({
-    "can", "should", "would", "ought", "if", "unless", "whether", "suppose", "supposing",
+    "can", "should", "would", "ought", "must", "shall", "if", "unless", "whether", "suppose", "supposing",
     "assuming", "hypothetically", "hypothetical", "potentially", "potential", "tentatively",
     "tentative", "presumably", "allegedly", "reportedly", "supposedly", "alternative",
     "alternatives", "proposal", "proposed", "candidate",
 })
-_FRAME_LABEL = re.compile(r"^([a-z][a-z0-9 _-]{0,30})\s*[:：]")
+_FRAME_QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
+_FRAME_SEPARATORS = ":：—–"
+_FRAME_MARKER = re.compile(r"""^(?:[-+•>–—#]+|[*_`~"'(\[]|(?:[0-9]+|[a-z])[.)](?=\s))""", re.I)
+_FRAME_LABEL = re.compile(r"^[a-z][a-z0-9 _-]{0,30}\s*[:：—–]", re.I)
+_FRAME_LEAD = re.compile(r"""^[a-z][\w-]* (?:[a-z0-9][\w-]* ){0,5}(?=[*_`~"'(\[])""", re.I)
+_DELIMITER = re.compile(r"""\*+|_+|`+|~+|[\[\]()"']""")
+_CLOSE = {"[": "]", "(": ")", '"': '"', "'": "'"}
+_EMPHASIS = frozenset("*_`")
+
+
+def _peel_wrapped_head(text: str) -> tuple[str, str] | None:
+    """Split one balanced leading span from its untouched suffix."""
+    first = _DELIMITER.match(text)
+    if not first or first[0] in {"]", ")"}:
+        return None
+    opening = first[0]
+    # A list bullet can't open emphasis. Paired brackets allow inner spaces.
+    if opening[0] not in "[(" and (first.end() >= len(text) or text[first.end()].isspace()):
+        return None
+    stack = [_CLOSE.get(opening, opening)]
+    for token in _DELIMITER.finditer(text, first.end()):
+        mark = token[0]
+        if mark == "'" and text[token.start() - 1].isalnum() and text[token.end():token.end() + 1].isalnum():
+            continue
+        # After whitespace a symmetric run can only open a nested span.
+        # A closing run can finish several levels and leave a suffix.
+        can_close = mark in {")", "]"} or (
+            token.start() > first.end() and not text[token.start() - 1].isspace()
+        )
+        if can_close:
+            while stack and mark.startswith(stack[-1]):
+                mark = mark[len(stack.pop()):]
+            if not stack:
+                end = token.end() - len(mark)
+                return text[first.end():end - len(opening)], text[end:]
+        if mark in {")", "]"}:
+            return None
+        if mark:
+            if mark[0] not in "[(" and (token.end() >= len(text) or text[token.end()].isspace()):
+                continue
+            stack.append(_CLOSE.get(mark, mark))
+    return None
+
+
+def _unwrap_nested(span: str, *, emphasis_only: bool = False) -> str:
+    """Unwrap complete enclosing layers without a recursion depth limit."""
+    while span and (not emphasis_only or span[0] in _EMPHASIS):
+        wrapped = _peel_wrapped_head(span)
+        if not wrapped or wrapped[1]:
+            break
+        span = wrapped[0].strip()
+    return span
+
+
+def _unwrap_leading_emphasis(text: str) -> str:
+    """Remove presentation markup only. Preserve casing and scope prefixes."""
+    text = text.strip()
+    if not text or text[0] not in _EMPHASIS:
+        return text
+    wrapped = _peel_wrapped_head(text)
+    if not wrapped:
+        return text
+    span, rest = wrapped
+    if rest and (not rest[0].isspace() or rest.lstrip()[:1] in _FRAME_SEPARATORS):
+        return text
+    return _unwrap_nested(span, emphasis_only=True) + rest
+
+
+def _declarative_body(text: str) -> str:
+    """Inspect consecutive labels before committing to a subject."""
+    kept: list[str] = []
+    while text:
+        wrapped = _peel_wrapped_head(text)
+        if wrapped:
+            span, rest = wrapped
+            label = _unwrap_nested(span.strip())
+            if not _NONASSERTION_LABELS.isdisjoint(_TOKEN_RE.findall(label.lower())):
+                return ""
+            rest = rest.lstrip()
+            if rest and rest[0] in _FRAME_SEPARATORS:
+                kept.clear()
+                rest = rest[1:].lstrip()
+            elif any(c in label for c in _FRAME_SEPARATORS) or (text[0] in "[(" and not kept):
+                kept.clear()
+            else:
+                # A benign wrapper might be part of the subject. Keep it
+                # provisionally, even when another wrapper follows.
+                kept.append(label)
+            text = rest
+            continue
+        bare = _FRAME_LABEL.match(text)
+        words = bare or _FRAME_LEAD.match(text)
+        if words:
+            tokens = _TOKEN_RE.findall(words[0].lower())
+            if not _NONASSERTION_LABELS.isdisjoint(tokens):
+                return ""
+            # A dash may introduce a comment on a complete clause. Keep
+            # its predicate for the subsequent assertion checks.
+            clause = bare and bare[0][-1] in "—–" and not _NONASSERTION_OPENERS.isdisjoint(tokens)
+            if bare and not clause:
+                kept.clear()
+            else:
+                kept.append(words[0].rstrip())
+            text = text[words.end():].lstrip()
+            continue
+        marker = _FRAME_MARKER.match(text)
+        if not marker:
+            break
+        text = text[marker.end():].lstrip()
+    return " ".join([*kept, text]).strip()
+
+
 _NEGATIVE_BASE = {"won't": "will", "can't": "can", "shan't": "shall", "ain't": "is"}
 _CONDITIONAL_PHRASE_RE = re.compile(
     r"\b(?:what if|in case|even if|as if|only if|provided that|providing that|assuming that|"
     r"given that|supposing that|as long as|so long as|on condition|subject to|depending on|"
     r"in the event)\b|,\s*provided\b"
 )
+_PROVIDE_VERB = re.compile(r"\b(?:provided|providing)\b", re.I)
+_PROVIDE_AUXILIARIES = frozenset({"has", "have", "had", "is", "are", "was", "were", "been"})
+
+
+def _provides_object(subject: str, complement: str) -> bool:
+    """Accept a main verb with a simple subject and object, never a second clause."""
+    words = subject.split()
+    while words and words[-1].lower() in _PROVIDE_AUXILIARIES:
+        words.pop()
+    if not words or not all(word.isalpha() for word in words):
+        return False
+    if words[0].lower() in {"the", "a", "an"}:
+        if len(words) != 2:
+            return False
+    elif not all(word[0].isupper() for word in words):
+        return False
+    # A quantity or determiner identifies an object. A bare name followed
+    # by a predicate ("Fund B agrees") could instead introduce a condition.
+    obj = complement.strip().removesuffix(".").lower().split()
+    if not obj or obj[0] in PRONOUNS or not _NONASSERTION_OPENERS.isdisjoint(obj):
+        return False
+    if obj[0].isdecimal() or obj[0] in DETERMINERS:
+        obj = obj[1:]
+    return len(obj) == 1 and obj[0].isalpha() and obj[0] not in {"be", "been"}
 
 
 def _assertion_eligible(text: str) -> bool:
     """Require a declarative claim before any confirmation or fold."""
-    text = _normalize_reconciliation_text(text).replace("’", "'").replace("‘", "'")
-    if "?" in text or "？" in text or _CONDITIONAL_PHRASE_RE.search(text):
+    text = " ".join(text.split()).translate(_FRAME_QUOTES)
+    if "?" in text or "？" in text or _CONDITIONAL_PHRASE_RE.search(text.lower()):
         return False
-    label = _FRAME_LABEL.match(text)
-    if label and not _NONASSERTION_LABELS.isdisjoint(_TOKEN_RE.findall(label[1])):
+    text = _declarative_body(text)
+    if not text:
+        return False
+    verb = _PROVIDE_VERB.search(text)
+    if verb and not _provides_object(text[:verb.start()], text[verb.end():]):
         return False
     # A transcript may lack a question mark. Keep contractions intact until
     # the auxiliary is recovered, even when the modality is mid-sentence.
     words = [_NEGATIVE_BASE.get(word, word.removesuffix("n't"))
-             for word in re.findall(r"[a-z0-9]+(?:'t)?", text)]
+             for word in re.findall(r"[a-z0-9]+(?:'t)?", text.lower())]
     return bool(words) and words[0] not in _NONASSERTION_OPENERS and _NONASSERTION_MARKERS.isdisjoint(words)
 
 
@@ -1848,7 +1986,7 @@ _PARTIAL_POPULATION = frozenset({
     "select", "selected", "different",
     "sample", "samples", "sampled", "random",
 })
-_CLOSED_DETERMINERS = frozenset({"all", "every", "the"})
+_UNIVERSAL_DETERMINERS = frozenset({"all", "every"})
 _SCALAR_SUBJECT_QUALIFIERS = frozenset({"api", "queue", "depth", "rate", "retention", "telemetry"})
 _DURATION_UNITS = frozenset({
     "ns", "nanosecond", "nanoseconds", "us", "microsecond", "microseconds", "ms", "millisecond",
@@ -1870,7 +2008,7 @@ _TEMPORAL_NOUNS = frozenset({
     "moment", "time", "present", "interim", "meantime", "duration", "while", "period", "phase",
     "stage", "quarter", "semester", "term", "era", "epoch", "decade", "century", "centuries",
     "millennium", "millennia", "future", "past", "day", "week", "month", "year", "hour", "minute",
-    "second", "millisecond",
+    "second", "millisecond", "noon", "midnight", "holiday", "season", "dawn", "dusk", "eve",
 })
 # After the optional determiner, every word must name the population
 # directly. A clause can interrupt even an anchored subject.
@@ -1895,41 +2033,48 @@ _POPULATION_BOUNDARIES = DETERMINERS | PRONOUNS | DEICTIC_HEADS | GENERIC_HEADS 
 })
 
 
-def _closed_population_phrase(tokens: Sequence[str], *, subject: bool = False) -> bool:
-    """Recognize a whole subject or a short, unpartitioned object or scope.
-
-    Product names and attribute paths can have longer subjects. For an
-    object or scope, only a single head is safe after the determiner:
-    a modifier might denote an unspecified subset of the population.
-    """
-    words = tokens[1:] if tokens and tokens[0] in _CLOSED_DETERMINERS else tokens
-    if not words or (not subject and len(words) != 1):
-        return False
-    return all(
+def _closed_population_head(word: str) -> bool:
+    return (
         word.isalpha() and not word.endswith(("self", "selves", "ever", "ly"))
         and word not in _POPULATION_BOUNDARIES and word not in _PARTIAL_POPULATION
         and word not in _TEMPORAL_NOUNS and word.removesuffix("s") not in _TEMPORAL_NOUNS
-        for word in words
     )
 
 
-def _limit_unit(word: str) -> bool:
-    """A time unit can measure a rate without naming a population."""
-    return word in _DURATION_UNITS or _closed_population_phrase((word,))
+def _closed_population_phrase(tokens: Sequence[str]) -> bool:
+    """A retained object is a single head, optionally universally quantified."""
+    words = tokens[1:] if tokens and tokens[0] in _UNIVERSAL_DETERMINERS else tokens
+    return len(words) == 1 and _closed_population_head(words[0])
 
 
-def _scalar_subject(tokens: Sequence[str], shared_anchor_phrases: Collection[tuple[str, ...]]) -> bool:
-    """Match a complete entity name, or one capitalized unanchored word."""
+def _limit_unit(word: str, *, denominator: bool = False) -> bool:
+    """Only a rate denominator may name a unit of time, as in requests per minute."""
+    return (denominator and word in _DURATION_UNITS) or _closed_population_head(word)
+
+
+def _scalar_subject(
+    tokens: Sequence[str], shared_anchor_phrases: Collection[tuple[str, ...]],
+) -> tuple[str, ...]:
+    """Return the resolved name without technical qualifiers, or one proper noun."""
     words = tuple(token.lower() for token in tokens)
-    if not _closed_population_phrase(words, subject=True):
-        return False
+    if not all(map(_closed_population_head, words)):
+        return ()
     # Stop at the longest resolved name. A qualifier can itself be part
     # of a name (e.g. Zephyr Telemetry).
     while words and words[-1] in _SCALAR_SUBJECT_QUALIFIERS and words not in shared_anchor_phrases:
         words = words[:-1]
     if shared_anchor_phrases:
-        return bool(words) and words in shared_anchor_phrases
-    return len(words) == 1 and tokens[0][0].isupper() and words[0] not in _POPULATION_BOUNDARIES
+        return words if words in shared_anchor_phrases else ()
+    return words if len(words) == 1 and tokens[0][0].isupper() else ()
+
+
+def _resolved_measurement_scope(
+    scope: Sequence[str], subject: tuple[str, ...], shared_anchor_phrases: Collection[tuple[str, ...]],
+) -> bool:
+    """A quantifier does not resolve a scope. Require its own shared entity."""
+    words = scope[1:] if len(scope) > 1 and scope[0] in _UNIVERSAL_DETERMINERS else scope
+    name = tuple(words)
+    return bool(name) and name != subject and name in shared_anchor_phrases and all(map(_closed_population_head, name))
 
 
 def _scalar_relation(
@@ -1941,6 +2086,7 @@ def _scalar_relation(
     or turns a compound modifier into a standalone count. Possession alone
     gives no evidence that two available configurations exclude one another.
     """
+    text = _unwrap_leading_emphasis(text)
     parts = _NUMBER_SLOT.split(" ".join(text.split()))
     if len(parts) != 2:
         return "unknown"
@@ -1970,16 +2116,19 @@ def _scalar_relation(
             return "exact"
         return "unknown"
     # <subject> <attribute> <verb> <value> <unit> [for <scope> | per <unit>]
-    if not _scalar_subject(original[:-2], shared_anchor_phrases):
+    subject = _scalar_subject(original[:-2], shared_anchor_phrases)
+    if not subject:
         return "unknown"
     attribute, verb = prefix[-2:]
     if (attribute in {"latency", "timeout", "duration"} and verb in {"is", "was", "records", "equals"}
             and unit in _DURATION_UNITS
-            and (not tail or (tail[0] == "for" and _closed_population_phrase(tail[1:])))):
+            and (not tail or (tail[0] == "for" and _resolved_measurement_scope(
+                tail[1:], subject, shared_anchor_phrases)))):
         return "exact"
     if (attribute == "limit" and verb in {"is", "was", "equals"}
             and _limit_unit(unit)
-            and (not tail or (len(tail) == 2 and tail[0] == "per" and _limit_unit(tail[1])))):
+            and (not tail or (len(tail) == 2 and tail[0] == "per"
+                              and _limit_unit(tail[1], denominator=True)))):
         return "exact"
     return "unknown"
 
@@ -2013,8 +2162,12 @@ def _same_assertion(
     A difference that prevents an O4 fold is insufficient. Keep every other
     token, including named subjects, units, conditions, dates and modifiers.
     """
-    left, right = map(_normalize_reconciliation_text, (ca, cb))
-    if not all(map(_assertion_eligible, (left, right))) or _BOUND.search(left) or _BOUND.search(right):
+    if not all(map(_assertion_eligible, (ca, cb))):
+        return False
+    # Inspect labels before stripping presentation markup, and keep the raw
+    # originals for the independent, case-sensitive scalar subject check.
+    left, right = (_normalize_reconciliation_text(_unwrap_leading_emphasis(t)) for t in (ca, cb))
+    if _BOUND.search(left) or _BOUND.search(right):
         return False
     if band == "attribute_conflict":
         from decimal import Decimal
@@ -2068,7 +2221,7 @@ def _confirm_reconciliation_verdict(
 ) -> dict[str, Any]:
     """AD-2 Stage 2. Explicitly abstain whenever equivalence is uncertain."""
     abstain = {"verdict": "abstain", "confirmed": False}
-    if not verdict or a.get("context") != b.get("context"):
+    if not verdict or a.get("point_kind") != b.get("point_kind") or a.get("context") != b.get("context"):
         return abstain
     ca, cb = str(a["content"]), str(b["content"])
     if not all(map(_assertion_eligible, (ca, cb))):
@@ -2102,10 +2255,6 @@ def _point_source_identity_set(
     # for one of these IDs and cannot supply a second independent witness.
     return {sid for sid in links.get(pid, ())
             if source_meta.get(sid, {}).get("url") != CONSOLIDATION_AGENT_SOURCE_URL}
-
-
-def _sources_independent(sa: set[str] | frozenset[str], sb: set[str]) -> bool:
-    return bool(sa - sb) and bool(sb - sa)
 
 
 def _claim_impact(
@@ -2199,6 +2348,7 @@ class _Coverage:
     state: str = "unconfigured"
     failed_legs: tuple[str, ...] = ()
     overflow: bool = False
+    deferred: set[tuple[str, str]] = field(default_factory=set)
     point_more_pairs: dict[str, bool] = field(default_factory=dict)
     point_deferred: set[str] = field(default_factory=set)
     attempts: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -2209,7 +2359,7 @@ class _Coverage:
 
     @property
     def more_pairs(self) -> bool:
-        return any(self.point_more_pairs.values())
+        return bool(self.deferred) or any(self.point_more_pairs.values())
 
     def advance_completed(self) -> None:
         for pid, cursor in self.next_points.items():
@@ -2241,12 +2391,11 @@ def _generate_reconciliation_pairs(
     import heapq
     from collections import defaultdict, deque
     from functools import cache, lru_cache
-    from itertools import islice
 
-    from .dedup_service import record_claim_seeds
+    from .dedup_service import independent_sources, record_claim_seeds
 
     coverage = _Coverage()
-    if not dirty_ids:
+    if not dirty_ids and not (progress or {}).get("deferred"):
         # Validate the DSN and tenant even on the initial empty scan. An
         # empty query resolves configuration without issuing a search.
         coverage.include(record_claim_seeds(sdk, content=""))
@@ -2274,12 +2423,19 @@ def _generate_reconciliation_pairs(
         for key in keys[pid]:
             postings[key].append(pid)
 
+    @lru_cache(maxsize=512)
+    def eligible_posting(key: Posting, witnesses: frozenset[str] | None) -> tuple[str, ...]:
+        # Eligibility determines both density and page boundaries. A peer
+        # excluded from the fingerprint must never change the paging mode.
+        return tuple(
+            other for other in postings[key]
+            if sources is None or witnesses is None or independent_sources(witnesses, sources[other])
+        )
+
     @cache
-    def posting_version(key: Posting) -> str:
-        # Hash each ordered posting once, even for 10k dirty members.
-        assert versions is not None
-        members = [versions[other] for other in postings[key]]
-        return hashlib.sha256("".join(members).encode()).hexdigest()
+    def posting_membership(key: Posting, witnesses: frozenset[str] | None) -> str:
+        members = eligible_posting(key, witnesses)
+        return hashlib.sha256(json.dumps(members).encode()).hexdigest()
 
     prior = (progress or {}).get("points", {})
     # Attempts affect priority only. They survive endpoint edits within
@@ -2290,27 +2446,42 @@ def _generate_reconciliation_pairs(
     }
     window = RECONCILIATION_MAX_CANDIDATES_PER_POINT
 
-    @lru_cache(maxsize=512)
-    def dense_page(key: Posting, witnesses: frozenset[str] | None, offset: int) -> list[str]:
-        # Cut the page *after* eligibility. Claims from one source often
-        # fill a whole posting. Share its scan across matching dirty claims.
-        eligible = (
-            other for other in postings[key]
-            if sources is None or witnesses is None or _sources_independent(witnesses, sources[other])
+    excluded = exclude_pairs or set()
+
+    def eligible_pair(a: str, b: str) -> bool:
+        return (
+            a != b and a in by_id and b in by_id
+            and by_id[a].get("point_kind") == by_id[b].get("point_kind")
+            and anchors[a] == anchors[b]
+            and (sources is None or independent_sources(sources[a], sources[b]))
+            and (a, b) not in excluded
         )
-        return list(islice(eligible, offset, offset + window + 1))
+
+    # An unfinished shared comparison outlives either endpoint's cursor.
+    # Revalidate before spending a turn. The original page may no longer
+    # exist, or the other endpoint may already be marked complete.
+    coverage.deferred = {
+        (a, b) for a, b in (progress or {}).get("deferred", ()) if eligible_pair(a, b)
+    }
+    carry = deque(sorted(coverage.deferred, key=lambda pair: (coverage.attempts.get(pair, 0), pair)))
 
     queues: dict[str, deque[tuple[str, str]]] = {}
+    unranked: set[str] = set()
     priority: dict[str, float] = {}
-    excluded = exclude_pairs or set()
     seed_cache = {}
     for pid in dirty_ids:
         if pid not in by_id:
             continue
         point = by_id[pid]
+        witnesses = frozenset(sources[pid]) if sources is not None else None
+        # A dense token posting contributes nothing when the anchor covers
+        # it. Use exactly the same postings for cursor identity and scoring.
+        active_keys = [key for key in keys[pid] if not (
+            anchors[pid] and key[0] == "token" and len(eligible_posting(key, witnesses)) > RECONCILIATION_TOKEN_BUCKET_CAP
+        )]
         cursor: dict[str, Any] = {}
         if versions is not None:
-            fingerprint = [versions[pid], *(posting_version(key) for key in keys[pid])]
+            fingerprint = [versions[pid], *(posting_membership(key, witnesses) for key in active_keys)]
             version = hashlib.sha256("".join(fingerprint).encode()).hexdigest()
             cursor = prior.get(pid, {})
             if cursor.get("version") != version:
@@ -2323,17 +2494,13 @@ def _generate_reconciliation_pairs(
         seen = tuple(cursor.get("seen_seeds", ()))
         overflow = False
         scores: dict[str, float] = defaultdict(float)
-        for key in keys[pid]:
-            bucket = postings[key]
+        for key in active_keys:
+            bucket = eligible_posting(key, witnesses)
             kind = key[0]
             cap = RECONCILIATION_TOKEN_BUCKET_CAP if kind == "token" else RECONCILIATION_ANCHOR_BUCKET_CAP
             if len(bucket) > cap:
-                # An anchor posting covers every compatible pair in the
-                # token posting. Without one, page common words as well.
-                if kind == "token" and anchors[pid]:
-                    continue
-                witnesses = frozenset(sources[pid]) if sources is not None else None
-                bucket = dense_page(key, witnesses, current_page * window)
+                offset = current_page * window
+                bucket = bucket[offset:offset + window + 1]
                 overflow |= len(bucket) > window
                 bucket = bucket[:window]
             elif current_page:
@@ -2365,19 +2532,15 @@ def _generate_reconciliation_pairs(
                 scores[other] += 2.0 + seeds.scores[other]
         eligible_pairs = []
         for other in scores:
-            if pid == other or point.get("point_kind") != by_id[other].get("point_kind"):
-                continue
-            if anchors[pid] != anchors[other]:
-                continue
-            if sources is not None and not _sources_independent(sources[pid], sources[other]):
-                continue
             pair = (pid, other) if pid < other else (other, pid)
-            if pair not in excluded:
+            if pair not in coverage.deferred and eligible_pair(*pair):
                 eligible_pairs.append((coverage.attempts.get(pair, 0), -scores[other], pair))
         if eligible_pairs:
-            # One extra distinct pair witnesses an unfinished page even
-            # when some of this Point's pairs are served by other queues.
-            ranked = heapq.nsmallest(max_pairs + 1, eligible_pairs)
+            # Any tail outside the ranked window must hold this cursor,
+            # even if a sibling takes responsibility for every visible pair.
+            ranked = heapq.nsmallest(max_pairs, eligible_pairs)
+            if len(ranked) < len(eligible_pairs):
+                unranked.add(pid)
             priority[pid] = ranked[0][1]
             queues[pid] = deque(pair for _, _, pair in ranked)
 
@@ -2390,25 +2553,38 @@ def _generate_reconciliation_pairs(
     for pid in sorted(queues, key=lambda pid: (priority[pid], pid)):
         if first_choices.setdefault(queues[pid][0], pid) != pid:
             shared_choices.append(pid)
-    turns = deque(first_choices.values())
+    turns: deque[str | None] = deque(first_choices.values())
     turns.extend(shared_choices)
+    if carry:
+        # None represents the shared queue, never a graph Point ID.
+        turns.append(None)
     resume = (progress or {}).get("next_pid")
-    if resume in queues:
+    if resume in turns:
         turns.rotate(-turns.index(resume))
     selected: dict[tuple[str, str], None] = {}
     while turns and len(selected) < max_pairs:
-        pid = turns.popleft()
-        queue = queues[pid]
+        turn = turns.popleft()
+        queue = carry if turn is None else queues[turn]
         while queue and queue[0] in selected:
             queue.popleft()
         if queue:
             selected[queue.popleft()] = None
             if queue:
-                turns.append(pid)
-    coverage.point_more_pairs = {
-        pid: any(pair not in selected for pair in queue) for pid, queue in queues.items()
-    }
-    coverage.next_pid = next((pid for pid in turns if coverage.point_more_pairs[pid]), None)
+                turns.append(turn)
+    coverage.deferred = set(carry)
+    # Do not let a shorter queue wait on work also in a longer one. When
+    # it advances, save the shared remainder independently of both cursors.
+    accounted: set[tuple[str, str]] = set()
+    for pid in sorted(queues, key=lambda i: (-len(queues[i]), i)):
+        remaining = set(queues[pid]).difference(selected)
+        more = pid in unranked or not remaining.issubset(accounted)
+        coverage.point_more_pairs[pid] = more
+        if not more:
+            coverage.deferred.update(remaining)
+        accounted.update(remaining)
+    coverage.next_pid = next((
+        turn for turn in turns if turn is None or coverage.point_more_pairs[turn]
+    ), None)
     return list(selected), coverage.more_pairs or coverage.overflow, coverage
 
 
@@ -2480,6 +2656,38 @@ def _apply_reconciliation_fold(
     if stored.get("dedup_reviewed") != "merge" or stored.get("dedup_target_id") != sid:
         raise RuntimeError("fold marker not persisted")
     return missing
+
+
+def _fold_metadata(
+    pair: tuple[str, str], points: Mapping[str, Mapping[str, Any]], anchors: Mapping[str, Sequence[str]],
+) -> str:
+    snapshot = [(points[i]["content"], points[i]["point_kind"], points[i]["context"], sorted(anchors[i]))
+                for i in pair]
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _pending_fold_eligible(
+    pending: Mapping[str, Any], points: Mapping[str, Mapping[str, Any]],
+    anchors: Mapping[str, Sequence[str]], sources: Mapping[str, set[str]],
+) -> bool:
+    """Restore original witnesses only for the exact transfer that was interrupted."""
+    from .dedup_service import independent_sources
+
+    sid, fid = pending.get("survivor"), pending.get("folded")
+    if not sid or not fid or sid not in points or fid not in points:
+        return False
+    survivor, folded = points[sid], points[fid]
+    prior, incoming = set(pending.get("to", ())), set(pending.get("from", ()))
+    return (
+        survivor["point_kind"] == folded["point_kind"]
+        and survivor["context"] == folded["context"]
+        and anchors[sid] == anchors[fid]
+        and all(p["reviewed"] != "reject" and _assertion_eligible(p["content"]) for p in (survivor, folded))
+        and independent_sources(prior, incoming)
+        and sources[fid] == incoming
+        and prior <= sources[sid] <= prior | incoming
+        and pending.get("metadata") == _fold_metadata((sid, fid), points, anchors)
+    )
 
 
 def run_retrospective_reconciliation(
@@ -2589,14 +2797,8 @@ def run_retrospective_reconciliation(
     }
     resolved_pairs |= examined
     pending = previous.get("fold") or {}
-    if pending:
-        sid, fid = pending["survivor"], pending["folded"]
-        # A partial union must not turn an independent pair into an ineligible
-        # subset on retry. Reuse only the exact pre-attachment witnesses.
-        if not (sid in sources and fid in sources and sources[fid] == set(pending["from"])
-                and set(pending["to"]) <= sources[sid] <= set(pending["to"] + pending["from"])
-                and digest([point_by_id[i]["content"] for i in (sid, fid)]) == pending["content"]):
-            pending = {}
+    if pending and not _pending_fold_eligible(pending, point_by_id, anchors_by_point, sources):
+        pending = {}
 
     pairs, truncated, retrieval = _generate_reconciliation_pairs(
         sdk, points, dirty_ids, anchors_by_point,
@@ -2606,9 +2808,11 @@ def run_retrospective_reconciliation(
     if pending:
         left, right = sorted((pending["survivor"], pending["folded"]))
         retry = (left, right)
-        if retry not in resolved_pairs and anchors_by_point[retry[0]] == anchors_by_point[retry[1]]:
+        if retry not in resolved_pairs:
             if retry not in pairs and len(pairs) >= cfg.max_reconciliation_pairs:
-                for pid in pairs.pop():
+                displaced = pairs.pop()
+                retrieval.deferred.add(displaced)
+                for pid in displaced:
                     retrieval.point_more_pairs[pid] = True
                 truncated = True
             pairs = [retry] + [pair for pair in pairs if pair != retry]
@@ -2623,9 +2827,19 @@ def run_retrospective_reconciliation(
         stats["budget_capped"] = True
     stats["candidate_pairs"] = len(pairs)
 
+    # Selecting a carried pair takes it off the queue, but its original
+    # posting may be gone. Keep it recoverable through every intervening
+    # checkpoint until its own assessment or write is durable.
+    pending_carried = {(a, b) for a, b in previous.get("deferred", ())}.intersection(pairs)
+
     def save_progress() -> None:
+        checkpoint_deferred = retrieval.deferred | pending_carried
+        if pending:
+            left, right = sorted((pending["survivor"], pending["folded"]))
+            checkpoint_deferred.discard((left, right))
         _save_pair_progress(proj, {
             "points": retrieval.points,
+            "deferred": sorted(checkpoint_deferred),
             "next_pid": retrieval.next_pid,
             "attempts": [[a, b, count] for (a, b), count in sorted(retrieval.attempts.items())],
             "examined": [[a, b, versions[a], versions[b]] for a, b in sorted(examined)],
@@ -2656,6 +2870,7 @@ def run_retrospective_reconciliation(
         retrieval.attempts[ida, idb] = retrieval.attempts.get((ida, idb), 0) + 1
         if not result["confirmed"]:
             examined.add((ida, idb))
+            pending_carried.discard((ida, idb))
             continue
         impact = 0.0
         if result["verdict"] == "contradiction":
@@ -2730,6 +2945,7 @@ def run_retrospective_reconciliation(
                 a["reviewed"] == "reject" or b["reviewed"] == "reject"
             ):
                 examined.add((ida, idb))
+                pending_carried.discard((ida, idb))
                 continue
             required = {i: meta[i]["url"] for i in sources[sid] | sources[fid]}
             fold: dict[str, Any] = {
@@ -2760,12 +2976,13 @@ def run_retrospective_reconciliation(
                     # the same transfer. Leave both Points intact and move on.
                     assessment["action"] = "incompatible_source_reads"
                     examined.add((ida, idb))
+                    pending_carried.discard((ida, idb))
                     if retrying:
                         pending = {}
                     continue
                 pending = {"survivor": sid, "folded": fid, "from": sorted(sources[fid]),
                            "to": sorted(prior_sources), "reads": reads,
-                           "content": digest([survivor["content"], folded["content"]])}
+                           "metadata": _fold_metadata((sid, fid), point_by_id, anchors_by_point)}
                 save_progress()
                 fold["sources_attached"] = _apply_reconciliation_fold(
                     sdk, survivor, folded, anchors_by_point, required, reads,
@@ -2780,6 +2997,7 @@ def run_retrospective_reconciliation(
                 break
             pending = {}
             fold["written"] = True
+            pending_carried.discard((ida, idb))
             stats["duplicates_folded"] += 1
             continue
 
@@ -2808,6 +3026,7 @@ def run_retrospective_reconciliation(
                     proj, item_id=item_id, **fields,
                     pattern_key=f"{RECONCILIATION_CLARIFY_KIND}:{band}", now_iso=now_iso,
                 )
+                pending_carried.discard((ida, idb))
             if active:
                 stats["clarify_items"].append(item_dict)
                 stats["nands_clarified"] += 1
@@ -2823,6 +3042,7 @@ def run_retrospective_reconciliation(
                 if agent_source_id is None:
                     agent_source_id = ensure_consolidation_source(sdk)
                 res = sdk.link_entities("refutes", ida, idb)
+                pending_carried.discard((ida, idb))
                 op_id = res.get("id") if isinstance(res, Mapping) else None
                 for endpoint in (ida, idb, op_id):
                     if endpoint:
@@ -2845,8 +3065,6 @@ def run_retrospective_reconciliation(
     stats["agent_source_id"] = agent_source_id
     if not dry_run:
         if truncated or retrieval.point_deferred or retrieval.failed_legs:
-            # Graph and record paths can surface the same pair on different
-            # pages. Keep negative assessments until an endpoint changes.
             retrieval.advance_completed()
             save_progress()
         else:
