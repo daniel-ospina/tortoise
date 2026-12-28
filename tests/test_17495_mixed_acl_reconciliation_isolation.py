@@ -2475,7 +2475,9 @@ def test_17495_round15_unprovenced_ext_and_hidden_review_state(mixed_env):
     assert hidden_ref in list(raw_rej.get("dedup_rejected_targets") or [])
 
 
-def test_17495_round16_hold_extractor_facts_claim_and_bundle(mixed_env, tmp_path):
+def test_17495_round16_hold_extractor_facts_claim_and_bundle(
+    mixed_env, tmp_path, monkeypatch,
+):
     """Round-16: hidden holds, extractor facts, claim aliases, bundle endpoints."""
     import time
 
@@ -2584,15 +2586,31 @@ def test_17495_round16_hold_extractor_facts_claim_and_bundle(mixed_env, tmp_path
         "p.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": pt_id},
     )
+    from tortoise import dedup_service
+
+    seed_calls = []
+
+    def record_seeds(*args, **kwargs):
+        seed_calls.append(kwargs["content"])
+        return []
+
+    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", record_seeds)
+    claim_text = "R16 claim candidate visible"
     with ep_visibility_scope(frozenset({pt_id})):
-        scoped_rows = sdk._claim_candidate_rows("statement", limit=100)
+        scoped_rows = sdk._claim_candidate_rows(
+            "statement", limit=1, content=claim_text,
+        )
         row = next((r for r in scoped_rows if r.get("id") == pt_id), None)
         assert row is not None
         assert "aliases" not in row
         assert "r16 private point alias" not in json.dumps(
             scoped_rows, default=str,
         )
-    owner_rows = sdk._claim_candidate_rows("statement", limit=100)
+    assert seed_calls == []
+    owner_rows = sdk._claim_candidate_rows(
+        "statement", limit=100, content=claim_text,
+    )
+    assert seed_calls == [claim_text]
     owner_row = next((r for r in owner_rows if r.get("id") == pt_id), None)
     assert owner_row and "r16 private point alias" in owner_row.get("aliases", [])
 

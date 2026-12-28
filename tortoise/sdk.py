@@ -63177,7 +63177,12 @@ class TortoiseSDK:
             from .ep_visibility import is_id_visible, resolve_visible_ids
             _vis = resolve_visible_ids()
         except Exception:
-            _vis = frozenset()
+            return []
+        if _vis is not None:
+            if not _vis:
+                return []
+            clauses.append("n.id IN $visible_claim_ids")
+            params["visible_claim_ids"] = sorted(_vis)
         rows = self._get_proj().g.ro_query(
             "MATCH (n:Point) WHERE " + " AND ".join(clauses)
             + " AND n.content IS NOT NULL"
@@ -63214,9 +63219,10 @@ class TortoiseSDK:
             out.append(row_dict)
         # #17490: on a record-backed deployment, seed the authored candidate
         # window from Postgres FTS + pgvector so a prior outside the recency
-        # window is still reachable. Additive + fail-open: embedded/unarmed is
-        # the empty answer and the graph window above stands unchanged.
-        if content and out is not None:
+        # window is still reachable. The record legs rank tenant-wide, so only
+        # use them without a caller filter. Hidden rows could otherwise displace
+        # visible candidates from the bounded seed window before graph hydration.
+        if content and _vis is None:
             seen_ids = {row["id"] for row in out}
             try:
                 from tortoise.dedup_service import record_claim_seed_ids
