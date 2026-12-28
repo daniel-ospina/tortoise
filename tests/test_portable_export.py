@@ -1188,6 +1188,66 @@ def test_hosted_export_audits_project_narrowing_refusal_on_both_routes(hosted_ex
     assert graph_audits[0]["detail"]["graph_id"] == "g-custom-2"
 
 
+def test_hosted_export_audits_401_and_429_refusals_on_both_routes(hosted_export_client, monkeypatch):
+    """#17584: unauthenticated (401) and rate-limited (429) export attempts are audited."""
+    tc, _fake, _db_path, audit_events = hosted_export_client
+    app.dependency_overrides.pop(get_current_user, None)
+
+    r_org_401 = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r_org_401.status_code == 401, r_org_401.text
+    r_graph_401 = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r_graph_401.status_code == 401, r_graph_401.text
+
+    org_401 = [e for e in audit_events if e["operation"] == "team_export"]
+    graph_401 = [e for e in audit_events if e["operation"] == "graph_export"]
+    assert len(org_401) == 1 and org_401[0]["detail"]["status"] == "refused"
+    assert org_401[0]["detail"]["reason"] == "http_401"
+    assert len(graph_401) == 1 and graph_401[0]["detail"]["status"] == "refused"
+    assert graph_401[0]["detail"]["reason"] == "http_401"
+    assert graph_401[0]["detail"]["graph_id"] == "g-custom-2"
+
+    audit_events.clear()
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": OWNER_UID}
+
+    from fastapi import HTTPException
+
+    async def _rate_limited(*args, **kwargs):
+        raise HTTPException(status_code=429, detail="Too many export requests")
+
+    monkeypatch.setattr(ha_mod, "_check_sensitive_op_rate_limit", _rate_limited)
+    r_org_429 = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r_org_429.status_code == 429, r_org_429.text
+    r_graph_429 = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r_graph_429.status_code == 429, r_graph_429.text
+
+    org_429 = [e for e in audit_events if e["operation"] == "team_export"]
+    graph_429 = [e for e in audit_events if e["operation"] == "graph_export"]
+    assert len(org_429) == 1 and org_429[0]["detail"]["reason"] == "rate_limited"
+    assert org_429[0]["actor_user_id"] == OWNER_UID
+    assert len(graph_429) == 1 and graph_429[0]["detail"]["reason"] == "rate_limited"
+    assert graph_429[0]["detail"]["graph_id"] == "g-custom-2"
+
+
+def test_hosted_export_refusal_survives_audit_worker_failure(hosted_export_client, monkeypatch):
+    """#17584: an audit subsystem 503 must never mask the typed 403 export refusal."""
+    tc, _fake, _db_path, _audit_events = hosted_export_client
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": MEMBER_UID}
+
+    from fastapi import HTTPException
+
+    async def _audit_boom(*args, **kwargs):
+        raise HTTPException(status_code=503, detail={"error": "graph_unavailable"})
+
+    monkeypatch.setattr(ha_mod, "_async_audit", _audit_boom)
+    r_org = tc.get(f"/v1/organizations/{ORG_ID}/export?format=jsonld")
+    assert r_org.status_code == 403, r_org.text
+    assert r_org.json()["detail"]["error_code"] == "EXPORT_FORBIDDEN"
+
+    r_graph = tc.get(f"/v1/graphs/g-custom-2/export?org_id={ORG_ID}&format=turtle")
+    assert r_graph.status_code == 403, r_graph.text
+    assert r_graph.json()["detail"]["error_code"] == "EXPORT_FORBIDDEN"
+
+
 def test_build_portable_artifact_wrapper_compat():
     raw = b'{"@context":{},"@graph":[]}\n'
     key = os.urandom(32)

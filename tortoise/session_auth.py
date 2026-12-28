@@ -64,28 +64,33 @@ _COOLDOWN_S = float(os.environ.get("TORTOISE_JWKS_COOLDOWN", "30"))  # failure/m
 #: ``last_sign_in_at`` in hosted mode, or the signed JWT's ``auth_time`` in
 #: registry/self-host mode) — never a request header, query param or cookie.
 EXPORT_REAUTH_MAX_AGE_SECONDS = 900
-#: Tolerance for a server-verified timestamp slightly ahead of this process's clock.
-_REAUTH_FUTURE_SKEW_SECONDS = 60
 
 
 def _as_utc_datetime(value) -> datetime | None:
-    """Parse a server-verified re-auth timestamp (ISO string, datetime, epoch seconds)."""
+    """Parse a server-verified tz-aware re-auth timestamp (ISO string, datetime, epoch seconds).
+
+    Fail-closed: naive datetimes and naive ISO strings (missing timezone offset
+    or ``Z``) and non-finite numeric epochs return ``None``.
+    """
     if value is None or isinstance(value, bool):
         return None
     try:
         if isinstance(value, datetime):
             dt = value
         elif isinstance(value, (int, float)):
-            dt = datetime.fromtimestamp(float(value), tz=UTC)
+            fval = float(value)
+            if not math.isfinite(fval):
+                return None
+            dt = datetime.fromtimestamp(fval, tz=UTC)
         elif isinstance(value, str):
             dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
         else:
             return None
     except (OverflowError, OSError, ValueError, TypeError):
         return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        return None
+    return dt.astimezone(UTC)
 
 
 def reauth_fresh(
@@ -94,22 +99,30 @@ def reauth_fresh(
     max_age_seconds: int = EXPORT_REAUTH_MAX_AGE_SECONDS,
     now: datetime | None = None,
 ) -> bool:
-    """True iff *reauth_at* is a server-verified timestamp inside the window.
+    """True iff *reauth_at* is a server-verified UTC/tz-aware timestamp inside ``[0, max_age_seconds]``.
 
-    Fail-closed: missing, malformed, non-positive-window, or implausibly future
-    timestamps are stale. Shared by the #1765 identity gates and the #17584
-    export step-up gate so the two cannot drift apart.
+    Fail-closed: missing, malformed, naive, future, non-finite, or
+    non-positive-window inputs are stale. Shared by the #1765 identity gates
+    and the #17584 export step-up gate so the two cannot drift apart.
     """
-    if not isinstance(max_age_seconds, (int, float)) or max_age_seconds <= 0:
+    if (
+        isinstance(max_age_seconds, bool)
+        or not isinstance(max_age_seconds, (int, float))
+        or not math.isfinite(max_age_seconds)
+        or max_age_seconds <= 0
+    ):
         return False
     parsed = _as_utc_datetime(reauth_at)
     if parsed is None:
         return False
-    now_dt = now or datetime.now(UTC)
-    if now_dt.tzinfo is None:
-        now_dt = now_dt.replace(tzinfo=UTC)
+    if now is None:
+        now_dt = datetime.now(UTC)
+    else:
+        if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+            return False
+        now_dt = now.astimezone(UTC)
     age = (now_dt - parsed).total_seconds()
-    return -_REAUTH_FUTURE_SKEW_SECONDS <= age <= max_age_seconds
+    return 0 <= age <= max_age_seconds
 
 # ── the JWKS fetch budget: PER-PHASE narrowing under a HARD TOTAL (#3284) ──
 #

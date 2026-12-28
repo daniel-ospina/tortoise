@@ -20722,8 +20722,24 @@ def _deferred_sensitive_op(op: str):
                     (a for a in args if isinstance(a, Request)), None)
             key = None
             if request is not None:
-                key = await _check_sensitive_op_rate_limit(
-                    request, op, defer_charge=True)
+                try:
+                    key = await _check_sensitive_op_rate_limit(
+                        request, op, defer_charge=True)
+                except HTTPException as exc:
+                    if op == "export":
+                        _gid = kwargs.get("graph_id")
+                        _oid = kwargs.get("org_id") or ""
+                        _usr = kwargs.get("user") or {}
+                        _fmt = kwargs.get("format", "tortoise")
+                        await _audit_export_refusal(
+                            request, _usr, org_id=_oid, graph_id=_gid,
+                            operation="graph_export" if _gid is not None else "team_export",
+                            resource_type="graph" if _gid is not None else "team",
+                            resource_id=_gid if _gid is not None else _oid,
+                            fmt=_fmt,
+                            reason=_export_http_refusal_reason(exc, "rate_limited"),
+                        )
+                    raise
             try:
                 result = await fn(*args, **kwargs)
             except HTTPException as exc:
@@ -49366,19 +49382,49 @@ async def _audit_export_refusal(
     reason: str,
     reauth_at=None,
 ) -> None:
-    await _async_audit(
-        request, org_id, operation,
-        resource_type=resource_type, resource_id=resource_id,
-        actor_user_id=user.get("user_id"),
-        detail={
-            "status": "refused",
-            "reason": reason,
-            "format": fmt,
-            "graph_id": graph_id,
-            "reauth_at": _export_audit_reauth_at(reauth_at),
-            "encrypted": False,
-        },
-    )
+    try:
+        await _async_audit(
+            request, org_id, operation,
+            resource_type=resource_type, resource_id=resource_id,
+            actor_user_id=user.get("user_id"),
+            detail={
+                "status": "refused",
+                "reason": reason,
+                "format": fmt,
+                "graph_id": graph_id,
+                "reauth_at": _export_audit_reauth_at(reauth_at),
+                "encrypted": False,
+            },
+        )
+    except Exception as exc:
+        _logger.warning(
+            "export refusal audit failed (%s/%s): %s",
+            operation, reason, type(exc).__name__,
+        )
+
+
+async def _get_export_user(request: Request) -> dict:
+    """Session-only auth dependency for export routes that audits auth refusals (#17584)."""
+    try:
+        return await _session_user_with_overrides(request)
+    except HTTPException as exc:
+        path_params = getattr(request, "path_params", None) or {}
+        query_params = getattr(request, "query_params", None) or {}
+        graph_id = path_params.get("graph_id")
+        org_id = path_params.get("org_id") or query_params.get("org_id") or ""
+        fmt = query_params.get("format") or "tortoise"
+        is_graph = graph_id is not None
+        await _audit_export_refusal(
+            request, {},
+            org_id=org_id,
+            graph_id=graph_id,
+            operation="graph_export" if is_graph else "team_export",
+            resource_type="graph" if is_graph else "team",
+            resource_id=graph_id if is_graph else org_id,
+            fmt=fmt,
+            reason=_export_http_refusal_reason(exc, f"http_{exc.status_code}"),
+        )
+        raise
 
 
 @app.get("/v1/organizations/{org_id}/export", dependencies=[Depends(_bounded_read_admission)])
@@ -49386,7 +49432,7 @@ async def _audit_export_refusal(
 async def export_org(
     org_id: str,
     request: Request,
-    user: dict = Depends(get_current_user),  # noqa: B008
+    user: dict = Depends(_get_export_user),  # noqa: B008
     format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
     live_only: bool = False,
     exclude_episodic: bool = False,
@@ -49656,7 +49702,7 @@ async def export_graph(
     graph_id: str,
     request: Request,
     org_id: str,
-    user: dict = Depends(get_current_user),  # noqa: B008
+    user: dict = Depends(_get_export_user),  # noqa: B008
     format: Literal["tortoise", "jsonld", "turtle"] = "tortoise",
     live_only: bool = False,
     exclude_episodic: bool = False,

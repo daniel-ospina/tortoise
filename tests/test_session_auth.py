@@ -1547,17 +1547,24 @@ def test_export_reauth_fresh_fails_closed_and_honours_window():
 
     assert sa.EXPORT_REAUTH_MAX_AGE_SECONDS == 900
     now = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+    assert sa.reauth_fresh(now.isoformat(), now=now) is True
     assert sa.reauth_fresh((now - timedelta(seconds=900)).isoformat(), now=now) is True
     assert sa.reauth_fresh((now - timedelta(seconds=901)).isoformat(), now=now) is False
     assert sa.reauth_fresh(None, now=now) is False
     assert sa.reauth_fresh("not-a-timestamp", now=now) is False
     assert sa.reauth_fresh((now - timedelta(seconds=10)).timestamp(), now=now) is True
+    assert sa.reauth_fresh((now + timedelta(seconds=1)).isoformat(), now=now) is False
+    assert sa.reauth_fresh((now + timedelta(seconds=60)).isoformat(), now=now) is False
     assert sa.reauth_fresh((now + timedelta(seconds=120)).isoformat(), now=now) is False
-    assert sa.reauth_fresh((now + timedelta(seconds=10)).isoformat(),
-                           max_age_seconds=0, now=now) is False
+    assert sa.reauth_fresh(now.isoformat(), max_age_seconds=0, now=now) is False
+    assert sa.reauth_fresh((now - timedelta(seconds=10)).isoformat(),
+                           max_age_seconds=True, now=now) is False
     assert sa.reauth_fresh(True, max_age_seconds=10**12, now=now) is False
+    assert sa.reauth_fresh(float("inf"), now=now) is False
+    assert sa.reauth_fresh(float("nan"), now=now) is False
     naive = (now - timedelta(seconds=10)).replace(tzinfo=None)
-    assert sa.reauth_fresh(naive, now=now) is True
+    assert sa.reauth_fresh(naive, now=now) is False
+    assert sa.reauth_fresh(naive.isoformat(), now=now) is False
 
 
 def test_verify_session_jwt_surfaces_reauth_at_alias(monkeypatch):
