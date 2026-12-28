@@ -2028,3 +2028,95 @@ def test_all_undated_revival_clears_supersession_decision_fields():
             reference = state
         assert state == reference, (order, state, reference)
     assert reference[0] == {("pt_rev_c", "pt_rev_u"), ("pt_rev_u", "pt_rev_a")}
+
+
+def test_all_undated_four_claim_redundant_orders_converge():
+    """A 4-claim all-undated redundant set must converge to one chain and
+    decision state across all 24 arrival orders."""
+    def run_all_undated(order):
+        directory = tempfile.mkdtemp(prefix="tortoise_17493_perm_u4_")
+        client = TortoiseSDK(os.path.join(directory, "test.db"))
+        try:
+            proj = client._get_proj()
+            a = client._create_point(
+                "statement", "perm a", id="pt_pu4_a", dedup=False)["id"]
+            u1 = client._create_point(
+                "statement", "perm u1", id="pt_pu4_u1", dedup=False)["id"]
+            u2 = client._create_point(
+                "statement", "perm u2", id="pt_pu4_u2", dedup=False)["id"]
+            c = client._create_point(
+                "statement", "perm c", id="pt_pu4_c", dedup=False)["id"]
+            records = {"au1": (a, u1), "u1u2": (u1, u2),
+                       "u2c": (u2, c), "ac": (a, c)}
+            for key in order:
+                old, new = records[key]
+                warnings, skipped = [], []
+                apply_supersessions(
+                    proj, client,
+                    [{"superseded": old, "supersedes_by": new}],
+                    session_id="session-perm-u4", warn=warnings.append,
+                    skipped=skipped)
+                assert not warnings and not skipped, (order, key, warnings, skipped)
+            nodes = [a, u1, u2, c]
+            state = tuple(
+                (_props(client, p).get("status"),
+                 _props(client, p).get("supersessionCandidateId"),
+                 _props(client, p).get("supersessionTargetId"),
+                 _props(client, p).get("supersessionBand"),
+                 _props(client, p).get("supersessionLLR"))
+                for p in sorted(nodes)
+            )
+            return (
+                state,
+                _corrects_edges(client, nodes),
+                _props(client, c).get("status"),
+            )
+        finally:
+            client.close()
+            shutil.rmtree(directory, ignore_errors=True)
+
+    reference = None
+    for order in itertools.permutations(("au1", "u1u2", "u2c", "ac")):
+        state = run_all_undated(order)
+        if reference is None:
+            reference = state
+        assert state == reference, (order, state, reference)
+    assert reference[1] == {
+        ("pt_pu4_c", "pt_pu4_u2"),
+        ("pt_pu4_u2", "pt_pu4_u1"),
+        ("pt_pu4_u1", "pt_pu4_a"),
+    }
+    assert reference[2] == "live"
+
+
+def test_undated_multi_hop_explicit_reversal_revives_new_top():
+    """An explicit reversal closing a multi-hop undated cycle must win and
+    revive the new claim as live top instead of skipping fail-open."""
+    directory = tempfile.mkdtemp(prefix="tortoise_17493_revcycle_")
+    client = TortoiseSDK(os.path.join(directory, "test.db"))
+    try:
+        proj = client._get_proj()
+        ids = {
+            name: client._create_point(
+                "statement", f"revcycle {name}", id=f"pt_rc_{name}",
+                dedup=False)["id"]
+            for name in ("a", "c", "b")
+        }
+        for old, new in (
+            (ids["a"], ids["c"]), (ids["c"], ids["b"]), (ids["b"], ids["a"]),
+        ):
+            warnings, skipped = [], []
+            apply_supersessions(
+                proj, client, [{"superseded": old, "supersedes_by": new}],
+                session_id="session-revcycle", warn=warnings.append,
+                skipped=skipped)
+            assert not warnings and not skipped, (old, new, warnings, skipped)
+        assert _props(client, ids["a"]).get("status") == "live"
+        edges = _corrects_edges(client, list(ids.values()))
+        assert edges == {
+            ("pt_rc_a", "pt_rc_b"),
+            ("pt_rc_b", "pt_rc_c"),
+        }
+    finally:
+        client.close()
+        shutil.rmtree(directory, ignore_errors=True)

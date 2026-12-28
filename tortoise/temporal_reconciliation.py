@@ -523,9 +523,38 @@ def reconcile_point_supersession(
         return ev["epoch"] if ev else float("-inf")
 
     node_ids = set(ids)
+    # Explicit record constraints are persisted per claim so the order does
+    # not depend on which chain edges a previous reconcile happened to prune.
+    # A claim without the property (legacy data, or a point just joined) keeps
+    # its adjacent chain edges as bootstrap constraints.
+    recorded_pairs: set[tuple[str, str]] = {(new_id, old_id)}
+    missing = {pid for pid in ids
+               if not isinstance(props[pid].get("supersessionRecordedOlds"), list)}
+    for pid in ids:
+        olds = props[pid].get("supersessionRecordedOlds")
+        if isinstance(olds, list):
+            for old_pid in olds:
+                if old_pid in node_ids and old_pid != pid:
+                    recorded_pairs.add((pid, old_pid))
+    for newer, older in edges:
+        if newer in missing or older in missing:
+            recorded_pairs.add((newer, older))
+
+    def _constraint_valid(newer: str, older: str) -> bool:
+        nt, ot = times.get(newer), times.get(older)
+        return not (nt is not None and ot is not None
+                    and nt["epoch"] < ot["epoch"])
+
     old_comp = _component_ids(old_id, node_ids, edges)
     new_comp = _component_ids(new_id, node_ids, edges)
-    dag_edges = set(edges)
+    dag_edges = {
+        pair for pair in recorded_pairs
+        if pair[0] in node_ids and pair[1] in node_ids
+        and _constraint_valid(*pair)
+    }
+    # The current pair re-enters through the explicit-direction step below so
+    # a cycle against existing recorded constraints is resolved there.
+    dag_edges.discard((new_id, old_id))
     old_t, new_t = times[old_id], times[new_id]
     # The explicit old->new direction is a constraint only when evidence does
     # not override it: both ends dated with an earlier successor, or a dated
@@ -558,9 +587,9 @@ def reconcile_point_supersession(
                 return adj_now
 
             # If existing constraints already place new_id before old_id, the
-            # explicit old->new edge would close a cycle: drop the recorded
-            # constraint entering old_id (the arbitrary placement that put it
-            # after new_id) so the explicit direction and priority re-order it.
+            # explicit old->new edge would close a cycle: release every
+            # constraint on that path so the explicit direction and the
+            # deterministic priority re-order the lineage.
             for _ in range(len(dag_edges) + 1):
                 adj_now = _constraint_adj()
                 stack, parent = [new_id], {new_id: None}
@@ -572,9 +601,14 @@ def reconcile_point_supersession(
                             stack.append(nxt)
                 if old_id not in parent:
                     break
-                prev = parent[old_id]
-                if (old_id, prev) in dag_edges:
-                    dag_edges.discard((old_id, prev))
+                # Drop the constraint leaving new_id on that path: the
+                # arriving explicit direction wins, while the rest of the
+                # recorded chain stays intact.
+                nxt = old_id
+                while parent[nxt] != new_id:
+                    nxt = parent[nxt]
+                if (nxt, new_id) in dag_edges:
+                    dag_edges.discard((nxt, new_id))
                 else:
                     break
             dag_edges.add(desired)
@@ -597,7 +631,6 @@ def reconcile_point_supersession(
         comp_rank = {pid: 0 for pid in ids}
     else:
         comp_rank = {pid: (0 if pid in old_comp else 1) for pid in ids}
-    all_undated_boundary = old_t is None and new_t is None
 
     from .search_engine import _created_sort_key
     dated_epochs = [ev["epoch"] for ev in times.values() if ev is not None]
@@ -611,16 +644,16 @@ def reconcile_point_supersession(
         created_epoch = (
             float(created_key[1]) if created_key[0] == 0 else None)
         if (created_epoch is not None
-                and any(de > created_epoch for de in dated_epochs)):
-            # An undated claim whose creation lies inside the dated range
-            # keeps its place there; otherwise the convention is oldest.
+                and (not dated_epochs
+                     or any(de > created_epoch for de in dated_epochs))):
+            # An all-undated lineage tie-breaks deterministically by creation
+            # order; a dated lineage keeps earliest-created outside its range.
             prio_epoch[pid] = created_epoch
         else:
             prio_epoch[pid] = float("-inf")
 
     def priority(pid: str):
-        boundary_rank = (-1 if all_undated_boundary and pid == new_id else 0)
-        return (prio_epoch[pid], boundary_rank, comp_rank.get(pid, 0), base_index[pid])
+        return (prio_epoch[pid], comp_rank.get(pid, 0), base_index[pid])
 
     import heapq
     heap = [(priority(pid), pid) for pid in ids if indeg[pid] == 0]
@@ -804,6 +837,16 @@ def reconcile_point_supersession(
         hops.append(dict(id=older, new_id=newer, valid_from=bound, valid_to=bound,
                          valid_to_precision=precision, expired_at=old.get("expiredAt") or now,
                          recorded_ts=now))
+    # Persist this record's explicit constraint alongside every lineage
+    # member's accumulated constraints (journaled with the plan's patches).
+    for pid in ids:
+        rec_olds = sorted({
+            older for newer, older in recorded_pairs if newer == pid
+        })
+        current = props[pid].get("supersessionRecordedOlds")
+        if not isinstance(current, list) or current != rec_olds:
+            patches.setdefault(pid, {})["supersessionRecordedOlds"] = rec_olds
+            changed = True
     # Converge each claim's chain pointers on the computed order so arrival
     # order cannot leave a stale candidate/target pointer behind.
     for idx, pid in enumerate(order):
