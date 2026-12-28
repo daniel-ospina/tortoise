@@ -308,11 +308,12 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
             "ep": block["ep"],
         }]
 
-    # 400 ms before retrieval (leg budget 400-150=250), 100 ms after it
-    # (optional ontology hop dropped).
+    # 400 ms before retrieval (embed budget 400-300=100 ms, leg budget
+    # 400-150=250), 220 ms after it (>=200 ms why gate, <250 ms ontology hop
+    # dropped, <300 ms superseded arm skipped).
     monkeypatch.setattr(
         volunteer, "_remaining_budget_ms",
-        lambda: 100.0 if state["search_ran"] else 400.0,
+        lambda: 220.0 if state["search_ran"] else 400.0,
     )
     embed_budgets: list[float | None] = []
     monkeypatch.setattr(
@@ -337,9 +338,64 @@ def test_pipeline_deadline_clamps_leg_budget_and_skips_optional_ontology(monkeyp
     assert out["degraded_reason"] is None
     assert [p["id"] for p in out["pointers"]] == ["pt_1"]
     point_legs = seen_kwargs["point"]
-    assert point_legs and point_legs[0].get("_elevated_timeout_ms") == 250
-    assert embed_budgets == [0.32]
+    assert len(point_legs) == 1, "superseded arm must be skipped below 300 ms"
+    assert point_legs[0].get("_elevated_timeout_ms") == 250
+    assert embed_budgets == [0.1]
     assert ont_calls == []
+
+
+def test_pipeline_degrades_before_why_when_below_why_min_budget(monkeypatch):
+    """Below _WHY_MIN_BUDGET_MS the pipeline returns degraded timeout before
+    starting the expensive why-block assembly."""
+    why_calls: list[int] = []
+    state = {"search_ran": False}
+
+    block = {
+        "point_id": "pt_1",
+        "support_chain": [],
+        "ep": {
+            "confidence_mean": 0.9,
+            "variance": 0.01,
+            "contested": False,
+            "has_ep": True,
+            "ep_state": "measured",
+        },
+    }
+
+    def _tortoise_fts_query(q, *, entity_type="point", **kw):
+        if entity_type != "point":
+            return []
+        state["search_ran"] = True
+        return [{
+            "id": "pt_1",
+            "content": "Postgres vector search architecture decision",
+            "point_kind": "decision",
+            "status": "live",
+            "match_source": "vector",
+            "scores": {"vector": 0.8},
+            "ep": block["ep"],
+        }]
+
+    # 400 ms before retrieval, 150 ms after (<200 why gate, >0).
+    monkeypatch.setattr(
+        volunteer, "_remaining_budget_ms",
+        lambda: 150.0 if state["search_ran"] else 400.0,
+    )
+    monkeypatch.setattr(
+        volunteer, "_preencode_shared_query_vec_once",
+        lambda *a, **kw: None,
+    )
+    monkeypatch.setattr(
+        volunteer, "assemble_why_blocks",
+        lambda *a, **kw: (why_calls.append(1) or {"pt_1": block}),
+    )
+    out = volunteer.run_volunteer_pipeline(
+        SimpleNamespace(_is_embedded=False, g=SimpleNamespace()),
+        [{"role": "user", "content": "What is our Postgres vector search architecture decision?"}],
+        _search_fn=_tortoise_fts_query,
+    )
+    assert out["degraded_reason"] == volunteer.DEGRADED_TIMEOUT
+    assert why_calls == []
 
 
 def test_remote_leg_budget_preserves_caller_override_without_deadline():

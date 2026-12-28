@@ -159,6 +159,10 @@ VOLUNTEER_REMOTE_LEG_BUDGET_MS = 1200
 _PIPELINE_DEADLINE_S: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "tortoise_volunteer_deadline_s", default=None)
 
+#: Minimum remaining budget (ms) worth starting the mandatory why-block stage;
+#: below it the turn degrades explicitly instead of starting heavy graph reads.
+_WHY_MIN_BUDGET_MS = 200.0
+
 #: Minimum remaining budget (ms) worth starting the optional ontology hop; below
 #: it the why-block assembly is the more valuable last query on the path.
 _ONTOLOGY_MIN_BUDGET_MS = 250.0
@@ -2038,9 +2042,10 @@ def run_volunteer_pipeline(
             _embed_budget_s: float | None = None
             _left = _remaining_budget_ms()
             if _left is not None:
+                # Reserve a 300 ms envelope for the parallel legs + why read.
                 _embed_budget_s = max(
                     0.01, min(VOLUNTEER_QUERY_EMBED_BUDGET_S,
-                              (_left - 80.0) / 1000.0),
+                              (_left - 300.0) / 1000.0),
                 )
             _preencode_shared_query_vec_once(
                 stage["query_text"],
@@ -2108,8 +2113,11 @@ def run_volunteer_pipeline(
             and _is_sdk_hybrid
         )
         if _remote_parallel:
-            leg_kwargs = dict(kwargs)
+            _preencode_shared_query_vec()
             _left = _remaining_budget_ms()
+            if _left is not None and _left < 100.0:
+                return degraded_response(DEGRADED_TIMEOUT)
+            leg_kwargs = dict(kwargs)
             if _left is None:
                 leg_kwargs.setdefault(
                     "_elevated_timeout_ms", VOLUNTEER_REMOTE_LEG_BUDGET_MS
@@ -2121,10 +2129,6 @@ def run_volunteer_pipeline(
                     int(leg_kwargs.get("_elevated_timeout_ms") or leg_budget),
                     leg_budget,
                 )
-            _preencode_shared_query_vec()
-            _left = _remaining_budget_ms()
-            if _left is not None and _left < 50.0:
-                return degraded_response(DEGRADED_TIMEOUT)
             with ThreadPoolExecutor(max_workers=3) as _pool:
                 def _run_point_leg() -> list[dict]:
                     return [
@@ -2167,11 +2171,17 @@ def run_volunteer_pipeline(
         if (
             len(live_pool) < max_pointers
             and _stage3_elapsed_ms < VOLUNTEER_SUPERSEDED_ARM_BUDGET_MS
-            and (_left is None or _left > 150.0)
+            and (_left is None or _left > 300.0)
         ):
             arm_trace: list[dict] = []
             arm_kwargs = dict(kwargs)
             arm_kwargs["leg_trace"] = arm_trace
+            if _left is not None:
+                arm_kwargs["_elevated_timeout_ms"] = max(
+                    50,
+                    min(int(arm_kwargs.get("_elevated_timeout_ms") or 500),
+                        int(_left - 150)),
+                )
             try:
                 superseded_hits = [
                     h for h in search(
@@ -2498,7 +2508,7 @@ def run_volunteer_pipeline(
                 why_labels_by_id[pid] = _LABEL_FOR_ENTITY_TYPE.get(etype, "Point")
 
         _left = _remaining_budget_ms()
-        if _left is not None and _left <= 0.0:
+        if _left is not None and _left < _WHY_MIN_BUDGET_MS:
             return degraded_response(DEGRADED_TIMEOUT)
         blocks: dict[str, dict] = {}
         prefetched_ont_links: dict[str, list[dict]] | None = None

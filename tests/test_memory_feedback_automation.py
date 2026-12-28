@@ -566,11 +566,11 @@ def test_cli_sweep_subcommand_invokes_run_feedback_sweep_and_commits(monkeypatch
     assert out["gated"] is False
 
 
-def test_pending_selectors_require_captured_transcript_evidence():
-    """#17224 sweep starvation: pending session selection must only return
-    sessions with joinable captured evidence (direct Session row, narrative,
-    episodic turns, or a linked per-turn child Session) so uncaptured sessions
-    cannot head-of-line block the bounded LIMIT window for 7 days."""
+def test_pending_selectors_return_pending_ids_and_scope_tenant():
+    """Both pending selectors return the cursor's pending session ids and pass
+    tenant/graph/window/limit parameters (the captured-evidence predicate itself
+    is pinned behaviorally by the live Postgres test in
+    tests/test_memory_injection_feedback_17224.py)."""
     cur = _FakeFeedbackCursor(pending_sids=["sess_captured"])
     conn = _FakeConn(cur)
 
@@ -579,24 +579,7 @@ def test_pending_selectors_require_captured_transcript_evidence():
             conn, org_id="org_1", graph_id="g_1", since_days=7, limit=25,
         )
         assert out == ["sess_captured"]
-        sql, params = cur.executed[-1]
-        assert "public.session_narrative" in sql
-        assert "public.session AS s" in sql
-        assert "public.point AS p" in sql
-        assert "public.point AS p2" in sql
-        assert "p.is_episodic IS TRUE" in sql
-        assert "p.content IS NOT NULL" in sql
-        assert "p.content ~ '[^[:space:]]'" in sql
-        assert "char_length(e.session_id) + 3) ~ '^[0-9]+$'" in sql
-        assert "n.narrative ~ '[^[:space:]]'" in sql
-        assert "s.node_key = e.session_id" in sql
-        assert "pg_catalog.md5(s.props->>'parent_session_id')" in sql
-        assert "s.props->>'parent_session_id' = e.session_id" in sql
-        assert "pg_catalog.md5(s.props->>'source')" in sql
-        assert "s.props->>'source' = e.session_id" in sql
-        assert "ORDER BY s.created_at ASC NULLS LAST, s.id ASC" in sql
-        assert "LIMIT 200" in sql
-        assert "t3-antigravity-" in sql and "t3-codex-" in sql
+        _sql, params = cur.executed[-1]
         assert params == ("org_1", "g_1", 7, 25)
 
 

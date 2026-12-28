@@ -1151,18 +1151,25 @@ def _pending_tier1_session_ids(
     """Return recent captured session IDs with at least one unjudged event."""
     cur = conn.cursor()
     cur.execute(
-        "SELECT e.session_id, max(e.created_at) AS latest "
-        "FROM public.memory_injection_events AS e "
-        "WHERE e.org_id = %s AND e.graph_id = %s "
-        "  AND e.session_id IS NOT NULL "
-        "  AND e.created_at >= now() - make_interval(days => %s) "
+        "WITH pending_sessions AS ("
+        "  SELECT e.org_id, e.graph_id, e.session_id, "
+        "         max(e.created_at) AS latest "
+        "  FROM public.memory_injection_events AS e "
+        "  WHERE e.org_id = %s AND e.graph_id = %s "
+        "    AND e.session_id IS NOT NULL "
+        "    AND e.created_at >= now() - make_interval(days => %s) "
+        "    AND NOT EXISTS ("
+        "        SELECT 1 FROM public.memory_feedback_judgements AS j "
+        "        WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+        "          AND j.event_id = e.id "
+        "          AND j.tier IN ('tier1_implicit', 'tier2_judge')"
+        "    ) "
+        "  GROUP BY e.org_id, e.graph_id, e.session_id"
+        ") "
+        "SELECT e.session_id, e.latest FROM pending_sessions AS e "
+        "WHERE TRUE "
         + _captured_evidence_sql() +
-        "  AND NOT EXISTS ("
-        "      SELECT 1 FROM public.memory_feedback_judgements AS j "
-        "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
-        "        AND j.event_id = e.id AND j.tier IN ('tier1_implicit', 'tier2_judge')"
-        "  ) "
-        "GROUP BY e.session_id ORDER BY latest DESC LIMIT %s",
+        "ORDER BY e.latest DESC LIMIT %s",
         (
             org_id,
             graph_id,
@@ -1184,18 +1191,24 @@ def _pending_tier2_session_ids(
     """Return recent captured session IDs with an event lacking Tier-2."""
     cur = conn.cursor()
     cur.execute(
-        "SELECT e.session_id, max(e.created_at) AS latest "
-        "FROM public.memory_injection_events AS e "
-        "WHERE e.org_id = %s AND e.graph_id = %s "
-        "  AND e.session_id IS NOT NULL "
-        "  AND e.created_at >= now() - make_interval(days => %s) "
+        "WITH pending_sessions AS ("
+        "  SELECT e.org_id, e.graph_id, e.session_id, "
+        "         max(e.created_at) AS latest "
+        "  FROM public.memory_injection_events AS e "
+        "  WHERE e.org_id = %s AND e.graph_id = %s "
+        "    AND e.session_id IS NOT NULL "
+        "    AND e.created_at >= now() - make_interval(days => %s) "
+        "    AND NOT EXISTS ("
+        "        SELECT 1 FROM public.memory_feedback_judgements AS j "
+        "        WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+        "          AND j.event_id = e.id AND j.tier = 'tier2_judge'"
+        "    ) "
+        "  GROUP BY e.org_id, e.graph_id, e.session_id"
+        ") "
+        "SELECT e.session_id, e.latest FROM pending_sessions AS e "
+        "WHERE TRUE "
         + _captured_evidence_sql() +
-        "  AND NOT EXISTS ("
-        "      SELECT 1 FROM public.memory_feedback_judgements AS j "
-        "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
-        "        AND j.event_id = e.id AND j.tier = 'tier2_judge'"
-        "  ) "
-        "GROUP BY e.session_id ORDER BY latest DESC LIMIT %s",
+        "ORDER BY e.latest DESC LIMIT %s",
         (
             org_id,
             graph_id,
