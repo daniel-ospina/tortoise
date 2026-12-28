@@ -6001,8 +6001,202 @@ def test_correction_after_unheaded_parent_mention(raw, intro, denial, payroll):
     _assert_correction_routing(raw, intro, prefix + "Back to Basic. " + denial, payroll=payroll)
 
 
-@pytest.mark.parametrize("mode", ["raw", "items", "grounding", "edu", "raw-choice", "items-choice"])
+_SCOPE_MODES = ["raw", "items", "grounding", "edu", "raw-choice", "items-choice"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Not Basic, Pro.", True), ("Pro, never Basic.", True), ("Basic, not Pro.", False),
+    ("No, Basic, not Pro.", False), ("Pro instead of Enterprise.", False),
+    ("Pro instead of Basic.", True), ("Basic instead of Pro.", False),
+    ("Only Pro.", True), ("Pro is only in beta.", False), ("Pro is only.", False),
+    ("No, Pro.", True), ("No, Pro, Enterprise.", False), ("Pro, Enterprise instead.", False),
+    ("Unlike Basic, Pro.", True), ("Basic, unlike Pro.", False),
+    ("Only Basic, not Pro.", False), ("Only in Basic instead of Pro.", False),
+    ("Only in Pro, Basic.", True), ("Basic, Pro only.", True),
+    ("Basic or Pro.", False), ("Neither Basic nor Pro.", True),
+    ("Wait, actually, no, Pro.", True), ("Pro never on Basic.", True),
+    ("Pro instead of Enterprise and Basic.", True), ("Neither Pro nor Basic.", True),
+    ("Exclusive to the Pro, Basic.", True), ("Basic, Pro exclusively.", True),
+    ("Actually, no, Pro, Enterprise.", False),
+])
+def test_parent_fragment_direction(text, expected):
+    from tortoise.connection_dispatch import _exclusive_parent_fragment, _raw_token_seq
+
+    alternatives = {"pro", "enterprise"} if "Enterprise" in text else {"pro"}
+    assert _exclusive_parent_fragment(_raw_token_seq(text), alternatives, "basic") is expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Pro instead.", True), ("Pro instead of Enterprise.", False), ("Basic instead of Pro.", False),
+    ("Pro rather than in Basic.", True), ("Unlike Basic, Pro.", True), ("Basic, unlike Pro.", False),
+])
+def test_displaced_parent_follows_marker(text, expected):
+    from tortoise.connection_dispatch import _is_parent_substitution, _raw_token_seq
+
+    assert _is_parent_substitution(_raw_token_seq(text), {"pro"}, "basic") is expected
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
+def test_causal_tail_reaches_confirmation(mode):
+    from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+    # A causal tail is outside the direct proof grammar, but can still be confirmed.
+    text = "Basic includes SSO because customers asked."
+    batch = _containment_fixture(text)
+    if mode == "edu":
+        batch["relations"] = [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]
+        _, receipt = _ground_model_containment_proposals(batch, [{"text": text}])
+        assert receipt["containment_refused"] == 1
+    elif mode == "grounding":
+        assert not _grounded(batch)
+    else:
+        choice = mode.endswith("-choice")
+        seen = set()
+
+        def choose(items):
+            seen.update("choose" for _, prompt, _ in items if text in prompt)
+            return {iid: "Basic" for iid, _, _ in items}, {}
+
+        def confirm(iid, prompt, offered, proposed):
+            if text in prompt:
+                seen.add("confirm")
+            return proposed
+
+        out = dispatch_connections(batch, source_turns=[text] if mode.startswith("raw") else None,
+                                   decider=choose if choice else None, confirm=confirm if choice else None)
+        assert not out["warnings"]
+        assert seen == ({"choose", "confirm"} if choice else set())
+        assert _edges(out) == ({("Basic", "SSO")} if choice else set())
+
+
+@pytest.mark.parametrize("mode", _SCOPE_MODES)
 @pytest.mark.parametrize("followup, contested", [
+    ("Payroll: Runs Friday. SSO is supported on Basic although it is in beta.", True),
+    ("Payroll: Runs Friday. SSO is available on 0 plans.", True),
+    ("Payroll: Runs Friday. SSO has 0 features.", True),
+    ("Payroll: Runs Friday. SSO is bundled although it is in beta.", True),
+    ("Payroll does not include SSO nor SAML.", False),
+    ("Payroll does not include SSO, but SSO was removed.", True),
+    ("Payroll does not include SSO nor SAML, but SSO was removed.", True),
+    ("Payroll says neither SSO nor SAML is included.", True),
+    ("Only in Basic, not Pro.", False),
+    ("Only in Basic instead of Pro.", False),
+    ("Only Basic is not included, not Pro.", True),
+    ("Only in Basic, only in Pro.", True),
+    ("Only Basic, but only in Pro for new users.", True),
+    ("Only Basic, Pro only.", True),
+    ("Pro not in Basic.", True),
+    ("Actually, no, Pro.", True),
+    ("Wait, no, Pro.", True),
+    ("However, nope, in Pro.", True),
+    ("Neither Basic nor Pro.", True),
+    ("Neither Pro nor Basic.", True),
+    ("Pro instead of Basic or Enterprise.", True),
+    ("Pro instead of Enterprise or Basic.", True),
+    ("Pro rather than in the Enterprise and on Basic.", True),
+    ("Pro instead of Enterprise or Premium or Basic.", True),
+    ("Not in Basic, Pro.", True),
+    ("Not Pro or Basic.", True),
+    ("Only Pro instead of Basic.", True),
+    ("Only Pro or Enterprise, not Basic.", True),
+    ("Payroll: Runs Friday. Neither the SSO nor the Payroll is included.", True),
+    ("Payroll: Runs Friday. Either SSO or Payroll is excluded.", True),
+    ("Payroll: Runs Friday. Neither Payroll nor the SSO is included.", True),
+    ("It includes 0 licenses.", True),
+    ("Basic has 0 features.", True),
+    ("Basic has 0 SSO.", True),
+    ("SSO is available on 0 plans.", True),
+    ("SSO is supported on Basic although it is in beta.", True),
+    ("Basic includes SSO although it is in beta.", True),
+    ("It is not included although Payroll is.", True),
+    ("Payroll: Runs Friday. SSO is supported on Linux although it requires an upgrade.", True),
+    ("Basic or Enterprise instead of Pro.", False),
+    ("Enterprise or Basic instead of Pro.", False),
+    ("Basic, not Pro or Enterprise.", False),
+    ("Basic, neither Pro nor Enterprise.", False),
+    ("Basic and Pro.", False),
+    ("Basic or Pro.", False),
+    ("Only Basic instead of Pro.", False),
+    ("Only Basic, not Pro.", False),
+    ("Payroll: Runs Friday. Payroll includes neither SSO nor SAML.", False),
+    ("Payroll: Runs Friday. Payroll does not include either SSO or SAML.", False),
+    ("Payroll: Runs Friday. Payroll does not include SSO nor SAML.", False),
+    ("Payroll: Runs Friday. Payroll uses both SSO and Billing.", False),
+    ("Payroll: Runs Friday. SSO has 0 bugs within the last month.", False),
+    ("Payroll: Runs Friday. SSO has 0 bugs inside the cache.", False),
+    ("Payroll: Runs Friday. SSO has 0 bugs right now.", False),
+    ("Payroll: Runs Friday. SSO has 0 bugs in this case.", False),
+    ("Payroll: Runs Friday. SSO is supported on Linux although it was built for macOS.", False),
+    ("Payroll: Runs Friday. SSO is available in Europe although it launched in the US.", False),
+    ("Payroll: Runs Friday. SSO provides SAML although it was built for macOS.", False),
+    ("Payroll: Runs Friday. SSO offers dark mode though it was built for macOS.", False),
+    ("Payroll: Runs Friday. SSO is included because customers asked.", False),
+    ("Payroll: Runs Friday. Payroll says Basic excludes SSO.", True),
+    ("Payroll: Runs Friday. Basic has 0 SSO.", True),
+    ("Change of plan, Pro instead.", True),
+    ("Basic: It has 0 licenses.", True),
+    ("No, Pro instead of Basic.", True),
+    ("No, Pro rather than Basic.", True),
+    ("Pro instead of Basic.", True),
+    ("Pro rather than Basic.", True),
+    ("In Pro instead of Basic.", True),
+    ("On Pro rather than Basic.", True),
+    ("Instead of Basic, Pro.", True),
+    ("Rather than Basic, Pro.", True),
+    ("Actually, Pro instead of Basic.", True),
+    ("Correction: Pro instead of Basic.", True),
+    ("Pro instead.", True),
+    ("No, Pro instead.", True),
+    ("No, Pro.", True),
+    ("Nope, Pro.", True),
+    ("No, in Pro.", True),
+    ("Not Basic, Pro.", True),
+    ("Unlike Basic, Pro.", True),
+    ("Pro, unlike Basic.", True),
+    ("Included in Pro instead of Basic.", True),
+    ("Available on Pro rather than Basic.", True),
+    ("Applies to Pro instead of Basic.", True),
+    ("Included in Pro instead.", True),
+    ("Pro instead of in the Basic.", True),
+    ("Pro rather than on Basic.", True),
+    ("Pro instead of for Basic.", True),
+    ("Payroll: Neither SSO nor Payroll is included.", True),
+    ("Payroll: Runs Friday. Neither SSO nor Payroll is included.", True),
+    ("Payroll: Runs Friday. SSO is not included and neither is Payroll.", True),
+    ("Payroll: Runs Friday. Neither Payroll nor SSO is included.", True),
+    ("Payroll: Runs Friday. Payroll is not included and neither is SSO.", True),
+    ("Payroll: Runs Friday. Both SSO and Payroll are excluded.", True),
+    ("Payroll: Runs Friday. SSO and Payroll are not included.", True),
+    ("Payroll: Runs Friday. SSO is not included because Payroll is separate.", True),
+    ("Payroll: Runs Friday. Basic does not include SSO; Payroll does.", True),
+    ("Payroll: Runs Friday. Neither Basic nor Payroll includes SSO.", True),
+    ("Payroll: Runs Friday. SSO or Payroll is not included.", True),
+    ("Payroll: Runs Friday. Payroll or SSO is not included.", True),
+    ("Payroll: Runs Friday. Basic includes 0 SSO features.", True),
+    ("Payroll: Runs Friday. SSO is included although it is in beta.", True),
+    ("Payroll: Runs Friday. SSO includes 0 licenses.", True),
+    ("Payroll: Runs Friday. SSO has 0 licenses.", True),
+    ("Basic instead of Pro.", False),
+    ("Instead of Pro, Basic.", False),
+    ("Basic rather than Pro.", False),
+    ("Rather than Pro, Basic.", False),
+    ("Basic, unlike Pro.", False),
+    ("Pro instead of Enterprise.", False),
+    ("Basic, not Pro.", False),
+    ("No, Basic, not Pro.", False),
+    ("Pro is rather fast.", False),
+    ("No, Pro does not include audit logs.", False),
+    ("Pro includes billing instead of analytics.", False),
+    ("Customers choose Pro instead of Basic.", False),
+    ("We prefer Pro rather than Basic.", False),
+    ("Payroll: Runs Friday. Payroll does not include SSO or SAML.", False),
+    ("Payroll: Runs Friday. SSO has 0 bugs.", False),
+    ("Payroll: Runs Friday. SSO runs on Linux because we ported it.", False),
+    ("SSO has 0 bugs.", False),
+    ("SSO runs on Linux because we ported it.", False),
+    ("Payroll: Runs Friday. SSO runs on Linux although it was built for macOS.", False),
+    ("Payroll: Runs Friday. SSO runs on Linux despite legacy drivers.", False),
+    ("Payroll: Runs Friday. SSO has 0 open incidents.", False),
     ("Only Pro, not Basic.", True),
     ("Not Basic, only Pro.", True),
     ("Pro, not Basic.", True),
@@ -6076,6 +6270,9 @@ def test_registered_followup_scope(mode, followup, contested):
     batch = _containment_fixture(intro, payroll=payroll)
     if not payroll or "Pro" in followup:
         batch["entities"].append({"name": "Pro", "kind": "product-strategy:product"})
+    for name in ("Enterprise", "Premium"):
+        if name in followup and "Basic" in followup:
+            batch["entities"].append({"name": name, "kind": "product-strategy:product"})
     details = followup.splitlines()
     units = [intro, *details]
     if mode == "edu":
@@ -6117,8 +6314,8 @@ def test_registered_followup_scope(mode, followup, contested):
             assert any(d["src"] == "SSO" and "isolated correction" in d["evidence"] for d in out["decisions"])
         else:
             assert {stage for stage, _ in prompts} == {"choose", "confirm"}
-            # An unambiguous parent-only statement is retained as source context.
-            visible = contested or ("Basic" in followup and "Pro" not in followup)
+            # An isolated endpoint statement remains available as source context.
+            visible = contested or (not payroll and "Pro" not in followup)
             assert all(intro in prompt and (details[-1] in prompt) is visible for _, prompt in prompts)
             if len(details) > 1:
                 assert all(details[0] not in prompt for _, prompt in prompts)

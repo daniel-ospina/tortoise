@@ -2030,18 +2030,9 @@ _FAST_VERB_CUES: frozenset[str] = _STRICT_CONTAINMENT_VERBS | _CROSS_KIND_DELIVE
 _FAST_PREP_SINGLE: frozenset[str] = frozenset({"inside", "within", "partof"})
 
 _FAST_PREP_PAIR: frozenset[tuple[str, str]] = frozenset({
-    ("contained", "in"),
-    ("included", "in"),
-    ("part", "of"),
-    ("belongs", "to"),
-    ("belong", "to"),
-    ("member", "of"),
-    ("submodule", "of"),
-    ("consists", "of"),
-    ("consist", "of"),
-    ("composed", "of"),
-    ("decomposes", "into"),
-    ("decompose", "into"),
+    ("contained", "in"), ("included", "in"), ("part", "of"), ("belongs", "to"),
+    ("belong", "to"), ("member", "of"), ("submodule", "of"), ("consists", "of"),
+    ("consist", "of"), ("composed", "of"), ("decomposes", "into"), ("decompose", "into"),
 })
 
 _GENERIC_PART_NOUNS: frozenset[str] = frozenset({
@@ -2082,16 +2073,9 @@ _ENTITLEMENT_OBJ_BOUNDARIES: frozenset[str] = frozenset({
 })
 
 
-def _has_entitlement_restriction(
-    toks: Sequence[str] | AbstractSet[str],
-    raw_text: str = "",
-) -> bool:
-    seq = (
-        list(toks)
-        if isinstance(toks, Sequence)
-        else (_raw_token_seq(raw_text) if raw_text else list(toks))
-    )
-    if any(t in _ENTITLEMENT_STANDALONE_WORDS for t in seq):
+def _has_entitlement_restriction(toks: Sequence[str] | AbstractSet[str], raw_text: str = "") -> bool:
+    seq = _raw_token_seq(raw_text) if raw_text and not isinstance(toks, Sequence) else list(toks)
+    if not _ENTITLEMENT_STANDALONE_WORDS.isdisjoint(seq):
         return True
     cost_objs = _ENTITLEMENT_OBJECT_NOUNS | _ENTITLEMENT_COST_EXTRA_OBJECTS
     for idx, tok in enumerate(seq):
@@ -2204,10 +2188,7 @@ def _has_framed_quote(text: str) -> bool:
     return bool(_FRAMED_QUOTE_RE.search(text))
 
 
-def _contiguous_entity_spans(
-    tokens: Sequence[str],
-    entity_name: object,
-) -> list[tuple[int, int]]:
+def _contiguous_entity_spans(tokens: Sequence[str], entity_name: object) -> list[tuple[int, int]]:
     """Return ``(start, end)`` token slices where ``entity_name`` appears contiguously."""
     raw_seq = [t.replace("\u2019", "'") for t in _raw_token_seq(entity_name)]
     if not raw_seq:
@@ -2216,15 +2197,12 @@ def _contiguous_entity_spans(
     if len(raw_seq) > 1 and raw_seq[0] == "the":
         seqs.append(raw_seq[1:])
     norm_toks = [t.replace("\u2019", "'") for t in tokens]
-    spans: list[tuple[int, int]] = []
     for seq in seqs:
         n = len(seq)
-        for i in range(len(norm_toks) - n + 1):
-            if norm_toks[i:i + n] == seq:
-                spans.append((i, i + n))
+        spans = [(i, i + n) for i in range(len(norm_toks) - n + 1) if norm_toks[i:i + n] == seq]
         if spans:
-            break
-    return spans
+            return spans
+    return []
 
 
 _ELLIPTICAL_CONTINUATION_OPENERS: tuple[str, ...] = (
@@ -2249,16 +2227,11 @@ _MULTICLAUSE_COORD_RE = re.compile(
 
 
 def _starts_with_opener(text: str, openers: tuple[str, ...]) -> bool:
-    for op in openers:
-        if text.startswith(op) and (
-            len(text) == len(op) or not text[len(op)].isalnum()
-        ):
-            return True
-    return False
+    return any(text.startswith(op) and (len(text) == len(op) or not text[len(op)].isalnum()) for op in openers)
 
 
 _NUMBER_TOKEN = re.compile(r"(?<![\w.٫])\d+(?:[.٫]\d+)?(?!\w|[.٫]\d)")
-_SUBORDINATORS = frozenset({"although", "though", "because", "whereas", "despite"})
+_CONCESSIVE_SUBORDINATORS = frozenset({"although", "though", "whereas", "despite"})
 
 
 def _has_zero_quantifier(text: str) -> bool:
@@ -2277,13 +2250,10 @@ def _sentence_is_contested(chunk: str, delim: str) -> bool:
     if (_starts_with_opener(clow, _CONTINUATION_OPENERS)
             or clow.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES):
         return True
-    if _has_zero_quantifier(chunk):
-        return True
     stoks = _raw_token_seq(chunk)
-    return any(
-        t in _FAST_STOP_WORDS and not (t == "roadmap" and len(stoks) == 1)
-        for t in stoks
-    )
+    if _has_zero_quantifier(chunk) and not _ZERO_CONTEST_CUES.isdisjoint(stoks):
+        return True
+    return any(t in _FAST_STOP_WORDS and not (t == "roadmap" and len(stoks) == 1) for t in stoks)
 
 
 def _trailing_sentence_is_unsafe(
@@ -2451,23 +2421,15 @@ def _valid_descriptive_rel_clause(chunk: str, name_str: str) -> bool:
     return not any(t in blocked_any for t in rel_toks)
 
 
-def _sentence_qualifies_or_past_tense(
-    sc: str,
-    stoks_seq: Sequence[str],
-    part_name: object,
-) -> bool:
+def _sentence_qualifies_or_past_tense(sc: str, stoks_seq: Sequence[str], part_name: object) -> bool:
     """True when a sentence qualifies containment or uses past tense on a containment/status cue."""
     stoks = frozenset(stoks_seq)
     if _valid_descriptive_rel_clause(sc, str(part_name or "").strip()):
         return False
-    if stoks & _CLAUSE_QUALIFIER_WORDS:
+    if stoks & _CLAUSE_QUALIFIER_WORDS or _has_entitlement_restriction(stoks_seq, sc):
         return True
-    if _has_entitlement_restriction(stoks_seq, sc):
-        return True
-    return bool(
-        (stoks & (_POSSESSIVE_NON_PRESENT_AUX | {"used", "did"}))
-        and (stoks & (_FOLLOWUP_CONTEST_CUES | _FAST_VERB_CUES))
-    )
+    return bool(stoks & (_POSSESSIVE_NON_PRESENT_AUX | {"used", "did"})
+                and stoks & (_FOLLOWUP_CONTEST_CUES | _FAST_VERB_CUES))
 
 
 def _possessive_clause_is_contested(
@@ -2489,42 +2451,20 @@ def _possessive_clause_is_contested(
         "becomes", "gets", "turns", "stays", "remains", "appears", "seems",
         "comes", "come", "goes", "go", "ships", "lands",
     }
-    never_state_after = (
-        frozenset({
-            "included", "contained", "available", "supported", "shipped",
-            "released", "enabled", "part", "member", "present",
-            "with", "in", "inside", "within", "on", "to",
-        })
-        | _DELIVERY_CONTAINER_NOUNS
-    )
+    never_state_after = _DELIVERY_CONTAINER_NOUNS | {
+        "included", "contained", "available", "supported", "shipped", "released", "enabled",
+        "part", "member", "present", "with", "in", "inside", "within", "on", "to",
+    }
     for sub_idx, sub in enumerate(chunk.split(":")):
         sub_toks = _raw_token_seq(sub)
-        owns_sub = (
-            _contains_anchor(sub, part_name)
-            or (lead_cand and _contains_anchor(sub, lead_cand))
-        )
+        owns_sub = _contains_anchor(sub, part_name) or (lead_cand and _contains_anchor(sub, lead_cand))
         if sub_idx == 0 and not owns_sub:
             continue
-        if owns_sub:
-            if (
-                any(
-                    t in _FAST_STOP_WORDS or t in _POSSESSIVE_NON_PRESENT_AUX or t in _CLAUSE_QUALIFIER_WORDS
-                    for t in sub_toks
-                )
-                or _has_entitlement_restriction(sub_toks, sub)
-            ):
-                return True
-        else:
-            if (
-                any(
-                    t in (_FAST_STOP_WORDS - {"never"})
-                    or t in _POSSESSIVE_NON_PRESENT_AUX
-                    or t in _CLAUSE_QUALIFIER_WORDS
-                    for t in sub_toks
-                )
-                or _has_entitlement_restriction(sub_toks, sub)
-            ):
-                return True
+        stops = _FAST_STOP_WORDS if owns_sub else _FAST_STOP_WORDS - {"never"}
+        if (not (stops | _POSSESSIVE_NON_PRESENT_AUX | _CLAUSE_QUALIFIER_WORDS).isdisjoint(sub_toks)
+                or _has_entitlement_restriction(sub_toks, sub)):
+            return True
+        if not owns_sub:
             for k, tok in enumerate(sub_toks):
                 if tok != "never":
                     continue
@@ -2567,6 +2507,11 @@ _FOLLOWUP_CONTEST_CUES: frozenset[str] = (
         "exist", "exists", "belongs", "belong",
     })
 )
+_ZERO_CONTEST_CUES = (_FAST_VERB_CUES | _CONTAINMENT_PARTICIPLES | _GENERIC_PART_NOUNS | _ENTITLEMENT_OBJECT_NOUNS
+                      | {"part", "member", "available", "supported", "belongs", "belong"})
+_STRICT_CONCESSIVE_CUES = _STRICT_CONTAINMENT_VERBS | {
+    "included", "contained", "bundled", "embedded", "part", "member", "belongs", "belong",
+}
 _FOLLOWUP_NEGATIONS: frozenset[str] = frozenset({
     "not", "no", "never", "cannot", "without", "neither", "nor",
 })
@@ -2614,6 +2559,7 @@ _FINITE_AUXILIARIES = frozenset({
 _CLITIC_AUX_TOKENS = frozenset({"'s", "'re", "'ll", "'ve", "'d", "'m"})
 _FOLLOWUP_AUX = _FINITE_AUXILIARIES | _CLITIC_AUX_TOKENS
 _PARENT_EXCLUSIVITY = _EXCLUSIVITY_WORDS | {"exclusive"}
+_FOCUS_PREFIX = frozenset({"the", "in", "on", "for", "to"})
 _PARENT_FRAGMENT = _FOLLOWUP_ELLIPTICAL_ALLOWED | {"in", "on", "for"}
 _ENTITLEMENT_SUBJECTS = _ENTITLEMENT_STANDALONE_WORDS | _ENTITLEMENT_OBJECT_NOUNS | {"separate", "additional"}
 _FOLLOWUP_PREDICATES = (
@@ -2673,10 +2619,60 @@ def _without_entities(tokens: Sequence[str], names: Iterable[str]) -> set[str]:
     return {t for i, t in enumerate(tokens) if i not in covered}
 
 
-def _exclusive_parent_fragment(tokens: Sequence[str], alternatives: Collection[str]) -> bool:
-    rem = _without_entities(tokens, alternatives)
-    return (bool(rem & _PARENT_EXCLUSIVITY) and rem.isdisjoint(_FOLLOWUP_AUX)
-            and rem <= _PARENT_FRAGMENT | _PARENT_EXCLUSIVITY | {"to"})
+def _marker_before(tokens: Sequence[str], start: int, alternatives: Collection[str]) -> int:
+    """Walk back over coordinated parents governed by the same marker."""
+    while start:
+        if tokens[start - 1] in {"the", "in", "on", "for"}:
+            start -= 1
+        elif tokens[start - 1] in {"or", "and", "nor"}:
+            prior = min((a for n in alternatives for a, b in _contiguous_entity_spans(tokens, n)
+                         if b == start - 1), default=None)
+            if prior is None:
+                break
+            start = prior
+        else:
+            break
+    return start
+
+
+def _entity_has_exclusivity(tokens: Sequence[str], names: Collection[str]) -> bool:
+    for name in names:
+        for a, b in _contiguous_entity_spans(tokens, name):
+            while a and tokens[a - 1] in _FOCUS_PREFIX:
+                a -= 1
+            if (a and tokens[a - 1] in _PARENT_EXCLUSIVITY) or (b < len(tokens) and tokens[b] in _PARENT_EXCLUSIVITY):
+                return True
+    return False
+
+
+def _is_parent_substitution(tokens: Sequence[str], alternatives: Collection[str], container: str) -> bool:
+    """The displaced parent follows the contrast marker, irrespective of clause order."""
+    spans = _contiguous_entity_spans(tokens, container)
+    for start, _ in spans:
+        start = _marker_before(tokens, start, alternatives)
+        if (start and tokens[start - 1] == "unlike") or tuple(tokens[max(0, start - 2):start]) in {
+                ("instead", "of"), ("rather", "than")}:
+            return True
+    return (not spans and len(alternatives) == 1 and "instead" in tokens
+            and ("instead", "of") not in pairwise(tokens))
+
+
+def _exclusive_parent_fragment(tokens: Sequence[str], alternatives: Collection[str], container: str = "") -> bool:
+    rem = _without_entities(tokens, (*alternatives, container))
+    if not rem.isdisjoint(_FOLLOWUP_AUX) or not rem <= _PARENT_FRAGMENT | _PARENT_EXCLUSIVITY | {
+            "to", "the", "instead", "of", "rather", "than", "unlike", "nope", "actually", "however", "wait",
+            "neither", "nor", "or", "and"}:
+        return False
+    spans = _contiguous_entity_spans(tokens, container)
+    if rem & _PARENT_EXCLUSIVITY and (not spans or _entity_has_exclusivity(tokens, alternatives)):
+        return True
+    if _is_parent_substitution(tokens, alternatives, container):
+        return True
+    if spans:
+        return any((i := _marker_before(tokens, a, alternatives)) and tokens[i - 1] in {"not", "never", "neither", "nor"}
+                   for a, _ in spans)
+    lead = next((t for t in tokens if t not in _DISCOURSE_OPENERS), "")
+    return len(alternatives) == 1 and lead in {"no", "nope"}
 
 
 def _subject_is_allowed(span: list[str], container: str, extra: frozenset[str] = frozenset()) -> bool:
@@ -2747,13 +2743,14 @@ def _clause_has_contest_signal(
     cue = next((i for i, t in enumerate(words)
                 if t in _FOLLOWUP_CONTEST_CUES or any(_cue_prefix_match(t, c) for c in extra_cues)), None)
     has_cue = (has_head and "only" in toks) or cue is not None
-    only_elliptical = toks[0] == "only" and cue is not None and _subject_is_allowed(
+    contrast = toks[0] == "only" or "instead" in toks or ("rather", "than") in pairwise(toks)
+    elliptical = contrast and cue is not None and _subject_is_allowed(
         words[:cue if verb is None else min(verb, cue)], container)
     removal = next((i for i, t in enumerate(words) if t in _FOLLOWUP_REMOVAL_STOPS), None)
     if verb is None and removal is not None and not _subject_is_allowed(
             words[:removal], container, _ENTITLEMENT_STANDALONE_WORDS):
         return False
-    has_removal = removal is not None or ((has_head or only_elliptical) and _has_contextual_followup_stop(toks))
+    has_removal = removal is not None or ((has_head or elliptical) and _has_contextual_followup_stop(toks))
     has_retraction = not _FOLLOWUP_RETRACTION_WORDS.isdisjoint(toks) and "to" not in toks[:-1]
     has_used_to = ("used", "to") in pairwise(toks)
     has_modal = any(t in _FOLLOWUP_MODAL_HEDGES for t in toks)
@@ -2800,6 +2797,22 @@ def _sentence_qualifies_followup(
     return allow_bare_fragment and (clow_body.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES)
 
 
+def _outsider_owns_sentence(norm: str, owner: str, ours: Collection[str]) -> bool:
+    """A jointly scoped denial or an independent endpoint clause ends the outsider section."""
+    if not _contains_anchor(norm, owner) or (len(ours) > 1 and all(_contains_anchor(norm, k) for k in ours)):
+        return False
+    toks = _raw_token_seq(norm)
+    if not {"or", "nor"}.isdisjoint(toks) and any(
+        [t for t in toks[min(b, d):max(a, c)] if t != "the"] in (["or"], ["nor"])
+        for a, b in _contiguous_entity_spans(toks, owner)
+        for k in ours for c, d in _contiguous_entity_spans(toks, k)
+    ):
+        return False
+    return not any(not _contains_anchor(cl, owner) and any(_contains_anchor(cl, k) for k in ours)
+                   for part in _split_clauses(norm)
+                   for cl in re.split(r"\b(?:although|though|because|whereas|despite)\b", part, flags=re.I))
+
+
 def _scoped_sentences(
     text: str, others: Iterable[str], *, owned: Collection[str] = (),
 ) -> Iterable[tuple[str, str, str | None]]:
@@ -2810,7 +2823,7 @@ def _scoped_sentences(
     for sc, sd in _split_sentences(text, initialism_boundaries=True):
         norm, start = _normalize_width(sc), 0
         if (owner and owner not in ours and any(_contains_anchor(norm, k) for k in ours)
-                and not _contains_anchor(norm, owner)):
+                and not _outsider_owns_sentence(norm, owner, ours)):
             owner = None
         for match in re.finditer(r"(?:^|[,;—–])([^:,;—–]+):", norm):
             key = _norm_anchor_key(match[1])
@@ -2819,62 +2832,46 @@ def _scoped_sentences(
             if (owner is None or owner in ours) and (segment := norm[start:match.start()].strip()):
                 yield segment, sd, owner
             owner, start = key, match.end()
-        if (owner is None or owner in ours) and (segment := norm[start:].strip()):
+        segment = norm[start:].strip()
+        if (start and owner and owner not in ours and _contains_anchor(segment, owner)
+                and any(_contains_anchor(segment, k) for k in ours)
+                and not _outsider_owns_sentence(segment, owner, ours)):
+            owner = None
+        if segment and (owner is None or owner in ours):
             yield segment, sd, owner
 
 
 def _followup_vetoes_fast_path(
-    turn: str,
-    other_entities: Sequence[str],
-    extra_cues: Sequence[str] | frozenset[str] = (),
+    turn: str, other_entities: Sequence[str], extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
     """True when an unanchored follow-up turn structurally contests the prior turn."""
     raw = str(turn or "").strip()
-    if not raw:
-        return False
-
-    def _mentions_other(seg: str) -> bool:
-        return any(name and _contains_anchor(seg, name) for name in other_entities)
-
-    def _clauses_after_discourse(sc_clean: str) -> list[str]:
-        if _starts_with_opener(_normalize_width_and_fold(sc_clean), _DISCOURSE_OPENERS):
-            sc_clean = _DISCOURSE_STRIP_RE.sub("", sc_clean).strip() or sc_clean
-        return _split_clauses(sc_clean)
-
-    m = _CORRECTION_PREFIX_RE.match(raw)
-    if m:
-        rest = raw[m.end():].strip()
-        if not rest:
-            return False
-        for seg in (s.strip() for s in re.split(r"[:\uff1a]", rest) if s.strip()):
-            for sc, sd in _split_sentences(seg, initialism_boundaries=True):
-                sc_clean = sc.strip()
-                if not sc_clean:
-                    continue
-                clauses = _clauses_after_discourse(sc_clean)
-                for ci, cl in enumerate(clauses):
-                    if _mentions_other(cl):
-                        break
-                    eff_d = (sd or ("?" if _is_question_text(cl) else "")) if ci == len(clauses) - 1 else ""
-                    if _sentence_qualifies_followup(cl, eff_d, extra_cues, allow_bare_fragment=len(clauses) == 1):
-                        return True
-        return False
-    for sc_clean, delim, _ in _scoped_sentences(raw, other_entities):
-        clauses = _clauses_after_discourse(sc_clean)
+    prefix = _CORRECTION_PREFIX_RE.match(raw)
+    if prefix:
+        sentences = ((sc.strip(), sd) for seg in re.split(r"[:\uff1a]", raw[prefix.end():]) if seg.strip()
+                     for sc, sd in _split_sentences(seg.strip(), initialism_boundaries=True) if sc.strip())
+    else:
+        sentences = ((sc, sd) for sc, sd, _ in _scoped_sentences(raw, other_entities))
+    for sc, delim in sentences:
+        if _starts_with_opener(_normalize_width_and_fold(sc), _DISCOURSE_OPENERS):
+            sc = _DISCOURSE_STRIP_RE.sub("", sc).strip() or sc
+        clauses = _split_clauses(sc)
         for ci, cl in enumerate(clauses):
-            if _mentions_other(cl):
+            if any(name and _contains_anchor(cl, name) for name in other_entities):
+                if prefix:
+                    break
                 continue
-            eff_delim = delim if ci == len(clauses) - 1 else ("?" if _is_question_text(cl) else "")
-            if _sentence_qualifies_followup(cl, eff_delim, extra_cues, allow_bare_fragment=len(clauses) == 1):
+            last = ci == len(clauses) - 1
+            eff = delim if last else ""
+            if not eff and (last if prefix else not last) and _is_question_text(cl):
+                eff = "?"
+            if _sentence_qualifies_followup(cl, eff, extra_cues, allow_bare_fragment=len(clauses) == 1):
                 return True
     return False
 
 
 def _cand_sentence_relates_to_part(
-    sc: str,
-    sd: str,
-    stoks: frozenset[str],
-    extra_cues: Sequence[str] | frozenset[str] = (),
+    sc: str, sd: str, stoks: frozenset[str], extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
     """True when a candidate-mentioning sentence anaphorically references/contests the part."""
     if not (stoks & _PART_REF_ANAPHORA):
@@ -2951,9 +2948,7 @@ class _PreparedTurn:
     has_turn_anaphora: bool
 
 
-def _prepare_source_turns(
-    source_turns: Sequence[str] | None,
-) -> list[_PreparedTurn]:
+def _prepare_source_turns(source_turns: Sequence[str] | None) -> list[_PreparedTurn]:
     """Pre-normalize and pre-parse non-blank source turns once per dispatch."""
     if not source_turns:
         return []
@@ -2996,29 +2991,20 @@ def _prepare_source_turns(
                 ck_full = (ck + ("?" if _is_question_text(delim) else "")) if ck else ""
                 stoks = frozenset(_raw_token_seq(chunk))
                 s_anaph = bool(stoks & turn_anaphora)
-                s_contested = _sentence_is_contested(chunk, delim) or bool(stoks & _ENTITLEMENT_REQUIRE_VERBS)
+                s_contested = (_sentence_is_contested(chunk, delim) or "nope" in stoks
+                               or bool(stoks & _ENTITLEMENT_REQUIRE_VERBS))
                 sc_norm = _norm_ws_fold(chunk)
                 cached_sent = (ck_full, stoks, s_contested, s_anaph, sc_norm)
                 sent_cache[cache_key] = cached_sent
             ck_full, stoks, s_contested, s_anaph, sc_norm = cached_sent
             if ck_full:
                 keys.add(ck_full)
-            if s_anaph:
-                has_anaph = True
-            if s_contested:
-                contested = True
+            has_anaph |= s_anaph
+            contested |= s_contested
             sents.append((chunk, delim, sc_norm, stoks))
         prepared.append(_PreparedTurn(
-            raw_turn=raw_turn,
-            turn=turn,
-            norm_turn=norm_turn,
-            raw_norm_turn=raw_norm_turn,
-            encoded_len=encoded_len,
-            sentence_keys=frozenset(keys),
-            sentences=tuple(sents),
-            is_contested=contested,
-            has_turn_anaphora=has_anaph,
-        ))
+            raw_turn, turn, norm_turn, raw_norm_turn, encoded_len, frozenset(keys),
+            tuple(sents), contested, has_anaph))
     return prepared
 
 
@@ -4119,15 +4105,26 @@ def _assess_containment_pair(
         correction = prior_unanchored_local = False
         for sc, sd, owner in _scoped_sentences(text, others, owned=pair):
             headed = owner is not None
-            tokens = _raw_tokens(sc)
+            sc_seq = _raw_token_seq(_CORRECTION_PREFIX_RE.sub("", sc))
+            tokens = frozenset(sc_seq)
             anaphoric = bool(tokens & _PART_REF_ANAPHORA)
             sc_others = index.mentions(sc) - pair
             alternatives = sc_others & parent_names
-            parent_excl = bool(alternatives and tokens & _PARENT_EXCLUSIVITY)
-            follow_others = non_parent if parent_excl else other_tuple
             sc_has_p = owner == p or (has_p and (bool(_endpoint_spans_by_tokens(sc, part))
                                       if part == stored_partner else _contains_anchor(sc, p)))
             sc_has_c = owner == c or (has_c and _contains_anchor(sc, c))
+            # A named outsider can also govern a coordinated object list without a heading.
+            if (not (headed or tagged or declared) and sc_has_p and sc_others and tokens & {"or", "nor"}
+                    and _is_other_container_exclusion(sc_seq, p, c)
+                    and any(_outsider_owns_sentence(sc, n, pair) for n in sc_others
+                            if any(a == 0 for a, _ in _contiguous_entity_spans(sc_seq, n)))):
+                continue
+            exclusive = bool(alternatives and tokens & _PARENT_EXCLUSIVITY)
+            current_only = (exclusive and sc_has_c and _entity_has_exclusivity(sc_seq, (c,))
+                            and not _entity_has_exclusivity(sc_seq, alternatives))
+            parent_contrast = (exclusive and not current_only) or bool(
+                alternatives and _is_parent_substitution(sc_seq, alternatives, c))
+            follow_others = non_parent if parent_contrast else other_tuple
             # A demonstrative truth check refers to the preceding local statement.
             if (prior_unanchored_local and not (headed or sc_has_p or sc_has_c)
                     and tokens & {"that", "this"} and tokens & _TRUTH_CHECK_CUES
@@ -4135,26 +4132,31 @@ def _assess_containment_pair(
                 continue
             if not sc_others or sc_has_p or sc_has_c or tagged:
                 linked = sc_has_p or sc_has_c or anaphoric
-                if ((linked or tagged) and _has_zero_quantifier(sc)) or (linked and tokens & _SUBORDINATORS):
+                if ((linked or tagged) and _has_zero_quantifier(sc)
+                        and (tokens & (_ZERO_CONTEST_CUES | cues) or (sc_has_p and sc_has_c))) or (
+                        linked and tokens & _CONCESSIVE_SUBORDINATORS
+                        and (tokens & (_STRICT_CONCESSIVE_CUES | cues) or (sc_has_p and sc_has_c))):
                     correction = True
                     break
-            if parent_excl and any(
-                _exclusive_parent_fragment(ctoks, alternatives) for cl, ctoks in _split_clauses_with_tokens(sc)
-                if index.mentions(cl) & alternatives and index.mentions(cl).isdisjoint(non_parent)
-            ):
+            if alternatives and ((sc_others <= alternatives and _exclusive_parent_fragment(sc_seq, alternatives, c))
+                    or any(_exclusive_parent_fragment(ctoks, alternatives, c)
+                           for cl, ctoks in _split_clauses_with_tokens(sc)
+                           if index.mentions(cl) & alternatives and index.mentions(cl).isdisjoint(non_parent))):
                 correction = True
             elif possessive and has_p:
                 correction = _possessive_clause_is_contested(sc, sd, part, container)
             elif has_c and not has_p and not declared:
                 if sc_has_c:
                     clauses = _split_clauses(sc)
-                    correction = ((headed or parent_excl) and index.follows(sc + sd, cues, follow_others)) or any(
+                    correction = ((headed or parent_contrast) and index.follows(sc + sd, cues, follow_others)) or any(
                         _clause_has_contest_signal(cl, sd, container=c, allow_bare_fragment=len(clauses) == 1)
-                        for cl in clauses if not (index.mentions(cl) - pair))
+                        for cl in clauses if not (index.mentions(cl) - pair)
+                        and not (current_only and _without_entities(_raw_token_seq(cl), (c,))
+                                 <= _PARENT_EXCLUSIVITY | _FOCUS_PREFIX))
                 if not headed and not correction:
                     correction = (
                         (not sc_has_c and index.follows(sc + sd, cues, follow_others))
-                        or _starts_with_opener(_norm_ws_fold(sc), _ELLIPTICAL_CONTINUATION_OPENERS)
+                        or (not current_only and _starts_with_opener(_norm_ws_fold(sc), _ELLIPTICAL_CONTINUATION_OPENERS))
                         or (sc_has_c and tagged and _sentence_is_contested(sc, sd))
                         or (_cand_sentence_relates_to_part(sc, sd, tokens)
                             and (sc_has_c or bool(tokens & _FOLLOWUP_CONTEST_CUES))))
