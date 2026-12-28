@@ -601,6 +601,12 @@ def test_pending_selectors_degrade_without_parent_rpc_migration():
             assert out == ["sess_captured"]
             sql, _params = cur.executed[-1]
             assert ("record_child_sessions_by_parent" in sql) is has_rpc
+            if not has_rpc:
+                # The migration-skew child window mirrors
+                # _fetch_parent_child_sessions: the parent's own Session row
+                # must not consume one of the earliest-200 child slots (#17224).
+                assert "s.node_key = e.session_id OR" not in sql
+                assert "pg_catalog.md5(s.props->>'parent_session_id')" in sql
 
 
 def test_parent_source_candidates_include_known_harness_prefixes():
