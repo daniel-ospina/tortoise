@@ -553,12 +553,20 @@ def test_choice_batch_groups_by_scope_and_fails_closed():
         assert all(label == "Basic" and meta["stage2_confirmed"] for label, meta in results.values())
         return model.calls
 
+    def choose(questions):
+        model = _ChoiceModel()
+        results = llm_choice.ask_batch(questions, model=model, confirm_on_write=False)
+        assert set(results) == {q[0] for q in questions}
+        assert all(label == "Basic" for label, _ in results.values())
+        return model.calls
+
     # Even passages differing only in their last unit must never share a prompt.
-    scopes = [[m for m in markers if m in call["user"]] for call in confirm(distinct)]
-    assert sorted(scopes) == sorted([[m] for m in markers])
-    calls = confirm(shared)
-    assert len(calls) == 1
-    assert len(_sheet_ids(**calls[0])) == count
+    for stage in (choose, confirm):
+        scopes = [[m for m in markers if m in call["user"]] for call in stage(distinct)]
+        assert sorted(scopes) == sorted([[m] for m in markers])
+        calls = stage(shared)
+        assert len(calls) == 1
+        assert _sheet_ids(**calls[0]) == [str(i + 1) for i in range(count)]
 
     a, b = distinct[:2]
 

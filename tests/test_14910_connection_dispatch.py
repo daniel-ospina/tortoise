@@ -5905,6 +5905,172 @@ def test_zero_quantity_grounding_dispatch_parity(quantity, part):
         assert bool(_edges(dispatch_connections(batch))) is expected, tags
 
 
+_BARE_CORRECTIONS = [
+    "Currently not included.", "Is not included.", "Was never included.", "Removed.",
+    "Has it since been removed?", "Not included.", "Never included.", "Nope.",
+    "It’s since been removed.", "It’ll never be included.", "That’s since been dropped.",
+    "They’ve never been included.", "It has since been removed.", "It hasn’t ever been included.",
+    "It won't ever be included.", "Is it sold separately?", "Upgrade required.",
+    "Not bundled.", "It is not included.", "We removed it.", "I was wrong about that.",
+    "That only applies to Pro.", "This only applies to Pro.",
+    "It is the only feature, but only included in Pro.",
+    "It is the only feature, but only available on Pro.",
+    "It is the only feature, but only in Pro.",
+    "Only included in Pro.", "Only available on Pro.",
+]
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("intro", ["Basic includes SSO.", "Basic actually includes SSO."])
+@pytest.mark.parametrize("denial", _BARE_CORRECTIONS)
+def test_bare_correction_reaches_both_stages(raw, intro, denial):
+    _assert_correction_routing(raw, intro, denial, payroll=False)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("intro", ["Basic includes SSO.", "Basic actually includes SSO."])
+@pytest.mark.parametrize("heading", ["", "Basic: "])
+@pytest.mark.parametrize("followup", [
+    "It is the only feature, yet only applies to Pro.",
+    "It is the only feature, yet only available on Pro.",
+    "Not yet included.",
+])
+def test_yet_followup_reaches_both_stages(raw, intro, heading, followup):
+    _assert_correction_routing(raw, intro, heading + followup, payroll=False)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("intro", ["Basic includes SSO.", "Basic actually includes SSO."])
+@pytest.mark.parametrize("heading", ["", "Basic: "])
+@pytest.mark.parametrize("followup", [
+    "Only being offered on Pro.",
+    "Only being included in Pro.",
+    "It is the only feature, but only being offered on Pro.",
+    "It is the only feature, yet only being offered on Pro.",
+    "Only gets offered on Pro.",
+    "Only currently being offered on Pro.",
+    "Only been offered on Pro.",
+    "Only was included in Pro.",
+])
+def test_passive_restriction_reaches_both_stages(raw, intro, heading, followup):
+    _assert_correction_routing(raw, intro, heading + followup, payroll=False)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("intro, direct", [("Basic includes SSO.", True), ("Basic actually includes SSO.", False)])
+@pytest.mark.parametrize("detail", [
+    "Only Jane is being offered discounts.",
+    "Only Jane being offered discounts.",
+    "Only Jane gets offered discounts.",
+    "Only Jane applies discounts.",
+])
+def test_unrelated_discount_subject_stays_out_of_both_stages(raw, intro, direct, detail):
+    batch = _containment_fixture(intro)
+    if not raw:
+        batch["points"].append({"content": detail})
+        assert _grounded(batch) is direct
+    turns = [intro, detail] if raw else None
+    prompts = []
+
+    def choose(items):
+        prompts.extend(("choose", prompt) for _, prompt, _ in items)
+        return {iid: "Basic" for iid, _, _ in items}, {}
+
+    def confirm(iid, prompt, offered, proposed):
+        prompts.append(("confirm", prompt))
+        return proposed
+
+    out = dispatch_connections(batch, source_turns=turns, decider=choose, confirm=confirm)
+    assert not out["warnings"] and _edges(out) == {("Basic", "SSO")}
+    assert {stage for stage, _ in prompts} == (set() if direct else {"choose", "confirm"})
+    assert all(intro in prompt and detail not in prompt for _, prompt in prompts)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("intro", ["Basic includes SSO.", "Basic actually includes SSO."])
+@pytest.mark.parametrize("denial, payroll", [
+    ("Not included.", False),
+    ("Not included.", True),
+    ("Removed.", True),
+    ("Was never included.", True),
+    ("Nope.", True),
+    ("We removed it.", True),
+])
+def test_correction_after_unheaded_parent_mention(raw, intro, denial, payroll):
+    prefix = "Payroll closes Friday. Is that true? " if payroll else ""
+    _assert_correction_routing(raw, intro, prefix + "Back to Basic. " + denial, payroll=payroll)
+
+
+def _assert_correction_routing(raw, intro, denial, *, payroll):
+    batch = _containment_fixture(intro, payroll=payroll)
+    turns = [intro, denial] if raw else None
+    if not raw:
+        batch["points"].append({"content": denial})
+        assert not _grounded(batch)
+    assert not _edges(dispatch_connections(batch, source_turns=turns))
+    prompts = []
+
+    def choose(items):
+        prompts.extend((iid, "choose", prompt) for iid, prompt, _ in items)
+        return {iid: "Basic" for iid, _, _ in items}, {}
+
+    def confirm(iid, prompt, offered, proposed):
+        prompts.append((iid, "confirm", prompt))
+        return NONE
+
+    out = dispatch_connections(batch, source_turns=turns, decider=choose, confirm=confirm)
+    assert not out["warnings"] and not _edges(out)
+    if payroll:
+        assert not any(iid == "part_of:SSO" for iid, _, _ in prompts)
+        assert any(d["family"] == "part_of" and d["src"] == "SSO" and d["band"] == "held"
+                   and "isolated correction" in d["evidence"] for d in out["decisions"])
+        return
+    assert {(iid, stage) for iid, stage, _ in prompts} == {
+        ("part_of:SSO", "choose"), ("part_of:SSO", "confirm")}
+    assert all(intro in prompt and denial in prompt for _, _, prompt in prompts)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("intro", ["Basic includes SSO.", "Basic actually includes SSO."])
+@pytest.mark.parametrize("denial", _BARE_CORRECTIONS)
+def test_bare_correction_with_outsider_is_isolated(raw, intro, denial):
+    _assert_parent_correction(raw, intro, True, denial + " Payroll closes Friday.")
+
+
+def test_restrictive_only_is_independent_of_entitlement():
+    from tortoise.connection_dispatch import _has_contextual_followup_stop, _raw_token_seq
+
+    # "Paid" separately vetoes the edge, so check the restriction signal on its own.
+    assert _has_contextual_followup_stop(_raw_token_seq("It is only for paid plans."))
+    assert not _has_contextual_followup_stop(_raw_token_seq("It is our only paid plan."))
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("followup", [
+    "Already deprecated.", "Currently unavailable.", "That is unrelated.",
+    "It is on the roadmap.", "It is planned.", "It was formerly included.",
+    "It is only for paid plans.", "It is only on Pro.", "It is only included if upgraded.",
+    "It is the only thing removed.", "It is the only thing not included.",
+    "It is our only product available only on Pro.",
+    "It is our only product on the roadmap.", "Is this our only product?",
+    "Is it the only thing?", "It is not the only thing.",
+    "No.", "No, it is not.", "No, not included.", "Is that true?",
+    "Support hours changed. Basic: Is that true?",
+    "Basic includes SSO. Is that true?",
+    "Support hours changed. Is that feature included?",
+    "Support hours changed. Is this correct or was it removed?",
+    "Support hours changed. Is that right or is an upgrade required?",
+])
+def test_followup_preserves_explicit_contest(raw, followup):
+    _assert_parent_correction(raw, "Basic includes SSO.", False, followup)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("denial", ["Not included.", "Removed.", "Nope."])
+def test_local_statement_does_not_absorb_a_later_denial(raw, denial):
+    _assert_parent_correction(raw, "Basic includes SSO.", True, "Payroll closes Friday. " + denial)
+
+
 @pytest.mark.parametrize("raw", [False, True])
 @pytest.mark.parametrize("intro, outsider", [
     ("Basic includes SSO.", False),
@@ -6011,6 +6177,31 @@ def _assert_parent_correction(raw, intro, outsider, correction):
 
 @pytest.mark.parametrize("raw", [False, True])
 @pytest.mark.parametrize("detail, payroll", [
+    ("We are not available.", False),
+    ("I am not available.", False),
+    ("Basic: Support hours are 9 to 5. Payroll: There are 0 orders.", True),
+    ("Basic: Support hours are 9 to 5. Payroll: It is not included because it costs extra.", True),
+    ("Keep payroll separate.", False),
+    ("Keep payroll separately.", False),
+    ("Basic: No, this invoice does not include tax.", False),
+    ("Roadmap.", False),
+    ("Unrelated operational status note.", False),
+    ("No, this invoice does not include tax.", False),
+    ("Correction: No, this invoice does not include tax.", False),
+    ("Support hours changed. Is that true?", False),
+    ("Support hours changed. Is this right?", False),
+    ("Support hours changed. Is that correct?", False),
+    ("Support hours changed. Is this the case?", False),
+    ("It is our only product.", False),
+    ("That is the only feature.", False),
+    ("Only Jane knows payroll.", False),
+    ("Only Jane applies discounts.", False),
+    ("Only Jane applies payroll taxes.", False),
+    ("Only Jane knows the right answer.", False),
+    ("Only orders are included.", False),
+    ("Basic overview. Support hours are not 24/7.", False),
+    ("Basic overview. Payroll is not included.", True),
+    ("Basic overview. Payroll closes Friday. Is that true?", True),
     ("Basic: Latency is not measured.", False),
     ("Basic: Latency is 20 ms. Payroll does not run on Friday.", False),
     ("Basic: Payroll runs monthly. That schedule may change.", True),

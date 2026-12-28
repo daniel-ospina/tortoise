@@ -728,6 +728,11 @@ def test_dispatch_connections_declared_300_turns_under_2s():
     elapsed = time.perf_counter() - t0
     assert elapsed < 2.0, f"declared dispatch_connections took {elapsed:.3f}s on 300 turns x 3KB"
     assert res["stats"]["entities"] == n_feat + 1
+    declared = [d for d in res["decisions"] if d["family"] == "declared"]
+    assert len(declared) == n_feat
+    assert {(d["src"], d["dst"]) for d in declared} == {(f"Feature{f}", "Segment0") for f in range(n_feat)}
+    assert all(d["declared"] == ["addresses"] and d["band"] == d["rung"] == "held"
+               and d["evidence"] == "passage budget" for d in declared)
     assert res["stats"]["held"] > 0
     assert res["warnings"] == []
 
