@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import secrets
 import tempfile
@@ -217,9 +218,38 @@ def _mcp_headers(token: str) -> dict:
     }
 
 
+def _parse_mcp_result(resp) -> dict:
+    assert resp.status_code == 200, resp.text
+    text = resp.text.strip()
+    if text.startswith("{"):
+        msg = json.loads(text)
+    else:
+        data_lines = [
+            line[len("data:"):].strip()
+            for line in text.splitlines()
+            if line.startswith("data:") and line[len("data:"):].strip()
+        ]
+        assert data_lines, f"no JSON-RPC payload in MCP response: {resp.text!r}"
+        msg = json.loads(data_lines[-1])
+    assert "error" not in msg, msg
+    result = msg.get("result")
+    assert isinstance(result, dict), msg
+    return result
+
+
+def _assert_mcp_tool_succeeded(resp) -> dict:
+    result = _parse_mcp_result(resp)
+    assert result.get("isError") is False, result
+    sc = result.get("structuredContent")
+    if isinstance(sc, dict):
+        assert "error" not in sc, result
+    return result
+
+
 @pytest.fixture
 def env(monkeypatch):
     import tortoise.abuse as abuse_mod
+    import tortoise.embeddings as emb_mod
     import tortoise.supabase_control as sc
 
     quiesce_testclient_background_work(monkeypatch)
@@ -230,6 +260,14 @@ def env(monkeypatch):
     monkeypatch.setenv("CONSENT_TOKEN_SECRET",
                        "oauth-mcp-test-secret-0123456789abcdef")
     monkeypatch.setattr(abuse_mod, "abuse_disabled", lambda: True)
+    # Avoid cold SentenceTransformer model loading tripping the 10s HTTP MCP
+    # wait bound during authorization tests.
+    monkeypatch.setattr(emb_mod, "compute_embedding",
+                        lambda text, max_tokens=512: [0.125] * 8)
+    monkeypatch.setattr(emb_mod, "compute_embeddings",
+                        lambda texts, max_tokens=512: [[0.125] * 8 for _ in texts])
+    monkeypatch.setattr(emb_mod.EmbeddingModel, "get",
+                        classmethod(lambda cls, load_timeout=None: None))
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
 
     cp = _seed_cp()
@@ -757,25 +795,16 @@ def test_end_to_end_consent_exchange_and_mcp_action_gates(env):
     assert exc.value.status_code == 403
 
     mcp_tc.headers.update(_mcp_headers(access))
-    # Write tool is allowed (read+write consented).
+    # Active write tool is allowed (read+write consented; Delete OFF must still
+    # allow ordinary writes such as create_entity).
     rr = mcp_tc.post("/mcp", json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "tortoise_create_point", "arguments": {
-            "kind": "statement",
-            "content": "agent write allowed " + secrets.token_hex(4)}},
-    })
-    body = rr.text
-    assert rr.status_code == 200
-    assert "lacks the" not in body and '"isError": true' not in body, body
-    # A destructive-risk ORDINARY write (create_entity) is a write, not a
-    # delete: read+write with Delete OFF must still allow it.
-    rr_w = mcp_tc.post("/mcp", json={
-        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "tortoise_create_entity", "arguments": {
             "type": "object",
-            "name": "agent-write-entity-" + secrets.token_hex(4)}},
+            "name": "agent-write-allowed-" + secrets.token_hex(4)}},
     })
-    assert "capability" not in rr_w.text.lower() and "lacks the" not in rr_w.text.lower(), rr_w.text
+    res = _assert_mcp_tool_succeeded(rr)
+    assert isinstance((res.get("structuredContent") or {}).get("node"), dict), res
     # Destructive tool is refused (Delete column was NOT granted).
     rr2 = mcp_tc.post("/mcp", json={
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -926,11 +955,12 @@ def test_connected_agents_crud_revocation_and_live_patch(env):
     mcp_tc.headers.update(_mcp_headers(oauth_token))
     before = mcp_tc.post("/mcp", json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "tortoise_create_point", "arguments": {
-            "kind": "statement",
-            "content": "before narrow " + secrets.token_hex(4)}},
+        "params": {"name": "tortoise_create_entity", "arguments": {
+            "type": "object",
+            "name": "before-narrow-" + secrets.token_hex(4)}},
     })
-    assert before.status_code == 200 and "capability" not in before.text.lower(), before.text
+    before_res = _assert_mcp_tool_succeeded(before)
+    assert isinstance((before_res.get("structuredContent") or {}).get("node"), dict), before_res
 
     patched = api_tc.patch(f"/v1/me/agents/{oauth_agent_id}",
                            json={"capabilities": ["read"]})
@@ -948,10 +978,12 @@ def test_connected_agents_crud_revocation_and_live_patch(env):
 
     after = mcp_tc.post("/mcp", json={
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "tortoise_create_point", "arguments": {
-            "kind": "statement",
-            "content": "after narrow " + secrets.token_hex(4)}},
+        "params": {"name": "tortoise_create_entity", "arguments": {
+            "type": "object",
+            "name": "after-narrow-" + secrets.token_hex(4)}},
     })
+    after_res = _parse_mcp_result(after)
+    assert after_res.get("isError") is True, after_res
     assert "capability" in after.text.lower() or "lacks" in after.text.lower(), after.text
 
     # PATCH on the API-key agent narrows it live too.
