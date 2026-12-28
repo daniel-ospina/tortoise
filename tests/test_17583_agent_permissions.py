@@ -215,8 +215,17 @@ def _translate_legacy_mcp_body(body):
     args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
     if name in _LEGACY_V2_TOOLS:
         params["name"] = "tortoise_admin_tool"
+        inner = args
+        if name == "tortoise_update_knowledge":
+            inner = {"id": args.get("id")}
+            props = {k: v for k, v in args.items()
+                     if k not in ("id", "graph")}
+            if props:
+                inner["props"] = props
+            if "graph" in args:
+                inner["graph"] = args["graph"]
         params["arguments"] = {
-            "name": _LEGACY_V2_TOOLS[name], "arguments": args}
+            "name": _LEGACY_V2_TOOLS[name], "arguments": inner}
     elif name == "tortoise_list_graphs":
         params["name"] = "tortoise_read_tool"
         params["arguments"] = {
@@ -1793,11 +1802,12 @@ def test_mcp_retract_requires_delete_while_invalidation_requires_write(env):
         "retract_entity", {"id": "p"}) == "delete"
     assert mcp_server._mcp_tool_action(
         "update_entity",
-        {"id": "p", "invalid_at": "2027-01-01T00:00:00Z"}) == "delete"
+        {"id": "p", "props": {"invalid_at": "2027-01-01T00:00:00Z"}}) == "delete"
     assert mcp_server._mcp_tool_action(
         "update_entity",
-        {"id": "p", "invalid_at": "2027-01-01T00:00:00Z",
-         "corrected_by_id": "p2"}) == "write"
+        {"id": "p", "props": {
+            "invalid_at": "2027-01-01T00:00:00Z",
+            "corrected_by_id": "p2"}}) == "write"
 
     token = _access_token_fixture("r")
     _seed_oauth_token(cp, user_id=ADMIN_A, token=token,

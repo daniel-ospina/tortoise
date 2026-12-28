@@ -2341,11 +2341,14 @@ def _mcp_tool_action(name: str, arguments: Any = None) -> str:
     if name in _DELETE_CAPABILITY_TOOLS:
         return "delete"
     if name in ("tortoise_update_knowledge", "update_entity") and isinstance(arguments, dict):
-        temporal = (arguments.get("valid_until") is not None
-                    or arguments.get("invalid_at") is not None)
-        if (temporal and arguments.get("corrected_by_id") is None
-                and arguments.get("props") is None
-                and arguments.get("annotation") is None):
+        source = arguments
+        if name == "update_entity" and isinstance(arguments.get("props"), dict):
+            source = arguments["props"]
+        temporal = (source.get("valid_until") is not None
+                    or source.get("invalid_at") is not None)
+        if (temporal and source.get("corrected_by_id") is None
+                and source.get("props") is None
+                and source.get("annotation") is None):
             return "delete"
     entry = get_tool_by_name().get(name)
     if entry is None:
