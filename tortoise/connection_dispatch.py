@@ -762,47 +762,31 @@ def _cased_tokens(text: object) -> list[str]:
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?;]+|\n+")
 
 
-def _sentence_tokens(text: object) -> list[list[str]]:
-    """The text's tokens, ONE LIST PER SENTENCE — the unit a capital proves anything in.
-
-    ⛔ A capital proves a proper noun only WITHIN a sentence: "…last quarter. Platform
-    teams shipped it" opens a sentence, so that capital is the SENTENCE's, not the
-    name's. Splitting only on the ITEM boundary left every later sentence's first word
-    reading as a name (`#15701` review round 4, measured: one prepended sentence
-    re-opened the false write). The same split stops two words either side of a full
-    stop from forming a contiguous run ("We benchmarked Acme. Corp shipped …").
-    """
-    out: list[list[str]] = []
-    for chunk in _SENTENCE_SPLIT_RE.split(str(text or "")):
-        tokens = _cased_tokens(chunk)
-        if tokens:
-            out.append(tokens)
-    return out
+def _sentence_tokens(text: str) -> list[list[re.Match[str]]]:
+    """Keep source offsets and case. Neither a name nor its capital crosses a sentence."""
+    sentences = []
+    start = 0
+    for boundary in _SENTENCE_SPLIT_RE.finditer(text):
+        sentences.append(list(_CASED_TOKEN_RE.finditer(text, start, boundary.start())))
+        start = boundary.end()
+    sentences.append(list(_CASED_TOKEN_RE.finditer(text, start)))
+    return sentences
 
 
-def _mentions_name(tokens: Sequence[str],
-                   name_tokens: Sequence[str]) -> bool:
-    """Does ONE item's token list NAME this entity? — the cross-document mention test.
-
-    A contiguous, CASE-EXACT run. ⛔ A **one-token** name additionally has to occur
-    somewhere other than the item's first token: "Platform teams shipped it" opens
-    with a capital because a SENTENCE does, and treating that as a proper noun is how
-    a stored `Platform` acquired a `supports` edge it was never mentioned in
-    (`#15701` review round 3, measured). A multi-word capitalised run is strong
-    evidence on its own — two capitalised words in a row are not a sentence artefact —
-    so it may appear anywhere. Fail-closed throughout: a missed mention offers no
-    candidate, which writes nothing.
-    """
-    span = len(name_tokens)
-    if not span or len(tokens) < span:
-        return False
-    wanted = list(name_tokens)
-    for start in range(len(tokens) - span + 1):
-        if list(tokens[start:start + span]) != wanted:
-            continue
-        if span > 1 or start > 0:
-            return True
-    return False
+def _stored_partner_spans(sentences: Sequence[Sequence[re.Match[str]]],
+                          name: str) -> tuple[tuple[int, int], ...]:
+    """A case-exact token run. Sentence-initial capitals alone cannot prove a one-word name."""
+    wanted = _cased_tokens(name)
+    n = len(wanted)
+    if not n:
+        return ()
+    return tuple(
+        (tokens[i].start(), tokens[i + n - 1].end())
+        for tokens in sentences
+        for i in range(1 if n == 1 else 0, len(tokens) - n + 1)
+        if tokens[i].group() == wanted[0] and all(
+            tokens[i + j].group() == word for j, word in enumerate(wanted))
+    )
 
 
 def _content_tokens(text: object) -> list[str]:
@@ -3793,6 +3777,7 @@ class _Assessment:
     units: tuple[str, ...] = ()
     required: tuple[str, ...] = ()
     spans: tuple[tuple[int, int, int], ...] = ()
+    stored_spans: tuple[tuple[int, int, int], ...] = ()
 
 
 class _EvidenceIndex:
@@ -3839,44 +3824,11 @@ class _EvidenceIndex:
         return self.continuations[key]
 
 
-#: Characters the sentence splitter breaks on — a token run may not cross one.
-_SENTENCE_BREAK_CHARS = frozenset(".!?;\n")
-
-
-def _endpoint_spans_by_tokens(unit: str, name: str) -> list[tuple[int, int]]:
-    """Punctuation-dropping span lookup in the token space `_mentions_name` uses.
-
-    ⛔ `_norm_anchor_key` KEEPS punctuation, so a stored `Acme, Inc.` has no
-    punctuation-folded span in "Acme Inc ships …" even though the mention gate
-    (which tokenises, dropping punctuation) admitted the pair — and the pair then
-    held as "missing endpoint" before any chooser was asked (`#15701`). Locate
-    the same contiguous, case-exact token run the mention gate accepts, never
-    letting a run cross a sentence break (the mention gate's own unit).
-    """
-    text = str(unit or "")
-    wanted = _cased_tokens(name)
-    if not wanted:
-        return []
-    tokens = [(m.group(0), m.start(), m.end()) for m in _CASED_TOKEN_RE.finditer(text)]
-    span = len(wanted)
-    spans: list[tuple[int, int]] = []
-    for start in range(len(tokens) - span + 1):
-        run = tokens[start:start + span]
-        if [token for token, _s, _e in run] != wanted:
-            continue
-        if any(ch in text[run[0][1] : run[-1][2]] for ch in _SENTENCE_BREAK_CHARS):
-            continue
-        spans.append((run[0][1], run[-1][2]))
-    return spans
-
-
 def _endpoint_spans(unit: str, name: str) -> list[tuple[int, int]]:
     """Locate the actual source slice, including width and composition variants."""
     key = _norm_anchor_key(name)
-    if not key:
+    if not key or not _contains_anchor(unit, key):
         return []
-    if not _contains_anchor(unit, key):
-        return _endpoint_spans_by_tokens(unit, name)
     # Track the original offset of each folded code point. Decomposition
     # keeps composed and decomposed spellings aligned without ever treating
     # folded offsets as indexes into the source.
@@ -3900,13 +3852,15 @@ def _endpoint_spans(unit: str, name: str) -> list[tuple[int, int]]:
         after = _normalize_width_and_fold(unit[end:end + 1])
         if _anchor_boundary(before + key + after, len(before), len(before) + len(key)):
             spans.append((start, end))
-    return spans or _endpoint_spans_by_tokens(unit, name)
+    return spans
 
 
 def _assess_containment_pair(
     index: _EvidenceIndex, part: str, container: str, *,
     same_kind: bool = False, parents: Sequence[Mapping] = (),
     declared: Sequence[str] = (), store: bool = False,
+    stored_partner: str | None = None,
+    partner_hits: Mapping[str, tuple[tuple[int, int], ...]] | None = None,
     direct: Callable[[_PreparedTurn | None], bool] | None = None,
 ) -> _Assessment:
     """Select complete evidence once, then prove only unambiguous directional claims.
@@ -3931,39 +3885,46 @@ def _assess_containment_pair(
     if turns is not None:
         for name in pair:
             anchored.update(_turns_matching_anchor(name, turns, index.cache))
+        if partner_hits:
+            anchored.update(i for i, turn in enumerate(turns) if turn.raw_turn in partner_hits)
         if anchored and not _turns_fit_budget([turns[i].raw_turn for i in sorted(anchored)]):
             return _Assessment(_Outcome.HOLD, "passage budget")
 
     def classify(text: str, tagged: bool) -> tuple[bool, bool, bool]:
         norm = _norm_ws_fold(text)
-        has_p = _contains_anchor_precomputed(norm, p)
-        has_c = _contains_anchor_precomputed(norm, c)
+
+        def present(name: str, key: str) -> bool:
+            if name == stored_partner:
+                return bool(partner_hits and text in partner_hits)
+            return _contains_anchor_precomputed(norm, key)
+
+        has_p = present(part, p)
+        has_c = present(container, c)
         others = index.mentions(text) - pair
         tokens = _raw_tokens(text)
         anaphoric = bool(tokens & _PART_REF_ANAPHORA)
         zero = _has_zero_quantifier(text) and (tagged or has_p or has_c or anaphoric)
         subordinate = bool(tokens & _SUBORDINATORS) and (has_p or has_c or anaphoric)
-        follow = index.follows(text, cues)
         if possessive and has_p:
             signal = any(_possessive_clause_is_contested(sc, sd, part, container)
                          for sc, sd in _split_sentences(text) if sc.strip())
             return True, signal or zero or subordinate, bool(others - parent_names)
-        # A tagged denial has precedence even when its header names the parent.
-        signal = (_text_is_contested(text) or _has_entitlement_restriction(tokens, text))
-        correction = (zero or subordinate or follow
-                      or (signal and (has_p or (has_c and anaphoric) or tagged)))
-        if (has_c and not has_p and not declared and not (zero or subordinate)
-                and not (tagged and correction and any(
-                    _contains_anchor(sc, c) and (_sentence_is_contested(sc, sd)
-                                                 or _has_entitlement_restriction(_raw_tokens(sc), sc))
-                    for sc, sd in _split_sentences(text)))):
-            # Limit parent-only context to references to this assertion. A
-            # description of the parent alone cannot negate a later part.
-            correction = any(
+        # Never discard a correction already established for the complete unit.
+        # A parent header can introduce a bare denial without a tag or pronoun.
+        correction = zero or subordinate
+        if has_c and not has_p and not declared:
+            # Require a sentence-local link to the parent. An unrelated sentence
+            # elsewhere in its description cannot contest the part.
+            correction = correction or any(
                 _starts_with_opener(_norm_ws_fold(sc), _ELLIPTICAL_CONTINUATION_OPENERS)
+                or (_contains_anchor(sc, c) and (
+                    _followup_has_contest_signal(sc, sd) or (tagged and _sentence_is_contested(sc, sd))))
                 or (_cand_sentence_relates_to_part(sc, sd, _raw_tokens(sc))
                     and (_contains_anchor(sc, c) or bool(_raw_tokens(sc) & _FOLLOWUP_CONTEST_CUES)))
                 for sc, sd in _split_sentences(text))
+        else:
+            signal = _text_is_contested(text) or _has_entitlement_restriction(tokens, text)
+            correction |= index.follows(text, cues) or (signal and (has_p or tagged or (has_c and anaphoric)))
         if others and not (has_p or has_c or tagged) and not anaphoric:
             return False, False, False
         if (others and not correction and not (has_p and has_c)
@@ -4027,11 +3988,18 @@ def _assess_containment_pair(
     if passage is None:
         return _Assessment(_Outcome.HOLD, "no complete source passage within budget")
     units = tuple(json.loads(line) for line in passage.split("\n"))
-    left, right = (tuple((i, start, end) for i, unit in enumerate(units)
-                         for start, end in _endpoint_spans(unit, name))
-                   for name in (part, container))
+
+    def locations(name: str) -> tuple[tuple[int, int, int], ...]:
+        if name == stored_partner:
+            return tuple((i, a, b) for i, unit in enumerate(units)
+                         for a, b in (partner_hits or {}).get(unit, ()))
+        return tuple((i, a, b) for i, unit in enumerate(units)
+                     for a, b in _endpoint_spans(unit, name))
+
+    left, right = locations(part), locations(container)
     spans = left + right
-    if not left or not (right or store):
+    # Only a store-backed parent question may ask about an unnamed endpoint.
+    if not left or (not right and (declared or not store)):
         return _Assessment(_Outcome.HOLD, "missing endpoint")
     single = next((pt for pt in turns or () if pt.raw_turn == units[0]), None) if len(units) == 1 else None
     cue = None
@@ -4094,11 +4062,13 @@ def _assess_containment_pair(
         if any(_is_peer_default_pair(row.get("container_kind"), row.get("part_kind"))
                for row in parents) and not contested:
             return _Assessment(_Outcome.HOLD, "same-kind peers")
-        if not (relevant_tokens & (_FOLLOWUP_CONTEST_CUES | CONTAINMENT_POSSESSIVE_CUES)
-                or possessive or contested or relevant_tokens & (REUSE_CUES - {"both"}) or not all(u.isascii() for u in units)
-                or "shipping" in relevant_tokens):
+        # Repetition, punctuation, and reuse modifiers cannot establish relevance.
+        # Non-space-delimited containment stems only open verification, never proof.
+        if not (possessive or relevant_tokens & _RELATION_CUES
+                or any(stem in u for u in units for stem in ("포함", "包含", "含ま"))):
             return _Assessment(_Outcome.HOLD, "no document-context evidence")
-    return _Assessment(_Outcome.DEFER, "uncertain", passage, None, units, tuple(required), spans)
+    stored_spans = left if part == stored_partner else right if container == stored_partner else ()
+    return _Assessment(_Outcome.DEFER, "uncertain", passage, None, units, tuple(required), spans, stored_spans)
 
 
 def _disjoint_reuse_containers(
@@ -4583,6 +4553,13 @@ CONTAINMENT_CUES_ANCHORED: frozenset[str] = frozenset({
 CONTAINMENT_POSSESSIVE_CUES: frozenset[str] = frozenset({"has", "have"})
 
 
+_RELATION_CUES = (
+    _FAST_VERB_CUES | CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED | CONTAINMENT_POSSESSIVE_CUES
+    | _ENTITLEMENT_STANDALONE_WORDS | _ENTITLEMENT_REQUIRE_VERBS | _NEG_EXCLUSION_VERBS
+    | {"shipping", "without", "use", "uses", "reuse", "reused", "consumed", "shares", "share"}
+)
+
+
 def _dispatch_declared(
     embed_list: Mapping,
     entities: Sequence[Mapping],
@@ -4654,11 +4631,21 @@ def _dispatch_declared(
     # (`"…benchmarked Acme."` + `"Corp shipped…"` matched `Acme Corp`).
     # ⛔ PER SENTENCE, not per item: a capital is proper-noun evidence only where it
     # is not the opening of a sentence. See `_sentence_tokens`.
-    sentence_tokens = [
-        tokens
-        for _index, item in _batch_items(embed_list)
-        for tokens in _sentence_tokens(item.get("content"))
-    ]
+    content = {str(item.get("content") or "") for _, item in _batch_items(embed_list)}
+    sources = {str(t or "") for t in source_turns or () if store_entities} - content
+
+    @cache
+    def tokenized(text: str) -> list[list[re.Match[str]]]:
+        return _sentence_tokens(text)
+
+    def mentions(texts: set[str], name: str) -> dict[str, tuple[tuple[int, int], ...]]:
+        # Every case-exact run contains its longest token. Reject misses
+        # before tokenizing potentially hundreds of unrelated source turns.
+        key = max(_cased_tokens(name), key=len, default="")
+        return {text: spans for text in texts if key and key in text
+                and (spans := _stored_partner_spans(tokenized(text), name))}
+
+    stored_hits: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
 
     pairs: list[tuple[Mapping, Mapping, bool]] = []
     seen: set[frozenset[str]] = set()
@@ -4668,15 +4655,15 @@ def _dispatch_declared(
         if not isinstance(stored, Mapping):
             continue
         fold = _fold(stored.get("name"))
-        name_tokens = _cased_tokens(stored.get("name"))
-        # ⛔ The document must NAME it, case included, and it must not be one of this
-        # batch's own entities (in-batch precedence). Either condition alone would let
-        # a stored homonym — or the ORDINARY WORD a one-word name happens to be —
-        # stand in for the entity the document actually wrote.
-        if (not fold or not name_tokens or fold in batch_folds
-                or not any(_mentions_name(tokens, name_tokens)
-                           for tokens in sentence_tokens)):
+        name = str(stored.get("name") or "")
+        if not fold or fold in batch_folds:
             continue
+        hits = mentions(content, name)
+        if not hits:
+            continue
+        # A model paraphrase can nominate a candidate, but only a source
+        # occurrence can license a quote. Keep offsets in the original unit.
+        stored_hits[name] = hits | mentions(sources, name)
         partners.append((stored, True))
     adm_cache: dict[tuple[str | None, str | None], list[dict]] = {}
 
@@ -4843,13 +4830,21 @@ def _dispatch_declared(
         dst_kind = b.get("kind") if forward else a.get("kind")
         result = _assess_containment_pair(
             index, src, dst, declared=offered, store=from_store,
+            stored_partner=b["name"] if from_store else None,
+            partner_hits=stored_hits.get(b["name"]) if from_store else None,
             direct=lambda pt, offered=offered, src=src, dst=dst, both_items=both_items: len(offered) == 1 and _states_declared_directly(
                 src, dst, offered[0], both_items, source_turn=pt))
         question = {}
         if result.outcome is _Outcome.DEFER:
+            endpoints: list[Any] = [src, dst]
+            if from_store:
+                endpoints[1 if forward else 0] = {
+                    "stored": b["name"],
+                    "spans": [(unit + 1, start, end) for unit, start, end in result.stored_spans],
+                }
             question = {
                 "item_id": f"declared:{src}->{dst}",
-                "text": (f"Endpoints: {json.dumps([src, dst], ensure_ascii=False)}\n"
+                "text": (f"Endpoints: {json.dumps(endpoints, ensure_ascii=False)}\n"
                          f"{src} ({src_kind}) -> {dst} ({dst_kind}) are stated together.\n"
                          f"Source passage:\n{result.passage}\n"
                          f"Which declared relation holds from {src} to {dst}?"),

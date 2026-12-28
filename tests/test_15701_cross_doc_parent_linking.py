@@ -218,6 +218,39 @@ class TestCrossDocumentParentLinking:
         assert out["stats"]["store_partners_used"] == [
             {"name": "Acme, Inc.", "id": "obj-acme"}]
 
+    @pytest.mark.parametrize("source,quote,accepted", [
+        ("Acme Inc ships hot-region compaction.", "Acme Inc ships hot-region compaction.", True),
+        ("Acme Inc ships hot-region compaction.", "Inc ships hot-region compaction.", False),
+        ("Acme Inc ships hot-region compaction.", "Acme, Inc. ships hot-region compaction.", False),
+        ("Acme, Inc. ships hot-region compaction.", "Acme, Inc. ships hot-region compaction.", True),
+        ("acme inc ships hot-region compaction.", "acme inc ships hot-region compaction.", False),
+        ("Acme. Inc ships hot-region compaction.", "Acme. Inc ships hot-region compaction.", False),
+        ("Acme Inc. acme inc ships hot-region compaction.", "acme inc ships hot-region compaction.", False),
+    ])
+    def test_stored_partner_confirmation_uses_exact_source_span(self, source, quote, accepted):
+        import json
+
+        from tortoise import llm_choice
+
+        class Model:
+            model = "stored-partner"
+
+            def complete(self, *, system, user, max_tokens):
+                if "Proposed label:" in user:
+                    return json.dumps({"results": [{"id": "P1", "unit": 1,
+                                                   "label": "supports", "quote": quote}]})
+                return "supports" if "supports" in user else NONE
+
+        batch = _doc_b(points=[{"content": "Acme Inc ships hot-region compaction.",
+                               "about_entities": ["hot-region compaction"]}])
+        out = dispatch_connections(
+            batch, source_turns=[source], escalate=llm_choice.as_escalate(Model()),
+            declared={"supports": [("product-strategy:product", "product-strategy:feature")]},
+            store_entities=[dict(STORED_PRODUCT, name="Acme, Inc.", id="obj-acme")])
+        assert not out["warnings"]
+        assert [(r["src"], r["predicate"]) for r in out["relations"]] == (
+            [("Acme, Inc.", "supports")] if accepted else [])
+
     def test_a_common_word_is_not_a_mention_of_the_entity(self) -> None:
         """A one-word container name must not match the ORDINARY word.
 
@@ -420,14 +453,23 @@ class TestTheDecisionLadder:
         assert out["stats"]["jev"]["calls"] > 0
         assert out["stats"]["escalate"]["ceiling"]["attempts"] >= 1
 
-    def test_the_closed_choice_rung_answers_without_the_llm(self) -> None:
+    def test_the_closed_choice_rung_needs_confirmation_without_escalation(self) -> None:
         decider = _Decider("Tortoise")
         escalated = _Escalate("Tortoise")
+        held = dispatch_connections(
+            _doc_b(), decider=decider, escalate=escalated,
+            store_entities=[STORED_PRODUCT])
+        assert not held["relations"] and held["stats"]["rungs"]["held"] == 1
+        confirmations = []
+
+        def confirm(iid, text, offered, proposal):
+            confirmations.append((iid, proposal))
+            return proposal
+
         out = dispatch_connections(
             _doc_b(), decider=decider, escalate=escalated,
-            # A parent write needs Stage-2 source confirmation before it lands.
-            confirm=lambda *args: args[-1],
-            store_entities=[STORED_PRODUCT])
+            store_entities=[STORED_PRODUCT], confirm=confirm)
+        assert confirmations == [("part_of:hot-region compaction", "Tortoise")]
         assert len(out["relations"]) == 1
         assert out["stats"]["bands"]["part_of"]["choice"] == 1
         assert out["stats"]["bands"]["part_of"]["escalated"] == 0
@@ -893,7 +935,9 @@ class TestTheWriteLegResolvesReadOnly:
 class TestPostMergeFixes15953:
     """Regression coverage for the three #15953 defects caught in #15931 review."""
 
-    def test_multi_level_hierarchy_links_intermediate_node_upward_regardless_of_order(self) -> None:
+    @pytest.mark.parametrize("confirmed", [False, True])
+    def test_multi_level_hierarchy_links_intermediate_node_upward_regardless_of_order(
+            self, confirmed: bool) -> None:
         """`already_scoped` checks ONLY the part end, never the container end."""
         from tortoise.connection_dispatch import dispatch_connections
 
@@ -912,6 +956,9 @@ class TestPostMergeFixes15953:
                     else offered[0]
                 )
             return ans, {"calls": 1, "cost_usd": 0.0001, "cost_reported": True}
+
+        def confirm(iid, text, offered, proposal):
+            return proposal if proposal in offered and proposal in text else None
 
         # Case 1: child listed BEFORE intermediate parent (`[issue, epic]`)
         # with no pre-existing relations — iteration 1 emits (epic -> issue),
@@ -935,13 +982,13 @@ class TestPostMergeFixes15953:
             "relations": [],
         }
         res_order = dispatch_connections(
-            embed_order, decider=_decider,
-            # A parent write needs Stage-2 source confirmation before it lands.
-            confirm=lambda *args: args[-1],
+            embed_order, decider=_decider, confirm=confirm if confirmed else None,
             store_entities={"reliability theme": dict(stored_theme)})
         rels_order = {(r["src"], r["dst"], r["predicate"])
                       for r in res_order["relations"]}
-        assert ("Reliability Theme", "Retry Hardening Epic", "hasPart") in rels_order
+        assert (("Reliability Theme", "Retry Hardening Epic", "hasPart") in rels_order) is confirmed
+        if not confirmed:
+            assert res_order["stats"]["rungs"]["held"] >= 1
 
         # Case 2: pre-existing child edge (`epic --decomposesInto--> issue`)
         # in embed_list["relations"] must NOT mark epic as already having a parent.
@@ -952,12 +999,13 @@ class TestPostMergeFixes15953:
             "predicate": "decomposesInto",
         }]
         res_child = dispatch_connections(
-            embed_child, decider=_decider,
-            confirm=lambda *args: args[-1],
+            embed_child, decider=_decider, confirm=confirm if confirmed else None,
             store_entities={"reliability theme": dict(stored_theme)})
         rels_child = {(r["src"], r["dst"], r["predicate"])
                       for r in res_child["relations"]}
-        assert ("Reliability Theme", "Retry Hardening Epic", "hasPart") in rels_child
+        assert (("Reliability Theme", "Retry Hardening Epic", "hasPart") in rels_child) is confirmed
+        if not confirmed:
+            assert res_child["stats"]["rungs"]["held"] >= 1
 
         # Case 3: PART_FIRST (`partOf`) direction — an intermediate node acting as
         # the container end (`edge[1]`) of a `partOf` edge must NOT be marked
@@ -997,15 +1045,16 @@ class TestPostMergeFixes15953:
             return ans, {"calls": 1, "cost_usd": 0.0001, "cost_reported": True}
 
         res_pf = dispatch_connections(
-            embed_part_first, decider=_inv_decider,
-            confirm=lambda *args: args[-1],
+            embed_part_first, decider=_inv_decider, confirm=confirm if confirmed else None,
             store_entities={"horizon fund": dict(stored_inv)})
         rels_pf = {(r["src"], r["dst"], r["predicate"])
                    for r in res_pf["relations"]}
         # `#16687` re-declared `venture:investment --hasPart--> venture:program`
         # (whole -> part, per ONTOLOGY §3.7), so the upward link writes the
         # container-first declared spelling rather than the old `partOf` one.
-        assert ("Horizon Fund", "Grid Program", "hasPart") in rels_pf
+        assert (("Horizon Fund", "Grid Program", "hasPart") in rels_pf) is confirmed
+        if not confirmed:
+            assert res_pf["stats"]["rungs"]["held"] >= 1
 
     def test_jev_spend_preserves_unavailable_mixed_partial_unpriced_and_route_meta(self) -> None:
         """Live `classify_tail` `unavailable`, mixed outcomes, partial unpriced rounds,

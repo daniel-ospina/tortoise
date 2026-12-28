@@ -718,13 +718,27 @@ class TestTheReuseArmIsNotASingleCue:
         out = dispatch_connections(batch)
         assert not any(d["band"] == "band_reuse" for d in out["decisions"])
         assert ("Beta", "audit-log") not in _edges(out), out["relations"]
+        calls = []
+
+        def choose(iid, _prompt, offered):
+            calls.append(iid)
+            return "Alpha" if "Alpha" in offered else NONE
+
         out_esc = dispatch_connections(
             batch,
             source_turns=["Alpha rotated the audit-log key once in March."],
-            escalate=lambda iid, _p, offered: "Alpha" if iid == "part_of:audit-log" and "Alpha" in offered else None,
+            escalate=choose,
         )
         assert not any(d["band"] == "band_reuse" for d in out_esc["decisions"])
-        assert _edges(out_esc) == {("Alpha", "audit-log")}, out_esc["relations"]
+        assert not _edges(out_esc) and not calls
+
+        # It takes a relation of its own to make Alpha a question. The
+        # frequency word alone does not supply one or implicate Beta.
+        text = "Alpha uses the audit-log key once in March."
+        batch["points"][0]["content"] = text
+        supported = dispatch_connections(batch, source_turns=[text], escalate=choose)
+        assert calls == ["part_of:audit-log"]
+        assert _edges(supported) == {("Alpha", "audit-log")}
 
     def test_the_cue_words_that_name_sharing_are_not_stopword_dead(self) -> None:
         """`both` / `same` are stopwords AND declared reuse cues, so the cue match
@@ -5876,6 +5890,50 @@ def test_zero_quantity_grounding_dispatch_parity(quantity, part):
         assert bool(_edges(dispatch_connections(batch))) is expected, tags
 
 
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("outsider", [False, True])
+def test_untagged_parent_header_preserves_correction(raw, outsider):
+    intro = "Basic actually includes SSO." if outsider else "Basic includes SSO."
+    correction = "Basic: Not included." + (" Payroll closes Friday." if outsider else "")
+    batch = _containment_fixture(intro, payroll=outsider)
+    turns = [intro, correction] if raw else None
+    if not raw:
+        batch["points"].append({"content": correction})
+        assert not _grounded(batch)
+    assert ("Basic", "SSO") not in _edges(dispatch_connections(batch, source_turns=turns))
+    prompts = {}
+
+    def choose(iid, text, offered):
+        prompts[iid] = text
+        return NONE if correction in text else offered[0]
+
+    out = dispatch_connections(batch, source_turns=turns, escalate=choose)
+    assert not out["warnings"]
+    assert ("Basic", "SSO") not in _edges(out)
+    if outsider:
+        assert "part_of:SSO" not in prompts
+    else:
+        assert correction in prompts["part_of:SSO"]
+
+
+@pytest.mark.parametrize("text", [
+    "Basic and SSO were both mentioned.",
+    "Basic and SSO were both mentioned…",
+    "Basic and SSO were mentioned in the same document.",
+    "Basic and SSO were mentioned once in a common document.",
+    "Basic y SSO se mencionaron en el mismo documento.",
+    "Basic et SSO sont mentionnés ensemble.",
+    "Basic と SSO に言及しました。",
+])
+def test_shared_mention_alone_never_spends_a_choice(text):
+    for turns in (None, [text], [text, text + " "]):
+        batch = _containment_fixture(text)
+        seen = []
+        out = dispatch_connections(batch, source_turns=turns, escalate=lambda iid, *_args, seen=seen: seen.append(iid) or "Basic")
+        assert not out["warnings"] and not _edges(out)
+        assert "part_of:SSO" not in seen
+
+
 def test_edu_grounding_keeps_registered_entities():
     from tortoise.extractor_v2 import _ground_model_containment_proposals
 
@@ -5886,6 +5944,14 @@ def test_edu_grounding_keeps_registered_entities():
     assert kept["containment_kept"] == 1
     gated, receipt = _ground_model_containment_proposals(batch, edus)
     assert not gated["relations"] and receipt["containment_refused"] == 1
+
+    # The first conjunct is a registered multi-token part. Without the
+    # registry the second conjunct has no supported coordination proof.
+    text = "Basic includes Single Signon and Payroll."
+    batch = _containment_fixture(text, "Single Signon", payroll=True)
+    batch["relations"] = [{"src": "Basic", "dst": "Payroll", "predicate": "hasPart"}]
+    gated, receipt = _ground_model_containment_proposals(batch, [{"text": text}])
+    assert gated["relations"] == batch["relations"] and receipt["containment_kept"] == 1
 
 
 def test_unmarked_decider_cannot_authorize_relation_writes():

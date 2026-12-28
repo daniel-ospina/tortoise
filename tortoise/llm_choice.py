@@ -560,7 +560,7 @@ def _source_units(text: str) -> tuple[str, ...]:
 def _choice_verdict(entry: Mapping, iid: str, text: str, labels: Sequence[str],
                     proposed: str) -> str | None:
     """Verify the cited offsets against this question's unmodified source unit."""
-    from .connection_dispatch import _endpoint_spans
+    from .connection_dispatch import _endpoint_spans, _sentence_tokens, _stored_partner_spans
 
     label = entry.get("label")
     if label not in labels:
@@ -580,7 +580,7 @@ def _choice_verdict(entry: Mapping, iid: str, text: str, labels: Sequence[str],
         endpoints = json.loads(header.removeprefix("Endpoints: "))
     except ValueError:
         return None
-    if not isinstance(endpoints, list) or not all(isinstance(n, str) and n for n in endpoints):
+    if not isinstance(endpoints, list):
         return None
     if iid.startswith("part_of:") and len(endpoints) == 1:
         endpoints.append(label)
@@ -588,7 +588,17 @@ def _choice_verdict(entry: Mapping, iid: str, text: str, labels: Sequence[str],
         return None
     # Check boundaries in the original unit, not the quote (which could
     # truncate a longer name). A quote must cover both endpoints of this pair.
-    left, right = (_endpoint_spans(raw, name) for name in endpoints)
+    def spans(endpoint: object) -> list[tuple[int, int]]:
+        if isinstance(endpoint, str) and endpoint:
+            return _endpoint_spans(raw, endpoint)
+        if isinstance(endpoint, dict) and iid.startswith("declared:"):
+            name, positions = endpoint.get("stored"), endpoint.get("spans")
+            if isinstance(name, str) and isinstance(positions, list):
+                return [(a, b) for a, b in _stored_partner_spans(_sentence_tokens(raw), name)
+                        if [unit, a, b] in positions]
+        return []
+
+    left, right = map(spans, endpoints)
     for occurrence in re.finditer(re.escape(quote), raw):
         start, end = occurrence.span()
         if any(start <= a < b <= end and start <= c < d <= end

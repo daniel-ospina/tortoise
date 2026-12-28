@@ -450,7 +450,7 @@ def test_declared_choice_uses_source_confirmation_even_with_nli_labels():
 
     class Reply(_BatchModel):
         def complete(self, *, system, user, max_tokens):
-            self.calls.append(user)
+            self.calls.append({"system": system, "user": user})
             if not _sheet_ids(system, user):
                 return "contradiction"
             return json.dumps({"results": [{"id": "P1", "unit": 1, "label": "contradiction",
@@ -458,9 +458,11 @@ def test_declared_choice_uses_source_confirmation_even_with_nli_labels():
 
     model = Reply()
     text = 'Endpoints: ["Café","AI"]\nSource passage:\n"Café addresses ＡＩ."'
-    labels = ["entailment", "contradiction", "neutral", "none"]
+    labels = ["entailment", "contradiction", "neutral", "replacement", "none"]
+    assert llm_choice.is_nli_choice(labels)
     ask = llm_choice.as_escalate(model)
     assert ask("declared:Café->AI", text, labels) == "contradiction"
-    assert len(model.calls) == 2
+    assert [c["system"] for c in model.calls] == [llm_choice._SYSTEM_DECLARED, llm_choice._CHOICE_VERIFY]
+    assert "Proposed label: contradiction" in model.calls[1]["user"]
     assert ask("declared:Café->SSO", text.replace('"AI"', '"SSO"'), labels) is None
     assert len(model.calls) == 4
