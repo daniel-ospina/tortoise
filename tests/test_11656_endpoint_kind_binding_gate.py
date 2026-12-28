@@ -1165,6 +1165,66 @@ def test_r3_p2_1_ingest_partial_absorb_enforces_kind_pair(sdk):
     assert rows[0][0] == 0
 
 
+def test_17676_product_has_part_declares_composition_and_alias_pairs():
+    reg = _load_shipped_registry()
+    accepted = (
+        ("product-strategy:product", "product-strategy:component"),
+        ("product-strategy:product", "product-strategy:interface"),
+        ("product-strategy:product", "product-strategy:architecture"),
+        ("product-strategy:product", "core:workflow"),
+    )
+    for from_kind, to_kind in accepted:
+        v = kind_pair_verdict(
+            predicate="hasPart",
+            from_kind=from_kind,
+            to_kind=to_kind,
+            registry=reg,
+        )
+        assert v.verdict == "ok", (from_kind, to_kind, v)
+        allowed = allowed_relations_for_pair(from_kind, to_kind, registry=reg)
+        assert "hasPart" in {r["predicate"] for r in allowed}, allowed
+
+    undeclared = kind_pair_verdict(
+        predicate="hasPart",
+        from_kind="product-strategy:product",
+        to_kind="product-strategy:market",
+        registry=reg,
+    )
+    assert undeclared.verdict == "mismatch"
+    reversed_pair = kind_pair_verdict(
+        predicate="hasPart",
+        from_kind="product-strategy:component",
+        to_kind="product-strategy:product",
+        registry=reg,
+    )
+    assert reversed_pair.verdict == "mismatch" and reversed_pair.reversed is True
+
+
+def test_17676_link_and_choice_set_accept_product_parts_and_refuse_undeclared(sdk):
+    product = _obj(sdk, "Suite", "product-strategy:product")
+    parts = [
+        _obj(sdk, "Auth", "product-strategy:component"),
+        _obj(sdk, "Auth API", "product-strategy:interface"),
+        _obj(sdk, "Legacy Module", "product-strategy:architecture"),
+        _obj(sdk, "CI", "core:workflow"),
+    ]
+    market = _obj(sdk, "SMB", "product-strategy:market")
+
+    for part in parts:
+        sdk.link_entities("hasPart", product, part)
+    with pytest.raises(KindPairViolationError):
+        sdk.link_entities("hasPart", product, market)
+
+    result = sdk._choice_set_write(
+        operation="add", word="hasPart", source=product, members=parts,
+    )
+    assert result["ok"], result
+    refused = sdk._choice_set_write(
+        operation="add", word="hasPart", source=product, members=[market],
+    )
+    assert not refused["ok"] and "kind pair not permitted" in refused["receipt"], refused
+
+
 def test_r3_p3_case_insensitive_enforcement_and_weak_closure_cache():
     import gc
     import weakref
