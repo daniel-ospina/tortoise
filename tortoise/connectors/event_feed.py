@@ -526,6 +526,11 @@ def _event_is_stale_pr(proj: Any, event: ConnectorEvent) -> bool:
         if existing is None:
             continue
         existing_kind = str(existing.get("eventKind") or "")
+        # github.pr.merged is terminal: an older/non-merged snapshot must
+        # never regress it, even when second-precision timestamps tie.
+        if (existing_kind == "github.pr.merged"
+                and kind != "github.pr.merged"):
+            return True
         existing_ts = str(existing.get("observedAt")
                          or existing.get("endedAt") or "")
         incoming = str(raw.get("observedAt") or raw.get("endedAt")
@@ -537,9 +542,6 @@ def _event_is_stale_pr(proj: Any, event: ConnectorEvent) -> bool:
                     return True
             elif incoming < existing_ts:
                 return True
-        elif (existing_kind == "github.pr.merged"
-              and kind != "github.pr.merged"):
-            return True
     return False
 
 
@@ -747,14 +749,11 @@ def admit_connector_events(
             label, identity = _record_identity(record)
             if stale_replay:
                 # A stale replay must not drift canonical state or journal;
-                # its Event dedups against the live occurrence.
+                # its Event dedups against the live occurrence and never
+                # reports a created Event.
                 if label == "Event":
-                    event_was_created = event_was_created or not existed
-                    event_was_existing = event_was_existing or existed
-                    if existed:
-                        records_deduped += 1
-                    else:
-                        records_created += 1
+                    event_was_existing = True
+                    records_deduped += 1
                 continue
             if label != "Subject":
                 if admission_scope:

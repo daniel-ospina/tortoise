@@ -288,7 +288,6 @@ def test_pr_merge_webhook_poll_replay_is_idempotent(sdk) -> None:
     assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
     first = worker.run_one(T0)
     assert first is not None and first.status == "done"
-    cursor_open = dict(_connector_row(cp)["sync_cursor"])
     proj = sdk._get_proj()
     assert proj.g.query(
         "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
@@ -322,14 +321,29 @@ def test_pr_merge_webhook_poll_replay_is_idempotent(sdk) -> None:
     assert merged.events_created == 0
     assert merged.events_deduped == 1
 
-    # Poll replay from the open cursor: still one PR node, zero new nodes.
-    _connector_row(cp)["sync_cursor"] = cursor_open
+    # Poll replay from a pre-open cursor with the STALE open snapshot: still
+    # one PR node, zero new nodes, and the merged Event must not regress.
+    _connector_row(cp)["sync_cursor"] = {}
+    adapter.issues = [_pr(
+        7, state="open", updated_at="2026-07-19T12:00:00Z")]
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
     replay = worker.run_one(T0)
     assert replay is not None and replay.status == "done"
     assert replay.events_created == 0
     assert _node_counts(proj) == counts_open
-    # The stale open snapshot must not regress the merged Event's state.
+    merged_state = proj.g.query(
+        "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
+        "RETURN e.eventKind, e.observedAt").result_set[0]
+    assert merged_state[0] == "github.pr.merged"
+    assert merged_state[1] == "2026-07-20T09:00:00Z"
+    # Same-second stale open snapshot: merged is terminal regardless of tie.
+    _connector_row(cp)["sync_cursor"] = {}
+    adapter.issues = [_pr(
+        7, state="open", updated_at="2026-07-20T09:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    tied = worker.run_one(T0)
+    assert tied is not None and tied.status == "done"
+    assert tied.events_created == 0
     merged_state = proj.g.query(
         "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
         "RETURN e.eventKind, e.observedAt").result_set[0]
