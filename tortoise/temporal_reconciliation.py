@@ -577,9 +577,15 @@ def reconcile_point_supersession(
             bound = clock["value"]
         else:
             # Match the canonical undated-successor bound so both arrival
-            # orders converge on the same historical window.
+            # orders converge on the same historical window (#5360).
+            from .sdk import (
+                _WRITER_CLOCK,
+                _supersede_window_start_source,
+            )
+            resolved = _supersede_window_start_source(
+                None, props[newer].get("createdAt"))
             precision = None
-            bound = props[newer].get("createdAt") or old.get("validTo")
+            bound = now if resolved is _WRITER_CLOCK else resolved
         if precision == "unknown":
             bound = None
         replaced = (newer, older) not in edges or old.get("supersessionCandidateId") != newer

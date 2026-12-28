@@ -1447,3 +1447,35 @@ def test_undated_lineage_order_independent_and_preserves_explicit_direction(sdk)
         }, arrival
         assert _props(sdk, u)["validTo"] == "2026-06-01", arrival
         assert _props(sdk, m)["status"] == "live", arrival
+
+
+
+def test_undated_successor_unparseable_created_at_uses_writer_clock(sdk):
+    """An undated successor with an unorderable createdAt must get the same
+    normalised #5360 bound as canonical supersession, keeping history readable."""
+    from tortoise.search_engine import _created_sort_key
+
+    for arrival in ("du-then-un", "un-then-du"):
+        suffix = arrival.replace("-", "_")
+        d = sdk._create_point(
+            "statement", f"TBD bound d {suffix}",
+            id=f"pt_tbd_d_{suffix}", validFrom="2026-02-01", dedup=False,
+        )["id"]
+        u = sdk._create_point(
+            "statement", f"TBD bound u {suffix}",
+            id=f"pt_tbd_u_{suffix}", createdAt="not-a-date", dedup=False,
+        )["id"]
+        n = sdk._create_point(
+            "statement", f"TBD bound n {suffix}",
+            id=f"pt_tbd_n_{suffix}", validFrom="2026-06-01", dedup=False,
+        )["id"]
+        if arrival == "du-then-un":
+            _fold(sdk, (d, u))
+            _fold(sdk, (u, n))
+        else:
+            _fold(sdk, (u, n))
+            _fold(sdk, (d, u))
+        assert _created_sort_key(_props(sdk, d)["validTo"])[0] == 0, arrival
+        history = sdk.get_historical_knowledge(n, "2027-01-01")
+        assert history["status"] == "found", arrival
+        assert history["valid_point"]["id"] == n, arrival
