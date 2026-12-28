@@ -738,7 +738,7 @@ same step with the same tail is the investigation.
 
 No matrix in this repo declared `strategy.max-parallel` before #6744, so a single PR's whole shard
 set — up to 17 matrix jobs (9 fast + 5 slow + 3 carve-out) at the measured #6744 shape; this
-head's shipped shape is 28 (19 fast + 6 slow + 3 carve-out) — was free to **start** at the same
+head's shipped shape is 29 (19 fast + 6 slow + 4 carve-out) — was free to **start** at the same
 instant, on top of the **8** non-matrix jobs that are co-eligible with them. The fan-out was in
 simultaneous RUNNING slots, not in enqueueing: GitHub creates every matrix cell either way (see
 "The re-derivation cannot use per-job queue wait", below), so the cap changes only how many of
@@ -779,7 +779,7 @@ The monopolisation row is the one that names the queue: it is not that jobs are 
 one run owns the pool, so every other PR waits for that run's shard set to drain.
 
 **The cap was `3` on all three matrices at #6744's 9-shard shape (#11602 took it to 10), and this section's derivation is that measurement:**
-⛔ **Re-derived at this head (19 / 6 / 3 shards): the shipped caps are 5 / 3 / 1** — fast needs
+⛔ **Re-derived at this head (19 / 6 / 4 shards): the shipped caps are 5 / 3 / 1** — fast needs
 `C >= 5` at 19 shards, slow needs `C >= 3` for its 2-wave capped wall, carve-out takes the remaining
 1, and the sum stays `9 = pool - 3`. The earlier #16443 reading at 16 / 6 / 3 was 4 / 3 / 2; the
 `3 / 3 / 3` derivation below is #6744's measurement at the 9-shard shape.
@@ -799,7 +799,7 @@ With ONE cap for all three matrices — #6744's choice — only `C = 3` satisfie
 shape: invariant 1 forced `C >= 3` and invariant 2 forced `C <= 3`. ⛔ The two inequalities alone do NOT
 pin 3: an unequal split can satisfy them (3/2/3 holds 8 matrix slots and needs at most 3 waves, and
 `tests/test_ci_selection.py` accepts it), so what ruled those splits out was the choice of a single
-cap, not the invariants. At this head's 19 / 6 / 3 shape that equal-cap choice is superseded: no single
+cap, not the invariants. At this head's 19 / 6 / 4 shape that equal-cap choice is superseded: no single
 cap fits (`C >= 5` from fast, `3C <= 9` from invariant 2), and the shipped 5 / 3 / 1 is the minimum cap
 per lane clearing its own bound, remainder to carve-out. An interval simulation over the same 9 runs — each job keeps its own
 observed start as an earliest bound, so the delta is an **upper** bound: it does not credit back
@@ -869,7 +869,7 @@ and `test-concurrency-falkor`, `packs-compile`, `test-track-b`, `test-d14-hosted
 `test-record-postgres` need only `changes` — the same trigger the three matrices wait on.
 (`changes` is itself a fourth `needs:`-less job and is excluded from the 8 deliberately: the
 matrices wait on it, so it cannot overlap them.) On a full selection a PR therefore **requests 39
-jobs** (28 matrix legs + 11 non-matrix — the 12th, `canary-streak`, is `push`-gated), of which at
+jobs** (29 matrix legs + 11 non-matrix — the 12th, `canary-streak`, is `push`-gated), of which at
 most **17 can be in flight at once** (9 capped matrix slots + the 8 eligible non-matrix). **The
 pool does not bound that** — it bounds only the subset that lands on it. `test` and
 `test-carve-out` ask for `ubuntu-latest`, and `test-slow` pins `ubuntu-24.04` — but on this repo
@@ -953,14 +953,14 @@ suite's comments beside that input quote no figure on purpose, so they cannot go
 add one, correct it in the same change — nothing reads THESE comments, so nothing would red
 (a `path:line` citation in a comment IS read: `tests/test_ci_selection.py` grades one). If
 a shard's wall grows, the accepted regression grows with it, because each added wave costs one
-shard wall: recompute `waves × wall` for each capped matrix (at the shipped 19 / 6 / 3 × 5 / 3 / 1:
+shard wall: recompute `waves × wall` for each capped matrix (at the shipped 19 / 6 / 4 × 5 / 3 / 1:
 fast `4 × (16.2167 m + 2.0 m setup) ≈ 72.87 m` (`ceil(19/5)` = 4 waves at `fast_shards: 19`, worst shard ~973.0 s —
 read it off the band pin below, not the 3-wave reading `ceil(9/3)` an earlier 9-shard shape gave),
 slow `2 × 9.16 m ≈ 18.31 m` (the `7.16 m` max leg + `2.0 m` setup allowance; take the product on
 the HIGHER-PRECISION leg, not a 2-dp one — the same ROUNDED-SUM trap the
 trio clause above forbids; the pin
 recomputes both halves from the map),
-carve-out `3 × (12.3583 m + 2.0 m setup) ≈ 43.07 m` (`ceil(3/1)` = 3 waves)) and compare each against that same
+carve-out `4 × (9.2783 m + 2.0 m setup) ≈ 45.11 m` (`ceil(4/1)` = 4 waves; 4 shards keep the 19 m watchdog floor — 3 shards packed 12.37 m/shard → 25 m, putting the job's worst case at ~37.6 m against its 30 m cap)) and compare each against that same
 matrix's uncapped band before trusting the +17.9 m figure above.
 
 ⛔ **Re-measuring the pool is a cap decision, and the suite GRADES the decision you make.** The arm

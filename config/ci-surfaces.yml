@@ -1265,7 +1265,15 @@ fast_shards: 19
 # it packs evenly and each shard lands near a third of the suite's test time,
 # level with the fast band instead of 16.9m above it. Raising this trades wall
 # clock for aggregate runner-minutes, exactly like `fast_shards`.
-carve_shards: 3
+# THIS HEAD re-cut 3 -> 4: the 2026-12-27 sweep's weights pack the carve-out
+# pool (70 files, 2226.4 s) to 742.2 s/shard at 3 shards, emitting a 25 m
+# per-shard watchdog (above `WATCHDOG_FLOOR_MIN` 19 m, which is what the 3-shard
+# shape emitted) — 10 m embedder cap + 25 m watchdog + ~2.6 m puts the
+# `test-carve-out` worst case at ~37.6 m against its 30 m cap. At 4 shards the
+# pool packs to 556.7 s/shard, so `shard_watchdog_minutes` lands back on the
+# 19 m floor and the job's documented worst case returns to ~31.6 m; the 30 m
+# cap, the 19 m floor and the 4-wave ceiling did not move (`ceil(4/1) = 4`).
+carve_shards: 4
 
 # #9539: the SLOW pool's leg count. `test-slow` is the merge ceiling: measured
 # over the 5 newest completed main runs (jobs API + each leg's own junit.xml,
