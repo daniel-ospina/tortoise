@@ -1302,9 +1302,8 @@ def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
     this returns ``None`` — the caller's "cannot fold on the population" —
     rather than binding an oversized array.
 
-    ``drop_vector_payloads`` omits ``embedding`` / ``embedding_vec`` via
-    :func:`tortoise.record_vector._fold_prefetch_select` so latency-sensitive
-    read doors (dense search post-folding) do not fetch unused vector blobs.
+    For search (``drop_vector_payloads``) only the id and name of a sibling
+    participate in disambiguation. Candidate properties come from ``nodes``.
 
     Only `:Object` carries the connector fold; other labels pass through.
     """
@@ -1334,10 +1333,10 @@ def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
             len(wanted_names), len(wanted_ids)) > max_array_keys:
         return None
     if drop_vector_payloads:
-        from .record_vector import _fold_prefetch_select
-
+        # Never re-project a malformed sibling's props while disambiguating
+        # an otherwise valid candidate. Its identity still counts (#17671).
         sql = (
-            f"SELECT {_fold_prefetch_select('object')} FROM public.object AS t "
+            "SELECT t.node_key, t.id, t.name FROM public.object AS t "
             "WHERE t.org_id = %s AND t.graph_id = %s "
             "AND (t.name = ANY(%s) OR t.node_key = ANY(%s))"
         )

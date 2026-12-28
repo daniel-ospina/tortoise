@@ -16894,7 +16894,7 @@ def _filter_scoped_entity_search_ids(
     import re as _re
 
     from .entity_visibility import cold_search_props_readable, filter_scoped_entity_payload
-    from .ep_visibility import is_id_visible
+    from .ep_visibility import is_id_visible, is_raw_source_allowed
     from .search_engine import VECTOR_LEG_BUDGET_MS
 
     query_text = str(query or "").casefold()
@@ -16943,6 +16943,15 @@ def _filter_scoped_entity_search_ids(
             for t in _re.findall(r"[^\W_]+", text, flags=_re.UNICODE)
             if t
         }
+        # PostgreSQL simple indexes a decimal or version as one lexeme.
+        # Preserve it even in multi-word text where sparse tokenization
+        # otherwise retains only its parts ("1.23" vs "Box 1 item 23").
+        # A literal inside a path, host, or signed number is not an
+        # independent spelling of the unsigned number.
+        terms.update(_re.findall(
+            r"(?<![^\W_])(?<![./+-])[+-]?[0-9]+(?:\.[0-9]+)+(?:e[+-]?[0-9]+)?(?![0-9]|[./]\w)",
+            text,
+        ))
         try:
             from .sparse import or_query_terms as _or_query_terms
             _oq, _ = _or_query_terms(text, keep_numeric=True)
@@ -16966,6 +16975,7 @@ def _filter_scoped_entity_search_ids(
         _eligibility_failed(label, trunc, status_trace)
         return []
     out: list[str] = []
+    raw_allowed = label == "Point" and is_raw_source_allowed()
     for eid in clean_ids:
         props = by_id.get(eid)
         if props is None or not is_id_visible(eid, visible):
@@ -16973,11 +16983,13 @@ def _filter_scoped_entity_search_ids(
         filtered = filter_scoped_entity_payload(
             props, visible_ids=visible, entity=True)
         aliases = filtered.get("aliases")
+        quote = props.get("quote") if label == "Point" else None
         visible_text = " ".join(str(x) for x in (
             props.get("name") or "",
             props.get("canonical_name") or "",
             props.get("content") or "",
             props.get("title") or "",
+            quote if raw_allowed and quote else "",
             *(aliases if isinstance(aliases, list) else []),
         )).casefold()
         raw_aliases = props.get("aliases")
@@ -16985,6 +16997,7 @@ def _filter_scoped_entity_search_ids(
             str(x) for x in (
                 props.get("_aliasText") or "",
                 raw_aliases if isinstance(raw_aliases, list) else (raw_aliases or ""),
+                quote if not raw_allowed and quote else "",
             )
         ).casefold()
         q_raw = query_text.strip()
@@ -70205,6 +70218,11 @@ class TortoiseSDK:
         _hit_props: dict[str, dict] = {}
         if (entity_type == "point" or _record_entities) and status_trace is not None:
             for entry in status_trace[_chain_start:]:
+                # Consume only a completed record leg. A discarded worker
+                # may still be running after the retrieval deadline.
+                if (named_entity and entry.get(VECTOR_MECHANISM_KEY) == MECHANISM_PGVECTOR
+                        and getattr(_pg_vector, "incomplete_eligibility", False) is True):
+                    _eligibility_failed(label, _trunc, status_trace)
                 if entry.get("reason") == "record_text":
                     _hit_props = _text_props
                     named_rows = text_named_rows

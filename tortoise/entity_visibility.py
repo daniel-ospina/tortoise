@@ -129,6 +129,11 @@ def _external_id_key(provider: object, external_id: object) -> tuple[str, str]:
     return (str(provider or "").strip().lower(), str(external_id or "").strip())
 
 
+def _alias_sources(entry: Mapping) -> object:
+    # Legacy provenance only applies when the canonical field is absent.
+    return entry["sources"] if "sources" in entry else entry.get("scope_ids")
+
+
 def parse_alias_sources(raw: object) -> list[dict[str, Any]]:
     """Decode ``aliasSources`` (JSON list of ``{alias, sources}`` records)."""
     parsed = _load_json(raw)
@@ -146,7 +151,7 @@ def parse_alias_sources(raw: object) -> list[dict[str, Any]]:
                 continue
             records.append({
                 "alias": alias,
-                "sources": _as_str_list(item.get("sources") or item.get("scope_ids")),
+                "sources": _as_str_list(_alias_sources(item)),
             })
     return records
 
@@ -190,9 +195,7 @@ def cold_search_props_readable(label: str, props: object) -> bool:
         alias = item.get("alias")
         if not isinstance(alias, str) or not alias.strip():
             return False
-        sources = item.get("sources")
-        if not sources and "scope_ids" in item:
-            sources = item["scope_ids"]
+        sources = _alias_sources(item)
         if isinstance(sources, str):
             sources = [sources]
         # A failed provenance lookup can persist an empty source list.

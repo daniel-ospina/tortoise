@@ -528,7 +528,10 @@ def _resolve_scope(carried: tuple[str, str] | None = None):
 # keys can differ from node_key (#15734/5), so looking up a URL as an id
 # can silently return a different row. Never fetch a vector for hydration.
 _POINT_FIELDS = {
-    "content": "t.content",
+    # Extracting keys from a scalar, array or JSON null yields SQL NULL for
+    # every alias field. Leave required content unresolved on such rows so
+    # scoped verification cannot mistake them for healthy alias-free Points.
+    "content": "CASE WHEN jsonb_typeof(t.props) = 'object' THEN t.content END",
     "is_operator": "t.is_operator",
     "op_type": "t.op_type",
     "pointKind": "t.point_kind",
@@ -1781,7 +1784,11 @@ def text_search(
                             cur, scope, entity_type, new_node_keys, excluded_statuses)
 
                     for skey, row_clean in cleaned_batch:
-                        if skey in terminal:
+                        # The SDK checks resident precedence and discloses
+                        # unreadable cold nominations. An ID without a fold
+                        # is not evidence of a verified terminal status.
+                        unresolved = nominate_resident_tiers and needs_folded_props and skey not in folded_props
+                        if skey in terminal and not unresolved:
                             continue
                         survivors.append(row_clean)
                         if len(survivors) >= target_limit:

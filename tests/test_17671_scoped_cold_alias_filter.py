@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -420,13 +421,53 @@ def test_dense_worker_keeps_and_releases_space_scope(monkeypatch):
         assert pool.submit(scope).result() == (None, None)
 
 
+_INVALID_SOURCES = [[], None, 0, False, "", {}]
+
+
 @pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
-def test_postgres_alias_projection_through_scoring_and_hydration(monkeypatch, sdk_factory, label):
-    """Use the app-role SQL projection, including the named-entity lifecycle fold."""
+@pytest.mark.parametrize("sources", _INVALID_SOURCES)
+def test_canonical_sources_cannot_fall_back_to_legacy_scope(label, sources):
+    from tortoise.entity_visibility import filter_scoped_entity_payload
+
+    entry = {"alias": "Harbor", "scope_ids": ["public"]}
+    records = {
+        "legacy": _alias_record(aliasSources=[entry]),
+        "invalid": _alias_record(aliasSources=[{**entry, "sources": sources}]),
+    }
+    visible = frozenset({*records, "public"})
+    trace, trunc = [], {}
+    hits = sdk._filter_scoped_entity_search_ids(
+        SimpleNamespace(ro_query=lambda *a, **kw: SimpleNamespace(result_set=[[[]]])),
+        label, list(records), "harbor", visible, load_cold_props=lambda keys: records,
+        trunc=trunc, status_trace=trace,
+    )
+    assert hits == ["legacy"]
+    assert trunc["incomplete"] and len(trace) == 1 and trace[0]["degraded"]
+    assert trace[0]["leg"] == ("point_eligibility" if label == "Point" else "entity_eligibility")
+    assert not filter_scoped_entity_payload(records["invalid"], visible_ids=visible, entity=True)["aliases"]
+
+
+@pytest.fixture(scope="module")
+def pg_schema():
+    from tests.test_9078_record_written_by_production_path import _ensure_record_schema, _record_db
+
+    with closing(_record_db()) as db:
+        _ensure_record_schema(db)
+        # The record-only migration harness omits the permission tables.
+        migration = Path(__file__).parents[1] / "supabase/migrations/20261223000000_org_permission_tables.sql"
+        ddl = migration.read_text()
+        with db.cursor() as cur:
+            for table in ("org_permission_spaces", "org_item_scopes"):
+                start = ddl.index(f"CREATE TABLE IF NOT EXISTS public.{table} (")
+                cur.execute(ddl[start:ddl.index(";", start) + 1])
+        yield db
+
+
+@pytest.fixture
+def pg_search(monkeypatch, sdk_factory, pg_schema):
+    """Seed one Space and query the actual record projection as the app role."""
     from tests.test_9078_record_written_by_production_path import (
         _app_role_dsn,
-        _ensure_record_schema,
-        _record_db,
         _seed_tenant,
     )
     from tortoise import s2_decision_seam
@@ -434,6 +475,8 @@ def test_postgres_alias_projection_through_scoring_and_hydration(monkeypatch, sd
 
     monkeypatch.setattr(EmbeddingModel, "get", staticmethod(lambda *a, **kw: None))
     monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_LEG", "1")
+    monkeypatch.delenv("TORTOISE_RECORD_JOURNAL", raising=False)
     monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
     monkeypatch.setenv("TORTOISE_RESIDENCY", "0")
     monkeypatch.setenv("TORTOISE_SEARCH_RELEVANCE_FILTER", "1")
@@ -444,43 +487,167 @@ def test_postgres_alias_projection_through_scoring_and_hydration(monkeypatch, sd
         return [2.5] * len(docs), {}
 
     monkeypatch.setattr(s2_decision_seam, "score_relevance", score)
-    with closing(_record_db()) as db, closing(sdk_factory(namespace=f"test_suite_{uuid4().hex}")) as instance:
+    db = pg_schema
+    with closing(sdk_factory(namespace=f"test_suite_{uuid4().hex}")) as instance:
         from psycopg2.extras import Json
 
         tenant = (f"org-{uuid4().hex}", instance._cache_graph_name())
-        _ensure_record_schema(db)
         _seed_tenant(db, tenant)
-        field = "content" if label == "Point" else "name"
-        records = {
-            "allowed": _aliases("Harbor", "public"),
-            "private": _aliases("Harbor", "secret"),
-            "broken": {**_aliases("Quayside", "public"), "aliasSources": "unreadable"},
-        }
-        if label == "Point":
-            records["bad-title"] = {**_aliases("Breakwater", "secret"), "title": {"label": "Breakwater"}}
-        with db.cursor() as cur:
-            for key, props in records.items():
-                cur.execute("INSERT INTO public.node_identity (org_id, graph_id, node_key, node_label) "
-                            "VALUES (%s, %s, %s, %s)", (*tenant, key, label))
-                cur.execute(f"INSERT INTO public.{label.lower()} (org_id, graph_id, node_key, id, {field}, props) "
-                            "VALUES (%s, %s, %s, %s, %s, %s)", (*tenant, key, key, f"Port {key}", Json(props)))
         monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
         instance._bind_record_tenant(*tenant)
         instance._get_proj()
-        leg = "point_eligibility" if label == "Point" else "entity_eligibility"
-        with ep_visibility.ep_visibility_scope({*records, "public"}):
-            trace, trunc = [], {}
-            hits = instance._tortoise_fts_query(
-                "harbor", entity_type=label.lower(), leg_trace=trace, _truncation_out=trunc)
-            assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace), trace
-            assert scored == ["Port allowed"]
-            assert [(hit["id"], hit["content"]) for hit in hits] == [("allowed", "Port allowed")]
-            assert not trunc["truncated"] and not any(e["leg"] == leg for e in trace)
+        with db.cursor() as cur:
+            cur.execute("INSERT INTO public.org_permission_spaces (org_id, scope_id, preset) "
+                        "VALUES (%s, 'team', 'team_scoped')", (tenant[0],))
 
-            for query in (["quayside", "breakwater"] if label == "Point" else ["quayside"]):
-                trace, trunc = [], {}
+        def seed(label, records):
+            field = "content" if label == "Point" else "name"
+            with db.cursor() as cur:
+                for key, (text, props) in records.items():
+                    cur.execute("INSERT INTO public.node_identity (org_id, graph_id, node_key, node_label) "
+                                "VALUES (%s, %s, %s, %s)", (*tenant, key, label))
+                    cur.execute(f"INSERT INTO public.{label.lower()} (org_id, graph_id, node_key, id, {field}, props) "
+                                "VALUES (%s, %s, %s, %s, %s, %s)", (*tenant, key, key, text, Json(props)))
+                    cur.execute("INSERT INTO public.org_item_scopes (org_id, graph_namespace, item_id, scope_id) "
+                                "VALUES (%s, 'ns', %s, 'team')", (tenant[0], key))
+
+        def search(label, query, ids, *, allow_raw=False, vector=None):
+            scored.clear()
+            trace, trunc = [], {}
+            frame = ep_visibility.VisibilityFrame(
+                visible_ids=frozenset({*ids, "public"}), allowed_space_ids=frozenset({"team"}),
+                all_spaces=False, allow_raw_sources=allow_raw,
+            )
+            with ep_visibility.bind_request_ep_visibility({"graph_namespace": "ns"}, pre_resolved=frame):
                 hits = instance._tortoise_fts_query(
-                    query, entity_type=label.lower(), leg_trace=trace, _truncation_out=trunc)
-                assert hits == [] and scored == ["Port allowed"]
-                assert trunc["truncated"] and not trunc["_exact"]
-                assert any(e["leg"] == leg and e["degraded"] for e in trace)
+                    query, entity_type=label.lower(), leg_trace=trace, _truncation_out=trunc,
+                    _elevated_timeout_ms=3000, _query_vec_cache={query: vector} if vector else None)
+            return hits, list(scored), trace, trunc
+
+        yield SimpleNamespace(seed=seed, search=search, tenant=tenant, db=db)
+
+
+@pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
+def test_postgres_alias_projection_through_scoring_and_hydration(pg_search, label):
+    records = {
+        "allowed": ("Port allowed", _aliases("Harbor", "public")),
+        "private": ("Port private", _aliases("Harbor", "secret")),
+        "broken": ("Port broken", {**_aliases("Quayside", "public"), "aliasSources": "unreadable"}),
+    }
+    if label == "Point":
+        records["bad-title"] = ("Port bad-title", {**_aliases("Breakwater", "secret"), "title": {"label": "Breakwater"}})
+    pg_search.seed(label, records)
+    leg = "point_eligibility" if label == "Point" else "entity_eligibility"
+    hits, scored, trace, trunc = pg_search.search(label, "harbor", records)
+    assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace), trace
+    assert scored == ["Port allowed"]
+    assert [(hit["id"], hit["content"]) for hit in hits] == [("allowed", "Port allowed")]
+    assert not trunc["truncated"] and not any(e["leg"] == leg for e in trace)
+
+    for query in (["quayside", "breakwater"] if label == "Point" else ["quayside"]):
+        hits, scored, trace, trunc = pg_search.search(label, query, records)
+        assert hits == [] and not scored
+        assert trunc["truncated"] and not trunc["_exact"]
+        assert any(e["leg"] == leg and e["degraded"] for e in trace)
+
+
+@pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
+def test_postgres_only_absent_sources_use_legacy_provenance(pg_search, label):
+    entry = {"alias": "Harbor", "scope_ids": ["public"]}
+    props = {"aliases": ["Harbor"], "_aliasText": "Harbor"}
+    records = {"legacy": ("Port", {**props, "aliasSources": [entry]})}
+    for i, value in enumerate(_INVALID_SOURCES):
+        records[f"bad-{i}"] = ("Other", {**props, "aliasSources": [{**entry, "sources": value}]})
+    pg_search.seed(label, records)
+    hits, scored, trace, trunc = pg_search.search(label, "harbor", records)
+    assert scored == ["Port"] and [hit["id"] for hit in hits] == ["legacy"]
+    leg = "point_eligibility" if label == "Point" else "entity_eligibility"
+    assert trunc["truncated"] and any(e["leg"] == leg and e["degraded"] for e in trace)
+
+
+@pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
+def test_postgres_numeric_alias_requires_indexed_literal(pg_search, label):
+    prose = "Box 1 item 23"
+    records = {
+        "none": (prose, {}),
+        "private": (prose, _aliases("1.23", "secret")),
+        "path": ("Box x/1.23", _aliases("1.23", "secret")),
+        "signed": ("Box -1.23", _aliases("1.23", "secret")),
+        "host": ("Box 1.23.org", _aliases("1.23", "secret")),
+        "partial": (prose, {**_aliases("Harbor", "public"), "aliases": ["Harbor", "1.23"],
+                            "_aliasText": "Harbor 1.23"}),
+        "literal": ("Box 1.23", _aliases("1.23", "secret")),
+        "authorized": ("Authorized", _aliases("1.23", "public")),
+    }
+    pg_search.seed(label, records)
+    hits, scored, trace, trunc = pg_search.search(label, "1.23", records)
+    assert any(e["reason"] == "record_text" and e["count"] == len(records) - 1 for e in trace), str(trace)
+    assert sorted(scored) == ["Authorized", "Box 1.23"]
+    assert {hit["id"] for hit in hits} == {"literal", "authorized"}
+    assert not trunc["truncated"]
+
+
+@pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
+@pytest.mark.parametrize("bad", [42, None, []], ids=["scalar", "null", "array"])
+def test_postgres_invalid_container_preserves_peer(pg_search, label, bad):
+    records = {"verified": ("Harbor charter", {}), "broken": ("Harbor other", bad)}
+    pg_search.seed(label, records)
+    hits, scored, trace, trunc = pg_search.search(label, "harbor", records)
+    assert scored == ["Harbor charter"], trace
+    assert [hit["id"] for hit in hits] == ["verified"]
+    assert trunc["truncated"] and not trunc["_exact"]
+    leg = "point_eligibility" if label == "Point" else "entity_eligibility"
+    assert any(e["leg"] == leg and e["degraded"] for e in trace), trace
+
+    # A vector-only nomination takes the bounded lookup instead of the lexical snapshot.
+    props = record_lexical._read_hit_props(label.lower(), list(records), carried=pg_search.tenant, timeout_ms=2000)
+    assert sdk._filter_scoped_entity_search_ids(
+        SimpleNamespace(ro_query=lambda *a, **kw: SimpleNamespace(result_set=[[[]]])),
+        label, list(records), "harbor", set(records), load_cold_props=lambda keys: props,
+    ) == ["verified"]
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_postgres_dense_invalid_container_disclosed(pg_search, label):
+    from psycopg2.extras import Json
+
+    vector = [1.0] + [0.0] * 383
+    records = {"verified": ("Harbor", {}), "broken": ("Other", 42)}
+    pg_search.seed(label, records)
+    with pg_search.db.cursor() as cur:
+        cur.execute(f"UPDATE public.{label.lower()} SET embedding = %s WHERE org_id = %s AND graph_id = %s",
+                    (Json(vector), *pg_search.tenant))
+    for ids in ({"verified"}, set(records)):
+        hits, scored, trace, trunc = pg_search.search(label, "anchorage", ids, vector=vector)
+        assert scored == ["Harbor"] and [hit["id"] for hit in hits] == ["verified"], str(trace)
+        degraded = any(e["leg"] == "entity_eligibility" and e["degraded"] for e in trace)
+        assert degraded == ("broken" in ids), str(trace)
+        assert trunc["truncated"] == degraded
+
+
+def test_postgres_malformed_sibling_only_contributes_identity(monkeypatch, pg_search):
+    from tortoise import cache_projection
+
+    event = cache_projection.LifecycleEvent(1, "github.issue.closed", object_name="Harbor")
+    monkeypatch.setattr(cache_projection, "read_lifecycle_events", lambda *a, **kw: [event])
+    records = {"verified": ("Harbor", {"isClosed": False}), "broken": ("Harbor", 42)}
+    pg_search.seed("Object", records)
+    hits, scored, trace, trunc = pg_search.search("Object", "harbor", records)
+    assert scored == ["Harbor"] and [hit["id"] for hit in hits] == ["verified"]
+    assert trunc["truncated"] and any(e["leg"] == "entity_eligibility" and e["degraded"] for e in trace)
+
+
+@pytest.mark.parametrize("allow_raw", [True, False])
+def test_postgres_quote_requires_raw_visibility(pg_search, allow_raw):
+    records = {
+        "control": ("Public description", {}),
+        "alias": ("Public description", _aliases("Quayside", "secret")),
+    }
+    pg_search.seed("Point", records)
+    with pg_search.db.cursor() as cur:
+        cur.execute("UPDATE public.point SET quote = 'Quayside' WHERE org_id = %s AND graph_id = %s", pg_search.tenant)
+    hits, scored, trace, trunc = pg_search.search("Point", "quayside", records, allow_raw=allow_raw)
+    assert any(e["reason"] == "record_text" and e["count"] == 2 for e in trace), trace
+    assert scored == (["Public description"] * 2 if allow_raw else [])
+    assert {hit["id"] for hit in hits} == (set(records) if allow_raw else set())
+    assert not trunc["truncated"]
