@@ -2123,7 +2123,7 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     verify = page.get_by_role("region", name="the verify prompt for Antigravity")
     expect(verify).to_contain_text("org_" + projection["org_id"])
     text = verify.inner_text()
-    assert text.index('section="graphs"') < text.index("stop without writing") < text.index("tortoise_admin_tool")
+    assert text.index('section": "graphs"') < text.index("stop without writing") < text.index("tortoise_admin_tool")
     local.check()
     expect(recording).to_be_visible()
     expect(recheck).to_be_visible()
