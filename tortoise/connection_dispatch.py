@@ -796,7 +796,9 @@ def _sentence_tokens(text: object) -> list[list[str]]:
     stop from forming a contiguous run ("We benchmarked Acme. Corp shipped …").
     """
     out: list[list[str]] = []
-    for chunk, _delim in _split_sentences(text, initialism_boundaries=True):
+    for chunk, _delim in _split_sentences(
+            text, initialism_boundaries=True,
+            final_abbreviation_boundaries=True):
         tokens = _cased_tokens(chunk)
         if tokens:
             out.append(tokens)
@@ -2851,7 +2853,17 @@ def _replace_protected_dot(match: re.Match[str]) -> str:
 
 
 def _replace_protected_dot_with_boundaries(match: re.Match[str]) -> str:
-    """Protect dots except a trailing period before an uppercase opener."""
+    """Protect dots except a trailing initialism period before an uppercase opener."""
+    text = match.group(0)
+    if (match.group("initialism") and text.endswith(".")
+            and _INITIALISM_OPENER_RE.match(match.string[match.end():])):
+        return text[:-1].replace(".", "\u2024") + "."
+    return text.replace(".", "\u2024")
+
+
+def _replace_protected_dot_with_all_boundaries(match: re.Match[str]) -> str:
+    """Like :func:`_replace_protected_dot_with_boundaries` but also splits
+    sentence-final abbreviations (``Inc.``, ``Ltd.``, ``Co.``, ``Corp.``, ``etc.``)."""
     text = match.group(0)
     if ((match.group("initialism") or match.group("final"))
             and text.endswith(".")
@@ -2862,19 +2874,27 @@ def _replace_protected_dot_with_boundaries(match: re.Match[str]) -> str:
 
 def _split_sentences(
     text: object, *, initialism_boundaries: bool = False,
+    final_abbreviation_boundaries: bool = False,
 ) -> list[tuple[str, str]]:
     """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations.
 
     By default every dot inside a dotted initialism is protected, so a modifier
     phrase (``The U.S. Treasury``) stays in one sentence. Callers that need
     sentence-start evidence or source sentence keys pass
-    ``initialism_boundaries=True``, which treats a trailing period before an
-    uppercase opener as a candidate boundary.
+    ``initialism_boundaries=True``, which treats an initialism's trailing period
+    before an uppercase opener as a candidate boundary. Mention evidence also
+    passes ``final_abbreviation_boundaries=True`` for ``Inc.``/``Ltd.``/``Co.``/
+    ``Corp.``/``etc.``; containment keeps those protected so a leading guard is
+    not split away from its cue.
     """
     _text = str(text or "")
     if "." in _text:
-        replace = (_replace_protected_dot_with_boundaries if initialism_boundaries
-                   else _replace_protected_dot)
+        if initialism_boundaries and final_abbreviation_boundaries:
+            replace = _replace_protected_dot_with_all_boundaries
+        elif initialism_boundaries:
+            replace = _replace_protected_dot_with_boundaries
+        else:
+            replace = _replace_protected_dot
         _text = _SENT_PROTECT_RE.sub(replace, _text)
     pieces = _SENT_SPLIT_RE.split(_text)
     return [

@@ -119,6 +119,22 @@ def test_dotted_abbreviations_do_not_inject_sentence_tokens() -> None:
     assert _states_containment(
         false_containment_batch, {"items": set()},
         "Quickstart", "Harbor") is None
+    guarded_batch = {
+        "points": [{"content": (
+            "If the plan for Acme, Inc. Enterprise includes Harbor, "
+            "Harbor contains Quickstart."), "about_entities": []}],
+        "events": [],
+    }
+    assert _states_containment(
+        guarded_batch, {"items": set()}, "Quickstart", "Harbor") is None
+    multi_abbrev_batch = {
+        "points": [{"content": "Acme Co. Ltd contains Quickstart.",
+                    "about_entities": []}],
+        "events": [],
+    }
+    assert _states_containment(
+        multi_abbrev_batch, {"items": set()},
+        "Quickstart", "Acme Co. Ltd") == "contains"
     assert _tokenise("U.S.A cost") == ["cost"]
     assert _tokenise("U.S.A's") == []
     assert _sentence_tokens("A.B.C. Next") == [["Next"]]
