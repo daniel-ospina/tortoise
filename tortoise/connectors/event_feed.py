@@ -512,6 +512,37 @@ def _latest_lifecycle_row(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     return max(rows, key=_row_occurrence_key)
 
 
+def _event_is_stale_pr(proj: Any, event: ConnectorEvent) -> bool:
+    """True when a PR EventRecorded is older than the Event node's current
+    state (PRs share one deterministic eventId across state changes)."""
+    for raw in event.records:
+        if not isinstance(raw, Mapping):
+            continue
+        kind = str(raw.get("eventKind") or "")
+        if not kind.startswith("github.pr."):
+            continue
+        eid = str(raw.get("eventId") or raw.get("id") or "")
+        existing = _event_node(proj, eid)
+        if existing is None:
+            continue
+        existing_kind = str(existing.get("eventKind") or "")
+        existing_ts = str(existing.get("observedAt")
+                         or existing.get("endedAt") or "")
+        incoming = str(raw.get("observedAt") or raw.get("endedAt")
+                       or event.occurred_at or "")
+        if existing_ts and incoming:
+            ld, rd = _parse_iso(incoming), _parse_iso(existing_ts)
+            if ld is not None and rd is not None:
+                if ld < rd:
+                    return True
+            elif incoming < existing_ts:
+                return True
+        elif (existing_kind == "github.pr.merged"
+              and kind != "github.pr.merged"):
+            return True
+    return False
+
+
 def _latest_transition_of_kind(
     proj: Any, base: str, event_kind: str,
 ) -> dict[str, Any] | None:
@@ -692,7 +723,10 @@ def admit_connector_events(
             withheld_event_ids.append(event_key)
             continue
         submitted += 1
-        stale_replay = _event_is_stale_lifecycle(proj, event)
+        stale_replay = (
+            _event_is_stale_lifecycle(proj, event)
+            or _event_is_stale_pr(proj, event)
+        )
         event_was_created = False
         event_was_existing = False
         event_created_ids: list[str] = []
@@ -711,9 +745,16 @@ def admit_connector_events(
             record, existed = _resolve_event_record(proj, raw_record, event)
             record = dict(record)
             label, identity = _record_identity(record)
-            if stale_replay and label != "Event":
-                # A stale lifecycle replay's Object/Subject records must not
-                # drift canonical state or journal; the Event dedups.
+            if stale_replay:
+                # A stale replay must not drift canonical state or journal;
+                # its Event dedups against the live occurrence.
+                if label == "Event":
+                    event_was_created = event_was_created or not existed
+                    event_was_existing = event_was_existing or existed
+                    if existed:
+                        records_deduped += 1
+                    else:
+                        records_created += 1
                 continue
             if label != "Subject":
                 if admission_scope:

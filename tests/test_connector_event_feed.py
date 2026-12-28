@@ -329,6 +329,12 @@ def test_pr_merge_webhook_poll_replay_is_idempotent(sdk) -> None:
     assert replay is not None and replay.status == "done"
     assert replay.events_created == 0
     assert _node_counts(proj) == counts_open
+    # The stale open snapshot must not regress the merged Event's state.
+    merged_state = proj.g.query(
+        "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
+        "RETURN e.eventKind, e.observedAt").result_set[0]
+    assert merged_state[0] == "github.pr.merged"
+    assert merged_state[1] == "2026-07-20T09:00:00Z"
 
 
 def test_check_run_completion_replay_is_idempotent(sdk) -> None:
