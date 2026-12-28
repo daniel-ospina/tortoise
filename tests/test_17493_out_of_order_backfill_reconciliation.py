@@ -1036,3 +1036,131 @@ def test_dedup_folded_multi_source_claim_keeps_its_evidence(sdk):
     _fold(sdk, (x, chal))
     assert _props(sdk, chal)["status"] == "live"
     assert _props(sdk, x)["status"] == "superseded"
+
+
+def test_variant_source_url_spelling_still_resolves_evidence_clock(sdk):
+    """A Point's raw extractedFrom spelling may normalize to the stored Source
+    URL; the evidence clock must resolve that Source, not refuse reconciliation."""
+    variant = "https://EXAMPLE.example.test/doc/"
+    canonical = "https://example.example.test/doc"
+    sdk.register_source(canonical, "document", tier="T4",
+                        contentHash="hash-variant", sourceDate="2026-01-15")
+    new_url = "https://example.example.test/new"
+    sdk.register_source(new_url, "document", tier="T4",
+                        contentHash="hash-new", sourceDate="2026-03-15")
+    old = sdk._create_point(
+        "statement", "Variant source claim", id="pt_variant_old",
+        extractedFrom=variant, dedup=False,
+    )["id"]
+    new = sdk._create_point(
+        "statement", "Newer variant claim", id="pt_variant_new",
+        extractedFrom=new_url, dedup=False,
+    )["id"]
+    applied = apply_supersessions(
+        sdk._get_proj(), sdk,
+        [{"superseded": old, "supersedes_by": new}],
+        session_id="session-variant",
+    )
+    assert applied == 1
+    assert _props(sdk, old)["status"] == "superseded"
+    assert _props(sdk, old)["validTo"] == "2026-03-15"
+    stored, = sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$url}) RETURN s.url",
+        params={"url": canonical},
+    ).result_set
+    assert stored  # the Source is stored under its canonical spelling
+
+
+def test_multi_record_batch_keeps_unscoped_denial_for_every_record(journal):
+    """One unscoped denial must deny the cache fold for every record in the
+    same apply_supersessions batch, not only the first."""
+    from tortoise import allowance_gate
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    sdk, directory = journal
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+    before = _replay_snapshot(sdk, ids)
+    denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
+    token = allowance_gate._CACHE_FOLD_DENIED.set(denial)
+    try:
+        record = {"superseded": ids["jun"], "supersedes_by": ids["mar"]}
+        apply_supersessions(
+            sdk._get_proj(), sdk, [record, record],
+            session_id="session-multi-denial",
+        )
+        assert allowance_gate.has_cache_fold_denial()
+    finally:
+        allowance_gate._CACHE_FOLD_DENIED.reset(token)
+        allowance_gate.clear_cache_fold_skipped()
+    assert _replay_snapshot(sdk, ids) == before
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    assert _corrects_edges(sdk, list(ids.values())) == {
+        (ids["jun"], ids["mar"]), (ids["mar"], ids["jan"]),
+    }
+
+
+def test_invalidated_point_without_source_hash_keeps_resident_pointer(sdk):
+    url = "https://legacy.example.test/doc"
+    sdk.register_source(url, "document", tier="T4", sourceDate="2026-01-15")
+    old = sdk._create_point(
+        "statement", "Legacy document claim", id="pt_legacy_doc",
+        extractedFrom=url, validFrom="2026-01-15", dedup=False,
+    )["id"]
+    new = sdk._create_point(
+        "statement", "Replacement claim", id="pt_legacy_repl",
+        validFrom="2026-03-15", dedup=False,
+    )["id"]
+    assert sdk._raw_entry_for_point(old)["source_id"] == url
+    sdk._invalidate_point(old, new)
+    after = sdk._raw_entry_for_point(old)
+    assert after is not None
+    assert after["source_id"] == url
+
+
+def test_historical_point_resolves_canonical_variant_source_pointer(sdk):
+    variant = "https://HISTORY.example.test/doc/"
+    canonical = "https://history.example.test/doc"
+    sdk.register_source(canonical, "document", tier="T4",
+                        contentHash="hash-history", sourceDate="2026-01-15")
+    new_url = "https://history.example.test/new"
+    sdk.register_source(new_url, "document", tier="T4",
+                        contentHash="hash-history-new", sourceDate="2026-03-15")
+    old = sdk._create_point(
+        "statement", "Historical variant claim", id="pt_hist_variant",
+        extractedFrom=variant, validFrom="2026-01-15", dedup=False,
+    )["id"]
+    new = sdk._create_point(
+        "statement", "Historical variant successor", id="pt_hist_successor",
+        extractedFrom=new_url, validFrom="2026-03-15", dedup=False,
+    )["id"]
+    _fold(sdk, (old, new))
+    entry = sdk._raw_entry_for_point(old)
+    assert entry is not None
+    assert entry["source_id"] == canonical
+
+
+def test_journalless_denial_refuses_with_quota_not_journal_error(sdk):
+    from tortoise import allowance_gate
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    ids, _, _ = _ingest_sequence(sdk, ("jan", "jun"))
+    ids["mar"] = _ingest_claim(sdk, "mar")
+    denial = CacheFoldDenial("graph_storage_mb", 201., 150., 100., False, "test cap")
+    token = allowance_gate._CACHE_FOLD_DENIED.set(denial)
+    warnings: list[str] = []
+    skipped: list[dict] = []
+    try:
+        applied = apply_supersessions(
+            sdk._get_proj(), sdk,
+            [{"superseded": ids["jun"], "supersedes_by": ids["mar"]}],
+            session_id="session-journalless-denial",
+            warn=warnings.append, skipped=skipped,
+        )
+    finally:
+        allowance_gate._CACHE_FOLD_DENIED.reset(token)
+        allowance_gate.clear_cache_fold_skipped()
+    assert applied == 0
+    reason = skipped[0]["reason"]
+    assert "journal rejected" not in reason
+    assert "test cap" in reason

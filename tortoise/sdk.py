@@ -55743,7 +55743,41 @@ class TortoiseSDK:
             # (never a changed version, never a mixup with the successor).
             own_doc = self._verified_own_document(
                 self._get_proj(), refs, versions or (), _vis)
-            return raw_entry(own_doc) if own_doc is not None else None
+            if own_doc is not None:
+                return raw_entry(own_doc)
+            # An invalidated (not transferred) point, or a legacy pre-#5256
+            # point with no version carrier, may still hold its own resident
+            # document edge. Resolve only a link matching its own refs; a
+            # point with recorded versions that failed verification stays None.
+            if links and refs and not versions:
+                from .source_identity import normalize_source_url
+
+                own_refs = {
+                    normalize_source_url(ref) for ref in refs
+                    if isinstance(ref, str) and ref.strip()
+                }
+                if (isinstance(accumulated, list)
+                        and all(isinstance(ref, str) and ref.strip()
+                                for ref in accumulated)):
+                    own_refs |= {normalize_source_url(ref) for ref in accumulated}
+                for src in links:
+                    if (src["labels"] != ["Source"] or src["capture"]
+                            or not isinstance(src["url"], str)
+                            or not src["url"].strip()):
+                        continue
+                    names = {normalize_source_url(src["url"])}
+                    key = src.get("id")
+                    if isinstance(key, str) and key.startswith("src_"):
+                        names.add(key)
+                    if not (names & own_refs):
+                        continue
+                    digest = src.get("contentHash")
+                    edge_version = src.get("sourceVersion")
+                    if (isinstance(digest, str) and digest.strip()
+                            and edge_version and edge_version != digest):
+                        continue
+                    return raw_entry(src)
+            return None
         if not has_capture:
             if not links:
                 return None
@@ -55821,11 +55855,14 @@ class TortoiseSDK:
         for ref, digest in versions or ():
             if isinstance(ref, str) and isinstance(digest, str):
                 recorded[normalize_source_url(ref)].append(digest)
-        keys = sorted({ref for ref in refs if isinstance(ref, str)})
+        canonical_keys = sorted(declared)
+        keys = sorted({ref for ref in refs if isinstance(ref, str)}
+                      | set(canonical_keys))
         rows = proj.g.ro_query(
             "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
+            "OR s.canonicalUrl IN $canon "
             "RETURN DISTINCT labels(s), properties(s)",
-            params={"keys": keys},
+            params={"keys": keys, "canon": canonical_keys},
         ).result_set
         for labels, raw_props in sorted(
             rows or (),

@@ -121,12 +121,15 @@ def _verified_sources(proj, pid, props):
         if versions:
             raise ValueError("recorded evidence references are unavailable")
         return []
+    canonical_refs = sorted({normalize_source_url(ref) for ref in refs if isinstance(ref, str)})
+    keys = sorted(set(refs) | set(canonical_refs))
     rows = proj.g.query(
         "MATCH (s:Source) WHERE s.url IN $keys OR s.id IN $keys "
+        "OR s.canonicalUrl IN $canon "
         "OPTIONAL MATCH (:Point {id:$id})-[r:extractedFrom]->(s) "
         "RETURN s.url, s.id, s.sourceDate, s.contentHash, r.sourceVersion, "
         "s.credibilityTier, s.sourceKind",
-        params={"keys": refs, "id": pid},
+        params={"keys": keys, "canon": canonical_refs, "id": pid},
     ).result_set
     sources = []
     matched: set[str] = set()
@@ -327,7 +330,16 @@ class _Plan:
                     nonlocal denied
                     if writes and writes[-1] is not None:
                         denied |= writes[-1].cache_fold is not None
-                    if result is False or (result is None and denied):
+                    if result is False:
+                        raise RuntimeError(
+                            "temporal reconciliation journal rejected write")
+                    if result is None and denied:
+                        denial = bound_denial or (
+                            writes[-1].cache_fold
+                            if writes and writes[-1] is not None else None)
+                        if denial is not None:
+                            from .sdk import _raise_cache_fold_quota_exceeded
+                            _raise_cache_fold_quota_exceeded(denial)
                         raise RuntimeError(
                             "temporal reconciliation journal rejected write")
 
@@ -365,10 +377,11 @@ class _Plan:
                     # last-consumed marker but preserves the fold-skip marker.
                     note_cache_fold_skipped()
                 return not denied
-        except Exception:
+        finally:
+            # The denial must survive every record in a multi-record door,
+            # both after an abort and after a cleanly denied commit.
             if bound_denial is not None and not has_cache_fold_denial():
                 restore_published_cache_fold_denial(bound_denial)
-            raise
 
     def transfer_operators(self, proj):
         proj._repoint_operator_hops(
