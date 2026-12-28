@@ -6001,6 +6001,92 @@ def test_correction_after_unheaded_parent_mention(raw, intro, denial, payroll):
     _assert_correction_routing(raw, intro, prefix + "Back to Basic. " + denial, payroll=payroll)
 
 
+@pytest.mark.parametrize("mode", ["raw", "items", "grounding", "edu", "raw-choice", "items-choice"])
+@pytest.mark.parametrize("followup, contested", [
+    ("Only in Pro.", True),
+    ("Only being offered on Pro.", True),
+    ("Only on Pro.", True),
+    ("Only for Pro.", True),
+    ("Only applies to Pro.", True),
+    ("Exclusive to Pro.", True),
+    ("Exclusively in Pro.", True),
+    ("Restricted to Pro.", True),
+    ("It is the only feature, yet only applies to Pro.", True),
+    ("It is the only feature, but only being offered on Pro.", True),
+    ("Basic: Support is 9 to 5. Only in Pro.", True),
+    ("Basic is great, only in Pro.", True),
+    ("Correction: Only in Pro.", True),
+    ("SSO: Only in Pro.", True),
+    ("Payroll: Runs Friday. SSO: Not included.", True),
+    ("Payroll: Runs Friday. SSO: No longer included.", True),
+    ("Payroll: Runs Friday. SSO: Removed.", True),
+    ("Payroll: Runs Friday. SSO: Nope.", True),
+    ("Payroll: Runs Friday; SSO: Not included.", True),
+    ("Payroll: Runs Friday. SSO: Enterprise feature. Not included.", True),
+    ("Payroll: Runs Friday.\nSSO: Not included.", True),
+    ("Pro does not include audit logs.", False),
+    ("Pro is not available yet.", False),
+    ("Pro requires an upgrade.", False),
+    ("Pro paid tier.", False),
+    ("Pro only includes billing.", False),
+    ("Pro is only for enterprise.", False),
+    ("Pro: Not included.", False),
+    ("Pro: Only in Pro.", False),
+    ("Basic is the only product we sell, and Pro is new.", False),
+    ("Payroll: Runs Friday. SSO: Support hours are 9 to 5.", False),
+    ("SSO: Runs on Linux. Payroll: Not included.", False),
+    ("Payroll: Not included. SSO: Included.", False),
+])
+def test_registered_followup_scope(mode, followup, contested):
+    from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+    choice = mode.endswith("-choice")
+    intro = "Basic actually includes SSO." if choice else "Basic includes SSO."
+    payroll = "Payroll" in followup
+    batch = _containment_fixture(intro, payroll=payroll)
+    if not payroll:
+        batch["entities"].append({"name": "Pro", "kind": "product-strategy:product"})
+    details = followup.splitlines()
+    units = [intro, *details]
+    if mode == "edu":
+        batch["relations"] = [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]
+        gated, receipt = _ground_model_containment_proposals(batch, [{"text": u} for u in units])
+        assert receipt["containment_proposals"] == 1
+        assert receipt["containment_refused"] == int(contested)
+        assert bool(gated["relations"]) is not contested
+        return
+    turns = units if mode.startswith("raw") else None
+    if not turns:
+        batch["points"].extend({"content": u} for u in details)
+    if mode == "grounding":
+        assert _grounded(batch) is not contested
+        return
+    prompts = []
+
+    def choose(items):
+        # A separate question offering only Pro cannot supply evidence for Basic.
+        prompts.extend(("choose", prompt) for _, prompt, labels in items if "Basic" in labels)
+        return {iid: "Basic" if "Basic" in labels else NONE for iid, _, labels in items}, {}
+
+    def confirm(iid, prompt, offered, proposed):
+        prompts.append(("confirm", prompt))
+        return NONE if contested and details[-1] in prompt else proposed
+
+    out = dispatch_connections(batch, source_turns=turns, decider=choose if choice else None,
+                               confirm=confirm if choice else None)
+    assert not out["warnings"]
+    assert (("Basic", "SSO") in _edges(out)) is not contested
+    if choice:
+        if contested and payroll and len(details) == 1:
+            assert not prompts
+            assert any(d["src"] == "SSO" and "isolated correction" in d["evidence"] for d in out["decisions"])
+        else:
+            assert {stage for stage, _ in prompts} == {"choose", "confirm"}
+            assert all(intro in prompt and (details[-1] in prompt) is contested for _, prompt in prompts)
+            if len(details) > 1:
+                assert all(details[0] not in prompt for _, prompt in prompts)
+
+
 def _assert_correction_routing(raw, intro, denial, *, payroll):
     batch = _containment_fixture(intro, payroll=payroll)
     turns = [intro, denial] if raw else None

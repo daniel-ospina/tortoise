@@ -109,7 +109,7 @@ import logging
 import math
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -2812,22 +2812,23 @@ def _sentence_qualifies_followup(
 
 
 def _scoped_sentences(
-    text: str, others: Iterable[str], *, parent: str = "", headed: bool = False,
-) -> Iterable[tuple[str, str, bool]]:
+    text: str, others: Iterable[str], *, owned: Collection[str] = (),
+) -> Iterable[tuple[str, str, str | None]]:
     """A registered heading owns subsequent clauses and sentences until the next heading."""
-    keys = {_norm_anchor_key(name) for name in others} | ({parent} if parent else set())
-    owner = parent if headed else None
+    ours = {_norm_anchor_key(n) for n in owned if n}
+    keys = {_norm_anchor_key(n) for n in others} | ours
+    owner: str | None = None
     for sc, sd in _split_sentences(text, initialism_boundaries=True):
         norm, start = _normalize_width(sc), 0
         for match in re.finditer(r"(?:^|[,;—–])([^:,;—–]+):", norm):
             key = _norm_anchor_key(match[1])
             if key not in keys:
                 continue
-            if owner in (None, parent) and (segment := norm[start:match.start()].strip()):
-                yield segment, sd, owner == parent
+            if (owner is None or owner in ours) and (segment := norm[start:match.start()].strip()):
+                yield segment, sd, owner
             owner, start = key, match.end()
-        if owner in (None, parent) and (segment := norm[start:].strip()):
-            yield segment, sd, owner == parent
+        if (owner is None or owner in ours) and (segment := norm[start:].strip()):
+            yield segment, sd, owner
 
 
 def _followup_vetoes_fast_path(
@@ -2872,10 +2873,7 @@ def _followup_vetoes_fast_path(
             if _mentions_other(cl):
                 continue
             eff_delim = delim if ci == len(clauses) - 1 else ("?" if _is_question_text(cl) else "")
-            if _sentence_qualifies_followup(
-                cl, eff_delim, extra_cues,
-                allow_bare_fragment=(len(clauses) == 1),
-            ):
+            if _sentence_qualifies_followup(cl, eff_delim, extra_cues, allow_bare_fragment=len(clauses) == 1):
                 return True
     return False
 
@@ -4122,20 +4120,21 @@ def _assess_containment_pair(
                 return bool(partner_hits and text in partner_hits)
             return _contains_anchor_precomputed(norm, key)
 
-        has_p = present(part, p)
-        has_c = present(container, c)
+        has_p, has_c = present(part, p), present(container, c)
         others = index.mentions(text) - pair
-        scoped = list(_scoped_sentences(text, others, parent=c))
         other_tuple = tuple(sorted(others))
-        correction = False
-        prior_unanchored_local = False
-        for sc, sd, headed in scoped:
+        non_parent = tuple(sorted(others - parent_names))
+        correction = prior_unanchored_local = False
+        for sc, sd, owner in _scoped_sentences(text, others, owned=pair):
+            headed = owner is not None
             tokens = _raw_tokens(sc)
             anaphoric = bool(tokens & _PART_REF_ANAPHORA)
             sc_others = index.mentions(sc) - pair
-            sc_has_p = has_p and (bool(_endpoint_spans_by_tokens(sc, part)) if part == stored_partner
-                                  else _contains_anchor(sc, p))
-            sc_has_c = headed or (has_c and _contains_anchor(sc, c))
+            parent_excl = bool(sc_others & parent_names and tokens & (_EXCLUSIVITY_WORDS | {"exclusive"}))
+            follow_others = non_parent if parent_excl else other_tuple
+            sc_has_p = owner == p or (has_p and (bool(_endpoint_spans_by_tokens(sc, part))
+                                      if part == stored_partner else _contains_anchor(sc, p)))
+            sc_has_c = owner == c or (has_c and _contains_anchor(sc, c))
             # A demonstrative truth check refers to the preceding local statement.
             if (prior_unanchored_local and not (headed or sc_has_p or sc_has_c)
                     and tokens & {"that", "this"} and tokens & _TRUTH_CHECK_CUES
@@ -4151,19 +4150,19 @@ def _assess_containment_pair(
             elif has_c and not has_p and not declared:
                 if sc_has_c:
                     clauses = _split_clauses(sc)
-                    correction = (headed and index.follows(sc + sd, cues, other_tuple)) or any(
+                    correction = ((headed or parent_excl) and index.follows(sc + sd, cues, follow_others)) or any(
                         _clause_has_contest_signal(cl, sd, container=c, allow_bare_fragment=len(clauses) == 1)
                         for cl in clauses if not (index.mentions(cl) - pair))
                 if not headed and not correction:
                     correction = (
-                        (not sc_has_c and index.follows(sc + sd, cues, other_tuple))
+                        (not sc_has_c and index.follows(sc + sd, cues, follow_others))
                         or _starts_with_opener(_norm_ws_fold(sc), _ELLIPTICAL_CONTINUATION_OPENERS)
                         or (sc_has_c and tagged and _sentence_is_contested(sc, sd))
                         or (_cand_sentence_relates_to_part(sc, sd, tokens)
                             and (sc_has_c or bool(tokens & _FOLLOWUP_CONTEST_CUES))))
             else:
                 signal = _sentence_is_contested(sc, sd) or _has_entitlement_restriction(tokens, sc)
-                correction = index.follows(sc + sd, cues, other_tuple) or (
+                correction = index.follows(sc + sd, cues, follow_others) or (
                     signal and (sc_has_p or tagged or (sc_has_c and anaphoric)))
                 # An explicit anaphoric denial can mention an outsider as its object.
                 if not correction and sc_others and anaphoric:
