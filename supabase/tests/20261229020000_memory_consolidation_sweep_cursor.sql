@@ -2,75 +2,117 @@
 -- fair-progress cursor for the memory-consolidation sweep.
 --
 -- Runs against the REAL SQL function on PGlite. Every check RAISEs on failure.
--- Covers:
+-- Assertions use IS DISTINCT FROM, explicit JSON boolean/key checks and FOUND
+-- checks so an empty/partial receipt ({}) or a missing row can never bypass an
+-- IF (a NULL comparison is NULL, not TRUE). Covers:
 --   1. argument validation (missing key, half-specified expected cursor);
---   2. first advance inserts the singleton row (expected NULL/NULL);
---   3. compare-and-set advance with the expected cursor moves it;
---   4. stale expected cursor is refused as cursor_moved and changes nothing;
---   5. unchanged advance reports unchanged;
---   6. service_role-only grants + RLS enabled.
+--   2. absent row with a NON-NULL expected cursor -> cursor_moved (absent),
+--      and no row is created;
+--   3. first advance inserts the singleton row (expected NULL/NULL);
+--   4. compare-and-set advance with the expected cursor moves it;
+--   5. stale expected cursor is refused as cursor_moved and changes nothing;
+--   6. unchanged advance reports unchanged;
+--   7. service_role-only grants + RLS enabled.
 
 DO $$
 DECLARE
     t0 timestamptz := '2026-12-29T00:00:00+00'::timestamptz;
     r  jsonb;
     row public.memory_consolidation_sweep_cursor%ROWTYPE;
+    n  bigint;
 BEGIN
     -- ── 1. Argument validation ───────────────────────────────────────────
     r := public.advance_memory_consolidation_sweep_cursor(
         '', 'g1', NULL, NULL, t0);
-    IF r ->> 'reason' <> 'missing_cursor_key' THEN
+    IF r IS NULL OR jsonb_typeof(r) <> 'object' THEN
+        RAISE EXCEPTION '#17643: receipt must be a jsonb object: %', r;
+    END IF;
+    IF (r ->> 'advanced') IS DISTINCT FROM 'false'
+       OR (r ->> 'reason') IS DISTINCT FROM 'missing_cursor_key' THEN
         RAISE EXCEPTION '#17643: empty cursor key must be refused: %', r;
     END IF;
     r := public.advance_memory_consolidation_sweep_cursor(
         'o1', 'g1', 'o1', NULL, t0);
-    IF r ->> 'reason' <> 'invalid_expected_cursor' THEN
+    IF (r ->> 'advanced') IS DISTINCT FROM 'false'
+       OR (r ->> 'reason') IS DISTINCT FROM 'invalid_expected_cursor' THEN
         RAISE EXCEPTION '#17643: half expected cursor must be refused: %', r;
     END IF;
 
-    -- ── 2. First advance inserts the singleton ──────────────────────────
+    -- ── 2. Absent row + non-null expected -> cursor_moved, no insert ────
+    r := public.advance_memory_consolidation_sweep_cursor(
+        'org-a', 'g_a', 'org-old', 'g_old', t0);
+    IF (r ->> 'advanced') IS DISTINCT FROM 'false'
+       OR (r ->> 'reason') IS DISTINCT FROM 'cursor_moved'
+       OR (r -> 'after_org_id') IS DISTINCT FROM 'null'::jsonb
+       OR (r -> 'after_graph_id') IS DISTINCT FROM 'null'::jsonb THEN
+        RAISE EXCEPTION '#17643: absent row with expected cursor must be cursor_moved: %', r;
+    END IF;
+    SELECT count(*) INTO n FROM public.memory_consolidation_sweep_cursor;
+    IF n <> 0 THEN
+        RAISE EXCEPTION '#17643: refused expected-cursor advance must not create a row (found %)', n;
+    END IF;
+
+    -- ── 3. First advance inserts the singleton ──────────────────────────
     r := public.advance_memory_consolidation_sweep_cursor(
         'org-a', 'g_a', NULL, NULL, t0);
-    IF NOT (r ->> 'advanced')::boolean
-       OR r ->> 'after_org_id' <> 'org-a' OR r ->> 'after_graph_id' <> 'g_a' THEN
+    IF (r ->> 'advanced') IS DISTINCT FROM 'true'
+       OR (r ->> 'after_org_id') IS DISTINCT FROM 'org-a'
+       OR (r ->> 'after_graph_id') IS DISTINCT FROM 'g_a' THEN
         RAISE EXCEPTION '#17643: first cursor advance wrong: %', r;
     END IF;
     SELECT * INTO row FROM public.memory_consolidation_sweep_cursor WHERE id = 'global';
-    IF row.after_org_id <> 'org-a' OR row.after_graph_id <> 'g_a' THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '#17643: cursor row missing after first advance';
+    END IF;
+    IF row.after_org_id IS DISTINCT FROM 'org-a'
+       OR row.after_graph_id IS DISTINCT FROM 'g_a' THEN
         RAISE EXCEPTION '#17643: cursor row not stored: %', row_to_json(row);
     END IF;
 
-    -- ── 3. Compare-and-set advance with the expected cursor ─────────────
+    -- ── 4. Compare-and-set advance with the expected cursor ─────────────
     r := public.advance_memory_consolidation_sweep_cursor(
         'org-b', 'g_b', 'org-a', 'g_a', t0 + interval '5 minutes');
-    IF NOT (r ->> 'advanced')::boolean OR r ->> 'after_graph_id' <> 'g_b' THEN
+    IF (r ->> 'advanced') IS DISTINCT FROM 'true'
+       OR (r ->> 'after_org_id') IS DISTINCT FROM 'org-b'
+       OR (r ->> 'after_graph_id') IS DISTINCT FROM 'g_b' THEN
         RAISE EXCEPTION '#17643: CAS advance with expected cursor must succeed: %', r;
     END IF;
     SELECT * INTO row FROM public.memory_consolidation_sweep_cursor WHERE id = 'global';
-    IF row.after_org_id <> 'org-b' OR row.after_graph_id <> 'g_b' THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '#17643: cursor row missing after CAS advance';
+    END IF;
+    IF row.after_org_id IS DISTINCT FROM 'org-b'
+       OR row.after_graph_id IS DISTINCT FROM 'g_b' THEN
         RAISE EXCEPTION '#17643: cursor not advanced: %', row_to_json(row);
     END IF;
 
-    -- ── 4. Stale expected cursor is refused, nothing changes ────────────
+    -- ── 5. Stale expected cursor is refused, nothing changes ────────────
     r := public.advance_memory_consolidation_sweep_cursor(
         'org-c', 'g_c', 'org-a', 'g_a', t0 + interval '10 minutes');
-    IF (r ->> 'advanced')::boolean OR r ->> 'reason' <> 'cursor_moved'
-       OR r ->> 'after_graph_id' <> 'g_b' THEN
+    IF (r ->> 'advanced') IS DISTINCT FROM 'false'
+       OR (r ->> 'reason') IS DISTINCT FROM 'cursor_moved'
+       OR (r ->> 'after_org_id') IS DISTINCT FROM 'org-b'
+       OR (r ->> 'after_graph_id') IS DISTINCT FROM 'g_b' THEN
         RAISE EXCEPTION '#17643: stale expected cursor must be cursor_moved: %', r;
     END IF;
     SELECT * INTO row FROM public.memory_consolidation_sweep_cursor WHERE id = 'global';
-    IF row.after_graph_id <> 'g_b' THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION '#17643: cursor row missing after stale advance';
+    END IF;
+    IF row.after_org_id IS DISTINCT FROM 'org-b'
+       OR row.after_graph_id IS DISTINCT FROM 'g_b' THEN
         RAISE EXCEPTION '#17643: refused advance must not change cursor: %', row_to_json(row);
     END IF;
 
-    -- ── 5. Unchanged advance is a no-op ─────────────────────────────────
+    -- ── 6. Unchanged advance is a no-op ─────────────────────────────────
     r := public.advance_memory_consolidation_sweep_cursor(
         'org-b', 'g_b', 'org-b', 'g_b', t0 + interval '15 minutes');
-    IF (r ->> 'advanced')::boolean OR r ->> 'reason' <> 'unchanged' THEN
+    IF (r ->> 'advanced') IS DISTINCT FROM 'false'
+       OR (r ->> 'reason') IS DISTINCT FROM 'unchanged' THEN
         RAISE EXCEPTION '#17643: unchanged cursor must be unchanged: %', r;
     END IF;
 
-    -- ── 6. Grants: service_role only + RLS ──────────────────────────────
+    -- ── 7. Grants: service_role only + RLS ──────────────────────────────
     IF NOT (SELECT relrowsecurity FROM pg_class
              WHERE oid = 'public.memory_consolidation_sweep_cursor'::regclass) THEN
         RAISE EXCEPTION '#17643: RLS must be enabled on sweep cursor table';

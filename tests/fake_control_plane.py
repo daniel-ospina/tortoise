@@ -1110,6 +1110,10 @@ class FakeControlPlane:
             rows = self.tables.setdefault("memory_consolidation_sweep_cursor", [])
             row = next((r for r in rows if r.get("id") == "global"), None)
             if row is None:
+                if exp_org is not None or exp_graph is not None:
+                    # Expected cursor is absent: cursor moved away, never seed.
+                    return {"advanced": False, "reason": "cursor_moved",
+                            "after_org_id": None, "after_graph_id": None}
                 rows.append({
                     "id": "global",
                     "after_org_id": after_org,

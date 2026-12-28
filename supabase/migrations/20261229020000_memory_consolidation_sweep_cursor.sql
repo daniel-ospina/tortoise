@@ -63,6 +63,7 @@ AS $$
 DECLARE
     v_row public.memory_consolidation_sweep_cursor%ROWTYPE;
     v_now timestamptz := COALESCE(p_now, now());
+    v_inserted INTEGER := 0;
 BEGIN
     IF p_after_org_id IS NULL OR btrim(p_after_org_id) = ''
        OR p_after_graph_id IS NULL OR btrim(p_after_graph_id) = '' THEN
@@ -77,10 +78,30 @@ BEGIN
      WHERE id = 'global'
        FOR UPDATE;
 
-    IF NOT FOUND THEN
-        INSERT INTO public.memory_consolidation_sweep_cursor
-            (id, after_org_id, after_graph_id, updated_at)
-        VALUES ('global', p_after_org_id, p_after_graph_id, v_now);
+    IF FOUND THEN
+        IF v_row.after_org_id IS DISTINCT FROM p_expected_org_id
+           OR v_row.after_graph_id IS DISTINCT FROM p_expected_graph_id THEN
+            RETURN jsonb_build_object(
+                'advanced', false,
+                'reason', 'cursor_moved',
+                'after_org_id', v_row.after_org_id,
+                'after_graph_id', v_row.after_graph_id
+            );
+        END IF;
+        IF v_row.after_org_id IS NOT DISTINCT FROM p_after_org_id
+           AND v_row.after_graph_id IS NOT DISTINCT FROM p_after_graph_id THEN
+            RETURN jsonb_build_object(
+                'advanced', false,
+                'reason', 'unchanged',
+                'after_org_id', v_row.after_org_id,
+                'after_graph_id', v_row.after_graph_id
+            );
+        END IF;
+        UPDATE public.memory_consolidation_sweep_cursor
+           SET after_org_id = p_after_org_id,
+               after_graph_id = p_after_graph_id,
+               updated_at = v_now
+         WHERE id = 'global';
         RETURN jsonb_build_object(
             'advanced', true,
             'after_org_id', p_after_org_id,
@@ -88,36 +109,50 @@ BEGIN
         );
     END IF;
 
-    IF v_row.after_org_id IS DISTINCT FROM p_expected_org_id
-       OR v_row.after_graph_id IS DISTINCT FROM p_expected_graph_id THEN
+    -- No row visible. A caller that expected an existing cursor cannot
+    -- initialize one: the expected cursor is gone (cursor_moved, absent).
+    IF p_expected_org_id IS NOT NULL OR p_expected_graph_id IS NOT NULL THEN
         RETURN jsonb_build_object(
             'advanced', false,
             'reason', 'cursor_moved',
-            'after_org_id', v_row.after_org_id,
-            'after_graph_id', v_row.after_graph_id
+            'after_org_id', NULL,
+            'after_graph_id', NULL
         );
     END IF;
 
-    IF v_row.after_org_id = p_after_org_id
-       AND v_row.after_graph_id = p_after_graph_id THEN
+    -- Concurrent first advances race on the singleton primary key: one INSERT
+    -- wins, the other ON CONFLICT DO NOTHING waits and then reads the row
+    -- under lock (no 23505 unique_violation escapes to the caller).
+    INSERT INTO public.memory_consolidation_sweep_cursor
+        (id, after_org_id, after_graph_id, updated_at)
+    VALUES ('global', p_after_org_id, p_after_graph_id, v_now)
+    ON CONFLICT (id) DO NOTHING;
+    GET DIAGNOSTICS v_inserted = ROW_COUNT;
+
+    IF v_inserted = 1 THEN
         RETURN jsonb_build_object(
-            'advanced', false,
-            'reason', 'unchanged',
-            'after_org_id', v_row.after_org_id,
-            'after_graph_id', v_row.after_graph_id
+            'advanced', true,
+            'after_org_id', p_after_org_id,
+            'after_graph_id', p_after_graph_id
         );
     END IF;
 
-    UPDATE public.memory_consolidation_sweep_cursor
-       SET after_org_id = p_after_org_id,
-           after_graph_id = p_after_graph_id,
-           updated_at = v_now
-     WHERE id = 'global';
+    SELECT * INTO v_row
+      FROM public.memory_consolidation_sweep_cursor
+     WHERE id = 'global'
+       FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'advanced', false, 'reason', 'cursor_unavailable');
+    END IF;
 
+    -- A concurrent first advance won. Our expected cursor was NULL/NULL, and
+    -- the row now exists, so the cursor moved relative to what we read.
     RETURN jsonb_build_object(
-        'advanced', true,
-        'after_org_id', p_after_org_id,
-        'after_graph_id', p_after_graph_id
+        'advanced', false,
+        'reason', 'cursor_moved',
+        'after_org_id', v_row.after_org_id,
+        'after_graph_id', v_row.after_graph_id
     );
 END;
 $$;

@@ -548,10 +548,56 @@ def run_due_sweep(
     entries: list[dict] = summary["graphs"]  # type: ignore[assignment]
 
     cursor_org, cursor_graph = _read_sweep_cursor(cp, summary)
+    cursor_expected_org, cursor_expected_graph = cursor_org, cursor_graph
+    cursor_info: dict = summary["cursor"]  # type: ignore[assignment]
+    cursor_info["checkpoints"] = 0
     ordered = _rotate_roster(eligible, cursor_org, cursor_graph)
     inspected = 0
     claimed_count = 0
-    last_inspected: EligibleGraph | None = None
+
+    def _checkpoint(graph: EligibleGraph, step_now: datetime) -> None:
+        """Persist the cursor BEFORE any blocking claim/observe/complete work.
+
+        A pass interrupted inside one graph's observation (deploy, OOM, hang)
+        must not restart at the same graph forever: the durable cursor already
+        names the graph being worked, so the next pass starts strictly after
+        it and reaches the rest of the roster (bounded rotation preserved).
+        The compare-and-set expected value follows the last accepted cursor:
+        a concurrent worker's move is adopted (never retried with stale
+        expected), so a slower pass cannot roll the cursor back or spin on
+        refusals.
+        """
+        nonlocal cursor_expected_org, cursor_expected_graph
+        try:
+            receipt = _sc.memory_consolidation_sweep_cursor_advance(
+                cp,
+                after_org_id=graph.org_id,
+                after_graph_id=graph.graph_id,
+                expected_org_id=cursor_expected_org,
+                expected_graph_id=cursor_expected_graph,
+                now=step_now,
+            )
+        except Exception as exc:  # progress still bounded; recorded visibly
+            receipt = {"advanced": False,
+                       "reason": f"cursor_advance_error:{type(exc).__name__}"}
+            summary["errors"] = int(summary["errors"]) + 1
+            _logger.warning(
+                "memory consolidation sweep cursor checkpoint failed for "
+                "%s/%s: %s", graph.org_id, graph.graph_id, exc)
+        cursor_info["advance"] = receipt
+        cursor_info["checkpoints"] = int(cursor_info["checkpoints"]) + 1
+        cur_o = receipt.get("after_org_id")
+        cur_g = receipt.get("after_graph_id")
+        if receipt.get("advanced") or receipt.get("reason") in (
+                "unchanged", "cursor_moved"):
+            if isinstance(cur_o, str) and isinstance(cur_g, str):
+                cursor_expected_org, cursor_expected_graph = cur_o, cur_g
+            elif receipt.get("advanced"):
+                cursor_expected_org, cursor_expected_graph = (
+                    graph.org_id, graph.graph_id)
+            elif receipt.get("reason") == "cursor_moved":
+                # Cursor row is absent; next checkpoint may initialize it.
+                cursor_expected_org, cursor_expected_graph = None, None
 
     for graph in ordered[:inspection_budget]:
         if claimed_count >= claim_budget:
@@ -560,11 +606,13 @@ def run_due_sweep(
         # consumes inspection budget only, never the claim budget — so later
         # eligible defaults behind those rows are reached.
         inspected += 1
-        last_inspected = graph
         # A fixed caller clock stays constant; production (now=None) reads the
         # wall clock PER GRAPH so a long sweep does not hand later graphs a
         # lease that expired before the claim was even issued.
         step_now = _ref_now(now)
+        # Checkpoint BEFORE the blocking claim/observation/worker work: an
+        # interruption inside this graph cannot pin every future restart here.
+        _checkpoint(graph, step_now)
         claim_token = uuid.uuid4().hex
         try:
             claim = _sc.memory_consolidation_window_claim(
@@ -693,24 +741,6 @@ def run_due_sweep(
     summary["deferred"] = max(0, len(eligible) - inspected)
 
     end_now = _ref_now(now)
-    cursor_info: dict = summary["cursor"]  # type: ignore[assignment]
-    if last_inspected is not None:
-        try:
-            receipt = _sc.memory_consolidation_sweep_cursor_advance(
-                cp,
-                after_org_id=last_inspected.org_id,
-                after_graph_id=last_inspected.graph_id,
-                expected_org_id=cursor_org,
-                expected_graph_id=cursor_graph,
-                now=end_now,
-            )
-        except Exception as exc:  #  - progress still bounded
-            receipt = {"advanced": False,
-                       "reason": f"cursor_advance_error:{type(exc).__name__}"}
-            summary["errors"] = int(summary["errors"]) + 1
-            _logger.warning(
-                "memory consolidation sweep cursor advance failed: %s", exc)
-        cursor_info["advance"] = receipt
 
     # #17644 (#16956): one daily observation window verified against an
     # independent roster of eligible graphs; unknown coverage triggers the

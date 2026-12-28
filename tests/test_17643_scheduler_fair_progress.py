@@ -228,6 +228,15 @@ def test_sweep_cursor_compare_and_set_contract():
     cp = FakeControlPlane()
     assert sc.memory_consolidation_sweep_cursor_read(cp) == (None, None)
 
+    # Absent row with a non-null expected cursor is cursor_moved (absent) and
+    # must not seed a row.
+    absent = sc.memory_consolidation_sweep_cursor_advance(
+        cp, after_org_id="org-a", after_graph_id="g_a",
+        expected_org_id="org-gone", expected_graph_id="g_gone", now=T0)
+    assert absent["advanced"] is False and absent["reason"] == "cursor_moved"
+    assert absent["after_org_id"] is None and absent["after_graph_id"] is None
+    assert cp.tables.get("memory_consolidation_sweep_cursor", []) == []
+
     first = sc.memory_consolidation_sweep_cursor_advance(
         cp, after_org_id="org-a", after_graph_id="g_a", now=T0)
     assert first["advanced"] is True
@@ -266,3 +275,66 @@ def test_cursor_read_failure_is_visible_and_does_not_break_progress(monkeypatch)
     assert summary["cursor"]["read_error"] == "RuntimeError"
     assert summary["claimed_count"] == 2
     assert summary["cursor"]["advance"]["advanced"] is True
+
+
+def test_interruption_inside_graph_observation_does_not_block_later_graphs():
+    """Blocker regression: the cursor is checkpointed BEFORE a graph's blocking
+    observation. A restart after the interrupted worker's lease expired would
+    otherwise re-enter the same blocking graph forever and never schedule C."""
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    b = _seed_tenant(cp, "org-b", "g_b", "ns_b")
+    c = _seed_tenant(cp, "org-c", "g_c", "ns_c")
+
+    def killing_observer(graph, now, control):
+        if graph.graph_id == "g_b":
+            raise KeyboardInterrupt("simulated deploy kill inside B")
+        return cs.Observation("completed_observed")
+
+    with pytest.raises(KeyboardInterrupt):
+        cs.run_due_sweep(
+            cp=cp, roster=[a, b, c], observe=killing_observer, now=T0,
+            window_seconds=WINDOW, worker_id="w1", mode=cs.OBSERVATION_MODE,
+            max_claims=2, env={})
+    # Cursor was durably checkpointed at B BEFORE the blocking observation.
+    cursor = cp.tables["memory_consolidation_sweep_cursor"][0]
+    assert cursor["after_graph_id"] == "g_b"
+    assert cursor["after_org_id"] == "org-b"
+    rows = {r["graph_id"]: r for r in cp.tables["memory_consolidation_schedule"]}
+    assert rows["g_a"]["last_outcome"] == "completed_observed"
+    assert rows["g_b"]["claim_token"] is not None  # claimed, died before completion
+    assert "g_c" not in rows  # never reached before the kill
+
+    # Restart AFTER B's lease expired (T0+301): without the per-graph
+    # checkpoint the pass would start at A again, reach B (due again), block and
+    # die there — C would never be scheduled. With the checkpoint the restart
+    # starts after B, claims C first, and completes it before reaching B.
+    with pytest.raises(KeyboardInterrupt):
+        cs.run_due_sweep(
+            cp=cp, roster=[a, b, c], observe=killing_observer,
+            now=T0 + timedelta(seconds=301), window_seconds=WINDOW,
+            worker_id="w2", mode=cs.OBSERVATION_MODE, max_claims=2, env={})
+    rows = {r["graph_id"]: r for r in cp.tables["memory_consolidation_schedule"]}
+    assert rows["g_c"]["last_outcome"] == "completed_observed"
+    assert rows["g_c"]["last_completed_at"] is not None
+    # Cursor moved past C before hitting B again (no stale-CAS spin).
+    cursor = cp.tables["memory_consolidation_sweep_cursor"][0]
+    assert cursor["after_graph_id"] == "g_b"
+    assert any(
+        r.get("graph_id") == "g_b" and "claim_token" in r
+        for r in cp.tables["memory_consolidation_schedule"])
+    # A third restart starts after B, inspects the whole roster without any
+    # blocking observer call (C/A not due, B's fresh claim is live-leased).
+    calls = []
+
+    def no_kill_observer(graph, now, control):
+        calls.append(graph.graph_id)
+        return cs.Observation("completed_observed")
+
+    summary = cs.run_due_sweep(
+        cp=cp, roster=[a, b, c], observe=no_kill_observer,
+        now=T0 + timedelta(seconds=360), window_seconds=WINDOW,
+        worker_id="w3", mode=cs.OBSERVATION_MODE, max_claims=2, env={})
+    assert summary["claimed_count"] == 0
+    assert calls == []  # all inspected rows refused before observation
+    assert summary["inspected"] == 3
