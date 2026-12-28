@@ -524,6 +524,9 @@ def _install_fake_record(monkeypatch):
         lambda _conn, *, org_id, graph_id, label, key: store.read_node(key))
     monkeypatch.setattr(
         svc, "claim_write_locks", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(
+        svc, "claim_write_locks_scoped",
+        lambda *a, **k: contextlib.nullcontext())
     return store, conns, org, graph
 
 
@@ -1019,14 +1022,15 @@ def test_explicit_id_props_kind_repeat_is_idempotent(
     """A props pointKind is the record row's kind for id/conflict/lock keys."""
     store, _conns, org, graph = _install_fake_record(monkeypatch)
     sdk = _fake_record_armed_sdk(tmp_path, store, org, graph, fake="pkind")
-    lock_kinds: list[str] = []
-    real_lock = svc.claim_write_locks
+    lock_calls: list[tuple] = []
+    real_lock = svc.claim_write_locks_scoped
 
-    def _spy_lock(graph_key: str = "", point_kind: str = "", identities=()):
-        lock_kinds.append(point_kind)
-        return real_lock(graph_key, point_kind, identities)
+    def _spy_lock(graph_key: str = "", scopes=()):
+        norm = tuple((k, tuple(ids)) for k, ids in scopes)
+        lock_calls.append(norm)
+        return real_lock(graph_key, scopes)
 
-    monkeypatch.setattr(svc, "claim_write_locks", _spy_lock)
+    monkeypatch.setattr(svc, "claim_write_locks_scoped", _spy_lock)
     key_kinds: list[str] = []
     orig_keys = sdk._record_dedup_lock_keys
 
@@ -1044,8 +1048,9 @@ def test_explicit_id_props_kind_repeat_is_idempotent(
         assert first.get("id") == second.get("id") == "props-id"
         assert len(store.rows) == 1, store.rows
         assert store.rows[0]["point_kind"] == "statement"
-        assert lock_kinds and set(lock_kinds) == {"claim", "statement"}, (
-            lock_kinds)
+        assert len(lock_calls) == 2, lock_calls
+        lock_kinds = {k for call in lock_calls for k, _ids in call}
+        assert lock_kinds == {"claim", "statement"}, lock_calls
         assert key_kinds and set(key_kinds) == {"claim", "statement"}, (
             key_kinds)
     finally:
@@ -1147,13 +1152,14 @@ def test_embedded_explicit_id_is_in_the_local_lock_identities(
         sdk_factory, monkeypatch):
     """The process-local lock set includes a caller-supplied id."""
     seen: list[tuple[str, ...]] = []
-    real = svc.claim_write_locks
+    real = svc.claim_write_locks_scoped
 
-    def _spy(graph_key: str = "", point_kind: str = "", identities=()):
-        seen.append(tuple(identities))
-        return real(graph_key, point_kind, identities)
+    def _spy(graph_key: str = "", scopes=()):
+        seen.append(tuple(
+            ident for _kind, ids in scopes for ident in ids))
+        return real(graph_key, scopes)
 
-    monkeypatch.setattr(svc, "claim_write_locks", _spy)
+    monkeypatch.setattr(svc, "claim_write_locks_scoped", _spy)
     sdk = sdk_factory()
     try:
         explicit = "1a2bdaa0000-abcdef123456"
@@ -1249,6 +1255,105 @@ def test_claim_write_locks_acquires_stripes_in_sorted_order(monkeypatch):
         ("acq", ordered[0][0]), ("acq", ordered[1][0]),
         ("rel", ordered[1][0]), ("rel", ordered[0][0]),
     ], log
+
+
+def test_claim_write_locks_scoped_acquires_all_scopes_in_sorted_order(
+        monkeypatch):
+    """Scoped lock acquisitions are sorted across ALL scopes, not per group."""
+    class _Recorder:
+        def __init__(self, index: int, inner, log):
+            self.index = index
+            self.inner = inner
+            self.log = log
+
+        def acquire(self):
+            self.log.append(("acq", self.index))
+            return self.inner.acquire()
+
+        def release(self):
+            self.log.append(("rel", self.index))
+            return self.inner.release()
+
+    content = key = addr = ""
+    indices: list[int] = []
+    for n in range(10_000):
+        c = f"scope-content-{n}"
+        k = f"scope-key-{n}"
+        a = f"address:scope-eid-{n}"
+        cand = [svc._claim_stripe("g", "claim", c),
+                svc._claim_stripe("g", "statement", k),
+                svc._claim_stripe("g", "statement", a)]
+        if len(set(cand)) == 3:
+            content, key, addr, indices = c, k, a, cand
+            break
+    assert content, "could not find three distinct stripes"
+    scopes = [
+        ("statement", (addr,)),
+        ("claim", (content,)),
+        ("statement", (key,)),
+    ]
+    expected = sorted(set(indices))
+    log: list[tuple[str, int]] = []
+    locks = list(svc._LOCKS)
+    for idx in expected:
+        locks[idx] = _Recorder(idx, locks[idx], log)
+    monkeypatch.setattr(svc, "_LOCKS", locks)
+    with svc.claim_write_locks_scoped("g", scopes):
+        pass
+    assert log == (
+        [("acq", i) for i in expected]
+        + [("rel", i) for i in reversed(expected)]), log
+
+
+def test_create_point_wrapper_acquires_all_scopes_in_global_sorted_order(
+        sdk_factory, monkeypatch):
+    """The create wrapper's full address+kind lock order is globally sorted."""
+    from tortoise.sdk import _content_hash
+
+    class _Recorder:
+        def __init__(self, index: int, inner, log):
+            self.index = index
+            self.inner = inner
+            self.log = log
+
+        def acquire(self):
+            self.log.append(("acq", self.index))
+            return self.inner.acquire()
+
+        def release(self):
+            self.log.append(("rel", self.index))
+            return self.inner.release()
+
+    sdk = sdk_factory()
+    graph_key = str(getattr(sdk, "_graph_name", "") or "")
+    content = "9879 wrapper global lock order"
+    ch = str(_content_hash(content))
+    eid = ""
+    stripes: list[int] = []
+    for n in range(10_000):
+        cand = f"eid-order-{n}"
+        s_claim = svc._claim_stripe(graph_key, "claim", ch)
+        s_stmt = svc._claim_stripe(graph_key, "statement", ch)
+        s_addr = svc._claim_stripe(
+            graph_key, "statement", f"address:{cand}")
+        grouped = [s_addr, s_claim, s_stmt]
+        if len(set(grouped)) == 3 and grouped != sorted(grouped):
+            eid, stripes = cand, sorted(set(grouped))
+            break
+    assert eid, "could not find an interleaved address/content stripe pair"
+    log: list[tuple[str, int]] = []
+    locks = list(svc._LOCKS)
+    for idx in stripes:
+        locks[idx] = _Recorder(idx, locks[idx], log)
+    monkeypatch.setattr(svc, "_LOCKS", locks)
+    try:
+        sdk._create_point(
+            "claim", content, pointKind="statement", id=eid, dedup=True)
+        assert log == (
+            [("acq", i) for i in stripes]
+            + [("rel", i) for i in reversed(stripes)]), log
+    finally:
+        sdk.close()
 
 
 def test_post_commit_fold_records_use_committed_connection(
@@ -1374,6 +1479,9 @@ def test_concurrent_record_writers_live_postgres(tmp_path, monkeypatch):
         _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
     monkeypatch.setattr(
         svc, "claim_write_locks", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(
+        svc, "claim_write_locks_scoped",
+        lambda *a, **k: contextlib.nullcontext())
 
     sdk_a = TortoiseSDK(
         db_path=str(tmp_path / "live-a.db"),

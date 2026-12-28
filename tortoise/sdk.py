@@ -26340,7 +26340,7 @@ class TortoiseSDK:
         record outage degrades the cross-process guard to the local lock with a
         WARNING (the record write itself is fail-soft and counted there).
         """
-        from .dedup_service import claim_write_locks
+        from .dedup_service import claim_write_locks_scoped
 
         _folds = bool(props.get("dedup", True)) and kind not in _JOURNAL_KINDS
         if not _folds or not isinstance(content, str):
@@ -26401,22 +26401,21 @@ class TortoiseSDK:
         # Lock BOTH kinds when props pointKind differs from the positional
         # kind: graph dedup resolves by positional kind (#9819) while the
         # record guard resolves by the stored/effective kind, so a write on
-        # either identity must serialize with its peers. The kind-independent
-        # address identity is its own acquisition first, so the total lock
-        # order stays consistent across writers (no address/kind cycle).
+        # either identity must serialize with its peers. Address and kind
+        # scopes acquire ONE globally sorted stripe set so writers cannot
+        # cycle across groups.
         _graph_lock_key = str(getattr(self, "_graph_name", "") or "")
         _address_identities = tuple(
             i for i in _lock_identities if i.startswith("address:"))
         _claim_identities = tuple(
             i for i in _lock_identities if not i.startswith("address:"))
-        with contextlib.ExitStack() as _claim_stack:
-            if _address_identities:
-                _claim_stack.enter_context(claim_write_locks(
-                    _graph_lock_key, str(_effective_kind),
-                    _address_identities))
-            for _lock_kind in sorted({str(kind), str(_effective_kind)}):
-                _claim_stack.enter_context(claim_write_locks(
-                    _graph_lock_key, _lock_kind, _claim_identities))
+        _claim_scopes: list[tuple[str, tuple[str, ...]]] = []
+        if _address_identities:
+            _claim_scopes.append(
+                (str(_effective_kind), _address_identities))
+        for _lock_kind in sorted({str(kind), str(_effective_kind)}):
+            _claim_scopes.append((_lock_kind, _claim_identities))
+        with claim_write_locks_scoped(_graph_lock_key, _claim_scopes):
             _record_scope_state = {
                 "stack": contextlib.ExitStack(),
                 "record_hit": None,

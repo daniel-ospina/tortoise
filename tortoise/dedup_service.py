@@ -109,6 +109,7 @@ __all__ = [
     "check_document_fingerprint",
     "claim_write_lock",
     "claim_write_locks",
+    "claim_write_locks_scoped",
     "compute_extraction_fingerprint",
     "entity_identity_key",
     "record_claim_seed_ids",
@@ -1240,6 +1241,44 @@ _LOCK_STRIPES = 1024
 _LOCKS: list[threading.RLock] = [threading.RLock() for _ in range(_LOCK_STRIPES)]
 
 
+def _claim_stripe(graph_key: str, point_kind: str, identity: str) -> int:
+    """The stripe index for one (kind scope, identity) pair."""
+    # ``address:`` identities name a caller-supplied point id, which is a
+    # graph address independent of point_kind (public.point's key), so two
+    # writers on the same id under different kinds share a stripe.
+    scope = "" if identity.startswith("address:") else point_kind
+    return hash(f"{graph_key}\x00{scope}\x00{identity}") % _LOCK_STRIPES
+
+
+@contextlib.contextmanager
+def claim_write_locks_scoped(
+        graph_key: str = "",
+        scopes: Iterable[tuple[str, Iterable[str]]] = ()) -> Iterator[None]:
+    """Acquire several (point_kind, identities) scopes in ONE sorted set.
+
+    Multiple separate ``claim_write_locks`` calls share the ``_LOCKS`` stripe
+    namespace and each sorts only its own subset, so a writer acquiring an
+    address scope then a kind scope can cycle with a writer acquiring the same
+    stripes in the opposite group order. Collecting every scope's stripes into
+    one globally sorted acquisition keeps the no-deadlock property across
+    scopes (#17646 review P1).
+    """
+    entries = [(kind, list(ids) or [""])
+               for kind, ids in scopes] or [("", [""])]
+    stripes = sorted({
+        _claim_stripe(graph_key, kind, identity)
+        for kind, ids in entries
+        for identity in ids
+    })
+    for idx in stripes:
+        _LOCKS[idx].acquire()
+    try:
+        yield
+    finally:
+        for idx in reversed(stripes):
+            _LOCKS[idx].release()
+
+
 @contextlib.contextmanager
 def claim_write_locks(graph_key: str = "", point_kind: str = "",
                       identities: Iterable[str] = ()) -> Iterator[None]:
@@ -1265,22 +1304,8 @@ def claim_write_locks(graph_key: str = "", point_kind: str = "",
     deployment is single-process by construction (``_LOCKS`` is module-global).
     A distributed lock is not claimed for arbitrary third-party stores.
     """
-    keys = list(identities) or [""]
-    stripes = sorted({
-        # ``address:`` identities name a caller-supplied point id, which is a
-        # graph address independent of point_kind (public.point's key), so two
-        # writers on the same id under different kinds share a stripe.
-        hash(f"{graph_key}\x00{'' if i.startswith('address:') else point_kind}\x00{i}")
-        % _LOCK_STRIPES
-        for i in keys
-    })
-    for idx in stripes:
-        _LOCKS[idx].acquire()
-    try:
+    with claim_write_locks_scoped(graph_key, [(point_kind, identities)]):
         yield
-    finally:
-        for idx in reversed(stripes):
-            _LOCKS[idx].release()
 
 
 @contextlib.contextmanager
