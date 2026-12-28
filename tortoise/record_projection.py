@@ -13389,7 +13389,7 @@ class _AdaptiveSplitState:
 
     learned_limit: int | None = None
     timeouts: int = 0
-    retried_singleton: bool = False
+    recovery: _TurnRecovery | None = None
 
 
 def _is_statement_timeout(exc: BaseException, depth: int = 4) -> bool:
@@ -13423,6 +13423,48 @@ SELECT 1 FROM pg_catalog.pg_locks
 WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
 LIMIT 1
 """
+
+
+_TURN_PROBE_INTERVAL = 0.25
+
+
+@dataclass
+class _TurnRecovery:
+    """One lock-hold budget across the retry, remaining chunks and journal."""
+
+    error: RecordStatementError
+    cause: Exception
+    # Leave headroom within the competing writer's 3 x 2.5s lock waits.
+    deadline: float = field(default_factory=lambda: time.monotonic() + 6.0)
+    next_probe: float = field(default_factory=lambda: time.monotonic() + _TURN_PROBE_INTERVAL)
+    original_timeout: str | None = None
+
+    def check(self, cursor: Any) -> None:
+        now = time.monotonic()
+        if now >= self.deadline:
+            raise self.error from self.cause
+        if now < self.next_probe:
+            return
+        self.next_probe = now + _TURN_PROBE_INTERVAL
+        try:
+            cursor.execute(_TURN_LOCK_WAITER_SQL)
+            waiting = cursor.fetchone() is not None
+            # A statement can start just before the next probe. Reserve that
+            # interval and never lengthen an existing shorter timeout.
+            remaining = int((self.deadline - time.monotonic() - _TURN_PROBE_INTERVAL) * 1000)
+            if not waiting and remaining > 0:
+                cursor.execute(
+                    "SELECT setting, set_config('statement_timeout', "
+                    "LEAST(NULLIF(setting::int, 0), %s)::text, true) "
+                    "FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'",
+                    (remaining,))
+                row = cursor.fetchone()
+                if self.original_timeout is None:
+                    self.original_timeout = row["setting"] if isinstance(row, Mapping) else row[0]
+                return
+        except Exception:
+            _LOGGER.warning("cannot bound turn recovery — retrying whole write")
+        raise self.error from self.cause
 
 
 def _turn_retry_would_block_writer(cursor: Any) -> bool:
@@ -13467,6 +13509,8 @@ def _execute_adaptive_turn_statement(
                 and len(spec.rows) > state.learned_limit):
             pending[0:0] = list(spec.statements(state.learned_limit))
             continue
+        if state.recovery is not None:
+            state.recovery.check(cursor)
         try:
             cursor.execute(f"SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
         except Exception as exc:
@@ -13475,7 +13519,7 @@ def _execute_adaptive_turn_statement(
             cursor.execute(current.sql, current.params)
         except Exception as exc:
             if (spec is not None
-                    and (len(spec.rows) > 1 or not state.retried_singleton)
+                    and (len(spec.rows) > 1 or state.recovery is None)
                     and _is_statement_timeout(exc)
                     and state.timeouts < _ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS):
                 try:
@@ -13494,7 +13538,8 @@ def _execute_adaptive_turn_statement(
                         raise _statement_error(current, exc, index, total) from exc
                     # A transient stall can outlast the last split. Retry in
                     # place without forcing unrelated later batches to singles.
-                    state.retried_singleton = True
+                    state.recovery = _TurnRecovery(
+                        _statement_error(current, exc, index, total), exc)
                     _LOGGER.warning(
                         "record turn insert timed out — retrying one row "
                         "in the same transaction (#17162)")
@@ -13515,6 +13560,8 @@ def _execute_adaptive_turn_statement(
                     f"ROLLBACK TO SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
                 cursor.execute(
                     f"RELEASE SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+            if state.recovery is not None and _is_statement_timeout(exc):
+                raise state.recovery.error from state.recovery.cause
             raise _statement_error(current, exc, index, total) from exc
         else:
             try:
@@ -13758,6 +13805,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                 cursor, statement, index=index, total=total,
                 state=adaptive_state)
             continue
+        if adaptive_state.recovery is not None:
+            adaptive_state.recovery.check(cursor)
         try:
             cursor.execute(statement.sql, statement.params)
             if is_allocation:
@@ -13800,6 +13849,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
             # keeps this module's attribution.
             if is_allocation and ra is not None:
                 ra.raise_named(exc, where="the position allocation")
+            if adaptive_state.recovery is not None and _is_statement_timeout(exc):
+                raise adaptive_state.recovery.error from adaptive_state.recovery.cause
             # ⛔ ATTRIBUTION, NOT A BARE RE-RAISE (#10620). The caller's wrap
             # (`RecordWriter.write`) used to name only the exception CLASS, so
             # the record's own log could not say which statement, table or
@@ -13833,6 +13884,10 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
             # `ON CONFLICT DO NOTHING`, so a duplicate is a `23505` that fails
             # the transaction and rolls the counter's increment back.
             _refuse_a_journal_collision(cursor, statement, index, total)
+    recovery = adaptive_state.recovery
+    if recovery is not None and recovery.original_timeout is not None:
+        cursor.execute("SELECT set_config('statement_timeout', %s, true)",
+                       (recovery.original_timeout,))
     report = ReplayReport(events=len(records), statements=0)
     for statement in plan:
         if _JOURNAL_INSERT_PREFIX in statement.sql:

@@ -1573,6 +1573,7 @@ def _journal(path: Path):
 @pytestmark_live
 @pytest.mark.parametrize(("competitor", "count"), [
     ("PointRevised", 5), ("TurnsRecorded", 5), ("PointRevised", 6),
+    ("PointRevised", 446), ("TurnsRecorded", 446),
 ])
 def test_singleton_timeout_releases_earlier_turn_locks(
         monkeypatch, record_schema, tmp_path, competitor, count):
@@ -1588,9 +1589,11 @@ def test_singleton_timeout_releases_earlier_turn_locks(
         turn["embedding"] = [0.1] * 384
     if count == 6:
         carrier["turns"][4]["content"] = "x" * 32_001  # force 4, 1, 1
-    first, last = carrier["turns"][0]["id"], carrier["turns"][-1]["id"]
-    seed = dict(carrier, id="seed", turns=carrier["turns"][:4])
-    carrier["turns"][0] = dict(carrier["turns"][0], content="updated")
+    late = count == 446
+    start = 76 if late else 0
+    first, last = carrier["turns"][start]["id"], carrier["turns"][-1]["id"]
+    seed = dict(carrier, id="seed", turns=carrier["turns"][start:start + 4])
+    carrier["turns"][start] = dict(carrier["turns"][start], content="updated")
     other = (dict(type=competitor, id=first, reviewed=True, ts=RECORD["ts"])
              if competitor == "PointRevised" else
              dict(carrier, id="overlap", turns=[seed["turns"][0],
@@ -1603,15 +1606,24 @@ def test_singleton_timeout_releases_earlier_turn_locks(
     if count == 6:
         # Even a fast retry would strand the waiter behind the next insert.
         delays = {carrier["turns"][4]["id"]: iter((5.3, 0.2)), last: iter((3.9,))}
+    if late:
+        # 4 -> 2 -> 1 at t80. Start the competitor at t120, about one second
+        # into the slow singleton tail, after both initial probes missed it.
+        delays = {carrier["turns"][80]["id"]: iter((5.2, 5.2, 5.2, 0))}
 
     class SlowTail(psycopg2.extensions.cursor):
         def execute(self, sql, params=None):
             if sql.startswith("INSERT INTO public.point "):
+                delay = 0.025 if late else 0
+                if late and carrier["turns"][120]["id"] in params:
+                    locked.set()
                 for key, waits in delays.items():
                     if key in params:
-                        locked.set()
+                        if not late:
+                            locked.set()
                         delay = next(waits, 0)
-                        sql = sql.replace("%s", f"(SELECT %s FROM pg_sleep({delay}))", 1)
+                if delay:
+                    sql = sql.replace("%s", f"(SELECT %s FROM pg_sleep({delay}))", 1)
             return super().execute(sql, params)
 
     cursor = rw._PooledConnection.cursor
@@ -1633,7 +1645,7 @@ def test_singleton_timeout_releases_earlier_turn_locks(
         monkeypatch.setattr(rw._PooledConnection, "cursor", slow_cursor)
         with ThreadPoolExecutor(max_workers=1) as pool:
             recovering = pool.submit(write, carrier)
-            assert locked.wait(10)
+            assert locked.wait(30 if late else 10)
             concurrent = write(other)
             recovered = recovering.result(timeout=30)
         for result in (concurrent, recovered):
