@@ -72476,8 +72476,11 @@ class TortoiseSDK:
 
             def _exact_point_passage(props: dict) -> str | None:
                 from .entity_visibility import filter_scoped_entity_payload
+                from .ep_visibility import strip_raw_source_fields
                 from .sparse import POINT_INDEX_TEXT_FIELDS, index_text
 
+                # Raw-source access can be restricted even when every ID is visible.
+                props = strip_raw_source_fields(props)
                 if _vis_ids is not None:
                     props = filter_scoped_entity_payload(props, visible_ids=_vis_ids, entity=True)
                 return exact_relevance_passage(

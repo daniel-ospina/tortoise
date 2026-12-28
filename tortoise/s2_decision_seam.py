@@ -136,6 +136,7 @@ import math
 import os
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -2771,8 +2772,12 @@ def exact_relevance_passage(query: str, fields: Sequence[str]) -> str | None:
     pattern = re.compile(r"(?<!\w)" + re.escape(literal) + r"(?!\w)", re.IGNORECASE)
     for field in fields:
         flat = " ".join(field.split())
-        match = pattern.search(flat)
-        if match:
+        for match in pattern.finditer(flat):
+            # Python's \w omits combining marks, which also continue a word.
+            if match.start() and unicodedata.category(flat[match.start() - 1]).startswith("M"):
+                continue
+            if match.end() < len(flat) and unicodedata.category(flat[match.end()]).startswith("M"):
+                continue
             if match.end() <= ITEM_MAX:
                 return flat[:ITEM_MAX]
             start = min(match.start() - (ITEM_MAX - len(literal)) // 2, len(flat) - ITEM_MAX)
