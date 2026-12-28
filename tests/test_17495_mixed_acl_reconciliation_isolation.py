@@ -2102,7 +2102,9 @@ def test_17495_round11_search_alias_merge_response_and_review_state(mixed_env):
         assert "hidden point alias r11" not in json.dumps(
             merge_resp, default=str,
         )
-        assert not merge_resp.get("aliases")
+        # The candidate's OWN unprovenanced alias stays withheld; its visible
+        # content wording is preserved, attributed to the candidate's scope.
+        assert merge_resp.get("aliases") == ["Public candidate R11"]
 
     # ── Review state naming a hidden pair is withheld under a scope ──
     hidden_target = "obj-r11-hidden-target-17495"
@@ -3036,3 +3038,26 @@ def test_17495_round21_structural_and_enrichment_prior_visibility(mixed_env):
     assert hidden_obj in json.dumps(row, default=str)
     assert secret_source_url in json.dumps(row, default=str)
 
+
+
+def test_17495_round22_point_merge_alias_provenance(mixed_env):
+    """Round-22: a Point forced merge stamps candidate-scope provenance on the
+    preserved content wording, so a scope covering both Points keeps it while a
+    narrower scope withholds it."""
+    sdk = mixed_env["sdk"]
+    surv = sdk._create_point("statement", "Survivor claim R22", dedup=False)["id"]
+    cand = sdk._create_point(
+        "statement", "Visible candidate wording R22", dedup=False)["id"]
+    both = frozenset({str(surv), str(cand)})
+    with ep_visibility_scope(both):
+        merged = sdk.approve_merge(cand, action="merge", target_id=surv)
+        assert "Visible candidate wording R22" in (merged.get("aliases") or [])
+    raw = _raw_props(sdk, "Point", surv)
+    assert "aliasSources" in raw
+    assert cand in json.loads(raw["aliasSources"])[0]["sources"]
+    with ep_visibility_scope(both):
+        assert "Visible candidate wording R22" in (
+            sdk._get_point(surv).get("aliases") or [])
+    with ep_visibility_scope(frozenset({str(surv)})):
+        assert "Visible candidate wording R22" not in json.dumps(
+            sdk._get_point(surv), default=str)

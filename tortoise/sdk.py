@@ -40543,6 +40543,7 @@ class TortoiseSDK:
             else:
                 deferred = True  # wired at promotion (Variant C)
         preserved: list[str] = []
+        _preserved_sources: str | None = None
         if action == "merge" and target_id:
             # ── #15708: KEEP THE WORDING THE USER MERGED AWAY ──
             # Runs on BOTH merge doors — a forced `target_id` and a reviewer
@@ -40552,7 +40553,8 @@ class TortoiseSDK:
             # candidate keeps its own text (`apply_entity_merge`'s
             # non-destructive rule, `#12047`/`#783`), so lineage is preserved and
             # nothing is deleted.
-            preserved = self._preserve_point_merge_alias(target_id, props)
+            preserved, _preserved_sources = self._preserve_point_merge_alias(
+                target_id, props)
         if action == "reject":
             self._emit_event("DedupeRejected", point=self._get_point(candidate_id))
         else:
@@ -40561,7 +40563,8 @@ class TortoiseSDK:
         if preserved and _pt_vis is not None:
             from .entity_visibility import filter_scoped_entity_payload
             _pf = filter_scoped_entity_payload(
-                {"aliases": preserved}, visible_ids=_pt_vis, entity=True,
+                {"aliases": preserved, "aliasSources": _preserved_sources},
+                visible_ids=_pt_vis, entity=True,
             )
             _preserved_out = list(_pf.get("aliases") or [])
         return {"candidate_id": candidate_id, "action": action,
@@ -40598,7 +40601,7 @@ class TortoiseSDK:
         return {"aliases": kept} if kept else {}
 
     def _preserve_point_merge_alias(self, survivor_id: str,
-                                    candidate_props: dict) -> list[str]:
+                                    candidate_props: dict) -> tuple[list[str], str | None]:
         """Union a merged-away claim's text into the survivor's ``aliases[]``.
 
         ``#15708``'s Point half. Automatic paraphrase folding writes ZERO aliases
@@ -40610,6 +40613,11 @@ class TortoiseSDK:
         a rebuild loses — so the write goes through ``_journal_entity_mutation``
         with the same values it applied, exactly as ``apply_entity_merge`` does
         for entities.
+
+        Returns ``(aliases, alias_sources)``: the merge-contributed wording is
+        tagged with the candidate's source scope (#17495), so a scoped caller
+        who can see the survivor but not the candidate's sources never reads the
+        merged-away text.
         """
         from .alias_policy import (
             derive_alias_text,
@@ -40618,13 +40626,14 @@ class TortoiseSDK:
 
         proj = self._get_proj()
         rows = proj.g.ro_query(
-            "MATCH (n:Point {id:$id}) RETURN n.content, n.aliases",
+            "MATCH (n:Point {id:$id}) RETURN n.content, n.aliases, n.aliasSources",
             params={"id": survivor_id},
         ).result_set
         if not rows:
-            return []
+            return [], None
         survivor_content = rows[0][0] or ""
         existing = rows[0][1]
+        existing_sources_raw = rows[0][2] if len(rows[0]) > 2 else None
         incoming = [candidate_props.get("content") or ""]
         if isinstance(candidate_props.get("aliases"), (list, tuple)):
             incoming.extend(candidate_props.get("aliases") or [])
@@ -40633,15 +40642,64 @@ class TortoiseSDK:
         new_aliases = union_point_merge_aliases(
             existing, incoming, canonical_content=survivor_content)
         if not new_aliases:
-            return []
+            return [], None
         alias_text = derive_alias_text(new_aliases)
+        from .entity_visibility import (
+            ALIAS_SOURCE_PROP,
+            alias_key,
+            alias_source_map,
+            collect_entity_scope_ids,
+            encode_alias_sources,
+            merge_alias_source_map,
+        )
+
+        existing_keys = {
+            alias_key(a) for a in (
+                existing if isinstance(existing, (list, tuple)) else [existing]
+            ) if isinstance(a, str) and a
+        }
+        existing_sources = alias_source_map(existing_sources_raw)
+        # A candidate's OWN pre-existing aliases (unlike its content wording)
+        # carry their own provenance or none at all: keep their absence so an
+        # unprovenanced entry stays withheld under a scope, exactly as
+        # apply_entity_merge does for candidate alias entries.
+        _cand_aliases = candidate_props.get("aliases")
+        _cand_own_keys = {
+            alias_key(a) for a in (
+                _cand_aliases if isinstance(_cand_aliases, (list, tuple))
+                else [_cand_aliases]
+            ) if isinstance(a, str) and a
+        }
+        _cand_sources = alias_source_map(candidate_props.get("aliasSources"))
+        _cand_id = candidate_props.get("id")
+        candidate_scope_ids = collect_entity_scope_ids(
+            proj.g, label="Point",
+            node_id=str(_cand_id) if isinstance(_cand_id, str) and _cand_id else None,
+        )
+        alias_updates: dict = {}
+        for alias in new_aliases:
+            _ak = alias_key(alias)
+            if _ak in existing_keys or _ak in existing_sources:
+                continue
+            if _ak in _cand_own_keys:
+                if _cand_sources.get(_ak):
+                    alias_updates[alias] = _cand_sources[_ak]
+                continue
+            alias_updates[alias] = candidate_scope_ids
+        alias_sources = merge_alias_source_map(
+            existing_sources_raw, alias_updates)
+        alias_sources_raw = (
+            encode_alias_sources(alias_sources) if alias_sources else None
+        )
+        extra_props: dict = {"aliases": new_aliases, "_aliasText": alias_text}
+        if alias_sources_raw:
+            extra_props[ALIAS_SOURCE_PROP] = alias_sources_raw
         # Routed through the projection's extra-props lane — the one home for
         # writing props the fold does not declare — rather than a hand-rolled
         # `SET` from the SDK. Same single statement, one writer of the rule.
         proj._persist_extra_props(
             "MATCH (n:Point {id:$id})", {"id": survivor_id},
-            {"aliases": new_aliases, "_aliasText": alias_text},
-            frozenset())
+            extra_props, frozenset())
         # APPLY-FIRST, DECLARED: the cache write above, then this record (the
         # lane `approve_merge` carries, and `_preserve_point_merge_alias` is
         # inventoried in `tests/test_9124_declared_live_doors.py`). ⛔ The
@@ -40652,11 +40710,11 @@ class TortoiseSDK:
         # about.
         if self._journal_entity_mutation(
                 "Point", survivor_id, "revise",
-                state={"aliases": new_aliases, "_aliasText": alias_text}) is False:
+                state=dict(extra_props)) is False:
             _logger.warning(
                 "the preserved alias on Point %r could not be journalled — it is "
                 "LIVE-ONLY and a rebuild will drop it (#15708)", survivor_id)
-        return new_aliases
+        return new_aliases, alias_sources_raw
 
     def _approve_entity_merge(self, candidate_id: str, action: str,
                               row, target_id: str | None = None) -> dict | None:
