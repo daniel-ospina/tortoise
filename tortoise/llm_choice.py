@@ -1063,6 +1063,12 @@ def _confirm_entry_result(entry: Mapping, labels: Sequence[str]):
     return _parse_confirm_result(synthetic, labels)
 
 
+def _batch_untrusted_data(label: str, value: object) -> str:
+    """Frame one unpair-trusted region and neutralize pair-boundary markers."""
+    safe = re.sub(r"\[(?=P\d+\])", "(", str(value))
+    return frame_untrusted(label, safe)
+
+
 def _batch_stage1_user(chunk: Sequence[tuple[str, str, list[str]]]) -> str:
     lines = [
         "Judge each pair independently and return ONE JSON object with exactly one "
@@ -1072,8 +1078,9 @@ def _batch_stage1_user(chunk: Sequence[tuple[str, str, list[str]]]) -> str:
     ]
     for pos, (_iid, text, labels) in enumerate(chunk, 1):
         lines.append(f"[P{pos}]")
-        lines.append("Labels: " + ", ".join(labels))
-        lines.append(str(text))
+        lines.append(_batch_untrusted_data(
+            "OFFERED-LABELS", "\n".join(str(label) for label in labels)))
+        lines.append(_batch_untrusted_data("STATEMENTS", text))
         lines.append("")
     return "\n".join(lines)
 
@@ -1090,9 +1097,11 @@ def _batch_confirm_user(
     ]
     for pos, (_iid, text, labels, proposed) in enumerate(chunk, 1):
         lines.append(f"[P{pos}]")
-        lines.append("Labels: " + ", ".join(labels))
-        lines.append(str(text))
-        lines.append(f"Proposed label: {proposed}")
+        lines.append(_batch_untrusted_data(
+            "OFFERED-LABELS", "\n".join(str(label) for label in labels)))
+        lines.append(_batch_untrusted_data("STATEMENTS", text))
+        lines.append("Proposed label:")
+        lines.append(_batch_untrusted_data("PROPOSED-LABEL", proposed))
         lines.append("")
     return "\n".join(lines)
 
