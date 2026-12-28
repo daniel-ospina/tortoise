@@ -404,6 +404,56 @@ def test_record_writer_adaptive_split_recovers_timed_out_turn_batch(monkeypatch)
         for sql, _ in conn.executed)
 
 
+def test_late_single_turn_timeout_recovers_in_order_after_splitting():
+    carrier = _carrier(396)
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1, 0.2]
+    # The last chunk stalls through 4 -> 2 -> 1, then the stall clears.
+    stalls = iter([_QueryCanceled() for _ in range(3)])
+    conn = _SplittingConnection(
+        fail_point_row_count=lambda _: (
+            next(stalls, None) if len(conn.point_keys) == 392 else None))
+    rp.replay([carrier], conn, org_id=_ORG, graph_id=_GRAPH,
+              position=False, adaptive_turn_batches=True)
+    assert conn.point_keys == [turn["id"] for turn in carrier["turns"]]
+
+
+@pytest.mark.parametrize("remaining", [1, 100])
+def test_single_turn_retry_is_once_per_replay_and_costs_one_timeout(remaining):
+    carrier = _carrier(1 + remaining)
+    carrier["turns"][0]["content"] = "x" * 32_001  # a standalone first insert
+    # Only the first retry succeeds. A later chunk must share both limits.
+    failures = iter([_QueryCanceled(), None])
+    conn = _SplittingConnection(
+        fail_point_row_count=lambda _: next(failures, _QueryCanceled()))
+    with pytest.raises(rp.RecordStatementError) as caught:
+        rp.replay([carrier], conn, org_id=_ORG, graph_id=_GRAPH,
+                  position=False, adaptive_turn_batches=True)
+    assert conn.point_keys == [carrier["turns"][0]["id"]]
+    assert rw._retryable_cause(caught.value) == "query_cancelled"
+    expected = [1] if remaining == 1 else [100, 50, 25, 13, 7, 4, 2]
+    assert conn.point_attempts == [1, 1, *expected]
+
+
+def test_failed_savepoint_does_not_retry_a_turn_insert(monkeypatch):
+    conn = _SplittingConnection(fail_point_row_count=lambda _: None)
+    execute = _SplittingCursor.execute
+    failure = _QueryCanceled()
+
+    def fail_savepoint(self, sql, params=None):
+        if sql == f"SAVEPOINT {rp._ADAPTIVE_TURN_SAVEPOINT}":
+            raise failure
+        execute(self, sql, params)
+
+    monkeypatch.setattr(_SplittingCursor, "execute", fail_savepoint)
+    with pytest.raises(rp.RecordStatementError) as caught:
+        rp.replay([_carrier(1)], conn, org_id=_ORG, graph_id=_GRAPH,
+                  position=False, adaptive_turn_batches=True)
+    assert caught.value.__cause__ is failure
+    assert not conn.point_attempts
+    assert not any(rp._ADAPTIVE_TURN_SAVEPOINT in sql for sql, _ in conn.executed)
+
+
 def test_adaptive_split_bounds_timeouts_and_stays_retryable_for_the_live_door():
     carrier = _carrier(100)
     conn = _SplittingConnection(

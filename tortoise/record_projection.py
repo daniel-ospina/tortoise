@@ -9487,12 +9487,8 @@ _TURN_POINT_TEXT_COLUMNS = ("content", "search_keys", "quote")
 #: Savepoint for one turn-point batch statement (#17162). Released after every
 #: statement, so reusing the name across batches is safe.
 _ADAPTIVE_TURN_SAVEPOINT = "tortoise_turn_batch"
-#: How many 57014 split events one replay attempt may spend (#17162). A normal
-#: spike costs one (split once, remember the smaller chunk for the rest of this
-#: write); a persistent single-row timeout still raises for the live writer's
-#: bounded whole-write retry instead of looping. Sized to the full halving
-#: depth of the largest turn chunk (`_TURN_ROW_BATCH_SIZE`) so even a large
-#: vectorless batch can shrink to single rows before a timeout surfaces.
+#: Share one timeout budget across splits and the single-row retry (#17162).
+#: It covers the full halving depth of the largest vectorless chunk.
 _ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS = max(3, _TURN_ROW_BATCH_SIZE.bit_length())
 
 
@@ -13392,6 +13388,7 @@ class _AdaptiveSplitState:
 
     learned_limit: int | None = None
     timeouts: int = 0
+    retried_singleton: bool = False
 
 
 def _is_statement_timeout(exc: BaseException, depth: int = 4) -> bool:
@@ -13446,21 +13443,15 @@ def _execute_adaptive_turn_statement(
             continue
         try:
             cursor.execute(f"SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+        except Exception as exc:
+            raise _statement_error(current, exc, index, total) from exc
+        try:
             cursor.execute(current.sql, current.params)
         except Exception as exc:
-            if (spec is not None and len(spec.rows) > 1
+            if (spec is not None
+                    and (len(spec.rows) > 1 or not state.retried_singleton)
                     and _is_statement_timeout(exc)
                     and state.timeouts < _ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS):
-                rows = len(spec.rows)
-                half = max(1, (rows + 1) // 2)
-                state.learned_limit = (
-                    half if state.learned_limit is None
-                    else min(state.learned_limit, half))
-                state.timeouts += 1
-                _LOGGER.warning(
-                    "record turn batch of %d rows hit the statement timeout — "
-                    "splitting into %d-row chunks and continuing this write "
-                    "(#17162)", rows, state.learned_limit)
                 try:
                     cursor.execute(
                         f"ROLLBACK TO SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
@@ -13470,6 +13461,25 @@ def _execute_adaptive_turn_statement(
                     raise _statement_error(
                         current, cleanup_exc, index, total,
                     ) from cleanup_exc
+                state.timeouts += 1
+                rows = len(spec.rows)
+                if rows == 1:
+                    # A transient stall can outlast the last split. Retry in
+                    # place without forcing unrelated later batches to singles.
+                    state.retried_singleton = True
+                    _LOGGER.warning(
+                        "record turn insert timed out — retrying one row "
+                        "in the same transaction (#17162)")
+                    pending.insert(0, current)
+                    continue
+                half = (rows + 1) // 2
+                state.learned_limit = (
+                    half if state.learned_limit is None
+                    else min(state.learned_limit, half))
+                _LOGGER.warning(
+                    "record turn batch of %d rows hit the statement timeout — "
+                    "splitting into %d-row chunks and continuing this write "
+                    "(#17162)", rows, state.learned_limit)
                 pending[0:0] = list(spec.statements(state.learned_limit))
                 continue
             with contextlib.suppress(Exception):
