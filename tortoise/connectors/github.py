@@ -26,6 +26,12 @@ from typing import Any, Callable  # noqa: UP035
 logger = logging.getLogger(__name__)
 
 from tortoise import github_map  # noqa: E402 — the shared #1725 mapper
+from tortoise.connectors.event_feed import (  # noqa: E402
+    ConnectorEvent,
+    ConnectorEventBatch,
+    WebhookNudge,
+    stable_delivery_key,
+)
 
 
 def _now_iso() -> str:
@@ -528,6 +534,11 @@ class GitHubConnector:
         github_map). Transitions mint transition ids (P2-7): action
         ``closed`` ⇒ ``-closed``, ``reopened`` ⇒ ``-reopened``; opening (no
         previous state) ⇒ ``-created``."""
+        if event_type == "check_run":
+            check_run = payload.get("check_run", payload)
+            if not isinstance(check_run, dict):
+                return None
+            return github_map.check_run_to_event(check_run, self.repo)
         if event_type == "issues":
             issue = payload.get("issue", {})
             action = payload.get("action", "")
@@ -584,6 +595,397 @@ class GitHubConnector:
                 "body": pr.get("body", ""),
             })
         return None
+
+    # ── Event feed (#7881) ─────────────────────────────────────────
+
+    provider = "github"
+
+    def _resolve_event_repo(self, connector: dict | None = None) -> str:
+        cfg = (connector or {}).get("config")
+        if isinstance(cfg, str):
+            try:
+                cfg = json.loads(cfg)
+            except (ValueError, TypeError):
+                cfg = {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        repo = cfg.get("repo") or self.repo or ""
+        return str(repo).strip()
+
+    def _verify_webhook_delivery(
+        self,
+        *,
+        headers,
+        body: bytes,
+        secret: str | None = None,
+    ) -> bool:
+        """Constant-time HMAC verification for the event-feed ingress."""
+        sec = secret if secret is not None else self.webhook_secret
+        if not sec:
+            return False
+        header = _event_header(headers, "X-Hub-Signature-256")
+        return _verify_sig(sec.encode(), header, body)
+
+    verify_webhook = _verify_webhook_delivery
+
+    def parse_webhook(
+        self,
+        *,
+        event_type: str,
+        payload: dict,
+        headers=None,
+        connector: dict | None = None,
+    ) -> WebhookNudge | None:
+        """Reduce a verified GitHub delivery to a content-free re-diff nudge.
+
+        The webhook never carries graph content: it enqueues a scoped poll on
+        the durable worker. Only the event classes this feed serves nudge a
+        poll; ``ping``/unrelated events are acknowledged and ignored.
+        """
+        if event_type not in ("issues", "pull_request", "check_run"):
+            return None
+        repo = self._resolve_event_repo(connector)
+        payload_repo = ""
+        raw_repo = (payload or {}).get("repository")
+        if isinstance(raw_repo, dict):
+            payload_repo = str(raw_repo.get("full_name") or "")
+        if repo and payload_repo and repo != payload_repo:
+            return WebhookNudge(
+                provider="github",
+                delivery_key=_event_header(headers, "X-GitHub-Delivery")
+                or stable_delivery_key(event_type, repo, payload_repo),
+                event_type=event_type,
+                locator=repo,
+                ignored=True,
+                reason="repo_mismatch",
+            )
+        action = str((payload or {}).get("action") or "")
+        ident: object = ""
+        if event_type == "issues":
+            ident = ((payload or {}).get("issue") or {}).get("number", "")
+        elif event_type == "pull_request":
+            ident = ((payload or {}).get("pull_request") or {}).get("number", "")
+        elif event_type == "check_run":
+            cr = (payload or {}).get("check_run") or {}
+            ident = f"{cr.get('id', '')}:{cr.get('conclusion', '')}"
+        delivery_id = _event_header(headers, "X-GitHub-Delivery")
+        delivery_key = delivery_id or stable_delivery_key(
+            event_type, repo or payload_repo, action, ident)
+        return WebhookNudge(
+            provider="github",
+            delivery_key=delivery_key,
+            event_type=event_type,
+            locator=repo or payload_repo,
+        )
+
+    @staticmethod
+    def _credential_token(credential: str | None) -> str | None:
+        if not credential:
+            return None
+        text = str(credential).strip()
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except (ValueError, TypeError):
+                parsed = None
+            if isinstance(parsed, dict):
+                for key in ("access_token", "token", "gh_token"):
+                    value = parsed.get(key)
+                    if isinstance(value, str) and value.strip():
+                        return value.strip()
+        return text or None
+
+    def _gh_api_json(
+        self,
+        path: str,
+        *,
+        paginate: bool = False,
+        credential: str | None = None,
+    ):
+        """Fetch one GitHub REST resource via ``gh api`` (injectable seam)."""
+        cmd = ["gh", "api"]
+        if paginate:
+            cmd.extend(["--paginate", "--slurp"])
+        cmd.append(path)
+        env = None
+        token = self._credential_token(credential)
+        if token:
+            env = {**os.environ, "GH_TOKEN": token}
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=60, env=env)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"github_event_fetch_failed: rc={result.returncode}")
+        raw = result.stdout.strip()
+        if not raw:
+            return []
+        data = json.loads(raw)
+        # ``--slurp`` wraps each page in a list. A single-page array is
+        # still wrapped ([[...]]); flatten one level when every element
+        # is itself a list.
+        if (paginate and isinstance(data, list) and data
+                and all(isinstance(page, list) for page in data)):
+            flat: list[Any] = []
+            for page in data:
+                flat.extend(page)
+            return flat
+        return data
+
+    def _fetch_pull_head_shas(
+        self, repo: str, *, credential: str | None = None,
+    ) -> dict[int, str]:
+        try:
+            rows = self._gh_api_json(
+                f"repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=30",
+                credential=credential,
+            )
+        except Exception:
+            return {}
+        out: dict[int, str] = {}
+        if isinstance(rows, list):
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                number = row.get("number")
+                head = row.get("head")
+                sha = head.get("sha") if isinstance(head, dict) else None
+                if number is not None and sha:
+                    out[int(number)] = str(sha)
+        return out
+
+    def _fetch_check_runs(
+        self,
+        repo: str,
+        sha: str,
+        *,
+        credential: str | None = None,
+    ) -> list[dict]:
+        if not sha:
+            return []
+        data = self._gh_api_json(
+            f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
+            credential=credential,
+        )
+        if isinstance(data, dict):
+            runs = data.get("check_runs")
+            return [r for r in (runs or []) if isinstance(r, dict)]
+        if isinstance(data, list):
+            return [r for r in data if isinstance(r, dict)]
+        return []
+
+    @staticmethod
+    def _issue_record_event(
+        item: dict,
+        repo: str,
+        previous_state: str | None,
+        updated_at: str,
+    ) -> tuple[dict | None, tuple[dict, ...]]:
+        """Build the canonical issue event + its Object/Subject records."""
+        ev = github_map.issue_to_event(
+            item, repo, previous_state=previous_state)
+        if ev is None:
+            return None, ()
+        ev = dict(ev)
+        if updated_at:
+            ev["observedAt"] = updated_at
+        obj = github_map.issue_to_object(
+            item, repo, include_canonical=True)
+        subjects, _ = github_map.issue_to_subjects(item)
+        records: list[dict] = []
+        if obj is not None:
+            records.append(obj)
+        records.extend(subjects)
+        records.append(ev)
+        return ev, tuple(records)
+
+    def poll_events(
+        self,
+        *,
+        connector: dict,
+        cursor: dict | None,
+        credential: str | None,
+    ) -> ConnectorEventBatch:
+        """Cursor-based GitHub event poll (reconciliation source of truth).
+
+        Reads issues/PRs updated since the composite ``(updated_at, number)``
+        cursor and emits deterministic lifecycle events for newly seen items
+        and state transitions. Check-run completions are polled for the head
+        SHAs of recently updated PRs and filtered by their completion
+        watermark. A missed webhook is healed here on the next scheduled or
+        re-diff poll.
+        """
+        from tortoise.connectors.sync_worker import SyncPermanentError
+
+        repo = self._resolve_event_repo(connector)
+        if not repo:
+            raise SyncPermanentError("github_repo_not_configured")
+        token = self._credential_token(credential)
+        cur = dict(cursor or {})
+        prev_updated = str(cur.get("issues_updated_at") or "")
+        try:
+            prev_number = int(cur.get("issues_number") or 0)
+        except (TypeError, ValueError):
+            prev_number = 0
+        states = dict(cur.get("states") or {})
+        check_run_seen = dict(cur.get("check_run_seen") or {})
+        watched_shas = [str(s) for s in (cur.get("check_run_shas") or []) if s]
+
+        path = (
+            f"repos/{repo}/issues?state=all&sort=updated&direction=asc"
+            "&per_page=100"
+        )
+        if prev_updated:
+            from urllib.parse import quote
+            path += f"&since={quote(prev_updated)}"
+        raw_items = self._gh_api_json(
+            path, paginate=True, credential=token)
+        items = [i for i in (raw_items if isinstance(raw_items, list) else [])
+                 if isinstance(i, dict)]
+        items.sort(key=lambda i: (
+            str(i.get("updated_at") or i.get("updatedAt") or ""),
+            int(i.get("number") or 0),
+        ))
+
+        events: list[ConnectorEvent] = []
+        max_updated = prev_updated
+        max_number = prev_number
+        pr_numbers: list[int] = []
+
+        for item in items:
+            updated = str(item.get("updated_at") or item.get("updatedAt") or "")
+            try:
+                number = int(item.get("number") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not number:
+                continue
+            if prev_updated and (
+                updated < prev_updated
+                or (updated == prev_updated and number <= prev_number)
+            ):
+                continue
+            is_pr = isinstance(item.get("pull_request"), dict)
+            if is_pr:
+                pr_numbers.append(number)
+                norm = github_map._norm_pr(item)
+                state_key = f"pr:{number}"
+                current_state = "merged" if norm["merged"] else norm["state"]
+                previous = states.get(state_key)
+                if previous is None or previous != current_state:
+                    ev = github_map.pr_to_event(item, repo)
+                    if ev is not None:
+                        rec = dict(ev)
+                        if updated:
+                            rec["observedAt"] = updated
+                        events.append(ConnectorEvent(
+                            provider="github",
+                            event_id=str(rec["eventId"]),
+                            event_kind=str(rec["eventKind"]),
+                            subject=str(rec.get("subject") or ""),
+                            occurred_at=rec.get("endedAt") or updated or None,
+                            delivery_key=f"poll:{rec['eventId']}:{current_state}",
+                            records=(rec,),
+                            world_coordinate=f"pr:{repo}#{number}",
+                            signature=f"{current_state}|{updated}",
+                        ))
+                states[state_key] = current_state
+            else:
+                norm = github_map._norm_issue(item)
+                state_key = f"issue:{number}"
+                current_state = norm["state"]
+                previous = states.get(state_key)
+                if previous is None or previous != current_state:
+                    ev, records = self._issue_record_event(
+                        item, repo,
+                        None if previous is None else previous,
+                        updated,
+                    )
+                    if ev is not None:
+                        events.append(ConnectorEvent(
+                            provider="github",
+                            event_id=str(ev["eventId"]),
+                            event_kind=str(ev["eventKind"]),
+                            subject=str(ev.get("subject") or ""),
+                            occurred_at=ev.get("endedAt") or updated or None,
+                            delivery_key=f"poll:{ev['eventId']}:{current_state}",
+                            records=records,
+                            world_coordinate=f"issue:{repo}#{number}",
+                            signature=f"{current_state}|{updated}",
+                        ))
+                states[state_key] = current_state
+            if (updated, number) > (max_updated, max_number):
+                max_updated, max_number = updated, number
+
+        # ── check-run completions (cursor-recovered, webhook-independent) ──
+        if pr_numbers or watched_shas:
+            head_by_pr = self._fetch_pull_head_shas(repo, credential=token)
+            for number in pr_numbers:
+                sha = head_by_pr.get(number)
+                if sha and sha not in watched_shas:
+                    watched_shas.append(sha)
+            for number, sha in head_by_pr.items():
+                if number in pr_numbers and sha and sha not in watched_shas:
+                    watched_shas.append(sha)
+        watched_shas = watched_shas[-20:]
+        for sha in watched_shas:
+            for check_run in self._fetch_check_runs(
+                repo, sha, credential=token,
+            ):
+                ev = github_map.check_run_to_event(check_run, repo)
+                if ev is None:
+                    continue
+                cr_id = str(check_run.get("id") or "")
+                conclusion = str(ev.get("conclusion") or "")
+                seen_key = f"{cr_id}:{conclusion}"
+                if check_run_seen.get(seen_key) == conclusion:
+                    continue
+                check_run_seen[seen_key] = conclusion
+                events.append(ConnectorEvent(
+                    provider="github",
+                    event_id=str(ev["eventId"]),
+                    event_kind=str(ev["eventKind"]),
+                    subject=str(ev.get("subject") or ""),
+                    occurred_at=ev.get("endedAt") or None,
+                    delivery_key=f"poll:{ev['eventId']}",
+                    records=(ev,),
+                    world_coordinate=f"check_run:{repo}#{cr_id}",
+                    signature=f"{conclusion}|{check_run.get('completed_at') or ''}",
+                ))
+
+        # Bound the per-item state map to the most recent observations.
+        if len(states) > 500:
+            states = dict(list(states.items())[-500:])
+        if len(check_run_seen) > 500:
+            check_run_seen = dict(list(check_run_seen.items())[-500:])
+
+        next_cursor = {
+            "repo": repo,
+            "issues_updated_at": max_updated,
+            "issues_number": max_number,
+            "states": states,
+            "check_run_shas": watched_shas,
+            "check_run_seen": check_run_seen,
+        }
+        return ConnectorEventBatch(
+            events=tuple(events),
+            next_cursor=next_cursor,
+            metrics={
+                "fetched_items": len(items),
+                "events": len(events),
+                "check_run_shas": len(watched_shas),
+            },
+        )
+
+
+def _event_header(headers, name: str) -> str:
+    if not headers:
+        return ""
+    target = name.lower()
+    items = headers.items() if hasattr(headers, "items") else ()
+    for key, value in items:
+        if str(key).lower() == target:
+            return str(value or "")
+    return ""
 
 
 def _verify_sig(secret: bytes, header: str, body: bytes) -> bool:

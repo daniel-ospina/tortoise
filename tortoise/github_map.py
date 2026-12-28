@@ -482,6 +482,61 @@ def pr_to_event(pr: dict, repo: str) -> dict | None:
     }
 
 
+def check_run_to_event(check_run: dict, repo: str) -> dict | None:
+    """Map a completed GitHub check run → EventRecorded (#7881).
+
+    Only a **completed** check run produces an event: a queued/in_progress
+    update is not a settled outcome. The deterministic event id includes the
+    check-run id and conclusion, so re-delivery of the same completion MERGEs
+    the same Event node (0 net new nodes), while a re-run with a new id or a
+    different conclusion is a distinct event. ``conclusion`` and ``headSha``
+    are stored as Event content (the status word is deliberately not written:
+    ``status`` on an Event is lifecycle state, not CI content).
+    """
+    cr = check_run if isinstance(check_run, dict) else {}
+
+    def _get(*keys, default=None):
+        for key in keys:
+            if key in cr and cr[key] is not None:
+                return cr[key]
+        return default
+
+    raw_status = str(_get("status", default="") or "").strip().lower()
+    if raw_status != "completed":
+        return None
+    raw_id = _get("id", "check_run_id", default="")
+    cr_id = str(raw_id or "").strip()
+    name = str(_get("name", "title", default="") or "").strip()
+    if not cr_id or not name:
+        return None
+    conclusion = str(_get("conclusion", default="") or "").strip().lower()
+    conclusion = conclusion or "unknown"
+    completed_at = str(
+        _get("completed_at", "completedAt", default="") or "")
+    started_at = str(_get("started_at", "startedAt", default="") or "")
+    html_url = str(_get("html_url", "details_url", "url", default="") or "")
+    if not html_url:
+        html_url = f"https://github.com/{repo}/runs/{cr_id}"
+    head_sha = str(
+        _get("head_sha", "headSha", default="") or "")
+    event_id = f"github-check-run-{repo}-{cr_id}-{conclusion}"
+    return {
+        "type": "EventRecorded",
+        "eventId": event_id,
+        "eventKind": "github.check_run.completed",
+        "subject": f"check_run:{repo}#{cr_id}",
+        "object": name,
+        "startedAt": started_at,
+        "endedAt": completed_at or None,
+        "source": f"github:{repo}",
+        "sourceUrl": html_url,
+        "sourceKind": "github_check_run",
+        "participants": [],
+        "conclusion": conclusion,
+        **(({"headSha": head_sha}) if head_sha else {}),
+    }
+
+
 # #1843 (Slice 1b): GitHub closing-keyword syntax — a case-insensitive
 # word-bounded keyword, an optional `:`, then a target reference. The target
 # is one of: same-repo `#N` (never preceded by an alnum or `/`, so a

@@ -160,6 +160,7 @@ SOURCE_KIND_DEFAULTS: dict[str, str | None] = {
     "document": None,
     "github_issue": None,
     "github_pr": None,      # #388: PR events carry their own kind (was mislabeled github_issue)
+    "github_check_run": None,  # #7881: check-run completion events (neutral carrier)
     "slack_message": None,
     "linear_card": None,
     "linear_cycle": None,   # #388: cycles are not cards — own kind, still neutral

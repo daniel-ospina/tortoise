@@ -766,7 +766,7 @@ DECISION_POINT_KINDS = frozenset({
 # first-class sourceKind and validates for packs too (the checks had drifted).
 KNOWN_SOURCE_TYPES = frozenset({
     "conversation", "document",
-    "github_issue", "slack_message", "linear_card",
+    "github_issue", "github_check_run", "slack_message", "linear_card",
 })
 
 # Escape hatch for future connectors (R6 §3.5): packs may reference these

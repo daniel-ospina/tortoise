@@ -1,0 +1,630 @@
+"""#7881 — live connector event feed (GitHub first) on the #2639 worker.
+
+Covers the #7881 indicators end-to-end against the real embedded SDK:
+
+1. provider-agnostic event seam (``ConnectorEvent`` / ``ConnectorEventAdapter``
+   / ``EventFeedIngress``) registered on the durable #2639 worker — Linear and
+   Slack-shaped adapters plug in with zero shared-path changes;
+2. idempotent webhook + poll replay of PR merge / issue close / check-run
+   completion events (duplicate delivery key, same-node replay, zero new
+   nodes);
+3. deduplication against nodes already ingested by the GitHub indexer/producer
+   (same Object/Event/Source identity);
+4. automatic worldview status update (issue close advances the Object's
+   position to terminal; PR merge updates the PR event kind);
+5. cursor recovery when a webhook is missed (scheduled poll heals the gap).
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tests._embedded import _wipe_or  # noqa: E402
+from tests.fake_control_plane import FakeControlPlane  # noqa: E402
+from tortoise import github_map  # noqa: E402
+from tortoise.connectors.event_feed import (  # noqa: E402
+    ConnectorEvent,
+    ConnectorEventBatch,
+    EventFeedIngress,
+    WebhookNudge,
+)
+from tortoise.connectors.github import GitHubConnector  # noqa: E402
+from tortoise.connectors.sync_worker import ConnectorSyncWorker  # noqa: E402
+
+T0 = datetime(2026, 1, 5, 12, 0, 0, tzinfo=UTC)
+ORG = "org-event-feed"
+CONN = "11111111-0000-0000-0000-0000000000e1"
+REPO = "acme/repo1"
+
+
+@pytest.fixture(autouse=True)
+def _no_embeddings(monkeypatch):
+    monkeypatch.setattr(
+        "tortoise.embeddings.compute_embedding", lambda *a, **k: None)
+
+
+@pytest.fixture(scope="module")
+def sdk(tmp_path_factory):
+    from tortoise.sdk import TortoiseSDK
+
+    store = TortoiseSDK(str(tmp_path_factory.mktemp("event_feed") / "ev.db"))
+    yield store
+    store.close()
+
+
+@pytest.fixture(autouse=True)
+def _clean_graph(sdk):
+    _wipe_or(sdk._get_proj())
+
+
+def _cp(*, source_type: str = "github", connector_id: str = CONN,
+        config: dict | None = None) -> FakeControlPlane:
+    return FakeControlPlane(tables={
+        "organizations": [
+            {"id": ORG, "name": "Org", "graph_name": "org_event_feed"},
+        ],
+        "connectors": [
+            {"id": connector_id, "org_id": ORG, "source_type": source_type,
+             "config": config if config is not None else {"repo": REPO},
+             "sync_status": "idle", "sync_cursor": None,
+             "credential_enc": None, "config_generation": 1,
+             "graph_id": "graph-event-feed", "created_at": T0.isoformat()},
+        ],
+        "connector_sync_jobs": [],
+    })
+
+
+def _worker(cp, sdk, adapter) -> ConnectorSyncWorker:
+    return ConnectorSyncWorker(
+        cp, sdk_factory=lambda **_: sdk, worker_id="w-event",
+        adapters={getattr(adapter, "provider", "github"): adapter},
+        clock=lambda: T0,
+    )
+
+
+def _issue(number: int, *, state: str = "open",
+           updated_at: str = "2026-07-19T12:00:00Z",
+           closed_at: str | None = None) -> dict:
+    return {
+        "number": number,
+        "title": f"Issue {number}",
+        "state": state,
+        "created_at": "2026-07-10T10:00:00Z",
+        "updated_at": updated_at,
+        "closed_at": closed_at,
+        "html_url": f"https://github.com/{REPO}/issues/{number}",
+        "body": "body",
+        "labels": [],
+        "assignees": [],
+        "user": {"login": "alice"},
+    }
+
+
+def _pr(number: int, *, state: str = "open",
+        updated_at: str = "2026-07-19T12:00:00Z",
+        merged_at: str | None = None) -> dict:
+    pr = _issue(number, state=state, updated_at=updated_at)
+    pr["title"] = f"PR {number}"
+    pr["html_url"] = f"https://github.com/{REPO}/pull/{number}"
+    pr["merged_at"] = merged_at
+    pr["pull_request"] = {
+        "url": f"https://api.github.com/repos/{REPO}/pulls/{number}",
+        "merged_at": merged_at,
+    }
+    return pr
+
+
+class _FakeGitHub(GitHubConnector):
+    """GitHubConnector with the ``gh api`` transport replaced by fixtures."""
+
+    def __init__(self, *, repo: str = REPO, issues: list[dict] | None = None,
+                 head_shas: dict[int, str] | None = None,
+                 check_runs: dict[str, list[dict]] | None = None):
+        super().__init__(config={"repo": repo, "webhook_secret": "test-secret"})
+        self.issues = list(issues or [])
+        self.head_shas = dict(head_shas or {})
+        self.check_runs = {k: list(v) for k, v in (check_runs or {}).items()}
+        self.api_calls: list[str] = []
+
+    def _gh_api_json(self, path, *, paginate=False, credential=None):
+        self.api_calls.append(path)
+        if "/issues" in path:
+            return list(self.issues)
+        if "/pulls" in path:
+            return [
+                {"number": n, "head": {"sha": sha}}
+                for n, sha in self.head_shas.items()
+            ]
+        if "/check-runs" in path:
+            sha = path.split("/commits/", 1)[1].split("/", 1)[0]
+            return {"total_count": len(self.check_runs.get(sha, [])),
+                    "check_runs": list(self.check_runs.get(sha, []))}
+        return []
+
+
+def _sign(secret: str, body: bytes) -> str:
+    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return f"sha256={digest}"
+
+
+def _deliver_webhook(worker, *, event_type: str, payload: dict,
+                     delivery: str, secret: str = "test-secret",
+                     connector_id: str = CONN) -> dict:
+    import json
+
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    headers = {
+        "X-GitHub-Event": event_type,
+        "X-GitHub-Delivery": delivery,
+        "X-Hub-Signature-256": _sign(secret, body),
+    }
+    return EventFeedIngress(worker).handle_webhook(
+        org_id=ORG,
+        connector_id=connector_id,
+        source_type="github",
+        event_type=event_type,
+        payload=payload,
+        headers=headers,
+        body=body,
+    )
+
+
+def _node_counts(proj) -> dict[str, int]:
+    return {
+        label: proj.g.query(
+            f"MATCH (n:{label}) RETURN count(n)").result_set[0][0]
+        for label in ("Object", "Event", "Subject", "Point", "Source")
+    }
+
+
+def _object_position(proj, object_id: str):
+    rows = proj.g.query(
+        "MATCH (o:Object {id:$id}) RETURN o.pipelineStageId, o.pipelineSlot, "
+        "o.isClosed, o.status",
+        params={"id": object_id},
+    ).result_set
+    return tuple(rows[0]) if rows else None
+
+
+def _connector_row(cp, connector_id: str = CONN) -> dict:
+    return next(c for c in cp.tables["connectors"] if c["id"] == connector_id)
+
+
+# ── (a) idempotent webhook/poll replay + worldview status ───────────────────
+
+
+def test_issue_close_webhook_poll_replay_and_status_fold(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+
+    # First poll: issue created event + Object.
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "done"
+    assert first.events_created == 1
+    cursor_open = dict(_connector_row(cp)["sync_cursor"])
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-created'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.issue.open"
+
+    # Issue closes; delivery arrives via the authenticated webhook ingress.
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    payload = {
+        "action": "closed",
+        "repository": {"full_name": REPO},
+        "issue": {"number": 1},
+    }
+    accepted = _deliver_webhook(worker, event_type="issues", payload=payload,
+                                delivery="delivery-close-1")
+    assert accepted["accepted"] is True and accepted["enqueued"] is True
+    dup = _deliver_webhook(worker, event_type="issues", payload=payload,
+                           delivery="delivery-close-1")
+    assert dup["duplicate"] is True and dup["enqueued"] is False
+
+    closed = worker.run_one(T0)
+    assert closed is not None and closed.status == "done"
+    assert closed.events_created == 1
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-closed'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.issue.closed"
+    # Worldview updated automatically: terminal stage + durable close latch.
+    stage, slot, is_closed, lifecycle = _object_position(
+        proj, "github-issue-acme/repo1-1")
+    assert (stage, slot, is_closed) == ("done", "terminal", True)
+    assert lifecycle is None
+    counts_after_close = _node_counts(proj)
+
+    # Duplicate delivery is absorbed by the queue idempotency key — no job.
+    assert worker.run_one(T0) is None
+    assert _node_counts(proj) == counts_after_close
+
+    # Poll replay from the OLD committed cursor re-emits the same close; the
+    # deterministic eventId deduplicates and creates ZERO new nodes.
+    _connector_row(cp)["sync_cursor"] = cursor_open
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    assert replay.events_deduped >= 1
+    assert _node_counts(proj) == counts_after_close
+
+
+def test_pr_merge_webhook_poll_replay_is_idempotent(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _pr(7, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "done"
+    cursor_open = dict(_connector_row(cp)["sync_cursor"])
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.pr.open"
+    counts_open = _node_counts(proj)
+
+    adapter.issues = [_pr(
+        7, state="closed", updated_at="2026-07-20T09:00:00Z",
+        merged_at="2026-07-20T09:00:00Z")]
+    payload = {
+        "action": "closed",
+        "repository": {"full_name": REPO},
+        "pull_request": {"number": 7, "merged": True},
+    }
+    accepted = _deliver_webhook(
+        worker, event_type="pull_request", payload=payload,
+        delivery="delivery-merge-1")
+    assert accepted["enqueued"] is True
+    # Duplicate same-delivery webhook does not enqueue a second job.
+    assert _deliver_webhook(
+        worker, event_type="pull_request", payload=payload,
+        delivery="delivery-merge-1")["duplicate"] is True
+
+    merged = worker.run_one(T0)
+    assert merged is not None and merged.status == "done"
+    # The PR uses one deterministic eventId: merge updates it in place.
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.pr.merged"
+    assert _node_counts(proj) == counts_open
+    assert merged.events_created == 0
+    assert merged.events_deduped == 1
+
+    # Poll replay from the open cursor: still one PR node, zero new nodes.
+    _connector_row(cp)["sync_cursor"] = cursor_open
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    assert _node_counts(proj) == counts_open
+
+
+def test_check_run_completion_replay_is_idempotent(sdk) -> None:
+    cp = _cp()
+    check_run = {
+        "id": 9001,
+        "name": "python-ci",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-07-20T08:00:00Z",
+        "completed_at": "2026-07-20T08:05:00Z",
+        "html_url": "https://github.com/acme/repo1/runs/9001",
+        "head_sha": "abc123",
+    }
+    adapter = _FakeGitHub(
+        issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
+        head_shas={7: "abc123"},
+        check_runs={"abc123": [check_run]},
+    )
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "done"
+    cursor_first = dict(_connector_row(cp)["sync_cursor"])
+    proj = sdk._get_proj()
+    rows = proj.g.query(
+        "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9001-success'}) "
+        "RETURN e.eventKind, e.conclusion").result_set
+    assert [tuple(r) for r in rows] == [("github.check_run.completed", "success")]
+    counts = _node_counts(proj)
+
+    # Replay from the same old cursor: deterministic check-run id dedups.
+    # Clear the check-run seen watermark so the poll re-emits the completion.
+    replay_cursor = dict(cursor_first)
+    replay_cursor["check_run_seen"] = {}
+    _connector_row(cp)["sync_cursor"] = replay_cursor
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    assert replay.events_deduped >= 1
+    assert _node_counts(proj) == counts
+
+    # A check_run webhook nudges a durable re-diff job (no content in queue).
+    payload = {
+        "action": "completed",
+        "repository": {"full_name": REPO},
+        "check_run": {"id": 9001, "conclusion": "success"},
+    }
+    accepted = _deliver_webhook(
+        worker, event_type="check_run", payload=payload,
+        delivery="delivery-check-1")
+    assert accepted["enqueued"] is True
+    assert _deliver_webhook(
+        worker, event_type="check_run", payload=payload,
+        delivery="delivery-check-1")["duplicate"] is True
+    assert _connector_row(cp)["sync_cursor"] is not None
+    # A non-completed check run maps to no event.
+    assert github_map.check_run_to_event(
+        {**check_run, "status": "in_progress", "conclusion": None},
+        REPO) is None
+
+
+# ── (b) dedup against already-ingested graph nodes ──────────────────────────
+
+
+def test_event_feed_dedupes_against_existing_indexer_nodes(sdk) -> None:
+    proj = sdk._get_proj()
+    issue_open = _issue(1, state="open", updated_at="2026-07-19T12:00:00Z")
+    # Simulate the GitHub indexer/producer having already written the Object
+    # and the creation Event with the shared github_map vocabulary.
+    obj = github_map.issue_to_object(issue_open, REPO, include_canonical=True)
+    ev = github_map.issue_to_event(issue_open, REPO)
+    subjects, _ = github_map.issue_to_subjects(issue_open)
+    assert obj is not None and ev is not None
+    sdk._apply_and_journal(proj, obj)
+    for subject in subjects:
+        sdk._apply_and_journal(proj, subject)
+    sdk._apply_and_journal(proj, ev)
+    counts_before = _node_counts(proj)
+
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[issue_open])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_created == 0
+    assert outcome.events_deduped >= 1
+    assert _node_counts(proj) == counts_before
+
+    # Now the close transition arrives: only the new `-closed` Event is added;
+    # Object/Source/Subject are deduplicated by identity.
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    closed = worker.run_one(T0)
+    assert closed is not None and closed.status == "done"
+    assert closed.events_created == 1
+    after = _node_counts(proj)
+    assert after["Object"] == counts_before["Object"] == 1
+    assert after["Event"] == counts_before["Event"] + 1
+    assert after["Source"] == counts_before["Source"]
+
+
+# ── (c) cursor recovery when a webhook is missed ────────────────────────────
+
+
+def test_missed_webhook_is_recovered_by_cursor_poll(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "done"
+    cursor_open = dict(_connector_row(cp)["sync_cursor"])
+    assert cursor_open["issues_updated_at"] == "2026-07-19T12:00:00Z"
+
+    # The close happens upstream and its webhook is DROPPED (never delivered).
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    # Scheduled reconciliation poll (no webhook) heals the gap from the cursor.
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    healed = worker.run_one(T0)
+    assert healed is not None and healed.status == "done"
+    assert healed.events_created == 1
+    assert healed.cursor_advanced is True
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-closed'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.issue.closed"
+    stage, slot, is_closed, _ = _object_position(
+        proj, "github-issue-acme/repo1-1")
+    assert (stage, slot, is_closed) == ("done", "terminal", True)
+    assert _connector_row(cp)["sync_cursor"]["issues_updated_at"] == (
+        "2026-07-20T08:00:00Z")
+
+
+# ── (d) connector-generic interface readiness ───────────────────────────────
+
+
+class _GenericEventAdapter:
+    """Minimal Linear/Slack-shaped adapter — only the protocol, no shared edits."""
+
+    def __init__(self, provider: str, event: ConnectorEvent):
+        self.provider = provider
+        self.event = event
+        self.calls: list[dict] = []
+
+    def poll_events(self, *, connector, cursor, credential):
+        self.calls.append({
+            "connector_id": connector.get("id"),
+            "cursor": dict(cursor) if cursor else None,
+            "credential": credential,
+        })
+        return ConnectorEventBatch(
+            events=(self.event,),
+            next_cursor={"page": 1},
+            metrics={"events": 1},
+        )
+
+    def verify_webhook(self, *, headers, body, secret=None):
+        return headers.get("X-Provider-Signature") == "valid"
+
+    def parse_webhook(self, *, event_type, payload, headers=None, connector=None):
+        return WebhookNudge(
+            provider=self.provider,
+            delivery_key=str(headers.get("X-Provider-Delivery") or ""),
+            event_type=event_type,
+            locator=str(payload.get("workspace") or ""),
+        )
+
+
+def _generic_event(provider: str, source_kind: str) -> ConnectorEvent:
+    record = {
+        "type": "EventRecorded",
+        "eventId": f"{provider}-test-event-1",
+        "eventKind": f"{provider}.task.completed",
+        "subject": f"{provider}:issue:TEAM-1",
+        "object": "Task 1",
+        "startedAt": "2026-07-20T08:00:00Z",
+        "endedAt": "2026-07-20T09:00:00Z",
+        "source": f"{provider}:workspace",
+        "sourceUrl": f"https://{provider}.example.test/issue/TEAM-1",
+        "sourceKind": source_kind,
+        "participants": [],
+    }
+    return ConnectorEvent(
+        provider=provider,
+        event_id=record["eventId"],
+        event_kind=record["eventKind"],
+        subject=record["subject"],
+        occurred_at=record["endedAt"],
+        delivery_key=f"{provider}:test-event-1",
+        records=(record,),
+        world_coordinate=f"{provider}:issue:TEAM-1",
+    )
+
+
+def test_linear_and_slack_adapters_use_the_same_seam(sdk) -> None:
+    cp = FakeControlPlane(tables={
+        "organizations": [
+            {"id": ORG, "name": "Org", "graph_name": "org_event_feed"},
+        ],
+        "connectors": [
+            {"id": "11111111-0000-0000-0000-0000000000aa", "org_id": ORG, "source_type": "linear",
+             "config": {"workspace": "acme"}, "sync_status": "idle",
+             "sync_cursor": None, "credential_enc": None,
+             "config_generation": 1, "graph_id": "graph-event-feed",
+             "created_at": T0.isoformat()},
+            {"id": "11111111-0000-0000-0000-0000000000bb", "org_id": ORG, "source_type": "slack",
+             "config": {"workspace": "acme"}, "sync_status": "idle",
+             "sync_cursor": None, "credential_enc": None,
+             "config_generation": 1, "graph_id": "graph-event-feed",
+             "created_at": T0.isoformat()},
+        ],
+        "connector_sync_jobs": [],
+    })
+    linear = _GenericEventAdapter(
+        "linear", _generic_event("linear", "linear_card"))
+    slack = _GenericEventAdapter(
+        "slack", _generic_event("slack", "slack_message"))
+    worker = ConnectorSyncWorker(
+        cp, sdk_factory=lambda **_: sdk, worker_id="w-generic",
+        adapters={"linear": linear, "slack": slack}, clock=lambda: T0,
+    )
+    ingress = EventFeedIngress(worker)
+    headers = {
+        "X-Provider-Signature": "valid",
+        "X-Provider-Delivery": "delivery-linear-1",
+    }
+    result = ingress.handle_webhook(
+        org_id=ORG, connector_id="11111111-0000-0000-0000-0000000000aa", source_type="linear",
+        event_type="task.completed",
+        payload={"workspace": "acme", "task": "TEAM-1"},
+        headers=headers, body=b"{}", secret="shared",
+    )
+    assert result["enqueued"] is True
+    assert ingress.handle_webhook(
+        org_id=ORG, connector_id="11111111-0000-0000-0000-0000000000aa", source_type="linear",
+        event_type="task.completed",
+        payload={"workspace": "acme", "task": "TEAM-1"},
+        headers=headers, body=b"{}", secret="shared",
+    )["duplicate"] is True
+
+    # Both provider adapters run through the same worker + admission door.
+    outcomes = []
+    for _ in range(2):
+        outcome = worker.run_one(T0)
+        if outcome is not None:
+            outcomes.append(outcome)
+    assert {o.connector_id for o in outcomes} == {"11111111-0000-0000-0000-0000000000aa"}
+    assert outcomes[0].status == "done"
+    assert outcomes[0].events_created == 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'linear-test-event-1'}) "
+        "RETURN e.eventKind").result_set[0][0] == "linear.task.completed"
+
+    # Slack-shaped adapter also runs with the identical shared path.
+    assert worker.enqueue(ORG, "11111111-0000-0000-0000-0000000000bb", trigger="manual", now=T0)[
+        "enqueued"]
+    slack_outcome = worker.run_one(T0)
+    assert slack_outcome is not None and slack_outcome.status == "done"
+    assert slack_outcome.events_created == 1
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'slack-test-event-1'}) "
+        "RETURN e.eventKind").result_set[0][0] == "slack.task.completed"
+    # Replay of the Slack poll dedups to zero new nodes.
+    counts = _node_counts(proj)
+    _connector = next(
+        c for c in cp.tables["connectors"] if c["id"] == "11111111-0000-0000-0000-0000000000bb")
+    _connector["sync_cursor"] = None
+    assert worker.enqueue(ORG, "11111111-0000-0000-0000-0000000000bb", trigger="manual", now=T0)[
+        "enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    assert _node_counts(proj) == counts
+
+
+def test_github_connector_exposes_event_adapter_interface() -> None:
+    gh = _FakeGitHub()
+    assert gh.provider == "github"
+    for attr in ("poll_events", "verify_webhook", "parse_webhook"):
+        assert callable(getattr(gh, attr))
+    # Ping and unknown event types are acknowledged without a re-diff job.
+    assert gh.parse_webhook(event_type="ping", payload={}) is None
+    assert gh.parse_webhook(event_type="star", payload={}) is None
+    # Foreign repo event is a verified but ignored nudge.
+    nudge = gh.parse_webhook(
+        event_type="issues",
+        payload={"action": "closed",
+                 "repository": {"full_name": "other/repo"},
+                 "issue": {"number": 1}},
+        headers={"X-GitHub-Delivery": "d1"},
+    )
+    assert nudge is not None and nudge.ignored is True
+    assert nudge.reason == "repo_mismatch"
+    # Signature verification fails closed with no secret and rejects tampering.
+    body = b'{"action":"closed"}'
+    assert gh.verify_webhook(headers={}, body=body, secret=None) is False
+    sig = _sign("test-secret", body)
+    assert gh.verify_webhook(
+        headers={"X-Hub-Signature-256": sig}, body=body) is True
+    assert gh.verify_webhook(
+        headers={"X-Hub-Signature-256": sig}, body=body + b" ") is False
