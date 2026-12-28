@@ -190,6 +190,7 @@ class EventAdmissionReport:
     created_event_ids: tuple[str, ...] = ()
     withheld_event_ids: tuple[str, ...] = ()
     created_record_ids_by_event: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    touched_record_ids_by_event: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 # ── admission (the ONE journaled door) ──────────────────────────────────────
@@ -360,18 +361,43 @@ def _same_occurrence(
     return existing.get("endedAt") is None
 
 
+def _latest_issue_transition(
+    proj: Any, base: str,
+) -> dict[str, Any] | None:
+    rows = proj.g.query(
+        "MATCH (e:Event) WHERE e.eventId STARTS WITH $prefix "
+        "AND e.eventId <> $created_id "
+        "AND e.eventKind IN ['github.issue.closed', 'github.issue.reopened'] "
+        "RETURN e.eventId, e.eventKind, e.endedAt, e.observedAt",
+        params={"prefix": base + "-", "created_id": base + "-created"},
+    ).result_set
+    if not rows:
+        return None
+
+    def _suffix_num(eid: str) -> int:
+        tail = eid.rsplit("-", 1)
+        if len(tail) == 2 and tail[1].isdigit():
+            return int(tail[1])
+        return 1
+
+    latest = max(
+        rows,
+        key=lambda r: (str(r[3] or r[2] or ""), _suffix_num(str(r[0]))),
+    )
+    return {"eventId": str(latest[0]), "eventKind": str(latest[1])}
+
+
 def _resolve_event_record(
     proj: Any,
     record: Mapping[str, Any],
     event: ConnectorEvent,
 ) -> tuple[dict[str, Any], bool]:
-    """Resolve the eventId for a lifecycle transition and whether it exists.
+    """Resolve the eventId for a lifecycle event and whether it exists.
 
-    Returns ``(record_copy, existed)``. A non-transition event keeps its
-    deterministic id and simply reports whether the node already exists. An
-    issue close/reopen that collides with a *different* occurrence gets the
-    next monotonic ``-N`` suffix (the indexer's P1-3 timeline rule); a replay
-    of the same occurrence resolves to the same existing node.
+    Issue transitions are anchored to the graph's latest transition state, so
+    a replay after an edit dedups to the existing occurrence while a genuine
+    later transition gets the next monotonic ``-N`` suffix (the indexer's P1-3
+    timeline rule). A frozen creation record is never mutated.
     """
     rec = dict(record)
     eid = str(rec.get("eventId") or rec.get("id") or "")
@@ -385,36 +411,34 @@ def _resolve_event_record(
         return rec, False
     if eid.endswith("-created") and event_kind in (
             "github.issue.open", "github.issue.closed"):
-        existing_kind = str(existing.get("eventKind") or "")
         base = eid[:-len("-created")]
-        transition_rows = proj.g.query(
-            "MATCH (e:Event) WHERE e.eventId STARTS WITH $prefix "
-            "AND e.eventKind IN ['github.issue.closed', 'github.issue.reopened'] "
-            "RETURN e.eventId, e.eventKind, e.endedAt, e.observedAt "
-            "ORDER BY coalesce(e.observedAt, e.endedAt, '') DESC, "
-            "e.eventId DESC LIMIT 1",
-            params={"prefix": base + "-"},
-        ).result_set
-        if not transition_rows and existing_kind == event_kind:
-            # No later transition exists: this is the frozen creation record
-            # (#1792 P1-2), so a replay is a true no-op.
-            return rec, True
-        desired_state = ("closed" if event_kind == "github.issue.closed"
-                         else "open")
-        if transition_rows:
-            latest_kind = str(transition_rows[0][1] or "")
-            latest_state = ("closed"
-                            if latest_kind == "github.issue.closed"
-                            else "open")
-            if latest_state == desired_state:
-                # The graph already carries the current state (cursor states
-                # were evicted while the item stayed in the same state).
+        existing_kind = str(existing.get("eventKind") or "")
+        desired = "closed" if event_kind == "github.issue.closed" else "open"
+        latest = _latest_issue_transition(proj, base)
+        if latest is None and existing_kind == event_kind:
+            if (desired == "open"
+                    or str(existing.get("endedAt") or "")
+                    == str(rec.get("endedAt") or "")):
+                # Frozen creation record replay (#1792 P1-2) — true no-op.
                 return rec, True
-        # Convert the creation record to the matching transition instead of
-        # overwriting history or leaving the wrong eventKind on it.
-        new_kind = ("github.issue.closed" if desired_state == "closed"
+            # First observed closed, then re-closed at a distinct closed_at:
+            # convert into a transition instead of swallowing the occurrence.
+        elif latest is not None:
+            latest_state = ("closed"
+                            if latest["eventKind"] == "github.issue.closed"
+                            else "open")
+            if latest_state == desired:
+                # The graph already carries the current state (states evicted
+                # while the item stayed in that state): point at the latest
+                # occurrence so admission treats it as a no-op.
+                rec["eventId"] = latest["eventId"]
+                if rec.get("id") != latest["eventId"]:
+                    rec["id"] = latest["eventId"]
+                rec["eventKind"] = latest["eventKind"]
+                return rec, True
+        new_kind = ("github.issue.closed" if desired == "closed"
                     else "github.issue.reopened")
-        suffix = "-closed" if desired_state == "closed" else "-reopened"
+        suffix = "-closed" if desired == "closed" else "-reopened"
         event_kind = new_kind
         rec["eventKind"] = new_kind
         eid = base + suffix
@@ -424,26 +448,45 @@ def _resolve_event_record(
         existing = _event_node(proj, eid)
         if existing is None:
             return rec, False
-    if (event_kind not in _ISSUE_TRANSITION_KINDS
-            or not eid.endswith(("-closed", "-reopened"))):
+
+    if event_kind not in _ISSUE_TRANSITION_KINDS:
         return rec, True
-    if _same_occurrence(existing, rec):
+    if "-closed" in eid:
+        base = eid.rsplit("-closed", 1)[0]
+        suffix = "-closed"
+    elif "-reopened" in eid:
+        base = eid.rsplit("-reopened", 1)[0]
+        suffix = "-reopened"
+    else:
         return rec, True
-    suffix = 2
+    desired = "closed" if event_kind == "github.issue.closed" else "open"
+    latest = _latest_issue_transition(proj, base)
+    if latest is not None:
+        latest_state = ("closed"
+                        if latest["eventKind"] == "github.issue.closed"
+                        else "open")
+        if latest_state == desired:
+            # Replay (possibly after an edit) of the latest occurrence.
+            rec["eventId"] = latest["eventId"]
+            if rec.get("id") != latest["eventId"]:
+                rec["id"] = latest["eventId"]
+            rec["eventKind"] = latest["eventKind"]
+            return rec, True
+    first_candidate = base + suffix
+    if _event_node(proj, first_candidate) is None:
+        rec["eventId"] = first_candidate
+        if rec.get("id") != first_candidate:
+            rec["id"] = first_candidate
+        return rec, False
+    suffix_n = 2
     while True:
-        candidate = f"{eid}-{suffix}"
-        existing = _event_node(proj, candidate)
-        if existing is None:
+        candidate = f"{first_candidate}-{suffix_n}"
+        if _event_node(proj, candidate) is None:
             rec["eventId"] = candidate
-            if rec.get("id") == eid:
+            if rec.get("id") != first_candidate:
                 rec["id"] = candidate
             return rec, False
-        if _same_occurrence(existing, rec):
-            rec["eventId"] = candidate
-            if rec.get("id") == eid:
-                rec["id"] = candidate
-            return rec, True
-        suffix += 1
+        suffix_n += 1
 
 
 def admit_connector_events(
@@ -478,6 +521,7 @@ def admit_connector_events(
     created_event_ids: list[str] = []
     withheld_event_ids: list[str] = []
     created_by_event: list[tuple[str, tuple[str, ...]]] = []
+    touched_by_event: list[tuple[str, tuple[str, ...]]] = []
 
     for event in events:
         event_key = event.event_id or event.subject
@@ -489,6 +533,7 @@ def admit_connector_events(
         event_was_created = False
         event_was_existing = False
         event_created_ids: list[str] = []
+        event_touched_ids: list[str] = []
         coordinate = (event.world_coordinate or event.subject
                       or event.event_id or "").strip()
         pre_source_urls: list[str] = []
@@ -511,14 +556,22 @@ def admit_connector_events(
             if label == "Event":
                 event_was_created = event_was_created or not existed
                 event_was_existing = event_was_existing or existed
-            changed = _record_changed(proj, record, label, identity) if existed else True
+            record_eid = str(record.get("eventId") or "")
+            frozen_history = (
+                label == "Event" and existed
+                and (record_eid.endswith("-created")
+                     or str(record.get("eventKind") or "")
+                     in _ISSUE_TRANSITION_KINDS)
+            )
+            changed = (_record_changed(proj, record, label, identity)
+                       if existed else True)
+            if existed and changed and identity and not frozen_history:
+                event_touched_ids.append(identity)
+                if ledger_record is not None:
+                    ledger_record(coordinate, identity)
             if not existed and identity and ledger_record is not None:
                 ledger_record(coordinate, identity)
-            # A frozen creation record is never re-folded over an existing
-            # node (the #1792 P1-2 freeze); other existing nodes re-fold with
-            # journal=True only when their content actually changed.
-            if not (label == "Event" and existed
-                    and str(record.get("eventId") or "").endswith("-created")):
+            if not frozen_history:
                 apply_and_journal(proj, record, journal=(not existed) or changed)
             if existed:
                 records_deduped += 1
@@ -536,6 +589,7 @@ def admit_connector_events(
                 created_ids.append(sid)
                 event_created_ids.append(sid)
         created_by_event.append((event_key, tuple(event_created_ids)))
+        touched_by_event.append((event_key, tuple(event_touched_ids)))
         if event_was_created:
             created += 1
             created_event_ids.append(event_key)
@@ -560,6 +614,7 @@ def admit_connector_events(
         created_event_ids=tuple(created_event_ids),
         withheld_event_ids=tuple(withheld_event_ids),
         created_record_ids_by_event=tuple(created_by_event),
+        touched_record_ids_by_event=tuple(touched_by_event),
     )
 
 
@@ -687,6 +742,31 @@ class EventFeedIngress:
                         "duplicate": False,
                         "reason": "connector_not_found",
                     }
+                # Per-connector webhook secret lives in the encrypted
+                # credential (never the public config column). Decrypt it when
+                # the caller did not supply an explicit secret.
+                if secret is None:
+                    try:
+                        row = sc.connector_by_id_with_secret(
+                            cp, org_id, connector_id)
+                        enc = (row or {}).get("credential_enc")
+                        if enc:
+                            from tortoise.crypto import decrypt_token_for
+                            decrypted = decrypt_token_for(
+                                str(enc), org_id=org_id,
+                                table="connectors", column="credential_enc",
+                            )
+                            parsed_cred = json.loads(decrypted)
+                            if isinstance(parsed_cred, Mapping):
+                                for ck in ("webhook_secret", "webhookSecret"):
+                                    cv = parsed_cred.get(ck)
+                                    if isinstance(cv, str) and cv:
+                                        secret = cv
+                                        break
+                    except Exception as exc:
+                        _logger.warning(
+                            "connector webhook secret decrypt failed type=%s",
+                            type(exc).__name__)
         try:
             verified = bool(verify(
                 headers=headers, body=raw_body, secret=secret,

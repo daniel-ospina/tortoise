@@ -25,6 +25,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+try:
+    from cryptography.fernet import Fernet as _Fernet
+    os.environ.setdefault("TORTOISE_ENCRYPTION_KEY", _Fernet.generate_key().decode())
+except Exception:  # pragma: no cover
+    pass
 
 import pytest
 
@@ -145,17 +150,10 @@ class _FakeGitHub(GitHubConnector):
         if "/issues" in path:
             return list(self.issues)
         if "/pulls" in path:
-            rows = [
+            return [
                 {"number": n, "head": {"sha": sha}}
                 for n, sha in self.head_shas.items()
             ]
-            if "per_page=" in path:
-                try:
-                    limit = int(path.split("per_page=", 1)[1].split("&", 1)[0])
-                except ValueError:
-                    limit = len(rows)
-                rows = rows[:limit]
-            return rows
         if "/check-runs" in path:
             sha = path.split("/commits/", 1)[1].split("/", 1)[0]
             return {"total_count": len(self.check_runs.get(sha, [])),
@@ -170,6 +168,7 @@ def _sign(secret: str, body: bytes) -> str:
 
 def _deliver_webhook(worker, *, event_type: str, payload: dict,
                      delivery: str, secret: str = "test-secret",
+                     signing_secret: str | None = None,
                      connector_id: str = CONN) -> dict:
     import json
 
@@ -177,7 +176,7 @@ def _deliver_webhook(worker, *, event_type: str, payload: dict,
     headers = {
         "X-GitHub-Event": event_type,
         "X-GitHub-Delivery": delivery,
-        "X-Hub-Signature-256": _sign(secret, body),
+        "X-Hub-Signature-256": _sign(signing_secret or secret, body),
     }
     return EventFeedIngress(worker).handle_webhook(
         org_id=ORG,
@@ -187,6 +186,7 @@ def _deliver_webhook(worker, *, event_type: str, payload: dict,
         payload=payload,
         headers=headers,
         body=body,
+        secret=secret,
     )
 
 
@@ -330,12 +330,16 @@ def test_pr_merge_webhook_poll_replay_is_idempotent(sdk) -> None:
 
 def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     cp = _cp()
+    historical = {
+        "id": 9000, "name": "old-ci", "status": "completed",
+        "conclusion": "success", "started_at": "2026-07-20T07:00:00Z",
+        "completed_at": "2026-07-20T07:05:00Z",
+        "html_url": "https://github.com/acme/repo1/runs/9000",
+        "head_sha": "abc123",
+    }
     check_run = {
-        "id": 9001,
-        "name": "python-ci",
-        "status": "completed",
-        "conclusion": "success",
-        "started_at": "2026-07-20T08:00:00Z",
+        "id": 9001, "name": "python-ci", "status": "completed",
+        "conclusion": "success", "started_at": "2026-07-20T08:00:00Z",
         "completed_at": "2026-07-20T08:05:00Z",
         "html_url": "https://github.com/acme/repo1/runs/9001",
         "head_sha": "abc123",
@@ -343,25 +347,28 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     adapter = _FakeGitHub(
         issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
         head_shas={7: "abc123"},
-        check_runs={"abc123": []},
+        check_runs={"abc123": [historical]},
     )
     worker = _worker(cp, sdk, adapter)
-    # First poll establishes the check-run completion watermark baseline; it
-    # does not dump historical CI runs as events.
+    # First poll establishes the check-run completion baseline and must NOT
+    # dump the repo's historical CI runs as events.
     assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
     baseline = worker.run_one(T0)
     assert baseline is not None and baseline.status == "done"
     baseline_cursor = dict(_connector_row(cp)["sync_cursor"])
-    assert "abc123" in baseline_cursor["check_run_sha_watermarks"]
+    assert baseline_cursor["check_run_baseline_done"] is True
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9000-success'}) "
+        "RETURN count(e)").result_set[0][0] == 0
 
     # A later completion is emitted as a canonical graph event.
-    adapter.check_runs["abc123"] = [check_run]
+    adapter.check_runs["abc123"] = [historical, check_run]
     assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
     first = worker.run_one(T0)
     assert first is not None and first.status == "done"
     assert first.events_created == 1
     cursor_after = dict(_connector_row(cp)["sync_cursor"])
-    proj = sdk._get_proj()
     rows = proj.g.query(
         "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9001-success'}) "
         "RETURN e.eventKind, e.conclusion").result_set
@@ -374,11 +381,14 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     assert steady is not None and steady.status == "done"
     assert steady.events_created == 0 and steady.events_deduped == 0
 
-    # Replay from a cursor with the seen watermark cleared but the same
-    # completion still in range: deterministic eventId dedups, zero new nodes.
+    # Replay from a cursor with the seen map cleared but the same completion
+    # in range: deterministic eventId dedups, zero new nodes.
     replay_cursor = dict(cursor_after)
-    replay_cursor["check_run_seen"] = {}
-    replay_cursor["check_run_sha_watermarks"] = {"abc123": ""}
+    replay_cursor["check_run_seen"] = {
+        "abc123:9000:success": "success",
+    }
+    replay_cursor["check_run_watermark"] = ""
+    replay_cursor["check_run_baseline_done"] = True
     _connector_row(cp)["sync_cursor"] = replay_cursor
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
     replay = worker.run_one(T0)
@@ -399,7 +409,6 @@ def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     assert _deliver_webhook(
         worker, event_type="check_run", payload=payload,
         delivery="delivery-check-1")["duplicate"] is True
-    # The webhook nudge job is the durable re-diff; it lands cleanly.
     webhook_outcome = worker.run_one(T0)
     assert webhook_outcome is not None and webhook_outcome.status == "done"
     assert webhook_outcome.events_created == 0
@@ -714,7 +723,7 @@ def test_ingress_rejects_bad_signature_and_ignores_foreign_repo(sdk) -> None:
     bad = _deliver_webhook(
         worker, event_type="issues",
         payload={"action": "closed", "repository": {"full_name": REPO}},
-        delivery="bad-sig", secret="wrong-secret")
+        delivery="bad-sig", signing_secret="wrong-secret")
     assert bad["status_code"] == 403 and bad["enqueued"] is False
     assert cp.tables["connector_sync_jobs"] == []
     foreign = _deliver_webhook(
@@ -741,7 +750,7 @@ def test_ingress_rejects_bad_signature_and_ignores_foreign_repo(sdk) -> None:
         event_type="issues",
         payload={"action": "closed", "repository": {"full_name": REPO},
                  "issue": {"number": 1}},
-        headers=headers, body=body,
+        headers=headers, body=body, secret="test-secret",
     )
     assert smuggled["reason"] == "repo_mismatch"
     assert smuggled["enqueued"] is False
@@ -847,6 +856,8 @@ def test_replay_reuses_journal_and_dedups_existing_nodes(sdk, monkeypatch) -> No
     assert replay is not None and replay.status == "done"
     assert replay.events_created == 0
     assert calls and all(not flag for _t, _i, flag in calls)
+    # The frozen `-created` Event is never re-folded on replay.
+    assert not any(t == "EventRecorded" for t, _i, _f in calls)
     assert _node_counts(proj) == counts
 
 
@@ -1163,12 +1174,15 @@ def test_check_run_poll_bounds_fanout_to_window(sdk) -> None:
     assert len(cursor["check_run_shas"]) == 100
     check_run_calls = [p for p in adapter.api_calls if "/check-runs" in p]
     assert len(check_run_calls) == 10  # bounded primary+rotated scan window
-    # Subsequent polls rotate the rest of the watched set.
+    # Subsequent polls rotate the rest of the watched set (a new SHA set is
+    # scanned; the offset is not frozen).
     adapter.api_calls.clear()
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
     assert worker.run_one(T0).status == "done"
     rotated = [p for p in adapter.api_calls if "/check-runs" in p]
     assert len(rotated) <= 10
+    assert set(rotated) - set(check_run_calls)
+    assert _connector_row(cp)["sync_cursor"]["check_run_scan_offset"] != 0
 
 
 def test_event_feed_journal_rebuild_parity(tmp_path) -> None:
@@ -1182,19 +1196,27 @@ def test_event_feed_journal_rebuild_parity(tmp_path) -> None:
         cp = _cp()
         adapter = _FakeGitHub(issues=[
             _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+            _pr(7, state="open", updated_at="2026-07-19T12:00:00Z"),
         ])
         worker = _worker(cp, jsdk, adapter)
         assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
         assert worker.run_one(T0).status == "done"
-        adapter.issues = [_issue(
-            1, state="closed", closed_at="2026-07-20T08:00:00Z",
-            updated_at="2026-07-20T08:00:00Z")]
+        adapter.issues = [
+            _issue(1, state="closed", closed_at="2026-07-20T08:00:00Z",
+                   updated_at="2026-07-20T08:00:00Z"),
+            _pr(7, state="closed", updated_at="2026-07-20T09:00:00Z",
+                merged_at="2026-07-20T09:00:00Z"),
+        ]
         assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
         assert worker.run_one(T0).status == "done"
         proj = jsdk._get_proj()
         assert _object_position(proj, "github-issue-acme/repo1-1")[:3] == (
             "done", "terminal", True)
-        # Rebuild from the journal preserves the close + terminal worldview.
+        assert proj.g.query(
+            "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
+            "RETURN e.eventKind").result_set[0][0] == "github.pr.merged"
+        # Rebuild from the journal preserves the close, merged PR and terminal
+        # worldview (changed existing records were journaled).
         proj.rebuild_all(str(events), confirm_destructive=True)
         assert _object_position(proj, "github-issue-acme/repo1-1")[:3] == (
             "done", "terminal", True)
@@ -1204,6 +1226,9 @@ def test_event_feed_journal_rebuild_parity(tmp_path) -> None:
         assert proj.g.query(
             "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-closed'}) "
             "RETURN e.eventKind").result_set[0][0] == "github.issue.closed"
+        assert proj.g.query(
+            "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
+            "RETURN e.eventKind").result_set[0][0] == "github.pr.merged"
     finally:
         jsdk.close()
 
@@ -1251,3 +1276,209 @@ def test_build_connector_event_worker_registers_github_adapter(sdk) -> None:
     adapter = worker.get_adapter("github")
     assert isinstance(adapter, GitHubConnector)
     assert adapter.provider == "github"
+
+
+def test_new_head_check_run_completed_before_scan_still_emits(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(
+        issues=[_pr(7, state="open", updated_at="2026-07-20T08:00:00Z")],
+        head_shas={7: "abc123"},
+        check_runs={"abc123": []},
+    )
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    # A brand-new head SHA appears with an already-completed check run; global
+    # baseline is done, so this must emit (not be silently baselined).
+    adapter.issues.append(_pr(
+        8, state="open", updated_at="2026-07-20T08:30:00Z"))
+    adapter.head_shas[8] = "newsha8"
+    adapter.check_runs["newsha8"] = [{
+        "id": 9100, "name": "new-ci", "status": "completed",
+        "conclusion": "success", "started_at": "2026-07-20T08:20:00Z",
+        "completed_at": "2026-07-20T08:25:00Z",
+        "html_url": "https://github.com/acme/repo1/runs/9100",
+        "head_sha": "newsha8",
+    }]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-check-run-acme/repo1-9100-success'}) "
+        "RETURN count(e)").result_set[0][0] == 1
+
+
+def test_reopen_replay_after_edit_does_not_duplicate(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    cursor_pre_reopen = dict(_connector_row(cp)["sync_cursor"])
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-21T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    proj = sdk._get_proj()
+    # Retry from the pre-reopen cursor after a later edit changes updated_at:
+    # the existing reopen occurrence dedups instead of minting `-reopened-2`.
+    _connector_row(cp)["sync_cursor"] = cursor_pre_reopen
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-21T09:30:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    assert proj.g.query(
+        "MATCH (e:Event) WHERE e.eventId STARTS WITH "
+        "'github-issue-acme/repo1-1-reopened' RETURN e.eventId"
+    ).result_set == [["github-issue-acme/repo1-1-reopened"]]
+
+
+def test_first_observed_closed_reclosed_distinct_occurrence(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    cursor = dict(_connector_row(cp)["sync_cursor"])
+    cursor["states"] = {}
+    _connector_row(cp)["sync_cursor"] = cursor
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-22T08:00:00Z",
+        updated_at="2026-07-22T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_created == 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-closed'}) "
+        "RETURN e.endedAt").result_set[0][0] == "2026-07-22T08:00:00Z"
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-created'}) "
+        "RETURN e.endedAt").result_set[0][0] == "2026-07-20T08:00:00Z"
+
+
+def test_pre_write_cleanup_deletes_crashed_attempt_residue(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    proj = sdk._get_proj()
+    # Simulate a crashed prior attempt: ledger row retained for the issue
+    # Object, then the coordinate is tombstoned before the retry.
+    coord_hash = hashlib.sha256(b"issue:acme/repo1#1").hexdigest()
+    cp.tables["connector_sync_admitted_points"] = [{
+        "id": "adm-event-1", "job_id": "dead-job", "org_id": ORG,
+        "connector_id": CONN, "external_coordinate": coord_hash,
+        "point_id": "github-issue-acme/repo1-1",
+        "created_at": T0.isoformat(),
+    }]
+    cp.tables["connector_erasure_tombstones"] = [{
+        "id": "tomb-1", "org_id": ORG, "connector_id": CONN,
+        "logical_source_key": f"github:{CONN}",
+        "external_coordinate": "issue:acme/repo1#1",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    }]
+    _connector_row(cp)["sync_cursor"] = None
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-19T12:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_withheld == 1
+    assert proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN count(o)").result_set[0][0] == 0
+    assert cp.tables["connector_sync_admitted_points"] == []
+
+
+def test_post_write_tombstone_removes_mutation_to_preexisting_node(
+    sdk, monkeypatch,
+) -> None:
+    cp = _cp()
+    proj = sdk._get_proj()
+    issue_open = _issue(1, state="open", updated_at="2026-07-19T12:00:00Z")
+    obj = github_map.issue_to_object(issue_open, REPO, include_canonical=True)
+    ev = github_map.issue_to_event(issue_open, REPO)
+    assert obj is not None and ev is not None
+    sdk._apply_and_journal(proj, obj)
+    sdk._apply_and_journal(proj, ev)
+    adapter = _FakeGitHub(issues=[_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")])
+    worker = _worker(cp, sdk, adapter)
+    orig = sdk._apply_and_journal
+    injected = {"done": False}
+
+    def _late(proj_arg, event, *, journal=True):
+        result = orig(proj_arg, event, journal=journal)
+        if not injected["done"]:
+            injected["done"] = True
+            cp.tables.setdefault("connector_erasure_tombstones", []).append({
+                "id": "tomb-late", "org_id": ORG, "connector_id": CONN,
+                "logical_source_key": f"github:{CONN}",
+                "external_coordinate": "issue:acme/repo1#1",
+                "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+            })
+        return result
+
+    monkeypatch.setattr(sdk, "_apply_and_journal", _late)
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_withheld == 1
+    assert outcome.events_admitted == 0
+    # The blocked close mutation to the pre-existing Object is compensated.
+    assert proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN count(o)").result_set[0][0] == 0
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-closed'}) "
+        "RETURN count(e)").result_set[0][0] == 0
+
+
+def test_ingress_prefers_connector_credential_secret_over_env(
+    sdk, monkeypatch,
+) -> None:
+    from tortoise.crypto import encrypt_token
+
+    cp = _cp()
+    _connector_row(cp)["credential_enc"] = encrypt_token(
+        json.dumps({"webhook_secret": "tenant-secret"}))
+    worker = _worker(cp, sdk, _FakeGitHub(issues=[]))
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "global-secret")
+    payload = {"action": "closed", "repository": {"full_name": REPO},
+               "issue": {"number": 1}}
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    ingress = EventFeedIngress(worker)
+
+    def _deliver(secret_value: str, delivery: str) -> dict:
+        return ingress.handle_webhook(
+            org_id=ORG, connector_id=CONN, source_type="github",
+            event_type="issues", payload=payload,
+            headers={"X-GitHub-Event": "issues",
+                     "X-GitHub-Delivery": delivery,
+                     "X-Hub-Signature-256": _sign(secret_value, body)},
+            body=body,
+        )
+
+    tenant = _deliver("tenant-secret", "tenant-ok")
+    assert tenant["accepted"] is True and tenant["enqueued"] is True
+    global_delivery = _deliver("global-secret", "global-bad")
+    assert global_delivery["status_code"] == 403
+    assert global_delivery["enqueued"] is False

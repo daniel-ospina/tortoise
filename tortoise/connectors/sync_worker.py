@@ -1476,9 +1476,12 @@ class ConnectorSyncWorker:
                 continue
             protected_ids.update(event_record_identities(event))
         created_by_event = dict(report.created_record_ids_by_event)
+        touched_by_event = dict(report.touched_record_ids_by_event)
         blocked_ids: list[str] = []
         for key in post_ids:
             blocked_ids.extend(created_by_event.get(key, ()))
+            blocked_ids.extend(touched_by_event.get(key, ()))
+        blocked_ids = list(dict.fromkeys(blocked_ids))
         ids_to_delete = [rid for rid in blocked_ids
                          if rid not in protected_ids]
         if ids_to_delete:
@@ -1516,6 +1519,10 @@ class ConnectorSyncWorker:
             (key, tuple(rid for rid in ids if rid not in deleted_set))
             for key, ids in report.created_record_ids_by_event
         )
+        remaining_touched = tuple(
+            (key, tuple(rid for rid in ids if rid not in deleted_set))
+            for key, ids in report.touched_record_ids_by_event
+        )
         post_deduped = sum(
             1 for key in post_ids
             if key not in set(report.created_event_ids)
@@ -1531,6 +1538,7 @@ class ConnectorSyncWorker:
             created_event_ids=created_event_ids,
             withheld_event_ids=report.withheld_event_ids + tuple(post_ids),
             created_record_ids_by_event=remaining_by_event,
+            touched_record_ids_by_event=remaining_touched,
         )
 
     def _default_admit_items(

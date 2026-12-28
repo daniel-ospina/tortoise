@@ -626,25 +626,23 @@ class GitHubConnector:
     ) -> bool:
         """Constant-time HMAC verification for the event-feed ingress."""
         sec = secret
-        # #324 precedence: explicit secret > env GITHUB_WEBHOOK_SECRET >
-        # per-connector config secret > adapter-configured secret.
-        if sec is None:
-            env_secret = os.environ.get("GITHUB_WEBHOOK_SECRET")
-            if env_secret is not None:
-                sec = env_secret
-        if sec is None and connector is not None:
-            cfg = connector.get("config")
-            if isinstance(cfg, str):
-                try:
-                    cfg = json.loads(cfg)
-                except (ValueError, TypeError):
-                    cfg = {}
-            if isinstance(cfg, dict):
-                cfg_secret = cfg.get("webhook_secret")
-                if isinstance(cfg_secret, str) and cfg_secret:
-                    sec = cfg_secret
-        if sec is None:
-            sec = self.webhook_secret
+        if connector is not None:
+            # Event-feed ingress path: a resolved connector is verified only
+            # with its own supplied secret (decrypted from credential_enc by
+            # the ingress). Never fall back to a process-wide secret for a
+            # tenant connector.
+            if not sec:
+                return False
+        else:
+            # Legacy single-tenant path keeps #324's env-over-config
+            # precedence (adapter construction already folded config into
+            # self.webhook_secret).
+            if sec is None:
+                env_secret = os.environ.get("GITHUB_WEBHOOK_SECRET")
+                if env_secret is not None:
+                    sec = env_secret
+            if sec is None:
+                sec = self.webhook_secret
         if not sec:
             return False
         header = _event_header(headers, "X-Hub-Signature-256")
@@ -868,7 +866,8 @@ class GitHubConnector:
         states = dict(cur.get("states") or {})
         check_run_seen = dict(cur.get("check_run_seen") or {})
         watched_shas = [str(s) for s in (cur.get("check_run_shas") or []) if s]
-        sha_watermarks = dict(cur.get("check_run_sha_watermarks") or {})
+        check_run_watermark = str(cur.get("check_run_watermark") or "")
+        check_run_baseline_done = bool(cur.get("check_run_baseline_done"))
         scan_offset = int(cur.get("check_run_scan_offset") or 0)
 
         def _touch(mapping: dict, key: str, value) -> None:
@@ -987,10 +986,8 @@ class GitHubConnector:
                 scan_offset = (start + take) % len(rest)
             else:
                 scan_offset = 0
+            max_completed = check_run_watermark
             for sha in scan_shas:
-                first_scan = sha not in sha_watermarks
-                sha_watermark = str(sha_watermarks.get(sha) or "")
-                max_sha_completed = sha_watermark
                 for check_run in self._fetch_check_runs(
                     repo, sha, credential=token,
                 ):
@@ -1003,21 +1000,24 @@ class GitHubConnector:
                         ev.get("endedAt")
                         or check_run.get("completed_at") or "")
                     seen_key = f"{sha}:{cr_id}:{conclusion}"
-                    if first_scan:
-                        # First scan of a PR head establishes that head's
-                        # completion baseline instead of dumping history.
+                    if not check_run_baseline_done:
+                        # Connector's first poll establishes the completion
+                        # watermark instead of dumping historical CI runs.
                         _touch(check_run_seen, seen_key, conclusion)
-                        if completed_at > max_sha_completed:
-                            max_sha_completed = completed_at
+                        if completed_at > max_completed:
+                            max_completed = completed_at
                         continue
-                    if (completed_at and sha_watermark
-                            and completed_at < sha_watermark):
+                    # Strict `<`: a check run in the same completed_at second
+                    # as the watermark is a new occurrence (seen_key dedups the
+                    # ones already emitted).
+                    if (completed_at and check_run_watermark
+                            and completed_at < check_run_watermark):
                         continue
                     if seen_key in check_run_seen:
                         continue
                     _touch(check_run_seen, seen_key, conclusion)
-                    if completed_at > max_sha_completed:
-                        max_sha_completed = completed_at
+                    if completed_at > max_completed:
+                        max_completed = completed_at
                     events.append(ConnectorEvent(
                         provider="github",
                         event_id=str(ev["eventId"]),
@@ -1030,7 +1030,8 @@ class GitHubConnector:
                         signature=f"{conclusion}|"
                                   f"{check_run.get('completed_at') or ''}",
                     ))
-                _touch(sha_watermarks, sha, max_sha_completed)
+            check_run_watermark = max_completed
+            check_run_baseline_done = True
         else:
             scan_offset = int(cur.get("check_run_scan_offset") or 0)
 
@@ -1040,9 +1041,6 @@ class GitHubConnector:
             states = dict(list(states.items())[-2000:])
         if len(check_run_seen) > 2000:
             check_run_seen = dict(list(check_run_seen.items())[-2000:])
-        if len(sha_watermarks) > 200:
-            sha_watermarks = dict(list(sha_watermarks.items())[-200:])
-
         next_cursor = {
             "repo": repo,
             "issues_updated_at": max_updated,
@@ -1050,7 +1048,8 @@ class GitHubConnector:
             "states": states,
             "check_run_shas": watched_shas,
             "check_run_seen": check_run_seen,
-            "check_run_sha_watermarks": sha_watermarks,
+            "check_run_watermark": check_run_watermark,
+            "check_run_baseline_done": check_run_baseline_done,
             "check_run_scan_offset": scan_offset,
         }
         return ConnectorEventBatch(
