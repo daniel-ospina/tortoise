@@ -1899,6 +1899,9 @@ def test_stale_cursor_reopen_replay_after_later_close_is_deduped(sdk) -> None:
     adapter.issues = [_issue(
         1, state="open", updated_at="2026-07-21T09:30:00Z")]
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    props_before = proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN properties(o)").result_set[0][0]
     replay = worker.run_one(T0)
     assert replay is not None and replay.status == "done"
     assert replay.events_created == 0
@@ -1911,6 +1914,72 @@ def test_stale_cursor_reopen_replay_after_later_close_is_deduped(sdk) -> None:
         "RETURN o.isClosed, o.pipelineSlot, o.pipelineStageId"
     ).result_set
     assert state == [[True, "terminal", "done"]]
+    props_after = proj.g.query(
+        "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+        "RETURN properties(o)").result_set[0][0]
+    assert props_after == props_before
+
+
+def test_same_second_genuine_reopen_after_close_is_not_swallowed(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-20T08:00:00Z",
+        updated_at="2026-07-20T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-21T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_issue(
+        1, state="closed", closed_at="2026-07-22T08:00:00Z",
+        updated_at="2026-07-22T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    # Genuine reopen in the same second as the close must mint a new event.
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-22T08:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done"
+    assert outcome.events_created == 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-reopened-2'}) "
+        "RETURN count(e)").result_set[0][0] == 1
+
+
+def test_second_connector_lookup_failure_fails_closed_503(
+    sdk, monkeypatch,
+) -> None:
+    cp = _cp()
+    worker = _worker(cp, sdk, _FakeGitHub(issues=[]))
+    from tortoise import supabase_control as sc
+    monkeypatch.setattr(
+        sc, "connector_by_id_with_secret",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    payload = {"action": "closed", "repository": {"full_name": REPO},
+               "issue": {"number": 1}}
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    headers = {
+        "X-GitHub-Event": "issues",
+        "X-GitHub-Delivery": "second-lookup-fail",
+        "X-Hub-Signature-256": _sign("test-secret", body),
+    }
+    result = EventFeedIngress(worker).handle_webhook(
+        org_id=ORG, connector_id=CONN, source_type="github",
+        event_type="issues", payload=payload, headers=headers, body=body,
+    )
+    assert result["status_code"] == 503
+    assert result["accepted"] is False
+    assert result["enqueued"] is False
+    assert cp.tables["connector_sync_jobs"] == []
 
 
 def test_check_run_completion_after_pr_closes_is_recovered(sdk) -> None:

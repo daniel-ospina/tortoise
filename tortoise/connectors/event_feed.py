@@ -435,7 +435,13 @@ def _stale_reopen_match(
         closed_rows, key=lambda r: _transition_suffix_num(r["eventId"]))
     close_ts = _transition_time(latest_close)
     incoming = str(record.get("observedAt") or record.get("endedAt") or "")
-    if not close_ts or not incoming or not _occurrence_le(incoming, close_ts):
+    if not close_ts or not incoming:
+        return None
+    ld, rd = _parse_iso(incoming), _parse_iso(close_ts)
+    if ld is not None and rd is not None:
+        if not (ld < rd):
+            return None
+    elif not (str(incoming) < str(close_ts)):
         return None
     reopened_rows = [r for r in rows
                      if r["eventKind"] == "github.issue.reopened"]
@@ -448,6 +454,23 @@ def _stale_reopen_match(
             "github.issue.open", "github.issue.closed"):
         return base + "-created"
     return None
+
+
+def _event_is_stale_reopen(proj: Any, event: ConnectorEvent) -> bool:
+    """True when this event is an old reopen replayed after a later close."""
+    for raw in event.records:
+        if not isinstance(raw, Mapping):
+            continue
+        if raw.get("eventKind") != "github.issue.reopened":
+            continue
+        eid = str(raw.get("eventId") or raw.get("id") or "")
+        match = re.search(r"-(closed|reopened)(?:-\d+)?$", eid)
+        if match is None:
+            continue
+        base = eid[:match.start()]
+        if _stale_reopen_match(proj, base, raw) is not None:
+            return True
+    return False
 
 
 def _latest_transition_of_kind(
@@ -630,6 +653,7 @@ def admit_connector_events(
             withheld_event_ids.append(event_key)
             continue
         submitted += 1
+        stale_replay = _event_is_stale_reopen(proj, event)
         event_was_created = False
         event_was_existing = False
         event_created_ids: list[str] = []
@@ -647,6 +671,10 @@ def admit_connector_events(
             record, existed = _resolve_event_record(proj, raw_record, event)
             record = dict(record)
             label, identity = _record_identity(record)
+            if stale_replay and label != "Event":
+                # The stale open item's Object/Subject records must not drift
+                # canonical state or journal; the Event dedups historically.
+                continue
             if label != "Subject":
                 if admission_scope:
                     for key, value in admission_scope.items():
