@@ -3140,8 +3140,13 @@ def _parse_pip_exec_wrapper(second_line: bytes) -> tuple[str, tuple[str, ...]] |
     return exec_tokens[0], flags
 
 
-def _shebang_python(command: str) -> _ShebangLauncher | None:
-    """Return a `_ShebangLauncher` from a script's `#!` header, or None.
+def _parse_shebang_line(
+    shebang: str,
+    second_line: bytes,
+    *,
+    allow_quoted_interpreter: bool = False,
+) -> _ShebangLauncher | None:
+    """Parse a `#!` header into a `_ShebangLauncher`, or None.
 
     Setuptools/uv console scripts start with `#!<venv>/bin/python3 [flags]`,
     `#!/usr/bin/env [-S] python3 [flags]`, or pip's `#!/bin/sh` +
@@ -3152,21 +3157,17 @@ def _shebang_python(command: str) -> _ShebangLauncher | None:
     """
     import shlex
 
-    resolved = _resolve_stdio_executable(command)
-    if resolved is None:
-        return None
-    try:
-        with resolved.open("rb") as fh:
-            first_line = fh.readline(512)
-            second_line = fh.readline(512) if first_line.startswith(b"#!") else b""
-    except OSError:
-        return None
-    if not first_line.startswith(b"#!"):
-        return None
-    shebang = first_line[2:].decode("utf-8", errors="ignore").strip()
+    shebang = shebang.strip()
     if not shebang:
         return None
-    tokens = shebang.split()
+    if allow_quoted_interpreter and shebang.startswith('"'):
+        end = shebang.find('"', 1)
+        if end < 0:
+            return None
+        rest = shebang[end + 1:].strip()
+        tokens = [shebang[1:end], *rest.split()] if rest else [shebang[1:end]]
+    else:
+        tokens = shebang.split()
     if not tokens:
         return None
     outer = tokens[0]
@@ -3264,6 +3265,69 @@ def _shebang_python(command: str) -> _ShebangLauncher | None:
         python_cmd=outer,
         python_flags=flags,
     )
+
+
+def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
+    """Extract the shebang embedded in a pip/distlib Windows `.exe` launcher.
+
+    On Windows a console script is a PE launcher followed by its `#!<python>`
+    line and a zip payload; there is no `#!` at byte 0, so requiring a shebang
+    first line would abstain on every legitimate `.exe` (#17674 R2).
+    """
+    if resolved.suffix.lower() != ".exe":
+        return None
+    try:
+        with resolved.open("rb") as fh:
+            if fh.read(2) != b"MZ":
+                return None
+            fh.seek(0)
+            data = fh.read(1 << 20)
+    except OSError:
+        return None
+    # The shebang is appended directly after the PE stub (no guaranteed newline
+    # before it), so scan for `#!` occurrences rather than line starts.
+    start = 0
+    while True:
+        idx = data.find(b"#!", start)
+        if idx < 0:
+            return None
+        start = idx + 2
+        end = data.find(b"\n", idx)
+        if end < 0 or end - idx > 514:
+            continue
+        chunk = data[idx + 2:end].rstrip(b"\r")
+        try:
+            text = chunk.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if "\x00" in text:
+            continue
+        parsed = _parse_shebang_line(
+            text, b"", allow_quoted_interpreter=True
+        )
+        if parsed is not None:
+            return parsed
+
+
+def _shebang_python(command: str) -> _ShebangLauncher | None:
+    """Return a `_ShebangLauncher` from a script's `#!` header, or None.
+
+    Reads a POSIX `#!` first line, or the shebang embedded in a pip/distlib
+    Windows `.exe` launcher (#17674).
+    """
+    resolved = _resolve_stdio_executable(command)
+    if resolved is None:
+        return None
+    try:
+        with resolved.open("rb") as fh:
+            first_line = fh.readline(512)
+            second_line = fh.readline(512) if first_line.startswith(b"#!") else b""
+    except OSError:
+        return None
+    if not first_line.startswith(b"#!"):
+        return _embedded_exe_shebang(resolved)
+    shebang = first_line[2:].decode("utf-8", errors="ignore")
+    return _parse_shebang_line(shebang, second_line)
 
 
 def _looks_like_python(command: str) -> bool:

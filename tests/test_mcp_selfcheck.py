@@ -4966,6 +4966,89 @@ def test_console_script_import_probe_uses_script_mode_sys_path_and_shebang_flags
         )
 
 
+def test_shebang_kernel_argument_semantics_reject_multi_token_launchers(
+        project, tmp_path, monkeypatch):
+    """#17674 R2 F1: multi-token shebangs are one kernel arg on Linux -> abstain, not OK."""
+    import os
+
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/mcp"
+        monkeypatch.setenv("TORTOISE_MCP_URL", url)
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+
+        for idx, header in enumerate((
+            f"#!{sys.executable} -u -B\n",
+            "#!/usr/bin/env python3 -u\n",
+        )):
+            bin_bad = tmp_path / f"bad-shebang-{idx}"
+            bin_bad.mkdir()
+            launcher = bin_bad / "tortoise-mcp-bridge"
+            launcher.write_text(header, encoding="utf-8")
+            launcher.chmod(0o755)
+            monkeypatch.setenv("PATH", f"{bin_bad}{os.pathsep}{os.environ.get('PATH', '')}")
+            _write_config(project, {
+                "type": "stdio",
+                "command": "tortoise-mcp-bridge",
+                "args": [],
+                "env": {"TORTOISE_MCP_URL": url},
+            })
+            verdict = mcp_selfcheck.check("pi", project_dir=project, live=True)
+            assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, (header, verdict.line())
+            assert not verdict.ok, (header, verdict.line())
+            assert verdict.exit_code == 3, (header, verdict.exit_code)
+
+        # `env -S` is the portable split form; this launcher actually starts.
+        good_bin = tmp_path / "good-shebang"
+        good_bin.mkdir()
+        good = good_bin / "tortoise-mcp-bridge"
+        good.write_text(f"#!/usr/bin/env -S {sys.executable} -u\n", encoding="utf-8")
+        good.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{good_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+        _write_config(project, {
+            "type": "stdio",
+            "command": "tortoise-mcp-bridge",
+            "args": [],
+            "env": {"TORTOISE_MCP_URL": url},
+        })
+        v_good = mcp_selfcheck.check("pi", project_dir=project, live=True)
+        assert v_good.status == mcp_selfcheck.OK, v_good.line()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_windows_pe_console_script_launcher_is_verified_not_abstained(
+        project, tmp_path, monkeypatch):
+    """#17674 R2 F2: pip/distlib Windows `.exe` launcher's embedded shebang is verified."""
+    server = HTTPServer(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("TORTOISE_MCP_URL",
+                           f"http://127.0.0.1:{server.server_port}/mcp")
+        monkeypatch.setenv("TORTOISE_API_KEY", "tt_x-17674")
+        exe = tmp_path / "tortoise-mcp-bridge.exe"
+        exe.write_bytes(
+            b"MZ\x90\x00" + b"\x00" * 64
+            + b"#!\"" + str(sys.executable).encode() + b"\"\n"
+            + b"PK\x03\x04\x00\x00"
+        )
+        exe.chmod(0o755)
+
+        res = harness_onboard.onboard(
+            "pi", project_dir=project, python=str(exe), hooks=False
+        )
+        assert res.ok, res.verdict.line() if res.verdict else "no verdict"
+        assert res.verdict is not None and res.verdict.status == mcp_selfcheck.OK
+        assert (project / "AGENTS.md").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_missing_transitive_dependency_and_namespace_package_not_misdiagnosed_as_orm(
         project, tmp_path, monkeypatch):
     """#17674 R1 F4: missing dependency -> `server-error`; namespace pkg -> no ORM claim."""
