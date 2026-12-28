@@ -513,8 +513,9 @@ def _latest_lifecycle_row(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def _event_is_stale_pr(proj: Any, event: ConnectorEvent) -> bool:
-    """True when a PR EventRecorded is older than the Event node's current
-    state (PRs share one deterministic eventId across state changes)."""
+    """True when a PR EventRecorded regresses the Event node's current state
+    (PRs share one deterministic eventId across state changes). Older
+    snapshots are stale, and github.pr.merged is terminal regardless of tie."""
     for raw in event.records:
         if not isinstance(raw, Mapping):
             continue

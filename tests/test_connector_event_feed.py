@@ -351,6 +351,68 @@ def test_pr_merge_webhook_poll_replay_is_idempotent(sdk) -> None:
     assert merged_state[1] == "2026-07-20T09:00:00Z"
 
 
+def test_stale_open_snapshot_does_not_regress_closed_pr(sdk) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _pr(7, state="open", updated_at="2026-07-19T12:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    adapter.issues = [_pr(
+        7, state="closed", updated_at="2026-07-20T09:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
+        "RETURN e.eventKind").result_set[0][0] == "github.pr.closed"
+    # Stale older open snapshot must not regress a closed-not-merged PR.
+    _connector_row(cp)["sync_cursor"] = {}
+    adapter.issues = [_pr(
+        7, state="open", updated_at="2026-07-19T12:30:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    state = proj.g.query(
+        "MATCH (e:Event {eventId:'github-pr-acme/repo1-7'}) "
+        "RETURN e.eventKind, e.observedAt").result_set[0]
+    assert state[0] == "github.pr.closed"
+    assert state[1] == "2026-07-20T09:00:00Z"
+
+
+def test_stale_replay_with_absent_resolved_event_reports_no_creation(
+    sdk,
+) -> None:
+    cp = _cp()
+    adapter = _FakeGitHub(issues=[
+        _issue(1, state="closed", closed_at="2026-07-20T08:00:00Z",
+               updated_at="2026-07-20T08:00:00Z"),
+    ])
+    worker = _worker(cp, sdk, adapter)
+    assert worker.enqueue(ORG, CONN, trigger="schedule", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    cursor = dict(_connector_row(cp)["sync_cursor"])
+    # Keep the closed state machine but drop the timestamp so the stale open
+    # item is re-emitted as -reopened, whose resolved Event node is absent.
+    cursor.pop("issues_updated_at", None)
+    cursor.pop("issues_number", None)
+    _connector_row(cp)["sync_cursor"] = cursor
+    adapter.issues = [_issue(
+        1, state="open", updated_at="2026-07-19T12:00:00Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert replay.events_created == 0
+    assert replay.events_deduped >= 1
+    proj = sdk._get_proj()
+    assert proj.g.query(
+        "MATCH (e:Event) WHERE e.eventId STARTS WITH "
+        "'github-issue-acme/repo1-1-reopened' RETURN count(e)"
+    ).result_set[0][0] == 0
+
+
 def test_check_run_completion_replay_is_idempotent(sdk) -> None:
     cp = _cp()
     historical = {
