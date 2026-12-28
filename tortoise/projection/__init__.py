@@ -9809,10 +9809,11 @@ def plan_point_restamp_folds(
         rid = ev.get("id")
         eligible[seq] = bool(rid) and _writable_id(rid)
 
-    # BELIEF half. A supersede's decay is the LAST applicable supersede's
-    # (canonicalization subsumes the earlier instance); EVERY applicable
-    # invalidate decays.
-    supersede_decay: dict[str, int] = {}
+    # BELIEF half. A point decays to vacuity ONCE, at its FIRST applicable
+    # supersede in this incarnation (later historical hops re-stamp/CORRECTS
+    # but must not re-decay or overwrite the saved prior belief after a later
+    # belief write); EVERY applicable invalidate decays.
+    supersede_decay: dict[str, tuple[int, int | None]] = {}
     decays: set[int] = set()
     for seq, ev in terminalizers:
         if not eligible[seq]:
@@ -9828,10 +9829,12 @@ def plan_point_restamp_folds(
         if first is not None and seq < first:
             continue
         if ev.get("type") == "PointSuperseded":
-            supersede_decay[rid] = seq
+            prev = supersede_decay.get(rid)
+            if prev is None or prev[0] != drop:
+                supersede_decay[rid] = (drop, seq)
         else:
             decays.add(seq)
-    decays |= set(supersede_decay.values())
+    decays |= {seq for _, seq in supersede_decay.values()}
 
     # STAMP half: the recreate boundary, the EXISTENCE gate, then the supersede
     # canonicalization.

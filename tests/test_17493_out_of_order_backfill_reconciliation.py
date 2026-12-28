@@ -2182,3 +2182,39 @@ def test_multi_supersede_reference_fold_keeps_original_prior_belief(journal):
     result = check_consistency(
         str(directory / "events.jsonl"), sdk._get_proj())
     assert result["ok"] is True, result.get("divergent_points")
+
+
+def test_historical_hop_extension_keeps_belief_and_prior_parity(journal):
+    """A repeated historical hop after a later belief write must not re-decay
+    live, the reference fold, or a journal rebuild, and prior belief stays the
+    original pre-supersession value."""
+    from tortoise.consistency import check_consistency
+
+    sdk, directory = journal
+    jan = sdk._create_point(
+        "statement", "hop jan", id="pt_hop_jan",
+        validFrom="2026-01-15", confidence=0.9, dedup=False)["id"]
+    feb = sdk._create_point(
+        "statement", "hop feb", id="pt_hop_feb",
+        validFrom="2026-02-15", dedup=False)["id"]
+    mar = sdk._create_point(
+        "statement", "hop mar", id="pt_hop_mar",
+        validFrom="2026-03-15", dedup=False)["id"]
+    jun = sdk._create_point(
+        "statement", "hop jun", id="pt_hop_jun",
+        validFrom="2026-06-15", dedup=False)["id"]
+    _fold(sdk, (jan, mar))
+    _fold(sdk, (mar, jun))
+    sdk.update_knowledge(jan, confidence=0.8)
+    _fold(sdk, (mar, feb))
+    props = _props(sdk, jan)
+    assert props.get("confidence") == 0.8, props
+    assert props.get("supersessionPriorConfidence") == 0.9, props
+    assert check_consistency(
+        str(directory / "events.jsonl"), sdk._get_proj())["ok"] is True
+    sdk._get_proj().rebuild_all(str(directory), confirm_destructive=True)
+    rebuilt = _props(sdk, jan)
+    assert rebuilt.get("confidence") == 0.8, rebuilt
+    assert rebuilt.get("supersessionPriorConfidence") == 0.9, rebuilt
+    assert check_consistency(
+        str(directory / "events.jsonl"), sdk._get_proj())["ok"] is True
