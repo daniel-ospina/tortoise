@@ -72,6 +72,8 @@ def test_hook_source_record_survives_linked_worktree_removal(
     if layout == "bare":
         bare = tmp_path / "common.git"
         subprocess.run(["git", "clone", "--bare", str(main), str(bare)], check=True)
+        # Package-shaped files in Git metadata do not make it a checkout.
+        _module_dir(bare)
         git = ["git", "--git-dir", str(bare)]
     subprocess.run([*git, "worktree", "add", "--detach", str(linked)], check=True)
     monkeypatch.setattr(hi, "__file__", str(linked / "tortoise" / "hook_install.py"))
