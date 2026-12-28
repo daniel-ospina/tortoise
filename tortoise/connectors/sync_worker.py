@@ -612,12 +612,32 @@ class ConnectorSyncWorker:
                 # This worker does not own an adapter for that source type;
                 # another worker (or a later deploy) may enqueue it.
                 continue
-            results.append(self.enqueue(
-                str(org_id),
-                str(connector_id),
-                trigger="schedule",
-                now=when,
-            ))
+            try:
+                results.append(self.enqueue(
+                    str(org_id),
+                    str(connector_id),
+                    trigger="schedule",
+                    now=when,
+                ))
+            except Exception as exc:
+                error_tag = type(exc).__name__
+                _logger.warning(
+                    "connector_sync sweep enqueue failed org=%s connector=%s: %s",
+                    org_id, connector_id, error_tag)
+                self._emit_metric({
+                    "event": "connector_sync_enqueue_error",
+                    "org_id": str(org_id),
+                    "connector_id": str(connector_id),
+                    "trigger": "schedule",
+                    "error": error_tag,
+                })
+                results.append({
+                    "enqueued": False,
+                    "reason": "enqueue_error",
+                    "org_id": str(org_id),
+                    "connector_id": str(connector_id),
+                    "error": error_tag,
+                })
         return results
 
     def health(
@@ -666,6 +686,7 @@ class ConnectorSyncWorker:
             raise RuntimeError(f"claim returned no job row: {claim!r}")
         job = SyncJob.from_row(raw_job)
         hb_stop = threading.Event()
+        lease_lost = threading.Event()
 
         def _heartbeat() -> None:
             while not hb_stop.wait(self.heartbeat_interval_seconds):
@@ -687,6 +708,7 @@ class ConnectorSyncWorker:
                 if receipt.get("renewed"):
                     self._stats["lease_renewals"] += 1
                 else:
+                    lease_lost.set()
                     break
 
         hb_thread = threading.Thread(
@@ -694,7 +716,7 @@ class ConnectorSyncWorker:
             daemon=True)
         hb_thread.start()
         try:
-            outcome = self._execute(job, when)
+            outcome = self._execute(job, when, lease_lost=lease_lost)
         finally:
             hb_stop.set()
             hb_thread.join(timeout=1.0)
@@ -762,7 +784,10 @@ class ConnectorSyncWorker:
 
     # -- execution ----------------------------------------------------------
 
-    def _execute(self, job: SyncJob, now: datetime) -> SyncCycleOutcome:
+    def _execute(
+        self, job: SyncJob, now: datetime, *,
+        lease_lost: threading.Event | None = None,
+    ) -> SyncCycleOutcome:
         started = time.monotonic()
 
         def elapsed() -> float:
@@ -825,6 +850,26 @@ class ConnectorSyncWorker:
                 raise StaleSyncGenerationError(
                     f"stale_config_generation: job={job.config_generation} "
                     f"connector={fresh_gen}")
+            # Lease ownership must still be ours immediately before any graph
+            # admission: a heartbeat loss or another worker's reclaim after the
+            # poll must not let a stale attempt write points.
+            if lease_lost is not None and lease_lost.is_set():
+                raise SyncRetryableError("lease_lost")
+            try:
+                ownership = sc.connector_sync_job_renew(
+                    self.cp,
+                    org_id=job.org_id,
+                    connector_id=job.connector_id,
+                    job_id=job.job_id,
+                    lock_token=job.lock_token or "",
+                    lease_seconds=self.lease_seconds,
+                    now=_iso(self._completion_time(now)),
+                )
+            except Exception as exc:
+                raise SyncRetryableError(
+                    f"lease_verify_failed: {type(exc).__name__}") from exc
+            if not ownership.get("renewed"):
+                raise SyncRetryableError("lease_lost")
             report = self._admit(job, connector, items)
             if not isinstance(report, AdmissionReport):
                 raise SyncPermanentError("admission_door_invalid_report")

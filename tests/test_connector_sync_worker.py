@@ -1992,6 +1992,68 @@ def test_complete_refusal_erased_cursor_dead_letters_job() -> None:
     assert _job_rows(inner)[0]["status"] == "dead_letter"
 
 
+def test_stale_worker_lease_reclaim_blocks_graph_admission() -> None:
+    cp = _cp()
+    sdk = _RecordingSDK()
+    reclaim: dict = {}
+
+    class _ReclaimDuringPoll(_StaticAdapter):
+        def poll(self, *, connector, cursor, credential):
+            result = sc.connector_sync_job_claim(
+                cp, worker_id="reclaimer", lease_seconds=120,
+                max_tenant_running=1,
+                now=(T0 + timedelta(seconds=121)).isoformat())
+            reclaim.update(result)
+            return super().poll(
+                connector=connector, cursor=cursor, credential=credential)
+
+    adapter = _ReclaimDuringPoll(
+        items=[_item("coord-1")], cursor={"page": 1})
+    worker = ConnectorSyncWorker(
+        cp, sdk=sdk, worker_id="w1",
+        adapters={"synthetic_feed": adapter}, clock=lambda: T0,
+        lease_seconds=120,
+    )
+    worker.enqueue(ORG_A, CONN_A, trigger="manual", now=T0)
+    outcome = worker.run_one(T0)
+    assert reclaim.get("claimed") is True
+    assert outcome is not None and outcome.status != "done"
+    assert sdk.points == {}
+
+
+def test_sweep_enqueue_failure_isolated_per_tenant() -> None:
+    cp = _cp()
+    events: list[dict] = []
+
+    class _FailFirstEnqueue:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def rpc_value(self, fn, body=None):
+            if (fn == "enqueue_connector_sync_job"
+                    and str((body or {}).get("p_connector_id")) == CONN_A):
+                raise RuntimeError("transient enqueue failure")
+            return self._inner.rpc_value(fn, body)
+
+        def query(self, *args, **kwargs):
+            return self._inner.query(*args, **kwargs)
+
+        def query_with_total(self, *args, **kwargs):
+            return self._inner.query_with_total(*args, **kwargs)
+
+    worker = ConnectorSyncWorker(
+        _FailFirstEnqueue(cp), sdk=_RecordingSDK(), worker_id="w1",
+        adapters={"synthetic_feed": _StaticAdapter()},
+        metrics_sink=events.append, clock=lambda: T0,
+    )
+    results = worker.sweep_due(T0)
+    failed = [r for r in results if r.get("reason") == "enqueue_error"]
+    assert failed and failed[0]["connector_id"] == CONN_A
+    assert any(r.get("enqueued") for r in results)
+    assert any(e.get("event") == "connector_sync_enqueue_error"
+               for e in events)
+
+
 def test_build_admission_bundle_hashes_coordinate_source_url() -> None:
     job = SyncJob(
         job_id="j1", org_id=ORG_A, connector_id=CONN_A, trigger="manual",
