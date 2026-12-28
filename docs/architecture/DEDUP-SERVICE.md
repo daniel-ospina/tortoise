@@ -248,7 +248,7 @@ contradiction. Confirmation requires matching context and an independent
 witness for the changed value or polarity. Uncertain pairs abstain. High-impact
 conflicts compete by descending VOI, then stable claim IDs, for at most five
 D7 slots. Clarify stores graph Source IDs. Low-impact conflicts use NAND under
-#14924. The worker rechecks both endpoints before writing.
+`#14924`. The worker rechecks both endpoints before writing.
 
 An automatic fold requires a shared dedup decision and a proposal slot.
 The worker records the original witnesses before attaching evidence, then
