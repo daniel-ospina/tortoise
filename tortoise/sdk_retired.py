@@ -343,188 +343,26 @@ SURPLUS_DELETION_DESTINATIONS: dict[str, tuple[str, ...]] = {
 #: `tests/test_sdk_retirement.py` reds on a live destination in either cell that is
 #: neither hinted nor declared here, and on an entry here that has stopped being live.
 UNHINTED_LIVE_DESTINATIONS: dict[str, str] = {
-    # #11609 P3: six destinations became LIVE when the eleven approved names were
-    # implemented, and each of these six is DECLARED rather than hinted — not because the
-    # rename is doubtful, but because `docs/product/beta-sdk-surface.md` records no
-    # approved replacement for it. The destination is real and recorded in the inventory
-    # (`canonical-sdk-methods.md`), which is why it must be named here rather than left out;
-    # an approval is a different artifact from a record, and a hint asserts the former.
-    "apikey_create": (
-        "Recorded destination `create_key` is LIVE since #11609 P3, but the beta doc's "
-        "removed-name table names no replacement for `apikey_create` — its five-member "
-        "line is `org_update`/`org_delete`/`membership_get`/`membership_update_role`/"
-        "`apikey_verify`, none of which is this name. The destination is the inventory's "
-        "record, not an owner-approved rename, so no hint is emitted (#3836 (c))."
-    ),
-    "apikey_list": (
-        "Recorded destination `list_keys` is LIVE since #11609 P3 (beta row 35), and this "
-        "name is not named in the beta doc's removed table at all — the destination is "
-        "the inventory's record only, so a hint would assert an approval that does not "
-        "exist (#3836 (c))."
-    ),
-    "apikey_revoke": (
-        "Recorded destination `revoke_key` is LIVE since #11609 P3 (beta row 36), but the "
-        "beta doc records no approved replacement for `apikey_revoke` by name; a hint "
-        "here would name an approval the artifact does not carry (#3836 (c))."
-    ),
-    "membership_create": (
-        "Recorded destination `add_member` is LIVE since #11609 P3 (beta row 37), but the "
-        "beta doc's membership line covers `membership_get`/`membership_update_role` only, "
-        "so this rename has a record and no approval (#3836 (c))."
-    ),
-    "membership_list": (
-        "Recorded destination `list_members` is LIVE since #11609 P3 (beta row 38); the "
-        "beta doc names no replacement for it, so the destination is the inventory's "
-        "record and no hint is emitted (#3836 (c))."
-    ),
-    "membership_delete": (
-        "Recorded destination `remove_member` is LIVE since #11609 P3 (beta row 39); the "
-        "beta doc names no replacement for it, so the destination is the inventory's "
-        "record and no hint is emitted (#3836 (c))."
-    ),
-    "operator_action": (
-        "Recorded destination `adjust_relationship` is LIVE since #11609 P3 (beta row 25), "
-        "but its approving row names TWO approved targets — `adjust_relationship` for "
-        "strength AND `update_knowledge` for annotation — so it authorises no single "
-        "replacement and cannot carry a hint (#3836 (c)). This is the same two-destination "
-        "row that keeps `annotate_operator` and `mitigate_operator` on the surface; it "
-        "waits on the owner settling §D2c of `docs/product/bridge-table.md`."
-    ),
-    "graph_delete": (
-        "Recorded destination `delete_memory_graph` is LIVE since #11609 P3 (beta row 32; "
-        "the group row approves rows 30–33 `*_memory_graph*`). This name is a REMOVAL in "
-        "`REMOVED_SDK_METHODS` — 'deleted with nothing to migrate to' — so a hint would "
-        "contradict its own record. The two artifacts disagree; declared, not resolved "
-        "here."
-    ),
-    "graph_key_ids": (
-        "Recorded destination `list_keys` is LIVE since #11609 P3 (beta row 35, "
-        "'Console diagnostics. Both fold into `list_keys`'), but this name is a REMOVAL "
-        "in `REMOVED_SDK_METHODS`, so it can carry no retirement hint without "
-        "contradicting that record (#3836 (c))."
-    ),
-    "graph_active_key_count": (
-        "Recorded destination `list_keys` is LIVE since #11609 P3 (beta row 35), but this "
-        "name is a REMOVAL in `REMOVED_SDK_METHODS` — a hint would assert a replacement "
-        "the removal record says does not exist (#3836 (c))."
-    ),
-    "batch_create_points": (
-        "Recorded destination `write_knowledge_batch` is LIVE since #11609 P3 (beta row "
-        "13), and beta's own row says `batch_create_points` → `write_knowledge_batch` — "
-        "but the REMOVAL record says the opposite (no replacement), and this cell exists "
-        "for exactly this shape: the two artifacts disagree, so the disagreement is "
-        "declared here rather than silently resolved by whichever one the hint reads."
-    ),
-    # #11609 Phase 2: two more recorded destinations became LIVE when the read
-    # containers landed, and neither can be awarded a hint by the approving-region
-    # parser. Declared here rather than quietly skipped (#3836 (c)).
-    # #12901 wave 1: two REMOVED names whose recorded destination went LIVE with #11609
-    # Phase 2's containers. A removed name cannot emit a hint at all —
-    # `test_every_removal_is_recorded_and_documented` asserts none does, because a hint
-    # names an owner-approved replacement and these have none (they were recorded against
-    # the 40-method TARGET, not approved as its replacements). So the live destination is
-    # DECLARED here rather than left as an omission the census cannot see.
-    "calibration_passed": (
-        "Recorded destination `check_confidence` is LIVE since #11609 Phase 2, and this "
-        "name was REMOVED in #12901 wave 1 (its body went private as "
-        "`_calibration_marker_recorded()`), so it can carry no retirement hint: a hint "
-        "would name a replacement the owner never approved for it. The capability it "
-        "reads is reachable at `check_confidence`; the ledger row is the 40-method "
-        "target's, which is not an approval of the rename."
-    ),
-    "list_relations": (
-        "Recorded destination `graph_overview` is LIVE since #11609 Phase 2, and this "
-        "name was REMOVED in #12901 wave 1 with no approved replacement — its "
-        "`callers: engine` cell was a documented receiver-blind NAME COLLISION "
-        "(`registry.list_relations()`, a different object), not a call on the SDK, so no "
-        "approving region authorises a rename and a hint cannot be minted. The "
-        "declarations are served by `graph_overview`."
-    ),
-    "retrieval_legs": (
-        "Recorded destination `check_confidence` is LIVE since #11609 Phase 2, but no "
-        "region of `docs/product/beta-sdk-surface.md` names `retrieval_legs` — the "
-        "owner's ledger row says `recall_legs` — so no approving region authorises a "
-        "rename and a hint cannot be minted. The capability is reachable at "
-        "`check_confidence`; reconciling the two spellings is #4282 review work."
-    ),
-    "list_drafts": (
-        "Recorded destination `list_knowledge` is LIVE since #11609 Phase 2, but the "
-        "ledger row that names this method (`promote_point`, `set_point_baseline`, "
-        "`list_drafts`, `quarantine_batch`) names TWO targets and no row ordinal — "
-        "`update_knowledge` for the lifecycle FIELD and `list_knowledge` for the draft "
-        "QUEUE — so the parser cannot award a single approved replacement. The queue is "
-        "`list_knowledge(kind=…, status=…)`; choosing between the two records is the "
-        "owner's, not a build step."
-    ),
-    # ⛔ #12915 review: an `operator_action` entry used to sit here, asserting that
-    # `adjust_relationship` "now HAS a `def`, which makes operator_action's recorded
-    # destination LIVE". That premise was FALSE — `adjust_relationship` is an MCP TOOL
-    # container (`tool_registry`'s own row says "handler-served: no declared SDK link")
-    # and has never been a `TortoiseSDK` method, so the destination is not live and the
-    # declaration was a stale excuse. `test_sdk_retirement.py` derived exactly that
-    # (`live_unhinted` = {create_or_update_point} vs the declared pair). The name is
-    # still accounted for where it belongs: `REMOVED_SDK_METHODS["operator_action"]`
-    # records the removal and names the surviving writes, and an SDK caller gets no
-    # hint because the retirement record names no replacement for THAT name.
-    "create_or_update_point": (
-        "two records name two different destinations, so a hint would pick a winner nobody "
-        "recorded: the canonical inventory's column says `create_entity`, while the owner's "
-        "own ledger row for this name says `create_point` — and `create_point` is not one of "
-        "the 40 numbered targets, so an ordinal for it cannot be recorded. Reconciling the "
-        "two records is #4282 phase 2 work; until then this departure names nothing."
-    ),
-    "quarantine_batch": (
-        "two records name two different destinations, so a hint would pick a winner nobody "
-        "recorded: the canonical inventory's column says `update_knowledge` (quarantine is "
-        "a FIELD on the partial update, not a verb), while the beta `w11_lifecycle` region "
-        "the approval quotes names TWO targets, `update_knowledge` and `list_knowledge`, and "
-        "the derived-ordinal arm refuses to choose between them. The capability is not lost "
-        "either way — `tortoise.mining.quarantine_batch` survives and is what the delegate "
-        "called — so until the records are reconciled this departure names nothing."
-    ),
-    # ⛔ #12901 wave 2: the one wave-2 name whose recorded destination is LIVE.
-    # `get_organisation_account` has a `def` AND is an approved row, and the departure
-    # STILL gets no hint — the beta ledger never names `org_get`, so the region a
-    # #3836 (c) retirement requires (one naming BOTH names) does not exist. Declaring the
-    # divergence is what keeps a live recorded destination from silently escaping the pin.
-    "org_get": (
-        "a live recorded destination with no approval to point a hint at: "
-        "`get_organisation_account` IS on the surface and IS the destination "
-        "`WAVE2_DELETION_DESTINATIONS` records, but `beta-sdk-surface.md` never names "
-        "`org_get` — so the region a #3836 (c) hint requires does not exist and a hint "
-        "would record an approval nobody wrote. The capability is not lost: the body "
-        "survives as `_org_get`, which the hosted control plane reads."
-    ),
-    "annotate_operator": (
-        "The beta ledger's operator row gives TWO destinations — `adjust_relationship` for strength and `update_knowledge` for annotation — and this name is the ANNOTATION arm, so the route is `update_knowledge`. The row is a choice between two approved names, which is exactly the shape `tests/test_sdk_retirement.py` refuses to resolve on an author's behalf, so the destination is the inventory's record and no hint is emitted (#3836 (c))."
-    ),
-    "calibrate_summary": (
-        'The beta row gives `check_confidence` for the confidence view and `explore_connections` for the one name it drops outright (`recall_subgraph`); `calibrate_summary` is the confidence view. Two approved targets in one row is a choice, so no hint (#3836 (c)).'
-    ),
-    "mitigate_operator": (
-        "The operator row's STRENGTH arm is `adjust_relationship`, which is the destination the inventory records; the row also names `update_knowledge` for annotation, so the approving region states a choice rather than a single replacement and no hint is emitted (#3836 (c))."
-    ),
-    "promote_point": (
-        'The beta row collapses lifecycle/confidence STATE onto fields of `update_knowledge` (promote, baseline, quarantine) but also names `list_knowledge` for the drafts filter it carries in the same sentence — two approved targets, so the destination is recorded and not hinted (#3836 (c)).'
-    ),
-    "recall_gaps": (
-        'The recall row names `check_confidence` for the confidence view and `explore_connections` for `recall_subgraph`; the gaps question stays a confidence read. Two approved targets in the region, so the record carries the destination and the hint does not (#3836 (c)).'
-    ),
-    "recall_state": (
-        'Same region as `recall_gaps`: `check_confidence` is the recorded destination, the row also names `explore_connections`, and a two-target region authorises no single hint (#3836 (c)).'
-    ),
-    "recall_subgraph": (
-        'The ONLY name in this row the ledger DROPS rather than folds — *`recall_subgraph` is dropped, not folded — `explore_connections` answers that question*. That sentence names the destination and states that this name is not folded into `check_confidence`, which is why its recorded destination is the explorer; the region still names two targets, so no hint (#3836 (c)).'
-    ),
-    "session_context": (
-        'The context row splits by shape — `check_confidence` for confidence context, `poll_events` for a timeline — and this name is the session TIMELINE, so the inventory records `poll_events`. Two approved targets in one region, no hint (#3836 (c)).'
-    ),
-    "set_point_baseline": (
-        'Baseline is the second of the three lifecycle fields the beta row puts on `update_knowledge` (promote, baseline, quarantine); the same row also names `list_knowledge` for the drafts filter, so the region authorises a choice and the destination stays a record rather than a hint (#3836 (c)).'
-    ),
-    "volunteer_context": (
-        "The context row's timeline arm, recorded as `poll_events`. The region names two approved targets, so no hint is emitted (#3836 (c))."
-    ),
+    'annotate_operator': "The beta ledger's operator row gives TWO destinations — `adjust_relationship` for strength and `update_knowledge` for annotation — and this name is the ANNOTATION arm, so the route is `update_knowledge`. The row is a choice between two approved names, which is exactly the shape `tests/test_sdk_retirement.py` refuses to resolve on an author's behalf, so the destination is the inventory's record and no hint is emitted (#3836 (c)).",
+    'apikey_create': "Recorded destination `create_key` is LIVE since #11609 P3, but the beta doc's removed-name table names no replacement for `apikey_create` — its five-member line is `org_update`/`org_delete`/`membership_get`/`membership_update_role`/`apikey_verify`, none of which is this name. The destination is the inventory's record, not an owner-approved rename, so no hint is emitted (#3836 (c)).",
+    'apikey_list': "Recorded destination `list_keys` is LIVE since #11609 P3 (beta row 35), and this name is not named in the beta doc's removed table at all — the destination is the inventory's record only, so a hint would assert an approval that does not exist (#3836 (c)).",
+    'apikey_revoke': 'Recorded destination `revoke_key` is LIVE since #11609 P3 (beta row 36), but the beta doc records no approved replacement for `apikey_revoke` by name; a hint here would name an approval the artifact does not carry (#3836 (c)).',
+    'batch_create_points': "Recorded destination `write_knowledge_batch` is LIVE since #11609 P3 (beta row 13), and beta's own row says `batch_create_points` → `write_knowledge_batch` — but the REMOVAL record says the opposite (no replacement), and this cell exists for exactly this shape: the two artifacts disagree, so the disagreement is declared here rather than silently resolved by whichever one the hint reads.",
+    'create_or_update_point': "two records name two different destinations, so a hint would pick a winner nobody recorded: the canonical inventory's column says `create_entity`, while the owner's own ledger row for this name says `create_point` — and `create_point` is not one of the 40 numbered targets, so an ordinal for it cannot be recorded. Reconciling the two records is #4282 phase 2 work; until then this departure names nothing.",
+    'graph_active_key_count': 'Recorded destination `list_keys` is LIVE since #11609 P3 (beta row 35), but this name is a REMOVAL in `REMOVED_SDK_METHODS` — a hint would assert a replacement the removal record says does not exist (#3836 (c)).',
+    'graph_delete': "Recorded destination `delete_memory_graph` is LIVE since #11609 P3 (beta row 32; the group row approves rows 30–33 `*_memory_graph*`). This name is a REMOVAL in `REMOVED_SDK_METHODS` — 'deleted with nothing to migrate to' — so a hint would contradict its own record. The two artifacts disagree; declared, not resolved here.",
+    'graph_key_ids': "Recorded destination `list_keys` is LIVE since #11609 P3 (beta row 35, 'Console diagnostics. Both fold into `list_keys`'), but this name is a REMOVAL in `REMOVED_SDK_METHODS`, so it can carry no retirement hint without contradicting that record (#3836 (c)).",
+    'list_relations': 'Recorded destination `graph_overview` is LIVE since #11609 Phase 2, and this name was REMOVED in #12901 wave 1 with no approved replacement — its `callers: engine` cell was a documented receiver-blind NAME COLLISION (`registry.list_relations()`, a different object), not a call on the SDK, so no approving region authorises a rename and a hint cannot be minted. The declarations are served by `graph_overview`.',
+    'membership_create': "Recorded destination `add_member` is LIVE since #11609 P3 (beta row 37), but the beta doc's membership line covers `membership_get`/`membership_update_role` only, so this rename has a record and no approval (#3836 (c)).",
+    'membership_delete': "Recorded destination `remove_member` is LIVE since #11609 P3 (beta row 39); the beta doc names no replacement for it, so the destination is the inventory's record and no hint is emitted (#3836 (c)).",
+    'membership_list': "Recorded destination `list_members` is LIVE since #11609 P3 (beta row 38); the beta doc names no replacement for it, so the destination is the inventory's record and no hint is emitted (#3836 (c)).",
+    'org_get': 'a live recorded destination with no approval to point a hint at: `get_organisation_account` IS on the surface and IS the destination `WAVE2_DELETION_DESTINATIONS` records, but `beta-sdk-surface.md` never names `org_get` — so the region a #3836 (c) hint requires does not exist and a hint would record an approval nobody wrote. The capability is not lost: the body survives as `_org_get`, which the hosted control plane reads.',
+    'promote_point': 'The beta row collapses lifecycle/confidence STATE onto fields of `update_knowledge` (promote, baseline, quarantine) but also names `list_knowledge` for the drafts filter it carries in the same sentence — two approved targets, so the destination is recorded and not hinted (#3836 (c)).',
+    'quarantine_batch': "two records name two different destinations, so a hint would pick a winner nobody recorded: the canonical inventory's column says `update_knowledge` (quarantine is a FIELD on the partial update, not a verb), while the beta `w11_lifecycle` region the approval quotes names TWO targets, `update_knowledge` and `list_knowledge`, and the derived-ordinal arm refuses to choose between them. The capability is not lost either way — `tortoise.mining.quarantine_batch` survives and is what the delegate called — so until the records are reconciled this departure names nothing.",
+    'recall_subgraph': 'The ONLY name in this row the ledger DROPS rather than folds — *`recall_subgraph` is dropped, not folded — `explore_connections` answers that question*. That sentence names the destination and states that this name is not folded into `check_confidence`, which is why its recorded destination is the explorer; the region still names two targets, so no hint (#3836 (c)).',
+    'session_context': 'The context row splits by shape — `check_confidence` for confidence context, `poll_events` for a timeline — and this name is the session TIMELINE, so the inventory records `poll_events`. Two approved targets in one region, no hint (#3836 (c)).',
+    'set_point_baseline': 'Baseline is the second of the three lifecycle fields the beta row puts on `update_knowledge` (promote, baseline, quarantine); the same row also names `list_knowledge` for the drafts filter, so the region authorises a choice and the destination stays a record rather than a hint (#3836 (c)).',
+    'volunteer_context': "The context row's timeline arm, recorded as `poll_events`. The region names two approved targets, so no hint is emitted (#3836 (c)).",
 }
 
 #: The #12901 wave-1 names' recorded destination, transcribed from the inventory's own
@@ -1425,91 +1263,76 @@ RETIRED_SDK_APPROVALS: dict[str, str] = {
 #: resolves this ordinal against `beta-sdk-surface.md` and requires it to BE the
 #: declared replacement, and requires the ordinal to lie inside the approved region.
 RETIRED_SDK_APPROVAL_ROWS: dict[str, int] = {
-    "events_poll": 11,
-    "restore_point_at": 7,
-    "graph_list": 31,
-    "graph_restore": 33,
-    "graph_set_name": 30,
-    "graph_set_recording": 30,
-    # Derived, not chosen: the approving region names exactly one approved target
-    # (`get_entity`), and that name occupies exactly one numbered target row.
-    "get_provenance_chain": 6,
-    # ── #11609 Phase 2 — the read/query family ───────────────────────────────
-    # Every ordinal below is DERIVED (the approving region names exactly one approved
-    # target), except `provenance`, whose region names two clauses and therefore two
-    # targets — there the clause recorded in :data:`RETIRED_SDK_APPROVALS` IS the choice
-    # (the confidence clause), and row 5 is the row that clause names.
-    "taxonomy": 9,
-    "list_pointkinds": 9,
-    "list_tags": 9,
-    "status": 9,
-    "list_topics": 9,
-    "list_namespaces": 9,
-    "validate_domain": 9,
-    "list_sources": 4,
-    "diary_read": 4,
-    "search_sessions": 3,
-    "suggest_entry_points": 3,
-    "provenance": 5,
-    "expand_relationships": 8,
-    "list_dedup_candidates": 10,
-    "traverse": 8,
-    "get_org_structure": 8,
-    "assess_source": 18,
-    "set_source_tier": 18,
-    "index_file": 15,
-    "capture_session": 16,
-    "commit_session": 16,
-    "mine_knowledge_from_session": 16,
-    # #11609 lane B. `supersede_knowledge` is row 23, `update_knowledge` is row 22,
-    # `write_question` is row 20 and `record_decision` is row 21 — read from the
-    # beta doc's target table, never typed from memory (the gate re-derives them).
-    #
-    # `file_decision`'s approving row is "rows 20/21 **`write_question`** +
-    # **`record_decision`**": the doc says that question/decision split explicitly,
-    # and `write_question` is the arm this name's BODY became (it files the
-    # question), so row 20 is the recorded choice rather than a coin flip.
-    "supersede": 23,
-    "update_entity": 22,
-    "file_decision": 20,
-    "file_human_approval": 21,
-    "annotate_ask_hits": 3,
-    "audit": 9,
-    "create_derivation": 19,
-    "create_direct_edge": 19,
-    "create_document": 12,
-    "create_event": 12,
-    "create_object": 12,
-    "create_operator": 19,
-    "create_point": 12,
-    "create_subject": 12,
-    "delete_point": 24,
-    "delete_point_wrapped": 24,
-    "dream_health_check": 9,
-    "dream_health_state": 9,
-    "get_cross_lens_candidates": 10,
-    "get_events": 6,
-    "get_owned_entities": 6,
-    "get_session": 6,
-    "get_source_reliability": 18,
-    "ingest_corpus": 15,
-    "invalidate_point": 22,
-    "issue_insight": 3,
-    "link_source_to_entity": 19,
-    "list_batch": 4,
-    "list_batches": 4,
-    "list_graphs": 9,
-    "check_structure": 9,
-    "paginated_query": 4,
-    "query": 4,
-    "query_points_by_tag": 4,
-    "retract_point": 22,
-    "review_connections": 10,
-    "session_index_health": 15,
-    "summarize_structure": 9,
-    "supersede_point": 23,
-    "topic_summarize": 3,
-    "update_point": 22,
+    'events_poll': 11,
+    'restore_point_at': 5,
+    'graph_list': 27,
+    'graph_restore': 29,
+    'graph_set_name': 26,
+    'graph_set_recording': 26,
+    'get_provenance_chain': 4,
+    'taxonomy': 7,
+    'list_pointkinds': 7,
+    'list_tags': 7,
+    'status': 7,
+    'list_topics': 7,
+    'list_namespaces': 7,
+    'validate_domain': 7,
+    'list_sources': 7,
+    'diary_read': 3,
+    'search_sessions': 3,
+    'suggest_entry_points': 3,
+    'provenance': 4,
+    'expand_relationships': 6,
+    'list_dedup_candidates': 3,
+    'traverse': 6,
+    'get_org_structure': 6,
+    'assess_source': 16,
+    'set_source_tier': 16,
+    'index_file': 15,
+    'capture_session': 15,
+    'commit_session': 15,
+    'mine_knowledge_from_session': 15,
+    'supersede': 21,
+    'update_entity': 20,
+    'file_decision': 12,
+    'file_human_approval': 12,
+    'annotate_ask_hits': 3,
+    'audit': 7,
+    'create_derivation': 17,
+    'create_direct_edge': 17,
+    'create_document': 12,
+    'create_event': 12,
+    'create_object': 12,
+    'create_operator': 17,
+    'create_point': 12,
+    'create_subject': 12,
+    'delete_point': 22,
+    'delete_point_wrapped': 22,
+    'dream_health_check': 7,
+    'dream_health_state': 7,
+    'get_cross_lens_candidates': 3,
+    'get_events': 4,
+    'get_owned_entities': 4,
+    'get_session': 4,
+    'get_source_reliability': 16,
+    'ingest_corpus': 15,
+    'invalidate_point': 20,
+    'issue_insight': 3,
+    'link_source_to_entity': 17,
+    'list_batch': 3,
+    'list_batches': 3,
+    'list_graphs': 7,
+    'check_structure': 7,
+    'paginated_query': 3,
+    'query': 3,
+    'query_points_by_tag': 3,
+    'retract_point': 20,
+    'review_connections': 6,
+    'session_index_health': 7,
+    'summarize_structure': 7,
+    'supersede_point': 21,
+    'topic_summarize': 3,
+    'update_point': 20,
 }
 
 
