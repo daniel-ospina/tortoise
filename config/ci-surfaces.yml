@@ -2826,6 +2826,9 @@ surfaces:
   # diff must run these pins too. Also registered in `core` for
   # `tortoise/connectors/sync_worker.py` (core fallback).
   - test_connector_sync_worker.py
+  # #7881 (epic #17497): live connector event feed on the #2639 worker — the
+  # queue RPC helpers it drives live in `tortoise/supabase_control.py`.
+  - test_connector_event_feed.py
   # #4685: the OAuth COMPLETION half of the same surface —
   # `POST /v1/connectors/github/auth` -> the shared GitHub callback -> one
   # connector row. Registered here because the file drives `@app.*` routes in
@@ -4377,6 +4380,10 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  # #9879: atomic point write — embedded/SDK concurrency, the overlapping
+  # abandoned-retry reproducer, and the record-lane advisory-lock double
+  # (+ a live Postgres leg when TEST_RECORD_DB_URI is set).
+  - test_9879_atomic_point_write.py
   - test_11237_mitigates_event_reason.py
   - test_11656_endpoint_kind_binding_gate.py
   - test_11713_phase2_kind_check.py
@@ -9275,6 +9282,10 @@ surfaces:
   # because `tortoise/connectors/sync_worker.py` falls through to `core`; the
   # `api` row covers the queue RPC helpers in `tortoise/supabase_control.py`.
   - test_connector_sync_worker.py
+  # #7881 (epic #17497): live connector event feed — `tortoise/connectors/
+  # event_feed.py` + `github.py` + `github_map.py` fall through to `core`; the
+  # `api` registration mirrors the #2639 worker row for the queue RPC helpers.
+  - test_connector_event_feed.py
   # #5214: the connector Source's CONTENT VERSION — the Source half that makes
   # the #5199 derivation anchor land on the connector path instead of reading
   # NULL. `tortoise/projection/entities.py` (the choke point) selects `core`, so
@@ -15716,6 +15727,7 @@ durations:
   test_17490_reconciliation.py: 2.0  # new in #17490, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17491_stage1_nli_triage_funnel.py: 2.0  # new in #17491, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_onboarding_attribution.py: 2.0  # new in #17595, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_connector_event_feed.py: 2.0  # new in #7881, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17493_out_of_order_backfill_reconciliation.py: 2.0  # new in #17493, DEFAULT_FAST_WEIGHT until a push-to-main junit sweep
   test_connector_sync_worker.py: 2.0  # new in #2639, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_11935_capstone_prereg_contract.py: 0.2  # new in #11935 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core` + `tier1` registrations above put the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is hermetic: the pre-registration bundle read + sha256, the ordering gate over three temp git repos and one `--depth=1` clone, the verdict renderer/parser/checker rules and the entry-point guard — `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 1.3
@@ -18738,6 +18750,7 @@ durations:
   test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17488_hold_vetoed_reversible_unmerge.py: 2.0  # new in #17488, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_9879_atomic_point_write.py: 2.0  # new in #9879, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17583_agent_permissions.py: 2.0  # DEFAULT_FAST_WEIGHT pending JUnit census
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #

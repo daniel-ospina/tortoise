@@ -873,25 +873,27 @@ def test_create_point_enters_the_claim_write_lock(sdk_factory, monkeypatch):
     `sdk._create_point` were deleted. So this spies on the service's lock and
     asserts the PUBLIC create door actually acquires it, on the claim's identity.
     """
-    seen: list[tuple[str, str, str]] = []
-    real = svc.claim_write_lock
+    seen: list[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]]] = []
+    real = svc.claim_write_locks_scoped
 
-    def _spy(graph_key: str = "", point_kind: str = "",
-             identity: str = ""):
-        seen.append((graph_key, point_kind, identity))
-        return real(graph_key, point_kind, identity)
+    def _spy(graph_key: str = "", scopes=()):
+        seen.append((graph_key, tuple(
+            (kind, tuple(ids)) for kind, ids in scopes)))
+        return real(graph_key, scopes)
 
-    monkeypatch.setattr(svc, "claim_write_lock", _spy)
+    monkeypatch.setattr(svc, "claim_write_locks_scoped", _spy)
     sdk = sdk_factory()
     try:
         content = "the claim write lock is wired into the create door"
         sdk.create_entity(type="point", name=content)
         assert seen, (
-            "the create door never entered dedup_service.claim_write_lock — the "
-            "#9879 check-then-create window is open")
-        identity_calls = [c for c in seen if c[1] == "statement"]
+            "the create door never entered dedup_service.claim_write_locks_scoped "
+            "— the #9879 check-then-create window is open")
+        identity_calls = [
+            scope for _graph, scopes in seen for scope in scopes
+            if scope[0] == "statement"]
         assert identity_calls, seen
-        assert all(c[2] for c in identity_calls), (
+        assert all(scope[1] for scope in identity_calls), (
             f"the lock was acquired with no claim identity: {seen}")
     finally:
         sdk.close()

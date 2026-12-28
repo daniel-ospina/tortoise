@@ -1020,7 +1020,8 @@ def _edge_message_value_ok(value) -> bool:
 # precise: mining events carry bare `source` without sourceKind/sourceUrl and must
 # never materialize a Source node.
 _CONNECTOR_SOURCE_KINDS: frozenset = frozenset({
-    "github_issue", "github_pr", "linear_card", "slack_message",
+    "github_issue", "github_pr",
+    "linear_card", "slack_message",
     # #388: linear_cycle rides BOTH legs — the explicit container-level
     # fallback sourceUrl (linear.py) and the kind leg (belt-and-suspenders,
     # mirroring the github.py wiring comment): a cycle event missing
@@ -9589,6 +9590,46 @@ class _EntityHandlers:
         _conn_kcid = pinned_kind.concept or self._resolve_live_kind_concept_id(
             _conn_sk, table="source", fallback_to_other=False,
         )
+        # Connector event-feed records carry erasure-scope coordinates; copy
+        # them onto the implicitly materialized Source so the erasure sweep can
+        # find and delete it too (an ordinary connector event carries none, so
+        # its Source keeps its exact existing surface).
+        _scope_keys = ("externalCoordinate", "orgId", "graphId",
+                       "connectorId", "logicalSourceKey", "admissionScope")
+        _scope_extra = {
+            k: inner.get(k) for k in _scope_keys
+            if inner.get(k) is not None
+        }
+        _scope_clause = ""
+        _scope_params: dict = {}
+        if _scope_extra:
+            params: dict = {}
+            conds: list[str] = []
+            if "externalCoordinate" in _scope_extra:
+                conds.append(
+                    "(s.externalCoordinate IS NULL "
+                    "OR s.externalCoordinate = '' "
+                    "OR s.externalCoordinate = $scope_ext)")
+                params["scope_ext"] = _scope_extra["externalCoordinate"]
+            if "connectorId" in _scope_extra:
+                conds.append(
+                    "(s.connectorId IS NULL "
+                    "OR s.connectorId = $scope_conn)")
+                params["scope_conn"] = _scope_extra["connectorId"]
+            if "logicalSourceKey" in _scope_extra:
+                conds.append(
+                    "(s.logicalSourceKey IS NULL "
+                    "OR s.logicalSourceKey = $scope_lsk)")
+                params["scope_lsk"] = _scope_extra["logicalSourceKey"]
+            guard = " AND ".join(conds) or "true"
+            assignments: list[str] = []
+            for idx, (k, v) in enumerate(_scope_extra.items()):
+                pname = f"scope_p{idx}"
+                params[pname] = v
+                assignments.append(
+                    f"s.{k} = CASE WHEN {guard} THEN ${pname} ELSE s.{k} END")
+            _scope_clause = "SET " + ", ".join(assignments) + " "
+            _scope_params = params
         _conn_res = self.g.query(
             "MERGE (s:Source {id: $id}) "
             "ON CREATE SET s.url = $url, s.sourceKind = $sk, s.kindConceptId = $kcid, "
@@ -9607,11 +9648,13 @@ class _EntityHandlers:
             "    s.urlAliases = CASE WHEN $raw_url IN coalesce(s.urlAliases, []) "
             "        THEN s.urlAliases "
             "        ELSE coalesce(s.urlAliases, []) + [$raw_url] END "
+            + _scope_clause +
             "RETURN s.kindConceptId, s.genreConceptId",
             params={"id": sid, "url": key, "raw_url": _src.alias,
                     "cu": canonical,
                     "sk": _conn_sk, "kcid": _conn_kcid, "dk": pinned_genre.raw,
-                    "gcid": pinned_genre.concept, "now": _now_iso()},
+                    "gcid": pinned_genre.concept, "now": _now_iso(),
+                    **_scope_params},
         ).result_set
         _conn_eff_kcid = (_conn_res[0][0] if _conn_res else None) or _conn_kcid
         _conn_eff_gcid = _conn_res[0][1] if _conn_res else None
