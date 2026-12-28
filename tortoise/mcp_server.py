@@ -2433,12 +2433,15 @@ def _enforce_mcp_tool_scope_checked(name: str) -> None:
                 f"({_action}).")
     if scopes is None or legacy:
         if entry is not None:
-            _agent_delete_ok = (
-                _agent_caps is not None
-                and _action == "delete"
-                and "delete" in set(_agent_caps)
+            _delete_ok = (
+                _action == "delete"
+                and (
+                    (_agent_caps is not None and "delete" in set(_agent_caps))
+                    or (_agent_caps is None
+                        and getattr(policy, "delete_mode", None) not in (None, "none"))
+                )
             )
-            if entry.writes and policy.write_mode == "none" and not _agent_delete_ok:
+            if entry.writes and policy.write_mode == "none" and not _delete_ok:
                 raise AuthorizationError(
                     f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
             if not entry.writes and policy.read_mode == "none":
@@ -2462,15 +2465,25 @@ def _enforce_mcp_tool_scope_checked(name: str) -> None:
             and _action == "delete"
             and "delete" in set(_agent_caps)
         )
-        if "graphs:write" not in have and not _agent_delete_ok:
+        _key_delete_ok = (
+            _agent_caps is None
+            and _action == "delete"
+            and "graphs:delete_content" in have
+        )
+        _delete_ok = _agent_delete_ok or _key_delete_ok
+        if "graphs:write" not in have and not _delete_ok:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD}{name}.")
-        if policy.write_mode == "none" and not _agent_delete_ok:
+        if policy.write_mode == "none" and not _delete_ok:
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
+        if _key_delete_ok and getattr(policy, "delete_mode", None) == "none":
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
         if (_mcp_auth._current_cred_bound_graph_id.get() is None
                 and _mcp_auth._current_read_scope_asymmetric.get()
-                and not _mcp_auth._current_write_scope_explicit.get()):
+                and not _mcp_auth._current_write_scope_explicit.get()
+                and "graphs:write" in have):
             # Mirror of the REST `_require_scope` malformed-row refusal (#17317):
             # an unbound write + asymmetric read scope must never write.
             raise AuthorizationError(
